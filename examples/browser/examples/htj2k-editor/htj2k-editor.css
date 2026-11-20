@@ -33,3 +33,20 @@
     monospace;
   color: var(--color-text-muted, #666);
 }
+.transport {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+#timeline {
+  flex: 1;
+  min-width: 320px;
+}
+.clip-stage {
+  width: 100%;
+  max-width: 960px;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}

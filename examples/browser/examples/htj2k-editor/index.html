@@ -3,16 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HTJ2K Viewer · MoQT Playground</title>
+    <title>HTJ2K Editor · MoQT Playground</title>
     <link rel="stylesheet" href="../../utils/theme.css" />
     <link rel="stylesheet" href="../../utils/components.css" />
-    <link rel="stylesheet" href="./htj2k-viewer.css" />
+    <link rel="stylesheet" href="./htj2k-editor.css" />
   </head>
-  <body data-title="HTJ2K Viewer">
+  <body data-title="HTJ2K Editor">
     <main class="page">
       <section class="card controls">
-        <label>Relay <input id="url" value="https://127.0.0.1:14433" size="32" /></label>
-        <label>Cameras <input id="namespaces" value="anon/rtp/live/cam1, anon/rtp/live/cam2" size="48" /></label>
+        <label>Relay <input id="url" value="https://127.0.0.1:14433" size="28" /></label>
+        <label>Cameras <input id="namespaces" value="anon/rtp/live/cam1, anon/rtp/live/cam2" size="40" /></label>
+        <label>Clip export <input id="exportUrl" value="http://127.0.0.1:8090" size="22" /></label>
         <button id="startBtn" class="btn btn-primary">開始</button>
         <span id="status"></span>
       </section>
@@ -20,8 +21,25 @@
         <h2>Monitor <span id="monitorLabel"></span></h2>
         <canvas id="monitor" class="monitor" width="1920" height="1080"></canvas>
         <div id="monitorStats" class="stats"></div>
+        <div class="transport">
+          <button id="liveBtn" class="btn">ライブ</button>
+          <button id="playBtn" class="btn">再生 / 一時停止</button>
+          <input id="timeline" type="range" min="0" max="0" value="0" />
+          <span id="position" class="stats"></span>
+        </div>
+        <div class="transport">
+          <button id="inBtn" class="btn">IN</button>
+          <button id="outBtn" class="btn">OUT</button>
+          <span id="range" class="stats"></span>
+          <button id="exportBtn" class="btn btn-primary">書き出し</button>
+          <span id="exportStatus"></span>
+        </div>
       </section>
       <section id="tiles" class="tiles"></section>
+      <section class="card">
+        <h2>Clip <span id="clipLabel"></span></h2>
+        <div id="clipStage" class="clip-stage"></div>
+      </section>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>
