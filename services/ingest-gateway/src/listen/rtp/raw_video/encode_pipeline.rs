@@ -194,7 +194,10 @@ fn downscale(frame: &RawVideoFrame, proxy: RawVideoFormat) -> RawVideoFrame {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use mediapack::{Timestamp, htj2k::Htj2kConfig};
+    use mediapack::{
+        Timestamp,
+        htj2k::{Htj2kConfig, Htj2kSampling},
+    };
 
     use super::*;
 
@@ -271,7 +274,8 @@ mod tests {
             Htj2kConfig::from_codestream(&encoded[0].proxy.data).unwrap(),
             Htj2kConfig {
                 width: 16,
-                height: 8
+                height: 8,
+                sampling: Htj2kSampling::YCbCr422,
             }
         );
     }

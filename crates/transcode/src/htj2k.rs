@@ -130,7 +130,10 @@ impl Drop for Htj2kEncoder {
 
 #[cfg(test)]
 mod tests {
-    use mediapack::{Timestamp, htj2k::Htj2kConfig};
+    use mediapack::{
+        Timestamp,
+        htj2k::{Htj2kConfig, Htj2kSampling},
+    };
 
     use super::*;
 
@@ -184,7 +187,8 @@ mod tests {
             Htj2kConfig::from_codestream(&codestream).unwrap(),
             Htj2kConfig {
                 width: 320,
-                height: 180
+                height: 180,
+                sampling: Htj2kSampling::YCbCr422,
             }
         );
         assert!(codestream.ends_with(&[0xFF, 0xD9]));

@@ -704,8 +704,11 @@ fn audio_mime_type(config: &AudioConfig) -> &'static str {
 mod tests {
     use bytes::Bytes;
     use mediapack::{
-        aac::AudioSpecificConfig, h264::AvcDecoderConfigurationRecord, htj2k::Htj2kConfig,
-        vp8::Vp8Config, vp9::Vp9Config,
+        aac::AudioSpecificConfig,
+        h264::AvcDecoderConfigurationRecord,
+        htj2k::{Htj2kConfig, Htj2kSampling},
+        vp8::Vp8Config,
+        vp9::Vp9Config,
     };
 
     use super::*;
@@ -1091,6 +1094,7 @@ mod tests {
         let config = VideoConfig::Htj2k(Htj2kConfig {
             width: 1920,
             height: 1080,
+            sampling: Htj2kSampling::YCbCr422,
         });
         let info = VideoTrackInfo {
             cmaf: false,

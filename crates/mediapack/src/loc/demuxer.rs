@@ -259,6 +259,7 @@ mod tests {
     use super::*;
     use crate::{
         h264::annexb::with_start_codes,
+        htj2k::Htj2kSampling,
         loc::object::{AUDIO_LEVEL_ID, LocExtension, TIMESCALE_ID, TIMESTAMP_ID, VIDEO_CONFIG_ID},
         sample::AudioLevel,
         test_support::annexb_to_avcc,
@@ -686,7 +687,11 @@ mod tests {
     #[test]
     fn reads_every_htj2k_frame_as_a_keyframe_and_reports_its_size_once() {
         // Arrange
-        let codestream = Bytes::from(htj2k::tests::codestream_header((640, 360), (0, 0)));
+        let codestream = Bytes::from(htj2k::tests::codestream_header(
+            (640, 360),
+            (0, 0),
+            Some((2, 1)),
+        ));
         let mut demuxer = Demuxer::video(VideoCodec::Htj2k);
         let first = demuxer.push(&video_object(0, codestream.clone())).unwrap();
 
@@ -698,7 +703,8 @@ mod tests {
             first[1],
             MediaEvent::VideoConfig(VideoConfig::Htj2k(Htj2kConfig {
                 width: 640,
-                height: 360
+                height: 360,
+                sampling: Htj2kSampling::YCbCr422,
             }))
         );
         assert_eq!(second.len(), 1);

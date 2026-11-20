@@ -9,7 +9,7 @@ use broadcast::{
 use bytes::Bytes;
 use mediapack::{
     MediaEvent, StreamSet, Timestamp, VideoConfig,
-    htj2k::Htj2kConfig,
+    htj2k::{Htj2kConfig, Htj2kSampling},
     raw_video::RawVideoFrame,
     rtp::{Codec, MediaDescription, RawVideoDepacketizer, SessionDescription},
 };
@@ -156,8 +156,13 @@ async fn publish(
             keyframes: RenditionKeyframes::SameFrames,
         },
     );
-    let config =
-        |width, height| MediaEvent::VideoConfig(VideoConfig::Htj2k(Htj2kConfig { width, height }));
+    let config = |width, height| {
+        MediaEvent::VideoConfig(VideoConfig::Htj2k(Htj2kConfig {
+            width,
+            height,
+            sampling: Htj2kSampling::YCbCr422,
+        }))
+    };
     writer.push(MediaEvent::Streams(StreamSet {
         has_video: true,
         has_audio: false,
