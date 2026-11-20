@@ -96,6 +96,26 @@ pub(crate) fn render(
     Ok(())
 }
 
+/// The clip's length in output frames: the segments' lengths less the
+/// frames their crossfades overlap.
+pub(crate) fn total_frames(segments: &[SegmentFrames]) -> usize {
+    let lengths: Vec<usize> = segments
+        .iter()
+        .map(|frames| output_length(frames.codestreams.len(), frames.segment.speed))
+        .collect();
+    let overlaps: usize = (1..segments.len())
+        .map(|index| {
+            transition_frames(
+                segments[index].segment.transition,
+                Some(&lengths[index - 1]),
+                lengths[index],
+            )
+            .crossfade
+        })
+        .sum();
+    lengths.iter().sum::<usize>() - overlaps
+}
+
 /// How many output frames a segment of `count` source frames lasts at
 /// `speed`.
 fn output_length(count: usize, speed: f64) -> usize {
@@ -319,6 +339,7 @@ mod tests {
 
         // Assert: four frames, the two overlapped ones a third and two thirds of the way
         assert_eq!(luma.len(), 4);
+        assert_eq!(total_frames(&segments), 4);
         assert!(luma[0].abs_diff(40) <= 2);
         assert!(luma[1].abs_diff(93) <= 2);
         assert!(luma[2].abs_diff(147) <= 2);

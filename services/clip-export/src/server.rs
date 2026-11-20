@@ -11,12 +11,13 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::{
-    clip::{ClipExportTask, ClipRegistry},
+    clip::{ClipExportTask, ClipRegistry, ClipReplayTask},
     program::Program,
 };
 
 /// `POST /clips` starts the export of a `Program` and answers its id and
-/// broadcast namespace; `GET /clips/<id>` answers its state.
+/// broadcast namespace; `GET /clips/<id>` answers its state, and
+/// `POST /clips/<id>/play` plays an exported clip again.
 pub(crate) struct ClipExportServer {
     _http: HttpServer,
 }
@@ -85,6 +86,15 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
             }
             _ => error_response(StatusCode::BAD_REQUEST, "invalid_program"),
         },
+        (&Method::POST, ["clips", id, "play"]) => {
+            let replay = id.parse().ok().and_then(|id| {
+                ClipReplayTask::run(id, state.target.clone(), state.registry.clone())
+            });
+            match replay {
+                Some(_) => json_response(StatusCode::ACCEPTED, &json!({ "state": "ready" })),
+                None => error_response(StatusCode::CONFLICT, "not_replayable"),
+            }
+        }
         (&Method::GET, ["clips", id]) => {
             match id.parse().ok().and_then(|id| state.registry.state(id)) {
                 Some(clip) => json_response(StatusCode::OK, &clip),

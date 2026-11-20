@@ -26,3 +26,6 @@ A transition is `cut` (the default), `crossfade` or `flash`, each with its
 length in frames; an overlay is `{x, y, width, height, rgba}` on the
 1920x1080 output, its pixels straight-alpha RGBA in Base64. The clip waits
 up to 10 minutes for a viewer and plays from the first one's subscription.
+`GET /clips/<id>` reports `exporting` with `rendered` and `total` frames,
+then `ready`, `playing`, `done` or `failed`; `POST /clips/<id>/play` plays a
+clip that is done again.

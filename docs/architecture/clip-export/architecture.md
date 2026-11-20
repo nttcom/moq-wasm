@@ -48,8 +48,12 @@ the proxy names the same frame on `full`.
    clip from its first keyframe. A clip without a viewer for 10 minutes
    fails.
 
+The encoded clip is kept in memory, so `POST /clips/<id>/play` plays a clip
+that is done or failed again under the same namespace, its group ids taken
+anew from the wall clock.
+
 ## Limits
-A clip is played once and cannot be sought; MSF VOD publishing is not in
+A clip is played live and cannot be sought; MSF VOD publishing is not in
 `broadcast`. A segment must still be in the relay's cache, which is 60
 seconds in memory, or up to an hour with `RELAY_DISK_CACHE_DIR`. All of a
 program's codestreams are held in memory while it renders.

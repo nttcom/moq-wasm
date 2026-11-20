@@ -15,10 +15,9 @@ use tokio::{
 use transcode::{Rendition, Transcoder};
 
 use crate::{
-    clip::ClipState,
     picture::Sprite,
     program::{Program, Segment},
-    render::{SegmentFrames, render},
+    render::{SegmentFrames, render, total_frames},
 };
 
 /// The ingest's full-size HTJ2K track of a camera.
@@ -36,15 +35,13 @@ const VIEWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// relay delivers the tail before the broadcast ends.
 const TAIL: Duration = Duration::from_secs(3);
 
-/// FETCHes the program's segments, composites them into H.264 and plays the
-/// result once as the live broadcast `clip_namespace`, from its first
-/// subscriber on.
-pub(crate) async fn export_clip(
+/// FETCHes the program's segments and composites them into H.264, reporting
+/// the frames rendered so far and the clip's length in frames.
+pub(crate) async fn encode_program(
     target: &MoqtTarget,
     program: &Program,
-    clip_namespace: Vec<String>,
-    mut report: impl FnMut(ClipState),
-) -> Result<()> {
+    progress: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<Vec<MediaEvent>> {
     let sprites = program
         .overlays
         .iter()
@@ -56,9 +53,7 @@ pub(crate) async fn export_clip(
         })
         .collect::<Result<Vec<_>>>()?;
     let segments = fetch_segments(target, &program.segments).await?;
-    let events = encode(segments, sprites).await?;
-    report(ClipState::Ready);
-    play(target, clip_namespace, events, report).await
+    encode(segments, sprites, progress).await
 }
 
 async fn fetch_segments(target: &MoqtTarget, segments: &[Segment]) -> Result<Vec<SegmentFrames>> {
@@ -110,7 +105,12 @@ async fn fetch_segments(target: &MoqtTarget, segments: &[Segment]) -> Result<Vec
 
 /// Renders on a blocking thread, since the transcoder's input blocks while
 /// its pipeline is full, and collects the H.264 events meanwhile.
-async fn encode(segments: Vec<SegmentFrames>, sprites: Vec<Sprite>) -> Result<Vec<MediaEvent>> {
+async fn encode(
+    segments: Vec<SegmentFrames>,
+    sprites: Vec<Sprite>,
+    mut progress: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<Vec<MediaEvent>> {
+    let total = total_frames(&segments) as u64;
     let format = RawVideoFormat::new(OUTPUT_WIDTH, OUTPUT_HEIGHT)?;
     let rendition = Rendition {
         name: "highlight".to_owned(),
@@ -131,6 +131,9 @@ async fn encode(segments: Vec<SegmentFrames>, sprites: Vec<Sprite>) -> Result<Ve
                 frames.is_multiple_of(KEYFRAME_INTERVAL_FRAMES),
             )?;
             frames += 1;
+            if frames.is_multiple_of(FRAMERATE as u64) || frames == total {
+                progress(frames, total);
+            }
             Ok(())
         })?;
         input.finish()?;
@@ -145,11 +148,13 @@ async fn encode(segments: Vec<SegmentFrames>, sprites: Vec<Sprite>) -> Result<Ve
     Ok(events)
 }
 
-async fn play(
+/// Plays the encoded clip once as the live broadcast `namespace`, from its
+/// first subscriber on; `on_playing` is called when that subscriber comes.
+pub(crate) async fn play(
     target: &MoqtTarget,
     namespace: Vec<String>,
-    events: Vec<MediaEvent>,
-    mut report: impl FnMut(ClipState),
+    events: &[MediaEvent],
+    on_playing: impl FnOnce(),
 ) -> Result<()> {
     let broadcast = Broadcast::new(RelayConnection::new(Some(target.clone())), namespace);
     let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
@@ -160,11 +165,11 @@ async fn play(
             ..SourceTracks::default()
         },
     );
-    let (configs, frames): (Vec<MediaEvent>, Vec<MediaEvent>) = events
-        .into_iter()
+    let (configs, frames): (Vec<&MediaEvent>, Vec<&MediaEvent>) = events
+        .iter()
         .partition(|event| !matches!(event, MediaEvent::Video(_)));
     for event in configs {
-        writer.push(event)?;
+        writer.push(event.clone())?;
     }
     // The catalog now lists the video; its first frame waits for a
     // subscriber, so the viewer gets the clip from its first keyframe.
@@ -178,13 +183,13 @@ async fn play(
     })
     .await
     .context("no viewer subscribed to the clip")??;
-    report(ClipState::Playing);
+    on_playing();
     let origin = Instant::now();
     for event in frames {
-        if let MediaEvent::Video(sample) = &event {
+        if let MediaEvent::Video(sample) = event {
             sleep_until(origin + Duration::from_micros(sample.pts.micros())).await;
         }
-        writer.push(event)?;
+        writer.push(event.clone())?;
     }
     sleep(TAIL).await;
     Ok(())
