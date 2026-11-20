@@ -1,5 +1,6 @@
 // Decodes HTJ2K codestreams with the OpenJPH WebAssembly build and returns
-// each frame as an ImageBitmap.
+// each frame as an ImageBitmap. `skip` leaves out that many of the finest
+// resolutions, each halving the picture.
 
 type Decoder = {
   HEAPU8: Uint8Array
@@ -7,6 +8,9 @@ type Decoder = {
   _malloc(size: number): number
   _decode_frame(data: number, size: number, skipRes: number, out: number, capacity: number, dims: number): number
 }
+
+export type DecodeRequest = { id: number; payload: ArrayBuffer; skip: number }
+export type DecodeResponse = { id: number; bitmap?: ImageBitmap; decodeMs: number }
 
 const OUTPUT_CAPACITY = 1920 * 1080 * 2
 const INPUT_CAPACITY = 8 * 1024 * 1024
@@ -19,19 +23,20 @@ const decoder: Promise<Decoder> = import(/* @vite-ignore */ `${decoderBase}decod
 
 let buffers: { input: number; output: number; dims: number } | undefined
 
-self.onmessage = async (event: MessageEvent<{ payload: ArrayBuffer }>) => {
+self.onmessage = async (event: MessageEvent<DecodeRequest>) => {
+  const { id, payload, skip } = event.data
   const module = await decoder
   buffers ??= {
     input: module._malloc(INPUT_CAPACITY),
     output: module._malloc(OUTPUT_CAPACITY),
     dims: module._malloc(32)
   }
-  const payload = new Uint8Array(event.data.payload)
+  const bytes = new Uint8Array(payload)
   const started = performance.now()
-  module.HEAPU8.set(payload, buffers.input)
-  const length = module._decode_frame(buffers.input, payload.length, 0, buffers.output, OUTPUT_CAPACITY, buffers.dims)
+  module.HEAPU8.set(bytes, buffers.input)
+  const length = module._decode_frame(buffers.input, bytes.length, skip, buffers.output, OUTPUT_CAPACITY, buffers.dims)
   if (length < 0) {
-    self.postMessage({ error: 'decode failed' })
+    self.postMessage({ id, decodeMs: 0 } satisfies DecodeResponse)
     return
   }
   const [width, height, chromaWidth] = module.HEAP32.subarray(buffers.dims >> 2, (buffers.dims >> 2) + 3)
@@ -42,17 +47,19 @@ self.onmessage = async (event: MessageEvent<{ payload: ArrayBuffer }>) => {
   const crStart = cbStart + chromaWidth * height
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const luma = planes[y * width + x]
+      const luma = 1.164 * (planes[y * width + x] - 16)
       const chroma = y * chromaWidth + (x >> 1)
       const cb = planes[cbStart + chroma] - 128
       const cr = planes[crStart + chroma] - 128
       const index = (y * width + x) * 4
-      rgba[index] = luma + 1.5748 * cr
-      rgba[index + 1] = luma - 0.1873 * cb - 0.4681 * cr
-      rgba[index + 2] = luma + 1.8556 * cb
+      rgba[index] = luma + 1.793 * cr
+      rgba[index + 1] = luma - 0.213 * cb - 0.533 * cr
+      rgba[index + 2] = luma + 2.112 * cb
       rgba[index + 3] = 255
     }
   }
   const bitmap = await createImageBitmap(image)
-  self.postMessage({ bitmap, decodeMs: performance.now() - started }, { transfer: [bitmap] })
+  self.postMessage({ id, bitmap, decodeMs: performance.now() - started } satisfies DecodeResponse, {
+    transfer: [bitmap]
+  })
 }

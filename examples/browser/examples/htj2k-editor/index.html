@@ -8,38 +8,67 @@
     <link rel="stylesheet" href="../../utils/components.css" />
     <link rel="stylesheet" href="./htj2k-editor.css" />
   </head>
-  <body data-title="HTJ2K Editor">
-    <main class="page">
-      <section class="card controls">
-        <label>Relay <input id="url" value="https://127.0.0.1:14433" size="28" /></label>
-        <label>Cameras <input id="namespaces" value="anon/rtp/live/cam1, anon/rtp/live/cam2" size="40" /></label>
-        <label>Clip export <input id="exportUrl" value="http://127.0.0.1:8090" size="22" /></label>
-        <button id="startBtn" class="btn btn-primary">開始</button>
-        <span id="status"></span>
+  <body data-title="HTJ2K Editor" class="editor">
+    <main class="editor-page">
+      <section class="bar">
+        <label>Relay <input id="url" value="https://127.0.0.1:14433" size="24" /></label>
+        <label>Cameras <input id="namespaces" value="anon/rtp/live/cam1, anon/rtp/live/cam2" size="36" /></label>
+        <label>Export <input id="exportUrl" value="http://127.0.0.1:8090" size="20" /></label>
+        <button id="startBtn" class="btn btn-primary">接続</button>
+        <span id="status" class="stats"></span>
+        <button id="helpBtn" class="btn btn-small">キー操作 (?)</button>
       </section>
-      <section class="card">
-        <h2>Monitor <span id="monitorLabel"></span></h2>
-        <canvas id="monitor" class="monitor" width="1920" height="1080"></canvas>
-        <div id="monitorStats" class="stats"></div>
-        <div class="transport">
-          <button id="liveBtn" class="btn">ライブ</button>
-          <button id="playBtn" class="btn">再生 / 一時停止</button>
-          <input id="timeline" type="range" min="0" max="0" value="0" />
-          <span id="position" class="stats"></span>
+      <section class="monitors">
+        <div class="monitor-panel">
+          <div class="panel-title">SOURCE <span id="sourceInfo" class="stats"></span></div>
+          <canvas id="source" width="1280" height="720"></canvas>
+          <div class="transport">
+            <button id="liveBtn" class="btn btn-small">LIVE ⇧L</button>
+            <button id="backBtn" class="btn btn-small">◀◀ J</button>
+            <button id="playBtn" class="btn btn-small">▶ / ❚❚ Space</button>
+            <button id="zoomBtn" class="btn btn-small">拡大範囲 Z</button>
+            <button id="inBtn" class="btn btn-small">IN I</button>
+            <button id="outBtn" class="btn btn-small">OUT O</button>
+            <button id="addBtn" class="btn btn-small btn-primary">追加 ⏎</button>
+            <span id="range" class="stats"></span>
+          </div>
         </div>
-        <div class="transport">
-          <button id="inBtn" class="btn">IN</button>
-          <button id="outBtn" class="btn">OUT</button>
-          <span id="range" class="stats"></span>
-          <button id="exportBtn" class="btn btn-primary">書き出し</button>
-          <span id="exportStatus"></span>
+        <div class="monitor-panel">
+          <div class="panel-title">PROGRAM <span id="programInfo" class="stats"></span></div>
+          <canvas id="program" width="1280" height="720"></canvas>
+          <div class="transport">
+            <button id="previewBtn" class="btn btn-small">プレビュー P</button>
+            <button id="exportBtn" class="btn btn-small btn-primary">書き出し E</button>
+            <span id="exportStatus" class="stats"></span>
+          </div>
         </div>
       </section>
       <section id="tiles" class="tiles"></section>
-      <section class="card">
-        <h2>Clip <span id="clipLabel"></span></h2>
-        <div id="clipStage" class="clip-stage"></div>
+      <section class="panel">
+        <div class="panel-title">
+          TIMELINE <span class="stats">ホイールで拡大縮小、ドラッグで移動、クリックで移動 · + / − で拡大縮小</span>
+        </div>
+        <canvas id="timeline" class="timeline"></canvas>
       </section>
+      <section class="lower">
+        <div class="panel">
+          <div class="panel-title">SEQUENCE</div>
+          <div id="sequence"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-title">GRAPHICS</div>
+          <div id="graphics" class="graphics-form"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-title">OUTPUT <span id="clipLabel" class="stats"></span></div>
+          <div id="clipStage" class="clip-stage"></div>
+        </div>
+      </section>
+      <dialog id="help">
+        <h3>キー操作</h3>
+        <table id="keys"></table>
+        <form method="dialog"><button class="btn">閉じる</button></form>
+      </dialog>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>
