@@ -1,0 +1,52 @@
+<!doctype html><meta charset="utf-8"><title>HTJ2K WASM decode bench</title>
+<style>body{font:13px system-ui;margin:16px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:3px 8px;text-align:right}canvas{border:1px solid #999;margin:4px}</style>
+<h3>HTJ2K WASM decode benchmark</h3><div id="status">running…</div><table id="t"></table><table id="p" style="margin-top:12px"></table><div id="imgs"></div>
+<script type="module">
+const status = document.getElementById("status");
+const bufs = {};
+for (const n of ["crowd_full", "crowd_proxy", "cam_full", "cam_proxy"]) {
+  const res = await fetch(`data/${n}.bin`);
+  if (res.ok) bufs[n] = await res.arrayBuffer();
+}
+const run = (w, msg) => new Promise((res, rej) => { w.onmessage = (e) => res(e.data); w.onerror = rej; w.postMessage({ ...msg, buf: bufs[msg.seq].slice(0) }); });
+const draw = (r, label) => {
+  const [w, h, cw] = r.dims; const c = document.createElement("canvas"); c.width = w; c.height = h; c.title = label;
+  const ctx = c.getContext("2d"), img = ctx.createImageData(w, h), Y = r.image, U = w * h, V = U + cw * h;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const yy = Y[y * w + x], u = Y[U + y * cw + (x >> 1)] - 128, v = Y[V + y * cw + (x >> 1)] - 128, i = (y * w + x) * 4;
+    img.data[i] = yy + 1.5748 * v; img.data[i + 1] = yy - 0.1873 * u - 0.4681 * v; img.data[i + 2] = yy + 1.8556 * u; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0); document.getElementById("imgs").append(c);
+};
+const cases = [
+  ["crowd_full", 0, "full 1920x1080"], ["crowd_full", 1, "full → 1/2"], ["crowd_full", 2, "full → 1/4"], ["crowd_full", 3, "full → 1/8"],
+  ["crowd_proxy", 0, "proxy 480x270"], ["crowd_proxy", 1, "proxy → 240x135"],
+  ["cam_full", 0, "camera full"], ["cam_proxy", 0, "camera proxy 480x270"],
+];
+const results = { single: [], parallel: [] };
+const t = document.getElementById("t");
+t.innerHTML = "<tr><th>case</th><th>variant</th><th>size</th><th>mean ms</th><th>p95 ms</th></tr>";
+const w1 = new Worker("worker.mjs", { type: "module" });
+for (const variant of ["simd", "scalar"]) for (const [seq, skip, label] of cases.filter(([seq]) => bufs[seq])) {
+  status.textContent = `${variant} ${seq} ${label}`;
+  const r = await run(w1, { variant, seq, skip, rounds: seq.includes("full") && skip === 0 ? 2 : 5, wantImage: variant === "simd" && (skip === 0 || seq === "crowd_full") && seq.startsWith("crowd") });
+  if (r.image) draw(r, label);
+  results.single.push({ seq, label, variant, w: r.dims[0], h: r.dims[1], mean: +r.mean.toFixed(2), p95: +r.p95.toFixed(2) });
+  t.insertAdjacentHTML("beforeend", `<tr><td style="text-align:left">${seq} ${label}</td><td>${variant}</td><td>${r.dims[0]}x${r.dims[1]}</td><td>${r.mean.toFixed(2)}</td><td>${r.p95.toFixed(2)}</td></tr>`);
+}
+w1.terminate();
+const p = document.getElementById("p");
+p.innerHTML = "<tr><th>parallel workers (simd)</th><th>case</th><th>aggregate frames/s</th></tr>";
+for (const [seq, skip, label] of [["crowd_full", 0, "full 1080p"], ["crowd_proxy", 0, "proxy 480x270"]]) for (const n of [1, 2, 4, 8]) {
+  status.textContent = `parallel ${n} ${label}`;
+  const ws = Array.from({ length: n }, () => new Worker("worker.mjs", { type: "module" }));
+  await Promise.all(ws.map((w) => run(w, { variant: "simd", seq, skip, rounds: 1 })));
+  const s = performance.now();
+  const rs = await Promise.all(ws.map((w) => run(w, { variant: "simd", seq, skip, rounds: seq === "crowd_full" ? 2 : 10 })));
+  const fps = rs.reduce((a, r) => a + r.frames, 0) / ((performance.now() - s) / 1000);
+  ws.forEach((w) => w.terminate());
+  results.parallel.push({ label, workers: n, fps: +fps.toFixed(1) });
+  p.insertAdjacentHTML("beforeend", `<tr><td>${n}</td><td style="text-align:left">${label}</td><td>${fps.toFixed(1)}</td></tr>`);
+}
+status.textContent = "done"; window.results = results;
+</script>

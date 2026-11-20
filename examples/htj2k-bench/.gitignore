@@ -1,0 +1,5 @@
+/build/
+/media/
+/web/decoder-*.mjs
+/web/decoder-*.wasm
+/web/data/
