@@ -26,7 +26,7 @@ Install GStreamer 1.20+ (`brew install gstreamer` on macOS; on Debian/Ubuntu ins
 
 ## Live ABR transcoding (`Transcoder`)
 
-Decodes the source once and encodes lower-resolution H.264 baseline renditions whose keyframes match the source PTS. The source may be any codec a GStreamer decoder takes (`Transcoder::new` builds the caps from its `VideoConfig`); H.264 and H.265 go through their parser first. Audio is not transcoded—forward audio `MediaEvent`s directly.
+Decodes the source once and encodes lower-resolution H.264 baseline renditions whose keyframes match the source PTS. The source may be any codec a GStreamer decoder takes (`Transcoder::new` builds the caps from its `VideoConfig`); H.264 and H.265 go through their parser first. `Transcoder::from_raw` takes planar 4:2:2 frames instead, for a caller that composites the picture itself. Audio is not transcoded—forward audio `MediaEvent`s directly.
 
 Try the bundled example on the MPEG-TS test fixture:
 

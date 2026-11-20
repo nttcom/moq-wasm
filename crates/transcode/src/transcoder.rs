@@ -6,10 +6,18 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
-use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, h264::ParameterSetTracker};
+use mediapack::{
+    MediaEvent, Timestamp, VideoConfig, VideoSample,
+    h264::ParameterSetTracker,
+    raw_video::{RawVideoFormat, RawVideoFrame},
+};
 use tokio::sync::mpsc;
 
-use crate::{buffer::video_buffer, caps::video_caps, ladder::Rendition};
+use crate::{
+    buffer::{raw_video_buffer, video_buffer},
+    caps::video_caps,
+    ladder::Rendition,
+};
 
 /// Renditions key only where the source does: the encoder's own keyframe
 /// interval is pushed out of reach and a key unit is requested for the frame
@@ -70,6 +78,23 @@ impl TranscodeInput {
             .map_err(|error| anyhow!("push sample into transcoder: {error:?}"))
     }
 
+    /// Pushes one frame into a transcoder made by `Transcoder::from_raw`;
+    /// the renditions key at the frames marked `is_keyframe`.
+    pub fn push_raw(&self, frame: &RawVideoFrame, is_keyframe: bool) -> Result<()> {
+        if is_keyframe {
+            for keyframe_times in &self.keyframe_times {
+                keyframe_times
+                    .lock()
+                    .expect("keyframe times lock")
+                    .insert(frame.pts.micros());
+            }
+        }
+        self.source
+            .push_buffer(raw_video_buffer(frame)?)
+            .map(|_| ())
+            .map_err(|error| anyhow!("push frame into transcoder: {error:?}"))
+    }
+
     pub fn finish(&self) -> Result<()> {
         self.source
             .end_of_stream()
@@ -83,6 +108,44 @@ impl Transcoder {
     /// they are decoded by whatever GStreamer decoder takes its caps. Fails on
     /// an empty ladder or a pipeline GStreamer cannot build.
     pub fn new(source: &VideoConfig, renditions: &[Rendition]) -> Result<Self> {
+        let parser = match source {
+            VideoConfig::Avc(_) => "h264parse ! ",
+            VideoConfig::Hevc(_) => "h265parse ! ",
+            VideoConfig::Vp8(_)
+            | VideoConfig::Vp9(_)
+            | VideoConfig::Av1(_)
+            | VideoConfig::Htj2k(_) => "",
+        };
+        Self::build(
+            &format!("caps=\"{}\" ! {parser}decodebin", video_caps(source)),
+            renditions,
+        )
+    }
+
+    /// A transcoder fed planar 8-bit 4:2:2 frames of `format` with
+    /// `TranscodeInput::push_raw`, at `framerate` frames per second. Fails
+    /// on a width GStreamer would pad (not a multiple of 8), an empty ladder
+    /// or a pipeline GStreamer cannot build.
+    pub fn from_raw(
+        format: RawVideoFormat,
+        framerate: u32,
+        renditions: &[Rendition],
+    ) -> Result<Self> {
+        ensure!(
+            format.width.is_multiple_of(8),
+            "a {}-pixel row would be padded in GStreamer's Y42B layout",
+            format.width
+        );
+        Self::build(
+            &format!(
+                "caps=\"video/x-raw,format=Y42B,width={},height={},framerate={framerate}/1\"",
+                format.width, format.height
+            ),
+            renditions,
+        )
+    }
+
+    fn build(source: &str, renditions: &[Rendition]) -> Result<Self> {
         ensure!(!renditions.is_empty(), "at least one rendition is required");
         gst::init()?;
         let pipeline = gst::parse::launch(&pipeline_description(source, renditions))
@@ -147,18 +210,12 @@ impl Drop for Transcoder {
     }
 }
 
-fn pipeline_description(source: &VideoConfig, renditions: &[Rendition]) -> String {
-    let parser = match source {
-        VideoConfig::Avc(_) => "h264parse ! ",
-        VideoConfig::Hevc(_) => "h265parse ! ",
-        VideoConfig::Vp8(_) | VideoConfig::Vp9(_) | VideoConfig::Av1(_) | VideoConfig::Htj2k(_) => {
-            ""
-        }
-    };
+/// `source` is the appsrc's caps and the elements that turn its buffers into
+/// raw video.
+fn pipeline_description(source: &str, renditions: &[Rendition]) -> String {
     let mut description = format!(
         "appsrc name=source is-live=true format=time block=true max-bytes={INPUT_QUEUE_BYTES} \
-         caps=\"{}\" ! {parser}decodebin ! videoconvert ! tee name=split ",
-        video_caps(source)
+         {source} ! videoconvert ! tee name=split "
     );
     for (index, rendition) in renditions.iter().enumerate() {
         description.push_str(&format!(
@@ -390,6 +447,66 @@ mod tests {
         assert_eq!(
             pts,
             samples.iter().map(|sample| sample.pts).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn encodes_raw_frames_keyed_where_marked() {
+        // Arrange
+        let format = RawVideoFormat::new(64, 32).unwrap();
+        let mut transcoder = Transcoder::from_raw(
+            format,
+            30,
+            &[Rendition {
+                name: "raw".into(),
+                width: 64,
+                height: 32,
+                bitrate_kbps: 100,
+            }],
+        )
+        .unwrap();
+        let input = transcoder.input();
+        let pts: Vec<Timestamp> = (0..6)
+            .map(|index| Timestamp::from_micros(index * 33_333))
+            .collect();
+
+        // Act
+        for (index, pts) in pts.iter().enumerate() {
+            let frame = RawVideoFrame {
+                format,
+                pts: *pts,
+                data: vec![(index * 40) as u8; format.frame_len()].into(),
+            };
+            input.push_raw(&frame, index % 3 == 0).unwrap();
+        }
+        input.finish().unwrap();
+        let mut keyframes = Vec::new();
+        let mut output_pts = Vec::new();
+        while let Some(output) = transcoder.next().await {
+            if let MediaEvent::Video(sample) = output.unwrap().event {
+                output_pts.push(sample.pts);
+                if sample.is_keyframe {
+                    keyframes.push(sample.pts);
+                }
+            }
+        }
+
+        // Assert
+        assert_eq!(output_pts, pts);
+        assert_eq!(keyframes, [pts[0], pts[3]]);
+    }
+
+    #[test]
+    fn rejects_a_raw_width_gstreamer_would_pad() {
+        // Act / Assert
+        let rendition = Rendition {
+            name: "raw".into(),
+            width: 60,
+            height: 32,
+            bitrate_kbps: 100,
+        };
+        assert!(
+            Transcoder::from_raw(RawVideoFormat::new(60, 32).unwrap(), 30, &[rendition]).is_err()
         );
     }
 
