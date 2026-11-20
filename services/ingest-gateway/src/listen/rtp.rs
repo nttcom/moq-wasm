@@ -1,3 +1,5 @@
+#[cfg(feature = "htj2k")]
+mod raw_video;
 mod receive_task;
 
 use std::{
@@ -29,8 +31,10 @@ const CHANNEL_CAPACITY: usize = 1_024;
 
 /// Receives the RTP session described by `sdp_path` and publishes it under
 /// `namespace`, one broadcast per run of datagrams from one sender: a gap of
-/// `IDLE_TIMEOUT` or a new SSRC starts the next. Fails when the SDP cannot
-/// be read, lists no stream `mediapack::rtp` carries, or a port cannot be bound.
+/// `IDLE_TIMEOUT` or a new SSRC starts the next. A session of uncompressed
+/// video is encoded to HTJ2K instead (see `raw_video`). Fails when the SDP
+/// cannot be read, lists no stream `mediapack::rtp` carries, or a port cannot
+/// be bound.
 pub async fn run_rtp_listener(
     sdp_path: PathBuf,
     namespace: Vec<String>,
@@ -41,6 +45,13 @@ pub async fn run_rtp_listener(
         .with_context(|| format!("read SDP {}", sdp_path.display()))?;
     let description = SessionDescription::parse(&text)
         .with_context(|| format!("parse SDP {}", sdp_path.display()))?;
+    if description
+        .media
+        .iter()
+        .any(|media| matches!(media.codec, Codec::RawVideo(_)))
+    {
+        return run_raw_video_session(description, namespace, options).await;
+    }
     rtp::Demuxer::new(&description)?;
     let (packet_sender, mut packet_receiver) = mpsc::channel(CHANNEL_CAPACITY);
     let mut receive_tasks = JoinSet::new();
@@ -49,7 +60,12 @@ pub async fn run_rtp_listener(
             tracing::warn!(%encoding, port = media.port, "RTP stream is not bridged");
             continue;
         }
-        let socket = bind(media.port, description.destination_of(media)).await?;
+        let socket = bind(
+            media.port,
+            description.destination_of(media),
+            UDP_RECEIVE_BUFFER,
+        )
+        .await?;
         tracing::info!(port = media.port, kind = ?media.kind, "RTP listener started");
         receive_tasks.spawn(receive_datagrams(socket, packet_sender.clone()));
     }
@@ -139,15 +155,35 @@ async fn publish(
     Ok(restarted_sender)
 }
 
+#[cfg(feature = "htj2k")]
+async fn run_raw_video_session(
+    description: SessionDescription,
+    namespace: Vec<String>,
+    options: IngestOptions,
+) -> Result<()> {
+    raw_video::run_raw_video_session(description, namespace, options).await
+}
+
+#[cfg(not(feature = "htj2k"))]
+async fn run_raw_video_session(
+    _description: SessionDescription,
+    _namespace: Vec<String>,
+    _options: IngestOptions,
+) -> Result<()> {
+    anyhow::bail!("uncompressed RTP video needs ingest-gateway built with the htj2k feature")
+}
+
 /// Binds the port on every interface and joins `destination` when it is a
 /// multicast group.
-async fn bind(port: u16, destination: Option<IpAddr>) -> Result<UdpSocket> {
+async fn bind(port: u16, destination: Option<IpAddr>, receive_buffer: usize) -> Result<UdpSocket> {
     let (domain, unspecified) = match destination {
         Some(IpAddr::V6(_)) => (Domain::IPV6, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         _ => (Domain::IPV4, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
     };
     let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_recv_buffer_size(UDP_RECEIVE_BUFFER)?;
+    socket
+        .set_recv_buffer_size(receive_buffer)
+        .with_context(|| format!("set a {receive_buffer}-byte UDP receive buffer"))?;
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
     socket
@@ -178,7 +214,7 @@ mod tests {
     #[tokio::test]
     async fn binds_an_ephemeral_port_with_a_large_receive_buffer() {
         // Act
-        let socket = bind(0, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)))
+        let socket = bind(0, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), UDP_RECEIVE_BUFFER)
             .await
             .unwrap();
 

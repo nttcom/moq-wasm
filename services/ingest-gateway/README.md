@@ -49,10 +49,30 @@ All commands publish to `anon/live/test`:
 
 Big Buck Bunny (263 MiB) downloads to `assets/bbb/` on first use ((c) 2008 Blender Foundation | www.bigbuckbunny.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
+### Uncompressed video (`--features htj2k`)
+
+With OpenJPH 0.33 or later installed, the RTP input also takes uncompressed 8-bit YCbCr 4:2:2 video (RFC 4175, the payload of SMPTE ST 2110-20) and encodes it to HTJ2K. Each `raw/90000` section of the SDP becomes the broadcast `<--rtp-namespace>/cam<N>`, with a full-size track `full` and a quarter-size proxy `proxy`:
+
+```sdp
+v=0
+c=IN IP4 127.0.0.1
+m=video 5004 RTP/AVP 96
+a=rtpmap:96 raw/90000
+a=fmtp:96 sampling=YCbCr-4:2:2; width=1920; height=1080; depth=8; colorimetry=BT709-2
+```
+
+A 1080p frame is 4 MB, so the ingest asks for a 32 MiB socket buffer; raise `kern.ipc.maxsockbuf` (macOS) or `net.core.rmem_max` (Linux) if binding fails. GStreamer sends a raw planar 4:2:2 file, such as the one `examples/htj2k-bench/scripts/prepare-media.sh` writes, to that SDP in a loop:
+
+```shell
+gst-launch-1.0 multifilesrc location=examples/htj2k-bench/media/crowd.yuv loop=true ! \
+  rawvideoparse width=1920 height=1080 format=y42b framerate=30/1 ! videoconvert ! \
+  video/x-raw,format=UYVY ! rtpvrawpay mtu=8900 ! udpsink host=127.0.0.1 port=5004
+```
+
 ### Behaviour
 
 - On MPEG-TS or RTP packet loss, frames drop until the next keyframe (logged at `WARN`).
-- An RTP stream ends after 5 s without a datagram or on SSRC change.
+- An RTP stream ends after 5 s without a datagram or on SSRC change. An uncompressed video stream ends only on the 5 s, and drops a frame that lost a packet.
 - `RUST_LOG=info,broadcast::delivery=debug make ingest-gateway` logs one line per sample as it enters the publisher and as it is sent to the relay, which Live Viewer's delivery check compares.
 
 For all CLI flags, run `cargo run -p ingest-gateway -- listen --help`.

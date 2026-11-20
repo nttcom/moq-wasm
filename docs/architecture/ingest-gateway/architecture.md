@@ -49,6 +49,12 @@ Each input (`rtmp`, `srt`, `rtp`) runs only when its CLI flag (`--rtmp-addr`, `-
 - **Stream lifecycle**: Starts on the first datagram and ends after 5 s of silence or when a datagram arrives with a new SSRC (a restarted sender picks new sequence numbers and timestamps). Either condition closes the current `Broadcast` and opens a fresh one under the same namespace.
 - **Reordering & loss**: Reorders packets per stream and declares a gap after 200 ms of newer packets. Damaged frames drop until the next keyframe (logged at `WARN`).
 
+### Uncompressed Video (`htj2k` feature)
+- **Separate path**: An SDP with `raw/90000` sections (RFC 4175) goes to `rtp::raw_video` instead of the demuxer, since its frames are not `MediaEvent`s. Each section has its own socket, `RawVideoDepacketizer` and broadcast, `<namespace>/cam<N>`, so each camera ends and restarts on its own.
+- **`full` and `proxy`**: Every frame is encoded twice with `transcode::htj2k`, at full size and scaled down by 4. The proxy is a `RenditionTrack` keyframed on the same frames, so both tracks share group ids and a frame has the same location on each, which an editor needs to cut on the proxy and render from the full track. Neither has a CMAF sibling. Every frame decodes on its own, but a group starts only every second, since the media timeline gains a record per group.
+- **Encoding**: A 1080p HTJ2K encode takes about 70 ms on one core, so `EncodePipeline` encodes on three blocking threads, each with its own encoders, and returns the frames in arrival order: a frame goes to the workers in turn, and the order of the workers that took one is how the results are read back. A frame whose worker is still busy is dropped with a warning rather than queued, so the delay stays bounded.
+- **32 MiB receive buffer**: A 1080p 4:2:2 frame is 4 MB sent as one burst.
+
 ### Namespaces
 All defaults stay under `anon/**` because relays admit tokenless publishers only there:
 

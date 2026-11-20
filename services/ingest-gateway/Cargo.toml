@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "Bridges RTMP/SRT/RTP pushes and ONVIF cameras into MSF broadcasts over MoQT"
 
+[features]
+htj2k = ["transcode/htj2k"]
+
 [dependencies]
 anyhow = { workspace = true }
 base64 = { workspace = true }
