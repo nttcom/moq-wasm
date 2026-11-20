@@ -65,18 +65,9 @@
         </div>
 
         <div class="monitor-panel" id="programPanel">
-          <div class="panel-title">
-            <div class="tabs" role="tablist">
-              <button id="previewTab" class="tab" role="tab" aria-selected="true">PREVIEW</button>
-              <button id="airTab" class="tab" role="tab" aria-selected="false">ON AIR</button>
-            </div>
-            <span id="programInfo" class="timecode"></span>
-            <span id="clipLabel" class="stats"></span>
-          </div>
+          <div class="panel-title">PREVIEW <span id="programInfo" class="timecode"></span></div>
           <div class="monitor-frame">
             <canvas id="program" width="1280" height="720"></canvas>
-            <div id="clipStage" class="clip-stage" hidden></div>
-            <div class="hud"><span id="airTally" class="tally" hidden>ON AIR</span></div>
           </div>
           <div id="programBar" class="program-bar" title="クリックでその位置から再生">
             <div id="programProgress"></div>
@@ -84,9 +75,20 @@
           <div class="transport">
             <button id="previewBtn" class="btn" aria-pressed="false">プレビュー <kbd>P</kbd></button>
             <label class="inline"><input id="safeArea" type="checkbox" /> セーフエリア</label>
-            <span class="spacer"></span>
+          </div>
+        </div>
+
+        <div class="monitor-panel" id="airPanel">
+          <div class="panel-title">ON AIR <span id="clipLabel" class="stats"></span></div>
+          <div class="monitor-frame">
+            <div id="clipStage" class="clip-stage"></div>
+            <div id="airIdle" class="air-idle">送出待機中</div>
+            <div class="hud"><span id="airTally" class="tally" hidden>ON AIR</span></div>
+          </div>
+          <div class="transport">
             <div id="exportProgress" class="export-progress" hidden><div></div></div>
             <span id="exportStatus" class="stats"></span>
+            <span class="spacer"></span>
             <button id="replayBtn" class="btn" hidden>もう一度流す <kbd>⇧R</kbd></button>
             <button id="exportBtn" class="btn btn-onair">書き出し・送出 <kbd>⇧E</kbd></button>
           </div>

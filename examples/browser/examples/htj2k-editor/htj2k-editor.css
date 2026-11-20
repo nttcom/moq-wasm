@@ -170,7 +170,7 @@ body.editor::before {
 /* ---------- monitors ---------- */
 .monitors {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1.25fr 1fr 1fr;
   gap: 8px;
   min-height: 0;
 }
@@ -221,8 +221,19 @@ body.editor::before {
 #sourcePanel.zoom-drawing canvas {
   cursor: crosshair;
 }
-#programPanel.on-air .clip-stage {
+#airPanel.on-air .clip-stage {
   border-color: var(--tally-live);
+}
+.air-idle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font: bold 13px var(--font-mono);
+  letter-spacing: 0.15em;
+  pointer-events: none;
 }
 .hud {
   position: absolute;
@@ -284,30 +295,6 @@ body.editor::before {
 .delay {
   font: 12px var(--font-mono);
   color: var(--tally-play);
-}
-.tabs {
-  display: flex;
-  gap: 2px;
-}
-.editor button.tab {
-  min-height: 22px;
-  padding: 0 10px;
-  font: bold 11px var(--font-sans);
-  letter-spacing: 0.1em;
-  background: transparent;
-  color: var(--text-muted);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-.editor button.tab[aria-selected='true'] {
-  color: var(--text);
-  background: var(--surface-raised);
-  border-color: var(--border-strong);
-}
-.editor button#airTab[aria-selected='true'] {
-  color: #fff;
-  background: #6d1220;
-  border-color: var(--tally-live);
 }
 .transport {
   display: flex;

@@ -223,8 +223,6 @@ function bindButtons(): void {
   on('previewBtn', () => void previewToggle())
   on('exportBtn', () => void exportProgram())
   on('replayBtn', () => void replayClip())
-  on('previewTab', () => showTab('preview'))
-  on('airTab', () => showTab('air'))
   on('helpBtn', () => toggleHelp())
   element<HTMLInputElement>('safeArea').addEventListener('change', (event) => {
     program.safeArea = (event.target as HTMLInputElement).checked
@@ -234,7 +232,6 @@ function bindButtons(): void {
   element<HTMLElement>('programBar').addEventListener('click', (event: MouseEvent) => {
     const bar = event.currentTarget as HTMLElement
     const box = bar.getBoundingClientRect()
-    showTab('preview')
     void program.seek(sequence.segments, (event.clientX - box.left) / box.width)
   })
   element<HTMLElement>('keys').replaceChildren(
@@ -461,16 +458,7 @@ async function previewToggle(): Promise<void> {
     toast('シーケンスが空です')
     return
   }
-  showTab('preview')
   await program.toggle(sequence.segments)
-}
-
-function showTab(tab: 'preview' | 'air'): void {
-  element<HTMLElement>('previewTab').setAttribute('aria-selected', String(tab === 'preview'))
-  element<HTMLElement>('airTab').setAttribute('aria-selected', String(tab === 'air'))
-  element<HTMLElement>('program').hidden = tab !== 'preview'
-  element<HTMLElement>('clipStage').hidden = tab !== 'air'
-  element<HTMLElement>('programBar').hidden = tab !== 'preview'
 }
 
 async function exportProgram(): Promise<void> {
@@ -553,7 +541,6 @@ async function followClip(base: string, clip: { id: number; namespace: string },
     }
     if (state.state === 'ready' && !started && session) {
       started = true
-      showTab('air')
       await clipPlayer.stop()
       await clipPlayer.start(session, clip.namespace.split('/'))
     }
@@ -858,7 +845,8 @@ function renderState(): void {
         : `  ${duration(markOut - markIn)}`
       : '')
   const air = airing !== undefined
-  element<HTMLElement>('programPanel').classList.toggle('on-air', air)
+  element<HTMLElement>('airPanel').classList.toggle('on-air', air)
+  element<HTMLElement>('airIdle').hidden = air || lastClip !== undefined
   element<HTMLElement>('airTally').hidden = !air
   element<HTMLButtonElement>('exportBtn').disabled = exporting
   element<HTMLButtonElement>('replayBtn').disabled = exporting
