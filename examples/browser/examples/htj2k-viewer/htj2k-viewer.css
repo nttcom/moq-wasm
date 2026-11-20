@@ -1,0 +1,35 @@
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.monitor {
+  width: 100%;
+  max-width: 960px;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+.tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.tile {
+  cursor: pointer;
+}
+.tile canvas {
+  width: 480px;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 3px solid transparent;
+}
+.tile.selected canvas {
+  border-color: var(--color-primary, #0a8);
+}
+.stats {
+  font:
+    12px ui-monospace,
+    monospace;
+  color: var(--color-text-muted, #666);
+}

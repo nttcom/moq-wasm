@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HTJ2K Viewer · MoQT Playground</title>
+    <link rel="stylesheet" href="../../utils/theme.css" />
+    <link rel="stylesheet" href="../../utils/components.css" />
+    <link rel="stylesheet" href="./htj2k-viewer.css" />
+  </head>
+  <body data-title="HTJ2K Viewer">
+    <main class="page">
+      <section class="card controls">
+        <label>Relay <input id="url" value="https://127.0.0.1:14433" size="32" /></label>
+        <label>Cameras <input id="namespaces" value="anon/rtp/live/cam1, anon/rtp/live/cam2" size="48" /></label>
+        <button id="startBtn" class="btn btn-primary">開始</button>
+        <span id="status"></span>
+      </section>
+      <section class="card">
+        <h2>Monitor <span id="monitorLabel"></span></h2>
+        <canvas id="monitor" class="monitor" width="1920" height="1080"></canvas>
+        <div id="monitorStats" class="stats"></div>
+      </section>
+      <section id="tiles" class="tiles"></section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

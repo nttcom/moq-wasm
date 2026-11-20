@@ -81,3 +81,6 @@ cargo-flamegraph.trace/*
 !crates/mediapack/fixtures/*.mp4
 !examples/browser/public/icons.svg
 /recordings/
+
+# OpenJPH decoder copied from examples/htj2k-bench for the HTJ2K viewer
+examples/browser/public/htj2k/
