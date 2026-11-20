@@ -3,12 +3,21 @@ name = "transcode"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# HTJ2K encoding and decoding over the system OpenJPH.
+htj2k = ["dep:bytes", "dep:cc", "dep:pkg-config"]
+
 [dependencies]
 anyhow = { workspace = true }
+bytes = { workspace = true, optional = true }
 gstreamer = { workspace = true }
 gstreamer-app = { workspace = true }
 mediapack = { path = "../mediapack" }
 tokio = { workspace = true, features = ["sync"] }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+pkg-config = { version = "0.3", optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

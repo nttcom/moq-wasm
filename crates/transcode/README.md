@@ -78,6 +78,10 @@ let mut compositor = Compositor::start(inputs, output_path)?;
 compositor.finished().await?; // dropping `compositor` cancels the job
 ```
 
+## HTJ2K (`htj2k` feature)
+
+`transcode::htj2k` encodes planar 4:2:2 frames into HTJ2K codestreams with the system OpenJPH 0.33 or later, found through pkg-config (`brew install openjph`).
+
 ## Key caveats
 
 - **Codecs**: `Transcoder` accepts H.264 Annex-B only (`x264enc tune=zerolatency speed-preset=veryfast`). `Compositor` accepts H.264, H.265, VP8, VP9, AV1 video (including mid-stream resolution changes) and AAC, Opus, A-law, MP3 audio.

@@ -1,0 +1,33 @@
+# `transcode` Architecture
+
+## Status
+Living document. Update this file in the same change whenever the HTJ2K
+codec's boundary or the codestream it writes changes.
+
+## Scope
+`crates/transcode` re-encodes `mediapack` media events with GStreamer
+(see [gstreamer.md](gstreamer.md)). Its `htj2k` module, behind the feature of
+the same name, links the system OpenJPH (see [openjph.md](openjph.md)), so
+only the builds that enable it need OpenJPH.
+
+## HTJ2K
+`transcode::htj2k` encodes planar 8-bit YCbCr 4:2:2 frames
+(`mediapack::raw_video::RawVideoFrame`) into HTJ2K codestreams for
+`ingest-gateway`. It holds no media timing or track logic: one frame in, one
+codestream out.
+
+### Encoder boundary
+`Htj2kEncoder` owns one OpenJPH encoder behind the C shim in
+`shim/htj2k/`, which catches OpenJPH's C++ exceptions and returns their message, so no exception
+crosses into Rust. The encoder is `Send` but not `Sync`: a caller that
+encodes frames in parallel runs one encoder per thread. Each call builds a
+new OpenJPH codestream and returns a copy of its bytes, so a codestream
+never refers to the encoder's buffer after the call.
+
+### Codestream layout
+Every codestream has one tile, RPCL progression, 64x64 code blocks, the
+irreversible 9/7 wavelet with the configured quantization step, no colour
+transform (the samples are already YCbCr), one tile-part per resolution and
+a TLM marker. A tile-part per resolution makes the first `k` tile-parts a
+codestream of the `k`-th resolution, which a decoder reads by skipping the
+levels above it.

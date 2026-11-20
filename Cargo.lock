@@ -4837,9 +4837,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "cc",
  "gstreamer",
  "gstreamer-app",
  "mediapack",
+ "pkg-config",
  "tokio",
 ]
 

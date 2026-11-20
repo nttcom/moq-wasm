@@ -1,5 +1,7 @@
 mod buffer;
 pub mod compositor;
+#[cfg(feature = "htj2k")]
+pub mod htj2k;
 pub mod ladder;
 #[cfg(test)]
 mod test_support;
