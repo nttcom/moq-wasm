@@ -1,45 +1,102 @@
 import { FRAME_MS } from './camera'
 import type { DecoderPool } from './decoder'
-import { type Graphics, OUTPUT_HEIGHT, OUTPUT_WIDTH, drawGraphics } from './graphics'
+import { type Graphics, OUTPUT_HEIGHT, OUTPUT_WIDTH, drawGraphics, drawSafeArea } from './graphics'
 import { type Rect, type Segment, TRANSITION_FRAMES, WHOLE, segmentZoom } from './sequence'
 
 /// One layer of an output frame: a source frame, its crop and its opacity.
 type Layer = { payload: Uint8Array; crop: Rect; alpha: number }
-/// An output frame: the layers drawn in order, then a white flash.
-type OutputFrame = { layers: Layer[]; flash: number }
+/// An output frame: the layers drawn in order, then a white flash, and the
+/// segment it belongs to.
+type OutputFrame = { layers: Layer[]; flash: number; segment: number }
 const LOOKAHEAD = 8
 
+export type ProgramState = 'idle' | 'loading' | 'playing' | 'paused'
+
 /// Plays the sequence from the proxies with its speeds, zooms, transitions
-/// and graphics, as clip-export composites it from the full tracks.
+/// and graphics, as clip-export composites it from the full tracks. It can
+/// pause and resume from any frame, and keeps the last frame on screen so
+/// the graphics can be judged against the picture.
 export class ProgramPlayer {
   private readonly context: CanvasRenderingContext2D
   private run = 0
-  playing = false
+  private frames: OutputFrame[] = []
+  private index = 0
+  private last: { frame: OutputFrame; bitmaps: (ImageBitmap | undefined)[] } | undefined
+  state: ProgramState = 'idle'
+  safeArea = false
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly decoders: DecoderPool,
     private readonly graphics: () => Graphics,
-    private readonly onProgress: (text: string) => void
+    /// Called with each frame shown: its index, the frame count, and the
+    /// index of its segment, or `undefined` with no frame.
+    private readonly onProgress: (index: number, total: number, segment: number | undefined) => void,
+    /// Segment boundaries, in output frames, of the planned program.
+    private readonly onPlan: (boundaries: number[], total: number) => void
   ) {
     this.context = canvas.getContext('2d')!
-    this.clear()
+    this.redraw()
   }
 
-  stop(): void {
-    this.run += 1
-    this.playing = false
-  }
-
-  async play(segments: Segment[]): Promise<void> {
+  /// Plans the sequence and plays it from `fromFrame`.
+  async play(segments: Segment[], fromFrame = 0): Promise<void> {
     const run = ++this.run
-    this.playing = true
-    this.onProgress('読み込み中…')
+    this.state = 'loading'
+    this.onProgress(0, 0, undefined)
     const sources = await Promise.all(segments.map((segment) => proxyFrames(segment)))
     if (run !== this.run) {
       return
     }
-    const frames = plan(segments, sources)
+    this.frames = plan(segments, sources)
+    const boundaries = this.frames.flatMap((frame, index) =>
+      index > 0 && frame.segment !== this.frames[index - 1].segment ? [index] : []
+    )
+    this.onPlan(boundaries, this.frames.length)
+    this.index = Math.min(fromFrame, Math.max(this.frames.length - 1, 0))
+    await this.loop(run)
+  }
+
+  /// Pauses, or resumes where it paused.
+  async toggle(segments: Segment[]): Promise<void> {
+    if (this.state === 'playing' || this.state === 'loading') {
+      this.run += 1
+      this.state = 'paused'
+      this.onProgress(this.index, this.frames.length, this.frames[this.index]?.segment)
+      return
+    }
+    if (this.state === 'paused' && this.frames.length) {
+      await this.loop(++this.run)
+      return
+    }
+    await this.play(segments)
+  }
+
+  /// Plays from a fraction of the planned program.
+  async seek(segments: Segment[], fraction: number): Promise<void> {
+    const total = this.frames.length
+    await this.play(segments, Math.round(fraction * Math.max(total - 1, 0)))
+  }
+
+  stop(): void {
+    this.run += 1
+    this.state = 'idle'
+    this.onProgress(0, this.frames.length, undefined)
+  }
+
+  /// Draws the last frame shown, or black, with the graphics over it.
+  redraw(): void {
+    if (this.last) {
+      this.draw(this.last.frame, this.last.bitmaps)
+    } else {
+      this.context.fillStyle = '#000'
+      this.context.fillRect(0, 0, this.canvas.width, this.canvas.height)
+      this.drawOverlay()
+    }
+  }
+
+  private async loop(run: number): Promise<void> {
+    const frames = this.frames
     const decoded = new Map<Uint8Array, Promise<ImageBitmap | undefined>>()
     const decode = (payload: Uint8Array) => {
       let bitmap = decoded.get(payload)
@@ -49,41 +106,38 @@ export class ProgramPlayer {
       }
       return bitmap
     }
+    this.state = 'playing'
     let next = performance.now()
-    for (let index = 0; index < frames.length; index++) {
-      for (const ahead of frames.slice(index, index + LOOKAHEAD)) {
+    for (; this.index < frames.length; this.index++) {
+      for (const ahead of frames.slice(this.index, this.index + LOOKAHEAD)) {
         ahead.layers.forEach((layer) => void decode(layer.payload))
       }
-      const frame = frames[index]
+      const frame = frames[this.index]
       const bitmaps = await Promise.all(frame.layers.map((layer) => decode(layer.payload)))
       if (run !== this.run) {
         return
       }
+      this.last?.bitmaps.forEach((bitmap) => bitmap && !bitmaps.includes(bitmap) && bitmap.close())
+      this.last = { frame, bitmaps }
       this.draw(frame, bitmaps)
-      this.onProgress(`${(index / 30).toFixed(1)} / ${(frames.length / 30).toFixed(1)} 秒`)
+      this.onProgress(this.index, frames.length, frame.segment)
       next += FRAME_MS
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - performance.now())))
-      // Free the frames no later output frame shows.
+      // Drop the frames no later output frame shows; the shown one stays for redraws.
       const keep = new Set(
-        frames.slice(index + 1, index + 1 + LOOKAHEAD).flatMap((ahead) => ahead.layers.map((layer) => layer.payload))
+        frames
+          .slice(this.index, this.index + 1 + LOOKAHEAD)
+          .flatMap((ahead) => ahead.layers.map((layer) => layer.payload))
       )
-      for (const [payload, bitmap] of decoded) {
-        if (!keep.has(payload) && !frames[index].layers.some((layer) => layer.payload === payload)) {
+      for (const payload of decoded.keys()) {
+        if (!keep.has(payload)) {
           decoded.delete(payload)
-          void bitmap.then((done) => done?.close())
         }
       }
     }
-    this.playing = false
-    this.onProgress('再生終了')
-  }
-
-  /// Draws only the graphics, over black, while nothing plays.
-  clear(): void {
-    const context = this.context
-    context.fillStyle = '#000'
-    context.fillRect(0, 0, this.canvas.width, this.canvas.height)
-    this.drawGraphics()
+    this.index = Math.max(frames.length - 1, 0)
+    this.state = 'paused'
+    this.onProgress(this.index, frames.length, undefined)
   }
 
   private draw(frame: OutputFrame, bitmaps: (ImageBitmap | undefined)[]): void {
@@ -117,14 +171,17 @@ export class ProgramPlayer {
       context.fillRect(0, 0, width, height)
     }
     context.globalAlpha = 1
-    this.drawGraphics()
+    this.drawOverlay()
   }
 
-  private drawGraphics(): void {
+  private drawOverlay(): void {
     const context = this.context
     context.save()
     context.scale(this.canvas.width / OUTPUT_WIDTH, this.canvas.height / OUTPUT_HEIGHT)
     drawGraphics(context, this.graphics())
+    if (this.safeArea) {
+      drawSafeArea(context)
+    }
     context.restore()
   }
 }
@@ -168,6 +225,9 @@ function plan(segments: Segment[], sources: Uint8Array[][]): OutputFrame[] {
   let held: OutputFrame[] = []
   segments.forEach((segment, index) => {
     const length = lengths[index]
+    if (length === 0) {
+      return
+    }
     const entering = transition(index)
     const leaving = transition(index + 1)
     const zoom = segmentZoom(segment)
@@ -182,7 +242,7 @@ function plan(segments: Segment[], sources: Uint8Array[][]): OutputFrame[] {
       if (frame >= length - leaving.flash) {
         flash = (frame - (length - leaving.flash) + 1) / (leaving.flash + 1)
       }
-      const current: OutputFrame = { layers: [{ payload: source, crop, alpha: 1 }], flash }
+      const current: OutputFrame = { layers: [{ payload: source, crop, alpha: 1 }], flash, segment: index }
       if (leaving.crossfade > 0 && frame >= length - leaving.crossfade) {
         held.push(current)
         continue
@@ -190,7 +250,11 @@ function plan(segments: Segment[], sources: Uint8Array[][]): OutputFrame[] {
       const previous = frame < entering.crossfade ? held.shift() : undefined
       if (previous) {
         const weight = (frame + 1) / (entering.crossfade + 1)
-        output.push({ layers: [...previous.layers, { ...current.layers[0], alpha: weight }], flash: current.flash })
+        output.push({
+          layers: [...previous.layers, { ...current.layers[0], alpha: weight }],
+          flash: current.flash,
+          segment: index
+        })
       } else {
         output.push(current)
       }

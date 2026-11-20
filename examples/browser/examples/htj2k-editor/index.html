@@ -10,68 +10,109 @@
   </head>
   <body data-title="HTJ2K Editor" class="editor">
     <main class="editor-page">
-      <section class="bar">
-        <label>Relay <input id="url" value="https://127.0.0.1:14433" size="24" /></label>
-        <label
-          >Cameras
-          <input
-            id="namespaces"
-            value="anon/rtp/live"
-            size="18"
-            title="カメラの名前空間の親。その下に出たカメラを自動で並べる"
-        /></label>
-        <label>Export <input id="exportUrl" value="http://127.0.0.1:8090" size="20" /></label>
-        <button id="startBtn" class="btn btn-primary">接続</button>
-        <span id="status" class="stats"></span>
-        <button id="helpBtn" class="btn btn-small">キー操作 (?)</button>
-      </section>
+      <header class="bar">
+        <strong class="brand">HTJ2K REPLAY</strong>
+        <span id="status" class="status-pill">未接続</span>
+        <span id="clock" class="timecode"></span>
+        <details id="settings" class="settings" open>
+          <summary>接続設定</summary>
+          <label>Relay <input id="url" value="https://127.0.0.1:14433" size="24" /></label>
+          <label
+            >Cameras
+            <input
+              id="namespaces"
+              value="anon/rtp/live"
+              size="16"
+              title="カメラの名前空間の親。その下に出たカメラを自動で並べる"
+          /></label>
+          <label>Export <input id="exportUrl" value="http://127.0.0.1:8090" size="20" /></label>
+          <button id="startBtn" class="btn btn-primary">接続</button>
+        </details>
+        <span class="spacer"></span>
+        <button id="helpBtn" class="btn" aria-label="キー操作の一覧">キー操作 <kbd>?</kbd></button>
+      </header>
+
       <section class="monitors">
-        <div class="monitor-panel">
-          <div class="panel-title">SOURCE <span id="sourceInfo" class="stats"></span></div>
-          <canvas id="source" width="1280" height="720"></canvas>
+        <div class="monitor-panel" id="sourcePanel">
+          <div class="panel-title">
+            SOURCE <span id="sourceTimecode" class="timecode"></span>
+            <span id="sourceDelay" class="delay"></span>
+          </div>
+          <div class="monitor-frame">
+            <canvas id="source" width="1280" height="720"></canvas>
+            <div class="hud">
+              <span id="sourceTally" class="tally"></span>
+              <span id="sourceQuality" class="pill"></span>
+              <span id="sourceZoom" class="pill"></span>
+            </div>
+            <div id="zoomHint" class="hint" hidden>ドラッグで拡大範囲を指定（Esc で取り消し）</div>
+          </div>
           <div class="transport">
-            <button id="liveBtn" class="btn btn-small">LIVE ⇧L</button>
-            <button id="backBtn" class="btn btn-small">◀◀ J</button>
-            <button id="playBtn" class="btn btn-small">▶ / ❚❚ Space</button>
-            <button id="zoomBtn" class="btn btn-small">拡大範囲 Z</button>
-            <button id="inBtn" class="btn btn-small">IN I</button>
-            <button id="outBtn" class="btn btn-small">OUT O</button>
-            <button id="addBtn" class="btn btn-small btn-primary">追加 ⏎</button>
-            <span id="range" class="stats"></span>
+            <button id="liveBtn" class="btn btn-live" aria-pressed="false">LIVE <kbd>⇧L</kbd></button>
+            <button id="backBtn" class="btn" title="5 秒戻って再生">−5s <kbd>B</kbd></button>
+            <button id="reverseBtn" class="btn" title="逆再生（連打で 2x / 4x）">◀ <kbd>J</kbd></button>
+            <button id="stopBtn" class="btn" title="停止">❚❚ <kbd>K</kbd></button>
+            <button id="forwardBtn" class="btn" title="再生（連打で 2x / 4x）">▶ <kbd>L</kbd></button>
+            <button id="zoomBtn" class="btn" aria-pressed="false" title="拡大表示の切り替え（⇧Z で描き直し）">
+              拡大 <kbd>Z</kbd>
+            </button>
+            <span class="divider"></span>
+            <button id="inBtn" class="btn btn-mark">IN <kbd>I</kbd></button>
+            <button id="outBtn" class="btn btn-mark">OUT <kbd>O</kbd></button>
+            <button id="addBtn" class="btn btn-primary">追加 <kbd>⏎</kbd></button>
+            <span id="range" class="timecode range"></span>
           </div>
         </div>
-        <div class="monitor-panel">
-          <div class="panel-title">PROGRAM <span id="programInfo" class="stats"></span></div>
-          <canvas id="program" width="1280" height="720"></canvas>
+
+        <div class="monitor-panel" id="programPanel">
+          <div class="panel-title">
+            <div class="tabs" role="tablist">
+              <button id="previewTab" class="tab" role="tab" aria-selected="true">PREVIEW</button>
+              <button id="airTab" class="tab" role="tab" aria-selected="false">ON AIR</button>
+            </div>
+            <span id="programInfo" class="timecode"></span>
+            <span id="clipLabel" class="stats"></span>
+          </div>
+          <div class="monitor-frame">
+            <canvas id="program" width="1280" height="720"></canvas>
+            <div id="clipStage" class="clip-stage" hidden></div>
+            <div class="hud"><span id="airTally" class="tally" hidden>ON AIR</span></div>
+          </div>
+          <div id="programBar" class="program-bar" title="クリックでその位置から再生">
+            <div id="programProgress"></div>
+          </div>
           <div class="transport">
-            <button id="previewBtn" class="btn btn-small">プレビュー P</button>
-            <button id="exportBtn" class="btn btn-small btn-primary">書き出し E</button>
+            <button id="previewBtn" class="btn" aria-pressed="false">プレビュー <kbd>P</kbd></button>
+            <label class="inline"><input id="safeArea" type="checkbox" /> セーフエリア</label>
+            <span class="spacer"></span>
+            <div id="exportProgress" class="export-progress" hidden><div></div></div>
             <span id="exportStatus" class="stats"></span>
-            <button id="replayBtn" class="btn btn-small" hidden>もう一度流す</button>
+            <button id="replayBtn" class="btn" hidden>もう一度流す <kbd>⇧R</kbd></button>
+            <button id="exportBtn" class="btn btn-onair">書き出し・送出 <kbd>⇧E</kbd></button>
           </div>
         </div>
       </section>
+
       <section id="tiles" class="tiles"></section>
-      <section class="panel">
-        <div class="panel-title">
-          TIMELINE <span class="stats">ホイールで拡大縮小、ドラッグで移動、クリックで移動 · + / − で拡大縮小</span>
-        </div>
+
+      <section class="panel timeline-panel">
         <canvas id="timeline" class="timeline"></canvas>
       </section>
+
       <section class="lower">
         <div class="panel">
-          <div class="panel-title">SEQUENCE</div>
-          <div id="sequence"></div>
+          <div class="panel-title">
+            SEQUENCE <span class="stats">↑↓ 選択 · ⇧↑↓ 並べ替え · U 範囲を更新 · ⌘Z 元に戻す</span>
+          </div>
+          <div id="sequence" class="sequence"></div>
         </div>
         <div class="panel">
           <div class="panel-title">GRAPHICS</div>
           <div id="graphics" class="graphics-form"></div>
         </div>
-        <div class="panel">
-          <div class="panel-title">OUTPUT <span id="clipLabel" class="stats"></span></div>
-          <div id="clipStage" class="clip-stage"></div>
-        </div>
       </section>
+
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
       <dialog id="help">
         <h3>キー操作</h3>
         <table id="keys"></table>
