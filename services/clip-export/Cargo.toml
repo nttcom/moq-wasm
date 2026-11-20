@@ -2,11 +2,13 @@
 name = "clip-export"
 version = "0.1.0"
 edition = "2024"
-description = "Cuts a range of a camera's HTJ2K full track out of the relay's cache, re-encodes it to H.264 and plays it once as an MSF broadcast"
+description = "Composites a highlight from segments of cameras' HTJ2K full tracks in the relay's cache, with slow motion, zoom, transitions and graphics, encodes it to H.264 and plays it once as an MSF broadcast"
 
 [dependencies]
 anyhow = { workspace = true }
+base64 = { workspace = true }
 broadcast = { path = "../../crates/broadcast" }
+bytes = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 http-body-util = { workspace = true }
 http-server = { path = "../../crates/http-server" }
@@ -18,4 +20,4 @@ serde_json = { workspace = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tracing = { workspace = true }
-transcode = { path = "../../crates/transcode" }
+transcode = { path = "../../crates/transcode", features = ["htj2k"] }

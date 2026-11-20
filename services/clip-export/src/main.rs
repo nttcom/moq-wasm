@@ -1,5 +1,8 @@
 mod clip;
 mod export;
+mod picture;
+mod program;
+mod render;
 mod server;
 
 use anyhow::Result;
@@ -12,8 +15,8 @@ use tokio::{
 
 use crate::server::ClipExportServer;
 
-/// Cuts a clip out of a camera's HTJ2K `full` track on a relay, re-encodes it
-/// to H.264 and plays it once as a live broadcast.
+/// Composites a highlight out of cameras' HTJ2K `full` tracks on a relay,
+/// encodes it to H.264 and plays it once as a live broadcast.
 #[derive(Parser, Debug)]
 struct Args {
     /// Address the HTTP API listens on
@@ -27,6 +30,10 @@ struct Args {
     /// Skip TLS certificate verification (INSECURE, local development only)
     #[arg(long)]
     insecure_skip_tls_verify: bool,
+
+    /// Namespace the clips are published under, as `<namespace>/<id>`
+    #[arg(long, default_value = "anon/highlights")]
+    namespace: String,
 
     /// Authorization token (JWT) presented to the relay in CLIENT_SETUP
     #[arg(long, env = "MOQT_AUTH_TOKEN")]
@@ -44,12 +51,18 @@ async fn main() -> Result<()> {
         ..Default::default()
     })?;
     let target = MoqtTarget {
-        url: args.moqt_url,
+        url: args.moqt_url.clone(),
         auth_token: args.auth_token,
         verify_certificate: !args.insecure_skip_tls_verify,
     };
     let listener = TcpListener::bind(&args.http_addr).await?;
-    let _server = ClipExportServer::run(listener, target);
+    let namespace = args
+        .namespace
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let _server = ClipExportServer::run(listener, target, namespace);
     tracing::info!(http_addr = %args.http_addr, "clip-export listening");
 
     let mut terminate = signal(SignalKind::terminate())?;

@@ -5,30 +5,43 @@ Living document. Update this file in the same change whenever the export
 flow or the way a clip is played changes.
 
 ## Scope
-`services/clip-export` cuts a highlight out of a camera that
-`ingest-gateway` publishes from uncompressed RTP: it FETCHes a range of the
-camera's HTJ2K `full` track from the relay, re-encodes it to H.264 with
-`transcode` and publishes it once, live, as the MSF broadcast
-`<camera namespace>/clips/<id>`, which `LivePlayer` plays. The editor
-chooses the range on the camera's `proxy` track; both tracks share group and
-object ids (see the `ingest-gateway` architecture document), so a location
-picked on the proxy names the same frame on `full`.
+`services/clip-export` composites a highlight out of cameras that
+`ingest-gateway` publishes from uncompressed RTP: segments of the cameras'
+HTJ2K `full` tracks, each with its speed, zoom and transition, under
+graphics the editor drew. It FETCHes the segments from the relay, decodes
+them with `transcode::htj2k`, composites 1920x1080 frames, encodes them to H.264 with
+`transcode` and publishes the result once, live, as the MSF broadcast
+`<--namespace>/<id>`, which `LivePlayer` plays. The editor picks the
+segments on the cameras' `proxy` tracks; both tracks share group and object
+ids (see the `ingest-gateway` architecture document), so a location picked on
+the proxy names the same frame on `full`.
 
 ## Flow
-1. `POST /clips` takes the camera namespace and the first and last
-   location, both included, and answers the clip's id and namespace at
-   once; `GET /clips/<id>` reports `exporting`, `ready`, `playing`, `done`
-   or `failed`.
+1. `POST /clips` takes a `Program` (`program.rs`) and answers the clip's id
+   and namespace at once; `GET /clips/<id>` reports `exporting`, `ready`,
+   `playing`, `done` or `failed`. A program carries its graphics as
+   straight-alpha RGBA in Base64, so the body may be up to 32 MB, past
+   `http_server`'s JSON limit.
 2. A `ClipExportTask` opens its own client session and sends one standalone
-   FETCH for the range (draft-ietf-moq-transport-14 §9.16). Each object goes
-   through `mediapack::loc::Demuxer`, and the frames are fed to a
-   `transcode::Transcoder` at the source size as they arrive, so the HTJ2K
-   frames, about 5 Mbit each at 150 Mbps, are never all held at once; only the H.264
-   output is kept.
-3. Every HTJ2K frame is a keyframe, which would make every H.264 frame one
-   too, so the export marks a keyframe every 2 seconds and the transcoder
-   keys there.
-4. The clip is played once, in real time. Its `BroadcastWriter` publishes
+   FETCH per segment (draft-ietf-moq-transport-14 §9.16), keeping the
+   codestreams, about 5 Mbit a frame at 150 Mbps, rather than decoded frames:
+   every segment's length must be known before rendering, since a
+   transition is bounded by both segments it joins.
+3. `render` walks the output frames in order. A segment at speed `s` lasts
+   `frames / s` output frames, each showing the source frame at its
+   position times `s`, so slow motion repeats frames. Its zoom moves the
+   source crop linearly from `from` at its first frame to `to` at its last,
+   scaled to the output with bilinear filtering per plane. A crossfade of
+   `n` frames overlaps the segments: the last `n` pictures of the leaving one
+   are held and blended into the first `n` of the entering one. A flash of
+   `n` frames fades the last `n / 2` to white and the first `n / 2` back,
+   without overlap. The graphics are drawn last, over every frame. Source
+   frames are decoded a batch of 12 at a time on 6 threads, so a frame
+   repeated in slow motion is decoded once.
+4. The frames go to `Transcoder::from_raw`, keyed every 2 seconds of the
+   output; the renderer runs on a blocking thread because the transcoder's
+   input blocks while its pipeline is full.
+5. The clip is played once, in real time. Its `BroadcastWriter` publishes
    the video on demand (`SourceTracks::demand_sender`): the catalog goes out
    at once, and the first frame waits until a viewer subscribes to the video,
    so a viewer that subscribes after reading the catalog still gets the
@@ -37,5 +50,6 @@ picked on the proxy names the same frame on `full`.
 
 ## Limits
 A clip is played once and cannot be sought; MSF VOD publishing is not in
-`broadcast`. The range must still be in the relay's cache, which is 60
-seconds in memory, or up to an hour with `RELAY_DISK_CACHE_DIR`.
+`broadcast`. A segment must still be in the relay's cache, which is 60
+seconds in memory, or up to an hour with `RELAY_DISK_CACHE_DIR`. All of a
+program's codestreams are held in memory while it renders.

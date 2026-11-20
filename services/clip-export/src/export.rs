@@ -1,58 +1,67 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use broadcast::{
     Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks, VIDEO_TRACK_NAME,
 };
-use mediapack::{
-    MediaEvent, Timestamp, VideoConfig, VideoSample,
-    loc::{self, LocObject, VideoCodec},
-};
+use mediapack::{MediaEvent, Timestamp, raw_video::RawVideoFormat};
 use moqt::{CertificateVerification, ClientConfig, client, object::Location};
 use tokio::{
     sync::mpsc,
-    task::{self, JoinHandle},
+    task,
     time::{Instant, sleep, sleep_until, timeout},
 };
-use transcode::{Rendition, TranscodeInput, Transcoder};
+use transcode::{Rendition, Transcoder};
 
-use crate::clip::{ClipRequest, ClipState};
+use crate::{
+    clip::ClipState,
+    picture::Sprite,
+    program::{Program, Segment},
+    render::{SegmentFrames, render},
+};
 
 /// The ingest's full-size HTJ2K track of a camera.
 const FULL_TRACK_NAME: &str = "full";
-/// Every HTJ2K frame decodes on its own, but an H.264 keyframe per frame
-/// would multiply the clip's size, so the encoder keys every 2 seconds.
-const KEYFRAME_INTERVAL: Duration = Duration::from_secs(2);
-/// Bits per pixel and frame of the H.264 clip, at 30 frames per second about
-/// 6 Mbps for 1080p.
-const BITS_PER_PIXEL: f64 = 0.1;
-const NOMINAL_FRAMERATE: f64 = 30.0;
-const SAMPLE_QUEUE_CAPACITY: usize = 8;
+const OUTPUT_WIDTH: u32 = 1920;
+const OUTPUT_HEIGHT: u32 = 1080;
+const FRAMERATE: u32 = 30;
+const FRAME_MICROS: u64 = 1_000_000 / FRAMERATE as u64;
+/// An H.264 keyframe every 2 seconds of the output.
+const KEYFRAME_INTERVAL_FRAMES: u64 = 2 * FRAMERATE as u64;
+const BITRATE_KBPS: u32 = 8_000;
 /// How long an encoded clip waits for its first viewer.
 const VIEWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The clip's broadcast stays up this long after its last frame, so the
 /// relay delivers the tail before the broadcast ends.
 const TAIL: Duration = Duration::from_secs(3);
 
-/// FETCHes the requested frames, re-encodes them to H.264 and plays them
-/// once as the live broadcast `clip_namespace`, from its first subscriber on.
+/// FETCHes the program's segments, composites them into H.264 and plays the
+/// result once as the live broadcast `clip_namespace`, from its first
+/// subscriber on.
 pub(crate) async fn export_clip(
     target: &MoqtTarget,
-    camera: &[String],
-    request: &ClipRequest,
+    program: &Program,
     clip_namespace: Vec<String>,
     mut report: impl FnMut(ClipState),
 ) -> Result<()> {
-    let events = encode(target, camera, request).await?;
+    let sprites = program
+        .overlays
+        .iter()
+        .map(|overlay| {
+            let rgba = BASE64
+                .decode(&overlay.rgba)
+                .context("overlay RGBA is not Base64")?;
+            Sprite::from_rgba(overlay.x, overlay.y, overlay.width, overlay.height, &rgba)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let segments = fetch_segments(target, &program.segments).await?;
+    let events = encode(segments, sprites).await?;
     report(ClipState::Ready);
     play(target, clip_namespace, events, report).await
 }
 
-async fn encode(
-    target: &MoqtTarget,
-    camera: &[String],
-    request: &ClipRequest,
-) -> Result<Vec<MediaEvent>> {
+async fn fetch_segments(target: &MoqtTarget, segments: &[Segment]) -> Result<Vec<SegmentFrames>> {
     let session = client::Session::connect(
         &target.url,
         &ClientConfig {
@@ -65,132 +74,75 @@ async fn encode(
     )
     .await
     .context("connect to the relay")?;
-    // FETCH's end object is the last one plus 1 (draft-14 §9.16).
-    let end = Location {
-        group_id: request.end.group,
-        object_id: request.end.object + 1,
-    };
-    let fetch = session
-        .fetch(camera, FULL_TRACK_NAME, request.start.into(), end)
-        .await
-        .context("FETCH the full track")?;
-    let mut demuxer = loc::Demuxer::video(VideoCodec::Htj2k);
-    let mut encoder: Option<ClipEncoder> = None;
-    let mut keyframes = KeyframeSchedule::default();
-    let mut frames = 0_u64;
-    while let Some(object) = fetch.next().await? {
-        if object.status.is_some() {
-            continue;
-        }
-        let object = LocObject {
-            extensions: loc::from_extension_headers(&object.extension_headers),
-            payload: object.payload,
+    let mut fetched = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let camera: Vec<&str> = segment
+            .camera
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        // FETCH's end object is the last one plus 1 (draft-14 §9.16).
+        let end = Location {
+            group_id: segment.end.group,
+            object_id: segment.end.object + 1,
         };
-        for event in demuxer.push(&object)? {
-            match event {
-                MediaEvent::VideoConfig(config) if encoder.is_none() => {
-                    encoder = Some(ClipEncoder::run(config).await?);
-                }
-                MediaEvent::Video(mut sample) => {
-                    let Some(encoder) = &encoder else {
-                        bail!("a frame arrived before the track's configuration");
-                    };
-                    sample.is_keyframe = keyframes.starts_group(sample.pts);
-                    encoder.push(sample).await?;
-                    frames += 1;
-                }
-                _ => {}
+        let fetch = session
+            .fetch(&camera, FULL_TRACK_NAME, segment.start.into(), end)
+            .await
+            .with_context(|| format!("FETCH {}/{FULL_TRACK_NAME}", segment.camera))?;
+        let mut codestreams = Vec::new();
+        while let Some(object) = fetch.next().await? {
+            if object.status.is_none() {
+                codestreams.push(object.payload);
             }
         }
+        if codestreams.is_empty() {
+            bail!("the FETCH of {} returned no frames", segment.camera);
+        }
+        fetched.push(SegmentFrames {
+            segment: segment.clone(),
+            codestreams,
+        });
     }
     session.close().await;
-    let Some(encoder) = encoder else {
-        bail!("the FETCH returned no frames");
+    Ok(fetched)
+}
+
+/// Renders on a blocking thread, since the transcoder's input blocks while
+/// its pipeline is full, and collects the H.264 events meanwhile.
+async fn encode(segments: Vec<SegmentFrames>, sprites: Vec<Sprite>) -> Result<Vec<MediaEvent>> {
+    let format = RawVideoFormat::new(OUTPUT_WIDTH, OUTPUT_HEIGHT)?;
+    let rendition = Rendition {
+        name: "highlight".to_owned(),
+        width: OUTPUT_WIDTH,
+        height: OUTPUT_HEIGHT,
+        bitrate_kbps: BITRATE_KBPS,
     };
-    let events = encoder.finish().await?;
-    tracing::info!(frames, "clip encoded");
+    let mut transcoder =
+        task::spawn_blocking(move || Transcoder::from_raw(format, FRAMERATE, &[rendition]))
+            .await??;
+    let input = transcoder.input();
+    let renderer = task::spawn_blocking(move || -> Result<u64> {
+        let mut frames = 0_u64;
+        render(&segments, &sprites, format, |picture| {
+            let pts = Timestamp::from_micros(frames * FRAME_MICROS);
+            input.push_raw(
+                &picture.into_frame(pts),
+                frames.is_multiple_of(KEYFRAME_INTERVAL_FRAMES),
+            )?;
+            frames += 1;
+            Ok(())
+        })?;
+        input.finish()?;
+        Ok(frames)
+    });
+    let mut events = Vec::new();
+    while let Some(output) = transcoder.next().await {
+        events.push(output?.event);
+    }
+    let frames = renderer.await??;
+    tracing::info!(frames, "highlight encoded");
     Ok(events)
-}
-
-/// A transcoder to H.264 at the source size, fed from a blocking thread
-/// since its input blocks while the pipeline is full.
-struct ClipEncoder {
-    transcoder: Transcoder,
-    sample_sender: mpsc::Sender<VideoSample>,
-    feeder: JoinHandle<Result<()>>,
-}
-
-impl ClipEncoder {
-    async fn run(source: VideoConfig) -> Result<Self> {
-        let VideoConfig::Htj2k(size) = source else {
-            bail!("the full track is not HTJ2K");
-        };
-        let rendition = Rendition {
-            name: "clip".to_owned(),
-            width: size.width,
-            height: size.height,
-            bitrate_kbps: (f64::from(size.width * size.height) * NOMINAL_FRAMERATE * BITS_PER_PIXEL
-                / 1000.0) as u32,
-        };
-        // Building the pipeline loads the GStreamer plugins.
-        let transcoder =
-            task::spawn_blocking(move || Transcoder::new(&source, &[rendition])).await??;
-        let (sample_sender, sample_receiver) = mpsc::channel(SAMPLE_QUEUE_CAPACITY);
-        let feeder = feed(transcoder.input(), sample_receiver);
-        Ok(Self {
-            transcoder,
-            sample_sender,
-            feeder,
-        })
-    }
-
-    async fn push(&self, sample: VideoSample) -> Result<()> {
-        self.sample_sender
-            .send(sample)
-            .await
-            .context("the transcoder stopped taking frames")
-    }
-
-    async fn finish(mut self) -> Result<Vec<MediaEvent>> {
-        drop(self.sample_sender);
-        self.feeder.await??;
-        let mut events = Vec::new();
-        while let Some(output) = self.transcoder.next().await {
-            events.push(output?.event);
-        }
-        Ok(events)
-    }
-}
-
-fn feed(
-    input: TranscodeInput,
-    mut sample_receiver: mpsc::Receiver<VideoSample>,
-) -> JoinHandle<Result<()>> {
-    task::spawn_blocking(move || {
-        while let Some(sample) = sample_receiver.blocking_recv() {
-            input.push(&sample)?;
-        }
-        input.finish()
-    })
-}
-
-/// Starts a group with the first frame and with the first frame
-/// `KEYFRAME_INTERVAL` after the current group's start.
-#[derive(Default)]
-struct KeyframeSchedule {
-    start: Option<Timestamp>,
-}
-
-impl KeyframeSchedule {
-    fn starts_group(&mut self, pts: Timestamp) -> bool {
-        let starts = self.start.is_none_or(|start| {
-            pts.saturating_sub(start).micros() >= KEYFRAME_INTERVAL.as_micros() as u64
-        });
-        if starts {
-            self.start = Some(pts);
-        }
-        starts
-    }
 }
 
 async fn play(
@@ -236,25 +188,4 @@ async fn play(
     }
     sleep(TAIL).await;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_the_first_frame_and_every_two_seconds_after_a_key() {
-        // Arrange
-        let mut schedule = KeyframeSchedule::default();
-        let millis = [0, 1_000, 1_999, 2_000, 3_000, 4_033];
-
-        // Act
-        let keys: Vec<bool> = millis
-            .iter()
-            .map(|&millis| schedule.starts_group(Timestamp::from_millis(millis)))
-            .collect();
-
-        // Assert
-        assert_eq!(keys, [true, false, false, true, false, true]);
-    }
 }

@@ -4,36 +4,10 @@ use std::{
 };
 
 use broadcast::MoqtTarget;
-use moqt::object::Location;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::task::JoinHandle;
 
-use crate::export::export_clip;
-
-/// A location of the camera's `full` track, as the editor shows it.
-#[derive(Debug, Clone, Copy, Deserialize)]
-pub(crate) struct ClipPoint {
-    pub(crate) group: u64,
-    pub(crate) object: u64,
-}
-
-impl From<ClipPoint> for Location {
-    fn from(point: ClipPoint) -> Self {
-        Location {
-            group_id: point.group,
-            object_id: point.object,
-        }
-    }
-}
-
-/// `POST /clips`: the frames from `start` through `end` of the camera
-/// broadcast `namespace`, both included.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ClipRequest {
-    pub(crate) namespace: String,
-    pub(crate) start: ClipPoint,
-    pub(crate) end: ClipPoint,
-}
+use crate::{export::export_clip, program::Program};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -80,7 +54,7 @@ impl ClipRegistry {
 }
 
 /// Exports one clip: `id` names it in the registry and its broadcast is
-/// `<camera namespace>/clips/<id>`.
+/// `<clips namespace>/<id>`.
 pub(crate) struct ClipExportTask {
     pub(crate) id: u64,
     pub(crate) namespace: Vec<String>,
@@ -88,20 +62,19 @@ pub(crate) struct ClipExportTask {
 }
 
 impl ClipExportTask {
-    pub(crate) fn run(request: ClipRequest, target: MoqtTarget, registry: ClipRegistry) -> Self {
+    pub(crate) fn run(
+        program: Program,
+        clips_namespace: &[String],
+        target: MoqtTarget,
+        registry: ClipRegistry,
+    ) -> Self {
         let id = registry.allocate();
-        let camera: Vec<String> = request
-            .namespace
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect();
-        let namespace = [camera.clone(), vec!["clips".to_owned(), id.to_string()]].concat();
+        let namespace = [clips_namespace.to_vec(), vec![id.to_string()]].concat();
         let clip_namespace = namespace.clone();
         let handle = tokio::spawn(async move {
             let label = clip_namespace.join("/");
             tracing::info!(track_namespace = %label, "clip export started");
-            let outcome = export_clip(&target, &camera, &request, clip_namespace, |state| {
+            let outcome = export_clip(&target, &program, clip_namespace, |state| {
                 registry.set(id, state)
             })
             .await;

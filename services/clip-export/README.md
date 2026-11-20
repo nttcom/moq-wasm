@@ -1,17 +1,28 @@
 # clip-export
 
-Cuts a clip out of a camera's HTJ2K `full` track on a relay, re-encodes it to
-H.264 and plays it once as the live broadcast `<camera namespace>/clips/<id>`.
-The HTJ2K Editor example (`examples/browser/examples/htj2k-editor`) drives
-it. GStreamer with the OpenJPEG plugin (OpenJPEG 2.5 or later, for HTJ2K) and
-x264 must be installed.
+Composites a highlight out of cameras' HTJ2K `full` tracks on a relay:
+segments with slow motion, zoom and crossfade or flash transitions, under
+graphics, encoded to H.264 and played once as the live broadcast
+`<--namespace>/<id>` (`anon/highlights/<id>` by default). The HTJ2K Editor
+example (`examples/browser/examples/htj2k-editor`) drives it. OpenJPH 0.33
+or later and GStreamer with x264 must be installed.
 
 ```shell
 cargo run -p clip-export -- --moqt-url moqt://127.0.0.1:4433 --insecure-skip-tls-verify
-curl -X POST http://127.0.0.1:8090/clips -H 'content-type: application/json' \
-  -d '{"namespace":"anon/rtp/live/cam1","start":{"group":1,"object":0},"end":{"group":3,"object":29}}'
+curl -X POST http://127.0.0.1:8090/clips -H 'content-type: application/json' -d '{
+  "segments": [
+    {"camera": "anon/rtp/live/cam1", "start": {"group": 1, "object": 0}, "end": {"group": 3, "object": 29}},
+    {"camera": "anon/rtp/live/cam2", "start": {"group": 2, "object": 0}, "end": {"group": 3, "object": 29},
+     "speed": 0.5, "transition": {"kind": "crossfade", "frames": 15},
+     "zoom": {"from": {"x": 0, "y": 0, "width": 1, "height": 1},
+              "to": {"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5}}}
+  ],
+  "overlays": []
+}'
 curl http://127.0.0.1:8090/clips/1
 ```
 
-The clip waits up to 10 minutes for a viewer and plays from the first
-one's subscription.
+A transition is `cut` (the default), `crossfade` or `flash`, each with its
+length in frames; an overlay is `{x, y, width, height, rgba}` on the
+1920x1080 output, its pixels straight-alpha RGBA in Base64. The clip waits
+up to 10 minutes for a viewer and plays from the first one's subscription.
