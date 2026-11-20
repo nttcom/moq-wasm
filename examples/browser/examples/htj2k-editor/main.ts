@@ -35,6 +35,8 @@ const KEYS: [string, string][] = [
 
 let session: MoqSession | undefined
 let cameras: Camera[] = []
+const tiles = new Map<string, CameraTile>()
+let lastClip: { id: number; namespace: string } | undefined
 let markIn: number | undefined
 let markOut: number | undefined
 const graphics: Graphics = defaultGraphics()
@@ -66,6 +68,7 @@ element<HTMLButtonElement>('outBtn').addEventListener('click', () => mark('out')
 element<HTMLButtonElement>('addBtn').addEventListener('click', () => addSegment())
 element<HTMLButtonElement>('previewBtn').addEventListener('click', () => void preview())
 element<HTMLButtonElement>('exportBtn').addEventListener('click', () => void exportProgram())
+element<HTMLButtonElement>('replayBtn').addEventListener('click', () => void replayClip())
 element<HTMLButtonElement>('helpBtn').addEventListener('click', () => element<HTMLDialogElement>('help').showModal())
 element('keys').replaceChildren(
   ...KEYS.map(([key, action]) => {
@@ -82,6 +85,7 @@ element('keys').replaceChildren(
 )
 renderGraphicsForm()
 sequence.render()
+applyQuery()
 document.addEventListener('keydown', (event) => onKey(event))
 
 async function connect(): Promise<void> {
@@ -89,52 +93,112 @@ async function connect(): Promise<void> {
   try {
     session = await MoqSession.connect(element<HTMLInputElement>('url').value.trim())
     element('status').textContent = '接続しました'
-    const paths = element<HTMLInputElement>('namespaces')
-      .value.split(',')
-      .map((text) => text.trim())
-      .filter(Boolean)
-    cameras = paths.map((path, index) => new Camera(session!, path, index))
-    timeline.setCameras(cameras)
-    for (const camera of cameras) {
-      camera.onTimeline = () => renderState()
-      void camera.followTimeline().catch((error) => console.warn(camera.path, getErrorMessage(error)))
-      addTile(camera)
-    }
-    if (cameras[0]) {
-      void source.live(cameras[0])
-    }
+    const prefix = element<HTMLInputElement>('namespaces').value.split('/').filter(Boolean)
+    void watchCameras(session, prefix).catch((error) => (element('status').textContent = getErrorMessage(error)))
   } catch (error) {
     element('status').textContent = getErrorMessage(error)
   }
 }
 
-function addTile(camera: Camera): void {
-  const tile = document.createElement('figure')
-  tile.className = 'tile'
-  tile.dataset.path = camera.path
-  const canvas = document.createElement('canvas')
-  canvas.width = 480
-  canvas.height = 270
-  const caption = document.createElement('figcaption')
-  caption.textContent = `${camera.index + 1}  ${camera.label} · ${camera.path}`
-  tile.append(canvas, caption)
-  element('tiles').append(tile)
-  tile.addEventListener('click', () => void selectCamera(camera))
-  const decoder = new Decoder()
-  const context = canvas.getContext('2d')!
-  void (async () => {
-    for await (const object of await camera.session.subscribe(camera.namespace, PROXY_TRACK)) {
-      if (decoder.queued > 0) {
-        continue
-      }
-      void decoder.decode(object.objectPayload).then((bitmap) => {
-        if (bitmap) {
-          context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-          bitmap.close()
-        }
-      })
+/// `?relay=`, `?export=` and `?cameras=` fill the bar, as the demo script
+/// opens the page; a relay given this way connects at once.
+function applyQuery(): void {
+  const query = new URLSearchParams(location.search)
+  const fill = (id: string, name: string) => {
+    const value = query.get(name)
+    if (value) {
+      element<HTMLInputElement>(id).value = value
     }
-  })().catch((error) => (caption.textContent = getErrorMessage(error)))
+  }
+  fill('url', 'relay')
+  fill('exportUrl', 'export')
+  fill('namespaces', 'cameras')
+  if (query.get('relay')) {
+    void connect()
+  }
+}
+
+/// Adds each camera broadcast announced directly under `prefix`, in name
+/// order, and follows it again when the ingest restarts it.
+async function watchCameras(session: MoqSession, prefix: string[]): Promise<void> {
+  for await (const event of await session.watchNamespaces(prefix)) {
+    if (event.namespace.length !== prefix.length + 1) {
+      continue
+    }
+    const path = event.namespace.join('/')
+    let camera = cameras.find((known) => known.path === path)
+    if (event.kind === 'withdrawn') {
+      tiles.get(path)?.setOffline()
+      continue
+    }
+    if (!camera) {
+      camera = new Camera(session, path, 0)
+      camera.onTimeline = () => renderState()
+      cameras.push(camera)
+      cameras.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
+      cameras.forEach((known, index) => (known.index = index))
+      timeline.setCameras(cameras)
+      tiles.set(path, new CameraTile(camera, () => void selectCamera(camera!)))
+      for (const known of cameras) {
+        element('tiles').append(tiles.get(known.path)!.element)
+        tiles.get(known.path)!.relabel()
+      }
+    }
+    const followed = camera
+    void followed.followTimeline().catch((error) => console.warn(followed.path, getErrorMessage(error)))
+    tiles.get(path)!.watch()
+    if (!source.camera) {
+      void source.live(camera)
+    }
+  }
+}
+
+/// A camera's live proxy in the multiview.
+class CameraTile {
+  readonly element = document.createElement('figure')
+  private readonly canvas = document.createElement('canvas')
+  private readonly caption = document.createElement('figcaption')
+  private readonly decoder = new Decoder()
+
+  constructor(
+    private readonly camera: Camera,
+    onClick: () => void
+  ) {
+    this.element.className = 'tile'
+    this.element.dataset.path = camera.path
+    this.canvas.width = 480
+    this.canvas.height = 270
+    this.element.append(this.canvas, this.caption)
+    this.element.addEventListener('click', onClick)
+    this.relabel()
+  }
+
+  relabel(): void {
+    this.caption.textContent = `${this.camera.index + 1}  ${this.camera.label} · ${this.camera.path}`
+  }
+
+  setOffline(): void {
+    this.caption.textContent = `${this.camera.index + 1}  ${this.camera.label} · 停止中`
+  }
+
+  /// Subscribes to the proxy until the broadcast ends.
+  watch(): void {
+    this.relabel()
+    const context = this.canvas.getContext('2d')!
+    void (async () => {
+      for await (const object of await this.camera.session.subscribe(this.camera.namespace, PROXY_TRACK)) {
+        if (this.decoder.queued > 0) {
+          continue
+        }
+        void this.decoder.decode(object.objectPayload).then((bitmap) => {
+          if (bitmap) {
+            context.drawImage(bitmap, 0, 0, this.canvas.width, this.canvas.height)
+            bitmap.close()
+          }
+        })
+      }
+    })().catch((error) => (this.caption.textContent = getErrorMessage(error)))
+  }
 }
 
 /// Switches the source monitor to `camera` at the same moment.
@@ -253,22 +317,58 @@ async function exportProgram(): Promise<void> {
       return
     }
     const clip = (await response.json()) as { id: number; namespace: string }
+    lastClip = clip
     element('clipLabel').textContent = clip.namespace
-    let started = false
-    for (;;) {
-      const state = (await (await fetch(`${base}/clips/${clip.id}`)).json()) as { state: string; error?: string }
-      status.textContent = state.error ? `${state.state}: ${state.error}` : state.state
-      if (state.state === 'ready' && !started) {
-        started = true
-        await clipPlayer.start(session, clip.namespace.split('/'))
-      }
-      if (!['exporting', 'ready', 'playing'].includes(state.state)) {
-        return
-      }
-      await new Promise((resolve) => setTimeout(resolve, EXPORT_POLL_MS))
-    }
+    await followClip(base, clip)
   } catch (error) {
     status.textContent = getErrorMessage(error)
+  }
+}
+
+type ClipStatus = { state: string; rendered?: number; total?: number; error?: string }
+
+const CLIP_STATE_LABELS: Record<string, string> = {
+  ready: '視聴者待ち',
+  playing: '配信中',
+  done: '配信済み',
+  failed: '失敗'
+}
+
+/// Polls the clip's state and starts the output player once it is encoded.
+async function followClip(base: string, clip: { id: number; namespace: string }): Promise<void> {
+  const status = element('exportStatus')
+  const replay = element<HTMLButtonElement>('replayBtn')
+  replay.hidden = true
+  let started = false
+  for (;;) {
+    const state = (await (await fetch(`${base}/clips/${clip.id}`)).json()) as ClipStatus
+    status.textContent =
+      state.state === 'exporting'
+        ? state.total
+          ? `合成中 ${state.rendered} / ${state.total} フレーム`
+          : '素材を取得中…'
+        : `${CLIP_STATE_LABELS[state.state] ?? state.state}${state.error ? `: ${state.error}` : ''}`
+    if (state.state === 'ready' && !started && session) {
+      started = true
+      await clipPlayer.stop()
+      await clipPlayer.start(session, clip.namespace.split('/'))
+    }
+    if (state.state === 'done' || state.state === 'failed') {
+      replay.hidden = false
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, EXPORT_POLL_MS))
+  }
+}
+
+async function replayClip(): Promise<void> {
+  if (!lastClip) {
+    return
+  }
+  const base = element<HTMLInputElement>('exportUrl').value.trim()
+  const response = await fetch(`${base}/clips/${lastClip.id}/play`, { method: 'POST' })
+  if (response.ok) {
+    await followClip(base, lastClip)
   }
 }
 
@@ -376,8 +476,8 @@ function onKey(event: KeyboardEvent): void {
 function renderState(): void {
   const camera = source.camera
   const wallclock = source.wallclock
-  for (const tile of element('tiles').children) {
-    tile.classList.toggle('selected', (tile as HTMLElement).dataset.path === camera?.path)
+  for (const [path, tile] of tiles) {
+    tile.element.classList.toggle('selected', path === camera?.path)
   }
   timeline.selected = camera
   if (wallclock !== undefined && source.state !== 'live') {

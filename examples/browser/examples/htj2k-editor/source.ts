@@ -65,6 +65,11 @@ export class SourcePlayer {
         return
       }
       const frames = await camera.proxyGroup(group)
+      const following = camera.nextGroup(group)
+      if (following !== undefined) {
+        // Fetch the next group while this one plays, so playback does not stall at the boundary.
+        void camera.proxyGroup(following)
+      }
       for (; object < frames.length; object++) {
         if (run !== this.run) {
           return

@@ -27,7 +27,8 @@ export class Camera {
   constructor(
     readonly session: MoqSession,
     readonly path: string,
-    readonly index: number
+    /// The camera's place in the editor's list, which numbers its key.
+    public index: number
   ) {
     this.namespace = path.split('/')
   }

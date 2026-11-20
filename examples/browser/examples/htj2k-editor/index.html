@@ -12,7 +12,14 @@
     <main class="editor-page">
       <section class="bar">
         <label>Relay <input id="url" value="https://127.0.0.1:14433" size="24" /></label>
-        <label>Cameras <input id="namespaces" value="anon/rtp/live/cam1, anon/rtp/live/cam2" size="36" /></label>
+        <label
+          >Cameras
+          <input
+            id="namespaces"
+            value="anon/rtp/live"
+            size="18"
+            title="カメラの名前空間の親。その下に出たカメラを自動で並べる"
+        /></label>
         <label>Export <input id="exportUrl" value="http://127.0.0.1:8090" size="20" /></label>
         <button id="startBtn" class="btn btn-primary">接続</button>
         <span id="status" class="stats"></span>
@@ -40,6 +47,7 @@
             <button id="previewBtn" class="btn btn-small">プレビュー P</button>
             <button id="exportBtn" class="btn btn-small btn-primary">書き出し E</button>
             <span id="exportStatus" class="stats"></span>
+            <button id="replayBtn" class="btn btn-small" hidden>もう一度流す</button>
           </div>
         </div>
       </section>
