@@ -13,14 +13,16 @@ only the builds that enable it need OpenJPH.
 ## HTJ2K
 `transcode::htj2k` encodes planar 8-bit YCbCr 4:2:2 frames
 (`mediapack::raw_video::RawVideoFrame`) into HTJ2K codestreams for
-`ingest-gateway`. It holds no media timing or track logic: one frame in, one
-codestream out.
+`ingest-gateway`, and decodes them back, at full size or with finer
+resolutions left out, for `clip-export`. It holds no media timing or track
+logic: one frame in, one codestream out, and back.
 
-### Encoder boundary
-`Htj2kEncoder` owns one OpenJPH encoder behind the C shim in
-`shim/htj2k/`, which catches OpenJPH's C++ exceptions and returns their message, so no exception
-crosses into Rust. The encoder is `Send` but not `Sync`: a caller that
-encodes frames in parallel runs one encoder per thread. Each call builds a
+### Encoder and decoder boundary
+`Htj2kEncoder` and `Htj2kDecoder` each own one OpenJPH codec behind the C
+shims in `shim/htj2k/`, which
+catches OpenJPH's C++ exceptions and returns their message, so no exception
+crosses into Rust. Both are `Send` but not `Sync`: a caller that
+codes frames in parallel runs one per thread. Each call builds a
 new OpenJPH codestream and returns a copy of its bytes, so a codestream
 never refers to the encoder's buffer after the call.
 
