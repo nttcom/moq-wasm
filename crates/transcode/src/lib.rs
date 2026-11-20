@@ -1,4 +1,5 @@
 mod buffer;
+mod caps;
 pub mod compositor;
 #[cfg(feature = "htj2k")]
 pub mod htj2k;

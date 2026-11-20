@@ -14,17 +14,14 @@ async fn main() -> Result<()> {
     let mut demuxer = mpegts::Demuxer::new();
     let mut events = demuxer.push(&fs::read(input_path).context("read input")?)?;
     events.extend(demuxer.finish()?);
-    let source = events
+    let config = events
         .iter()
         .find_map(|event| match event {
-            MediaEvent::VideoConfig(config) => Some(
-                config
-                    .avc()
-                    .and_then(|record| record.sequence_parameter_set()),
-            ),
+            MediaEvent::VideoConfig(config) => Some(config.clone()),
             _ => None,
         })
-        .context("input has no H.264 video")??;
+        .context("input has no video")?;
+    let source = config.avc()?.sequence_parameter_set()?;
     let renditions = if rendition_args.is_empty() {
         ladder_for(source.width, source.height)
     } else {
@@ -37,7 +34,7 @@ async fn main() -> Result<()> {
         bail!("no rendition below {}x{}", source.width, source.height);
     }
 
-    let mut transcoder = Transcoder::new(&renditions)?;
+    let mut transcoder = Transcoder::new(&config, &renditions)?;
     let input = transcoder.input();
     for event in &events {
         if let MediaEvent::Video(sample) = event {

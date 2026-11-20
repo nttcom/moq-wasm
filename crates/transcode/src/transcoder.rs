@@ -6,10 +6,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
-use mediapack::{MediaEvent, Timestamp, VideoSample, h264::ParameterSetTracker};
+use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, h264::ParameterSetTracker};
 use tokio::sync::mpsc;
 
-use crate::{buffer::video_buffer, ladder::Rendition};
+use crate::{buffer::video_buffer, caps::video_caps, ladder::Rendition};
 
 /// Renditions key only where the source does: the encoder's own keyframe
 /// interval is pushed out of reach and a key unit is requested for the frame
@@ -79,10 +79,13 @@ impl TranscodeInput {
 }
 
 impl Transcoder {
-    pub fn new(renditions: &[Rendition]) -> Result<Self> {
+    /// `source` is the configuration of the samples pushed into the input;
+    /// they are decoded by whatever GStreamer decoder takes its caps. Fails on
+    /// an empty ladder or a pipeline GStreamer cannot build.
+    pub fn new(source: &VideoConfig, renditions: &[Rendition]) -> Result<Self> {
         ensure!(!renditions.is_empty(), "at least one rendition is required");
         gst::init()?;
-        let pipeline = gst::parse::launch(&pipeline_description(renditions))
+        let pipeline = gst::parse::launch(&pipeline_description(source, renditions))
             .context("build transcode pipeline")?
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("transcode description did not produce a pipeline"))?;
@@ -144,11 +147,18 @@ impl Drop for Transcoder {
     }
 }
 
-fn pipeline_description(renditions: &[Rendition]) -> String {
+fn pipeline_description(source: &VideoConfig, renditions: &[Rendition]) -> String {
+    let parser = match source {
+        VideoConfig::Avc(_) => "h264parse ! ",
+        VideoConfig::Hevc(_) => "h265parse ! ",
+        VideoConfig::Vp8(_) | VideoConfig::Vp9(_) | VideoConfig::Av1(_) | VideoConfig::Htj2k(_) => {
+            ""
+        }
+    };
     let mut description = format!(
         "appsrc name=source is-live=true format=time block=true max-bytes={INPUT_QUEUE_BYTES} \
-         caps=\"video/x-h264,stream-format=(string)byte-stream,alignment=(string)au\" ! \
-         h264parse ! decodebin ! videoconvert ! tee name=split "
+         caps=\"{}\" ! {parser}decodebin ! videoconvert ! tee name=split ",
+        video_caps(source)
     );
     for (index, rendition) in renditions.iter().enumerate() {
         description.push_str(&format!(
@@ -275,7 +285,12 @@ fn running_timestamp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{decode_in_software, fixture_video_samples, transcode_54p};
+    use mediapack::htj2k::{Htj2kConfig, Htj2kSampling};
+
+    use crate::test_support::{
+        decode_in_software, fixture_video_config, fixture_video_samples, htj2k_samples,
+        transcode_54p, transcode_54p_from,
+    };
 
     #[tokio::test]
     async fn transcodes_fixture_into_a_smaller_rendition() {
@@ -347,9 +362,40 @@ mod tests {
         assert_eq!(output_keyframes, source_keyframes);
     }
 
+    #[tokio::test]
+    async fn transcodes_htj2k_frames_into_h264() {
+        // Arrange
+        let source = VideoConfig::Htj2k(Htj2kConfig {
+            width: 128,
+            height: 72,
+            sampling: Htj2kSampling::YCbCr422,
+        });
+        let samples = htj2k_samples();
+
+        // Act
+        let outputs = transcode_54p_from(&source, &samples).await;
+
+        // Assert
+        let MediaEvent::VideoConfig(config) = &outputs[0].event else {
+            panic!("first event must be the rendition's VideoConfig");
+        };
+        assert!(config.avc().is_ok());
+        let pts: Vec<Timestamp> = outputs
+            .iter()
+            .filter_map(|output| match &output.event {
+                MediaEvent::Video(sample) => Some(sample.pts),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pts,
+            samples.iter().map(|sample| sample.pts).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn rejects_empty_ladder() {
         // Arrange / Act / Assert
-        assert!(Transcoder::new(&[]).is_err());
+        assert!(Transcoder::new(&fixture_video_config(), &[]).is_err());
     }
 }

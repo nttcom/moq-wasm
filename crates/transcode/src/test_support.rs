@@ -3,7 +3,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use gstreamer::{self as gst, prelude::*};
 use mediapack::{
-    MediaEvent, Timestamp, VideoSample,
+    MediaEvent, Timestamp, VideoConfig, VideoSample,
     h264::annexb::{nal_units, with_start_codes},
     loc, mpegts,
 };
@@ -17,6 +17,9 @@ pub(crate) const FIXTURE_VP9_IVF: &[u8] =
     include_bytes!("../../mediapack/fixtures/testsrc_vp9.ivf");
 pub(crate) const FIXTURE_AV1_IVF: &[u8] =
     include_bytes!("../../mediapack/fixtures/testsrc_av1.ivf");
+/// Six 128x72 frames of ffmpeg `testsrc` as HTJ2K codestreams, each after its
+/// little-endian 4-byte length (`examples/htj2k-bench/scripts/pack.py`).
+const FIXTURE_HTJ2K: &[u8] = include_bytes!("../fixtures/testsrc_htj2k.bin");
 const FIXTURE_HEVC: &[u8] = include_bytes!("../../mediapack/fixtures/testsrc_hevc.h265");
 /// The VPS, SPS, PPS and slice of the keyframe `FIXTURE_HEVC` starts with.
 const HEVC_KEYFRAME_NAL_UNITS: usize = 4;
@@ -27,6 +30,34 @@ pub(crate) fn fixture_events() -> Vec<MediaEvent> {
     let mut events = demuxer.push(FIXTURE_TS).unwrap();
     events.extend(demuxer.finish().unwrap());
     events
+}
+
+/// The HTJ2K fixture at 30 frames per second, its first frame a keyframe.
+pub(crate) fn htj2k_samples() -> Vec<VideoSample> {
+    let mut samples = Vec::new();
+    let mut rest = FIXTURE_HTJ2K;
+    while let Some((length, tail)) = rest.split_first_chunk::<4>() {
+        let (codestream, tail) = tail.split_at(u32::from_le_bytes(*length) as usize);
+        let pts = Timestamp::from_micros(samples.len() as u64 * 33_333);
+        samples.push(VideoSample {
+            data: Bytes::copy_from_slice(codestream),
+            is_keyframe: samples.is_empty(),
+            pts,
+            dts: pts,
+        });
+        rest = tail;
+    }
+    samples
+}
+
+pub(crate) fn fixture_video_config() -> VideoConfig {
+    fixture_events()
+        .into_iter()
+        .find_map(|event| match event {
+            MediaEvent::VideoConfig(config) => Some(config),
+            _ => None,
+        })
+        .expect("the fixture has video")
 }
 
 pub(crate) fn fixture_video_samples() -> Vec<VideoSample> {
@@ -40,12 +71,22 @@ pub(crate) fn fixture_video_samples() -> Vec<VideoSample> {
 }
 
 pub(crate) async fn transcode_54p(samples: &[VideoSample]) -> Vec<TranscodedEvent> {
-    let mut transcoder = Transcoder::new(&[Rendition {
-        name: "54p".into(),
-        width: 96,
-        height: 54,
-        bitrate_kbps: 100,
-    }])
+    transcode_54p_from(&fixture_video_config(), samples).await
+}
+
+pub(crate) async fn transcode_54p_from(
+    source: &VideoConfig,
+    samples: &[VideoSample],
+) -> Vec<TranscodedEvent> {
+    let mut transcoder = Transcoder::new(
+        source,
+        &[Rendition {
+            name: "54p".into(),
+            width: 96,
+            height: 54,
+            bitrate_kbps: 100,
+        }],
+    )
     .unwrap();
     let input = transcoder.input();
     for sample in samples {

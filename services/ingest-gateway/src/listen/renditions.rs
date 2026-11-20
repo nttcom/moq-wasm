@@ -27,6 +27,7 @@ impl RenditionFanout {
             return None;
         }
         let (sample_sender, sample_receiver) = mpsc::channel::<VideoSample>(SAMPLE_QUEUE_CAPACITY);
+        let source_config = source.config.clone();
         let tracks = renditions
             .iter()
             .map(|rendition| {
@@ -49,7 +50,8 @@ impl RenditionFanout {
             // which takes the capture origin late and stamps the backlog read
             // after it into the future.
             let built = task::spawn_blocking(move || {
-                Transcoder::new(&renditions).map(|transcoder| (transcoder, renditions))
+                Transcoder::new(&source_config, &renditions)
+                    .map(|transcoder| (transcoder, renditions))
             })
             .await;
             let (transcoder, renditions) = match built.map_err(Error::from).and_then(|built| built)

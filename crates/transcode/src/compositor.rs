@@ -3,10 +3,10 @@ use std::{path::Path, thread::JoinHandle};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSrc;
-use mediapack::{AudioConfig, MediaEvent, VideoConfig, VideoSample};
+use mediapack::{AudioConfig, MediaEvent, VideoSample};
 use tokio::sync::mpsc;
 
-use crate::buffer::video_buffer;
+use crate::{buffer::video_buffer, caps::video_caps};
 
 mod layout;
 mod loudness;
@@ -357,31 +357,6 @@ fn end_of_stream(source: &AppSrc) -> Result<()> {
         .end_of_stream()
         .map(|_| ())
         .map_err(|error| anyhow!("signal end of stream: {error:?}"))
-}
-
-/// H.264 and H.265 samples are Annex-B with in-band parameter sets, so a
-/// resolution change keeps the same caps.
-fn video_caps(config: &VideoConfig) -> gst::Caps {
-    match config {
-        VideoConfig::Avc(_) => gst::Caps::builder("video/x-h264")
-            .field("stream-format", "byte-stream")
-            .field("alignment", "au")
-            .build(),
-        VideoConfig::Hevc(_) => gst::Caps::builder("video/x-h265")
-            .field("stream-format", "byte-stream")
-            .field("alignment", "au")
-            .build(),
-        VideoConfig::Vp8(_) => gst::Caps::new_empty_simple("video/x-vp8"),
-        VideoConfig::Vp9(_) => gst::Caps::new_empty_simple("video/x-vp9"),
-        VideoConfig::Av1(_) => gst::Caps::builder("video/x-av1")
-            .field("stream-format", "obu-stream")
-            .field("alignment", "tu")
-            .build(),
-        // A bare codestream per frame, which OpenJPEG 2.5 decodes in HT mode.
-        VideoConfig::Htj2k(_) => gst::Caps::builder("image/x-jpc")
-            .field("alignment", "frame")
-            .build(),
-    }
 }
 
 fn audio_caps(config: &AudioConfig) -> gst::Caps {

@@ -26,7 +26,7 @@ Install GStreamer 1.20+ (`brew install gstreamer` on macOS; on Debian/Ubuntu ins
 
 ## Live ABR transcoding (`Transcoder`)
 
-Decodes an H.264 Annex-B stream once and encodes lower-resolution H.264 baseline renditions whose keyframes match the source PTS. Audio is not transcoded—forward audio `MediaEvent`s directly.
+Decodes the source once and encodes lower-resolution H.264 baseline renditions whose keyframes match the source PTS. The source may be any codec a GStreamer decoder takes (`Transcoder::new` builds the caps from its `VideoConfig`); H.264 and H.265 go through their parser first. Audio is not transcoded—forward audio `MediaEvent`s directly.
 
 Try the bundled example on the MPEG-TS test fixture:
 
@@ -45,7 +45,7 @@ if renditions.is_empty() {
     return Ok(()); // Transcoder::new rejects an empty slice
 }
 
-let mut transcoder = Transcoder::new(&renditions)?;
+let mut transcoder = Transcoder::new(&source_config, &renditions)?;
 let input = transcoder.input(); // Cloneable; push from another task/thread for live streams
 for sample in &video_samples {
     input.push(sample)?;
@@ -84,7 +84,7 @@ compositor.finished().await?; // dropping `compositor` cancels the job
 
 ## Key caveats
 
-- **Codecs**: `Transcoder` accepts H.264 Annex-B only (`x264enc tune=zerolatency speed-preset=veryfast`). `Compositor` accepts H.264, H.265, VP8, VP9, AV1 video (including mid-stream resolution changes) and AAC, Opus, A-law, MP3 audio.
+- **Codecs**: `Transcoder` accepts any video codec a GStreamer decoder takes and encodes H.264 (`x264enc tune=zerolatency speed-preset=veryfast`); HTJ2K decodes with `openjpegdec`, whose caps name the codestream's chroma sampling. `Compositor` accepts H.264, H.265, VP8, VP9, AV1 video (including mid-stream resolution changes) and AAC, Opus, A-law, MP3 audio.
 - **Backpressure & cleanup**: Input `appsrc` blocks at 4 MiB; dropping `Transcoder` or `Compositor` transitions the GStreamer pipeline to `Null`.
 - **Active speaker & hiding**: `Loudness::measure` computes 100 ms RMS windows (1 s speech to switch speaker, 1.5 s pause hold). Tiles hide after > 1 s camera gap or > 5 s screen-share gap.
 - **Compositor inputs**: `Compositor::start` requires a UTF-8 `output` path and at least one non-empty input stream.
