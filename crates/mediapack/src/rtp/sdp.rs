@@ -2,7 +2,8 @@
 //! `m=` section per stream with its `c=`, `a=rtpmap` and `a=fmtp` lines, plus
 //! the `a=ssrc` (RFC 5576) and `a=rtcp-mux` (RFC 5761) lines it writes but
 //! does not read. The codec parameters follow RFC 6184 §8.1 (H.264), RFC 3640
-//! §4.1 (AAC), RFC 3551 §6 (G.711 A-law) and RFC 7587 §7 (Opus).
+//! §4.1 (AAC), RFC 3551 §6 (G.711 A-law), RFC 7587 §7 (Opus) and RFC 4175
+//! §6.1 (uncompressed video).
 
 use std::{fmt, net::IpAddr};
 
@@ -11,7 +12,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
 
 use crate::{
-    aac::AudioSpecificConfig, h264::AvcDecoderConfigurationRecord, rtp::aac::AuHeaderConfig,
+    aac::AudioSpecificConfig, h264::AvcDecoderConfigurationRecord, raw_video::RawVideoFormat,
+    rtp::aac::AuHeaderConfig,
 };
 
 const H264_ENCODING: &str = "H264";
@@ -19,6 +21,8 @@ const AAC_ENCODING: &str = "MPEG4-GENERIC";
 const AAC_HBR_MODE: &str = "AAC-hbr";
 const PCMA_ENCODING: &str = "PCMA";
 const OPUS_ENCODING: &str = "opus";
+const RAW_ENCODING: &str = "raw";
+const RAW_SAMPLING: &str = "YCbCr-4:2:2";
 /// RFC 3551 §6 assigns G.711 A-law the static payload type 8 at 8 kHz.
 const PCMA_STATIC_PAYLOAD_TYPE: u8 = 8;
 const PCMA_STATIC_CLOCK_RATE: u32 = 8_000;
@@ -79,6 +83,8 @@ pub enum Codec {
     Opus {
         channels: u8,
     },
+    /// Uncompressed 8-bit progressive YCbCr 4:2:2 (RFC 4175).
+    RawVideo(RawVideoFormat),
     /// A format this crate does not carry, named by its encoding, or
     /// `static payload type <n>` when the section has no `a=rtpmap`.
     Unsupported(String),
@@ -86,8 +92,8 @@ pub enum Codec {
 
 impl SessionDescription {
     /// Fails on a line without `=`, an `m=` line without a port or payload
-    /// type, an interleaved H.264 packetization mode, or H.264 / AAC-hbr
-    /// parameters that do not decode.
+    /// type, an interleaved H.264 packetization mode, H.264 / AAC-hbr
+    /// parameters that do not decode, or 4:2:2 video without a valid size.
     pub fn parse(text: &str) -> Result<Self> {
         let mut description = Self {
             destination: None,
@@ -222,6 +228,7 @@ impl Section {
                     channels: if stereo { 2 } else { 1 },
                 }
             }
+            "RAW" if kind == MediaKind::Video => raw_video_codec(&parameters)?,
             _ => Codec::Unsupported(encoding),
         };
         Ok(Some(self.media(kind, clock_rate, codec)))
@@ -327,6 +334,28 @@ fn aac_codec(parameters: &[(String, String)]) -> Result<Codec> {
             index_delta_length: width("indexdeltalength", hbr.index_delta_length)?,
         },
     })
+}
+
+/// Other samplings, depths and interlaced video are left `Unsupported`.
+fn raw_video_codec(parameters: &[(String, String)]) -> Result<Codec> {
+    let sampling = parameter(parameters, "sampling").unwrap_or_default();
+    let depth = parameter(parameters, "depth").unwrap_or_default();
+    if sampling != RAW_SAMPLING || depth != "8" || parameter(parameters, "interlace").is_some() {
+        return Ok(Codec::Unsupported(format!(
+            "{RAW_ENCODING} sampling={sampling} depth={depth}"
+        )));
+    }
+    let size = |name: &str| -> Result<u32> {
+        let value = parameter(parameters, name)
+            .with_context(|| format!("{RAW_ENCODING} fmtp without {name}"))?;
+        value
+            .parse()
+            .with_context(|| format!("invalid {name} {value:?}"))
+    };
+    Ok(Codec::RawVideo(RawVideoFormat::new(
+        size("width")?,
+        size("height")?,
+    )?))
 }
 
 /// Reads the digits as bytes, so non-ASCII text is an error instead of a
@@ -447,6 +476,18 @@ impl fmt::Display for MediaDescription {
                 }
                 Ok(())
             }
+            Codec::RawVideo(format) => {
+                writeln!(
+                    f,
+                    "a=rtpmap:{payload_type} {RAW_ENCODING}/{}",
+                    self.clock_rate
+                )?;
+                writeln!(
+                    f,
+                    "a=fmtp:{payload_type} sampling={RAW_SAMPLING}; width={}; height={}; depth=8; colorimetry=BT709-2",
+                    format.width, format.height
+                )
+            }
             Codec::Unsupported(encoding) => {
                 writeln!(f, "a=rtpmap:{payload_type} {encoding}/{}", self.clock_rate)
             }
@@ -534,6 +575,45 @@ mod tests {
         assert!(text.contains("a=fmtp:96 packetization-mode=1;sprop-parameter-sets=Z0LQC9oKN+TARAAAAwAEAAADAHg8SJqA,aM48gA==;profile-level-id=42d00b\n"));
         assert!(text.contains("a=rtpmap:97 MPEG4-GENERIC/48000/1\n"));
         assert!(text.contains("config=1188\n"));
+    }
+
+    #[test]
+    fn reads_and_writes_a_raw_video_section() {
+        // Arrange
+        let text = "v=0\n\
+            m=video 5004 RTP/AVP 96\n\
+            a=rtpmap:96 raw/90000\n\
+            a=fmtp:96 sampling=YCbCr-4:2:2; width=1920; height=1080; depth=8; colorimetry=BT709-2; exactframerate=30\n\
+            m=video 5006 RTP/AVP 97\n\
+            a=rtpmap:97 raw/90000\n\
+            a=fmtp:97 sampling=YCbCr-4:2:2; width=1920; height=1080; depth=10; colorimetry=BT709-2\n";
+
+        // Act
+        let description = SessionDescription::parse(text).unwrap();
+        let reparsed = SessionDescription::parse(&description.to_string()).unwrap();
+
+        // Assert
+        assert_eq!(
+            description.media[0].codec,
+            Codec::RawVideo(RawVideoFormat::new(1920, 1080).unwrap())
+        );
+        assert_eq!(
+            description.media[1].codec,
+            Codec::Unsupported("raw sampling=YCbCr-4:2:2 depth=10".to_string())
+        );
+        assert_eq!(reparsed.media[0], description.media[0]);
+    }
+
+    #[test]
+    fn rejects_raw_video_without_a_size() {
+        // Arrange
+        let text = "v=0\n\
+            m=video 5004 RTP/AVP 96\n\
+            a=rtpmap:96 raw/90000\n\
+            a=fmtp:96 sampling=YCbCr-4:2:2; height=1080; depth=8\n";
+
+        // Act / Assert
+        assert!(SessionDescription::parse(text).is_err());
     }
 
     #[test]

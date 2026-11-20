@@ -65,6 +65,7 @@ All timestamps are `Timestamp` values in microseconds:
 | `h264`, `hevc` | NAL unit parsing, SPS/VPS/PPS helpers, Annex-B ↔ AVCC/HVCC conversion |
 | `vp8`, `vp9`, `av1`, `aac` | Keyframe detection, config extraction, `AudioSpecificConfig`, and ADTS parsing |
 | `elementary_stream`, `parameter_sets` | `ElementaryStreamDemuxer` (raw Annex-B → access units) and `ParameterSetTracker` (prepends parameter sets to keyframes) |
+| `raw_video` | Planar 8-bit YCbCr 4:2:2 frames |
 
 ## Key caveats
 
@@ -72,6 +73,7 @@ All timestamps are `Timestamp` values in microseconds:
 - **Static fMP4 config**: `Fmp4Muxer` and `Fmp4TrackMuxer` reject codec config changes after emitting the init segment.
 - **LOC caller responsibilities**: `loc::Muxer` ignores `VideoConfig` events and normalizes H.264/H.265 Annex-B start codes to 4 bytes—callers feeding custom samples must include parameter sets in-band (e.g. via `ParameterSetTracker`). On the receive side, share one origin across `loc::Demuxer::video` and `loc::Demuxer::audio` via `with_capture_origin()`.
 - **RTP loss & SSRC restarts**: Initialize with `rtp::Demuxer::new(&sdp)`. Before calling `demuxer.push(&datagram)`, check `if demuxer.is_new_source(&datagram)` and replace it with `demuxer.for_next_source()`. Reordering buffers up to 200 ms or 256 packets; on loss, H.264 drops until the next keyframe.
+- **Uncompressed RTP video** (RFC 4175, the payload of SMPTE ST 2110-20) decodes to frames rather than `MediaEvent`s, so `rtp::RawVideoDepacketizer` takes the datagrams of its `m=` section instead of the demuxer. It releases a frame only when every pixel of it arrived.
 - **Buffer cap**: `mpegts::Demuxer` and `ElementaryStreamDemuxer` cap incomplete buffered data at 16 MiB.
 
 ## Test fixtures & further reading

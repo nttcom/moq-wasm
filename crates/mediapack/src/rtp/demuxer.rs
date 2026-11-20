@@ -130,7 +130,7 @@ impl Demuxer {
                     }));
                     StreamCodec::WholeFrames
                 }
-                Codec::Unsupported(_) => continue,
+                Codec::RawVideo(_) | Codec::Unsupported(_) => continue,
             };
             ensure!(
                 !streams.contains_key(&media.payload_type),

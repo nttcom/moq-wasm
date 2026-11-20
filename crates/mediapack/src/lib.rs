@@ -12,6 +12,7 @@ pub mod loc;
 pub mod mp4;
 pub mod mpegts;
 pub mod parameter_sets;
+pub mod raw_video;
 pub mod rtp;
 pub mod sample;
 pub mod transmux;
