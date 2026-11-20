@@ -377,6 +377,10 @@ fn video_caps(config: &VideoConfig) -> gst::Caps {
             .field("stream-format", "obu-stream")
             .field("alignment", "tu")
             .build(),
+        // A bare codestream per frame, which OpenJPEG 2.5 decodes in HT mode.
+        VideoConfig::Htj2k(_) => gst::Caps::builder("image/x-jpc")
+            .field("alignment", "frame")
+            .build(),
     }
 }
 

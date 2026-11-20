@@ -167,7 +167,10 @@ impl SampleEntry {
                 data: match config {
                     VideoConfig::Avc(record) => annexb_access_unit(record, &data, self.is_sync)?,
                     VideoConfig::Hevc(record) => annexb_access_unit(record, &data, self.is_sync)?,
-                    VideoConfig::Vp8(_) | VideoConfig::Vp9(_) | VideoConfig::Av1(_) => data,
+                    VideoConfig::Vp8(_)
+                    | VideoConfig::Vp9(_)
+                    | VideoConfig::Av1(_)
+                    | VideoConfig::Htj2k(_) => data,
                 },
                 is_keyframe: self.is_sync,
                 pts,

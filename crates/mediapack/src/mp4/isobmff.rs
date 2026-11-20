@@ -68,7 +68,7 @@ pub(super) fn video_fragment(
             &sample.data,
             usize::from(record.nal_length_size),
         ),
-        VideoConfig::Vp8(_) | VideoConfig::Vp9(_) => sample.data.clone(),
+        VideoConfig::Vp8(_) | VideoConfig::Vp9(_) | VideoConfig::Htj2k(_) => sample.data.clone(),
         VideoConfig::Av1(_) => av1::without_temporal_delimiters(&sample.data)?,
     };
     let composition_offset =
@@ -248,6 +248,7 @@ pub(super) fn video_trak(track_id: u32, config: &VideoConfig) -> Result<Bytes> {
             ),
         ),
         VideoConfig::Av1(config) => (config.max_width, config.max_height, b"av01", av1c(config)),
+        VideoConfig::Htj2k(_) => bail!("HTJ2K video has no ISOBMFF sample entry here"),
     };
     let vmhd = full_box(b"vmhd", 0, 1, &[0; 8]);
     Ok(trak(

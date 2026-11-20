@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5224949deec2d8174ee04a0a9620bfbda8e516029e376a2775e8ae5e4eb14415 # shrinks to format = RawVideoFormat { width: 2, height: 1 }, max_payload = 14, start_sequence = 65533, start_timestamp = 4294966295, seeds = [0]
+cc 347adfa9bd96a5930c13ae68e8cdb26b36a1491f6871700eb2ca9000dd3ca707 # shrinks to format = RawVideoFormat { width: 2, height: 1 }, max_payload = 14, start_sequence = 65533, start_timestamp = 4294966295, seeds = [0, 0]

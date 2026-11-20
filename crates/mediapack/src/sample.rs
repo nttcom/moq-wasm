@@ -2,8 +2,13 @@ use anyhow::{Result, bail};
 use bytes::Bytes;
 
 use crate::{
-    aac::AudioSpecificConfig, av1::Av1Config, h264::AvcDecoderConfigurationRecord,
-    hevc::HevcDecoderConfigurationRecord, vp8::Vp8Config, vp9::Vp9Config,
+    aac::AudioSpecificConfig,
+    av1::Av1Config,
+    h264::AvcDecoderConfigurationRecord,
+    hevc::HevcDecoderConfigurationRecord,
+    htj2k::{self, Htj2kConfig},
+    vp8::Vp8Config,
+    vp9::Vp9Config,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
@@ -116,6 +121,7 @@ pub enum VideoConfig {
     Vp8(Vp8Config),
     Vp9(Vp9Config),
     Av1(Av1Config),
+    Htj2k(Htj2kConfig),
 }
 
 impl VideoConfig {
@@ -127,6 +133,7 @@ impl VideoConfig {
             Self::Vp8(_) => "vp8".to_string(),
             Self::Vp9(config) => config.codec_string(),
             Self::Av1(config) => config.codec_string(),
+            Self::Htj2k(_) => htj2k::CODEC_STRING.to_string(),
         }
     }
 
@@ -138,6 +145,7 @@ impl VideoConfig {
             Self::Vp8(_) => "VP8",
             Self::Vp9(_) => "VP9",
             Self::Av1(_) => "AV1",
+            Self::Htj2k(_) => "HTJ2K",
         };
         bail!("{codec} video is not supported here")
     }

@@ -339,6 +339,7 @@ impl VideoTrackInfo {
             VideoConfig::Vp8(config) => (config.width, config.height),
             VideoConfig::Vp9(config) => (config.width, config.height),
             VideoConfig::Av1(config) => (config.max_width, config.max_height),
+            VideoConfig::Htj2k(config) => (config.width, config.height),
         };
         Ok(Self {
             label,
@@ -568,6 +569,7 @@ fn video_mime_type(codec: &str) -> &'static str {
         Some(VideoCodec::Vp9) => "video/vp9",
         Some(VideoCodec::Av1) => "video/av1",
         Some(VideoCodec::H265) => "video/h265",
+        Some(VideoCodec::Htj2k) => "image/jphc",
         Some(VideoCodec::H264) | None => "video/h264",
     }
 }
@@ -640,6 +642,8 @@ fn video_bitrate(info: &VideoTrackInfo, framerate: u32, reference: Option<&Video
     let bits_per_pixel = match VideoCodec::from_codec_string(&info.codec) {
         Some(VideoCodec::H265 | VideoCodec::Vp9 | VideoCodec::Av1) => 0.07,
         Some(VideoCodec::H264 | VideoCodec::Vp8) | None => 0.1,
+        // Intra-only at the mezzanine quality the HTJ2K ingest encodes, about 3 bits per pixel.
+        Some(VideoCodec::Htj2k) => 3.0,
     };
     (pixels(info) as f64 * f64::from(framerate) * bits_per_pixel) as u64
 }
@@ -700,8 +704,8 @@ fn audio_mime_type(config: &AudioConfig) -> &'static str {
 mod tests {
     use bytes::Bytes;
     use mediapack::{
-        aac::AudioSpecificConfig, h264::AvcDecoderConfigurationRecord, vp8::Vp8Config,
-        vp9::Vp9Config,
+        aac::AudioSpecificConfig, h264::AvcDecoderConfigurationRecord, htj2k::Htj2kConfig,
+        vp8::Vp8Config, vp9::Vp9Config,
     };
 
     use super::*;
@@ -1079,6 +1083,38 @@ mod tests {
             .decode(catalog.init_data(cmaf).unwrap())
             .unwrap();
         assert!(init_segment.windows(4).any(|window| window == b"vp09"));
+    }
+
+    #[test]
+    fn an_htj2k_video_without_cmaf_is_listed_with_its_codec_and_size() {
+        // Arrange
+        let config = VideoConfig::Htj2k(Htj2kConfig {
+            width: 1920,
+            height: 1080,
+        });
+        let info = VideoTrackInfo {
+            cmaf: false,
+            ..VideoTrackInfo::from_config(&config, "Video".to_string()).unwrap()
+        };
+        let metadata = CatalogMetadata {
+            video_tracks: BTreeMap::from([(VIDEO_TRACK_NAME.to_string(), info)]),
+            ..CatalogMetadata::default()
+        };
+
+        // Act
+        let catalog = build_catalog("live/test", &metadata).unwrap();
+
+        // Assert
+        let video = track_named(&catalog, VIDEO_TRACK_NAME);
+        assert_eq!(video.codec.as_deref(), Some("jphc"));
+        assert_eq!(video.mime_type.as_deref(), Some("image/jphc"));
+        assert_eq!((video.width, video.height), (Some(1920), Some(1080)));
+        let names: Vec<&str> = catalog
+            .tracks
+            .iter()
+            .map(|track| track.name.as_str())
+            .collect();
+        assert!(!names.contains(&cmaf_track_name(VIDEO_TRACK_NAME).as_str()));
     }
 
     #[test]

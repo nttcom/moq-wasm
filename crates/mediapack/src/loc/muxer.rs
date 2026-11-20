@@ -47,7 +47,9 @@ impl Muxer {
                     VideoCodec::H264 | VideoCodec::H265 => {
                         with_start_codes(nal_units(&sample.data))
                     }
-                    VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Av1 => sample.data.clone(),
+                    VideoCodec::Vp8 | VideoCodec::Vp9 | VideoCodec::Av1 | VideoCodec::Htj2k => {
+                        sample.data.clone()
+                    }
                 };
                 (payload, sample.pts, None)
             }

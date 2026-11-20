@@ -8,6 +8,7 @@ pub mod elementary_stream;
 pub mod flv;
 pub mod h264;
 pub mod hevc;
+pub mod htj2k;
 pub mod loc;
 pub mod mp4;
 pub mod mpegts;

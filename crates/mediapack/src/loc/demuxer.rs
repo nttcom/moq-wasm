@@ -5,6 +5,7 @@ use crate::{
     av1::{self, Av1Config},
     h264::{AvcDecoderConfigurationRecord, avcc::avcc_to_annexb},
     hevc::HevcDecoderConfigurationRecord,
+    htj2k::{self, Htj2kConfig},
     loc::object::LocObject,
     parameter_sets::{NalDecoderConfig, ParameterSetTracker},
     sample::{
@@ -23,6 +24,7 @@ pub enum VideoCodec {
     Vp8,
     Vp9,
     Av1,
+    Htj2k,
 }
 
 impl From<&VideoConfig> for VideoCodec {
@@ -33,6 +35,7 @@ impl From<&VideoConfig> for VideoCodec {
             VideoConfig::Vp8(_) => Self::Vp8,
             VideoConfig::Vp9(_) => Self::Vp9,
             VideoConfig::Av1(_) => Self::Av1,
+            VideoConfig::Htj2k(_) => Self::Htj2k,
         }
     }
 }
@@ -48,6 +51,7 @@ impl VideoCodec {
             "vp8" => Some(Self::Vp8),
             "vp09" => Some(Self::Vp9),
             "av01" => Some(Self::Av1),
+            htj2k::CODEC_STRING => Some(Self::Htj2k),
             _ => None,
         }
     }
@@ -62,13 +66,14 @@ pub struct Demuxer {
     announced: bool,
 }
 
-/// The VP8, VP9 and AV1 variants hold the configuration last reported.
+/// The VP8, VP9, AV1 and HTJ2K variants hold the configuration last reported.
 enum Track {
     H264(NalTrack<AvcDecoderConfigurationRecord>),
     H265(NalTrack<HevcDecoderConfigurationRecord>),
     Vp8(Option<Vp8Config>),
     Vp9(Option<Vp9Config>),
     Av1(Option<Av1Config>),
+    Htj2k(Option<Htj2kConfig>),
     Audio(AudioConfig),
 }
 
@@ -80,6 +85,7 @@ impl Demuxer {
             VideoCodec::Vp8 => Track::Vp8(None),
             VideoCodec::Vp9 => Track::Vp9(None),
             VideoCodec::Av1 => Track::Av1(None),
+            VideoCodec::Htj2k => Track::Htj2k(None),
         })
     }
 
@@ -143,6 +149,11 @@ impl Demuxer {
                 let unit = av1::parse_temporal_unit(payload, current.as_ref())?;
                 events.extend(config_change(current, unit.config, VideoConfig::Av1));
                 (payload.clone(), unit.is_keyframe)
+            }
+            Track::Htj2k(current) => {
+                let config = Htj2kConfig::from_codestream(payload)?;
+                events.extend(config_change(current, Some(config), VideoConfig::Htj2k));
+                (payload.clone(), true)
             }
             Track::Audio(_) => {
                 events.push(MediaEvent::Audio(AudioSample {
@@ -670,6 +681,29 @@ mod tests {
                 height: 48
             }))
         );
+    }
+
+    #[test]
+    fn reads_every_htj2k_frame_as_a_keyframe_and_reports_its_size_once() {
+        // Arrange
+        let codestream = Bytes::from(htj2k::tests::codestream_header((640, 360), (0, 0)));
+        let mut demuxer = Demuxer::video(VideoCodec::Htj2k);
+        let first = demuxer.push(&video_object(0, codestream.clone())).unwrap();
+
+        // Act
+        let second = demuxer.push(&video_object(33_333, codestream)).unwrap();
+
+        // Assert
+        assert_eq!(
+            first[1],
+            MediaEvent::VideoConfig(VideoConfig::Htj2k(Htj2kConfig {
+                width: 640,
+                height: 360
+            }))
+        );
+        assert_eq!(second.len(), 1);
+        assert!(video_samples(&first)[0].is_keyframe);
+        assert!(video_samples(&second)[0].is_keyframe);
     }
 
     #[test]

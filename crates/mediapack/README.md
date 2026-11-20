@@ -11,7 +11,7 @@ Every demuxer emits `MediaEvent`s and every muxer consumes them back. Compiles o
 | MPEG-TS | `mpegts::Demuxer` | `mpegts::Muxer` | H.264, AAC | Supported by `Transmuxer` |
 | FLV | `flv::Demuxer` | `flv::Muxer` | H.264, AAC | Supported by `Transmuxer` |
 | fMP4 / MP4 | `mp4::Demuxer`, `mp4::Mp4Index` | `mp4::Fmp4Muxer`, `mp4::Fmp4TrackMuxer` | H.264, H.265, VP8, VP9, AV1, AAC, Opus, A-law, MP3 | `Fmp4Muxer` in `Transmuxer`; `Fmp4TrackMuxer` emits single-track CMSF fragments; `Mp4Index` indexes progressive MP4 |
-| LOC (`draft-ietf-moq-loc-04`) | `loc::Demuxer` | `loc::Muxer` | H.264, H.265, VP8, VP9, AV1, AAC, Opus, A-law, MP3 | Object-based (outside `Transmuxer`) |
+| LOC (`draft-ietf-moq-loc-04`) | `loc::Demuxer` | `loc::Muxer` | H.264, H.265, VP8, VP9, AV1, HTJ2K, AAC, Opus, A-law, MP3 | Object-based (outside `Transmuxer`) |
 | RTP / RTCP / SDP | `rtp::Demuxer` | `rtp::Muxer` | H.264, AAC, Opus, A-law | Datagram-based (outside `Transmuxer`); muxer rejects MP3 |
 
 ## Install & Cargo features
@@ -51,9 +51,9 @@ All timestamps are `Timestamp` values in microseconds:
 | Variant | Contents |
 | --- | --- |
 | `MediaEvent::Streams(StreamSet)` | Tracks announced by the container |
-| `MediaEvent::VideoConfig(VideoConfig)` | `Avc` / `Hevc` decoder config, or `Vp8` / `Vp9` / `Av1` config from a keyframe |
+| `MediaEvent::VideoConfig(VideoConfig)` | `Avc` / `Hevc` decoder config, or `Vp8` / `Vp9` / `Av1` / `Htj2k` config from a keyframe |
 | `MediaEvent::AudioConfig(AudioConfig)` | `Aac(AudioSpecificConfig)`, or sample rate & channels for `Pcma` (G.711 A-law), `Opus`, or `Mp3` |
-| `MediaEvent::Video(VideoSample)` | One Annex-B H.264/H.265 access unit (in-band parameter sets on keyframes), VP8/VP9 frame, or AV1 temporal unit |
+| `MediaEvent::Video(VideoSample)` | One Annex-B H.264/H.265 access unit (in-band parameter sets on keyframes), VP8/VP9 frame, AV1 temporal unit, or HTJ2K codestream |
 | `MediaEvent::Audio(AudioSample)` | One raw audio frame (AAC without ADTS, A-law, Opus, or MP3) plus optional `AudioLevel` |
 
 ## Modules
@@ -65,6 +65,7 @@ All timestamps are `Timestamp` values in microseconds:
 | `h264`, `hevc` | NAL unit parsing, SPS/VPS/PPS helpers, Annex-B ↔ AVCC/HVCC conversion |
 | `vp8`, `vp9`, `av1`, `aac` | Keyframe detection, config extraction, `AudioSpecificConfig`, and ADTS parsing |
 | `elementary_stream`, `parameter_sets` | `ElementaryStreamDemuxer` (raw Annex-B → access units) and `ParameterSetTracker` (prepends parameter sets to keyframes) |
+| `htj2k` | The picture size of an HTJ2K codestream; every frame is a keyframe |
 | `raw_video` | Planar 8-bit YCbCr 4:2:2 frames |
 
 ## Key caveats
@@ -74,6 +75,7 @@ All timestamps are `Timestamp` values in microseconds:
 - **LOC caller responsibilities**: `loc::Muxer` ignores `VideoConfig` events and normalizes H.264/H.265 Annex-B start codes to 4 bytes—callers feeding custom samples must include parameter sets in-band (e.g. via `ParameterSetTracker`). On the receive side, share one origin across `loc::Demuxer::video` and `loc::Demuxer::audio` via `with_capture_origin()`.
 - **RTP loss & SSRC restarts**: Initialize with `rtp::Demuxer::new(&sdp)`. Before calling `demuxer.push(&datagram)`, check `if demuxer.is_new_source(&datagram)` and replace it with `demuxer.for_next_source()`. Reordering buffers up to 200 ms or 256 packets; on loss, H.264 drops until the next keyframe.
 - **Uncompressed RTP video** (RFC 4175, the payload of SMPTE ST 2110-20) decodes to frames rather than `MediaEvent`s, so `rtp::RawVideoDepacketizer` takes the datagrams of its `m=` section instead of the demuxer. It releases a frame only when every pixel of it arrived.
+- **HTJ2K** has no WebCodecs codec string; its catalog `codec` is `jphc`, after `image/jphc`, the media type of an HTJ2K codestream. It has no fMP4 sample entry here.
 - **Buffer cap**: `mpegts::Demuxer` and `ElementaryStreamDemuxer` cap incomplete buffered data at 16 MiB.
 
 ## Test fixtures & further reading
