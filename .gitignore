@@ -82,5 +82,5 @@ cargo-flamegraph.trace/*
 !examples/browser/public/icons.svg
 /recordings/
 
-# OpenJPH decoder copied from examples/htj2k-bench for the HTJ2K viewer
+# OpenJPH decoder that examples/browser/examples/htj2k-editor/wasm/build.sh builds
 examples/browser/public/htj2k/

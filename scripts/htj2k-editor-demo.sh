@@ -45,11 +45,9 @@ echo "building…"
 cargo build -q --release -p ingest-gateway --features ingest-gateway/htj2k -p clip-export
 cargo build -q -p relay -p vts
 cargo build -q -p auth-token --features cli
-if [[ ! -f examples/htj2k-bench/web/decoder-simd.wasm ]]; then
-  examples/htj2k-bench/scripts/build-wasm.sh
+if [[ ! -f examples/browser/public/htj2k/decoder-simd.wasm ]]; then
+  examples/browser/examples/htj2k-editor/wasm/build.sh
 fi
-mkdir -p examples/browser/public/htj2k
-cp examples/htj2k-bench/web/decoder-simd.mjs examples/htj2k-bench/web/decoder-simd.wasm examples/browser/public/htj2k/
 if [[ ! -f sdk/js/js/pkg/moqt_bg.wasm ]]; then
   npm --prefix examples/browser run wasm:dev
 fi

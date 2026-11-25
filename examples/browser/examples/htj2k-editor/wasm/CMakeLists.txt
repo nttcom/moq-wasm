@@ -1,12 +1,10 @@
 cmake_minimum_required(VERSION 3.10.0)
 set(CMAKE_SYSTEM_NAME Generic)
-project(htj2k_bench LANGUAGES CXX)
+project(htj2k_decoder LANGUAGES CXX)
 set(OJPH_BUILD_EXECUTABLES OFF CACHE BOOL "" FORCE)
 add_subdirectory("${OJPH_SRC}" openjph EXCLUDE_FROM_ALL)
 add_executable(decoder decoder.cpp)
-if (NOT OJPH_DISABLE_SIMD)
-  target_compile_options(decoder PRIVATE -DOJPH_ENABLE_WASM_SIMD -msimd128)
-endif()
+target_compile_options(decoder PRIVATE -DOJPH_ENABLE_WASM_SIMD -msimd128)
 set_target_properties(decoder PROPERTIES SUFFIX ".mjs")
 target_link_options(decoder PRIVATE -fexceptions -sWASM=1 -sEXPORT_ES6=1 -sMODULARIZE=1
   -sENVIRONMENT=web,worker -sEXPORTED_FUNCTIONS=[_free,_malloc,_decode_frame]

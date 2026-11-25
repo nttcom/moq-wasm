@@ -19,10 +19,11 @@ uncompressed frames into HTJ2K (ISO/IEC 15444-15) codestreams.
 The ingest-gateway bridge takes uncompressed video (RFC 4175, the payload of
 SMPTE ST 2110-20) and publishes it as an all-intra mezzanine track and a
 low-resolution proxy track for browser-based editing. Both need an HTJ2K
-encoder fast enough for 1080p30 on a CPU: a benchmark on an M1 Pro measured
-about 55 ms per 1080p frame on one thread at 3.2 bits per pixel
-(`examples/htj2k-bench`). No encoder for JPEG 2000 Part 15 is written in
-Rust.
+encoder fast enough for 1080p30 on a CPU: a benchmark on an M1 Pro, with
+OpenJPH's own tools and a browser page built for it, measured about 55 ms per
+1080p frame on one thread at 3.2 bits per pixel, and the browser build
+decoding one in about 25 ms in one Worker with WASM SIMD. No encoder for
+JPEG 2000 Part 15 is written in Rust.
 
 ## Alternatives
 

@@ -18,7 +18,7 @@ pub(crate) const FIXTURE_VP9_IVF: &[u8] =
 pub(crate) const FIXTURE_AV1_IVF: &[u8] =
     include_bytes!("../../mediapack/fixtures/testsrc_av1.ivf");
 /// Six 128x72 frames of ffmpeg `testsrc` as HTJ2K codestreams, each after its
-/// little-endian 4-byte length (`examples/htj2k-bench/scripts/pack.py`).
+/// little-endian 4-byte length.
 const FIXTURE_HTJ2K: &[u8] = include_bytes!("../fixtures/testsrc_htj2k.bin");
 const FIXTURE_HEVC: &[u8] = include_bytes!("../../mediapack/fixtures/testsrc_hevc.h265");
 /// The VPS, SPS, PPS and slice of the keyframe `FIXTURE_HEVC` starts with.

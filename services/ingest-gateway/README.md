@@ -61,11 +61,11 @@ a=rtpmap:96 raw/90000
 a=fmtp:96 sampling=YCbCr-4:2:2; width=1920; height=1080; depth=8; colorimetry=BT709-2
 ```
 
-A 1080p frame is 4 MB, so the ingest asks for a 32 MiB socket buffer; raise `kern.ipc.maxsockbuf` (macOS) or `net.core.rmem_max` (Linux) if binding fails. GStreamer sends a raw planar 4:2:2 file, such as the one `examples/htj2k-bench/scripts/prepare-media.sh` writes, to that SDP in a loop:
+A 1080p frame is 4 MB, so the ingest asks for a 32 MiB socket buffer; raise `kern.ipc.maxsockbuf` (macOS) or `net.core.rmem_max` (Linux) if binding fails. GStreamer sends a test pattern to that SDP:
 
 ```shell
-gst-launch-1.0 multifilesrc location=examples/htj2k-bench/media/crowd.yuv loop=true ! \
-  rawvideoparse width=1920 height=1080 format=y42b framerate=30/1 ! videoconvert ! \
+gst-launch-1.0 videotestsrc is-live=true pattern=ball ! \
+  video/x-raw,width=1920,height=1080,framerate=30/1 ! videoconvert ! \
   video/x-raw,format=UYVY ! rtpvrawpay mtu=8900 ! udpsink host=127.0.0.1 port=5004
 ```
 

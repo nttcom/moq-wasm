@@ -15,7 +15,7 @@ export type DecodeResponse = { id: number; bitmap?: ImageBitmap; decodeMs: numbe
 const OUTPUT_CAPACITY = 1920 * 1080 * 2
 const INPUT_CAPACITY = 8 * 1024 * 1024
 
-/// Built by `examples/htj2k-bench/scripts/build-wasm.sh` and copied into `public/htj2k/`.
+/// Built into `public/htj2k/` by `wasm/build.sh`.
 const decoderBase = `${import.meta.env.BASE_URL}htj2k/`
 const decoder: Promise<Decoder> = import(/* @vite-ignore */ `${decoderBase}decoder-simd.mjs`).then((module) =>
   module.default({ locateFile: () => `${decoderBase}decoder-simd.wasm` })
