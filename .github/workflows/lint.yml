@@ -62,6 +62,8 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - name: Install FFmpeg build dependencies
         uses: ./.github/actions/install-ffmpeg-deps
+      - name: Install OpenJPH
+        uses: ./.github/actions/install-openjph
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The crates the wasm module is built from, with the features its build uses.
@@ -176,6 +178,8 @@ jobs:
         run: rustup component add llvm-tools-preview
       - name: Install FFmpeg build dependencies
         uses: ./.github/actions/install-ffmpeg-deps
+      - name: Install OpenJPH
+        uses: ./.github/actions/install-openjph
       - name: Generate code coverage
         run: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
       - name: Upload to codecov.io

@@ -1,0 +1,78 @@
+name: Install OpenJPH
+description: Install OpenJPH, the HTJ2K codec transcode's htj2k feature links, from the Actions cache or else by building its checksum-verified release source on Debian/Ubuntu
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve OpenJPH cache
+      id: openjph
+      shell: bash
+      env:
+        OPENJPH_VERSION: 0.33.0
+        # The checksum Homebrew's formula pins for the same tarball.
+        OPENJPH_SHA256: 3437f296ff8531b35558650b0ed7fde45cad39394329eef4064a3d4900cf101f
+      run: |
+        set -euo pipefail
+        . /etc/os-release
+        {
+          echo "version=${OPENJPH_VERSION}"
+          echo "sha256=${OPENJPH_SHA256}"
+          echo "prefix=${HOME}/.cache/openjph-${OPENJPH_VERSION}"
+          # The library is built against the image's libstdc++, so the key names the distribution.
+          echo "key=openjph-${ID}-${VERSION_ID}-$(uname -m)-${OPENJPH_VERSION}-${OPENJPH_SHA256:0:16}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore OpenJPH cache
+      id: restore
+      # actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 = v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.openjph.outputs.prefix }}
+        key: ${{ steps.openjph.outputs.key }}
+
+    - name: Install build tools
+      if: ${{ steps.restore.outputs.cache-hit != 'true' }}
+      uses: ./.github/actions/install-apt-packages
+      with:
+        packages: cmake
+
+    - name: Build OpenJPH
+      if: ${{ steps.restore.outputs.cache-hit != 'true' }}
+      shell: bash
+      env:
+        OPENJPH_VERSION: ${{ steps.openjph.outputs.version }}
+        OPENJPH_SHA256: ${{ steps.openjph.outputs.sha256 }}
+        OPENJPH_PREFIX: ${{ steps.openjph.outputs.prefix }}
+      run: |
+        set -euo pipefail
+        work="$(mktemp -d)"
+        curl -fsSL -o "$work/openjph.tar.gz" "https://github.com/aous72/OpenJPH/archive/refs/tags/${OPENJPH_VERSION}.tar.gz"
+        echo "${OPENJPH_SHA256}  $work/openjph.tar.gz" | sha256sum -c -
+        tar -xzf "$work/openjph.tar.gz" -C "$work"
+        cmake -S "$work/OpenJPH-${OPENJPH_VERSION}" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$OPENJPH_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+          -DOJPH_BUILD_EXECUTABLES=OFF -DOJPH_ENABLE_TIFF_SUPPORT=OFF >/dev/null
+        cmake --build "$work/build" --parallel "$(nproc)" >/dev/null
+        cmake --install "$work/build" >/dev/null
+
+    - name: Save OpenJPH cache
+      # Other refs cannot save a cache master reads.
+      if: ${{ steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master' }}
+      # actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 = v6.1.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ steps.openjph.outputs.prefix }}
+        key: ${{ steps.openjph.outputs.key }}
+
+    - name: Expose OpenJPH
+      shell: bash
+      env:
+        OPENJPH_PREFIX: ${{ steps.openjph.outputs.prefix }}
+      run: |
+        set -euo pipefail
+        test -f "$OPENJPH_PREFIX/lib/pkgconfig/openjph.pc"
+        {
+          echo "PKG_CONFIG_PATH=${OPENJPH_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          # Test binaries load the shared library at run time.
+          echo "LD_LIBRARY_PATH=${OPENJPH_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+        } >> "$GITHUB_ENV"
