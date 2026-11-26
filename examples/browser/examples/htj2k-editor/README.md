@@ -42,6 +42,13 @@ names:
 HTJ2K_DEMO_CAMERAS="OBSBOT Meet 2 StreamCamera;test" scripts/htj2k-editor-demo.sh
 ```
 
+With `HTJ2K_DEMO_EDGE=1` the demo runs as a site and a cloud: the cameras'
+relay holds the `full` tracks on site, where `clip-export` renders, and the
+editor works on a second relay that [`uplink`](../../../../services/uplink/README.md)
+feeds with the proxies and timelines only. The editor then sends its exports
+over MoQT, since a `clip-export` on site has no address the browser reaches,
+and the H.264 highlight is played on the cloud relay.
+
 It needs OpenJPH 0.33 or later, Emscripten, GStreamer with x264 and, for real
 cameras, ffmpeg. Logs and the relay cache go to `target/htj2k-demo/`. A 1080p
 frame is 4 MB sent in one burst; if `ingest-gateway` fails to bind, raise
