@@ -5,7 +5,7 @@ In-process GStreamer video processing over [`mediapack::MediaEvent`](../mediapac
 1. **`Transcoder`**: Live H.264 adaptive-bitrate (ABR) ladder transcoder with keyframe alignment (`draft-ietf-moq-cmsf-01` §3.2), used by `ingest-gateway`.
 2. **`Compositor`**: Offline multi-participant MP4 compositor with active-speaker layout, used by `recorder`.
 
-Native-only; requires GStreamer 1.20+.
+Native-only; requires GStreamer 1.20+ (the default `gstreamer` feature; `default-features = false` leaves it out, along with `Transcoder` and `Compositor`).
 
 ## Install & GStreamer plugins
 

@@ -6,9 +6,11 @@ codec's boundary or the codestream it writes changes.
 
 ## Scope
 `crates/transcode` re-encodes `mediapack` media events with GStreamer
-(see [gstreamer.md](gstreamer.md)). Its `htj2k` module, behind the feature of
-the same name, links the system OpenJPH (see [openjph.md](openjph.md)), so
-only the builds that enable it need OpenJPH.
+(see [gstreamer.md](gstreamer.md)) behind the default `gstreamer` feature.
+Its `htj2k` module, behind the feature of the same name, links the system
+OpenJPH (see [openjph.md](openjph.md)). Each feature links only its own
+library, so a build with `default-features = false` and `htj2k` needs
+OpenJPH and not GStreamer.
 
 ## HTJ2K
 `transcode::htj2k` encodes planar 8-bit YCbCr 4:2:2 frames

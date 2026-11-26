@@ -4,16 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+default = ["gstreamer"]
+# The `Transcoder` and the `Compositor`, over the system GStreamer.
+gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:mediapack", "dep:tokio"]
 # HTJ2K encoding and decoding over the system OpenJPH.
-htj2k = ["dep:bytes", "dep:cc", "dep:pkg-config"]
+htj2k = ["dep:bytes", "dep:mediapack", "dep:cc", "dep:pkg-config"]
 
 [dependencies]
 anyhow = { workspace = true }
 bytes = { workspace = true, optional = true }
-gstreamer = { workspace = true }
-gstreamer-app = { workspace = true }
-mediapack = { path = "../mediapack" }
-tokio = { workspace = true, features = ["sync"] }
+gstreamer = { workspace = true, optional = true }
+gstreamer-app = { workspace = true, optional = true }
+mediapack = { path = "../mediapack", optional = true }
+tokio = { workspace = true, features = ["sync"], optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }
@@ -22,3 +25,7 @@ pkg-config = { version = "0.3", optional = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 bytes = { workspace = true }
+
+[[example]]
+name = "transcode"
+required-features = ["gstreamer"]
