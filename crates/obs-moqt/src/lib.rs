@@ -1,9 +1,11 @@
-//! OBS Studio plugin that registers the `moqt_output` output and the
-//! `moqt_service` service. Only the modules without libobs calls are built
+//! OBS Studio plugin that registers the `moqt_output` output (and, with the
+//! `htj2k` feature, `moqt_htj2k_output`) and the `moqt_service` service. Only the modules without libobs calls are built
 //! for unit tests, because libobs symbols exist only inside OBS.
 
 mod media_input;
 mod publish_settings;
+#[cfg(feature = "htj2k")]
+mod raw_video_input;
 
 #[cfg(not(test))]
 mod libobs;

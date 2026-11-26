@@ -1,6 +1,6 @@
 //! The part of the libobs C ABI this plugin uses, declared by hand from the
 //! OBS Studio 32.0 headers (`obs.h`, `obs-defs.h`, `obs-output.h`,
-//! `obs-service.h`, `obs-encoder.h`).
+//! `obs-service.h`, `obs-encoder.h`, `media-io/video-io.h`).
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -8,7 +8,8 @@ use std::ffi::{c_char, c_int, c_void};
 /// a module that reports a newer major or minor version than its own.
 pub(crate) const LIBOBS_API_VER: u32 = 32 << 24;
 
-pub(crate) const OBS_OUTPUT_AV: u32 = (1 << 0) | (1 << 1);
+pub(crate) const OBS_OUTPUT_VIDEO: u32 = 1 << 0;
+pub(crate) const OBS_OUTPUT_AV: u32 = OBS_OUTPUT_VIDEO | (1 << 1);
 pub(crate) const OBS_OUTPUT_ENCODED: u32 = 1 << 2;
 pub(crate) const OBS_OUTPUT_SERVICE: u32 = 1 << 3;
 
@@ -17,6 +18,19 @@ pub(crate) const OBS_OUTPUT_DISCONNECTED: c_int = -5;
 
 /// `enum obs_encoder_type`.
 pub(crate) const OBS_ENCODER_VIDEO: c_int = 1;
+
+/// `enum video_format`: planar 8-bit YCbCr 4:2:2.
+#[cfg(feature = "htj2k")]
+pub(crate) const VIDEO_FORMAT_I422: c_int = 12;
+/// `enum video_range_type`: limited range.
+#[cfg(feature = "htj2k")]
+pub(crate) const VIDEO_RANGE_PARTIAL: c_int = 1;
+/// `enum video_colorspace`.
+#[cfg(feature = "htj2k")]
+pub(crate) const VIDEO_CS_709: c_int = 2;
+
+/// `MAX_AV_PLANES`.
+const MAX_AV_PLANES: usize = 8;
 
 macro_rules! opaque {
     ($($name:ident),*) => {$(
@@ -50,6 +64,26 @@ pub(crate) struct EncoderPacket {
     pub(crate) encoder: *mut ObsEncoder,
 }
 
+/// `struct video_data`: one frame of a raw video output.
+#[repr(C)]
+pub(crate) struct VideoData {
+    pub(crate) data: [*mut u8; MAX_AV_PLANES],
+    pub(crate) linesize: [u32; MAX_AV_PLANES],
+    /// Nanoseconds on OBS's system clock.
+    pub(crate) timestamp: u64,
+}
+
+/// `struct video_scale_info`.
+#[cfg(feature = "htj2k")]
+#[repr(C)]
+pub(crate) struct VideoScaleInfo {
+    pub(crate) format: c_int,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) range: c_int,
+    pub(crate) colorspace: c_int,
+}
+
 /// `struct obs_output_info`.
 #[repr(C)]
 pub(crate) struct ObsOutputInfo {
@@ -60,7 +94,7 @@ pub(crate) struct ObsOutputInfo {
     pub(crate) destroy: Option<unsafe extern "C" fn(*mut c_void)>,
     pub(crate) start: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
     pub(crate) stop: Option<unsafe extern "C" fn(*mut c_void, u64)>,
-    pub(crate) raw_video: Unused,
+    pub(crate) raw_video: Option<unsafe extern "C" fn(*mut c_void, *mut VideoData)>,
     pub(crate) raw_audio: Unused,
     pub(crate) encoded_packet: Option<unsafe extern "C" fn(*mut c_void, *mut EncoderPacket)>,
     pub(crate) update: Unused,
@@ -117,6 +151,18 @@ unsafe extern "C" {
     pub(crate) fn obs_register_service_s(info: *const ObsServiceInfo, size: usize);
 
     pub(crate) fn obs_output_get_service(output: *const ObsOutput) -> *mut ObsService;
+    /// Returns a new reference that `obs_data_release` gives back.
+    #[cfg(feature = "htj2k")]
+    pub(crate) fn obs_output_get_settings(output: *const ObsOutput) -> *mut ObsData;
+    #[cfg(feature = "htj2k")]
+    pub(crate) fn obs_output_get_width(output: *const ObsOutput) -> u32;
+    #[cfg(feature = "htj2k")]
+    pub(crate) fn obs_output_get_height(output: *const ObsOutput) -> u32;
+    #[cfg(feature = "htj2k")]
+    pub(crate) fn obs_output_set_video_conversion(
+        output: *mut ObsOutput,
+        conversion: *const VideoScaleInfo,
+    );
     pub(crate) fn obs_output_get_video_encoder(output: *const ObsOutput) -> *mut ObsEncoder;
     pub(crate) fn obs_output_get_audio_encoder(
         output: *const ObsOutput,

@@ -1,4 +1,6 @@
 mod encoded;
+#[cfg(feature = "htj2k")]
+mod htj2k;
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -33,6 +35,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn register() {
     encoded::register();
+    #[cfg(feature = "htj2k")]
+    htj2k::register();
 }
 
 /// What one kind of output does with the relay session and the media OBS

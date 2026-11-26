@@ -2,12 +2,16 @@
 name = "obs-moqt"
 version = "0.1.0"
 edition = "2024"
-description = "OBS Studio output that publishes H.264 video and AAC audio into a MoQT relay"
+description = "OBS Studio outputs that publish H.264 video and AAC audio, or (htj2k feature) the picture as HTJ2K full and proxy tracks, into a MoQT relay"
 repository = "https://github.com/nttcom/moq-wasm"
 license = "GPL-3.0-or-later"
 
 [lib]
 crate-type = ["cdylib"]
+
+[features]
+# `moqt_htj2k_output`, which encodes OBS's picture with the system OpenJPH.
+htj2k = ["dep:transcode"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -15,6 +19,7 @@ bytes = { workspace = true }
 broadcast = { path = "../broadcast" }
 mediapack = { path = "../mediapack" }
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "time"] }
+transcode = { path = "../transcode", default-features = false, features = ["htj2k"], optional = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter"] }
 

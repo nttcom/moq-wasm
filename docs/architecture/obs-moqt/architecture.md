@@ -24,16 +24,18 @@ flowchart LR
 | `service` | Registers `moqt_service`: stateless, names the `MoQT` protocol, defaults the keyframe interval |
 | `output` | The stream lifecycle, relay session, and statistics every output shares, over a `Publish` implementation per output kind |
 | `output::encoded` | Registers `moqt_output`: encoder packets into a `BroadcastWriter` |
+| `output::htj2k` | Registers `moqt_htj2k_output` (`htj2k` feature): raw frames into HTJ2K full and proxy tracks |
 | `media_input` | Encoder packets → `mediapack::MediaEvent` (parameter sets, one clock) |
 | `publish_settings` | Service settings → `broadcast::MoqtTarget` and namespace |
+| `raw_video_input` | Raw I422 planes → `mediapack::raw_video::RawVideoFrame` (row padding, one clock) |
 | `dock.cpp` | The **MoQT** dock (Qt): edits the service settings and makes `moqt_service` the stream destination |
 
-`media_input` and `publish_settings` hold no libobs calls and are the only modules built for unit tests, because libobs symbols exist only inside OBS.
+`media_input`, `publish_settings`, and `raw_video_input` hold no libobs calls and are the only modules built for unit tests, because libobs symbols exist only inside OBS.
 
 ## libobs Boundary
 - **No build-time dependency on OBS**: `libobs.rs` declares only the structs and functions the plugin uses, following the OBS Studio 32.0 headers; `build.rs` lets the macOS linker leave them undefined until OBS loads the plugin. `obs_module_ver` reports 32.0, the oldest libobs that loads it (tested with 32.0.2).
 - **Struct sizes**: `obs_register_output_s` and `obs_register_service_s` take the struct size, so a newer libobs with longer structs still accepts these.
-- **Panics**: A panic leaving an `extern "C"` callback aborts OBS and any recording in progress, so `start`, `stop`, `encoded_packet`, and `destroy` catch it and report failure instead.
+- **Panics**: A panic leaving an `extern "C"` callback aborts OBS and any recording in progress, so `start`, `stop`, `encoded_packet`, `raw_video`, and `destroy` catch it and report failure instead.
 
 ## Service Selection
 The frontend picks the output by protocol: `moqt_service` returns `MoQT`, and `moqt_output` is the only output registered for it. The output reads `server`, `namespace`, `bearer_token`, `bearer_token_file`, and `insecure_skip_tls_verify` from the service's settings at each start, so the service holds no state. The URL, the namespace, and exactly one of the token and the token file are required: the plugin has no tokenless (`anon/**`) mode. A relay admits a token only into the namespaces of its app, so the output puts the token's `appId` claim in front of the namespace unless the namespace starts with it already.
@@ -67,6 +69,26 @@ One tokio runtime per output instance runs the relay session.
 - **Keyframe interval**: `moqt_service` sets `keyint_sec` to 2 when the encoder settings leave it at 0, because OBS's simple output mode has no such setting and x264's default is 250 frames.
 - **Codecs**: `moqt_output` declares `h264` and `aac`.
 
+## Uncompressed Video (`htj2k` feature)
+`moqt_htj2k_output` publishes OBS's picture the way `ingest-gateway` publishes an RFC 4175 camera, so the HTJ2K editor and `clip-export` take OBS as one more camera.
+
+```mermaid
+flowchart LR
+    Video["OBS video thread"] -- "raw_video (I422)" --> Queue["frame queue (2)"]
+    Queue --> Pipeline["transcode::htj2k::EncodePipeline"]
+    Pipeline -- "full" --> Writer["BroadcastWriter"]
+    Pipeline -- "proxy" --> Proxy["RenditionTrack"]
+    Writer --> Relay["MoQT Relay"]
+    Proxy --> Relay
+```
+
+- **Raw output**: A libobs output takes either raw media or encoder packets for all of its media, so the HTJ2K output is a second output with `OBS_OUTPUT_VIDEO` and no encoder, rather than a mode of `moqt_output`. It has no audio, like the RFC 4175 path.
+- **Conversion**: `start` asks libobs (`obs_output_set_video_conversion`) for planar 8-bit 4:2:2 (`VIDEO_FORMAT_I422`), BT.709 limited range, at the output size, which is what `RawVideoFrame` holds and what the editor and `clip-export` assume. `raw_video` copies the three planes without their row padding.
+- **Settings and start**: It is not tied to **Start Streaming**: the output is created with the five `moqt_service` settings as its own and is started and stopped on its own, as OBS's virtual camera is. Streaming H.264 and HTJ2K at once needs two namespaces.
+- **Threads**: `raw_video` runs on OBS's video thread and never waits: it queues the frame on a two-frame queue, and a frame that finds it full counts as a dropped frame. A publish task feeds `EncodePipeline` (three encoder threads, see [`transcode/architecture.md`](../transcode/architecture.md)) and writes each frame to `full` and to the `proxy` `RenditionTrack`; a broadcast error stops the output with `OBS_OUTPUT_DISCONNECTED`.
+- **Clock**: The first frame's OBS timestamp is zero; every frame is a keyframe of its own codestream, and a group starts every second.
+- **Size**: The output size must scale down by 4 to an even width (1920x1080 and 1280x720 do); another size fails the start with the reason.
+
 ## Testing
-- Unit and property tests cover `media_input` and `publish_settings` ([proptest.md](proptest.md)).
+- Unit and property tests cover `media_input` and `publish_settings` ([proptest.md](proptest.md)); unit tests cover `raw_video_input`.
 - The libobs callbacks are checked by running OBS itself: an isolated OBS (`CFFIXED_USER_HOME` on macOS) with a prepared profile, `--startstreaming`, obs-websocket for stop and start, and `moq-cli subscribe` decoding the received video.

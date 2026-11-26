@@ -19,6 +19,8 @@ The dock is C++ and needs a C++17 compiler and Qt 6 headers no newer than the Qt
 make obs-plugin-install OBS_MOQT_QT_CFLAGS="-F$QT/lib"
 ```
 
+`make obs-plugin-install OBS_MOQT_FEATURES=htj2k` adds the [HTJ2K output](#htj2k-output-for-the-editor), which links the system OpenJPH 0.33 or later (`brew install openjph`).
+
 Without those flags, and in a plain `cargo build`, the plugin builds without the dock and the service is selected as in [Without the dock](#without-the-dock).
 
 `make obs-plugin-install` creates `~/Library/Application Support/obs-studio/plugins/obs-moqt.plugin/Contents/MacOS/obs-moqt`. On Linux (not tested yet), copy `target/release/libobs_moqt.so` to `~/.config/obs-studio/plugins/obs-moqt/bin/64bit/obs-moqt.so`. Restart OBS afterwards; **Help → Log Files → View Current Log** lists `obs-moqt` among the loaded modules.
@@ -80,7 +82,7 @@ GPL-3.0-or-later ([LICENSE](LICENSE)). The rest of this repository is MIT.
 
 - **Why GPL**: OBS Studio is GPL (version 2 or later), and a plugin that OBS loads and that calls libobs is distributed under the GPL too.
 - **Why version 3**: The TLS library built into the plugin (`aws-lc-sys`) contains Apache-2.0 code, which the GPL accepts from version 3 on.
-- **What it covers**: The plugin binary as a whole, including the workspace crates built into it (`broadcast`, `moqt`, `mediapack`, `msf`). Those crates stay MIT for every other use, and the relay and the other programs the plugin reaches over the network are not covered.
+- **What it covers**: The plugin binary as a whole, including the workspace crates built into it (`broadcast`, `moqt`, `mediapack`, `msf`, and `transcode` with `htj2k`). OpenJPH, which the `htj2k` build loads from the system, is BSD-2-Clause, which the GPL accepts. Those crates stay MIT for every other use, and the relay and the other programs the plugin reaches over the network are not covered.
 - **Distributing a build**: Ship [LICENSE](LICENSE) with the binary and offer the source of everything built into it, local changes to the workspace crates included.
 
 ## Further reading

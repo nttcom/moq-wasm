@@ -2750,6 +2750,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "transcode",
 ]
 
 [[package]]
