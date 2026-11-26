@@ -82,3 +82,8 @@ frame is 4 MB sent in one burst; if `ingest-gateway` fails to bind, raise
 - Video only; the cameras carry no audio.
 - The editor needs Chrome trusting the relay's certificate, which the demo
   script arranges.
+- The Export setting is `clip-export`'s HTTP API (`http(s)://…`) or, for a
+  `clip-export` taking requests over MoQT (`--request-namespace`), that
+  namespace prefix on the editor's relay.
+- On a cloud relay fed by `uplink` there is no `full` track, so a paused
+  frame stays at proxy size.

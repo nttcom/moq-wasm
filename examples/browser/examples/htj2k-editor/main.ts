@@ -4,6 +4,7 @@ import 'moq-wasm/media/player.css'
 import { element, getErrorMessage } from '../../utils/page'
 import { Camera, PROXY_TRACK } from './camera'
 import { Decoder, DecoderPool } from './decoder'
+import { type Clip, type ExportService, HttpExport, MoqtExport } from './exportService'
 import { type Graphics, defaultGraphics, graphicsOverlays, renderGraphicsForm } from './graphics'
 import { ProgramPlayer } from './program'
 import { type Segment, SequencePanel, TRANSITION_FRAMES, lengths, programSegment } from './sequence'
@@ -11,9 +12,6 @@ import { SourcePlayer } from './source'
 import { duration, timecode } from './timecode'
 import { TimelineView } from './timeline'
 
-const EXPORT_POLL_MS = 500
-/// Consecutive failed polls before the export is reported lost.
-const EXPORT_POLL_FAILURES = 10
 const PREROLL_MS = 5000
 const SHUTTLE_SPEEDS = [1, 2, 4]
 /// A camera that sent no proxy frame for this long shows SIGNAL LOST.
@@ -53,7 +51,9 @@ let session: MoqSession | undefined
 let cameras: Camera[] = []
 let markIn: number | undefined
 let markOut: number | undefined
-let lastClip: { id: number; namespace: string } | undefined
+let lastClip: Clip | undefined
+/// Made from the Export setting on the first export after connecting.
+let exportService: ExportService | undefined
 /// Set while an export or its airing is in progress, so a second export
 /// cannot start.
 let exporting = false
@@ -272,6 +272,7 @@ async function connect(): Promise<void> {
   status.textContent = '接続中…'
   try {
     session = await MoqSession.connect(element<HTMLInputElement>('url').value.trim())
+    exportService = undefined
     status.textContent = 'RELAY 接続中'
     status.classList.add('connected')
     element<HTMLDetailsElement>('settings').open = false
@@ -470,7 +471,6 @@ async function exportProgram(): Promise<void> {
     toast('シーケンスが空です')
     return
   }
-  const base = element<HTMLInputElement>('exportUrl').value.trim()
   const segments = sequence.segments.map((segment) => ({ ...segment }))
   const body = {
     segments: segments.map((segment, index) => programSegment(segment, index === 0)),
@@ -479,18 +479,11 @@ async function exportProgram(): Promise<void> {
   exporting = true
   renderExport('送信中…', undefined)
   try {
-    const response = await fetch(`${base}/clips`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body)
-    })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-    const clip = (await response.json()) as { id: number; namespace: string }
+    exportService ??= exportServiceFor(session)
+    const clip = await exportService.export(body)
     lastClip = clip
     element<HTMLElement>('clipLabel').textContent = clip.namespace
-    await followClip(base, clip, segments)
+    await followClip(exportService, clip, segments)
   } catch (error) {
     toast(`書き出しに失敗しました: ${getErrorMessage(error)}`)
     renderExport('失敗', undefined)
@@ -500,7 +493,16 @@ async function exportProgram(): Promise<void> {
   }
 }
 
-type ClipStatus = { state: string; rendered?: number; total?: number; error?: string }
+/// An `http(s)://` Export setting is `clip-export`'s HTTP API; anything else
+/// is the namespace prefix `clip-export` takes MoQT requests under on this
+/// relay.
+function exportServiceFor(session: MoqSession): ExportService {
+  const setting = element<HTMLInputElement>('exportUrl').value.trim()
+  if (/^https?:\/\//.test(setting)) {
+    return new HttpExport(setting)
+  }
+  return new MoqtExport(session, setting.split('/').filter(Boolean))
+}
 
 const CLIP_STATE_LABELS: Record<string, string> = {
   ready: '視聴者待ち',
@@ -509,25 +511,12 @@ const CLIP_STATE_LABELS: Record<string, string> = {
   failed: '失敗'
 }
 
-/// Polls the clip's state, switches to ON AIR once it is encoded and starts
-/// the player there. A few failed polls in a row are retried.
-async function followClip(base: string, clip: { id: number; namespace: string }, segments: Segment[]): Promise<void> {
+/// Follows the clip's states, switches to ON AIR once it is encoded and
+/// starts the player there.
+async function followClip(service: ExportService, clip: Clip, segments: Segment[]): Promise<void> {
   element<HTMLElement>('replayBtn').hidden = true
   let started = false
-  let failures = 0
-  for (;;) {
-    let state: ClipStatus
-    try {
-      state = (await (await fetch(`${base}/clips/${clip.id}`)).json()) as ClipStatus
-      failures = 0
-    } catch (error) {
-      failures += 1
-      if (failures >= EXPORT_POLL_FAILURES) {
-        throw new Error(`書き出しサービスに届きません: ${getErrorMessage(error)}`)
-      }
-      await sleep(EXPORT_POLL_MS * failures)
-      continue
-    }
+  for await (const state of service.states(clip)) {
     if (state.state === 'exporting') {
       renderExport(
         state.total ? `合成中 ${state.rendered} / ${state.total}` : '素材を取得中…',
@@ -555,22 +544,17 @@ async function followClip(base: string, clip: { id: number; namespace: string },
       }
       return
     }
-    await sleep(EXPORT_POLL_MS)
   }
 }
 
 async function replayClip(): Promise<void> {
-  if (!lastClip || exporting) {
+  if (!lastClip || !exportService || exporting) {
     return
   }
-  const base = element<HTMLInputElement>('exportUrl').value.trim()
   exporting = true
   try {
-    const response = await fetch(`${base}/clips/${lastClip.id}/play`, { method: 'POST' })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-    await followClip(base, lastClip, airing?.segments ?? sequence.segments.map((segment) => ({ ...segment })))
+    await exportService.replay(lastClip)
+    await followClip(exportService, lastClip, airing?.segments ?? sequence.segments.map((segment) => ({ ...segment })))
   } catch (error) {
     toast(`もう一度流せません: ${getErrorMessage(error)}`)
   } finally {
@@ -850,8 +834,4 @@ function renderState(): void {
   element<HTMLElement>('airTally').hidden = !air
   element<HTMLButtonElement>('exportBtn').disabled = exporting
   element<HTMLButtonElement>('replayBtn').disabled = exporting
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
