@@ -38,6 +38,14 @@ struct Clip {
     events: Option<Arc<Vec<MediaEvent>>>,
 }
 
+/// The relay the cameras' `full` tracks are FETCHed from and the one the
+/// clips are played on: the same relay, or an on-site and a cloud relay.
+#[derive(Clone)]
+pub(crate) struct Relays {
+    pub(crate) fetch: MoqtTarget,
+    pub(crate) publish: MoqtTarget,
+}
+
 /// The clips this process exported, by id.
 #[derive(Clone, Default)]
 pub(crate) struct ClipRegistry {
@@ -105,7 +113,7 @@ impl ClipExportTask {
     pub(crate) fn run(
         program: Program,
         clips_namespace: &[String],
-        target: MoqtTarget,
+        relays: Relays,
         registry: ClipRegistry,
     ) -> Self {
         let (id, namespace) = registry.allocate(clips_namespace);
@@ -114,7 +122,7 @@ impl ClipExportTask {
             let label = clip_namespace.join("/");
             tracing::info!(track_namespace = %label, "clip export started");
             let progress_registry = registry.clone();
-            let encoded = encode_program(&target, &program, move |rendered, total| {
+            let encoded = encode_program(&relays.fetch, &program, move |rendered, total| {
                 progress_registry.set(id, ClipState::Exporting { rendered, total })
             })
             .await;
@@ -122,7 +130,7 @@ impl ClipExportTask {
                 Ok(events) => {
                     let events = Arc::new(events);
                     registry.store(id, events.clone());
-                    play_once(&target, clip_namespace, &events, id, &registry).await
+                    play_once(&relays.publish, clip_namespace, &events, id, &registry).await
                 }
                 Err(error) => Err(error),
             };

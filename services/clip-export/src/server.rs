@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use broadcast::MoqtTarget;
 use http_body_util::{BodyExt, Full, Limited};
 use http_server::{HttpServer, allow_any_origin, empty_response, error_response, json_response};
 use hyper::{
@@ -11,7 +10,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::{
-    clip::{ClipExportTask, ClipRegistry, ClipReplayTask},
+    clip::{ClipExportTask, ClipRegistry, ClipReplayTask, Relays},
     program::Program,
 };
 
@@ -23,19 +22,15 @@ pub(crate) struct ClipExportServer {
 }
 
 struct ServerState {
-    target: MoqtTarget,
+    relays: Relays,
     clips_namespace: Vec<String>,
     registry: ClipRegistry,
 }
 
 impl ClipExportServer {
-    pub(crate) fn run(
-        listener: TcpListener,
-        target: MoqtTarget,
-        clips_namespace: Vec<String>,
-    ) -> Self {
+    pub(crate) fn run(listener: TcpListener, relays: Relays, clips_namespace: Vec<String>) -> Self {
         let state = Arc::new(ServerState {
-            target,
+            relays,
             clips_namespace,
             registry: ClipRegistry::default(),
         });
@@ -76,7 +71,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
                 let task = ClipExportTask::run(
                     program,
                     &state.clips_namespace,
-                    state.target.clone(),
+                    state.relays.clone(),
                     state.registry.clone(),
                 );
                 json_response(
@@ -88,7 +83,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
         },
         (&Method::POST, ["clips", id, "play"]) => {
             let replay = id.parse().ok().and_then(|id| {
-                ClipReplayTask::run(id, state.target.clone(), state.registry.clone())
+                ClipReplayTask::run(id, state.relays.publish.clone(), state.registry.clone())
             });
             match replay {
                 Some(_) => json_response(StatusCode::ACCEPTED, &json!({ "state": "ready" })),

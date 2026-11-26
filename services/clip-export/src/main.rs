@@ -13,19 +13,27 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::server::ClipExportServer;
+use crate::{clip::Relays, server::ClipExportServer};
 
 /// Composites a highlight out of cameras' HTJ2K `full` tracks on a relay,
-/// encodes it to H.264 and plays it once as a live broadcast.
+/// encodes it to H.264 and plays it once as a live broadcast, on the same
+/// relay or on `--publish-url`.
 #[derive(Parser, Debug)]
 struct Args {
     /// Address the HTTP API listens on
     #[arg(long, default_value = "127.0.0.1:8090")]
     http_addr: String,
 
-    /// MoQ server URL (`moqt://` for QUIC, `https://` for WebTransport)
+    /// MoQ server URL the cameras' `full` tracks are FETCHed from
+    /// (`moqt://` for QUIC, `https://` for WebTransport)
     #[arg(long)]
     moqt_url: String,
+
+    /// MoQ server URL the clips are played on, such as a cloud relay the
+    /// editor reads while the cameras' relay stays on site; `--moqt-url` by
+    /// default
+    #[arg(long)]
+    publish_url: Option<String>,
 
     /// Skip TLS certificate verification (INSECURE, local development only)
     #[arg(long)]
@@ -35,7 +43,7 @@ struct Args {
     #[arg(long, default_value = "anon/highlights")]
     namespace: String,
 
-    /// Authorization token (JWT) presented to the relay in CLIENT_SETUP
+    /// Authorization token (JWT) presented to both relays in CLIENT_SETUP
     #[arg(long, env = "MOQT_AUTH_TOKEN")]
     auth_token: Option<String>,
 }
@@ -50,8 +58,13 @@ async fn main() -> Result<()> {
         log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
-    let target = MoqtTarget {
+    let fetch = MoqtTarget {
         url: args.moqt_url.clone(),
+        auth_token: args.auth_token.clone(),
+        verify_certificate: !args.insecure_skip_tls_verify,
+    };
+    let publish = MoqtTarget {
+        url: args.publish_url.unwrap_or(args.moqt_url),
         auth_token: args.auth_token,
         verify_certificate: !args.insecure_skip_tls_verify,
     };
@@ -62,7 +75,7 @@ async fn main() -> Result<()> {
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
         .collect();
-    let _server = ClipExportServer::run(listener, target, namespace);
+    let _server = ClipExportServer::run(listener, Relays { fetch, publish }, namespace);
     tracing::info!(http_addr = %args.http_addr, "clip-export listening");
 
     let mut terminate = signal(SignalKind::terminate())?;

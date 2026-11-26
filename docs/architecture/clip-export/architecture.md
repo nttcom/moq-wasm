@@ -16,6 +16,12 @@ segments on the cameras' `proxy` tracks; both tracks share group and object
 ids (see the `ingest-gateway` architecture document), so a location picked on
 the proxy names the same frame on `full`.
 
+The clip is played on the relay the segments are FETCHed from, or on
+`--publish-url`. With an on-site relay holding the `full` tracks and a cloud
+relay the editor reads, which `uplink` feeds with the proxies (see the
+`uplink` architecture document), `clip-export` runs on site: the `full`
+frames stay on the site's network and only the H.264 clip goes to the cloud.
+
 ## Flow
 1. `POST /clips` takes a `Program` (`program.rs`) and answers the clip's id
    and namespace at once; `GET /clips/<id>` reports `exporting`, `ready`,
