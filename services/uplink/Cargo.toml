@@ -1,0 +1,16 @@
+[package]
+name = "uplink"
+version = "0.1.0"
+edition = "2024"
+description = "Forwards the tracks an editor reads of each camera, the HTJ2K proxy and media timeline, from an on-site relay to a cloud relay at the same locations, so the full track stays on site"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["derive", "env"] }
+moqt = { path = "../../crates/moqt" }
+telemetry-otlp = { path = "../../crates/telemetry-otlp" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
