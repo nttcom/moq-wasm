@@ -58,6 +58,29 @@ The encoded clip is kept in memory, so `POST /clips/<id>/play` plays a clip
 that is done or failed again under the same namespace, its group ids taken
 anew from the wall clock.
 
+## Export requests over MoQT
+An editor on a cloud relay cannot reach the HTTP API of a `clip-export` on
+site, behind NAT. With `--request-namespace`, `clip-export` also takes
+requests over MoQT on the relay the clips are played on, dialing out to it:
+
+1. It SUBSCRIBE_NAMESPACEs the prefix for namespaces and tracks
+   (`client::Session::watch_tracks`) and accepts each editor's PUBLISH of
+   `<prefix>/<editor>`/`requests`, from the start of its current group;
+   other tracks are refused.
+2. Each object of `requests` is one JSON request: `export` with a `job` and
+   a `Program`, or `replay` with a `job`. The job names the clip, which is
+   played as `<--namespace>/<job>`, so it has no `/`.
+3. `clip-export` PUBLISHes `<prefix>/<editor>`/`status` and writes each state
+   of the editor's clips there as a group of its own: the `GET /clips/<id>`
+   body with the `job` and the clip's `namespace`. The editor reads it from
+   the start of its current group.
+
+A job already taken is reported but not exported again, so an editor may
+publish a request again, and the relay hands an editor's request over again
+when `clip-export` subscribes anew. `ClipRegistry` keeps each clip's state in
+a `watch` channel, which both the HTTP API and the status reports read; HTTP
+clips are numbered past the jobs taken.
+
 ## Limits
 A clip is played live and cannot be sought; MSF VOD publishing is not in
 `broadcast`. A segment must still be in the relay's cache, which is 60

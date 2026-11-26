@@ -56,19 +56,21 @@ pub(crate) async fn encode_program(
     encode(segments, sprites, progress).await
 }
 
+pub(crate) async fn connect(target: &MoqtTarget) -> Result<client::Session> {
+    let config = ClientConfig {
+        certificate_verification: CertificateVerification::native_roots_or_disabled(
+            target.verify_certificate,
+        ),
+        authorization_token: target.auth_token.clone().map(Into::into),
+        ..ClientConfig::default()
+    };
+    client::Session::connect(&target.url, &config)
+        .await
+        .with_context(|| format!("connect to {}", target.url))
+}
+
 async fn fetch_segments(target: &MoqtTarget, segments: &[Segment]) -> Result<Vec<SegmentFrames>> {
-    let session = client::Session::connect(
-        &target.url,
-        &ClientConfig {
-            certificate_verification: CertificateVerification::native_roots_or_disabled(
-                target.verify_certificate,
-            ),
-            authorization_token: target.auth_token.clone().map(Into::into),
-            ..ClientConfig::default()
-        },
-    )
-    .await
-    .context("connect to the relay")?;
+    let session = connect(target).await?;
     let mut fetched = Vec::with_capacity(segments.len());
     for segment in segments {
         let camera: Vec<&str> = segment

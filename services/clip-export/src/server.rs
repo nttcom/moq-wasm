@@ -23,17 +23,12 @@ pub(crate) struct ClipExportServer {
 
 struct ServerState {
     relays: Relays,
-    clips_namespace: Vec<String>,
     registry: ClipRegistry,
 }
 
 impl ClipExportServer {
-    pub(crate) fn run(listener: TcpListener, relays: Relays, clips_namespace: Vec<String>) -> Self {
-        let state = Arc::new(ServerState {
-            relays,
-            clips_namespace,
-            registry: ClipRegistry::default(),
-        });
+    pub(crate) fn run(listener: TcpListener, relays: Relays, registry: ClipRegistry) -> Self {
+        let state = Arc::new(ServerState { relays, registry });
         Self {
             _http: HttpServer::run(listener, move |request, _| handle(request, state.clone())),
         }
@@ -68,34 +63,34 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
         (&Method::GET, ["healthz"]) => json_response(StatusCode::OK, &json!({ "status": "ok" })),
         (&Method::POST, ["clips"]) => match read_program(body).await {
             Some(program) if !program.segments.is_empty() => {
-                let task = ClipExportTask::run(
+                let (id, namespace) = state.registry.allocate();
+                let response = json!({ "id": id, "namespace": namespace.join("/") });
+                ClipExportTask::run(
                     program,
-                    &state.clips_namespace,
+                    id,
+                    namespace,
                     state.relays.clone(),
                     state.registry.clone(),
                 );
-                json_response(
-                    StatusCode::ACCEPTED,
-                    &json!({ "id": task.id, "namespace": task.namespace.join("/") }),
-                )
+                json_response(StatusCode::ACCEPTED, &response)
             }
             _ => error_response(StatusCode::BAD_REQUEST, "invalid_program"),
         },
         (&Method::POST, ["clips", id, "play"]) => {
-            let replay = id.parse().ok().and_then(|id| {
-                ClipReplayTask::run(id, state.relays.publish.clone(), state.registry.clone())
-            });
+            let replay = ClipReplayTask::run(
+                (*id).to_owned(),
+                state.relays.publish.clone(),
+                state.registry.clone(),
+            );
             match replay {
                 Some(_) => json_response(StatusCode::ACCEPTED, &json!({ "state": "ready" })),
                 None => error_response(StatusCode::CONFLICT, "not_replayable"),
             }
         }
-        (&Method::GET, ["clips", id]) => {
-            match id.parse().ok().and_then(|id| state.registry.state(id)) {
-                Some(clip) => json_response(StatusCode::OK, &clip),
-                None => error_response(StatusCode::NOT_FOUND, "not_found"),
-            }
-        }
+        (&Method::GET, ["clips", id]) => match state.registry.state(id) {
+            Some(clip) => json_response(StatusCode::OK, &clip),
+            None => error_response(StatusCode::NOT_FOUND, "not_found"),
+        },
         _ => error_response(StatusCode::NOT_FOUND, "not_found"),
     };
     allow_any_origin(response, "GET, POST", "content-type")

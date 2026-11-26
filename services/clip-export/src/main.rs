@@ -1,5 +1,6 @@
 mod clip;
 mod export;
+mod export_requests;
 mod picture;
 mod program;
 mod render;
@@ -13,7 +14,11 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-use crate::{clip::Relays, server::ClipExportServer};
+use crate::{
+    clip::{ClipRegistry, Relays},
+    export_requests::take_requests,
+    server::ClipExportServer,
+};
 
 /// Composites a highlight out of cameras' HTJ2K `full` tracks on a relay,
 /// encodes it to H.264 and plays it once as a live broadcast, on the same
@@ -46,6 +51,12 @@ struct Args {
     /// Authorization token (JWT) presented to both relays in CLIENT_SETUP
     #[arg(long, env = "MOQT_AUTH_TOKEN")]
     auth_token: Option<String>,
+
+    /// Also take export requests over MoQT from editors under this prefix on
+    /// the relay the clips are played on, for editors that cannot reach the
+    /// HTTP API
+    #[arg(long)]
+    request_namespace: Option<String>,
 }
 
 #[tokio::main]
@@ -69,20 +80,31 @@ async fn main() -> Result<()> {
         verify_certificate: !args.insecure_skip_tls_verify,
     };
     let listener = TcpListener::bind(&args.http_addr).await?;
-    let namespace = args
-        .namespace
+    let relays = Relays { fetch, publish };
+    let registry = ClipRegistry::new(namespace_elements(&args.namespace));
+    let _server = ClipExportServer::run(listener, relays.clone(), registry.clone());
+    tracing::info!(http_addr = %args.http_addr, "clip-export listening");
+    let requests = async {
+        match &args.request_namespace {
+            Some(prefix) => take_requests(relays, registry, namespace_elements(prefix)).await,
+            None => std::future::pending().await,
+        }
+    };
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let result = tokio::select! {
+        result = requests => result,
+        result = tokio::signal::ctrl_c() => result.map_err(Into::into),
+        _ = terminate.recv() => Ok(()),
+    };
+    tracing::info!("clip-export shutting down");
+    result
+}
+
+fn namespace_elements(namespace: &str) -> Vec<String> {
+    namespace
         .split('/')
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
-        .collect();
-    let _server = ClipExportServer::run(listener, Relays { fetch, publish }, namespace);
-    tracing::info!(http_addr = %args.http_addr, "clip-export listening");
-
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result?,
-        _ = terminate.recv() => {}
-    }
-    tracing::info!("clip-export shutting down");
-    Ok(())
+        .collect()
 }

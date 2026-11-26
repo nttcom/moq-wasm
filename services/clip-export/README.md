@@ -31,6 +31,13 @@ With `--publish-url`, the clip is played on another relay than the one the `full
 are FETCHed from, such as a cloud relay that `uplink` feeds with the cameras'
 proxies while `clip-export` and the `full` tracks stay on site.
 
+With `--request-namespace <prefix>`, editors that cannot reach the HTTP API,
+such as one on a cloud relay, send requests over MoQT instead: an editor
+publishes `<prefix>/<editor>`/`requests`, each object one
+`{"kind": "export", "job": "<id>", "program": {...}}` or
+`{"kind": "replay", "job": "<id>"}`, and reads the states of its clips, with
+their `job` and `namespace`, from `<prefix>/<editor>`/`status`.
+
 `GET /clips/<id>` reports `exporting` with `rendered` and `total` frames,
 then `ready`, `playing`, `done` or `failed`; `POST /clips/<id>/play` plays a
 clip that is done again.
