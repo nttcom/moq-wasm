@@ -22,6 +22,9 @@ fn main() {
     for flag in qt_cflags.split_whitespace() {
         dock.flag(flag);
     }
+    if env::var_os("CARGO_FEATURE_HTJ2K").is_some() {
+        dock.define("OBS_MOQT_HTJ2K", None);
+    }
     dock.compile("obs_moqt_dock");
     println!("cargo:rustc-cfg=dock");
 }

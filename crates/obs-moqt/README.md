@@ -67,6 +67,19 @@ The dock's fields, in order, are `server`, `namespace`, `bearer_token`, `bearer_
 | `bearer_token_file` | One of the two | — | Path of a file that holds the JWT. It is read at each start and every 10 s while streaming, so a stream can outlast its first token |
 | `insecure_skip_tls_verify` | No | `false` | Skip TLS certificate verification (local self-signed relays only) |
 
+## HTJ2K output for the editor
+
+With `OBS_MOQT_FEATURES=htj2k`, the plugin also publishes OBS's picture as the HTJ2K `full` and `proxy` tracks that the [HTJ2K editor](../../examples/browser/examples/htj2k-editor/README.md) and `clip-export` take from a camera of `ingest-gateway`. It has no audio and is separate from **Start Streaming**.
+
+1. In the **MoQT** dock, fill in the relay URL and the token (or token file) as above, and an **HTJ2K namespace** one level under the editor's camera prefix, such as `cameras/obs`.
+2. Press **Start HTJ2K**. The dock shows **Publishing** once the relay took the namespace, or the reason it stopped. The editor finds the camera at `<appId>/cameras/obs` when its prefix is `<appId>/cameras`.
+3. Press **Stop HTJ2K** to end it. Quitting OBS ends it as well.
+
+- **Size**: The output resolution (**Settings → Video → Output (Scaled) Resolution**) must divide into an even width by 8 and a height by 4, as 1920x1080 and 1280x720 do; another size fails the start with that reason.
+- **Bitrate**: About 3 bits per pixel on the full track, so 1080p at 30 fps needs about 190 Mbps of upstream, plus about 3 Mbps for the proxy. Use it on a LAN or next to the relay, not over a home uplink.
+- **CPU**: Three threads encode the full and proxy codestreams; a frame that finds them busy is dropped and counted in OBS's dropped frames.
+- **Namespaces**: The HTJ2K output and **Start Streaming** each announce their own namespace; give them different ones to run both at once.
+
 ## Behavior & caveats
 
 - **Codecs**: H.264 and AAC only; choose an H.264 video encoder and AAC audio under **Settings → Output**. When the encoder settings leave the keyframe interval at 0 (always the case in simple output mode), it is set to 2 s so that viewers join quickly.

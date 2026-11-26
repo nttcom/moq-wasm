@@ -49,6 +49,7 @@ OBS's **Settings → Stream** page lists only its built-in services, so the plug
 - **Lifecycle**: The dock reads the profile's service when the frontend finishes loading and when the profile changes. It refuses to change the destination while a stream runs, because OBS keeps the service of a running stream.
 - **Input**: The dock removes whitespace from the URL, the namespace, and the token (pasted values carry line breaks) and refuses the input `PublishSettings::new` would refuse, naming the field, so the mistake shows where it is made instead of at **Start Streaming**.
 - **Setting names and rules**: `dock.cpp` names the same five settings as `output.rs` and repeats the required-field rules of `publish_settings.rs`; a change to one is made to the other.
+- **HTJ2K output** (`OBS_MOQT_HTJ2K`, defined by `build.rs` with the `htj2k` feature): **Start HTJ2K** creates `moqt_htj2k_output` on first use with the dock's settings and its own namespace field, then updates and restarts the same output, so the last error stays readable. The output connects after `obs_output_start` returns, so the dock follows its `start` and `stop` signals, which libobs raises on its own threads, by queuing the label change onto the UI thread. The frontend's `EXIT` event stops and releases the output, because libobs shuts down before Qt destroys the dock.
 
 ## Stream Lifecycle
 One tokio runtime per output instance runs the relay session.
