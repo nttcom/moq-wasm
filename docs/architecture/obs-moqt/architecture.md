@@ -22,7 +22,8 @@ flowchart LR
 | --- | --- |
 | `libobs` | Hand-written declarations of the libobs C ABI in use (structs, constants, functions) |
 | `service` | Registers `moqt_service`: stateless, names the `MoQT` protocol, defaults the keyframe interval |
-| `output` | Registers `moqt_output`: stream lifecycle, relay session, statistics |
+| `output` | The stream lifecycle, relay session, and statistics every output shares, over a `Publish` implementation per output kind |
+| `output::encoded` | Registers `moqt_output`: encoder packets into a `BroadcastWriter` |
 | `media_input` | Encoder packets → `mediapack::MediaEvent` (parameter sets, one clock) |
 | `publish_settings` | Service settings → `broadcast::MoqtTarget` and namespace |
 | `dock.cpp` | The **MoQT** dock (Qt): edits the service settings and makes `moqt_service` the stream destination |
