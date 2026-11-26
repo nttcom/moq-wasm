@@ -1,29 +1,38 @@
+use std::time::Duration;
+
 use anyhow::{Result, ensure};
 use mediapack::{
-    VideoSample,
+    Timestamp, VideoSample,
     raw_video::{RawVideoFormat, RawVideoFrame},
 };
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
 };
-use transcode::htj2k::{Htj2kEncoder, Htj2kEncoderConfig};
+
+use super::{Htj2kEncoder, Htj2kEncoderConfig};
 
 /// One 1080p frame takes about 70 ms on one core, so three workers keep up
 /// with 30 frames per second.
 const WORKERS: usize = 3;
 const WORKER_QUEUE_CAPACITY: usize = 2;
 /// The proxy is the frame scaled down by this factor in each dimension.
-pub(super) const PROXY_SCALE: u32 = 4;
+pub const PROXY_SCALE: u32 = 4;
 const DECOMPOSITIONS: u8 = 5;
 /// About 3 bits per pixel and 44 dB PSNR on the crowd_run test sequence.
 const FULL_QSTEP: f32 = 0.016;
 /// About 3 Mbps at 480x270 and 30 frames per second on crowd_run.
 const PROXY_QSTEP: f32 = 0.12;
+/// Each HTJ2K frame decodes on its own, so a group could hold one frame; a
+/// group per second keeps the media timeline, which gains a record per
+/// group, small.
+const GROUP_DURATION: Duration = Duration::from_secs(1);
 
-pub(super) struct EncodedFrame {
-    pub(super) full: VideoSample,
-    pub(super) proxy: VideoSample,
+/// One frame as a full-size and a proxy codestream. Both are keyframes when
+/// the frame starts a group.
+pub struct EncodedFrame {
+    pub full: VideoSample,
+    pub proxy: VideoSample,
 }
 
 struct Job {
@@ -33,8 +42,9 @@ struct Job {
 
 /// Encodes each frame into a full-size and a proxy codestream on `WORKERS`
 /// blocking threads, and hands the results back in the order the frames
-/// were pushed.
-pub(super) struct EncodePipeline {
+/// were pushed. A group starts with the first frame queued and with the
+/// first one `GROUP_DURATION` after the current group's start.
+pub struct EncodePipeline {
     job_senders: Vec<mpsc::Sender<Job>>,
     next_worker: usize,
     /// The workers that took a frame, in push order, so the results are read
@@ -45,12 +55,14 @@ pub(super) struct EncodePipeline {
     /// `next` so no result is skipped.
     awaited: Option<usize>,
     result_receivers: Vec<mpsc::Receiver<Result<EncodedFrame>>>,
+    group_start: Option<Timestamp>,
     _workers: Vec<JoinHandle<()>>,
 }
 
 impl EncodePipeline {
     /// Fails when the frame size does not scale down to an even proxy width.
-    pub(super) fn run(format: RawVideoFormat) -> Result<Self> {
+    /// Needs a tokio runtime, whose blocking threads run the encoders.
+    pub fn run(format: RawVideoFormat) -> Result<Self> {
         let proxy = proxy_format(format)?;
         let (order_sender, order_receiver) = mpsc::unbounded_channel();
         let mut job_senders = Vec::new();
@@ -87,13 +99,18 @@ impl EncodePipeline {
             order_receiver,
             awaited: None,
             result_receivers,
+            group_start: None,
             _workers: workers,
         })
     }
 
     /// Queues the frame on the next worker. Returns false, dropping the
     /// frame, when that worker is still busy with earlier ones.
-    pub(super) fn push(&mut self, frame: RawVideoFrame, starts_group: bool) -> bool {
+    pub fn push(&mut self, frame: RawVideoFrame) -> bool {
+        let pts = frame.pts;
+        let starts_group = self.group_start.is_none_or(|start| {
+            pts.saturating_sub(start).micros() >= GROUP_DURATION.as_micros() as u64
+        });
         let worker = self.next_worker;
         if self.job_senders[worker]
             .try_send(Job {
@@ -104,6 +121,9 @@ impl EncodePipeline {
         {
             return false;
         }
+        if starts_group {
+            self.group_start = Some(pts);
+        }
         self.next_worker = (worker + 1) % self.job_senders.len();
         self.order_sender
             .send(worker)
@@ -113,7 +133,7 @@ impl EncodePipeline {
 
     /// The oldest frame not yet returned; waits until it is encoded.
     /// Cancel-safe, so it can wait in a `select!` loop.
-    pub(super) async fn next(&mut self) -> Option<Result<EncodedFrame>> {
+    pub async fn next(&mut self) -> Option<Result<EncodedFrame>> {
         let worker = match self.awaited {
             Some(worker) => worker,
             None => *self.awaited.insert(self.order_receiver.recv().await?),
@@ -246,13 +266,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn returns_the_frames_in_push_order_with_their_group_starts() {
-        // Arrange
+        // Arrange: frames 0.5 s apart, two per worker
         let format = RawVideoFormat::new(64, 32).unwrap();
         let mut pipeline = EncodePipeline::run(format).unwrap();
         let mut pushed = Vec::new();
         for index in 0..WORKERS as u64 * 2 {
-            if pipeline.push(frame(format, index * 33), index == 0) {
-                pushed.push(index * 33);
+            if pipeline.push(frame(format, index * 500)) {
+                pushed.push(index * 500);
             }
         }
 
@@ -262,14 +282,20 @@ mod tests {
             encoded.push(pipeline.next().await.unwrap().unwrap());
         }
 
-        // Assert
+        // Assert: a group starts every second, on the full and the proxy alike
         let pts: Vec<u64> = encoded
             .iter()
             .map(|frame| frame.full.pts.millis())
             .collect();
         assert_eq!(pts, pushed);
-        assert!(encoded[0].full.is_keyframe && encoded[0].proxy.is_keyframe);
-        assert!(encoded[1..].iter().all(|frame| !frame.full.is_keyframe));
+        let starts: Vec<bool> = encoded.iter().map(|frame| frame.full.is_keyframe).collect();
+        let expected: Vec<bool> = pushed.iter().map(|millis| millis % 1_000 == 0).collect();
+        assert_eq!(starts, expected);
+        assert!(
+            encoded
+                .iter()
+                .all(|frame| frame.proxy.is_keyframe == frame.full.is_keyframe)
+        );
         assert_eq!(
             Htj2kConfig::from_codestream(&encoded[0].proxy.data).unwrap(),
             Htj2kConfig {

@@ -6,7 +6,9 @@
 //! codestream of a lower resolution.
 
 mod decoder;
+mod encode_pipeline;
 mod encoder;
 
 pub use decoder::Htj2kDecoder;
+pub use encode_pipeline::{EncodePipeline, EncodedFrame, PROXY_SCALE};
 pub use encoder::{Htj2kEncoder, Htj2kEncoderConfig};

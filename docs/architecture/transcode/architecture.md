@@ -16,8 +16,25 @@ OpenJPH and not GStreamer.
 `transcode::htj2k` encodes planar 8-bit YCbCr 4:2:2 frames
 (`mediapack::raw_video::RawVideoFrame`) into HTJ2K codestreams for
 `ingest-gateway`, and decodes them back, at full size or with finer
-resolutions left out, for `clip-export`. It holds no media timing or track
-logic: one frame in, one codestream out, and back.
+resolutions left out, for `clip-export`. `Htj2kEncoder` and `Htj2kDecoder`
+hold no media timing: one frame in, one codestream out, and back.
+
+### Full and proxy encoding
+`EncodePipeline` turns a live run of frames into the full and proxy
+codestreams an editor cuts on, for every publisher of uncompressed video:
+- **Proxy**: The frame scaled down by 4 and encoded with a coarser step,
+  rather than a resolution prefix of the full codestream. HTJ2K has no
+  quality layers to drop, so a 480x270 prefix keeps the full quantization
+  and costs about 35 Mbps, against about 3 Mbps for the scaled frame.
+- **Workers**: A 1080p encode takes about 70 ms on one core, so three
+  blocking threads, each with its own encoders, take the frames in turn, and
+  the order of the workers that took one is how the results are read back.
+  A frame whose worker is still busy is dropped rather than queued, so the
+  delay stays bounded.
+- **Groups**: Every frame decodes on its own, but a group starts only every
+  second, since the media timeline gains a record per group. Both
+  codestreams of a frame carry the same group start, so a publisher keys the
+  proxy track on the same frames as the full one.
 
 ### Encoder and decoder boundary
 `Htj2kEncoder` and `Htj2kDecoder` each own one OpenJPH codec behind the C

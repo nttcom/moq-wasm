@@ -1,14 +1,10 @@
-mod encode_pipeline;
-
-use std::time::Duration;
-
 use anyhow::{Context, Result};
 use broadcast::{
     Broadcast, BroadcastWriter, RenditionConfig, RenditionKeyframes, RenditionTrack, SourceTracks,
 };
 use bytes::Bytes;
 use mediapack::{
-    MediaEvent, StreamSet, Timestamp, VideoConfig,
+    MediaEvent, StreamSet, VideoConfig,
     htj2k::{Htj2kConfig, Htj2kSampling},
     raw_video::RawVideoFrame,
     rtp::{Codec, MediaDescription, RawVideoDepacketizer, SessionDescription},
@@ -18,12 +14,12 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
+use transcode::htj2k::{EncodePipeline, EncodedFrame, PROXY_SCALE};
 
 use crate::listen::{
     ingest_publisher::IngestOptions,
     rtp::{IDLE_TIMEOUT, bind, receive_task::receive_datagrams},
 };
-use encode_pipeline::{EncodePipeline, EncodedFrame, PROXY_SCALE};
 
 /// A 1080p 4:2:2 frame is 4 MB and arrives as one burst, so the socket
 /// buffer holds several of them. macOS caps it at `kern.ipc.maxsockbuf` and
@@ -31,10 +27,6 @@ use encode_pipeline::{EncodePipeline, EncodedFrame, PROXY_SCALE};
 const UDP_RECEIVE_BUFFER: usize = 32 * 1024 * 1024;
 /// About a third of a second of 1080p30 in 1400-byte packets.
 const CHANNEL_CAPACITY: usize = 32 * 1024;
-/// Each HTJ2K frame decodes on its own, so a group could hold one frame; a
-/// group per second keeps the media timeline, which gains a record per
-/// group, small.
-const GROUP_DURATION: Duration = Duration::from_secs(1);
 const FULL_TRACK_NAME: &str = "full";
 const PROXY_TRACK_NAME: &str = "proxy";
 
@@ -221,7 +213,6 @@ async fn write(
 
 #[derive(Default)]
 struct StreamStats {
-    groups: GroupStarts,
     queued: u64,
     published: u64,
     dropped: u64,
@@ -241,59 +232,11 @@ impl StreamStats {
     }
 
     fn queue(&mut self, pipeline: &mut EncodePipeline, frame: RawVideoFrame) {
-        let pts = frame.pts;
-        let starts_group = self.groups.starts_group(pts);
-        if pipeline.push(frame, starts_group) {
+        if pipeline.push(frame) {
             self.queued += 1;
-            if starts_group {
-                self.groups.start = Some(pts);
-            }
         } else {
             self.dropped += 1;
             tracing::warn!("HTJ2K encoders are behind; dropping a raw video frame");
         }
-    }
-}
-
-/// A group starts with the first frame queued and with the first frame
-/// `GROUP_DURATION` after the current group's start.
-#[derive(Default)]
-struct GroupStarts {
-    start: Option<Timestamp>,
-}
-
-impl GroupStarts {
-    fn starts_group(&self, pts: Timestamp) -> bool {
-        self.start.is_none_or(|start| {
-            pts.saturating_sub(start).micros() >= GROUP_DURATION.as_micros() as u64
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn starts_a_group_with_the_first_frame_and_one_second_after_each_start() {
-        // Arrange
-        let mut groups = GroupStarts::default();
-        let millis = [0, 500, 999, 1_000, 1_500, 2_000];
-
-        // Act
-        let starts: Vec<bool> = millis
-            .iter()
-            .map(|&millis| {
-                let pts = Timestamp::from_millis(millis);
-                let starts = groups.starts_group(pts);
-                if starts {
-                    groups.start = Some(pts);
-                }
-                starts
-            })
-            .collect();
-
-        // Assert
-        assert_eq!(starts, [true, false, false, true, false, true]);
     }
 }

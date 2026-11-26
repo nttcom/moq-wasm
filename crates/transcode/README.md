@@ -80,7 +80,7 @@ compositor.finished().await?; // dropping `compositor` cancels the job
 
 ## HTJ2K (`htj2k` feature)
 
-`transcode::htj2k` encodes planar 4:2:2 frames into HTJ2K codestreams with the system OpenJPH 0.33 or later, found through pkg-config (`brew install openjph`), and decodes them back, at full size or with the finest resolutions left out.
+`transcode::htj2k` encodes planar 4:2:2 frames into HTJ2K codestreams with the system OpenJPH 0.33 or later, found through pkg-config (`brew install openjph`), and decodes them back, at full size or with the finest resolutions left out. `EncodePipeline` encodes a live run of frames on three threads into a full-size and a quarter-size proxy codestream per frame, starting a group every second.
 
 ## Key caveats
 
