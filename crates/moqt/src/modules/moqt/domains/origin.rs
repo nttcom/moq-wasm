@@ -2249,6 +2249,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_datagram_track_is_sent_only_while_a_subscription_forwards() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-datagram-forward", RETENTION, version).await;
+            let origin = &peers.origin;
+            origin.set_delivery(NAMESPACE, TRACK, true).await.unwrap();
+            let (demand_sender, _demand_receiver) = mpsc::unbounded_channel();
+            origin
+                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .await
+                .unwrap();
+            let accepted = publish_accepted_as_asked(&peers).await;
+
+            // Act
+            let before_update = origin
+                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            update_forward(&peers, &accepted, true).await;
+            let after_update = origin
+                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+                .await
+                .unwrap();
+            let received = next_object(&peers, &accepted).await;
+
+            // Assert
+            assert_eq!(before_update, WriteOutcome::NotSent);
+            assert_eq!(after_update, sent(FIRST_GROUP_ID + 1, 0, true));
+            assert_eq!(received.forwarding, ForwardingPreference::Datagram);
+            assert_eq!(received.payload, Bytes::from_static(b"b"));
+        }
+    }
+
+    #[tokio::test]
     async fn a_track_s_publisher_priority_is_on_its_subgroups_and_datagrams() {
         for version in DRAFTS {
             for datagrams in [false, true] {
