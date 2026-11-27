@@ -5045,6 +5045,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_an_unanswered_publish_namespace_rejects_it_without_closing_the_session() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-cancel-unanswered-namespace", "moqt").await;
+        let pending = client
+            .publisher()
+            .begin_publish_namespace("live/room".into())
+            .await
+            .unwrap();
+        let SessionEvent::PublishNamespace(_handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+
+        // Act
+        server
+            .publisher()
+            .publish_namespace_cancel(
+                "live/room".into(),
+                RequestErrorCode::Uninterested,
+                "gone".into(),
+            )
+            .await
+            .unwrap();
+        let answer = within(pending.accepted()).await;
+
+        // Assert: a FIN before any response would be a protocol violation (§5.1)
+        assert!(
+            matches!(answer, Err(RequestFailure::Rejected { .. })),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn the_peer_ending_a_publish_namespace_stream_cancels_the_namespace() {
         // Arrange
         let (client, server) =
