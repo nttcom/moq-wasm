@@ -11,7 +11,7 @@ use crate::{
             routes::Routes,
             subscription::{Reading, ReceivedObject, Subscription},
         },
-        executor::{self, JoinHandle},
+        executor::{self, AbortOnDrop},
         moqt::domains::namespace_watchers::NamespaceEventReceiver,
     },
     namespace::NamespaceEvent,
@@ -110,19 +110,13 @@ impl EventHandler for PublishTaker {
 }
 
 struct FollowTask {
-    handle: JoinHandle,
+    _handle: AbortOnDrop,
 }
 
 impl FollowTask {
     fn run(follow: Follow) -> Self {
-        let handle = executor::spawn("moqt-client-track-follower", follow.run());
-        Self { handle }
-    }
-}
-
-impl Drop for FollowTask {
-    fn drop(&mut self) {
-        self.handle.abort();
+        let _handle = executor::spawn("moqt-client-track-follower", follow.run()).abort_on_drop();
+        Self { _handle }
     }
 }
 
