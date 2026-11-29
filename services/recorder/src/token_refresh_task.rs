@@ -5,7 +5,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use moqt::Session;
+use moqt::{
+    Session,
+    executor::{self, AbortOnDrop},
+};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
@@ -52,7 +55,7 @@ impl TokenRenewal {
 
 /// Lets a recording outlive the token it connected with.
 pub(crate) struct TokenRefreshTask {
-    join_handle: tokio::task::JoinHandle<()>,
+    _join_handle: AbortOnDrop,
 }
 
 impl TokenRefreshTask {
@@ -64,7 +67,7 @@ impl TokenRefreshTask {
         app_id: String,
         current: Arc<Mutex<String>>,
     ) -> Self {
-        let join_handle = tokio::spawn(async move {
+        let join_handle = executor::spawn("recorder-token-refresh", async move {
             let mut interval = tokio::time::interval(POLL_INTERVAL);
             loop {
                 interval.tick().await;
@@ -92,14 +95,11 @@ impl TokenRefreshTask {
                     Err(error) => tracing::warn!(%error, "authorization token refresh rejected"),
                 }
             }
-        });
-        Self { join_handle }
-    }
-}
-
-impl Drop for TokenRefreshTask {
-    fn drop(&mut self) {
-        self.join_handle.abort();
+        })
+        .abort_on_drop();
+        Self {
+            _join_handle: join_handle,
+        }
     }
 }
 

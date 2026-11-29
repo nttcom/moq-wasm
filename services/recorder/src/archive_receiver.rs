@@ -3,15 +3,13 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use moqt::{
     Session, Subscription,
+    executor::{self, AbortOnDrop},
     fetch::{Fetch, FetchOption},
     object::ContentExists,
     object::{MalformedTrackError, Object, Subgroup, SubgroupStart, TrackData},
     subscribe::{FilterType, SubscribeOption},
 };
-use tokio::{
-    sync::mpsc,
-    task::{JoinHandle, JoinSet},
-};
+use tokio::{sync::mpsc, task::JoinSet};
 
 pub(crate) enum Event {
     Header(SubgroupStart),
@@ -20,9 +18,10 @@ pub(crate) enum Event {
 }
 
 pub(crate) struct ArchiveTrack {
+    /// First, so the task is aborted before the subscription and receiver drop.
+    _task: AbortOnDrop,
     pub(crate) subscription: Subscription,
     receiver: mpsc::Receiver<Result<Event>>,
-    task: JoinHandle<()>,
 }
 
 impl ArchiveTrack {
@@ -49,7 +48,7 @@ impl ArchiveTrack {
             .await?;
         let (sender, receiver) = mpsc::channel(64);
         let task_subscription = subscription.clone();
-        let task = tokio::spawn(async move {
+        let task = executor::spawn("recorder-archive-track", async move {
             if current_group && task_subscription.content_exists() != ContentExists::False {
                 let fetched = async {
                     let handle = subscriber
@@ -121,9 +120,9 @@ impl ArchiveTrack {
             }
         });
         Ok(Self {
+            _task: task.abort_on_drop(),
             subscription,
             receiver,
-            task,
         })
     }
 
@@ -133,12 +132,6 @@ impl ArchiveTrack {
 
     pub(crate) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Event>>> {
         self.receiver.poll_recv(cx).map(Option::transpose)
-    }
-}
-
-impl Drop for ArchiveTrack {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 
