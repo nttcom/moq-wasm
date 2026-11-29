@@ -69,10 +69,6 @@ export class LocalSession {
     return this.state
   }
 
-  private transitionToState(next: LocalSessionState) {
-    this.state = next
-  }
-
   get trackNamespace(): string[] {
     return buildTrackNamespace(this.roomName, this.localMember.name)
   }
@@ -98,14 +94,14 @@ export class LocalSession {
       return
     }
 
-    this.transitionToState(LocalSessionState.Connecting)
+    this.state = LocalSessionState.Connecting
     try {
       const session = await MoqSession.connect(this.relayUrl, connectOptions())
       this.session = session
       void session.closed.then((close) => {
         if (this.session === session) {
           console.info('[meeting][moqt] connection closed', close)
-          this.transitionToState(LocalSessionState.Disconnected)
+          this.state = LocalSessionState.Disconnected
         }
       })
       // Published at join so a recorder can subscribe to the chat before the first message.
@@ -115,11 +111,11 @@ export class LocalSession {
         .catch((error: unknown) => console.warn('[meeting] chat track publish failed', error))
       await this.publisher.start(session)
       this.players.connect(session)
-      this.transitionToState(LocalSessionState.Ready)
+      this.state = LocalSessionState.Ready
     } catch (error) {
       this.session?.close()
       this.session = null
-      this.transitionToState(LocalSessionState.Idle)
+      this.state = LocalSessionState.Idle
       throw error
     }
   }
@@ -129,7 +125,7 @@ export class LocalSession {
       return
     }
 
-    this.transitionToState(LocalSessionState.Disconnecting)
+    this.state = LocalSessionState.Disconnecting
     try {
       await this.unsubscribeAllActiveSubscriptions()
       await this.namespaceWatch
@@ -146,7 +142,7 @@ export class LocalSession {
       const session = this.session
       this.session = null
       session?.close()
-      this.transitionToState(LocalSessionState.Disconnected)
+      this.state = LocalSessionState.Disconnected
     }
   }
 
