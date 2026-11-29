@@ -37,6 +37,19 @@ pub enum AuthorizeError {
     Forbidden,
 }
 
+impl AuthorizeError {
+    /// The HTTP status and `error` code a service answers this failure with.
+    pub fn http_error(&self) -> (StatusCode, &'static str) {
+        match self {
+            Self::MissingToken => (StatusCode::UNAUTHORIZED, "a bearer token is required"),
+            Self::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "invalid_token"),
+            Self::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
+            Self::InvalidClaims(_) => (StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct VerifyRequest<'a> {
     token: &'a str,
@@ -198,6 +211,28 @@ mod tests {
                 Err(AuthorizeError::InvalidClaims(ClaimError::TtlTooLong))
             ));
         }
+    }
+
+    #[test]
+    fn each_authorization_failure_keeps_its_status_and_error() {
+        // Act / Assert
+        assert_eq!(
+            [
+                AuthorizeError::MissingToken,
+                AuthorizeError::Unauthorized("bad".to_string()),
+                AuthorizeError::Unavailable(anyhow::anyhow!("down")),
+                AuthorizeError::InvalidClaims(ClaimError::Expired),
+                AuthorizeError::Forbidden,
+            ]
+            .map(|error| error.http_error()),
+            [
+                (StatusCode::UNAUTHORIZED, "a bearer token is required"),
+                (StatusCode::UNAUTHORIZED, "invalid_token"),
+                (StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
+                (StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
+                (StatusCode::FORBIDDEN, "forbidden"),
+            ]
+        );
     }
 
     #[tokio::test]
