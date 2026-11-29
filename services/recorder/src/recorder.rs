@@ -15,7 +15,6 @@ use mediapack::Timestamp;
 use moqt::{
     Session, TrackObject,
     fetch::{Fetch, FetchDataReceiver},
-    subscribe::FilterType,
 };
 use msf::Catalog;
 use object_store::path::Path;
@@ -190,14 +189,14 @@ pub(crate) async fn record_broadcast(
     }
 
     let video = match &selection.video {
-        Some(video) if options.from_cache => Some(
-            relay::subscribe(session, namespace, &video.name, FilterType::LargestObject).await?,
-        ),
+        Some(video) if options.from_cache => {
+            Some(relay::subscribe(session, namespace, &video.name).await?)
+        }
         Some(video) => Some(relay::subscribe_group_start(session, namespace, &video.name).await?),
         None => None,
     };
     let audio = match &selection.audio {
-        Some(audio) => Some(relay::subscribe_audio(session, namespace, &audio.name).await?),
+        Some(audio) => Some(relay::subscribe(session, namespace, &audio.name).await?),
         None => None,
     };
     let mut tracks = Subscriptions {
@@ -444,7 +443,7 @@ async fn add_listed_audio(
     let Some(audio) = select_audio(catalog, choice(options))? else {
         return Ok(None);
     };
-    let track = relay::subscribe_audio(session, namespace, &audio.name).await?;
+    let track = relay::subscribe(session, namespace, &audio.name).await?;
     recording.add_audio(&audio).await?;
     tracing::info!(audio = %audio.name, "catalog lists the audio track now; recording it");
     Ok(Some(track))
