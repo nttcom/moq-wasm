@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use tokio::sync::mpsc;
 
@@ -7,6 +7,9 @@ use crate::{
     gemini::{AgentPlatform, GeminiTranslation},
     target_language::TargetLanguage,
 };
+
+/// How far a translation trails its source audio.
+pub(crate) const GEMINI_DELAY: Duration = Duration::from_millis(3_700);
 
 pub(crate) enum TranslationOutput {
     ConnectionStarted,
@@ -50,11 +53,7 @@ impl TranslationEngine {
                 ),
             },
             Self::Echo => RunningTranslation::Echo {
-                _translation: EchoTranslation::run(
-                    language.gemini_delay,
-                    pcm_receiver,
-                    translated_sender,
-                ),
+                _translation: EchoTranslation::run(GEMINI_DELAY, pcm_receiver, translated_sender),
             },
         }
     }

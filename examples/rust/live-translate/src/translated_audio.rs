@@ -87,8 +87,8 @@ fn duration_micros(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::translation_engine::GEMINI_DELAY;
 
-    const GEMINI_DELAY: Duration = Duration::from_millis(3_700);
     const SAMPLE_RATE: u32 = 24_000;
     const SAMPLES_PER_FRAME: usize = 480;
     const CHUNK_SAMPLES: usize = 6_000;
