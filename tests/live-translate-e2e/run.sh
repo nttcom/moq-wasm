@@ -35,7 +35,7 @@ start_compose_relays relay-a
 RELAY_URL="$(node scripts/resolve-local-relay-url.mjs moqt://127.0.0.1:4433)"
 echo "Using relay URL: $RELAY_URL"
 
-# --echo returns the source audio after each language's fixed Gemini delay,
+# --echo returns the source audio after the fixed Gemini delay,
 # which is what the timestamp check expects.
 cargo build -p live-translate -p live-translate-e2e
 cargo build -p auth-token --features cli

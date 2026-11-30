@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 pub(crate) const TEXT_TRACK_PREFIX: &str = "text_";
 pub(crate) const SOURCE_TEXT_TRACK: &str = "text_ja";
 const TRANSLATED_TRACK_PREFIX: &str = "audio_";
@@ -7,30 +5,14 @@ const TRANSLATED_TRACK_PREFIX: &str = "audio_";
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) struct TargetLanguage {
     pub(crate) code: &'static str,
-    pub(crate) gemini_delay: Duration,
 }
 
 pub(crate) const TARGET_LANGUAGES: [TargetLanguage; 5] = [
-    TargetLanguage {
-        code: "en",
-        gemini_delay: Duration::from_millis(3_700),
-    },
-    TargetLanguage {
-        code: "es",
-        gemini_delay: Duration::from_millis(3_700),
-    },
-    TargetLanguage {
-        code: "de",
-        gemini_delay: Duration::from_millis(3_700),
-    },
-    TargetLanguage {
-        code: "ko",
-        gemini_delay: Duration::from_millis(3_700),
-    },
-    TargetLanguage {
-        code: "zh-Hans",
-        gemini_delay: Duration::from_millis(3_700),
-    },
+    TargetLanguage { code: "en" },
+    TargetLanguage { code: "es" },
+    TargetLanguage { code: "de" },
+    TargetLanguage { code: "ko" },
+    TargetLanguage { code: "zh-Hans" },
 ];
 
 impl TargetLanguage {

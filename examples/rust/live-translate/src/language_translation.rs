@@ -13,7 +13,9 @@ use crate::{
     source_audio::SourcePcm,
     target_language::TargetLanguage,
     translated_audio::{TranslatedAudioSequencer, TranslatedFrame},
-    translation_engine::{RunningTranslation, Transcript, TranslationEngine, TranslationOutput},
+    translation_engine::{
+        GEMINI_DELAY, RunningTranslation, Transcript, TranslationEngine, TranslationOutput,
+    },
 };
 
 const GROUP_DURATION_MICROS: u64 = 2_000_000;
@@ -49,10 +51,7 @@ impl LanguageTranslation {
         let translation = Translation {
             language,
             encoder: OpusEncoder::new(packet_sender)?,
-            sequencer: TranslatedAudioSequencer::new(
-                language.gemini_delay,
-                GEMINI_OUTPUT_SAMPLE_RATE,
-            ),
+            sequencer: TranslatedAudioSequencer::new(GEMINI_DELAY, GEMINI_OUTPUT_SAMPLE_RATE),
             pending_timestamps: VecDeque::new(),
             pcm_sender,
             audio: Writer::new(writers.audio),
