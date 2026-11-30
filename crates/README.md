@@ -54,7 +54,7 @@ flowchart BT
 | [`app-registry`](app-registry/README.md) | Workspace-internal | native | JSON app registry backed by Cloud Storage or a local file with optimistic concurrency |
 | [`google-cloud`](google-cloud/README.md) | Workspace-internal | native | Minimal GCP HTTP client: metadata tokens, conditional Cloud Storage, and IAP/ID token JWKS verification |
 | [`http-server`](http-server/README.md) | Workspace-internal | native | Shared HTTP/1 accept loop, JSON body/response helpers, CORS, proxy IP extraction, and shutdown signal |
-| [`job-launcher`](job-launcher/README.md) | Workspace-internal | native | Fire-and-forget job launcher over local child processes or Google Cloud Run Jobs |
+| [`job-launcher`](job-launcher/README.md) | Workspace-internal | native | Fire-and-forget job launcher over local child processes, Google Cloud Run Jobs or Kubernetes Jobs |
 
 ## Telemetry
 
