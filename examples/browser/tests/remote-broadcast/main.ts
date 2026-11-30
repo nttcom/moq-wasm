@@ -2,6 +2,7 @@ import { MoqSession } from 'moq-wasm'
 import {
   type BroadcastWatch,
   LivePlayer,
+  type LocalSource,
   RemoteBroadcast,
   type SourceView,
   createBroadcast,
@@ -139,6 +140,49 @@ function throwing() {
   }
 }
 
+let stillSource: LocalSource | undefined
+
+/// Publishes a canvas painted once, which Chrome captures only when it changes.
+async function publishStill(url: string, namespace: string[]): Promise<void> {
+  const canvas = document.createElement('canvas')
+  canvas.width = 320
+  canvas.height = 180
+  const track = canvas.captureStream().getVideoTracks()[0]
+  const session = await MoqSession.connect(url, connectOptions())
+  const broadcast = await createBroadcast(session, namespace)
+  stillSource = await broadcast.addSource('screen', { video: track })
+  const context = canvas.getContext('2d')!
+  context.fillStyle = 'teal'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+}
+
+function stillPublished() {
+  return { encodedKbps: stillSource?.stats().video?.encodedKbps }
+}
+
+/// How often the still player turned stalled, as its controls show buffering.
+let stalls = 0
+
+async function playStill(url: string, namespace: string[]): Promise<void> {
+  const session = await MoqSession.connect(url, connectOptions())
+  let stalled = false
+  const still: LivePlayer = new LivePlayer({
+    container: document.getElementById('player') as HTMLElement,
+    callbacks: {
+      onStateChange: () => {
+        stalls += !stalled && still.state.stalled ? 1 : 0
+        stalled = still.state.stalled
+      }
+    }
+  })
+  player = still
+  await still.start(session, namespace)
+}
+
+function stillPlayback() {
+  return { stalls, stalled: player?.state.stalled ?? false, videoObjects: player?.stats().videoObjects ?? 0 }
+}
+
 const api = {
   start,
   snapshot,
@@ -147,7 +191,11 @@ const api = {
   startWatching,
   watched: () => [...watched],
   startThrowing,
-  throwing
+  throwing,
+  publishStill,
+  stillPublished,
+  playStill,
+  stillPlayback
 }
 
 declare global {

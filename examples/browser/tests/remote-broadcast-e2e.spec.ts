@@ -1,10 +1,15 @@
 import { type Page, expect, test } from '@playwright/test'
+import { startPausableTcpProxy } from './pausable-tcp-proxy'
 import { arrangeMediaE2ESession, mediaE2EConfig, type PublisherPageModel } from './media-e2e-arrange'
 import type { ViewSnapshot } from './remote-broadcast/main'
 
 const PAGE_PATH = '/moq-wasm/tests/remote-broadcast/index.html'
 /// Long enough for a 15 fps camera to deliver several video objects.
 const DELIVERY_WAIT_MS = 1_500
+/// Long enough for a still picture to have stalled many times over without resends.
+const STILL_WAIT_MS = 3_000
+/// Well above what a still 320x180 picture resent at 4 fps encodes to.
+const STILL_MAX_KBPS = 100
 /// Well under the relay's idle timeout, after which it withdraws the
 /// namespaces of a session that went silent.
 const WITHDRAW_TIMEOUT_MS = 5_000
@@ -229,5 +234,52 @@ test("callbacks of the page that throw are reported and leave the broadcast's an
     ])
   } finally {
     await session.context.close()
+  }
+})
+
+test('a still picture plays without stalling, and objects held up on the path stall it', async ({ browser }) => {
+  // Arrange: one page publishes a canvas painted once through a proxy, another plays it
+  const session = await arrangeMediaE2ESession(browser)
+  const publisherPage = await session.context.newPage()
+  const page = await session.context.newPage()
+  await Promise.all([publisherPage.goto(PAGE_PATH), page.goto(PAGE_PATH)])
+  const namespace = [...mediaE2EConfig.namespace.split('/'), 'still']
+  const playback = () => page.evaluate(() => window.remoteBroadcastE2E.stillPlayback())
+  const proxy = await startPausableTcpProxy(Number(new URL(mediaE2EConfig.moqtUrl).port))
+
+  try {
+    await publisherPage.evaluate(({ url, namespace }) => window.remoteBroadcastE2E.publishStill(url, namespace), {
+      url: `https://127.0.0.1:${proxy.port}`,
+      namespace
+    })
+
+    // Act
+    await page.evaluate(({ url, namespace }) => window.remoteBroadcastE2E.playStill(url, namespace), {
+      url: mediaE2EConfig.moqtUrl,
+      namespace
+    })
+    await expect.poll(async () => (await playback()).videoObjects, { timeout: 20_000 }).toBeGreaterThan(0)
+    const playing = await playback()
+    await page.waitForTimeout(STILL_WAIT_MS)
+    const after = await playback()
+
+    // Assert: the publisher resends the picture, cheaply, so the player never stalls
+    expect(after).toEqual(expect.objectContaining({ stalls: playing.stalls, stalled: false }))
+    expect(after.videoObjects).toBeGreaterThan(playing.videoObjects)
+    const { encodedKbps } = await publisherPage.evaluate(() => window.remoteBroadcastE2E.stillPublished())
+    expect(encodedKbps).toBeLessThan(STILL_MAX_KBPS)
+
+    // Act: hold back what the publisher sends, as a congested path does
+    proxy.pause()
+
+    // Assert
+    await expect.poll(async () => (await playback()).stalled, { timeout: 5_000 }).toBe(true)
+
+    // Act / Assert: the player recovers once the publisher sends again
+    proxy.resume()
+    await expect.poll(async () => (await playback()).stalled, { timeout: 10_000 }).toBe(false)
+  } finally {
+    await session.context.close()
+    proxy.close()
   }
 })
