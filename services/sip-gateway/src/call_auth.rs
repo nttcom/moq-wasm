@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use app_registry::{Apps, RegistryStore, is_e164};
-use auth_token::{Access, AuthorizeError, ClaimPolicy, VtsClient};
+use auth_token::{Access, ClaimPolicy, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
@@ -82,7 +82,10 @@ impl CallAuth {
                 CALL_TOKEN_POLICY,
             )
             .await
-            .map_err(rejection)?;
+            .map_err(|error| {
+                let (status, error) = error.http_error();
+                rejected(status, error)
+            })?;
         let apps = registry
             .load()
             .await
@@ -109,48 +112,11 @@ fn app_call(apps: &Apps, app_id: &str, to: &str) -> Result<AuthorizedCall, Rejec
     })
 }
 
-fn rejection(error: AuthorizeError) -> Rejection {
-    match error {
-        AuthorizeError::MissingToken => {
-            rejected(StatusCode::UNAUTHORIZED, "a bearer token is required")
-        }
-        AuthorizeError::Unauthorized(_) => rejected(StatusCode::UNAUTHORIZED, "invalid_token"),
-        AuthorizeError::InvalidClaims(_) => {
-            rejected(StatusCode::UNAUTHORIZED, "invalid_token_lifetime")
-        }
-        AuthorizeError::Forbidden => rejected(StatusCode::FORBIDDEN, "forbidden"),
-        _ => rejected(StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use auth_token::ClaimError;
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn each_authorization_failure_keeps_its_status_and_error() {
-        // Act / Assert
-        assert_eq!(
-            [
-                AuthorizeError::MissingToken,
-                AuthorizeError::Unauthorized("bad".to_string()),
-                AuthorizeError::Unavailable(anyhow::anyhow!("down")),
-                AuthorizeError::InvalidClaims(ClaimError::Expired),
-                AuthorizeError::Forbidden,
-            ]
-            .map(rejection),
-            [
-                rejected(StatusCode::UNAUTHORIZED, "a bearer token is required"),
-                rejected(StatusCode::UNAUTHORIZED, "invalid_token"),
-                rejected(StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
-                rejected(StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
-                rejected(StatusCode::FORBIDDEN, "forbidden"),
-            ]
-        );
-    }
 
     #[tokio::test]
     async fn a_destination_that_is_not_e164_is_refused_before_the_token_is_read() {

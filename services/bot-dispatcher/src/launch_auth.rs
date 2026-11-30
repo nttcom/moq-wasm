@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use auth_token::{Access, AuthorizeError, ClaimPolicy, VtsClient};
+use auth_token::{Access, ClaimPolicy, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
@@ -56,52 +56,17 @@ impl LaunchAuth {
                 LAUNCH_TOKEN_POLICY,
             )
             .await
-            .map_err(rejection)?;
+            .map_err(|error| {
+                let (status, error) = error.http_error();
+                rejected(status, error)
+            })?;
         Ok(verified.app_id)
-    }
-}
-
-fn rejection(error: AuthorizeError) -> Rejection {
-    match error {
-        AuthorizeError::MissingToken => {
-            rejected(StatusCode::UNAUTHORIZED, "a bearer token is required")
-        }
-        AuthorizeError::Unauthorized(_) => rejected(StatusCode::UNAUTHORIZED, "invalid_token"),
-        AuthorizeError::InvalidClaims(_) => {
-            rejected(StatusCode::UNAUTHORIZED, "invalid_token_lifetime")
-        }
-        AuthorizeError::Forbidden => rejected(StatusCode::FORBIDDEN, "forbidden"),
-        _ => rejected(StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use auth_token::ClaimError;
-
     use super::*;
-
-    #[test]
-    fn each_authorization_failure_keeps_its_status_and_error() {
-        // Act / Assert
-        assert_eq!(
-            [
-                AuthorizeError::MissingToken,
-                AuthorizeError::Unauthorized("bad".to_string()),
-                AuthorizeError::Unavailable(anyhow::anyhow!("down")),
-                AuthorizeError::InvalidClaims(ClaimError::Expired),
-                AuthorizeError::Forbidden,
-            ]
-            .map(rejection),
-            [
-                rejected(StatusCode::UNAUTHORIZED, "a bearer token is required"),
-                rejected(StatusCode::UNAUTHORIZED, "invalid_token"),
-                rejected(StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
-                rejected(StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
-                rejected(StatusCode::FORBIDDEN, "forbidden"),
-            ]
-        );
-    }
 
     #[tokio::test]
     async fn without_authorization_the_app_is_the_rooms_first_element() {
