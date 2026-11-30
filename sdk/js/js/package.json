@@ -3,6 +3,7 @@
   "version": "0.9.0",
   "private": true,
   "description": "Media over QUIC Transport in the browser: sessions, publishing and playback",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
@@ -45,6 +46,7 @@
     "pkg/moqt.d.ts",
     "src/media/player/livePlayer.css",
     "src/media/controls/playerControls.css",
+    "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
   "devDependencies": {
