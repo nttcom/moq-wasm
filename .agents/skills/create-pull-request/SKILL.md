@@ -10,7 +10,7 @@ description: Open, create, or update a pull request for the current branch. Runs
 1. Inspect the branch: `git status`, `git diff origin/master...HEAD`, `git log origin/master..HEAD --oneline`. Split lower-layer or refactor changes into stacked PRs first (*Lower Layers* in `.agents/rules/coding-style.md`).
 2. Run *Ponytail Review* and apply cuts until it replies `Lean already. Ship.`
 3. Run *Comment Review* via subagent and apply its edits.
-4. Delete resolved TODOs in `docs/todos/` and update stale docs (`todo-start` skill).
+4. Find TODOs in `docs/todos/` this branch resolves, even partly or without `todo-start` (grep `docs/todos/` for touched paths, types, and keywords). Delete resolved ones and trim partly resolved ones in this PR—never in a follow-up PR—and update stale docs.
 5. Run *Lint* for all touched areas and fix every failure.
 6. Commit remaining work (English, Conventional Commits per `AGENTS.md`).
 7. Push: `git push -u origin <branch>`.
