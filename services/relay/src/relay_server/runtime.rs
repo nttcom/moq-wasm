@@ -54,6 +54,7 @@ impl RelayRuntime {
         inter_relay_client: InterRelayClientConfig,
         token_verifier: Arc<dyn TokenVerifier>,
         data_plane: DataPlaneConfig,
+        rendezvous_timeout: Duration,
         session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
     ) -> Self {
         let disk_cache = data_plane.disk_cache.map(DiskCacheTask::run);
@@ -88,6 +89,7 @@ impl RelayRuntime {
                 cache_store: cache_store.clone(),
                 token_verifier,
                 fetch_fill_timeout: data_plane.fetch_fill_timeout,
+                rendezvous_timeout,
             },
         );
         let evict_job = spawn_cache_eviction_job(cache_store.clone(), data_plane.cache);

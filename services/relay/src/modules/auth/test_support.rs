@@ -9,7 +9,7 @@ use moqt::{
 
 use crate::{
     RelayServer,
-    config::{CacheConfig, DEFAULT_FETCH_FILL_TIMEOUT},
+    config::{CacheConfig, DEFAULT_FETCH_FILL_TIMEOUT, DEFAULT_RENDEZVOUS_TIMEOUT},
     modules::{
         auth::{
             session_authenticator::SessionAuthenticator,
@@ -117,11 +117,26 @@ pub(crate) fn spawn_relay_offering(
     route_registry: Arc<dyn RelayRouteRegistry>,
     versions: &[moqt::Version],
 ) -> RunningRelay {
+    spawn_relay_offering_with_rendezvous(
+        token,
+        route_registry,
+        versions,
+        DEFAULT_RENDEZVOUS_TIMEOUT,
+    )
+}
+
+/// `spawn_relay_offering` with the relay's RENDEZVOUS_TIMEOUT cap set.
+pub(crate) fn spawn_relay_offering_with_rendezvous(
+    token: VerifiedToken,
+    route_registry: Arc<dyn RelayRouteRegistry>,
+    versions: &[moqt::Version],
+    rendezvous_timeout: Duration,
+) -> RunningRelay {
     let OfferingRelay {
         server,
         cert_path,
         cert_dir,
-    } = relay_server_offering(token, route_registry, versions);
+    } = relay_server_offering(token, route_registry, versions, rendezvous_timeout);
     let handler = server.spawn_client_transport::<QUIC>(0).unwrap();
     RunningRelay {
         port: handler.local_port,
@@ -146,6 +161,7 @@ pub(crate) fn relay_server_offering(
     token: VerifiedToken,
     route_registry: Arc<dyn RelayRouteRegistry>,
     versions: &[moqt::Version],
+    rendezvous_timeout: Duration,
 ) -> OfferingRelay {
     let cert_dir = TempDir::new("auth-test");
     let CertificateFiles {
@@ -170,6 +186,7 @@ pub(crate) fn relay_server_offering(
                 disk_cache: None,
                 fetch_fill_timeout: DEFAULT_FETCH_FILL_TIMEOUT,
             },
+            rendezvous_timeout,
         },
     );
     OfferingRelay {

@@ -1104,6 +1104,8 @@ pub(crate) struct MockSubscribeHandler {
     /// the upstream and before it registers the downstream subscription.
     pub(crate) on_allocate_track_alias: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) trace_context: Option<moqt::TraceContext>,
+    /// Set once the SUBSCRIBE is recorded as cancelled by its subscriber.
+    pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for MockSubscribeHandler {
@@ -1116,6 +1118,7 @@ impl Default for MockSubscribeHandler {
             subscribe_errors: Arc::default(),
             on_allocate_track_alias: None,
             trace_context: None,
+            cancelled: Arc::default(),
         }
     }
 }
@@ -1163,6 +1166,15 @@ impl SubscribeHandler for MockSubscribeHandler {
 
     fn delivery_timeout(&self) -> Option<u64> {
         None
+    }
+
+    fn rendezvous_timeout(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    fn cancelled(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn allocate_track_alias(&self) -> u64 {

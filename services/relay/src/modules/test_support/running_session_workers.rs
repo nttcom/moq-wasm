@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    config::DEFAULT_FETCH_FILL_TIMEOUT,
+    config::{DEFAULT_FETCH_FILL_TIMEOUT, DEFAULT_RENDEZVOUS_TIMEOUT},
     modules::{
         auth::test_support::{StubOutcome, StubVerifier},
         cascading::{
@@ -66,6 +66,7 @@ impl RunningSessionWorkers {
                 cache_store: cache_store.clone(),
                 token_verifier: Arc::new(StubVerifier(StubOutcome::Unauthorized)),
                 fetch_fill_timeout: DEFAULT_FETCH_FILL_TIMEOUT,
+                rendezvous_timeout: DEFAULT_RENDEZVOUS_TIMEOUT,
             },
         );
         let cache_store_references_without_workers = Arc::strong_count(&cache_store);

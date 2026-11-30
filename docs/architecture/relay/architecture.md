@@ -53,6 +53,7 @@ flowchart TB
 | `AUTH_MAX_TOKEN_TTL_SECONDS`, `AUTH_CLOCK_LEEWAY_SECONDS` | `86400` / `60` | `ClaimPolicy` applied to client tokens |
 | `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Draft preference order on both transports |
 | `RELAY_CACHE_TTL_SECS`, `RELAY_CACHE_EVICT_INTERVAL_SECS`, `RELAY_DISK_CACHE_DIR`, `RELAY_DISK_CACHE_BYTES`, `MOQT_FETCH_FILL_TIMEOUT_SECS` | `60` / `5` / off / — / `20` | Cache retention, eviction cadence, disk spill, FETCH fill cap |
+| `RELAY_RENDEZVOUS_TIMEOUT_SECS` | `10` | Longest wait for a publisher when a draft-18 `SUBSCRIBE` asks to rendezvous (§10.2.6) |
 
 4. `RelayServer::new_with_config` starts `SessionRepository` (shared `Arc<Mutex<_>>` emitting `SessionAdded` per session), `RelayRuntime` (`TrackCacheStore`, directory, `InterRelayConnectionManager`, `UpstreamPublisherResolver`, `SessionWorkers`, cache eviction job), both transports, and `StatsExportTask` (when OTLP is on).
 
@@ -105,6 +106,12 @@ flowchart LR
 ## Message Sequences
 
 ### `SUBSCRIBE` Sequence
+0. **Rendezvous hold (draft-18 §10.2.6)**: A `SUBSCRIBE` with `RENDEZVOUS_TIMEOUT > 0` that finds no publisher is held for `min(requested, RELAY_RENDEZVOUS_TIMEOUT_SECS)`.
+   - The session worker registers the hold in the directory; `RendezvousTask` waits while the worker keeps handling the session's later events.
+   - Only a `PUBLISH_NAMESPACE` of the track's namespace or a `PUBLISH` of the track (client or relay) wakes the holder, which re-resolves the publishers.
+   - A client's hold marks its namespace watched before the first lookup and keeps it in `watched_namespaces`, so a publisher on another relay is announced here (see [Cascading](#cascading-relays-modulescascading)); one that appeared before is found by the lookup.
+   - When the wait ends, the task hands the SUBSCRIBE back to the worker (`SessionEvent::RendezvousEnded`): publisher found → step 1; deadline → `REQUEST_ERROR(TIMEOUT)`. An `UNSUBSCRIBE` is thus ordered before it (hold cancelled, no answer, `SubscribeHandler::cancelled`) or after it (downstream subscription exists); the session leaving also cancels the hold.
+   - `RENDEZVOUS_TIMEOUT` of 0 or absent (always on draft-14) skips the hold and answers `DOES_NOT_EXIST` at once. The relay's upstream `SUBSCRIBE` carries no `RENDEZVOUS_TIMEOUT`.
 1. **Find or create (`track_or_begin_creation`)**: Returns `Ready`, `Creating` (await watch), or `Started`. On `Started`, resolves publishers via `UpstreamPublisherResolver` (local clients newest-first; for client `SUBSCRIBE`s, also remote `active` relays from Redis) and spawns one `PendingProducerTask` per publisher (3 s inter-relay dial timeout; skips already-feeding/subscribing publishers). First `SUBSCRIBE_OK` starts ingest and completes creation; fails only if every publisher fails.
 2. **Largest Object**: `max(upstream SUBSCRIBE_OK largest, TrackCache largest)` so rejoined publishers never advertise `contentExists=false` over cached data.
 3. **Register & start egress**: Atomically registers consumer against active track, starts `EgressTask`, awaits runner readiness, then replies `SUBSCRIBE_OK` (retrying from step 1 up to 3× if concurrent cleanup removed the track before readiness).

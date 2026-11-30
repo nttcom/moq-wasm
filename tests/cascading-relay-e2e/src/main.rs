@@ -228,6 +228,15 @@ async fn run(config: Config) -> anyhow::Result<()> {
             &config.track_name,
         )
         .await?;
+
+        run_rendezvous_scenario(
+            "dual relay rendezvous: publisher on relay-a after a held SUBSCRIBE on relay-b",
+            &config.relay_a_url,
+            &config.relay_b_url,
+            &scenario_namespace(&config.track_namespace, &run_id, "rendezvous"),
+            &config.track_name,
+        )
+        .await?;
     }
 
     run_namespace_cleanup_scenario(
@@ -283,6 +292,48 @@ fn unknown_track_properties() -> TrackProperties {
             value: VariantType::Even(7),
         },
     ])
+}
+
+/// A SUBSCRIBE held on relay-b by its RENDEZVOUS_TIMEOUT (draft-18 §10.2.6)
+/// is accepted once a publisher of the namespace appears on relay-a: the hold
+/// makes relay-b watch the namespace, so relay-a announces it there.
+async fn run_rendezvous_scenario(
+    name: &str,
+    publisher_url: &str,
+    subscriber_url: &str,
+    track_namespace: &str,
+    track_name: &str,
+) -> anyhow::Result<()> {
+    tracing::info!(scenario = name, %track_namespace, "running rendezvous scenario");
+    let subscriber_session = connect_with_retry(subscriber_url).await?;
+    let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
+    let publisher_task = spawn_publisher_event_loop(publisher_session.clone(), TEST_PAYLOAD);
+    let mut subscriber = subscriber_session.subscriber();
+    let subscribed = subscriber.subscribe(
+        track_namespace.to_string(),
+        track_name.to_string(),
+        SubscribeOption {
+            rendezvous_timeout: Some(8_000),
+            ..SubscribeOption::default()
+        },
+    );
+    let published = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        publisher_session
+            .publisher()
+            .publish_namespace(track_namespace.to_string())
+            .await
+    };
+    let (subscribed, published) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(subscribed, published)
+    })
+    .await
+    .context("timed out waiting for the held SUBSCRIBE")?;
+    published.context("publisher failed to publish namespace")?;
+    subscribed.context("the held SUBSCRIBE was not accepted")?;
+    publisher_task.abort();
+    tracing::info!(scenario = name, "rendezvous scenario passed");
+    Ok(())
 }
 
 /// A draft-18 track published on relay-a reaches a subscriber of relay-b

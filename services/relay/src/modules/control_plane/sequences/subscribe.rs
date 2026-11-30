@@ -1,33 +1,53 @@
 use moqt::RequestErrorCode;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::modules::directory::track::DownstreamSubscription;
-use crate::modules::{
-    cascading::namespace_routes::NamespaceRoutes,
-    control_plane::{
-        control_message_forwarder::ControlMessageForwarder,
-        sequences::new_group_request::NewGroupRequest,
-        upstream_publisher_resolver::UpstreamPublisherResolver,
+use crate::{
+    config::DEFAULT_RENDEZVOUS_TIMEOUT,
+    modules::{
+        cascading::namespace_routes::NamespaceRoutes,
+        control_plane::{
+            control_message_forwarder::ControlMessageForwarder,
+            sequences::new_group_request::NewGroupRequest,
+            upstream_publisher_resolver::UpstreamPublisherResolver,
+        },
+        data_plane::cache::store::TrackCacheStore,
+        directory::{
+            InMemoryLocalPubSubDirectory, TrackEntry, TrackLookup, TrackReservation,
+            track::{CreationFailure, CreationState, TrackState},
+        },
+        domain::{
+            delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
+            track_key::TrackKey,
+        },
+        session::handler::subscribe::SubscribeHandler,
     },
-    data_plane::cache::store::TrackCacheStore,
-    directory::{
-        InMemoryLocalPubSubDirectory, TrackEntry, TrackLookup, TrackReservation,
-        track::{CreationFailure, CreationState, TrackState},
-    },
-    domain::{
-        delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
-        track_key::TrackKey,
-    },
-    session::handler::subscribe::SubscribeHandler,
 };
 
 use moqt::object::ContentExists;
 
 pub(crate) mod pending_producer_task;
+mod rendezvous_task;
 
 use pending_producer_task::{PendingProducerDeps, subscribe_publishers};
 
-pub(crate) struct Subscribe;
+pub(crate) use self::rendezvous_task::HeldSubscribe;
+use self::rendezvous_task::RendezvousTask;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Subscribe {
+    /// The most the relay holds a SUBSCRIBE for a publisher to appear,
+    /// whatever RENDEZVOUS_TIMEOUT its subscriber asks for (draft-18 §10.2.6).
+    pub(crate) rendezvous_timeout: Duration,
+}
+
+impl Default for Subscribe {
+    fn default() -> Self {
+        Self {
+            rendezvous_timeout: DEFAULT_RENDEZVOUS_TIMEOUT,
+        }
+    }
+}
 
 /// Another session's cleanup can remove the track between finding it and
 /// registering on it; each attempt finds or creates it again.
@@ -127,6 +147,136 @@ impl Subscribe {
         namespace_routes: &NamespaceRoutes,
         handler: Box<dyn SubscribeHandler>,
     ) {
+        let Some(timeout) = self.hold(&*handler) else {
+            self.serve(
+                session_id,
+                table,
+                forwarder,
+                upstream_publisher_resolver,
+                cache_store,
+                namespace_routes,
+                &*handler,
+            )
+            .await;
+            return;
+        };
+        let Some(mailbox_sender) = forwarder.repository.lock().await.mailbox(session_id) else {
+            // The session left; nobody awaits an answer.
+            handler.cancelled();
+            return;
+        };
+        let requester = super::session_peer(session_id, forwarder).await;
+        // Registered here, in the session's order, so that its later
+        // UNSUBSCRIBE finds the hold.
+        let waiter = table.register_rendezvous_waiter(
+            session_id,
+            handler.subscribe_id(),
+            TrackKey::new(handler.track_namespace(), handler.track_name()),
+            requester,
+        );
+        tracing::debug!(
+            session_id = %session_id,
+            request_id = handler.subscribe_id(),
+            track_namespace = handler.track_namespace(),
+            track_name = handler.track_name(),
+            timeout_ms = timeout.as_millis(),
+            "holding SUBSCRIBE for a publisher"
+        );
+        // Waited for in a task of its own so that the session keeps handling
+        // its later events, an UNSUBSCRIBE among them (draft-18 §10.2.6).
+        let _task = RendezvousTask::run(
+            table.clone(),
+            upstream_publisher_resolver.clone(),
+            handler,
+            waiter,
+            requester,
+            timeout,
+            mailbox_sender,
+        );
+    }
+
+    /// Serves or refuses a SUBSCRIBE whose hold ended, unless its subscriber
+    /// cancelled it while the hold was being handed back.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn resume(
+        &self,
+        session_id: SessionId,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
+        forwarder: &ControlMessageForwarder,
+        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
+        cache_store: &Arc<TrackCacheStore>,
+        namespace_routes: &NamespaceRoutes,
+        held: HeldSubscribe,
+    ) {
+        let HeldSubscribe {
+            handler,
+            mut waiter,
+            publisher_appeared,
+        } = held;
+        if waiter.is_cancelled() {
+            handler.cancelled();
+            return;
+        }
+        // An UNSUBSCRIBE from here on finds the downstream subscription.
+        drop(waiter);
+        if !publisher_appeared {
+            self.timeout(session_id, &*handler).await;
+            return;
+        }
+        self.serve(
+            session_id,
+            table,
+            forwarder,
+            upstream_publisher_resolver,
+            cache_store,
+            namespace_routes,
+            &*handler,
+        )
+        .await;
+    }
+
+    /// How long to hold the SUBSCRIBE for a publisher, capped at the relay's
+    /// limit. `None` when RENDEZVOUS_TIMEOUT is 0 or absent (always absent on
+    /// draft-14), which asks for an immediate answer (draft-18 §10.2.6).
+    fn hold(&self, handler: &dyn SubscribeHandler) -> Option<Duration> {
+        let requested = handler.rendezvous_timeout()?;
+        (!requested.is_zero()).then(|| requested.min(self.rendezvous_timeout))
+    }
+
+    /// Refuses the held SUBSCRIBE with TIMEOUT: no publisher appeared within
+    /// its RENDEZVOUS_TIMEOUT (draft-18 §10.2.6).
+    async fn timeout(&self, session_id: SessionId, handler: &dyn SubscribeHandler) {
+        if let Err(error) = self
+            .response_error(
+                session_id,
+                handler,
+                RequestErrorCode::Timeout,
+                "No publisher appeared within the rendezvous timeout.".to_string(),
+            )
+            .await
+        {
+            tracing::debug!(
+                session_id = %session_id,
+                request_id = handler.subscribe_id(),
+                ?error,
+                "failed to send the rendezvous SUBSCRIBE_ERROR"
+            );
+        }
+    }
+
+    /// Serves the SUBSCRIBE with the track's publishers, or refuses it with
+    /// DOES_NOT_EXIST when there is none.
+    #[allow(clippy::too_many_arguments)]
+    async fn serve(
+        &self,
+        session_id: SessionId,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
+        forwarder: &ControlMessageForwarder,
+        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
+        cache_store: &Arc<TrackCacheStore>,
+        namespace_routes: &NamespaceRoutes,
+        handler: &dyn SubscribeHandler,
+    ) {
         let track_namespace = handler.track_namespace();
         let track_name = handler.track_name();
         tracing::debug!(
@@ -136,7 +286,7 @@ impl Subscribe {
             "SUBSCRIBE received"
         );
         if is_latched_malformed(cache_store, &TrackKey::new(track_namespace, track_name)) {
-            self.response_malformed(session_id, handler.as_ref()).await;
+            self.response_malformed(session_id, handler).await;
             return;
         }
         let requester = super::session_peer(session_id, forwarder).await;
@@ -159,7 +309,7 @@ impl Subscribe {
                 Ok(upstream_subscription) => upstream_subscription,
                 Err(failure) => {
                     if let Err(send_error) = self
-                        .response_error(session_id, handler.as_ref(), failure.code, failure.reason)
+                        .response_error(session_id, handler, failure.code, failure.reason)
                         .await
                     {
                         tracing::error!(
@@ -199,7 +349,7 @@ impl Subscribe {
                     forwarder,
                     cache_store,
                     namespace_routes,
-                    handler.as_ref(),
+                    handler,
                 )
                 .await;
             match acceptance {
@@ -226,7 +376,7 @@ impl Subscribe {
                 "upstream subscription ended before the downstream subscription was accepted; retrying"
             );
         }
-        self.response_track_gone(session_id, handler.as_ref()).await;
+        self.response_track_gone(session_id, handler).await;
     }
 
     /// Finds the track or creates it: the first SUBSCRIBE for a track sends
@@ -735,7 +885,7 @@ mod tests {
         for _ in 0..subscribe_count {
             let Ok(UpstreamTrackAccess {
                 largest_location, ..
-            }) = within(Subscribe.get_or_create_upstream_subscription(
+            }) = within(Subscribe::default().get_or_create_upstream_subscription(
                 SUBSCRIBER_SESSION,
                 SessionPeer::Client,
                 &track_key.track_namespace,
@@ -802,7 +952,7 @@ mod tests {
         let resolver = Arc::new(local_publisher_resolver());
         let created = tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            Subscribe.get_or_create_upstream_subscription(
+            Subscribe::default().get_or_create_upstream_subscription(
                 SUBSCRIBER_SESSION,
                 SessionPeer::Client,
                 "ns",
@@ -1008,7 +1158,7 @@ mod tests {
         let forwarder = ControlMessageForwarder { repository };
 
         // Act
-        let created = within(Subscribe.get_or_create_upstream_subscription(
+        let created = within(Subscribe::default().get_or_create_upstream_subscription(
             2,
             SessionPeer::Client,
             "ns",
@@ -1191,7 +1341,7 @@ mod tests {
     ) -> Acceptance {
         let (repository, _subscriber, _mailbox_receiver) =
             session_repository_with_upstream_session_and_mailbox(2);
-        Subscribe
+        Subscribe::default()
             .accept_downstream_subscription(
                 2,
                 SessionPeer::Client,
@@ -1279,7 +1429,7 @@ mod tests {
         let handler = MockSubscribeHandler::default();
 
         // Act
-        Subscribe
+        Subscribe::default()
             .handle(
                 2,
                 &table,
@@ -1297,6 +1447,75 @@ mod tests {
             vec![RequestErrorCode::MalformedTrack]
         );
         assert!(recorded.subscribed_track_names().is_empty());
+    }
+
+    /// Resumes a SUBSCRIBE of `track_key()` held for session 2 whose
+    /// publisher appeared, after `before_resume` ran in the session's order.
+    async fn resume_held_subscribe(
+        before_resume: impl FnOnce(&InMemoryLocalPubSubDirectory),
+    ) -> (MockSubscribeHandler, RecordedControlMessages) {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_publish_namespace(
+            PUBLISHER_SESSION,
+            0,
+            "ns".to_string(),
+            SessionPeer::Client,
+        );
+        let (publisher, recorded) = recorded_session_answering_subscribe(|| ContentExists::False);
+        let repository = session_repository_with_sessions(
+            vec![(PUBLISHER_SESSION, publisher)],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let handler = MockSubscribeHandler::default();
+        let waiter = table.register_rendezvous_waiter(
+            2,
+            handler.subscribe_id(),
+            track_key(),
+            SessionPeer::Client,
+        );
+        before_resume(&table);
+
+        Subscribe::default()
+            .resume(
+                2,
+                &table,
+                &ControlMessageForwarder { repository },
+                &Arc::new(local_publisher_resolver()),
+                &Arc::new(TrackCacheStore::new()),
+                &NamespaceRoutes::unregistered(),
+                HeldSubscribe {
+                    handler: Box::new(handler.clone()),
+                    waiter,
+                    publisher_appeared: true,
+                },
+            )
+            .await;
+        (handler, recorded)
+    }
+
+    #[tokio::test]
+    async fn a_held_subscribe_unsubscribed_before_it_resumes_is_left_unanswered() {
+        // Arrange / Act: the UNSUBSCRIBE comes first in the session's order
+        let (handler, recorded) = resume_held_subscribe(|table| {
+            table.cancel_rendezvous_waiter(2, 100);
+        })
+        .await;
+
+        // Assert
+        assert!(handler.cancelled.load(Ordering::SeqCst));
+        assert_unanswered(&handler);
+        assert!(recorded.subscribed_track_names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_held_subscribe_resumes_by_subscribing_upstream() {
+        // Arrange / Act
+        let (handler, recorded) = resume_held_subscribe(|_| {}).await;
+
+        // Assert
+        assert!(!handler.cancelled.load(Ordering::SeqCst));
+        assert_eq!(recorded.subscribed_track_names(), vec!["track".to_string()]);
     }
 
     fn assert_unanswered(handler: &MockSubscribeHandler) {
@@ -1335,7 +1554,7 @@ mod tests {
         let handler = MockSubscribeHandler::default();
 
         // Act
-        Subscribe
+        Subscribe::default()
             .accept_downstream_subscription(
                 2,
                 SessionPeer::Client,
@@ -1405,7 +1624,7 @@ mod tests {
         );
 
         // Act
-        Subscribe
+        Subscribe::default()
             .accept_downstream_subscription(
                 2,
                 SessionPeer::Client,
@@ -1503,7 +1722,7 @@ mod tests {
         };
 
         // Act
-        Subscribe
+        Subscribe::default()
             .handle(
                 SUBSCRIBER_SESSION,
                 &table,
@@ -1587,5 +1806,227 @@ mod cross_draft_tests {
             subscribed.err()
         );
         publish_namespace(&subscriber, "APP/other").await;
+    }
+}
+
+#[cfg(test)]
+mod rendezvous_tests {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use moqt::{
+        RequestErrorCode, RequestFailure, publish::PublishOption, subscribe::SubscribeOption,
+    };
+
+    use crate::modules::{
+        auth::test_support::{
+            RunningRelay, app_token, connect_draft14_client, connect_draft18_client,
+            spawn_relay_offering_with_rendezvous,
+        },
+        cascading::route_registry::NoopRelayRouteRegistry,
+        test_support::relay_clients::{NAMESPACE, TRACK, TrackPublisher},
+    };
+
+    /// A draft-18 relay that holds a SUBSCRIBE for a publisher at most
+    /// `rendezvous_timeout` (draft-18 §10.2.6).
+    fn relay_capping(rendezvous_timeout: Duration) -> RunningRelay {
+        spawn_relay_offering_with_rendezvous(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[moqt::Version::Draft18],
+            rendezvous_timeout,
+        )
+    }
+
+    fn awaiting_publisher(timeout: Duration) -> SubscribeOption {
+        SubscribeOption {
+            rendezvous_timeout: Some(timeout.as_millis() as u64),
+            ..SubscribeOption::default()
+        }
+    }
+
+    fn rejected_as(error: &Option<RequestFailure>, code: RequestErrorCode) -> bool {
+        matches!(
+            error,
+            Some(RequestFailure::Rejected {
+                code: rejected,
+                ..
+            }) if *rejected == code
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_publisher_arriving_within_the_rendezvous_timeout_accepts_the_subscribe() {
+        // Arrange
+        let relay = relay_capping(Duration::from_secs(5));
+        let subscriber = connect_draft18_client(&relay).await;
+
+        // Act: a publisher announces the namespace while the SUBSCRIBE waits
+        let subscribed = async {
+            subscriber
+                .subscriber()
+                .subscribe(
+                    NAMESPACE.to_string(),
+                    TRACK.to_string(),
+                    awaiting_publisher(Duration::from_secs(5)),
+                )
+                .await
+        };
+        let published = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            TrackPublisher::run(&relay).await
+        };
+        let (subscribed, publisher) = tokio::join!(subscribed, published);
+
+        // Assert
+        assert!(subscribed.is_ok(), "{:?}", subscribed.err());
+        drop(publisher);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_publish_of_the_track_ends_the_hold() {
+        // Arrange
+        let relay = relay_capping(Duration::from_secs(5));
+        let subscriber = connect_draft18_client(&relay).await;
+        let publisher = connect_draft18_client(&relay).await;
+
+        // Act: the publisher starts the track with PUBLISH while the SUBSCRIBE
+        // waits, without announcing the namespace
+        let subscribed = async {
+            subscriber
+                .subscriber()
+                .subscribe(
+                    NAMESPACE.to_string(),
+                    TRACK.to_string(),
+                    awaiting_publisher(Duration::from_secs(5)),
+                )
+                .await
+        };
+        let published = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            publisher
+                .publisher()
+                .publish(
+                    NAMESPACE.to_string(),
+                    TRACK.to_string(),
+                    PublishOption::default(),
+                )
+                .await
+        };
+        let (subscribed, published) = tokio::join!(subscribed, published);
+
+        // Assert
+        assert!(published.is_ok(), "{:?}", published.err());
+        assert!(subscribed.is_ok(), "{:?}", subscribed.err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_relay_cap_ends_the_hold_with_timeout() {
+        // Arrange: the relay holds 200 ms whatever the subscriber asks for
+        let relay = relay_capping(Duration::from_millis(200));
+        let subscriber = connect_draft18_client(&relay).await;
+        let started = Instant::now();
+
+        // Act
+        let subscribed = subscriber
+            .subscriber()
+            .subscribe(
+                NAMESPACE.to_string(),
+                TRACK.to_string(),
+                awaiting_publisher(Duration::from_secs(5)),
+            )
+            .await;
+
+        // Assert: §10.2.6 TIMEOUT once the capped wait expires
+        assert!(rejected_as(&subscribed.err(), RequestErrorCode::Timeout));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_zero_rendezvous_timeout_is_refused_immediately() {
+        // Arrange: the relay would hold 5 s
+        let relay = relay_capping(Duration::from_secs(5));
+        let subscriber = connect_draft18_client(&relay).await;
+        let started = Instant::now();
+
+        // Act
+        let subscribed = subscriber
+            .subscriber()
+            .subscribe(
+                NAMESPACE.to_string(),
+                TRACK.to_string(),
+                awaiting_publisher(Duration::ZERO),
+            )
+            .await;
+
+        // Assert: §10.2.6 a value of 0 MUST answer DOES_NOT_EXIST at once
+        assert!(rejected_as(
+            &subscribed.err(),
+            RequestErrorCode::TrackDoesNotExist
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_draft14_subscriber_is_refused_immediately() {
+        // Arrange: draft-14 sends no RENDEZVOUS_TIMEOUT, so it asks for none
+        let relay = spawn_relay_offering_with_rendezvous(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[moqt::Version::Draft18, moqt::Version::Draft14],
+            Duration::from_secs(5),
+        );
+        let subscriber = connect_draft14_client(&relay).await;
+        let started = Instant::now();
+
+        // Act
+        let subscribed = subscriber
+            .subscriber()
+            .subscribe(
+                NAMESPACE.to_string(),
+                TRACK.to_string(),
+                awaiting_publisher(Duration::from_secs(5)),
+            )
+            .await;
+
+        // Assert
+        assert!(rejected_as(
+            &subscribed.err(),
+            RequestErrorCode::TrackDoesNotExist
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_session_ends_the_hold() {
+        // Arrange
+        let relay = relay_capping(Duration::from_secs(5));
+        let subscriber = Arc::new(connect_draft18_client(&relay).await);
+        let requesting = subscriber.clone();
+        let waiting = tokio::spawn(async move {
+            requesting
+                .subscriber()
+                .subscribe(
+                    NAMESPACE.to_string(),
+                    TRACK.to_string(),
+                    awaiting_publisher(Duration::from_secs(5)),
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Act
+        subscriber.close().await;
+
+        // Assert: the SUBSCRIBE failed with the session, not after the timeout
+        let started = Instant::now();
+        let subscribed = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("the closed session should end the held SUBSCRIBE")
+            .unwrap();
+        assert!(subscribed.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

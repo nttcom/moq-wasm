@@ -28,6 +28,17 @@ impl Unsubscribe {
             "UNSUBSCRIBE received"
         );
 
+        // A SUBSCRIBE still held for a publisher has no downstream
+        // subscription to remove (draft-18 §10.2.6).
+        if table.cancel_rendezvous_waiter(session_id, subscribe_id) {
+            tracing::debug!(
+                session_id = %session_id,
+                request_id = %subscribe_id,
+                "held SUBSCRIBE cancelled"
+            );
+            return;
+        }
+
         let Some(removed) = table.end_downstream_subscription(session_id, subscribe_id, end) else {
             tracing::warn!(
                 session_id = %session_id,

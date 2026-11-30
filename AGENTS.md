@@ -129,6 +129,7 @@ Use only field names from this table; add new names here before using them:
 | `transport` | Opened transport: `QUIC`, `WebTransport`, or `WebSocket` |
 | `remote_address` / `previous_remote_address` | Peer address (or SIP trunk TLS address) and the address replaced on migration |
 | `duration_ms` | Milliseconds from writing a request to receiving its response |
+| `timeout_ms` | Milliseconds the relay holds a `SUBSCRIBE` for a publisher: the requested `RENDEZVOUS_TIMEOUT` capped by the relay (draft-18 §10.2.6) |
 | `wasm_load_wait_ms` | Milliseconds `MoqSession.connect` waited for wasm to load |
 | `driver` | Namespace driving a robot relative to its room (`operators/<id>`, `bots/policy`); omitted when idle |
 | `hold_reason` | Why a robot holds still: `stale` (no driver or no fresh action) or `session` (relay session ended) |

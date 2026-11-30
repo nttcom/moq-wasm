@@ -849,6 +849,12 @@ impl SubscribeHandler for ScriptedSubscribe {
         None
     }
 
+    fn rendezvous_timeout(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    fn cancelled(&self) {}
+
     fn allocate_track_alias(&self) -> u64 {
         self.request_id
     }
