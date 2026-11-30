@@ -23,12 +23,14 @@ const FIRST_GROUP = 100
 const LAST_GROUP = 109
 
 /// Records each window it is given to play and each position it is asked to
-/// seek to; `ended` resolves with the `throughMicros` of `reachedEnd`. A paused host holds each window it is
-/// given, as a paused player does.
+/// seek to; `ended` resolves with the `throughMicros` of `reachedEnd`; `calls`
+/// counts `windowsEnded` calls. A paused host holds each window it is given,
+/// as a paused player does.
 function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
   const played: bigint[] = []
   const windows: ReviewWindow[] = []
   const seeks: number[] = []
+  const calls = { windowsEnded: 0 }
   let resolveEnded: (throughMicros: number | undefined) => void = () => {}
   const ended = new Promise<number | undefined>((resolve) => {
     resolveEnded = resolve
@@ -45,6 +47,9 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
     },
     reachedEnd: (_session, throughMicros) => resolveEnded(throughMicros),
     windowStarted: () => {},
+    windowsEnded: () => {
+      calls.windowsEnded += 1
+    },
     paused: () => paused,
     fastForwardDrained: () => false,
     observeLiveGroup: () => {},
@@ -53,7 +58,7 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
     seek: (captureMicros) => seeks.push(captureMicros),
     failed: () => {}
   }
-  return { host, played, windows, seeks, ended }
+  return { host, played, windows, seeks, ended, calls }
 }
 
 /// One object per group at the group's start, on `video` and `audio`; the
@@ -127,7 +132,7 @@ test('a review of a broadcast that is not live fetches every window to the last 
   // Arrange
   const session = new FakeSession(undefined, [], vodObjects())
   const tracks = vodTracks(20_000)
-  const { host, played, ended } = recordingHost(tracks)
+  const { host, played, ended, calls } = recordingHost(tracks)
   const review = reviewOf(FIRST_GROUP, session, vodTimeline(tracks), host, groupStore())
 
   // Act
@@ -137,6 +142,24 @@ test('a review of a broadcast that is not live fetches every window to the last 
   // Assert: the first window is the target group alone, and the newest group is fetched as well, rather than waited on to close
   expect(played).toEqual([100n, 101n, 106n])
   expect(throughMicros).toBe(groupStartMicros(FIRST_GROUP, LAST_GROUP))
+  await expect.poll(() => calls.windowsEnded).toBe(1)
+})
+
+test('a review that has ended does not tell the host its windows have ended', async () => {
+  // Arrange
+  const session = new FakeSession(undefined, [], vodObjects())
+  const tracks = vodTracks(20_000)
+  const { host, calls } = recordingHost(tracks)
+  const review = reviewOf(LAST_GROUP, session, vodTimeline(tracks), host, groupStore())
+  review.start()
+
+  // Act: the next review replaces this one before its window is played
+  review.end()
+  await expect.poll(() => videoFetches(session)).toHaveLength(1)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  // Assert
+  expect(calls.windowsEnded).toBe(0)
 })
 
 test('a paused review fetches its group and the two it was moving toward, not the window after it', async () => {
