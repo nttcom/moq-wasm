@@ -20,9 +20,10 @@ flowchart LR
 | --- | --- | --- |
 | `lib.rs` | `Claims`, `Claims::issued`, `unix_now`, `TEMPORARY_APP_ID_PREFIX` | Claim schema, lifetime helper (`iat`/`exp` in Unix seconds), and temporary app `appId` prefix (see [`vts/architecture.md`](../vts/architecture.md)). |
 | `temporary_app.rs` | `temporary_app_id`, `TemporaryAppTokenError` | Reads `appId` from an unexpired temporary app token without verifying its signature (`temporary-apps` verifies first; `live-translate` leaves verification to the relay). |
-| `jwt.rs` | `sign_token`, `decode_unverified_payload`, `verify_signature`, `SignatureError` | Compact JWS over `aws-lc-rs` HMAC-SHA256. Header is fixed to `{"alg":"HS256"}`. |
+| `jwt.rs` | `sign_token`, `decode_unverified_payload`, `expires_within`, `verify_signature`, `SignatureError` | Compact JWS over `aws-lc-rs` HMAC-SHA256. Header is fixed to `{"alg":"HS256"}`. `expires_within` reads `exp` unverified to decide when a holder renews its token. |
 | `signed_token.rs` | `SignedToken`, `ClaimPolicy`, `ClaimError`, `Access` | VTS `/verify` response (`appId`, `isRelay`, `claims`). `check` enforces `ClaimPolicy` (default: 24 h max client TTL, 60 s clock leeway), `iat`/`exp`, and namespace format; `covers` checks element-by-element namespace coverage. |
 | `vts_client.rs` | `VtsClient`, `VtsVerifyError`, `AuthorizeError` | Optional (`vts-client` feature). `verify` calls VTS `POST /verify` with a 3 s timeout and W3C trace context; returns `SignedToken` or `Unauthorized` / `Unavailable`. `authorize` verifies a bearer token, then runs `SignedToken::check` and requires a non-relay token whose claim for an `Access` covers a namespace prefix; `AuthorizeError` separates missing token, VTS rejection, VTS unavailable, invalid claims, and forbidden so HTTP services map each to a status. |
+| `temporary_apps_client.rs` | `renew_temporary_app_token` | Optional (`temporary-apps-client` feature). Keeps a temporary app token until it expires within 5 min, then calls `POST /tokens/refresh` on [`temporary-apps`](../temporary-apps/architecture.md) (10 s timeout). Used by `recorder` replays and `ingest-gateway` streams that outlive the token they started with. |
 | `bin/auth-token/` | `auth-token` CLI (`lifetime.rs`) | Optional (`cli` feature). Signs tokens using `AUTH_TOKEN_SECRET`. Flags: `--app-id`, `--publish`, `--subscribe`, `--bots`, `--calls`, `--ttl` (`15s`/`30m`/`12h`/`365d`), `--relay-id`. |
 
 ## Payload Claims
@@ -50,6 +51,6 @@ flowchart LR
 - **Secret isolation**: The crate stores no secrets; callers supply them. The CLI reads `AUTH_TOKEN_SECRET` from the environment only (never CLI args) and does not depend on `app-registry` or storage clients.
 
 **Compatibility & packaging**
-- **Feature-gated dependencies**: `clap` is behind `cli`; `reqwest`, `telemetry-otlp`, and `tracing` behind `vts-client`. Library-only consumers never build unused dependencies.
+- **Feature-gated dependencies**: `clap` is behind `cli`; `reqwest`, `telemetry-otlp`, and `tracing` behind `vts-client`; `reqwest` alone behind `temporary-apps-client`. Library-only consumers never build unused dependencies.
 - **Forward-compatible claims**: Unknown claims are ignored on read and omitted on write, so VTS passes signed payloads through unchanged while readers inspect only known fields.
 - **Consistent time/path checks**: Every VTS consumer validates timestamps and namespace paths through `SignedToken::check`.

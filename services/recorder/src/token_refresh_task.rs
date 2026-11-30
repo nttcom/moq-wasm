@@ -5,17 +5,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use auth_token::{expires_within, renew_temporary_app_token};
 use moqt::{
     Session,
     executor::{self, AbortOnDrop},
 };
-use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::{bot_dispatcher_client::BotDispatcherClient, state_sync_task::now_ms};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
-/// A token from `temporary-apps` or `bot-dispatcher` is renewed this long before it expires.
+/// A token from `bot-dispatcher` is renewed this long before it expires.
 const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 /// Where the next token comes from.
@@ -34,14 +34,13 @@ pub(crate) enum TokenRenewal {
 impl TokenRenewal {
     /// `None` keeps `current`.
     async fn next(&self, current: &str) -> Result<Option<String>> {
-        let renews_near_expiry = !matches!(self, Self::File(_));
-        if renews_near_expiry && !expires_within(current, REFRESH_MARGIN, now_ms() / 1000) {
-            return Ok(None);
-        }
         let token = match self {
             Self::File(path) => read_token_file(path).await?,
-            Self::Issuer(url) => refresh_at_issuer(url, current).await?,
+            Self::Issuer(url) => renew_temporary_app_token(url, current).await?,
             Self::BotDispatcher(dispatcher) => {
+                if !expires_within(current, REFRESH_MARGIN, now_ms() / 1000) {
+                    return Ok(None);
+                }
                 // A `bot-dispatcher` without authorization signs none, and the relay asks for none.
                 match dispatcher.token().await? {
                     Some(token) => token,
@@ -103,35 +102,6 @@ impl TokenRefreshTask {
     }
 }
 
-/// A token without a readable `exp` counts as expiring, so it is renewed.
-fn expires_within(token: &str, margin: Duration, now: u64) -> bool {
-    auth_token::decode_unverified_payload(token)
-        .and_then(|claims| claims.get("exp").and_then(Value::as_u64))
-        .is_none_or(|exp| exp <= now + margin.as_secs())
-}
-
-async fn refresh_at_issuer(url: &str, token: &str) -> Result<String> {
-    let response = reqwest::Client::new()
-        .post(format!("{}/tokens/refresh", url.trim_end_matches('/')))
-        .timeout(Duration::from_secs(10))
-        .json(&serde_json::json!({ "token": token }))
-        .send()
-        .await
-        .context("cannot reach the temporary-apps service")?;
-    let status = response.status();
-    let body: Value = response.json().await.unwrap_or_default();
-    if !status.is_success() {
-        bail!(
-            "the temporary-apps service answered {status}: {}",
-            body["error"]
-        );
-    }
-    body["token"]
-        .as_str()
-        .map(str::to_string)
-        .context("the temporary-apps service answered without a token")
-}
-
 /// The file holds one JWT; surrounding whitespace, such as a trailing newline,
 /// is ignored.
 pub(crate) async fn read_token_file(path: &Path) -> Result<String> {
@@ -153,21 +123,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("recorder-{name}-{}", std::process::id()));
         std::fs::write(&path, content).unwrap();
         path
-    }
-
-    fn token_expiring_at(exp: u64) -> String {
-        auth_token::sign_token(&serde_json::json!({ "appId": "temp-a", "exp": exp }), "s").unwrap()
-    }
-
-    #[test]
-    fn an_issuer_token_is_renewed_only_within_the_margin() {
-        // Arrange
-        let margin = Duration::from_secs(300);
-
-        // Act / Assert
-        assert!(!expires_within(&token_expiring_at(1_000), margin, 600));
-        assert!(expires_within(&token_expiring_at(1_000), margin, 700));
-        assert!(expires_within("not-a-jwt", margin, 0));
     }
 
     #[tokio::test]

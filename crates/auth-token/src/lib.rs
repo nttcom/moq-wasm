@@ -1,6 +1,8 @@
 mod jwt;
 mod signed_token;
 mod temporary_app;
+#[cfg(feature = "temporary-apps-client")]
+mod temporary_apps_client;
 #[cfg(feature = "vts-client")]
 mod vts_client;
 
@@ -8,9 +10,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub use jwt::{SignatureError, decode_unverified_payload, sign_token, verify_signature};
+pub use jwt::{
+    SignatureError, decode_unverified_payload, expires_within, sign_token, verify_signature,
+};
 pub use signed_token::{Access, ClaimError, ClaimPolicy, SignedToken};
 pub use temporary_app::{TemporaryAppTokenError, temporary_app_id};
+#[cfg(feature = "temporary-apps-client")]
+pub use temporary_apps_client::renew_temporary_app_token;
 #[cfg(feature = "vts-client")]
 pub use vts_client::{AuthorizeError, VtsClient, VtsVerifyError};
 
