@@ -1,8 +1,9 @@
 import { CATALOG_TRACK_NAME, type LiveSource, type MediaCatalogTrack } from './catalog'
 
 const AUDIO_SUFFIX = '_audio'
+const TIMELINE_SUFFIX = '_timeline'
 /// Suffixes `broadcast` gives the tracks it derives from a source's tracks.
-const DERIVED_SUFFIXES = [AUDIO_SUFFIX, '_cmaf', '_timeline']
+const DERIVED_SUFFIXES = [AUDIO_SUFFIX, '_cmaf', TIMELINE_SUFFIX]
 const CHAT_TRACK_NAME = 'chat'
 /// The video and audio tracks a broadcast publishes without a source name,
 /// such as `crates/broadcast`'s, read as the source `video`.
@@ -43,22 +44,31 @@ export type CatalogSource = { name: string; label: string; video?: string; audio
 /// - Tracks of one kind sharing an altGroup (draft-ietf-moq-msf-02 §5.2.13),
 ///   such as renditions or translated audio, are one source.
 /// - A video track names its source, or for an altGroup the shortest name in it.
-///   A rendition `<name>_<rendition>` listed before its video, as when a muted
-///   camera comes back, joins the source `<name>` its audio names.
+///   A rendition `<name>_<rendition>` listed before its video, as when a
+///   camera starts or a muted one comes back, joins the source `<name>` whose
+///   media timeline `<name>_timeline` depends on it (draft-ietf-moq-msf-02
+///   §7.2), or else the source `<name>` its audio `<name>_audio` names.
 /// - An audio track `<name>_audio` belongs to the source `<name>`, `audio` to
 ///   `video`, and any other audio track to a source of its own name; an audio
 ///   altGroup joins the source one of its tracks belongs to by that rule, or
 ///   else its shortest name's.
 /// A source lasts while any of its tracks is listed, such as a camera's audio
 /// while its video is muted.
-export function catalogSources(video: MediaCatalogTrack[], audio: MediaCatalogTrack[]): CatalogSource[] {
+export function catalogSources(
+  video: MediaCatalogTrack[],
+  audio: MediaCatalogTrack[],
+  timelines: MediaCatalogTrack[]
+): CatalogSource[] {
   const sources = new Map<string, CatalogSource>()
   const videoGroups = altGroups(video)
   const videoNames = new Set(videoGroups.map((group) => shortestName(group).name))
   const namedByAudioOnly = audio.map((track) => audioSourceName(track.name)).filter((name) => !videoNames.has(name))
   for (const group of videoGroups) {
     const base = shortestName(group)
-    const name = namedByAudioOnly.find((other) => base.name.startsWith(`${other}_`)) ?? base.name
+    const name =
+      timelineSourceName(timelines, base.name) ??
+      namedByAudioOnly.find((other) => base.name.startsWith(`${other}_`)) ??
+      base.name
     if (!sources.has(name)) {
       sources.set(name, { name, label: base.label, video: base.name })
     }
@@ -80,6 +90,11 @@ export function liveSource(source: CatalogSource): LiveSource {
     video: source.video ?? source.name,
     audio: source.audio ?? (source.name === DEFAULT_VIDEO_TRACK ? DEFAULT_AUDIO_TRACK : audioTrackName(source.name))
   }
+}
+
+function timelineSourceName(timelines: MediaCatalogTrack[], track: string): string | undefined {
+  const timeline = timelines.find(({ name, depends }) => name.endsWith(TIMELINE_SUFFIX) && depends?.includes(track))
+  return timeline?.name.slice(0, -TIMELINE_SUFFIX.length)
 }
 
 function audioSourceName(track: string): string {

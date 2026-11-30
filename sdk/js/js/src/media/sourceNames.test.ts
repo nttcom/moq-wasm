@@ -48,7 +48,7 @@ test('each named source collects its renditions and audio', () => {
   const audio = [track('camera_audio'), track('screen_audio')]
 
   // Act
-  const sources = catalogSources(video, audio)
+  const sources = catalogSources(video, audio, [])
 
   // Assert
   expect(sources).toEqual([
@@ -62,7 +62,7 @@ test('a source whose video is muted lasts through its audio', () => {
   const audio = [track('camera_audio')]
 
   // Act
-  const sources = catalogSources([], audio)
+  const sources = catalogSources([], audio, [])
 
   // Assert
   expect(sources).toEqual([{ name: 'camera', label: 'camera_audio', audio: 'camera_audio' }])
@@ -75,7 +75,7 @@ test('the unnamed video and audio tracks are the source video', () => {
   const audio = [track('audio')]
 
   // Act
-  const sources = catalogSources(video, audio)
+  const sources = catalogSources(video, audio, [])
 
   // Assert
   expect(sources).toEqual([{ name: 'video', label: 'video', video: 'video', audio: 'audio' }])
@@ -87,7 +87,7 @@ test('translated audio joins the source of the audio it translates', () => {
   const audio = [track('audio', 1), track('en', 1), track('zh', 1)]
 
   // Act
-  const sources = catalogSources(video, audio)
+  const sources = catalogSources(video, audio, [])
 
   // Assert
   expect(sources).toEqual([{ name: 'video', label: 'video', video: 'video', audio: 'audio' }])
@@ -98,7 +98,7 @@ test('an audio track without a video is a source of its own', () => {
   const audio = [track('narration')]
 
   // Act
-  const sources = catalogSources([], audio)
+  const sources = catalogSources([], audio, [])
 
   // Assert
   expect(sources.map(({ name }) => name)).toEqual(['narration'])
@@ -111,7 +111,7 @@ test('a rendition listed before its video joins the source its audio names', () 
   const audio = [track('camera_audio')]
 
   // Act
-  const sources = catalogSources(video, audio)
+  const sources = catalogSources(video, audio, [])
 
   // Assert
   expect(sources.map(({ name, video }) => [name, video])).toEqual([
@@ -120,13 +120,25 @@ test('a rendition listed before its video joins the source its audio names', () 
   ])
 })
 
+test('a rendition listed before its video and audio joins the source whose media timeline depends on it', () => {
+  // Arrange
+  const video = [track('camera_low')]
+  const timelines = [{ ...track('camera_timeline'), depends: ['camera_low'] }]
+
+  // Act
+  const sources = catalogSources(video, [], timelines)
+
+  // Assert
+  expect(sources.map(({ name, video }) => [name, video])).toEqual([['camera', 'camera_low']])
+})
+
 test('a source whose name starts with another listed source is its own', () => {
   // Arrange
   const video = [track('screen'), track('screen_share')]
   const audio = [track('screen_audio')]
 
   // Act
-  const sources = catalogSources(video, audio)
+  const sources = catalogSources(video, audio, [])
 
   // Assert
   expect(sources.map(({ name }) => name)).toEqual(['screen', 'screen_share'])

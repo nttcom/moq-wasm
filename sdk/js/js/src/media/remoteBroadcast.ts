@@ -148,7 +148,13 @@ export class RemoteBroadcast {
       this.log('warn', `catalog ignored: ${getErrorMessage(error)}`)
       return
     }
-    this.applySources(catalogSources(extractCatalogTracks(catalog, 'video'), extractCatalogTracks(catalog, 'audio')))
+    this.applySources(
+      catalogSources(
+        extractCatalogTracks(catalog, 'video'),
+        extractCatalogTracks(catalog, 'audio'),
+        extractCatalogTracks(catalog, 'mediatimeline')
+      )
+    )
   }
 
   private applySources(sources: CatalogSource[]): void {
