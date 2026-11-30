@@ -88,14 +88,11 @@ export const access: Access = await resolveAccess()
 export const accessMode: AccessMode = access.kind === 'public' ? 'public' : 'temporary'
 document.documentElement.dataset.accessMode = accessMode
 
-/// For `MoqSession.connect`'s `token`: the current token on every connection, including the
-/// reconnect that follows the relay closing a session whose token expired.
-export function connectToken(): string | (() => Promise<string>) | undefined {
-  return access.kind === 'temporary' ? async () => access.current().token : bearerToken()
-}
-
+/// `token` is the current token on every connection, including the reconnect that follows the relay
+/// closing a session whose token expired.
 export function connectOptions(): MoqConnectOptions {
-  return { token: connectToken(), versions: offeredVersions() }
+  const token = access.kind === 'temporary' ? async () => access.current().token : bearerToken()
+  return { token, versions: offeredVersions() }
 }
 
 /// For an HTTP service that authorizes with the relay's token, such as the recorder.
