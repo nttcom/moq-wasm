@@ -424,10 +424,7 @@ pub struct Announcement {
 impl Announcement {
     /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
     pub async fn close(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.announcement.close())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.announcement.close()).await
     }
 }
 
@@ -457,12 +454,11 @@ impl TrackWriter {
             to_extension_headers(&extensions)
         };
         self.scope
-            .scoped(
+            .run(
                 self.writer
                     .write(payload.into(), new_group, extension_headers),
             )
             .await
-            .map_err(anyhow_error)
     }
 
     /// Sends `payload` as a group of its own, the layout of an MSF catalog
@@ -471,9 +467,8 @@ impl TrackWriter {
     #[wasm_bindgen(js_name = writeGroup)]
     pub async fn write_group(&self, payload: Vec<u8>) -> Result<Option<u64>, JsValue> {
         self.scope
-            .scoped(self.writer.write_group(payload.into()))
+            .run(self.writer.write_group(payload.into()))
             .await
-            .map_err(anyhow_error)
     }
 
     /// Resolves to `true` once a SUBSCRIBE for the track is answered, and to
@@ -533,10 +528,9 @@ impl Subscription {
     /// Rejects once `nextGroup` read the subscription.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
         self.scope
-            .scoped(self.subscription.next())
+            .run(self.subscription.next())
             .await
             .map(|object| object.map(MoqObject))
-            .map_err(anyhow_error)
     }
 
     /// `next`, with a `StreamReset` for each subgroup stream the publisher
@@ -544,11 +538,7 @@ impl Subscription {
     #[wasm_bindgen(js_name = nextEvent)]
     pub async fn next_event(&self) -> Result<JsValue, JsValue> {
         loop {
-            let event = self
-                .scope
-                .scoped(self.subscription.next_event())
-                .await
-                .map_err(anyhow_error)?;
+            let event = self.scope.run(self.subscription.next_event()).await?;
             return Ok(match event {
                 Some(SubscriptionEvent::Object(object)) => MoqObject(object).into(),
                 Some(SubscriptionEvent::Reset { group_id, code }) => StreamReset {
@@ -568,7 +558,7 @@ impl Subscription {
     #[wasm_bindgen(js_name = nextGroup)]
     pub async fn next_group(&self) -> Result<Option<Group>, JsValue> {
         self.scope
-            .scoped(self.subscription.next_group())
+            .run(self.subscription.next_group())
             .await
             .map(|group| {
                 group.map(|group| Group {
@@ -576,16 +566,12 @@ impl Subscription {
                     scope: self.scope,
                 })
             })
-            .map_err(anyhow_error)
     }
 
     /// SUBSCRIBE_UPDATE with the Forward flag (draft-14 §9.10).
     #[wasm_bindgen(js_name = setForward)]
     pub async fn set_forward(&self, forward: bool) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.subscription.set_forward(forward))
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.subscription.set_forward(forward)).await
     }
 
     /// SUBSCRIBE_UPDATE with the Subscriber Priority (draft-14 §7.1), by
@@ -593,9 +579,8 @@ impl Subscription {
     #[wasm_bindgen(js_name = setPriority)]
     pub async fn set_priority(&self, priority: u8) -> Result<(), JsValue> {
         self.scope
-            .scoped(self.subscription.set_priority(priority))
+            .run(self.subscription.set_priority(priority))
             .await
-            .map_err(anyhow_error)
     }
 
     /// Asks the publisher to start a new group (NEW_GROUP_REQUEST, draft-18
@@ -605,25 +590,20 @@ impl Subscription {
     #[wasm_bindgen(js_name = requestNewGroup)]
     pub async fn request_new_group(&self, largest_group: Option<u64>) -> Result<bool, JsValue> {
         self.scope
-            .scoped(self.subscription.request_new_group(largest_group))
+            .run(self.subscription.request_new_group(largest_group))
             .await
-            .map_err(anyhow_error)
     }
 
     /// SUBSCRIBE_UPDATE (draft-14 §9.10).
     #[wasm_bindgen(js_name = endBeforeGroup)]
     pub async fn end_before_group(&self, group_id: u64) -> Result<(), JsValue> {
         self.scope
-            .scoped(self.subscription.end_before_group(group_id))
+            .run(self.subscription.end_before_group(group_id))
             .await
-            .map_err(anyhow_error)
     }
 
     pub async fn close(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.subscription.close())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.subscription.close()).await
     }
 }
 
@@ -639,10 +619,9 @@ impl FetchStream {
     /// Rejects when the publisher resets the stream.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
         self.scope
-            .scoped(self.fetch.next())
+            .run(self.fetch.next())
             .await
             .map(|object| object.map(MoqObject))
-            .map_err(anyhow_error)
     }
 }
 
@@ -699,10 +678,7 @@ impl NamespaceWatch {
 
     /// UNSUBSCRIBE_NAMESPACE; a `next` that waits resolves to `undefined`.
     pub async fn close(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.watch.close())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.watch.close()).await
     }
 }
 

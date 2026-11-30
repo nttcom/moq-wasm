@@ -50,10 +50,7 @@ impl MediaBroadcast {
 impl MediaBroadcast {
     /// Resolves once the namespace is announced (PUBLISH_NAMESPACE).
     pub async fn announce(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.broadcast.announce())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.broadcast.announce()).await
     }
 
     /// Announces the namespace like `announce` and accepts SUBSCRIBEs for
@@ -61,9 +58,8 @@ impl MediaBroadcast {
     #[wasm_bindgen(js_name = declareTracks)]
     pub async fn declare_tracks(&self, track_names: Vec<String>) -> Result<(), JsValue> {
         self.scope
-            .scoped(self.broadcast.declare_tracks(&track_names))
+            .run(self.broadcast.declare_tracks(&track_names))
             .await
-            .map_err(anyhow_error)
     }
 
     /// Lists the chat track in the catalog even while no source publishes the

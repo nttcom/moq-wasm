@@ -13,7 +13,7 @@ use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wasm_bindgen::prelude::*;
 
-use crate::js_error;
+use crate::{anyhow_error, js_error};
 
 thread_local! {
     static LOG_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
@@ -45,6 +45,13 @@ impl SessionScope {
 
     pub(crate) fn scoped<F: Future>(self, future: F) -> Scoped<F> {
         scoped(self.0, future)
+    }
+
+    pub(crate) async fn run<T>(
+        self,
+        future: impl Future<Output = anyhow::Result<T>>,
+    ) -> Result<T, JsValue> {
+        self.scoped(future).await.map_err(anyhow_error)
     }
 
     pub(crate) fn in_scope<R>(self, f: impl FnOnce() -> R) -> R {
