@@ -120,7 +120,6 @@ class FakeMediaBroadcast {
 
   /// The callback the last `addSource` was given.
   onDemandChange: (trackName: string, wanted: boolean) => void = () => {}
-  /// The arguments of every `addSource`.
   readonly addedSources: unknown[][] = []
 
   addSource(...args: unknown[]): FakeMediaSource {

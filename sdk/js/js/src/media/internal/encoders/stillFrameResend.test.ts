@@ -102,7 +102,6 @@ test('each frame closes the clone held before it, and stop closes the last and e
   expect(resent).toEqual([])
 })
 
-/// A `MediaStreamTrack` with `settings`, and a `canvas` for a canvas capture.
 function fakeTrack(settings: MediaTrackSettings, canvas?: object): MediaStreamTrack {
   return { getSettings: () => settings, ...(canvas && { canvas }) } as unknown as MediaStreamTrack
 }
