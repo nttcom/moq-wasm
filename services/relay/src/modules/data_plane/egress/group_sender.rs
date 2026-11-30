@@ -47,6 +47,11 @@ use super::{
 /// on the task channel, and its lag scan schedules the missed groups that are
 /// still cached.
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
+/// How long a group waits for stream credit. Past it:
+/// - without a DELIVERY TIMEOUT, the subscription must deliver every object
+///   (draft-14 §9.2.1.2), so it ends with TOO_FAR_BEHIND; the reset of its
+///   open streams returns their credit to the session's other subscriptions.
+/// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
@@ -846,6 +851,20 @@ impl GroupSender {
                 tracing::debug!("the first object passed its delivery timeout unopened");
                 return Err("delivery_timeout");
             }
+            None if deadline.is_none() => {
+                let unencodable = &task.unencodable;
+                tracing::warn!(
+                    session_id = %unencodable.session_id, request_id = unencodable.request_id,
+                    track_namespace = %unencodable.track_key.track_namespace,
+                    track_name = %unencodable.track_key.track_name, group_id,
+                    "subscription too far behind: no stream credit for a group"
+                );
+                // A failed send means an earlier end is queued, or the runner is gone.
+                let _ = unencodable
+                    .subscription_end_sender
+                    .try_send(PublishDoneReason::too_far_behind());
+                return Err("too_far_behind");
+            }
             None => {
                 tracing::debug!("no stream credit from the subscriber; giving up on the group");
                 return Err("no_stream_credit");
@@ -1148,7 +1167,8 @@ mod tests {
     use crate::modules::{
         data_plane::cache::track_cache::TrackCache,
         domain::{
-            delivery_control::DeliveryControl, object_cursor::ObjectCursor, track_key::TrackKey,
+            delivery_control::DeliveryControl, object_cursor::ObjectCursor,
+            publish_done_reason::PublishDoneReason, track_key::TrackKey,
         },
         test_support::{
             directory_fixtures::delivery_control,
@@ -1176,6 +1196,15 @@ mod tests {
         publisher: MockPublisher,
         control: DeliveryControl,
     ) -> mpsc::Sender<GroupSendTask> {
+        run_group_sender_ending(cache, publisher, control, mpsc::channel(1).0)
+    }
+
+    fn run_group_sender_ending(
+        cache: &Arc<TrackCache>,
+        publisher: MockPublisher,
+        control: DeliveryControl,
+        subscription_end_sender: mpsc::Sender<PublishDoneReason>,
+    ) -> mpsc::Sender<GroupSendTask> {
         let (task_sender, task_receiver) = mpsc::channel(1);
         let group_sender = GroupSender::new(
             TrackKey::new("ns", "track"),
@@ -1188,7 +1217,7 @@ mod tests {
             task_receiver,
             Arc::default(),
             watch::channel(control).1,
-            mpsc::channel(1).0,
+            subscription_end_sender,
         );
         tokio::spawn(group_sender.run());
         task_sender
@@ -1248,6 +1277,63 @@ mod tests {
             .await
             .expect("group 1 should start opening its stream")
             .expect("the publisher should stay alive");
+    }
+
+    #[tokio::test]
+    async fn a_group_without_a_delivery_timeout_and_stream_credit_ends_the_subscription_too_far_behind()
+     {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (publisher, MockPublisherObservers { mut priorities, .. }) = MockPublisher::channel();
+        let (end_sender, mut end_receiver) = mpsc::channel(1);
+        let task_sender = run_group_sender_ending(
+            &cache,
+            publisher.stalling_stream_opens(),
+            delivery_control(true),
+            end_sender,
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        within(priorities.recv())
+            .await
+            .expect("the task should start opening its stream");
+        tokio::time::pause();
+
+        // Act
+        tokio::time::advance(STREAM_CREDIT_TIMEOUT).await;
+
+        // Assert
+        let reason = within(end_receiver.recv()).await;
+        assert_eq!(reason, Some(PublishDoneReason::too_far_behind()));
+    }
+
+    #[tokio::test]
+    async fn a_group_with_a_long_delivery_timeout_and_no_stream_credit_is_dropped_alone() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (publisher, MockPublisherObservers { mut priorities, .. }) = MockPublisher::channel();
+        let (end_sender, mut end_receiver) = mpsc::channel(1);
+        let long_timeout = delivery_control(true)
+            .with_delivery_timeout(Some(2 * STREAM_CREDIT_TIMEOUT.as_millis() as u64));
+        let task_sender = run_group_sender_ending(
+            &cache,
+            publisher.stalling_stream_opens(),
+            long_timeout,
+            end_sender,
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        within(priorities.recv())
+            .await
+            .expect("the task should start opening its stream");
+        tokio::time::pause();
+
+        // Act
+        tokio::time::advance(STREAM_CREDIT_TIMEOUT).await;
+        drop(task_sender);
+
+        // Assert: the group sender ends with every task, and nothing ended the subscription
+        assert_eq!(within(end_receiver.recv()).await, None);
     }
 
     const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
