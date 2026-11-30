@@ -32,6 +32,9 @@ pub(crate) enum LauncherKind {
     /// A Cloud Run Job execution, authenticated as the service account of
     /// the instance (the metadata server).
     CloudRun,
+    /// A Kubernetes Job in the namespace of this Pod, created as its
+    /// service account.
+    Kubernetes,
 }
 
 /// Records the room `bot-dispatcher` started the bot for, under a new recording that
@@ -146,6 +149,17 @@ fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
             client: reqwest::Client::new(),
             metadata_token: Arc::new(MetadataToken::new(reqwest::Client::new())),
         },
+        LauncherKind::Kubernetes => {
+            let path = args
+                .composite_job
+                .as_deref()
+                .context("--launcher kubernetes needs --composite-job")?;
+            let manifest = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+            JobLauncher::kubernetes(
+                serde_json::from_slice(&manifest)
+                    .with_context(|| format!("{path} is not a JSON Job manifest"))?,
+            )?
+        }
     })
 }
 
