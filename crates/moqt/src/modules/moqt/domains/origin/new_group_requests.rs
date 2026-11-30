@@ -115,6 +115,9 @@ impl OpenGroup {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::test_support::{is_notified, location, notified_within};

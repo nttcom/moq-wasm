@@ -21,3 +21,15 @@ npx @informalsystems/quint@0.34.0 run --main migration_current --invariant safet
 Each instance module is preceded by `// expect: ok` or `// expect: violation`; `check.sh` compares the TLC outcome of `safety` with it. Run instances one at a time: the TLC backend starts an Apalache server on a fixed port, so concurrent runs collide.
 
 To see a counterexample, run `verify` without `--backend tlc` (Apalache, bounded by `--max-steps`) or `run` with the same `--main`; both print the trace.
+
+## Model-based tests
+`mbt.sh` generates random traces of a `*_current` instance with `quint run --mbt` and replays them on the code with an ignored Rust test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java).
+
+```sh
+docs/architecture/moqt/models/mbt.sh              # 500 traces, random seed (printed)
+SEED=1 TRACES=100 docs/architecture/moqt/models/mbt.sh
+```
+
+It covers `new_group_requests_current` (`origin/new_group_requests/model_based_tests.rs`).
+
+A test drives the code at the granularity of the model's actions (here `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time.
