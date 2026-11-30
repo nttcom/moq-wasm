@@ -77,6 +77,7 @@ export class ReviewPlayout implements ClockFollower {
     if (!this.clock.paused) {
       this.video.shift(shiftedMs)
       this.video.setPaused(false)
+      this.audio.setPaused(false)
     }
     for (const { chunks, config } of this.heldAudio.splice(0)) {
       this.decodeAudio(chunks, config)
