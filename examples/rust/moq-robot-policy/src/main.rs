@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use moq_wasm::{
-    CertificateVerification, ConnectOptions, SessionEnd, SubscribeOptions, media,
+    CertificateVerification, ConnectOptions, RequestErrorCode, SessionEnd, SubscribeOptions, media,
     robotics::{self, Driver, State, decode_object},
 };
 
@@ -16,6 +16,9 @@ const MAX_SPEED: f64 = 0.5;
 const STATE_PRIORITY: u8 = 32;
 const MAX_ACTION_AGE: Duration = Duration::from_millis(300);
 const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
+/// How long the relay holds a SUBSCRIBE for the robot to connect
+/// (draft-18 RENDEZVOUS_TIMEOUT; the relay caps it).
+const ROBOT_RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// The robot drops an entry whose time has passed when the action arrives,
 /// so each chunk lasts as long as the robot accepts the action.
 const CHUNK_ENTRIES: usize = (MAX_ACTION_AGE.as_millis() as u64).div_ceil(DT_MS) as usize;
@@ -106,25 +109,32 @@ async fn drive(
     let options = SubscribeOptions {
         priority: STATE_PRIORITY,
         delivery_timeout: Some(MAX_ACTION_AGE),
+        rendezvous_timeout: Some(ROBOT_RENDEZVOUS_TIMEOUT),
         ..SubscribeOptions::default()
     };
     loop {
-        if let Ok(subscription) = session.subscribe(robot, "state", options).await {
-            while let Ok(Some(object)) = subscription.next().await {
-                let Some(state) = decode_object::<State>(&object.payload)
-                    .ok()
-                    .and_then(|mut records| records.pop())
-                else {
-                    continue;
-                };
-                let position = |axis: &str| state.data.fields.get(axis).and_then(|v| v.as_f64());
-                let (Some(x), Some(y)) = (position("x"), position("y")) else {
-                    continue;
-                };
-                let velocity = velocity_toward(target, x, y);
-                driver
-                    .send(state.t, DT_MS, vec![velocity.to_vec(); CHUNK_ENTRIES])
-                    .await?;
+        match session.subscribe(robot, "state", options).await {
+            // The relay waited for the robot until the rendezvous timeout: ask again at once.
+            Err(error) if error.code() == RequestErrorCode::Timeout => continue,
+            Err(_) => {}
+            Ok(subscription) => {
+                while let Ok(Some(object)) = subscription.next().await {
+                    let Some(state) = decode_object::<State>(&object.payload)
+                        .ok()
+                        .and_then(|mut records| records.pop())
+                    else {
+                        continue;
+                    };
+                    let position =
+                        |axis: &str| state.data.fields.get(axis).and_then(|v| v.as_f64());
+                    let (Some(x), Some(y)) = (position("x"), position("y")) else {
+                        continue;
+                    };
+                    let velocity = velocity_toward(target, x, y);
+                    driver
+                        .send(state.t, DT_MS, vec![velocity.to_vec(); CHUNK_ENTRIES])
+                        .await?;
+                }
             }
         }
         tokio::time::sleep(RESUBSCRIBE_DELAY).await;
