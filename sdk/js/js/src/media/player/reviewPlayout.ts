@@ -24,6 +24,9 @@ export class ReviewPlayout implements ClockFollower {
   /// decoded from.
   private readonly pendingCaptureMicros: number[] = []
   private shownFromMicros = 0
+  /// The sound waits while the clock is held, so it is scheduled from where
+  /// the clock starts.
+  private heldAudio: { chunks: ReviewFrame[]; config: AudioDecoderConfig }[] = []
 
   /// `clock` is the one the playout plays on until `start` gives another.
   constructor(
@@ -31,7 +34,12 @@ export class ReviewPlayout implements ClockFollower {
     private readonly onError: (message: string) => void,
     private clock: ReviewClock
   ) {
-    this.video = new VideoPlayout(show)
+    // While the clock is held, the first frame from the position on is shown
+    // at once, as on a paused clock, and releases it.
+    this.video = new VideoPlayout((frame) => {
+      show(frame)
+      this.releaseClock()
+    })
   }
 
   /// The caller anchors `clock` before the call.
@@ -40,7 +48,7 @@ export class ReviewPlayout implements ClockFollower {
     this.clock = clock
     clock.follow(this)
     this.shownFromMicros = shownFromMicros
-    if (clock.paused) {
+    if (clock.paused || clock.hold(this)) {
       this.video.setPaused(true)
       this.video.showNextWhilePaused()
       this.audio.setPaused(true)
@@ -55,7 +63,25 @@ export class ReviewPlayout implements ClockFollower {
     this.audioDecoder?.close()
     this.audioDecoder = undefined
     this.pendingCaptureMicros.length = 0
+    this.heldAudio = []
     this.clock.unfollow(this)
+  }
+
+  /// Called once the frame at the position is shown, or once no window follows.
+  releaseClock(): void {
+    this.clock.release(this)
+  }
+
+  /// The frames after the one at the position and the held sound start now.
+  followStart(shiftedMs: number): void {
+    if (!this.clock.paused) {
+      this.video.shift(shiftedMs)
+      this.video.setPaused(false)
+      this.audio.setPaused(false)
+    }
+    for (const { chunks, config } of this.heldAudio.splice(0)) {
+      this.decodeAudio(chunks, config)
+    }
   }
 
   followPause(paused: boolean, pausedForMs: number): void {
@@ -84,6 +110,10 @@ export class ReviewPlayout implements ClockFollower {
   /// and the output that ends before the position is dropped.
   decodeAudio(chunks: ReviewFrame[], config: AudioDecoderConfig): void {
     if (chunks.length === 0) {
+      return
+    }
+    if (this.clock.held) {
+      this.heldAudio.push({ chunks, config })
       return
     }
     this.audio.prepare(config.sampleRate)

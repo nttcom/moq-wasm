@@ -48,6 +48,8 @@ export type ReviewHost = {
   /// last sound of a window without video.
   reachedEnd(session: ReviewSession, throughMicros: number | undefined): void
   windowStarted(): void
+  /// The review plays no further window, as when its fetch failed.
+  windowsEnded(): void
   /// A paused review is stepped rather than played.
   paused(): boolean
   fastForwardDrained(): boolean
@@ -100,7 +102,11 @@ export class ReviewSession {
       return
     }
     void this.pollLiveEdge()
-    void this.run(this.target)
+    void this.run(this.target).finally(() => {
+      if (this.isCurrent()) {
+        this.host.windowsEnded()
+      }
+    })
   }
 
   end(): void {

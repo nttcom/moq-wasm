@@ -1,14 +1,18 @@
 import { PlayoutClock } from './playoutClock'
 
 const MICROS_PER_MILLI = 1_000
-/// The first frame of a review is due this long after the clock is anchored,
-/// so it has been fetched and decoded by then.
+/// The first frame of a review is due this long after the clock is anchored
+/// or released, so by then it has been fetched and decoded and its sound
+/// scheduled.
 const REVIEW_LEAD_MS = 150
 
 /// A review playing on the clock: it holds its frames and its sound while the
 /// clock is paused and moves them by the pause when it resumes.
 export interface ClockFollower {
   followPause(paused: boolean, pausedForMs: number): void
+  /// The last holder has released the clock, which shifted every due time it
+  /// gives by `shiftedMs`.
+  followStart(shiftedMs: number): void
 }
 
 /// The clock a review is presented on. It maps capture timestamps onto local
@@ -28,6 +32,7 @@ export interface ClockFollower {
 export class ReviewClock {
   private readonly clock = new PlayoutClock()
   private readonly followers = new Set<ClockFollower>()
+  private readonly holders = new Set<ClockFollower>()
   private driftSource: ClockFollower | undefined
   private context: AudioContext | undefined
   private pageContext: AudioContext | undefined
@@ -38,10 +43,15 @@ export class ReviewClock {
     return this.pausedAtMs !== undefined
   }
 
+  get held(): boolean {
+    return this.holders.size > 0
+  }
+
   anchor(captureMicros: number, paused: boolean): void {
     this.clock.anchor(captureMicros, performance.now() + REVIEW_LEAD_MS)
     this.anchorMicros = captureMicros
     this.driftSource = undefined
+    this.holders.clear()
     this.pausedAtMs = paused ? performance.now() : undefined
   }
 
@@ -65,6 +75,7 @@ export class ReviewClock {
     this.clock.reset()
     this.anchorMicros = undefined
     this.driftSource = undefined
+    this.holders.clear()
     this.pausedAtMs = undefined
   }
 
@@ -104,12 +115,45 @@ export class ReviewClock {
     }
   }
 
+  /// Keeps the clock at its anchor until `follower` releases it, so a review
+  /// that has to decode up to its position starts there rather than late, and
+  /// the reviews on a shared clock start together. Only a playing clock whose
+  /// anchor is not due yet, or that another follower holds, can be held, so a
+  /// review joining a running clock does not move it. Returns whether it is
+  /// held.
+  hold(follower: ClockFollower): boolean {
+    const anchorMicros = this.anchorMicros
+    if (this.paused || anchorMicros === undefined) {
+      return false
+    }
+    if (this.holders.size === 0 && performance.now() >= this.dueAt(anchorMicros)) {
+      return false
+    }
+    this.holders.add(follower)
+    return true
+  }
+
+  /// Once the last holder releases the clock, its anchor falls due no sooner
+  /// than the lead from now, and every follower starts.
+  release(follower: ClockFollower): void {
+    if (!this.holders.delete(follower) || this.holders.size > 0 || this.anchorMicros === undefined) {
+      return
+    }
+    const lateMs = performance.now() + REVIEW_LEAD_MS - this.dueAt(this.anchorMicros)
+    const shiftedMs = lateMs > 0 && !this.paused ? lateMs : 0
+    this.clock.shift(shiftedMs)
+    for (const each of this.followers) {
+      each.followStart(shiftedMs)
+    }
+  }
+
   follow(follower: ClockFollower): void {
     this.followers.add(follower)
   }
 
   unfollow(follower: ClockFollower): void {
     this.followers.delete(follower)
+    this.release(follower)
     if (this.driftSource === follower) {
       this.driftSource = undefined
     }

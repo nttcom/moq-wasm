@@ -52,10 +52,15 @@ export class LocReview {
     originMicros: number,
     isCurrent: () => boolean
   ): Promise<boolean> {
+    const decodesVideo = frames.length > 0 && config !== undefined
+    if (!decodesVideo) {
+      // No frame at the position will be shown to release a held clock.
+      this.playout.releaseClock()
+    }
     if (audioConfig) {
       this.playout.decodeAudio(audio, audioConfig)
     }
-    if (frames.length > 0 && config) {
+    if (decodesVideo) {
       await this.decodeVideo(frames, config, originMicros, isCurrent)
     }
     const last = (frames.length > 0 ? frames : audio).at(-1)?.captureMicros
