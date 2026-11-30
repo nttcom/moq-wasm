@@ -1,4 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
+use crate::modules::moqt::domains::join_namespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -67,7 +68,7 @@ impl SubscribeNamespaceHandler {
         Self {
             guard,
             trace_context: subscribe_namespace.trace_context,
-            track_namespace_prefix: subscribe_namespace.track_namespace_prefix.join("/"),
+            track_namespace_prefix: join_namespace(&subscribe_namespace.track_namespace_prefix),
             track_namespace_prefix_tuple: subscribe_namespace.track_namespace_prefix,
             interest,
             forward,

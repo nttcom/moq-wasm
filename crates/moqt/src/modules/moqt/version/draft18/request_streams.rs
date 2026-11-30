@@ -4,6 +4,7 @@
 //! events and responses draft-14 produces; the end of a request stream
 //! becomes the cancellation message draft-14 would have sent.
 
+use crate::modules::moqt::domains::join_namespace;
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{Arc, Weak},
@@ -1403,7 +1404,7 @@ impl OutgoingRequestTask {
                 Unsubscribe { request_id },
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
-                let namespace = namespace.join("/");
+                let namespace = join_namespace(&namespace);
                 // After a GOAWAY, a migration announces the namespace again.
                 if !going_away {
                     scope

@@ -3,6 +3,7 @@ use std::{future::pending, sync::Arc};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
+use crate::modules::moqt::domains::join_namespace;
 use crate::{
     RequestErrorCode, Session, SessionEvent,
     modules::{
@@ -52,7 +53,7 @@ impl TrackFollower {
     ) -> Self {
         let (publish_sender, publish_receiver) = mpsc::unbounded_channel();
         let handler = routes.add_handler(Arc::new(PublishTaker {
-            namespace: namespace.join("/"),
+            namespace: join_namespace(&namespace),
             track: track.clone(),
             publish_sender,
         }));
@@ -191,7 +192,7 @@ impl Follow {
     /// `None` is not fatal: the publisher may have left before answering, and
     /// the next announcement subscribes again.
     async fn subscribe(&self) -> Option<Subscription> {
-        let namespace = self.namespace.join("/");
+        let namespace = join_namespace(&self.namespace);
         let option = SubscribeOption {
             filter_type: FilterType::NextGroupStart,
             ..SubscribeOption::default()

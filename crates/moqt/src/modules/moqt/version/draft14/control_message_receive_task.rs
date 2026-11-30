@@ -2,6 +2,7 @@ use std::sync::{Arc, Weak};
 
 use tracing::{Instrument, Span};
 
+use crate::modules::moqt::domains::join_namespace;
 use crate::{
     SessionEvent,
     modules::executor::{self, JoinHandle},
@@ -327,7 +328,7 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::SessionEvent(SessionEvent::FetchCancel(fetch_cancel_handler))
             }
             ReceivedMessage::PublishNamespaceCancel(publish_namespace_cancel) => {
-                let track_namespace = publish_namespace_cancel.track_namespace.join("/");
+                let track_namespace = join_namespace(&publish_namespace_cancel.track_namespace);
                 session.forget_cancelled_namespace(connection.generation, track_namespace.clone());
                 // §9.27: PUBLISH_NAMESPACE_CANCEL uses the PUBLISH_NAMESPACE_ERROR codes.
                 let publish_namespace_cancel_handler = PublishNamespaceCancelHandler::new(

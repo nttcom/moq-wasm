@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc, watch};
 
+use crate::modules::moqt::domains::join_namespace;
 use crate::{
     RequestErrorCode, Session, SessionEvent,
     modules::{
@@ -44,7 +45,7 @@ impl TrackWatch {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(super) fn new(session: Arc<Session>, routes: Arc<Routes>, prefix: Vec<String>) -> Self {
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
-        let joined = prefix.join("/");
+        let joined = join_namespace(&prefix);
         let handler = routes.add_handler(Arc::new(WatchTaker {
             prefix,
             event_sender,

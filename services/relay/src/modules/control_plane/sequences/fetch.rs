@@ -1,6 +1,6 @@
 mod upstream_fetch_task;
 
-use moqt::RequestErrorCode;
+use moqt::{RequestErrorCode, namespace::join_namespace};
 use upstream_fetch_task::{UpstreamFetchStart, UpstreamFetchTask};
 
 use std::{sync::Arc, time::Duration};
@@ -427,7 +427,7 @@ impl Fetch {
                 start_location,
                 end_location,
             } => {
-                let track_namespace = track_namespace.join("/");
+                let track_namespace = join_namespace(&track_namespace);
                 Ok(FetchTarget {
                     track_key: TrackKey::new(&track_namespace, &track_name),
                     track_namespace,

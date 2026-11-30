@@ -9,6 +9,7 @@ use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
+use crate::modules::moqt::domains::join_namespace;
 
 use crate::{
     Publisher, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
@@ -1084,7 +1085,7 @@ fn fetch_target(
             end_location,
         } => {
             return Ok((
-                (track_namespace.join("/"), track_name.clone()),
+                (join_namespace(track_namespace), track_name.clone()),
                 *start_location,
                 *end_location,
             ));
