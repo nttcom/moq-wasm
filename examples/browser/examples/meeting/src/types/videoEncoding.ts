@@ -37,8 +37,8 @@ export const VIDEO_RESOLUTION_OPTIONS: VideoResolutionOption[] = [
 ]
 
 export const VIDEO_HARDWARE_ACCELERATION_OPTIONS: VideoHardwareAccelerationOption[] = [
-  { id: 'prefer-hardware', label: 'Prefer hardware', value: 'prefer-hardware' },
-  { id: 'prefer-software', label: 'Prefer software', value: 'prefer-software' }
+  { id: 'prefer-hardware', label: 'ハードウェア優先', value: 'prefer-hardware' },
+  { id: 'prefer-software', label: 'ソフトウェア優先', value: 'prefer-software' }
 ]
 
 export const DEFAULT_VIDEO_ENCODING_SETTINGS: VideoEncodingSettings = {

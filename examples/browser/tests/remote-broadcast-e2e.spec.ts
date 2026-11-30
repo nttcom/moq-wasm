@@ -15,11 +15,11 @@ async function startPublishing(publisher: PublisherPageModel, namespace?: string
     await publisher.namespaceInput.fill(namespace.join('/'))
   }
   await publisher.connectButton.click()
-  await expect(publisher.connectionStatus).toContainText('Connected:')
+  await expect(publisher.connectionStatus).toContainText('接続しました:')
   await publisher.getUserMediaButton.click()
-  await expect(publisher.captureStatus).toContainText('Media ready')
+  await expect(publisher.captureStatus).toContainText('メディア準備完了')
   await publisher.sendButton.click()
-  await expect(publisher.sendStatus).toContainText('Publishing started')
+  await expect(publisher.sendStatus).toContainText('Publish を開始しました')
 }
 
 function views(page: Page): Promise<ViewSnapshot[]> {

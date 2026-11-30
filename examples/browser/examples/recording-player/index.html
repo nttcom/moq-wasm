@@ -10,8 +10,8 @@
   <body data-title="Recording Player" data-shell="wide">
     <div class="player-app flex flex-col">
       <div class="player-bar flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
-        <h1 id="room-name" class="truncate text-[0.95rem] font-semibold">Recording</h1>
-        <span class="badge">REPLAY</span>
+        <h1 id="room-name" class="truncate text-[0.95rem] font-semibold">録画</h1>
+        <span class="badge">リプレイ</span>
         <span
           id="alignment"
           tabindex="0"
@@ -38,15 +38,15 @@
                 <input id="recorder" type="url" value="http://127.0.0.1:8096" required class="field" />
               </label>
               <label class="field-label">
-                <span>Recording ID</span>
-                <input id="recording" type="text" required placeholder="Recording ID" class="field" />
+                <span>録画 ID</span>
+                <input id="recording" type="text" required placeholder="録画 ID" class="field" />
               </label>
               <div class="space-y-2">
                 <div id="relayPresets"></div>
                 <input id="relay" type="url" required aria-label="Relay URL" class="field" />
               </div>
               <label class="field-label">
-                <span>Access token <span class="player-subtle font-normal">（任意）</span></span>
+                <span>アクセストークン <span class="player-subtle font-normal">（任意）</span></span>
                 <input id="token" type="password" autocomplete="off" class="field" />
               </label>
               <p id="open-error" class="player-error hidden text-sm"></p>
@@ -62,7 +62,9 @@
         >
           <div class="player-sidebar-head flex items-center px-3 py-2.5">
             <div id="sidebar-tabs" class="segmented" role="tablist">
-              <button type="button" role="tab" data-tab="chat" class="sidebar-tab" aria-selected="true">チャット</button>
+              <button type="button" role="tab" data-tab="chat" class="sidebar-tab" aria-selected="true">
+                チャット
+              </button>
               <button type="button" role="tab" data-tab="transcript" class="sidebar-tab" aria-selected="false">
                 文字起こし
               </button>
@@ -75,7 +77,7 @@
         </aside>
       </div>
       <div class="player-controls flex items-center gap-3 px-4 py-3">
-        <button id="play" type="button" aria-label="Play" title="Play" disabled class="round-button primary">
+        <button id="play" type="button" aria-label="再生" title="再生" disabled class="round-button primary">
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <polygon id="play-icon" points="6 3 20 12 6 21 6 3" />
           </svg>
@@ -88,7 +90,7 @@
           step="0.1"
           value="0"
           disabled
-          aria-label="Position"
+          aria-label="再生位置"
           class="min-w-0 flex-1"
         />
         <output id="position" class="player-muted shrink-0 font-mono text-sm tabular-nums">00:00 / 00:00</output>

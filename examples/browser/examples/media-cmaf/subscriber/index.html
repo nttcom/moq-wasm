@@ -24,7 +24,9 @@
                 data-testid="subscriber-stage"
                 data-placeholder="Subscribe で表示"
               ></moq-player>
-              <p class="playback-stats" id="playout-stats" data-testid="subscriber-playout-stats">Waiting for media</p>
+              <p class="playback-stats" id="playout-stats" data-testid="subscriber-playout-stats">
+                メディアを待っています
+              </p>
             </section>
 
             <section class="card stack">
@@ -63,10 +65,10 @@
               <input type="url" name="url" id="url" aria-label="Relay URL" data-testid="subscriber-url-input" />
               <div class="button-row">
                 <button type="button" id="connectBtn" data-testid="subscriber-connect-button">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>Connect
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
                 </button>
                 <button type="button" id="closeBtn">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>Close
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </section>
@@ -82,7 +84,7 @@
                     id="subscriber-connection-status"
                     class="status-value"
                     data-testid="subscriber-connection-status"
-                    >Not connected</span
+                    >未接続</span
                   >
                 </div>
                 <div class="status-item">
@@ -90,7 +92,7 @@
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-list" /></svg> Catalog</span
                   >
                   <span id="catalog-track-status" class="status-value" data-testid="subscriber-catalog-status"
-                    >Catalog not loaded yet</span
+                    >catalog は未取得です</span
                   >
                 </div>
                 <div class="status-item">
@@ -98,7 +100,7 @@
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg> 再生</span
                   >
                   <span id="subscriber-playback-status" class="status-value" data-testid="subscriber-playback-status"
-                    >Playback idle</span
+                    >再生前</span
                   >
                 </div>
               </div>

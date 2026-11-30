@@ -11,8 +11,8 @@ interface Props {
 }
 
 const connLabel: Record<ConnState, string> = {
-  connected: 'CONNECTED',
-  closed: 'CLOSED'
+  connected: '接続済み',
+  closed: '未接続'
 }
 
 const connDotClass: Record<ConnState, string> = {

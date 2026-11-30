@@ -6,7 +6,7 @@ const PAYLOAD = 'e2e-hello'
 
 async function send(client: MessagePageModel, button: Locator, label: string): Promise<void> {
   await button.click()
-  await expect(client.sendStatus).toHaveText(`Sent ${label}`)
+  await expect(client.sendStatus).toHaveText(`${label} を送信しました`)
 }
 
 async function arrangeTrackFields(client: MessagePageModel): Promise<void> {
@@ -43,7 +43,7 @@ test.describe('MoqSession requests through the relay', () => {
       // Act
       await client.connectButton.click()
       // Assert
-      await expect(client.sendStatus).toHaveText('Connected')
+      await expect(client.sendStatus).toHaveText('接続しました')
       await arrangeTrackFields(client)
 
       await send(client, client.announceButton, 'PUBLISH_NAMESPACE')
@@ -51,7 +51,7 @@ test.describe('MoqSession requests through the relay', () => {
       // Act
       await client.publishTrackButton.click()
       // Assert
-      await expect(client.sendStatus).toHaveText(`Published ${messageE2EConfig.namespace}/${TRACK_NAME}`)
+      await expect(client.sendStatus).toHaveText(`publishTrack しました: ${messageE2EConfig.namespace}/${TRACK_NAME}`)
 
       // The relay forwards SUBSCRIBE back to this session as publisher, and TrackWriter answers.
       await send(client, client.subscribeButton, 'SUBSCRIBE')

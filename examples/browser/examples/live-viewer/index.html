@@ -48,7 +48,7 @@
                 </li>
                 <li>
                   <h4>視聴</h4>
-                  <p class="hint">同じ Relay・namespace で Watch</p>
+                  <p class="hint">同じ Relay・namespace で視聴</p>
                 </li>
               </ol>
             </details>
@@ -209,7 +209,7 @@ make chrome</code></pre>
           <div class="workspace-main">
             <section class="card stack">
               <div class="card-head">
-                <h2>Playback</h2>
+                <h2>再生</h2>
                 <span
                   class="tip end"
                   id="seek-hint"
@@ -237,20 +237,20 @@ make chrome</code></pre>
               </div>
               <div class="media-grid">
                 <div class="playback-panel">
-                  <div id="stage" class="viewer-stage player-stage" data-idle="Watch で再生開始">
+                  <div id="stage" class="viewer-stage player-stage" data-idle="視聴で再生開始">
                     <div id="delivery-overlay" class="viewer-delivery" data-testid="live-viewer-delivery-overlay">
                       <svg
                         id="delivery-grid"
                         class="viewer-delivery-grid"
                         role="img"
-                        aria-label="Received objects from the playing frame onward"
+                        aria-label="再生中のフレーム以降に受信した Object"
                         data-testid="live-viewer-delivery-grid"
                       ></svg>
                       <svg
                         id="delivery-grid-review"
                         class="viewer-delivery-grid viewer-delivery-grid-review"
                         role="img"
-                        aria-label="Received objects of the reviewed FETCH from the playing frame onward"
+                        aria-label="巻き戻し FETCH で再生中のフレーム以降に受信した Object"
                         style="display: none"
                         data-testid="live-viewer-delivery-grid-review"
                       ></svg>
@@ -260,7 +260,7 @@ make chrome</code></pre>
                       id="deliveryToggleBtn"
                       class="viewer-button viewer-delivery-toggle"
                       aria-pressed="true"
-                      aria-label="Toggle delivery grid"
+                      aria-label="受信状況の表示を切り替え"
                       title="受信状況の表示 / 非表示"
                       data-testid="live-viewer-delivery-toggle-button"
                     >
@@ -270,7 +270,7 @@ make chrome</code></pre>
                   <div class="subscribe-streams">
                     <div class="card-title-row">
                       <h3>
-                        Subscribe Streams
+                        受信ストリーム
                         <span
                           class="tip"
                           tabindex="0"
@@ -285,7 +285,7 @@ make chrome</code></pre>
                     <div class="stream-graph">
                       <div class="stream-controls">
                         <label for="stream-window"
-                          >Window (s)
+                          >表示範囲（秒）
                           <input
                             id="stream-window"
                             type="number"
@@ -311,7 +311,7 @@ make chrome</code></pre>
                         id="stream-monitor"
                         class="stream-monitor"
                         role="img"
-                        aria-label="Subgroup streams per track"
+                        aria-label="トラックごとの Subgroup ストリーム"
                         data-testid="live-viewer-stream-monitor"
                       ></svg>
                     </div>
@@ -319,7 +319,7 @@ make chrome</code></pre>
                       id="stream-monitor-review"
                       class="stream-monitor stream-monitor-review"
                       role="img"
-                      aria-label="FETCH streams of the review, on their own time axis"
+                      aria-label="巻き戻しの FETCH ストリーム（独自の時間軸）"
                       style="display: none"
                       data-testid="live-viewer-stream-monitor-review"
                     ></svg>
@@ -332,7 +332,7 @@ make chrome</code></pre>
 
             <section class="card">
               <div class="card-head">
-                <h2>Console</h2>
+                <h2>コンソール</h2>
               </div>
               <div id="logPanel" data-testid="live-viewer-log-panel"></div>
             </section>
@@ -340,7 +340,7 @@ make chrome</code></pre>
           <aside class="workspace-side">
             <section class="card stack">
               <div class="card-head">
-                <h2>Stream</h2>
+                <h2>視聴</h2>
               </div>
               <div id="urlPresets"></div>
               <input type="url" id="url" aria-label="Relay URL" data-testid="live-viewer-url-input" />
@@ -358,10 +358,10 @@ make chrome</code></pre>
               </label>
               <div class="button-row">
                 <button type="button" id="watchBtn" data-testid="live-viewer-watch-button">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>Watch
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>視聴
                 </button>
                 <button type="button" id="stopBtn" data-testid="live-viewer-stop-button">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>Stop
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
                 </button>
               </div>
               <span
@@ -369,13 +369,13 @@ make chrome</code></pre>
                 class="status-dot"
                 data-state="idle"
                 data-testid="live-viewer-connection-status"
-                >Not connected</span
+                >未接続</span
               >
             </section>
 
             <section class="card stack">
               <div class="card-head">
-                <h2>MP4 Publish</h2>
+                <h2>MP4 配信</h2>
                 <span
                   class="tip end"
                   tabindex="0"
@@ -388,24 +388,25 @@ make chrome</code></pre>
               <div class="field-row publish-row">
                 <label for="mp4-file"
                   ><span class="field-title"
-                    ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-file-play" /></svg>MP4 file</span
+                    ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-file-play" /></svg>MP4
+                    ファイル</span
                   >
                   <input type="file" id="mp4-file" accept="video/mp4,.mp4" data-testid="live-viewer-mp4-file-input" />
                 </label>
                 <label for="mp4-loop" class="publish-loop"
-                  ><input type="checkbox" id="mp4-loop" checked data-testid="live-viewer-mp4-loop-input" />Loop</label
+                  ><input type="checkbox" id="mp4-loop" checked data-testid="live-viewer-mp4-loop-input" />ループ</label
                 >
                 <div class="button-row">
                   <button type="button" id="publishBtn" data-testid="live-viewer-publish-button">
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-radio" /></svg>Publish
                   </button>
                   <button type="button" id="stopPublishBtn" data-testid="live-viewer-stop-publish-button">
-                    <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>Stop
+                    <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
                   </button>
                 </div>
               </div>
               <span id="publish-status" class="status-dot" data-state="idle" data-testid="live-viewer-publish-status"
-                >Publish idle</span
+                >配信待ち</span
               >
               <div id="publish-live" class="publish-live" style="display: none">
                 <div class="publish-preview">
@@ -414,7 +415,7 @@ make chrome</code></pre>
                 </div>
                 <div class="publish-streams" data-testid="live-viewer-publish-streams">
                   <div class="card-title-row">
-                    <h3>Publish Streams</h3>
+                    <h3>送信ストリーム</h3>
                     <span id="publish-stream-stats" class="stream-meta" data-testid="live-viewer-publish-stream-stats"
                       >-</span
                     >
@@ -423,7 +424,7 @@ make chrome</code></pre>
                     id="publish-stream-monitor"
                     class="stream-monitor"
                     role="img"
-                    aria-label="Subgroup streams the MP4 publisher sends per track"
+                    aria-label="MP4 配信がトラックごとに送る Subgroup ストリーム"
                     data-testid="live-viewer-publish-stream-monitor"
                   ></svg>
                 </div>

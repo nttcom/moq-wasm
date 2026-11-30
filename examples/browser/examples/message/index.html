@@ -137,17 +137,17 @@
                 <div class="field-grid">
                   <label>Track Namespace <input type="text" id="publish-namespace" value="anon/vc/aa" /></label>
                   <label>Track Name <input type="text" id="publish-track" value="track" /></label>
-                  <label>Retention (ms) <input type="text" id="publish-retention" value="60000" /></label>
+                  <label>保持期間 (ms) <input type="text" id="publish-retention" value="60000" /></label>
                 </div>
                 <div class="button-row action-row">
                   <button type="button" id="publishTrackBtn">
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-upload" /></svg>Publish track
                   </button>
-                  <label class="inline-toggle"><input type="checkbox" id="publish-publish" /> Send PUBLISH</label>
+                  <label class="inline-toggle"><input type="checkbox" id="publish-publish" /> PUBLISH も送信</label>
                 </div>
                 <hr class="divider" />
                 <div class="field-grid">
-                  <label>Payload <input type="text" id="write-payload" value="hello" /></label>
+                  <label>ペイロード <input type="text" id="write-payload" value="hello" /></label>
                 </div>
                 <div class="button-row action-row">
                   <button type="button" id="writeBtn">
@@ -156,7 +156,9 @@
                   <button type="button" id="writeGroupBtn">
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>writeGroup
                   </button>
-                  <label class="inline-toggle"><input type="checkbox" id="write-new-group" checked /> New group</label>
+                  <label class="inline-toggle"
+                    ><input type="checkbox" id="write-new-group" checked /> 新しい Group</label
+                  >
                 </div>
               </section>
             </section>
@@ -184,7 +186,7 @@
                     <label>Track Namespace <input type="text" id="subscribe-namespace" value="anon/vc/aa" /></label>
                     <label>Track Name <input type="text" id="subscribe-track" value="track" /></label>
                     <label
-                      >Filter
+                      >フィルタ
                       <select id="subscribe-filter">
                         <option value="largestObject" selected>Largest Object</option>
                         <option value="nextGroupStart">Next Group Start</option>
@@ -264,10 +266,10 @@
               <input type="url" name="url" id="url" aria-label="Relay URL" />
               <div class="button-row">
                 <button type="button" id="connectBtn">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>Connect
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
                 </button>
                 <button type="button" id="closeBtn">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>Close
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </section>

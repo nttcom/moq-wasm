@@ -68,35 +68,39 @@ const primaryStats = (sample: RemoteStatsSample) => sample.camera ?? sample.scre
 const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   {
     key: 'video-bitrate',
-    title: 'Video Bitrate (kbps)',
+    title: '映像ビットレート (kbps)',
     scale: VIDEO_BITRATE_SCALE,
     series: [
-      { label: 'Camera', accessor: (sample) => sample.camera?.receivedKbps.video, colorClass: 'text-chart-cyan' },
-      { label: 'Screen', accessor: (sample) => sample.screenshare?.receivedKbps.video, colorClass: 'text-chart-orange' }
+      { label: 'カメラ', accessor: (sample) => sample.camera?.receivedKbps.video, colorClass: 'text-chart-cyan' },
+      {
+        label: '画面共有',
+        accessor: (sample) => sample.screenshare?.receivedKbps.video,
+        colorClass: 'text-chart-orange'
+      }
     ]
   },
   {
     key: 'audio-bitrate',
-    title: 'Audio Bitrate (kbps)',
+    title: '音声ビットレート (kbps)',
     scale: AUDIO_BITRATE_SCALE,
     series: [
-      { label: 'Audio', accessor: (sample) => sample.camera?.receivedKbps.audio, colorClass: 'text-chart-emerald' }
+      { label: '音声', accessor: (sample) => sample.camera?.receivedKbps.audio, colorClass: 'text-chart-emerald' }
     ]
   },
   {
     key: 'playout-buffer',
-    title: 'Playout Buffer (ms)',
+    title: '再生バッファ (ms)',
     scale: PLAYOUT_SCALE,
     series: [
-      { label: 'Buffer', accessor: (sample) => primaryStats(sample)?.bufferMs, colorClass: 'text-chart-emerald' },
-      { label: 'Target', accessor: (sample) => primaryStats(sample)?.targetBufferMs, colorClass: 'text-chart-orange' },
+      { label: 'バッファ', accessor: (sample) => primaryStats(sample)?.bufferMs, colorClass: 'text-chart-emerald' },
+      { label: '目標', accessor: (sample) => primaryStats(sample)?.targetBufferMs, colorClass: 'text-chart-orange' },
       {
-        label: 'Output latency',
+        label: '出力遅延',
         accessor: (sample) => primaryStats(sample)?.outputLatencyMs,
         colorClass: 'text-chart-sky'
       },
       {
-        label: 'Jitter (p95)',
+        label: 'ジッター (p95)',
         accessor: (sample) => primaryStats(sample)?.arrivalSpreadMs,
         colorClass: 'text-chart-rose'
       }
@@ -104,11 +108,11 @@ const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   },
   {
     key: 'viewer-delay',
-    title: 'Pub to sub delay (ms)',
+    title: 'pub→sub 遅延 (ms)',
     scale: PLAYOUT_SCALE,
     series: [
       {
-        label: 'Pub to sub delay',
+        label: 'pub→sub 遅延',
         accessor: (sample) => primaryStats(sample)?.viewerDelayMs,
         colorClass: 'text-chart-cyan'
       }
@@ -116,10 +120,10 @@ const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   },
   {
     key: 'av-offset',
-    title: 'A/V Offset (video − audio, ms)',
+    title: 'A/V ずれ (映像 − 音声, ms)',
     scale: AV_OFFSET_SCALE,
     series: [
-      { label: 'Offset', accessor: (sample) => primaryStats(sample)?.syncOffsetMs, colorClass: 'text-chart-violet' }
+      { label: 'ずれ', accessor: (sample) => primaryStats(sample)?.syncOffsetMs, colorClass: 'text-chart-violet' }
     ]
   }
 ]
@@ -137,50 +141,50 @@ const BOTH_SOURCES: RemoteVideoSource[] = ['camera', 'screenshare']
 const RECEIVE_METRICS: ReceiveMetric[] = [
   {
     key: 'video-bitrate',
-    title: 'Video Bitrate (kbps)',
+    title: '映像ビットレート (kbps)',
     scale: VIDEO_BITRATE_SCALE,
     value: (stats) => stats.receivedKbps.video
   },
   {
     key: 'audio-bitrate',
-    title: 'Audio Bitrate (kbps)',
+    title: '音声ビットレート (kbps)',
     scale: AUDIO_BITRATE_SCALE,
     value: (stats) => stats.receivedKbps.audio,
     cameraOnly: true
   },
   {
     key: 'playout-buffer',
-    title: 'Playout Buffer (ms)',
+    title: '再生バッファ (ms)',
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.bufferMs
   },
   {
     key: 'target-buffer',
-    title: 'Target Buffer (ms)',
+    title: '目標バッファ (ms)',
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.targetBufferMs
   },
   {
     key: 'output-latency',
-    title: 'Output Latency (ms)',
+    title: '出力遅延 (ms)',
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.outputLatencyMs
   },
   {
     key: 'jitter',
-    title: 'Jitter (p95, ms)',
+    title: 'ジッター (p95, ms)',
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.arrivalSpreadMs
   },
   {
     key: 'viewer-delay',
-    title: 'Pub to sub delay (ms)',
+    title: 'pub→sub 遅延 (ms)',
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.viewerDelayMs
   },
   {
     key: 'av-offset',
-    title: 'A/V Offset (video − audio, ms)',
+    title: 'A/V ずれ (映像 − 音声, ms)',
     scale: AV_OFFSET_SCALE,
     value: (stats) => stats.syncOffsetMs
   }
@@ -189,14 +193,14 @@ const RECEIVE_METRICS: ReceiveMetric[] = [
 export type RemoteMemberStats = { id: string; name: string; samples: RemoteStatsSample[] }
 
 export function MeetingStats({ remoteMembers }: { remoteMembers: RemoteMemberStats[] }) {
-  return <StatsChartList charts={buildReceiveCharts(remoteMembers)} emptyMessage="No received media yet." />
+  return <StatsChartList charts={buildReceiveCharts(remoteMembers)} emptyMessage="受信したメディアはまだありません。" />
 }
 
 export function RemoteMemberStatsCharts({ samples }: { samples: RemoteStatsSample[] }) {
   return (
     <StatsChartList
       charts={buildSampleCharts(REMOTE_MEMBER_CHART_CONFIGS, samples)}
-      emptyMessage="No subscribed track metrics for this member."
+      emptyMessage="この参加者の Subscribe 中 Track の指標はありません。"
     />
   )
 }
@@ -362,7 +366,7 @@ function MetricChart({
                 className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-fg transition ${
                   hidden ? 'border-line opacity-40' : 'border-line-strong bg-fg/[0.04]'
                 }`}
-                title={hidden ? 'Show series' : 'Hide series'}
+                title={hidden ? '系列を表示' : '系列を隠す'}
               >
                 <span className={`inline-block h-2 w-2 rounded-sm bg-current ${entry.colorClass}`} />
                 <span>{entry.label}</span>
@@ -427,7 +431,7 @@ function MetricChart({
         <div
           className={`flex ${CHART_HEIGHT_CLASS} items-center justify-center rounded-md bg-sunken text-xs text-muted`}
         >
-          No data
+          データなし
         </div>
       )}
     </section>

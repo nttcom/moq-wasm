@@ -18,16 +18,16 @@ let session: MoqSession | undefined
 let broadcast: LocalBroadcast | undefined
 
 function initializeStatuses(): void {
-  setStatusText('publisher-connection-status', 'Not connected')
-  setStatusText('publisher-capture-status', 'Capture idle')
-  setStatusText('publisher-send-status', 'Not publishing')
+  setStatusText('publisher-connection-status', '未接続')
+  setStatusText('publisher-capture-status', 'キャプチャ前')
+  setStatusText('publisher-send-status', 'Publish していません')
 }
 
 async function connect(): Promise<void> {
   await close()
   const url = form.url.value
   session = await MoqSession.connect(url, connectOptions())
-  setStatusText('publisher-connection-status', `Connected: ${url}`)
+  setStatusText('publisher-connection-status', `接続しました: ${url}`)
 }
 
 async function startCapture(): Promise<void> {
@@ -38,21 +38,21 @@ async function startCapture(): Promise<void> {
   const video = document.getElementById('video') as HTMLVideoElement
   video.srcObject = mediaStream
   element<HTMLElement>('preview-stage').dataset.started = ''
-  setStatusText('publisher-capture-status', 'Media ready')
+  setStatusText('publisher-capture-status', 'メディア準備完了')
 }
 
 async function startPublishing(): Promise<void> {
   if (!session || !mediaStream) {
-    setStatusText('publisher-send-status', session ? 'Media stream is not ready' : 'Not connected')
+    setStatusText('publisher-send-status', session ? 'メディアの準備ができていません' : '未接続')
     return
   }
   if (broadcast) {
-    setStatusText('publisher-send-status', 'Publishing already started')
+    setStatusText('publisher-send-status', 'Publish は開始済みです')
     return
   }
   const namespace = parseTrackNamespace(form['publish-track-namespace'].value)
   broadcast = await createBroadcast(session, namespace, {
-    onError: (error) => setStatusText('publisher-send-status', `Publish failed: ${getErrorMessage(error)}`)
+    onError: (error) => setStatusText('publisher-send-status', `Publish に失敗しました: ${getErrorMessage(error)}`)
   })
   const { encoding, main } = buildVideoEncoding(mediaStream)
   await broadcast.addSource('camera', {
@@ -62,7 +62,7 @@ async function startPublishing(): Promise<void> {
     main,
     cmaf: true
   })
-  setStatusText('publisher-send-status', `Publishing started: ${namespace.join('/')}`)
+  setStatusText('publisher-send-status', `Publish を開始しました: ${namespace.join('/')}`)
 }
 
 async function close(): Promise<void> {
@@ -77,7 +77,7 @@ function onClick(id: string, action: () => Promise<void>, statusId: string): voi
   document.getElementById(id)?.addEventListener('click', () => {
     action().catch((error: unknown) => {
       console.error(error)
-      setStatusText(statusId, `Failed: ${getErrorMessage(error)}`)
+      setStatusText(statusId, `失敗しました: ${getErrorMessage(error)}`)
     })
   })
 }
@@ -91,7 +91,7 @@ onClick(
   'closeBtn',
   async () => {
     await close()
-    setStatusText('publisher-connection-status', 'Disconnected')
+    setStatusText('publisher-connection-status', '切断しました')
   },
   'publisher-connection-status'
 )

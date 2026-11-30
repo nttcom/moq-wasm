@@ -17,7 +17,7 @@ function content(access: Access): HTMLElement[] {
     case 'public':
       return [
         dot(),
-        label('Public'),
+        label('公開'),
         detail('誰でも視聴できます'),
         info('anon に公開されます。機密・個人情報は入力不可（一覧で一時トークンに切替可）', 'warning')
       ]

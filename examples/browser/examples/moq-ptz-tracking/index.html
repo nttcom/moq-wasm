@@ -21,19 +21,19 @@
             <summary>
               <h3 class="setup-flow setup-hub">
                 <span class="setup-node setup-node-local hub-browser"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>Browser<small
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
                     >このページ</small
                   ></span
                 >
                 <span class="setup-arrow hub-browser-link" aria-hidden="true">↕</span>
                 <span class="setup-node setup-node-local hub-camera"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-cctv" /></svg>PTZ Camera<small
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-cctv" /></svg>PTZ カメラ<small
                     >ingest-gateway pull</small
                   ></span
                 >
                 <span class="setup-arrow hub-camera-link" aria-hidden="true">↔</span>
                 <span class="setup-node setup-node-cloud hub-relay"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>Cloud Relay<small
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>クラウド Relay<small
                     >MoQT</small
                   ></span
                 >
@@ -60,7 +60,7 @@
               </li>
               <li>
                 <h4>追従対象を指定</h4>
-                <p class="hint">Join →「bot を参加させる」</p>
+                <p class="hint">参加 →「bot を参加させる」</p>
               </li>
             </ol>
           </details>
@@ -68,19 +68,19 @@
             <summary>
               <h3 class="setup-flow setup-hub">
                 <span class="setup-node setup-node-local hub-browser"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>Browser<small
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
                     >このページ</small
                   ></span
                 >
                 <span class="setup-arrow hub-browser-link" aria-hidden="true">↕</span>
                 <span class="setup-node setup-node-local hub-camera"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-cctv" /></svg>PTZ Camera<small
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-cctv" /></svg>PTZ カメラ<small
                     >ingest-gateway pull</small
                   ></span
                 >
                 <span class="setup-arrow hub-camera-link" aria-hidden="true">↔</span>
                 <span class="setup-node setup-node-local hub-relay"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>Local Relay<small
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>ローカル Relay<small
                     >MoQT</small
                   ></span
                 >
@@ -133,7 +133,7 @@
               </li>
               <li>
                 <h4>追従対象を指定</h4>
-                <p class="hint">Local relay-a で Join →「bot を参加させる」</p>
+                <p class="hint">Local relay-a で参加 →「bot を参加させる」</p>
                 <pre><code>make chrome</code></pre>
               </li>
             </ol>
@@ -153,7 +153,7 @@
               >
               <span id="move" class="hint" data-testid="ptz-tracking-move"></span>
             </div>
-            <div id="stage" class="tracking-stage" data-placeholder="Join で表示">
+            <div id="stage" class="tracking-stage" data-placeholder="参加すると表示">
               <div id="boxes" class="box-overlay"></div>
             </div>
           </section>
@@ -165,10 +165,10 @@
             <input type="url" id="url" aria-label="Relay URL" data-testid="ptz-tracking-url-input" />
             <div class="button-row">
               <button type="button" id="joinBtn" data-testid="ptz-tracking-join-button">
-                <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>Join
+                <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>参加
               </button>
               <button type="button" id="leaveBtn" data-testid="ptz-tracking-leave-button" disabled>
-                <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-out" /></svg>Leave
+                <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-out" /></svg>退出
               </button>
               <button type="button" id="botBtn" class="secondary" data-testid="ptz-tracking-bot-button" disabled>
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>bot を参加させる

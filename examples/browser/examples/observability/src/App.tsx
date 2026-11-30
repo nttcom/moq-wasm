@@ -197,7 +197,7 @@ export default function App() {
     <div className="app">
       <div className="app-toolbar">
         <span className="app-badge" title={appTitle}>
-          App <b>{shortAppId(access.namespaceRoot)}</b>
+          app <b>{shortAppId(access.namespaceRoot)}</b>
         </span>
         <span className="divider" aria-hidden="true" />
         <label className="filter" title="Track Namespace で絞り込む">
@@ -228,7 +228,7 @@ export default function App() {
           onClick={() => setNamespacesOpen(!namespacesOpen)}
         >
           <List size={14} aria-hidden="true" />
-          Namespaces
+          Namespace 一覧
         </button>
         <div className="timeline" title="←→ ±1秒 / Shift+←→ ±10秒">
           <div className="ranges">
@@ -257,7 +257,7 @@ export default function App() {
           </button>
           <button className={`live${live ? '' : ' past'}`} onClick={() => setAtMs(null)}>
             <i />
-            {live ? 'Live' : seekLabel(atMs)}
+            {live ? 'ライブ' : seekLabel(atMs)}
           </button>
         </div>
       </div>
@@ -281,10 +281,10 @@ export default function App() {
           }}
         >
           <span className="focus">グラフに表示中</span>
-          <span className="up">uplink</span>
-          <span className="ok">downlink 損失 &lt; 1%</span>
-          <span className="warn">downlink 損失 1–5%</span>
-          <span className="bad">downlink 損失 &gt; 5%</span>
+          <span className="up">上り</span>
+          <span className="ok">下り損失 &lt; 1%</span>
+          <span className="warn">下り損失 1–5%</span>
+          <span className="bad">下り損失 &gt; 5%</span>
         </div>
         {namespacesOpen && (
           <NamespacePanel

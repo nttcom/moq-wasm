@@ -41,7 +41,7 @@ export function GetUserMediaForm({
           }`}
         >
           <Camera className="h-4 w-4" />
-          Apply & getUserMedia
+          適用して getUserMedia
         </button>
       </div>
       <div className="grid grid-cols-2 gap-3 text-sm text-fg">
@@ -51,7 +51,7 @@ export function GetUserMediaForm({
             checked={settings.videoEnabled}
             onChange={(e) => onChange({ videoEnabled: e.target.checked })}
           />
-          Enable camera
+          カメラを有効化
         </label>
         <label className="flex items-center gap-2">
           <input
@@ -59,7 +59,7 @@ export function GetUserMediaForm({
             checked={settings.audioEnabled}
             onChange={(e) => onChange({ audioEnabled: e.target.checked })}
           />
-          Enable microphone
+          マイクを有効化
         </label>
         <label className="col-span-2 flex items-center justify-between gap-2">
           <span>解像度プリセット</span>

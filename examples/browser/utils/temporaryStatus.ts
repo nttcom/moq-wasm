@@ -6,7 +6,7 @@ type TemporaryAccess = Extract<Access, { kind: 'temporary' }>
 /// the link, shown by the example list and by every example's access bar.
 export function temporaryStatus(access: TemporaryAccess, remainingText: (minutes: number) => string): HTMLElement[] {
   const app = document.createElement('span')
-  app.append('Token ')
+  app.append('トークン ')
   const code = document.createElement('code')
   code.textContent = `${access.namespaceRoot.slice(0, 11)}…`
   code.title = access.namespaceRoot

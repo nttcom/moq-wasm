@@ -186,7 +186,7 @@ export async function enableMedia(model: MeetingClientPageModel, { camera = true
 export async function startScreenShare(model: MeetingClientPageModel): Promise<void> {
   await expect(model.screenShareButton).toBeEnabled({ timeout: 30_000 })
   await model.screenShareButton.click()
-  await expect(model.screenShareButton).toHaveAccessibleName('Stop screen share', { timeout: 15_000 })
+  await expect(model.screenShareButton).toHaveAccessibleName('画面共有を停止', { timeout: 15_000 })
 }
 
 // Locate the header chip of a remote member, which carries its catalog and track states.

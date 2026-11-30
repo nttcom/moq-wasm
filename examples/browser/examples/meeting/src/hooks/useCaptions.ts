@@ -70,7 +70,7 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
         .then((bot) => {
           if (bot?.id !== startingId || bot.state === 'failed' || bot.state === 'finished') {
             setStartingId(undefined)
-            setError(bot?.state === 'failed' ? 'transcriber failed to start' : undefined)
+            setError(bot?.state === 'failed' ? 'transcriber の起動に失敗しました' : undefined)
           }
         })
         .catch((caught) => console.warn('[meeting][captions] cannot read the transcriber', caught))

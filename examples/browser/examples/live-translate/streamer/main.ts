@@ -38,7 +38,7 @@ async function startBroadcast(): Promise<void> {
   try {
     await stopBroadcast()
     const url = urlInput.value.trim()
-    setStatusText('streamer-status', 'Requesting camera and microphone')
+    setStatusText('streamer-status', 'カメラとマイクを要求しています')
     mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: true,
       video: { width: { ideal: 1280 }, height: { ideal: 720 } }
@@ -48,7 +48,7 @@ async function startBroadcast(): Promise<void> {
     session = await MoqSession.connect(url, connectOptions())
     const namespace = broadcastNamespace(broadcastId)
     broadcast = await createBroadcast(session, namespace, {
-      onError: (error) => setStatusText('streamer-status', `Publish failed: ${getErrorMessage(error)}`)
+      onError: (error) => setStatusText('streamer-status', `Publish に失敗しました: ${getErrorMessage(error)}`)
     })
     await broadcast.addSource('camera', {
       label: 'Camera',
@@ -58,13 +58,13 @@ async function startBroadcast(): Promise<void> {
     translation = await requestTranslation(url)
     setStatusText(
       'streamer-status',
-      [`Broadcasting ${namespace.join('/')}`, translation.notice].filter((text) => text !== undefined).join(' / ')
+      [`${namespace.join('/')} を配信中`, translation.notice].filter((text) => text !== undefined).join(' / ')
     )
     showViewerLink(viewerUrl(broadcastId, url))
   } catch (error) {
     translation?.release()
     translation = undefined
-    setStatusText('streamer-status', `Failed: ${getErrorMessage(error)}`)
+    setStatusText('streamer-status', `失敗しました: ${getErrorMessage(error)}`)
   }
 }
 
@@ -82,7 +82,7 @@ async function stopBroadcast(): Promise<void> {
   mediaStream = undefined
   delete element<HTMLElement>('preview-stage').dataset.started
   if (stopped) {
-    setStatusText('streamer-status', 'Stopped')
+    setStatusText('streamer-status', '停止しました')
   }
 }
 
@@ -102,6 +102,6 @@ async function copyText(button: HTMLButtonElement, text: string): Promise<void> 
     labelElement.textContent = 'コピーしました'
     setTimeout(() => (labelElement.textContent = label), COPIED_LABEL_MS)
   } catch (error) {
-    setStatusText('streamer-status', `Copy failed: ${getErrorMessage(error)}`)
+    setStatusText('streamer-status', `コピーに失敗しました: ${getErrorMessage(error)}`)
   }
 }

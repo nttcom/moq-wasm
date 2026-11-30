@@ -13,15 +13,15 @@
       <section id="connect-view">
         <div class="card stack connect-card">
           <div class="card-header">
-            <h2>Connect</h2>
+            <h2>接続</h2>
             <button
               id="settings-btn"
               class="secondary icon-btn"
               type="button"
               commandfor="settings-modal"
               command="show-modal"
-              title="Advanced settings"
-              aria-label="Advanced settings"
+              title="詳細設定"
+              aria-label="詳細設定"
             >
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-settings" /></svg>
             </button>
@@ -30,7 +30,7 @@
           <div id="connect-error" class="connect-error" role="alert" hidden></div>
           <button id="connect-btn" type="button">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg
-            ><span id="connect-label">Connect</span>
+            ><span id="connect-label">接続</span>
           </button>
         </div>
       </section>
@@ -40,13 +40,13 @@
           <div class="card video-card">
             <div class="card-header">
               <div>
-                <h2>Live Video</h2>
+                <h2>ライブ映像</h2>
                 <div class="muted"><span id="live-relay"></span> · <span id="playback-status">Playback idle</span></div>
               </div>
               <div class="live-actions">
-                <div class="status" id="status"><span></span>disconnected</div>
+                <div class="status" id="status"><span></span>未接続</div>
                 <button id="disconnect-btn" class="secondary" type="button">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>Disconnect
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </div>
@@ -62,29 +62,35 @@
                   class="tip"
                   tabindex="0"
                   role="img"
-                  aria-label="Controller: 長押しで移動 / Commands: JSON コマンド送信"
-                  data-tip="Controller: 長押しで移動 / Commands: JSON コマンド送信"
+                  aria-label="コントローラー: 長押しで移動 / コマンド: JSON コマンド送信"
+                  data-tip="コントローラー: 長押しで移動 / コマンド: JSON コマンド送信"
                   ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                 ></span>
               </h2>
-              <div class="status" id="command-state"><span></span>waiting for camera</div>
+              <div class="status" id="command-state"><span></span>カメラを待機中</div>
             </div>
             <div id="ptz-tabs" class="segmented segmented-wide" role="tablist" aria-label="PTZ の操作方法">
-              <button type="button" role="tab" data-tab="controller" aria-selected="true">Controller</button>
-              <button type="button" role="tab" data-tab="commands" aria-selected="false">Commands</button>
+              <button type="button" role="tab" data-tab="controller" aria-selected="true">コントローラー</button>
+              <button type="button" role="tab" data-tab="commands" aria-selected="false">コマンド</button>
             </div>
             <fieldset id="ptz-controls" class="ptz-controls" disabled>
               <div id="ptz-panel-controller" class="stack" role="tabpanel">
                 <div class="pad">
-                  <button type="button" class="pad-btn pad-up" data-move="up" aria-label="Tilt up">&#9650;</button>
-                  <button type="button" class="pad-btn pad-left" data-move="left" aria-label="Pan left">&#9664;</button>
-                  <button type="button" class="pad-btn pad-home" id="center-btn" aria-label="Center" title="Center">
+                  <button type="button" class="pad-btn pad-up" data-move="up" aria-label="上へチルト">&#9650;</button>
+                  <button type="button" class="pad-btn pad-left" data-move="left" aria-label="左へパン">&#9664;</button>
+                  <button
+                    type="button"
+                    class="pad-btn pad-home"
+                    id="center-btn"
+                    aria-label="中央へ戻す"
+                    title="中央へ戻す"
+                  >
                     &#8962;
                   </button>
-                  <button type="button" class="pad-btn pad-right" data-move="right" aria-label="Pan right">
+                  <button type="button" class="pad-btn pad-right" data-move="right" aria-label="右へパン">
                     &#9654;
                   </button>
-                  <button type="button" class="pad-btn pad-down" data-move="down" aria-label="Tilt down">
+                  <button type="button" class="pad-btn pad-down" data-move="down" aria-label="下へチルト">
                     &#9660;
                   </button>
                 </div>
@@ -138,7 +144,7 @@ make chrome  # 自己署名証明書を許可して開く</code></pre>
     <dialog id="settings-modal" class="modal" closedby="any">
       <div class="modal-content">
         <div class="modal-header">
-          <h2>Advanced Settings</h2>
+          <h2>詳細設定</h2>
           <form method="dialog">
             <button class="secondary">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x" /></svg>閉じる
@@ -146,15 +152,15 @@ make chrome  # 自己署名証明書を許可して開く</code></pre>
           </form>
         </div>
         <label>
-          Publish Namespace (announce)
+          Publish する namespace（announce）
           <input id="publish-namespace" type="text" value="anon/onvif/viewer" />
         </label>
         <label>
-          Subscribe Namespace (video)
+          Subscribe する namespace（映像）
           <input id="subscribe-namespace" type="text" value="anon/onvif/client" />
         </label>
         <label>
-          Command Track
+          コマンドの Track Name
           <input id="command-track" type="text" value="command" />
         </label>
       </div>

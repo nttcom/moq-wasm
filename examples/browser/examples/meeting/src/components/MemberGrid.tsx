@@ -130,7 +130,7 @@ export function MemberGrid({
           name={localMember.name}
           testId={share ? 'member-share-local' : 'member-card-local'}
           stream={share ? localScreenShareStream : localVideoStream}
-          label={share ? 'Screen' : 'You'}
+          label={share ? '画面共有' : 'あなた'}
           speaking={false}
           caption={share ? undefined : captions?.captions.get(localMember.name)}
         />
@@ -167,7 +167,7 @@ export function MemberGrid({
         speaking={speakingMemberIds.has(member.id)}
         caption={captions?.captions.get(member.name)}
         footer={
-          <span data-testid={`member-stats-${member.name}`}>{stats ? formatLiveStats(stats) : 'Awaiting media'}</span>
+          <span data-testid={`member-stats-${member.name}`}>{stats ? formatLiveStats(stats) : 'メディア待機中'}</span>
         }
         onOpenDetails={() => setDetailsTarget(member.id)}
       />
@@ -299,7 +299,7 @@ export function MemberGrid({
                 onSelectTrack={(role, trackName) => onSelectTrack(detailsMember.id, role, trackName)}
               />
               <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
-                <div className="text-sm font-semibold text-fg">Playout</div>
+                <div className="text-sm font-semibold text-fg">再生</div>
                 <PlayoutControls
                   value={playoutSettings.get(detailsMember.id)}
                   onChange={(settings) => onChangePlayoutSettings(detailsMember.id, settings)}
@@ -315,7 +315,7 @@ export function MemberGrid({
 }
 
 function FilmstripButton({ open, onClick }: { open: boolean; onClick: () => void }) {
-  const label = open ? 'Hide participants' : 'Show participants'
+  const label = open ? '参加者を隠す' : '参加者を表示'
   return (
     <button
       type="button"
@@ -447,10 +447,10 @@ function OptionSelect<T extends { id: string; label: string }>({
 }
 
 const SUBSCRIBE_ROW_TITLES: Record<CatalogSubscribeRole, string> = {
-  video: 'Video Track',
-  screenshare: 'Screenshare Track',
-  audio: 'Audio Track',
-  chat: 'Chat Track'
+  video: '映像 Track',
+  screenshare: '画面共有 Track',
+  audio: '音声 Track',
+  chat: 'チャット Track'
 }
 
 type TrackRow = {
@@ -509,7 +509,7 @@ function RemoteCatalogSubscribePanel({
   return (
     <div className="space-y-2 rounded-lg border border-line bg-subtle p-4">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-fg">Catalogs</span>
+        <span className="text-sm font-semibold text-fg">catalog</span>
         <span data-testid={`catalog-status-${memberName}`} className="text-[11px] text-accent">
           {CATALOG_STATUS_LABELS[catalogStatus(view)]}
         </span>
@@ -576,13 +576,13 @@ function TrackSubscribeRow({
         >
           {tracks.length === 0 ? (
             <option value="" className="bg-surface text-fg">
-              No tracks
+              Track がありません
             </option>
           ) : (
             <>
               {auto !== undefined && (
                 <option value={AUTO_TRACK_SELECTION} className="bg-surface text-fg">
-                  {`Auto (${tracks.find((track) => track.name === selected)?.label ?? selected})`}
+                  {`自動 (${tracks.find((track) => track.name === selected)?.label ?? selected})`}
                 </option>
               )}
               {tracks.map((track) => (
@@ -598,11 +598,11 @@ function TrackSubscribeRow({
   )
 }
 
-const CATALOG_STATUS_LABELS = { subscribed: 'Subscribed', waiting: 'Waiting...', loading: 'Loading...' }
+const CATALOG_STATUS_LABELS = { subscribed: 'Subscribe 済み', waiting: '待機中…', loading: '読み込み中…' }
 const SUBSCRIBE_STATUS_LABELS = {
-  subscribing: 'Subscribing...',
-  subscribed: 'Subscribed',
-  'not-subscribed': 'Not subscribed'
+  subscribing: 'Subscribe 中…',
+  subscribed: 'Subscribe 済み',
+  'not-subscribed': '未 Subscribe'
 }
 
 function catalogStatus(view: RemoteMemberView | undefined): keyof typeof CATALOG_STATUS_LABELS {

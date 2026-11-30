@@ -22,7 +22,7 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.watchButton.click()
 
     // Assert
-    await expect(viewer.connectionStatus).toContainText('Connected:')
+    await expect(viewer.connectionStatus).toContainText('接続しました:')
     await expect(viewer.catalogStatus).toContainText(/Catalog loaded: [1-9]/)
     await expect(viewer.playbackStatus).toContainText('Playing')
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)

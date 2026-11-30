@@ -158,7 +158,7 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
   await alice.page.page.getByTestId('captions-granite-speech-5-2b').click()
 
   // Assert: the badge and one transcript record say the recognizer is starting
-  await expect(badge).toHaveText('CC starting', { timeout: BOT_JOIN_TIMEOUT_MS })
+  await expect(badge).toHaveText('CC 開始中', { timeout: BOT_JOIN_TIMEOUT_MS })
   const aliceRecords = await openTranscript(alice.page)
   await expect(aliceRecords).toHaveCount(1)
   await expect(aliceRecords.first()).toContainText('transcriber')

@@ -101,7 +101,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
       })
       setConnStatus('connected')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Connect failed')
+      setError(e instanceof Error ? e.message : '接続できませんでした')
       setConnStatus('error')
     }
   }
@@ -180,7 +180,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
           <span
             className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-sunken px-2.5 py-0.5 font-mono text-xs text-muted"
-            title="location"
+            title="ロケーション"
           >
             <MapPin className="h-3 w-3" />
             {location}

@@ -29,7 +29,7 @@ export function RoomHeader({ roomName, members, recording, transcribing, transcr
           data-testid="recording-badge"
           className="rounded-full border border-line-strong bg-sunken px-2 py-0.5 text-xs font-semibold text-muted"
         >
-          Starting
+          開始中
         </span>
       )}
       {(recording === 'recording' || recording === 'stopping') && (
@@ -47,12 +47,12 @@ export function RoomHeader({ roomName, members, recording, transcribing, transcr
           title="文字起こし中"
           className="rounded-full border border-line-strong bg-sunken px-2 py-0.5 text-xs font-semibold text-muted"
         >
-          {transcriberStarting ? 'CC starting' : 'CC'}
+          {transcriberStarting ? 'CC 開始中' : 'CC'}
         </span>
       )}
       <span className="ml-auto flex items-center gap-1.5 text-muted">
         <Users className="h-4 w-4" />
-        {members.length + 1} participants
+        {members.length + 1} 人
       </span>
       <div className="flex -space-x-1.5">
         {members.map((member) => (

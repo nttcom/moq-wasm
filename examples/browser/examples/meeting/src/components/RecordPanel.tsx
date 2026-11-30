@@ -48,7 +48,7 @@ function RecordControls({ recording }: { recording: RoomRecordingControls }) {
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-left text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <CircleStop className="h-4 w-4" />
-          {pending ?? 'Stop recording'}
+          {pending ?? '録画を停止'}
         </button>
       ) : (
         <>

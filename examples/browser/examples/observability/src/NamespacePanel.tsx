@@ -57,15 +57,15 @@ export function NamespacePanel({ spanMs, toMs, live, onPick, onClose }: Props) {
       aria-label="Publish された Track Namespace"
     >
       <div className="panel-head">
-        <b>Namespaces</b>
+        <b>Namespace 一覧</b>
         <button className="close" aria-label="Namespace 一覧を閉じる" onClick={onClose}>
           ×
         </button>
       </div>
       <div className="panel-counts">
         {result
-          ? `${result.namespaces.length} namespaces · ${result.subscriptions} subscriptions · ${result.clients} clients`
-          : 'loading'}
+          ? `Namespace ${result.namespaces.length} 件 · 購読 ${result.subscriptions} 件 · クライアント ${result.clients} 件`
+          : '読み込み中'}
         {error && <span className="error"> {error}</span>}
       </div>
       <input
@@ -86,7 +86,7 @@ export function NamespacePanel({ spanMs, toMs, live, onPick, onClose }: Props) {
               </span>
               <span className={`namespace-time${published ? ' live-now' : ''}`}>
                 {timeOf(summary.first_seen_ms, spansDays)} –{' '}
-                {published ? 'Live' : timeOf(summary.last_seen_ms, spansDays)}
+                {published ? 'ライブ' : timeOf(summary.last_seen_ms, spansDays)}
               </span>
             </button>
           )

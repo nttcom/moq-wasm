@@ -128,7 +128,7 @@ export function ChartDrawer(props: Props) {
       <div className="drawer-grip" title="ドラッグで高さを変更" onPointerDown={onGripDown} />
       <div className="drawer-head">
         <b>{title}</b>
-        <small>{hoverMs === null ? 'latest' : new Date(hoverMs).toLocaleString()}</small>
+        <small>{hoverMs === null ? '最新' : new Date(hoverMs).toLocaleString()}</small>
         {error && <small className="error">{error}</small>}
         <div className="ranges">
           {RANGE_NAMES.map((name) => (
