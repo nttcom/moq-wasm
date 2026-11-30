@@ -11,7 +11,7 @@ from pipecat.frames.frames import UserImageRequestFrame
 from moq_wasm._errors import SessionEnded
 from moq_wasm._native import Location, Object
 from moq_wasm._once import in_thread, retrieve, wait_through_cancellation
-from moq_wasm.codecs import DecodedPicture, OpusDecoder, VideoDecoder, follow_pictures
+from moq_wasm.codecs import DecodedPicture, OpusDecoder, _decoder_name, follow_pictures
 from moq_wasm.media import Catalog, CatalogTrack, Following, RemoteBroadcast
 from moq_wasm.media._remote_broadcast import DEFAULT_DELIVERY_TIMEOUT_SECONDS, RESUBSCRIBE_DELAY_SECONDS
 
@@ -752,10 +752,4 @@ def _track_identity(track: CatalogTrack, init_data: bytes | None) -> tuple:
 
 def _decodable(track: CatalogTrack) -> bool:
     """Whether `decode_pictures` takes the track: LOC packaging, and a codec PyAV decodes."""
-    if track.packaging != "loc":
-        return False
-    try:
-        VideoDecoder(track.codec or "")
-        return True
-    except ValueError:
-        return False
+    return track.packaging == "loc" and _decoder_name(track.codec or "") is not None
