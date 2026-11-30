@@ -1,6 +1,6 @@
 import { MoqSession } from 'moq-wasm'
 import { connectOptions } from '../../../utils/access'
-import { type LocalBroadcast, type LocalSource, createBroadcast } from 'moq-wasm/media'
+import { type LocalBroadcast, type LocalSource, createBroadcast, rnnoise } from 'moq-wasm/media'
 import { buildVideoEncoding } from '../videoEncoding'
 import {
   element,
@@ -13,6 +13,7 @@ import { startPageTelemetry } from '../../../utils/pageTelemetry'
 import { t } from '../../../utils/i18n'
 
 const form = document.getElementById('form') as HTMLFormElement
+const noiseSuppression = element<HTMLInputElement>('noiseSuppression')
 startPageTelemetry('media-publisher', () => form.url.value)
 let mediaStream: MediaStream | undefined
 let session: MoqSession | undefined
@@ -102,7 +103,8 @@ async function startPublishing(): Promise<void> {
     label: 'Camera',
     stream: mediaStream,
     ...buildVideoEncoding(mediaStream),
-    renditions: [{ name: 'low', label: 'Low', scaleResolutionDownBy: 4, bitrate: 150_000, framerate: 15 }]
+    renditions: [{ name: 'low', label: 'Low', scaleResolutionDownBy: 4, bitrate: 150_000, framerate: 15 }],
+    audioProcessor: noiseSuppression.checked ? rnnoise : undefined
   })
   setStatusText(
     'publisher-send-status',
@@ -120,6 +122,19 @@ async function toggleVideoMute(): Promise<void> {
   setStatusText(
     'publisher-send-status',
     videoMuted ? t('映像をミュートしました', 'Video muted') : t('映像のミュートを解除しました', 'Video unmuted')
+  )
+}
+
+async function switchNoiseSuppression(): Promise<void> {
+  if (!camera) {
+    return
+  }
+  await camera.setAudioProcessor(noiseSuppression.checked ? rnnoise : undefined)
+  setStatusText(
+    'publisher-send-status',
+    noiseSuppression.checked
+      ? t('ノイズ抑制（RNNoise）をオンにしました', 'Noise suppression (RNNoise) on')
+      : t('ノイズ抑制をオフにしました', 'Noise suppression off')
   )
 }
 
@@ -183,6 +198,15 @@ onClick('startGetUserMediaBtn', startCapture, 'publisher-capture-status')
 onClick('publishBtn', startPublishing, 'publisher-send-status')
 onClick('muteVideoBtn', toggleVideoMute, 'publisher-send-status')
 onClick('shareScreenBtn', toggleScreenShare, 'publisher-send-status')
+noiseSuppression.addEventListener('change', () => {
+  switchNoiseSuppression().catch((error: unknown) => {
+    console.error(error)
+    setStatusText(
+      'publisher-send-status',
+      t(`失敗しました: ${getErrorMessage(error)}`, `Failed: ${getErrorMessage(error)}`)
+    )
+  })
+})
 onClick(
   'closeBtn',
   async () => {

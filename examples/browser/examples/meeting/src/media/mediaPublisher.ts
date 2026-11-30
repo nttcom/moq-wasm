@@ -1,5 +1,11 @@
 import type { MoqSession } from 'moq-wasm'
-import { type LocalBroadcast, type LocalSource, type VideoEncodingOptions, createBroadcast } from 'moq-wasm/media'
+import {
+  type LocalBroadcast,
+  type LocalSource,
+  type VideoEncodingOptions,
+  createBroadcast,
+  rnnoise
+} from 'moq-wasm/media'
 import type { AudioCaptureConstraints, CameraCaptureConstraints } from '../types/captureConstraints'
 import { DEFAULT_SCREEN_SHARE_ENCODING_SETTINGS, type VideoEncodingSettings } from '../types/videoEncoding'
 import { CAMERA_RENDITIONS, INITIAL_CAMERA_ENCODING_SETTINGS, SCREEN_SHARE_RENDITIONS } from './meetingCatalog'
@@ -39,6 +45,8 @@ export class MediaPublisher {
   private videoEncodingSettings: VideoEncodingSettings = INITIAL_CAMERA_ENCODING_SETTINGS
   private screenShareEncodingSettings: VideoEncodingSettings = DEFAULT_SCREEN_SHARE_ENCODING_SETTINGS
 
+  private noiseSuppression = false
+
   private videoCaptureConstraints: CameraCaptureConstraints = { frameRate: 30 }
   private audioCaptureConstraints: AudioCaptureConstraints = {
     echoCancellation: true,
@@ -57,7 +65,8 @@ export class MediaPublisher {
     this.camera = await this.broadcast.addSource('camera', {
       label: 'Camera',
       ...sourceVideoEncoding(this.videoEncodingSettings),
-      renditions: CAMERA_RENDITIONS
+      renditions: CAMERA_RENDITIONS,
+      audioProcessor: this.audioProcessor()
     })
   }
 
@@ -71,6 +80,13 @@ export class MediaPublisher {
 
   setAudioCaptureConstraints(constraints: AudioCaptureConstraints): void {
     this.audioCaptureConstraints = { ...this.audioCaptureConstraints, ...constraints }
+  }
+
+  /// Runs the microphone through `rnnoise`, or publishes it as captured,
+  /// from now on without capturing it again.
+  async setNoiseSuppression(enabled: boolean): Promise<void> {
+    this.noiseSuppression = enabled
+    await this.camera?.setAudioProcessor(this.audioProcessor())
   }
 
   async startCamera(deviceId?: string): Promise<void> {
@@ -174,6 +190,10 @@ export class MediaPublisher {
     this.broadcast = null
     this.camera = null
     this.screenShare = null
+  }
+
+  private audioProcessor() {
+    return this.noiseSuppression ? rnnoise : undefined
   }
 
   private started(): LocalSource {

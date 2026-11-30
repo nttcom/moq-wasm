@@ -136,6 +136,15 @@ export function GetUserMediaForm({
           />
         </label>
         <label className="flex items-center justify-between gap-2">
+          <span>{t('ノイズ抑制（RNNoise）', 'Noise suppression (RNNoise)')}</span>
+          <input
+            type="checkbox"
+            checked={settings.rnnoise}
+            onChange={(e) => onChange({ rnnoise: e.target.checked })}
+            data-testid="meeting-rnnoise-checkbox"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2">
           <span>{t('自動ゲイン調整', 'Auto gain control')}</span>
           <input
             type="checkbox"
