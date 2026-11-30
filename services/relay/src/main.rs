@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Context;
-use moqt::server::write_self_signed_cert;
+use moqt::server::{CertificateFiles, write_self_signed_cert};
 use relay::ProcessGauges;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -24,11 +24,22 @@ async fn shutdown_signal() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cert_dir() -> PathBuf {
-    std::env::var_os("RELAY_CERT_DIR")
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
+}
+
+fn cert_dir() -> PathBuf {
+    env_dir("RELAY_CERT_DIR")
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(CERT_DIR))
+}
+
+fn certificate_files(cert_dir: &Path) -> CertificateFiles {
+    CertificateFiles {
+        cert_path: cert_dir.join("cert.pem").to_str().unwrap().to_string(),
+        key_path: cert_dir.join("key.pem").to_str().unwrap().to_string(),
+    }
 }
 
 fn create_certs_for_test_if_needed(cert_dir: &Path) -> anyhow::Result<()> {
@@ -73,10 +84,16 @@ async fn main() -> anyhow::Result<()> {
     create_certs_for_test_if_needed(&cert_dir)?;
     let config = relay::RelayConfig::from_env()?;
 
-    let key_path = cert_dir.join("key.pem").to_str().unwrap().to_string();
-    let cert_path = cert_dir.join("cert.pem").to_str().unwrap().to_string();
+    let CertificateFiles {
+        cert_path,
+        key_path,
+    } = certificate_files(&cert_dir);
 
-    let server = relay::RelayServer::new_with_config(&key_path, &cert_path, config.clone()).await?;
+    let mut server =
+        relay::RelayServer::new_with_config(&key_path, &cert_path, config.clone()).await?;
+    if let Some(inner_cert_dir) = env_dir("RELAY_INNER_CERT_DIR") {
+        server = server.with_inner_certificate(certificate_files(&inner_cert_dir));
+    }
     let mut client_handler = server.spawn_client_transport::<moqt::NATIVE>(config.port)?;
     let _inner_handler = server.spawn_inner_transport::<moqt::QUIC>(config.inner_port)?;
     let _stats_exporter = logging
