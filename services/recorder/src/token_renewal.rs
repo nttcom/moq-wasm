@@ -6,15 +6,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use auth_token::{expires_within, renew_temporary_app_token};
-use moqt::{
-    Session,
-    executor::{self, AbortOnDrop},
-};
-use tokio::sync::Mutex;
 
 use crate::{bot_dispatcher_client::BotDispatcherClient, state_sync_task::now_ms};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(10);
 /// A token from `bot-dispatcher` is renewed this long before it expires.
 const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
 
@@ -32,72 +26,18 @@ pub(crate) enum TokenRenewal {
 }
 
 impl TokenRenewal {
-    /// `None` keeps `current`.
-    async fn next(&self, current: &str) -> Result<Option<String>> {
-        let token = match self {
-            Self::File(path) => read_token_file(path).await?,
-            Self::Issuer(url) => renew_temporary_app_token(url, current).await?,
+    /// Returns `current` when no renewal is due.
+    pub(crate) async fn next(&self, current: String) -> Result<String> {
+        match self {
+            Self::File(path) => read_token_file(path).await,
+            Self::Issuer(url) => renew_temporary_app_token(url, &current).await,
             Self::BotDispatcher(dispatcher) => {
-                if !expires_within(current, REFRESH_MARGIN, now_ms() / 1000) {
-                    return Ok(None);
+                if !expires_within(&current, REFRESH_MARGIN, now_ms() / 1000) {
+                    return Ok(current);
                 }
                 // A `bot-dispatcher` without authorization signs none, and the relay asks for none.
-                match dispatcher.token().await? {
-                    Some(token) => token,
-                    None => return Ok(None),
-                }
+                Ok(dispatcher.token().await?.unwrap_or(current))
             }
-        };
-        Ok((token != current).then_some(token))
-    }
-}
-
-/// Lets a recording outlive the token it connected with.
-pub(crate) struct TokenRefreshTask {
-    _join_handle: AbortOnDrop,
-}
-
-impl TokenRefreshTask {
-    /// `current` is the token in force, which the session's
-    /// `AuthorizationTokenSource` sends on a connection opened after this one.
-    pub(crate) fn run(
-        session: Arc<Session>,
-        renewal: TokenRenewal,
-        app_id: String,
-        current: Arc<Mutex<String>>,
-    ) -> Self {
-        let join_handle = executor::spawn("recorder-token-refresh", async move {
-            let mut interval = tokio::time::interval(POLL_INTERVAL);
-            loop {
-                interval.tick().await;
-                let in_force = current.lock().await.clone();
-                let token = match renewal.next(&in_force).await {
-                    Ok(Some(token)) => token,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        tracing::warn!(
-                            error = format!("{error:#}"),
-                            "keeping the current authorization token"
-                        );
-                        continue;
-                    }
-                };
-                match session
-                    .subscriber()
-                    .refresh_authorization_token(app_id.clone(), &token)
-                    .await
-                {
-                    Ok(_) => {
-                        tracing::info!("authorization token refreshed");
-                        *current.lock().await = token;
-                    }
-                    Err(error) => tracing::warn!(%error, "authorization token refresh rejected"),
-                }
-            }
-        })
-        .abort_on_drop();
-        Self {
-            _join_handle: join_handle,
         }
     }
 }

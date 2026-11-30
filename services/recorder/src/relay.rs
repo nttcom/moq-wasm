@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use broadcast::TokenRefreshTask;
 use moqt::{
     AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, Session,
     Subscription, TrackReader,
@@ -10,7 +11,7 @@ use moqt::{
 };
 use tokio::sync::Mutex;
 
-use crate::token_refresh_task::{TokenRefreshTask, TokenRenewal};
+use crate::token_renewal::TokenRenewal;
 
 /// The token a recording or a replay presents to the relay: the one the
 /// caller of the API sent, or the one `bot-dispatcher` signed for the recording.
@@ -66,7 +67,6 @@ impl RelayConnection {
     pub(crate) async fn connect_service(
         url: &str,
         verify_certificate: bool,
-        namespace: &str,
         token: &ServiceToken,
     ) -> Result<Self> {
         let ServiceToken { token, renewal } = token.clone();
@@ -83,11 +83,13 @@ impl RelayConnection {
             Some(AuthorizationTokenSource::shared(Arc::clone(&current))),
         )
         .await?;
-        connection._token_refresh = Some(TokenRefreshTask::run(
+        connection._token_refresh = Some(TokenRefreshTask::run_for_session(
             connection.session.clone(),
-            renewal,
-            namespace.split('/').next().unwrap_or_default().to_string(),
             current,
+            move |current| {
+                let renewal = renewal.clone();
+                async move { renewal.next(current).await }
+            },
         ));
         Ok(connection)
     }

@@ -7,7 +7,7 @@
 Add `reqwest` (`default-features = false`, features: `json`, `rustls`) as a direct dependency of `services/recorder`:
 
 - `bot_job::composite_launcher` passes its client to `JobLauncher::CloudRun` (`job-launcher`), which invokes `POST https://run.googleapis.com/v2/<job>:run` with an access token from `google-cloud`'s `MetadataToken`.
-- `bot_dispatcher_client` calls `bot-dispatcher` for bot tokens and heartbeats, and `token_refresh_task` calls `temporary-apps` to renew temporary-app replay tokens.
+- `bot_dispatcher_client` calls `bot-dispatcher` for bot tokens and heartbeats, and `token_renewal` calls `temporary-apps` to renew temporary-app replay tokens.
 
 ## Context
 
