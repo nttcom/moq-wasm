@@ -21,11 +21,6 @@ pub(crate) fn authorize(
             reason: "namespace is empty",
         });
     };
-    if namespace.iter().any(|element| element.contains('/')) {
-        return Err(Denied {
-            reason: "namespace element contains '/'",
-        });
-    }
     if !token.is_relay && *app_id != token.app_id {
         return Err(Denied {
             reason: "namespace does not belong to the token's appId",
@@ -156,22 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn namespace_element_containing_slash_is_denied() {
-        // Arrange
-        let token = app_token(Some(""), None);
-
-        // Act
-        let denied = authorize(
-            &token,
-            Operation::Publish,
-            &namespace(&["APP", "site1/cam1"]),
-        );
-
-        // Assert
-        assert_eq!(denied.unwrap_err().reason, "namespace element contains '/'");
-    }
-
-    #[test]
     fn operation_without_matching_claim_is_denied() {
         // Arrange
         let token = app_token(Some("site1"), None);
@@ -233,17 +212,5 @@ mod tests {
                 .reason,
             "namespace does not belong to the token's appId"
         );
-    }
-
-    #[test]
-    fn relay_token_still_rejects_slash_in_elements() {
-        // Arrange
-        let token = relay_token();
-
-        // Act
-        let denied = authorize(&token, Operation::Publish, &namespace(&["APP", "a/b"]));
-
-        // Assert
-        assert!(denied.is_err());
     }
 }

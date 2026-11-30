@@ -4,8 +4,8 @@ pub(crate) type TrackNamespacePrefix = String;
 /// Whether `track_namespace_prefix` is the leading fields of `track_namespace`
 /// (draft-14 §9.28), both `/`-joined: `a/b` matches `a/b` and `a/b/c`, not
 /// `a/bc`, and the empty prefix, the empty tuple, leads every namespace. The
-/// join keeps field boundaries because `authorize` rejects a field containing
-/// `/`.
+/// join keeps field boundaries because `moqt::namespace::join_namespace`
+/// escapes a `/` inside a field.
 pub(crate) fn namespace_has_prefix(track_namespace: &str, track_namespace_prefix: &str) -> bool {
     track_namespace_prefix.is_empty()
         || track_namespace

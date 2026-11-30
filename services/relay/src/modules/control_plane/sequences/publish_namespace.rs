@@ -310,9 +310,14 @@ mod tests {
     use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
     use std::time::Duration;
 
+    use moqt::{SessionEvent, namespace::join_namespace};
+
     use super::*;
     use crate::modules::{
-        auth::verified_token::VerifiedToken,
+        auth::{
+            test_support::{app_token, connect_client, spawn_relay_with_verifier},
+            verified_token::VerifiedToken,
+        },
         cascading::{namespace_routes::NamespaceRoutes, route_registry::NoopRelayRouteRegistry},
         directory::track::ProducerOrigin,
         domain::track_key::TrackKey,
@@ -325,6 +330,7 @@ mod tests {
                 MockPublishNamespaceHandler, RecordedControlMessages, detached_session_repository,
                 recorded_session_answering_subscribe, session_repository_with_session, wait_until,
             },
+            relay_clients::{next_event, publish_namespace, subscribe_namespace},
         },
     };
 
@@ -407,5 +413,24 @@ mod tests {
         // Assert
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(recorded.data_receivers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_namespace_element_containing_slash_reaches_a_watcher_as_one_element() {
+        // Arrange
+        let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+        let watcher = connect_client(&relay).await;
+        let publisher = connect_client(&relay).await;
+        subscribe_namespace(&watcher, "APP").await;
+        let namespace = ["APP", "directory/filename"];
+
+        // Act
+        publish_namespace(&publisher, &join_namespace(&namespace)).await;
+
+        // Assert
+        let SessionEvent::PublishNamespace(announced) = next_event(&watcher).await else {
+            panic!("expected the namespace to be forwarded");
+        };
+        assert_eq!(announced.track_namespace_tuple, namespace);
     }
 }
