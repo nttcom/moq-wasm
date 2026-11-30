@@ -88,7 +88,10 @@ async function decode(payload: Uint8Array, captureTimestampMicros: number | unde
   const timestamp = captureTimestampMicros ?? 0
   if (isPcmAlawCodec(audioConfig.codec)) {
     try {
-      decodePcmAlawChunk(payload, timestamp, captureTimestampMicros)
+      const audioData = alawToAudioData(payload, audioConfig.sampleRate, audioConfig.channels, timestamp)
+      if (audioData) {
+        postAudioData(audioData, captureTimestampMicros)
+      }
       if (audioDecoder && audioDecoder.state !== 'closed') {
         audioDecoder.close()
       }
@@ -114,13 +117,6 @@ async function decode(payload: Uint8Array, captureTimestampMicros: number | unde
 
   audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: payload }))
   pendingCaptureTimestamps.push(captureTimestampMicros)
-}
-
-function decodePcmAlawChunk(payload: Uint8Array, timestamp: number, captureTimestampMicros: number | undefined): void {
-  const audioData = alawToAudioData(payload, audioConfig.sampleRate, audioConfig.channels, timestamp)
-  if (audioData) {
-    postAudioData(audioData, captureTimestampMicros)
-  }
 }
 
 function buildDecoderConfig(config: AudioConfig): AudioDecoderConfig {
