@@ -46,9 +46,11 @@ export class TextTracks {
       : await session.subscribe(namespace, name, subscribe)
     const subscription = { id: streamId(), name, handle }
     this.subscribed.push(subscription)
-    const observed = observedObjectHandler(this.context, subscription.id, name, (groupId, object) =>
-      deliverText(object.objectPayload, groupId, onText)
-    )
+    const observed = observedObjectHandler(this.context, subscription.id, name, (groupId, { objectPayload }) => {
+      if (objectPayload.byteLength > 0) {
+        onText(new TextDecoder().decode(objectPayload), groupId)
+      }
+    })
     void handle.done.then((done) => done && this.end(name, subscription, done, options.onEnded))
     void (async () => {
       for await (const object of handle) {
@@ -94,11 +96,5 @@ export class TextTracks {
         })
       }
     }
-  }
-}
-
-function deliverText(payload: Uint8Array, groupId: bigint, onText: TextTrackHandler): void {
-  if (payload.byteLength > 0) {
-    onText(new TextDecoder().decode(payload), groupId)
   }
 }
