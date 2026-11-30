@@ -26,11 +26,7 @@ jobs:
           CI: "true"
         run: |
           set -x
-          ls -la target/debug/.fingerprint | grep -E "proc-macro2|unicode-ident" || true
-          for d in target/debug/.fingerprint/proc-macro2-*; do ls -la --time-style=full-iso "$d"; for f in "$d"/*.json; do echo "== $f"; cat "$f"; echo; done; done
-          ls -la --time-style=full-iso ~/.cargo/registry/src/*/ | grep proc-macro2 || true
-          du -sh target/debug/deps target/debug/build target/debug/.fingerprint || true
-          ls target/debug/deps | wc -l
-          which rustc cargo; rustc -vV; cargo -V
-          env | grep -iE "cargo|rust" || true
-          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo build -p fetch-e2e 2>&1 | grep -vE "^\s+Compiling" | head -300
+          ls -la target || true
+          find target -maxdepth 3 | head -50
+          du -sh target ~/.cargo/registry ~/.cargo/git ~/.cargo/bin 2>/dev/null || true
+          du -sh target/* target/*/* 2>/dev/null | sort -h | tail -30
