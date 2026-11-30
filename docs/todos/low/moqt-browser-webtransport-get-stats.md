@@ -1,6 +1,6 @@
 # [S] Read the browser WebTransport stats from `WebTransport.getStats()`
 
-Next: check whether Chrome implements `WebTransport.getStats()`; if so, call it in `BrowserConnection::stats` (`crates/moqt/src/modules/transport/browser/browser_connection.rs`).
+Next: once Chrome ships `WebTransport.getStats()` without a flag, call it in `BrowserConnection::stats` (`crates/moqt/src/modules/transport/browser/browser_connection.rs`).
 
 ## Goal
 
@@ -8,5 +8,6 @@ Next: check whether Chrome implements `WebTransport.getStats()`; if so, call it 
 
 ## Plan
 
-`stats()` is synchronous and `getStats()` returns a promise: cache the last result, or make `stats()` async.
+Blocked: on 2026-11-30, Google Chrome 158 and Playwright's Chromium 156 had no `getStats` on `WebTransport.prototype`; only `--enable-experimental-web-platform-features` exposes it.
+Keep `stats()` synchronous: return the last cached `getStats()` result and start a refresh on each call.
 Then delete `browser_stats.rs` and update the README's `transportStats()` notes and the CHANGELOG.
