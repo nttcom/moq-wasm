@@ -36,7 +36,7 @@ impl SourceStreamer {
             .context("announce the source broadcast")?;
         tracing::info!(%namespace, "source broadcast announced");
         let catalog = catalog_payload(namespace)?;
-        let join_handle = tokio::spawn(serve(session, catalog));
+        let join_handle = tokio::spawn(serve(session, namespace.to_string(), catalog));
         Ok(Self {
             _endpoint: endpoint,
             join_handle,
@@ -61,7 +61,7 @@ fn catalog_payload(namespace: &str) -> Result<Bytes> {
     Ok(Bytes::from(serde_json::to_vec(&catalog)?))
 }
 
-async fn serve(session: Arc<Session>, catalog: Bytes) {
+async fn serve(session: Arc<Session>, namespace: String, catalog: Bytes) {
     let mut writers = Vec::new();
     let mut tone = None;
     loop {
@@ -75,11 +75,14 @@ async fn serve(session: Arc<Session>, catalog: Bytes) {
         let SessionEvent::Subscribe(handler) = event else {
             continue;
         };
+        // The relay also forwards SUBSCRIBEs for namespaces below this one
+        // (`<namespace>/translated`), which only live-translate serves.
+        let own_track = handler.track_namespace == namespace;
         let result = match handler.track_name.as_str() {
-            msf::CATALOG_TRACK_NAME => accept(&session, &handler)
+            msf::CATALOG_TRACK_NAME if own_track => accept(&session, &handler)
                 .await
                 .map(|writer| writers.push(spawn_catalog_writer(writer, catalog.clone()))),
-            SOURCE_AUDIO_TRACK => accept(&session, &handler)
+            SOURCE_AUDIO_TRACK if own_track => accept(&session, &handler)
                 .await
                 .and_then(tone_task)
                 .map(|task| tone = Some(task)),
