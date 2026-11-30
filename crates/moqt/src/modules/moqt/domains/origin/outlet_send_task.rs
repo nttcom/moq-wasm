@@ -227,3 +227,6 @@ async fn end(
         )
         .await
 }
+
+#[cfg(test)]
+mod model_based_tests;

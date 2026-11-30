@@ -266,6 +266,7 @@ module track_writer {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::origin::outlet_send_task::model_based_tests::the_code_follows_every_trace_of_the_model
 module track_writer_current {
   import track_writer(
     MAX_GROUP = 3,
