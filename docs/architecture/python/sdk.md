@@ -169,7 +169,7 @@ async with create_broadcast(session, [*room, "bot"]) as bot:
 - `add_rendition(name, label, bitrate)` returns a `Rendition` object (supports multi-codec `altGroup` e.g. VP8 alongside H.264). `cmaf=True` enables `_cmaf` siblings; `on_demand=True` (default) exposes `await media.demand_change() -> Demand(track_name, wanted)` (coalesced to 1 unread per track); `await media.remove_track("video" | "audio")` runs to completion even if cancelled.
 
 ### No Codec in the Wheel
-The `moq-wasm` wheel ships only MIT/permissive code with zero codecs (packing already-encoded frames into LOC). Codecs come from PyAV on PyPI via `[codecs]` / `[pipecat]`, keeping GPL (`libx264`/`libx265`) and H.264 patent obligations out of this repository's release artifacts.
+The `moq-wasm` wheel ships only MIT/permissive code with zero codecs (packing already-encoded frames into LOC). Codecs come from PyAV on PyPI via `[codecs]` / `[pipecat]`, keeping GPL (`libx264`/`libx265`) and H.264 patent obligations out of this repository's release artifacts. The wheel does carry `_native.NoiseSuppressor` (`crates/noise-suppressor`, RNNoise, BSD-3-Clause; [ADR](../noise-suppressor/nnnoiseless.md)), which `OpusEncoder(noise_suppression=True)` runs on the 48 kHz PCM before encoding: it is no codec.
 
 ## Consequences & Alternatives
 

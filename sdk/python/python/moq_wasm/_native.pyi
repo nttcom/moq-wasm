@@ -340,3 +340,16 @@ class Rendition:
         """Same as `MediaSource.configure_video` (may use a different codec)."""
     def push_video(self, data: bytes, timestamp_micros: int) -> bool:
         """Push an encoded frame matching the primary video's timestamp. Returns `False` if dropped or non-picture; raises `RuntimeError` before `configure_video`, after failure, or after close."""
+
+class NoiseSuppressor:
+    """RNNoise for 16-bit interleaved PCM at 48 kHz of `channels` channels (1 or 2; `ValueError` otherwise)."""
+
+    LATENCY_SAMPLES: int
+    """Samples per channel the output runs behind the input: 10 ms."""
+
+    def __init__(self, channels: int) -> None: ...
+    def process(self, pcm: bytes) -> bytes:
+        """The same number of samples, denoised and `LATENCY_SAMPLES` behind; the first come out silent.
+
+        Raises `ValueError` for a length that is no whole number of frames.
+        """
