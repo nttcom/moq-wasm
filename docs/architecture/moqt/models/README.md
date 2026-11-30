@@ -23,7 +23,7 @@ Each instance module is preceded by `// expect: ok` or `// expect: violation`; `
 To see a counterexample, run `verify` without `--backend tlc` (Apalache, bounded by `--max-steps`) or `run` with the same `--main`; both print the trace.
 
 ## Model-based tests
-`mbt.sh` generates random traces of a `*_current` instance with `quint run --mbt` and replays them on the code with an ignored Rust test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java).
+`mbt.sh` generates random traces of a `*_current` instance with `quint run --mbt` and replays them on the code with an ignored Rust test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java) and runs in CI on changes to `crates/moqt` or the models.
 
 ```sh
 docs/architecture/moqt/models/mbt.sh              # 500 traces, random seed (printed)

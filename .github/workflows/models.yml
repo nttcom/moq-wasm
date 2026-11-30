@@ -1,0 +1,56 @@
+name: Models
+
+# Replays random traces of the Quint models on the code (model-based tests,
+# docs/architecture/moqt/models/README.md).
+on:
+  pull_request:
+    paths:
+      - "crates/moqt/src/**"
+      - "docs/architecture/moqt/models/**"
+      - ".github/workflows/models.yml"
+  push:
+    branches:
+      - master
+    paths:
+      - "crates/moqt/src/**"
+      - "docs/architecture/moqt/models/**"
+      - ".github/workflows/models.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  model-based-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: "--cfg=tokio_unstable --cfg=web_sys_unstable_apis"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+      - name: Cache Rust build artifacts
+        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Setup Node.js
+        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.4
+      # Prints the seed; rerun a failure locally with SEED=<seed>.
+      - name: Run the model-based tests
+        run: docs/architecture/moqt/models/mbt.sh
