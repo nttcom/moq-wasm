@@ -8,7 +8,7 @@ use moqt::{
 use std::{sync::Arc, time::Duration};
 
 use tokio::{
-    sync::{Mutex, mpsc, watch},
+    sync::{mpsc, watch},
     task::JoinSet,
     time::Instant,
 };
@@ -49,7 +49,7 @@ use super::{
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-type SharedStreamSenderFactory = Arc<Mutex<Box<dyn StreamSenderFactory>>>;
+type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
 pub(crate) struct GroupSender {
     track_key: TrackKey,
@@ -372,11 +372,11 @@ impl GroupSender {
     ) -> SharedStreamSenderFactory {
         stream_factory
             .get_or_insert_with(|| {
-                Arc::new(Mutex::new(
+                Arc::from(
                     self.downstream
                         .publisher
                         .new_stream_factory(&self.downstream.subscription),
-                ))
+                )
             })
             .clone()
     }
@@ -831,10 +831,10 @@ impl GroupSender {
         );
         let credit_deadline = Instant::now() + STREAM_CREDIT_TIMEOUT;
         let delivery_deadline = deadline.filter(|&deadline| deadline < credit_deadline);
-        let opened = within(Some(delivery_deadline.unwrap_or(credit_deadline)), async {
-            let mut factory = task.factory.lock().await;
-            factory.next(priority).await
-        })
+        let opened = within(
+            Some(delivery_deadline.unwrap_or(credit_deadline)),
+            task.factory.next(priority),
+        )
         .await;
         let mut sender = match opened {
             Some(Ok(sender)) => sender,
@@ -922,10 +922,7 @@ impl GroupSender {
             };
             loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
             let priority = task.stream_priority(loaded.publisher_priority, subgroup_id);
-            let opened = {
-                let mut factory = task.factory.lock().await;
-                factory.next(priority).await
-            };
+            let opened = task.factory.next(priority).await;
             let mut sender = match opened {
                 Ok(sender) => sender,
                 Err(error) => {
@@ -1230,7 +1227,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_task_without_stream_credit_gives_up_on_its_group() {
+    async fn a_group_waiting_for_stream_credit_does_not_hold_back_the_next_group() {
         // Arrange
         let cache = Arc::new(TrackCache::new());
         let _first = open_group(&cache, 0, &[0]);
@@ -1242,13 +1239,11 @@ mod tests {
             .await
             .expect("the task should start opening its stream")
             .expect("the publisher should stay alive");
-        tokio::time::pause();
 
         // Act
-        tokio::time::advance(STREAM_CREDIT_TIMEOUT).await;
         task_sender.send(send_task(1)).await.unwrap();
 
-        // Assert: group 1 starts opening its stream, so group 0's task released the shared factory
+        // Assert: group 1 waits for credit too, where the session ranks it against group 0
         tokio::time::timeout(Duration::from_secs(3), priorities.recv())
             .await
             .expect("group 1 should start opening its stream")
