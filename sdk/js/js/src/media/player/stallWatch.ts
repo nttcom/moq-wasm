@@ -1,4 +1,3 @@
-/// How long a picture of a track at 4 fps or more may stand still before it counts as stalled.
 export const STALL_MS = 500
 /// So one late frame of a slow track does not count as a stall.
 const STALL_FRAME_INTERVALS = 2

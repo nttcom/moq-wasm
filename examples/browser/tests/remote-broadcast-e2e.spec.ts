@@ -269,7 +269,7 @@ test('a still picture plays without stalling, and objects held up on the path st
     const { encodedKbps } = await publisherPage.evaluate(() => window.remoteBroadcastE2E.stillPublished())
     expect(encodedKbps).toBeLessThan(STILL_MAX_KBPS)
 
-    // Act: hold back what the publisher sends, as a congested path does
+    // Act
     proxy.pause()
 
     // Assert

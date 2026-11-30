@@ -6,10 +6,8 @@ export const RESEND_AFTER_MS = STALL_MS / 2
 
 /// Has the last frame encoded again while the source brings no newer one.
 /// Chrome captures a still screen or canvas only when it changes, and a player
-/// counts a picture that stands still as held up on the path, so every video
-/// sends a frame at least each `RESEND_AFTER_MS`. A source that brings frames
-/// faster never sees a resend. The repeat of an unchanged picture encodes to a
-/// small delta frame.
+/// counts a picture that stands still as held up on the path. The repeat of an
+/// unchanged picture encodes to a small delta frame.
 export class StillFrameResend {
   private held: { frame: VideoFrame; atMs: number } | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -23,8 +21,7 @@ export class StillFrameResend {
     private readonly nowMs: () => number = () => performance.now()
   ) {}
 
-  /// Call for every frame given to the encoders, encoded or dropped: holds a
-  /// clone of it in place of the frame held and restarts the wait.
+  /// Call for every frame given to the encoders, encoded or dropped.
   arrived(frame: VideoFrame): void {
     if (this.stopped) {
       return
@@ -35,7 +32,7 @@ export class StillFrameResend {
     this.timer = setTimeout(() => this.fire(), RESEND_AFTER_MS)
   }
 
-  /// Closes the frame held; later calls do nothing.
+  /// Closes the frame held; later `arrived` calls do nothing.
   stop(): void {
     this.stopped = true
     clearTimeout(this.timer)

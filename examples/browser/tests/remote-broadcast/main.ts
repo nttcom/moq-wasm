@@ -160,7 +160,7 @@ function stillPublished() {
   return { encodedKbps: stillSource?.stats().video?.encodedKbps }
 }
 
-/// How often the still player turned stalled, as its controls show buffering.
+/// Times the still player turned stalled.
 let stalls = 0
 
 async function playStill(url: string, namespace: string[]): Promise<void> {

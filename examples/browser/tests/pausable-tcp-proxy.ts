@@ -26,7 +26,6 @@ export async function startPausableTcpProxy(targetPort: number) {
   })
   return {
     port: address.port,
-    /// Holds back what the page sends until `resume`.
     pause: () => clients.forEach((client) => client.pause()),
     resume: () => clients.forEach((client) => client.resume()),
     close: () => {
