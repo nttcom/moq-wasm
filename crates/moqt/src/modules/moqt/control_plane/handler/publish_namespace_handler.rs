@@ -23,7 +23,7 @@ pub struct PublishNamespaceHandler {
     pub track_namespace: String,
     pub track_namespace_tuple: Vec<String>,
     trace_context: Option<TraceContext>,
-    guard: ResponseGuard,
+    pub(super) guard: ResponseGuard,
 }
 
 impl PublishNamespaceHandler {
