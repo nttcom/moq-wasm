@@ -141,8 +141,8 @@ async fn latest(
     bot_type: &str,
     query: Option<&str>,
 ) -> JsonResponse {
-    let prefix = match authorized_prefix(state, headers, query).await {
-        Ok(prefix) => prefix,
+    let (_, prefix) = match authorized_prefix(state, headers, query).await {
+        Ok(authorized) => authorized,
         Err(rejection) => return rejection_response(&rejection),
     };
     match state.bots.latest(bot_type, &prefix, now_ms()).await {
@@ -153,32 +153,42 @@ async fn latest(
 }
 
 async fn room(state: &ServerState, headers: &HeaderMap, query: Option<&str>) -> JsonResponse {
-    let prefix = match authorized_prefix(state, headers, query).await {
-        Ok(prefix) => prefix,
+    let running = match query_params(query).get("state").map(String::as_str) {
+        None => false,
+        Some("running") => true,
+        Some(_) => return error_response(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    let (app_id, prefix) = match authorized_prefix(state, headers, query).await {
+        Ok(authorized) => authorized,
         Err(rejection) => return rejection_response(&rejection),
     };
-    match state.bots.room(&prefix, now_ms()).await {
+    let bots = if running {
+        state.bots.active(&app_id, &prefix, now_ms()).await
+    } else {
+        state.bots.room(&prefix, now_ms()).await
+    };
+    match bots {
         Ok(bots) => json_response(StatusCode::OK, &json!({ "bots": bots })),
         Err(error) => internal(&error),
     }
 }
 
-/// The query's `namespace_prefix`, when the launch token covers it;
-/// otherwise the refusal, already logged.
+/// The launch token's app and the query's `namespace_prefix`, when the
+/// token covers it; otherwise the refusal, already logged.
 async fn authorized_prefix(
     state: &ServerState,
     headers: &HeaderMap,
     query: Option<&str>,
-) -> Result<String, Rejection> {
+) -> Result<(String, String), Rejection> {
     let Some(prefix) = query_params(query).remove("namespace_prefix") else {
         return Err(rejected(StatusCode::BAD_REQUEST, "invalid_request"));
     };
-    state
+    let app_id = state
         .launch_auth
         .authorize(headers, &prefix)
         .await
         .inspect_err(|rejection| log_refusal(rejection, &prefix))?;
-    Ok(prefix)
+    Ok((app_id, prefix))
 }
 
 async fn show(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str) -> JsonResponse {
@@ -481,6 +491,46 @@ mod tests {
         assert_eq!(without_prefix, StatusCode::BAD_REQUEST);
         assert_eq!(other_app, StatusCode::FORBIDDEN);
         assert_eq!(unauthenticated, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn an_app_server_lists_its_running_bots_under_a_prefix() {
+        // Arrange
+        let (base, _server, _vts) = start_server().await;
+        let client = reqwest::Client::new();
+        let started: Value = client
+            .post(format!("{base}/bots/recorder"))
+            .bearer_auth("launch-token")
+            .json(&json!({ "namespace_prefix": "app/room" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let get = |path: &str| {
+            client
+                .get(format!("{base}{path}"))
+                .bearer_auth("launch-token")
+                .send()
+        };
+
+        // Act
+        let running: Value = get("/bots?namespace_prefix=app&state=running")
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let unknown_state = get("/bots?namespace_prefix=app&state=finished")
+            .await
+            .unwrap()
+            .status();
+
+        // Assert
+        assert_eq!(running["bots"].as_array().unwrap().len(), 1);
+        assert_eq!(running["bots"][0]["id"], started["id"]);
+        assert_eq!(unknown_state, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

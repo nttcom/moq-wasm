@@ -75,6 +75,7 @@ Pass the launch token as `Authorization: Bearer <token>` on the routes below (`n
 | --- | --- |
 | `POST /bots/{type}` `{"namespace_prefix", "options", "stay_when_empty"}` | `201` bot record |
 | `GET /bots?namespace_prefix=` | `200 {"bots": […]}` latest bot of each configured type that had one in that room (type-name order; `[]` if none) |
+| `GET /bots?namespace_prefix=&state=running` | `200 {"bots": […]}` bots of the token's app that have not ended (`starting`, `running`, `stopping`) in rooms at or under the prefix; pass `namespace_prefix=<appId>` to list the whole app (type-name, then launch order) |
 | `GET /bots/{type}?namespace_prefix=` | `200` latest bot for that room/type, or `404` |
 | `GET /bots/{type}/{id}` | `200` bot record |
 | `DELETE /bots/{type}/{id}` | `202` (stops on next heartbeat) |
@@ -101,7 +102,7 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 
 | Status | `error` | Meaning |
 | --- | --- | --- |
-| `400` | `invalid_request` | Invalid JSON body (e.g. non-boolean `stay_when_empty`) or missing `namespace_prefix` |
+| `400` | `invalid_request` | Invalid JSON body (e.g. non-boolean `stay_when_empty`), missing `namespace_prefix`, or a `state` other than `running` |
 | `400` | `invalid_room` | `namespace_prefix` has fewer than 2 segments or an empty segment |
 | `400` | `invalid_options` | `options` is not an object, names an unlisted key, or uses a disallowed value for a type with an `options` table (creates no bot) |
 | `401` | `a bearer token is required` | Missing `Authorization: Bearer` header |

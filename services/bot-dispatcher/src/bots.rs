@@ -184,6 +184,10 @@ impl Bots {
             .write(&record)
             .await
             .map_err(StartError::Internal)?;
+        self.store
+            .add_active(&record)
+            .await
+            .map_err(StartError::Internal)?;
         let args = self.bot_args(kind, &record, request);
         let env = key
             .map(|key| vec![(BOT_KEY_ENV.to_string(), key)])
@@ -196,6 +200,10 @@ impl Bots {
             };
             self.store
                 .write(&failed)
+                .await
+                .map_err(StartError::Internal)?;
+            self.store
+                .remove_active(&failed)
                 .await
                 .map_err(StartError::Internal)?;
             return Err(StartError::Internal(error));
@@ -359,6 +367,11 @@ impl Bots {
             ..record
         };
         self.store.write(&updated).await?;
+        if updated.state.has_ended() {
+            self.store.remove_active(&updated).await?;
+        } else {
+            self.store.add_active(&updated).await?;
+        }
         Ok(stop)
     }
 
@@ -392,19 +405,56 @@ impl Bots {
         }
     }
 
-    async fn running(&self, bot_type: &str, now_ms: u64) -> Result<usize> {
-        let mut running = 0;
-        for id in self.store.room_holders(bot_type).await? {
-            if self
-                .store
-                .read(&id)
-                .await?
-                .is_some_and(|record| is_active(&record, now_ms))
-            {
-                running += 1;
+    /// The bots of `app_id` that have not ended and whose room is
+    /// `namespace_prefix` or under it by whole path elements, in type name
+    /// and then launch order.
+    pub(crate) async fn active(
+        &self,
+        app_id: &str,
+        namespace_prefix: &str,
+        now_ms: u64,
+    ) -> Result<Vec<BotView>> {
+        let mut bots = Vec::new();
+        for bot_type in self.types.names() {
+            let mut records = self.active_records(bot_type, Some(app_id), now_ms).await?;
+            records.retain(|record| {
+                record
+                    .namespace_prefix
+                    .strip_prefix(namespace_prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
+            records.sort_by_key(|record| record.created_at_ms);
+            for record in &records {
+                bots.push(self.view(record, now_ms).await?);
             }
         }
-        Ok(running)
+        Ok(bots)
+    }
+
+    async fn running(&self, bot_type: &str, now_ms: u64) -> Result<usize> {
+        Ok(self.active_records(bot_type, None, now_ms).await?.len())
+    }
+
+    /// The indexed bots of `bot_type` that are still active; drops the index
+    /// entries of the others.
+    async fn active_records(
+        &self,
+        bot_type: &str,
+        app_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Vec<BotRecord>> {
+        let mut active = Vec::new();
+        for id in self.store.active_ids(bot_type, app_id).await? {
+            let Some(record) = self.store.read(&id).await? else {
+                continue;
+            };
+            if is_active(&record, now_ms) {
+                active.push(record);
+            } else {
+                self.store.remove_active(&record).await?;
+            }
+        }
+        Ok(active)
     }
 }
 
@@ -812,6 +862,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_maximum_counts_indexed_bots_and_drops_ended_or_silent_ones() {
+        // Arrange
+        let test = test_bots();
+        let finished = started(&test, "app/a").await;
+        let silent = started(&test, "app/b").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &finished.id,
+                Some(KEY),
+                heartbeat(BotState::Finished),
+                NOW,
+            )
+            .await
+            .unwrap();
+        let after_finish = test.store.active_ids("recorder", None).await.unwrap();
+
+        // Act
+        let later = NOW + STARTUP_TIMEOUT_MS;
+        let replacement = test
+            .bots
+            .start("app", "recorder", &launch("app/c"), later)
+            .await
+            .unwrap();
+
+        // Assert: the finished bot left at its last heartbeat, the silent one at the next count
+        assert_eq!(after_finish, [silent.id]);
+        assert_eq!(
+            test.store.active_ids("recorder", None).await.unwrap(),
+            [replacement.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_indexes_a_bot_missing_from_the_index() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+        let record = test.store.read(&bot.id).await.unwrap().unwrap();
+        test.store.remove_active(&record).await.unwrap();
+
+        // Act
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            test.store.active_ids("recorder", None).await.unwrap(),
+            [bot.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_active_bots_are_those_of_the_app_under_the_prefix_not_ended() {
+        // Arrange
+        let test = test_bots();
+        let recorder = started(&test, "app/a").await;
+        let agent = test
+            .bots
+            .start("app", "agent", &launch("app/a/b"), NOW)
+            .await
+            .unwrap();
+        let sibling = test
+            .bots
+            .start("app", "agent", &launch("app/ab"), NOW + 1)
+            .await
+            .unwrap();
+        test.bots
+            .start("other", "recorder", &launch("other/a"), NOW)
+            .await
+            .unwrap();
+
+        // Act
+        let whole_app = test.bots.active("app", "app", NOW + 1).await.unwrap();
+        let room = test.bots.active("app", "app/a", NOW + 1).await.unwrap();
+        test.bots
+            .heartbeat(
+                "recorder",
+                &recorder.id,
+                Some(KEY),
+                heartbeat(BotState::Finished),
+                NOW + 1,
+            )
+            .await
+            .unwrap();
+        let after_finish = test.bots.active("app", "app", NOW + 1).await.unwrap();
+
+        // Assert: in type name and then launch order; a prefix covers whole elements only
+        let ids = |bots: &[BotView]| bots.iter().map(|bot| bot.id.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&whole_app),
+            [agent.id.clone(), sibling.id.clone(), recorder.id.clone()]
+        );
+        assert_eq!(ids(&room), [agent.id.clone(), recorder.id]);
+        assert_eq!(ids(&after_finish), [agent.id, sibling.id]);
+    }
+
+    #[tokio::test]
     async fn a_launch_with_options_its_type_refuses_takes_no_room() {
         // Arrange
         let test = test_bots();
@@ -829,7 +985,7 @@ mod tests {
             .bots
             .start("app", "recorder", &refused_options, NOW)
             .await;
-        let holders = test.store.room_holders("recorder").await.unwrap();
+        let holder = test.store.room_holder("recorder", "app/a").await.unwrap();
         let allowed = test
             .bots
             .start("app", "recorder", &allowed_options, NOW)
@@ -837,7 +993,7 @@ mod tests {
 
         // Assert: the refusal left no room holder and so no record; the room is still free
         assert!(matches!(refused, Err(StartError::InvalidOptions)));
-        assert!(holders.is_empty());
+        assert!(holder.is_none());
         assert!(allowed.is_ok());
     }
 

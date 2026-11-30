@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use object_store::{
-    ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion, path::Path,
+    ListResult, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion,
+    path::Path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -60,6 +61,11 @@ pub(crate) struct RoomHolder {
 ///   that was read, so one room runs at most one bot of each type; it is
 ///   never deleted. A namespace prefix is one path element (its `/`
 ///   percent-encoded).
+/// - `active/<type>/<app>/<id>`: an empty object for each bot of `<type>` in
+///   `<app>` that may still be active, so that counting and listing active
+///   bots reads only those. It is written at launch and on every heartbeat
+///   of a bot that has not ended, and deleted once the bot ends or is found
+///   silent past its timeout.
 #[derive(Clone)]
 pub(crate) struct BotStore {
     store: Arc<dyn ObjectStore>,
@@ -165,22 +171,53 @@ impl BotStore {
         }
     }
 
-    /// The ids holding a room for `bot_type`, in any app.
-    pub(crate) async fn room_holders(&self, bot_type: &str) -> Result<Vec<String>> {
-        let rooms = self.prefix.clone().join("rooms").join(bot_type);
-        let objects = self
-            .store
-            .list_with_delimiter(Some(&rooms))
+    pub(crate) async fn add_active(&self, record: &BotRecord) -> Result<()> {
+        let key = self.active_key(&record.bot_type, &record.app_id, &record.id);
+        self.store
+            .put(&key, PutPayload::default())
             .await
-            .with_context(|| format!("cannot list {rooms}"))?
-            .objects;
-        let mut ids = Vec::with_capacity(objects.len());
-        for object in objects {
-            if let Some(bytes) = self.get(&object.location).await? {
-                ids.push(String::from_utf8_lossy(&bytes).into_owned());
-            }
+            .with_context(|| format!("cannot write {key}"))?;
+        Ok(())
+    }
+
+    pub(crate) async fn remove_active(&self, record: &BotRecord) -> Result<()> {
+        let key = self.active_key(&record.bot_type, &record.app_id, &record.id);
+        match self.store.delete(&key).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("cannot delete {key}")),
+        }
+    }
+
+    /// The ids in the active index of `bot_type`, in `app_id` or, for `None`,
+    /// in any app.
+    pub(crate) async fn active_ids(
+        &self,
+        bot_type: &str,
+        app_id: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let index = self.prefix.clone().join("active").join(bot_type);
+        let apps = match app_id {
+            Some(app_id) => vec![index.clone().join(app_id)],
+            None => self.list(&index).await?.common_prefixes,
+        };
+        let mut ids = Vec::new();
+        for app in apps {
+            ids.extend(
+                self.list(&app)
+                    .await?
+                    .objects
+                    .iter()
+                    .filter_map(|object| object.location.filename().map(str::to_string)),
+            );
         }
         Ok(ids)
+    }
+
+    async fn list(&self, prefix: &Path) -> Result<ListResult> {
+        self.store
+            .list_with_delimiter(Some(prefix))
+            .await
+            .with_context(|| format!("cannot list {prefix}"))
     }
 
     async fn get(&self, key: &Path) -> Result<Option<bytes::Bytes>> {
@@ -196,6 +233,15 @@ impl BotStore {
             .clone()
             .join("bots")
             .join(format!("{id}.{extension}").as_str())
+    }
+
+    fn active_key(&self, bot_type: &str, app_id: &str, id: &str) -> Path {
+        self.prefix
+            .clone()
+            .join("active")
+            .join(bot_type)
+            .join(app_id)
+            .join(id)
     }
 
     fn room_key(&self, bot_type: &str, namespace_prefix: &str) -> Path {
@@ -258,7 +304,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(holder.id, "c");
-        assert_eq!(store.room_holders("recorder").await.unwrap(), ["c"]);
     }
 
     #[tokio::test]
@@ -277,8 +322,48 @@ mod tests {
             .unwrap();
 
         // Assert
-        let mut holders = store.room_holders("recorder").await.unwrap();
-        holders.sort();
-        assert_eq!(holders, ["1", "2"]);
+        let holder = |room| store.room_holder("recorder", room);
+        assert_eq!(holder("app/a").await.unwrap().unwrap().id, "1");
+        assert_eq!(holder("app/a/b").await.unwrap().unwrap().id, "2");
+    }
+
+    #[tokio::test]
+    async fn the_active_index_lists_a_type_per_app_or_across_apps() {
+        // Arrange
+        let store = temporary_store();
+        let record = |id: &str, bot_type: &str, app_id: &str| BotRecord {
+            id: id.to_string(),
+            bot_type: bot_type.to_string(),
+            app_id: app_id.to_string(),
+            namespace_prefix: format!("{app_id}/room"),
+            state: BotState::Running,
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            key_sha256: None,
+            output: None,
+        };
+        let removed = record("3", "recorder", "app");
+        for added in [
+            record("1", "recorder", "app"),
+            record("2", "recorder", "other"),
+            removed.clone(),
+            record("4", "agent", "app"),
+        ] {
+            store.add_active(&added).await.unwrap();
+        }
+
+        // Act
+        store.remove_active(&removed).await.unwrap();
+        store.remove_active(&removed).await.unwrap();
+        let mut across_apps = store.active_ids("recorder", None).await.unwrap();
+        across_apps.sort();
+        let in_app = store.active_ids("recorder", Some("app")).await.unwrap();
+        let unknown_app = store.active_ids("recorder", Some("none")).await.unwrap();
+
+        // Assert: removing twice is fine; types and apps do not mix
+        assert_eq!(across_apps, ["1", "2"]);
+        assert_eq!(in_app, ["1"]);
+        assert!(unknown_app.is_empty());
     }
 }

@@ -78,12 +78,14 @@ Bots never see app secrets, launch tokens, or user tokens.
 ### Launchers, State & API
 - **Launchers**: Uses shared `crates/job-launcher` (`CloudRun` job execution with overridden args, or `Local` child process; also used by `recorder composite`). Alternative faster launchers can be added per bot type without changing the API.
 - **Stateless service**: All state lives in an object store (`gs://` or `file://`): one JSON record per bot plus one holder per `(type, room)` pointing to the latest bot. Holders use `PutMode::Create` / conditional replace only after the prior bot is inactive and are never deleted, guaranteeing at most one active bot per `(type, room)` across any number of instances.
+- **Active index**: `active/<type>/<app>/<id>` holds an empty object per bot that may still be active, so `max_running` and `GET /bots?state=running` read only those instead of every room holder ever written (holders stay as the room history the room routes report). Launch writes the entry after the record and before launching; a bot's heartbeat rewrites it while the bot has not ended and deletes it when it reports `finished`/`failed` (as does a launcher error); reads drop entries whose bot is silent past the timeouts below. Rewriting on every heartbeat indexes bots launched before the index existed within one heartbeat of deploy. Like the room-holder scan before it, the `max_running` count is read before the room is taken, so concurrent launches of one type on different instances can briefly exceed it.
 - **Heartbeat & output**: States (`starting`, `running`, `stopping`, `finished`, `failed`) and an optional type-specific JSON object `output` are written only by `bot-dispatcher` from heartbeats (omitting `output` or sending `null` clears it, so bots include it on every heartbeat; non-objects return `400 invalid_request`; `recorder` reports `{"recording_id": "<id>"}`). A bot silent for **90 s** (or **5 min** before its first heartbeat, allowing ~2 min first-run image import) is marked `failed` and replaceable. `recorder` keeps its own recording/file metadata separately for `recorder serve`.
 
 | Route | Caller | Response |
 | --- | --- | --- |
 | `POST /bots/{type}` `{namespace_prefix, options?, stay_when_empty?}` | App server | `201` bot; `400 invalid_options`; `409` already running in room; `503` at limit |
 | `GET /bots?namespace_prefix=` | App server | `{"bots": […]}` latest bot per configured type in room (type-name order) |
+| `GET /bots?namespace_prefix=&state=running` | App server | `{"bots": […]}` the app's bots that have not ended in rooms at or under the prefix (`namespace_prefix=<app>` for the whole app; type-name then launch order); other `state` values `400` |
 | `GET /bots/{type}?namespace_prefix=` | App server | Room's latest bot of `{type}` |
 | `GET /bots/{type}/{id}` | App server | Bot record |
 | `DELETE /bots/{type}/{id}` | App server | `202` (stops on next heartbeat) |
@@ -137,8 +139,8 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `bot_types.rs` | `BotTypes` | Parses `BOT_DISPATCHER_TYPES`, launchers, limits, and optional `options` table |
 | `launch_auth.rs` | `LaunchAuth` | Verifies launch tokens via `VtsClient` (≤ 5 min, non-relay, `bots` covers room) |
 | `signer.rs` | `BotTokenSigner` | Signs bot tokens from registry or temp secret |
-| `store.rs` | `BotStore` | Persists bot records, stop flags, room holders |
-| `bots.rs` | `Bots` | Start/list (all types or one)/stop, bot token/heartbeat auth (`IdTokenVerifier` or local key) |
+| `store.rs` | `BotStore` | Persists bot records, stop flags, room holders, active index |
+| `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (`IdTokenVerifier` or local key) |
 | `server.rs` | `BotDispatcherServer` | HTTP routes on `HttpServer` under `bot_dispatcher.request` span |
 
 ## Consequences, Alternatives & Open Questions
