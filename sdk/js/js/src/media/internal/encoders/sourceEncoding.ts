@@ -17,6 +17,9 @@ export { type Rendition, type RenditionSize, checkRenditions } from './rendition
 export type SourceOptions = {
   /// The video's label in the catalog.
   videoLabel?: string
+  /// Set for a source that captures only on change: its worker repeats a
+  /// still picture after this many milliseconds, as the catalog lists.
+  stillFrameRepeat?: number
   encoding?: VideoEncoding
   /// The video in the track `<source>`.
   main?: MainVideo
@@ -380,6 +383,9 @@ function encodeVideo(
   const forceKeyframe = () => worker.postMessage({ type: 'forceKeyframe' })
   const setWanted = (rendition: number, wanted: boolean) => worker.postMessage({ type: 'wanted', rendition, wanted })
   worker.postMessage({ type: 'encoderConfig', config })
+  if (options.stillFrameRepeat !== undefined) {
+    worker.postMessage({ type: 'resendStillFrames' })
+  }
   if (options.renditions?.length) {
     worker.postMessage({ type: 'renditionConfigs', configs: renditionEncoderConfigs(options.renditions, config) })
   }

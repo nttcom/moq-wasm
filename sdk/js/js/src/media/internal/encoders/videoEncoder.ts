@@ -241,9 +241,8 @@ let started = false
 let lastFrameTimestamp: number | undefined
 /// The frames read from the stream and the resent ones are encoded one at a time.
 let encoding: Promise<unknown> = Promise.resolve()
-const stillFrames = new StillFrameResend((frame, timestamp) => {
-  void encodeInTurn(new VideoFrame(frame, { timestamp }))
-})
+/// Set by a `resendStillFrames` message, for a source that captures only on change.
+let stillFrames: StillFrameResend | undefined
 
 function encodeInTurn(videoFrame: VideoFrame): Promise<boolean> {
   const encoded = encoding.then(() => encodeFrame(videoFrame))
@@ -261,7 +260,7 @@ async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
     videoFrame = restamped
   }
   lastFrameTimestamp = videoFrame.timestamp
-  stillFrames.arrived(videoFrame)
+  stillFrames?.arrived(videoFrame)
 
   if (renditions.some(needsEncoder)) {
     if (started) {
@@ -328,7 +327,7 @@ async function startVideoEncode(videoReadableStream: ReadableStream<VideoFrame>)
   try {
     await encodeStream(videoReader)
   } finally {
-    stillFrames.stop()
+    stillFrames?.stop()
   }
 }
 
@@ -363,6 +362,10 @@ self.onmessage = async (event) => {
       // A rendition taken up again starts with a keyframe, on the same frame as the others.
       forceNextKeyframe ||= rendition.wanted
     }
+  } else if (event.data.type === 'resendStillFrames') {
+    stillFrames = new StillFrameResend((frame, timestamp) => {
+      void encodeInTurn(new VideoFrame(frame, { timestamp }))
+    })
   } else if (event.data.type === 'encoderConfig') {
     renditions[0].setConfig(event.data.config)
   } else if (event.data.type === 'renditionConfigs') {

@@ -418,6 +418,7 @@ export type MediaCatalogTrack = {
     width?: number;
     height?: number;
     framerate?: number;
+    stillFrameRepeat?: number;
     initData?: string;
     depends?: string[];
     lang?: string;
@@ -711,7 +712,7 @@ export type SeekAxis = {
 };
 
 // @public (undocumented)
-export type SourceInput = Omit<SourceOptions, 'videoLabel'> & {
+export type SourceInput = Omit<SourceOptions, 'videoLabel' | 'stillFrameRepeat'> & {
     label?: string;
     video?: TrackInput;
     audio?: TrackInput;
@@ -722,6 +723,7 @@ export type SourceInput = Omit<SourceOptions, 'videoLabel'> & {
 // @public (undocumented)
 export type SourceOptions = {
     videoLabel?: string;
+    stillFrameRepeat?: number;
     encoding?: VideoEncoding;
     main?: MainVideo;
     renditions?: Rendition[];

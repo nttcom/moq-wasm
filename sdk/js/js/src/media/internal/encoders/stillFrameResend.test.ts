@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { RESEND_AFTER_MS, StillFrameResend } from './stillFrameResend'
+import { RESEND_AFTER_MS, StillFrameResend, capturesOnlyOnChange } from './stillFrameResend'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -100,4 +100,19 @@ test('each frame closes the clone held before it, and stop closes the last and e
   expect(openBeforeStop).toEqual([0, 1])
   expect(second.open.count).toBe(0)
   expect(resent).toEqual([])
+})
+
+/// A `MediaStreamTrack` with `settings`, and a `canvas` for a canvas capture.
+function fakeTrack(settings: MediaTrackSettings, canvas?: object): MediaStreamTrack {
+  return { getSettings: () => settings, ...(canvas && { canvas }) } as unknown as MediaStreamTrack
+}
+
+test('a shared screen and a canvas capture only on change, and a camera does not', () => {
+  // Arrange
+  const screen = fakeTrack({ displaySurface: 'monitor', width: 1920 })
+  const canvas = fakeTrack({ width: 320 }, {})
+  const camera = fakeTrack({ deviceId: 'camera', width: 1280 })
+
+  // Act / Assert
+  expect([screen, canvas, camera].map(capturesOnlyOnChange)).toEqual([true, true, false])
 })

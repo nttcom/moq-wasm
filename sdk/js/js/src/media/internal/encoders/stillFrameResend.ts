@@ -1,8 +1,15 @@
-import { STALL_MS } from '../../player/stallWatch'
+/// About one frame a second: a still 1080p picture costs a few kbps, a
+/// subscriber taking the track up again waits at most this long for its
+/// keyframe, and a player counts three missed repeats, 3 s, as stalled.
+export const RESEND_AFTER_MS = 1_000
 
-/// Half a player's stall timeout, so a resent frame arrives in time despite the
-/// path's jitter.
-export const RESEND_AFTER_MS = STALL_MS / 2
+/// Whether `track` brings a frame only when its picture changes: a shared
+/// screen (`getDisplayMedia`, whose settings name a `displaySurface`) or a
+/// canvas (`captureStream`, a `CanvasCaptureMediaStreamTrack`). A camera keeps
+/// bringing frames, so one that stops is held up and should show as stalled.
+export function capturesOnlyOnChange(track: MediaStreamTrack): boolean {
+  return track.getSettings().displaySurface !== undefined || 'canvas' in track
+}
 
 /// Has the last frame encoded again while the source brings no newer one.
 /// Chrome captures a still screen or canvas only when it changes, and a player

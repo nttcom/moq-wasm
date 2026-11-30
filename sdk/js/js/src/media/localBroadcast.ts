@@ -5,6 +5,7 @@ import { registerPublisherStats } from '../core/telemetry'
 import { audioTrackName, rejectedName, sourceTrackNames } from './sourceNames'
 import { noteOwnBroadcast } from './ownBroadcasts'
 import { callPage } from './internal/callPage'
+import { RESEND_AFTER_MS, capturesOnlyOnChange } from './internal/encoders/stillFrameResend'
 import {
   type MediaKind,
   type SourceEncoding,
@@ -51,7 +52,7 @@ export type LocalBroadcastOptions = {
 /// one), or a track the page captured.
 export type TrackInput = true | MediaTrackConstraints | MediaStreamTrack
 
-export type SourceInput = Omit<SourceOptions, 'videoLabel'> & {
+export type SourceInput = Omit<SourceOptions, 'videoLabel' | 'stillFrameRepeat'> & {
   /// The source's label in the catalog: the video's, and the audio's followed
   /// by ` audio`. The source name when omitted.
   label?: string
@@ -215,7 +216,11 @@ class Broadcast implements LocalBroadcast {
     }
     const audioName = audioTrackName(name)
     const { label = name, video: _video, audio: _audio, stream: _stream, display: _display, ...encoderOptions } = input
-    const options: SourceOptions = { ...encoderOptions, videoLabel: label }
+    // The catalog lists `stillFrameRepeat` once, so a track `setVideo` gives
+    // later is resent or not as the first one.
+    const video = tracks.find(({ kind }) => kind === 'video')?.track
+    const stillFrameRepeat = video && capturesOnlyOnChange(video) ? RESEND_AFTER_MS : undefined
+    const options: SourceOptions = { ...encoderOptions, videoLabel: label, stillFrameRepeat }
     // The catalog lists a track only at its first frame; a subscriber that
     // knows the track's name may subscribe before that.
     await this.broadcast.declareTracks([name, audioName])
@@ -229,6 +234,7 @@ class Broadcast implements LocalBroadcast {
           label,
           videoBitrate(options),
           videoFramerate(options),
+          stillFrameRepeat,
           audioName,
           options.cmaf ?? false,
           onKeyframeRequest,

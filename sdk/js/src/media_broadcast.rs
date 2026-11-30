@@ -116,6 +116,9 @@ impl MediaBroadcast {
     /// `<video_label> audio`.
     /// `video_bitrate` is the video encoder's target in bits per second, and
     /// `video_framerate` the frames per second it is capped at, if it is.
+    /// `video_still_frame_repeat` is how many milliseconds after its last
+    /// frame the page encodes a picture that stands still again, if it does;
+    /// the catalog lists it on the video and its renditions.
     /// The video and its renditions have dynamic groups (draft-18 §12.6):
     /// `on_keyframe_request` is called, without arguments, when a subscriber
     /// asks for a new group, and the page then encodes the next frame of the
@@ -136,6 +139,7 @@ impl MediaBroadcast {
         video_label: String,
         video_bitrate: Option<f64>,
         video_framerate: Option<f64>,
+        video_still_frame_repeat: Option<f64>,
         audio: String,
         cmaf: bool,
         on_keyframe_request: Function,
@@ -147,6 +151,7 @@ impl MediaBroadcast {
             label: video_label,
             video_bitrate: video_bitrate.map(|bitrate| bitrate as u64),
             video_framerate: video_framerate.map(|framerate| framerate as u32),
+            video_still_frame_repeat: video_still_frame_repeat.map(|repeat| repeat as u64),
             cmaf,
             on_demand: true,
         };

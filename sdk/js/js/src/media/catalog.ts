@@ -2,6 +2,10 @@ import { sdkLog } from '../core/log'
 
 export const CATALOG_TRACK_NAME = 'catalog'
 
+/// A track field of this project, which draft-ietf-moq-msf-02 §5 lets a
+/// producer add; the dotted name cannot collide with a draft field.
+const STILL_FRAME_REPEAT_FIELD = 'io.skyway.research.moqt.stillFrameRepeat'
+
 /// The catalog `version` (draft-ietf-moq-msf-02 §5.1.1).
 const MSF_VERSION = 'draft-02'
 
@@ -65,6 +69,10 @@ export type MediaCatalogTrack = {
   height?: number
   /// draft-ietf-moq-msf-02 §5.2.21.
   framerate?: number
+  /// Not a draft field: the `io.skyway.research.moqt.stillFrameRepeat` this
+  /// SDK lists on a shared screen's or canvas's video, whose still picture it
+  /// repeats every this many milliseconds.
+  stillFrameRepeat?: number
   initData?: string
   /// The names of the tracks `depends` refers to, a `renderGroup` resolved to
   /// its tracks (draft-ietf-moq-msf-02 §5.2.15).
@@ -172,6 +180,7 @@ export function extractCatalogTracks(catalog: unknown, role?: CatalogTrackRole):
       width: asNumber(track.width),
       height: asNumber(track.height),
       framerate: asNumber(track.framerate),
+      stillFrameRepeat: asNumber(track[STILL_FRAME_REPEAT_FIELD]),
       initData: resolveInitData(catalog, track),
       depends: dependencyNames(tracks, track),
       lang: asString(track.lang),

@@ -102,7 +102,11 @@ JS にはブラウザ固有処理（capture・encoder 設定・keyframe 要求�
 macOS Chrome (Chrome 156 確認) では最初の `VideoEncoder` 起動に数秒かかり、滞留した古いフレームがまとめて live 配信され受信ジッターバッファーを膨らませる。映像 worker (`media/internal/encoders/videoEncoder.ts`) は encoder 生成ごとに先頭1フレームを keyframe として encode し `flush()` 完了まで出力を破棄（間の入力は `frameDropped` 計上）、破棄出力の `decoderConfig` を最初の live 出力へ引き継ぐ。
 
 ### 静止映像の再送 (`StillFrameResend`)
-Chrome は静止した画面共有や canvas の capture を変化時しか出さないが、player の `stalled`（`buffering` 表示）は「500 ms フレームが来ない」を経路の詰まりとみなす。映像 worker は最後に受け取ったフレーム（warm-up や encode 待ちで捨てたものも含む）の clone を保持し、`RESEND_AFTER_MS`（stall 閾値の半分 = 250 ms）フレームが来なければ同じ絵を時刻を進めて encode し直す。全 source に適用するが、それより速くフレームを出す source では発火しない。同じ絵の再 encode は小さな delta frame で、keyframe と group の規則（timestamp 基準の keyframe 間隔、`Origin` の最短 group 2 s / 60 object）は通常フレームと同じに働く。protocol 変更は無く player 側に特例も無い。
+Chrome は静止した画面共有や canvas の capture を変化時しか出さないが、player の `stalled`（`buffering` 表示）は「500 ms フレームが来ない」を経路の詰まりとみなす。
+- **対象**: `addSource` 時の映像 track が `getDisplayMedia`（`getSettings().displaySurface` がある）か canvas の `captureStream`（`CanvasCaptureMediaStreamTrack` の `canvas` がある）の source だけ。camera などは再送せず、止まれば `buffering` を出す。判定は source 単位で、後から `setVideo` で替えた track も最初の判定に従う（catalog に一度だけ載せるため）。
+- **再送**: 映像 worker は最後に受け取ったフレーム（warm-up や encode 待ちで捨てたものも含む）の clone を保持し、`RESEND_AFTER_MS` = 1 s フレームが来なければ同じ絵を時刻を進めて encode し直す。同じ絵の再 encode は小さな delta frame（静止 1080p canvas で約 1 kbps）で、keyframe と group の規則（timestamp 基準の keyframe 間隔、`Origin` の最短 group 2 s / 60 object）は通常フレームと同じに働く。
+- **catalog**: 対象 source の映像・rendition・CMAF sibling に独自 field `io.skyway.research.moqt.stillFrameRepeat`（ms、値 1000）を載せる。MSF-02 §5 は producer の field 追加を認め parser に未知 field の無視を求める。draft の field 名は dot を含まないので dot 区切りの名前は衝突しない（`io.skyway.research.moqt` は chat の `eventType` と同じ接頭辞）。
+- **player**: `stallTimeoutMs` は 500 ms・catalog `framerate` の 2 フレーム間隔・`stillFrameRepeat` の 3 倍（= 3 s、ジッターや再送 1〜2 回の欠落を許す）の最大を使う。field を知らない旧 player は 500 ms のままなので、静止画面では 1 s ごとに `buffering` が点滅する。
 
 ### Safari 対応 (Safari 27.0.1 確認)
 - **WebTransport datagram**: wasm が `datagrams.createWritable()` を優先試行。
@@ -130,7 +134,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 
 ### keyframe の間隔と NEW_GROUP_REQUEST
 - **配信側**: 既定 keyframe 間隔 30 s（`encoding.keyframeIntervalSeconds`、timestamp 基準で全 rendition 同期）。`onKeyframeRequest` で `DYNAMIC_GROUPS` (§12.6) を付け、`NEW_GROUP_REQUEST` (§10.2.13) で `forceKeyframe` を発行。`Origin` は現 group が 2 s または 60 object に達するまで要求を保留し最短長を保証する。
-- **オンデマンド encode (`onDemandChange`)**: 映像・rendition・音声を Forward State 0 で `PUBLISH` (§10.10)。視聴者ゼロの rendition はフレームを捨て、再視聴時に全 rendition で keyframe 化（音声は encoder 再生成）。静止画面共有でも次の再送フレームが keyframe になる。catalog と media timeline は常時 Forward State 1。
+- **オンデマンド encode (`onDemandChange`)**: 映像・rendition・音声を Forward State 0 で `PUBLISH` (§10.10)。視聴者ゼロの rendition はフレームを捨て、再視聴時に全 rendition で keyframe 化（音声は encoder 再生成）。静止画面共有・canvas でも次の再送フレーム（1 s 以内）が keyframe になる。catalog と media timeline は常時 Forward State 1。
 - **初回購読**: `subscribeGroupStart(ns, track, 60)` — Largest Object < 60 なら joining FETCH、≥ 60 なら `NEW_GROUP_REQUEST`（1 s 来なければ FETCH; draft-14 や非 dynamic は常に FETCH）。
 - **切り替え・`goLive`・decode 異常**: rendition 切替・`goLive`・decoder の delta 破棄開始時（`keyFrameNeeded`、後続 group 未着時のみ）に `requestNewGroup` を1回送る。relay は新 group 開始まで重複転送を抑止する。
 - **group のリセット**: 再生中の映像 group の subgroup stream が `CANCELLED` 以外でリセットされると（上流断の `INTERNAL_ERROR`、`DELIVERY_TIMEOUT` など）、後続 group 未着時のみ `requestNewGroup` を送る。`CANCELLED` は Forward 0・`endBeforeGroup`・UNSUBSCRIBE で配信しない group の想定内のリセットなので無視する。rendition 切替中は、要求した incoming 側の group が splice 開始前にリセットされたら1回だけ再要求する。
