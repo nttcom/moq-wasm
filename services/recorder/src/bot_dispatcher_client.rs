@@ -4,7 +4,6 @@ use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-/// The environment variable `bot-dispatcher` passes a locally launched bot its key in.
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -31,7 +30,7 @@ impl BotState {
 /// The calls a recording started by `bot-dispatcher` makes back to it
 /// (docs/architecture/bot-dispatcher/architecture.md): its token, and its heartbeat.
 /// It authenticates with the key `bot-dispatcher` gave it in `BOT_DISPATCHER_BOT_KEY` when it was
-/// launched locally, and otherwise with the Google ID token of the job's
+/// launched with one, and otherwise with the Google ID token of the job's
 /// service account for the bot-dispatcher URL.
 pub(crate) struct BotDispatcherClient {
     http: reqwest::Client,
