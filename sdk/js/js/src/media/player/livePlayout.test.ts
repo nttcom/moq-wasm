@@ -246,43 +246,13 @@ test('cached frames arriving after the live ones leave the buffer target alone',
   expect(playout.targetBufferMs()).toBeCloseTo(0)
 })
 
-test('audio joining a playing picture from a second behind leaves the picture running', () => {
-  // Arrange
-  const shownAtMs: number[] = []
-  const playout = new LivePlayout((frame) => {
-    shownAtMs.push(environment.nowMs)
-    frame.close()
-  })
-  streamLiveVideo(playout, 3_000)
-  const joinedAtMs = environment.nowMs
-
-  // Act: the audio joins with chunks from a second before the picture, then both stream live
-  playout.joinAudio()
-  for (let ageMs = 1_000; ageMs > LIVE_VIDEO_DELAY_MS; ageMs -= AUDIO_CHUNK_MS) {
-    playout.playAudio(
-      fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000),
-      (joinedAtMs - ageMs) * MICROS_PER_MILLI
-    )
-  }
-  streamLive(playout, 2_000, LIVE_VIDEO_DELAY_MS)
-
-  // Assert: frames keep coming at the camera's pace, and the sound plays
-  const shownAfterJoin = shownAtMs.filter((atMs) => atMs >= joinedAtMs - VIDEO_FRAME_MS)
-  const longestGapMs = Math.max(...shownAfterJoin.slice(1).map((atMs, index) => atMs - shownAfterJoin[index]))
-  expect(longestGapMs).toBeLessThanOrEqual(2 * VIDEO_FRAME_MS)
-  expect(playout.positionMicros()).toBeDefined()
-  expect(playout.audioBreaks()).toBe(0)
-})
-
-function recordingPlayout(): { playout: LivePlayout; shownAtMs: number[]; shownDelaysMs: number[] } {
-  const shownAtMs: number[] = []
+function recordingPlayout(): { playout: LivePlayout; shownDelaysMs: number[] } {
   const shownDelaysMs: number[] = []
   const playout = new LivePlayout((frame) => {
-    shownAtMs.push(environment.nowMs)
     shownDelaysMs.push(environment.nowMs - frame.timestamp / MICROS_PER_MILLI)
     frame.close()
   })
-  return { playout, shownAtMs, shownDelaysMs }
+  return { playout, shownDelaysMs }
 }
 
 /// As slow as a wireless audio output.
@@ -325,42 +295,6 @@ test('with the video ahead, the frames held for the audio output open ahead of t
 
   // Assert
   expect(aheadOfSoundMs[0]).toBeCloseTo(SCHEDULE_AHEAD_MS)
-})
-
-test('with the video ahead, audio joining a playing picture does not hold the picture for the output latency', () => {
-  // Arrange
-  reinstallWithOutputLatency(LONG_OUTPUT_LATENCY_MS)
-  const { playout, shownAtMs } = recordingPlayout()
-  playout.setAudioVideoSync('video-ahead')
-  streamLiveVideo(playout, 3_000)
-  const joinedAtMs = environment.nowMs
-
-  // Act
-  playout.joinAudio()
-  streamLive(playout, 2_000, LIVE_VIDEO_DELAY_MS)
-
-  // Assert
-  const shownAfterJoin = shownAtMs.filter((atMs) => atMs >= joinedAtMs - VIDEO_FRAME_MS)
-  const longestGapMs = Math.max(...shownAfterJoin.slice(1).map((atMs, index) => atMs - shownAfterJoin[index]))
-  expect(longestGapMs).toBeLessThanOrEqual(2 * VIDEO_FRAME_MS)
-  expect(playout.syncOffsetMs()).toBeCloseTo(LONG_OUTPUT_LATENCY_MS + 20)
-  expect(playout.audioBreaks()).toBe(0)
-})
-
-test('with the video ahead, audio joining again plays as soon as the picture does not lead it', () => {
-  // Arrange: a picture whose sound stopped, so the output latency is known when the audio joins
-  reinstallWithOutputLatency(LONG_OUTPUT_LATENCY_MS)
-  const { playout } = recordingPlayout()
-  playout.setAudioVideoSync('video-ahead')
-  streamLive(playout, 2_000, AUDIO_DELAY_MS)
-  streamLiveVideo(playout, 2_000)
-
-  // Act: within the warm-up limit, during which audio older than the picture is dropped
-  playout.joinAudio()
-  streamLive(playout, WARMUP_LIMIT_MS / 2, LIVE_VIDEO_DELAY_MS)
-
-  // Assert
-  expect(playout.audioPositionMicros()).toBeDefined()
 })
 
 test('with the video ahead, a picture whose sound has stopped keeps its pace and is not shed', () => {
