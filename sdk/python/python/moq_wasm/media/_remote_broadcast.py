@@ -9,7 +9,7 @@ from functools import partial
 from moq_wasm._following import Following
 from moq_wasm._native import Object
 from moq_wasm._once import retrieve, wait_through_cancellation
-from moq_wasm._session import NamespaceWatch, Session
+from moq_wasm._session import NamespaceWatch, Session, _subscription_key
 from moq_wasm._subscription import Subscription
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME, Catalog
 from moq_wasm.media._event_timeline import EventRecord
@@ -86,7 +86,7 @@ async def _subscribe(
     try:
         return await subscribe(namespace, name)
     except asyncio.CancelledError:
-        await wait_through_cancellation(list(session._unsubscribing(namespace, name)))
+        await wait_through_cancellation(list(session._releasing(_subscription_key(namespace, name))))
         raise
 
 
