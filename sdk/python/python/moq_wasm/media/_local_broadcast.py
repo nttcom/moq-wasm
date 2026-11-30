@@ -304,9 +304,7 @@ class LocalBroadcast:
         were detached by the failure. A source built before publishes on its own, from its media
         configuration: the namespace, its tracks and its catalog. Closing waits for that and ends
         them, so the withdrawal follows it: sent while the source's PUBLISH_NAMESPACE was under way,
-        the withdrawal would leave the namespace published, and while its PUBLISH was, the relay
-        would leave that unanswered, and the close waiting for it would hang until the session
-        ended."""
+        the withdrawal would leave the namespace published."""
         try:
             await broadcast.close()
         except Exception as error:
