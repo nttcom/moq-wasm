@@ -1,0 +1,15 @@
+[package]
+name = "noise-suppressor"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "RNNoise (nnnoiseless) noise suppression for 48 kHz PCM, shared by the SDKs and gateways, and as the wasm the browser SDK runs in an AudioWorklet"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nnnoiseless = { version = "0.5.2", default-features = false }
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
