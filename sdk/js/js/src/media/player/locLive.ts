@@ -155,7 +155,7 @@ export class LocLive {
     groupId: bigint,
     object: SubgroupObjectWithLoc,
     codec: string | undefined,
-    cached = false
+    cached: boolean
   ): void {
     this.addReceivedBytes[kind](object.objectPayloadLength)
     if (cached) {
