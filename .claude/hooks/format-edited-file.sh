@@ -7,14 +7,15 @@ set -u
 file=$(jq -r '.tool_input.file_path // empty')
 [ -n "$file" ] && [ -f "$file" ] || exit 0
 
-root="${CLAUDE_PROJECT_DIR:-$(git -C "$(dirname "$file")" rev-parse --show-toplevel)}"
+# A subagent may edit a file in another worktree, so use the file's own checkout.
+root=$(git -C "$(dirname "$file")" rev-parse --show-toplevel 2>/dev/null) || exit 0
 rel="${file#"$root"/}"
 
 case "$rel" in
   *.rs)
     # rustfmt needs the crate's edition, which differs across the workspace.
     dir=$(dirname "$file")
-    while [ "$dir" != "$root" ] && [ ! -f "$dir/Cargo.toml" ]; do dir=$(dirname "$dir"); done
+    while [ "$dir" != "$root" ] && [ "$dir" != / ] && [ ! -f "$dir/Cargo.toml" ]; do dir=$(dirname "$dir"); done
     edition=$(sed -n 's/^edition *= *"\([0-9]*\)"/\1/p' "$dir/Cargo.toml" | head -n 1)
     rustfmt --edition "${edition:-2024}" "$file" >&2 || true
     ;;
