@@ -389,12 +389,7 @@ function encodeVideo(
     return {
       stop: () => worker.terminate(),
       forceKeyframe,
-      setWanted: (rendition, wanted) => {
-        setWanted(rendition, wanted)
-        if (wanted) {
-          refreshFrame(track, worker)
-        }
-      }
+      setWanted
     }
   }
   // Safari reads a track only in a worker. The worker stops the clone it was
@@ -409,29 +404,6 @@ function encodeVideo(
     forceKeyframe,
     setWanted
   }
-}
-
-const REFRESH_FRAME_WAIT_MS = 1_000
-
-/// The capture of a still picture, such as a shared tab, sends a frame only
-/// when a track starts, so a rendition taken up again would wait for the
-/// picture to change before its first keyframe. Starting a clone of `track`
-/// has the capture send its picture again, which the worker encodes.
-function refreshFrame(track: MediaStreamTrack, worker: Worker): void {
-  const clone = track.clone()
-  const stop = setTimeout(() => clone.stop(), REFRESH_FRAME_WAIT_MS)
-  new MediaStreamTrackProcessor({ track: clone }).readable
-    .getReader()
-    .read()
-    .then(
-      ({ value }: ReadableStreamReadResult<VideoFrame>) =>
-        value && worker.postMessage({ type: 'frame', frame: value }, [value]),
-      () => {}
-    )
-    .finally(() => {
-      clearTimeout(stop)
-      clone.stop()
-    })
 }
 
 function encodeAudio(
