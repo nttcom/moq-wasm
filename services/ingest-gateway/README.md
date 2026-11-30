@@ -7,7 +7,7 @@ Bridges external media into a MoQT relay as MSF broadcasts ([`crates/broadcast`]
 | `listen` | Listens for RTMP, SRT, and RTP pushes (one broadcast per stream) |
 | `pull` | Pulls an RTSP stream or an ONVIF camera's profiles (and executes subscribed PTZ commands for ONVIF) |
 
-Both subcommands share `--moqt-url`, `--auth-token` (`MOQT_AUTH_TOKEN`), and `--insecure-skip-tls-verify`.
+Both subcommands share `--moqt-url`, `--auth-token` (`MOQT_AUTH_TOKEN`), `--temporary-apps-url` (`TEMPORARY_APPS_URL`), and `--insecure-skip-tls-verify`. With `--temporary-apps-url`, a temporary app's token (`temp-…` root) is renewed at that [`temporary-apps`](../temporary-apps) service before it expires, so a stream or camera keeps publishing past the token's hour.
 
 ## `listen`
 
@@ -27,7 +27,14 @@ Each input is enabled only when its flag is passed (at least one required); `mak
 | SRT | `--srt-addr` | Stream ID (`anon/live/test` or `#!::r=anon/live/test,m=publish`); default `anon/srt/live` |
 | RTP | `--rtp-sdp` (`make ingest-gateway-rtp`) | `--rtp-namespace` (CLI default `anon/rtp/live`; `make ingest-gateway-rtp` passes `anon/live/test`) |
 
-Publishers without a token can only use `anon/**`.
+Publishers without a token can only use `anon/**`. A stream publishes under another root, such as a temporary app's, by carrying a token that replaces `--auth-token`:
+
+| Input | Token | Example |
+| --- | --- | --- |
+| RTMP | The stream key, when it is a JWT | OBS server `rtmp://host:1935/temp-…/live/test`, key `<token>` |
+| SRT | The `s` key of the access control stream ID | `srt://host:9000?mode=caller&streamid=%23!::r=temp-…/live/test,m=publish,s=<token>` |
+
+The token never appears in logs.
 
 | Variant | Effect |
 | --- | --- |
@@ -104,5 +111,6 @@ cargo run -p ingest-gateway -- pull \
 | `--rtsp-url` | Publish a direct RTSP URL as profile 1 instead of querying ONVIF profiles |
 | `--onvif-ip`, `--onvif-username`, `--onvif-password` | ONVIF camera address and credentials (enables PTZ) |
 | `--moqt-url` | MoQT relay URL |
+| `--auth-token` | Token presented to the relay; a temporary app's is renewed with `--temporary-apps-url` (`make onvif` passes `ONVIF_AUTH_TOKEN` and `ONVIF_TEMPORARY_APPS_URL`) |
 | `--insecure-skip-tls-verify` | Skip TLS verification (local dev only) |
 | `--dump-keyframe[=PATH]` | Dump profile 1's first keyframe payload for `ffprobe` |

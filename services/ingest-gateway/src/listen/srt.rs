@@ -32,11 +32,12 @@ pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()
 }
 
 async fn handle_request(request: ConnectionRequest, options: IngestOptions) {
+    // The stream ID may carry a token, so only what it names is logged.
     let stream_id = request.stream_id().map(ToString::to_string);
-    let namespace = namespace_from_stream_id(stream_id.as_deref());
+    let stream = StreamRequest::parse(stream_id.as_deref());
     let remote = request.remote();
-    tracing::info!(%remote, ?stream_id, namespace = %namespace.join("/"), "SRT publisher connected");
-    if let Err(err) = publish(request, &options, namespace).await {
+    tracing::info!(%remote, namespace = %stream.namespace.join("/"), "SRT publisher connected");
+    if let Err(err) = publish(request, &options, stream).await {
         tracing::warn!(%remote, ?err, "SRT publisher failed");
     }
 }
@@ -44,15 +45,19 @@ async fn handle_request(request: ConnectionRequest, options: IngestOptions) {
 async fn publish(
     request: ConnectionRequest,
     options: &IngestOptions,
-    namespace: Vec<String>,
+    stream: StreamRequest,
 ) -> Result<()> {
     let remote = request.remote();
     let mut socket = request.accept(None).await?;
     let mut demuxer = mpegts::Demuxer::new();
-    let (connection, _registration) =
-        options.connect(format!("srt {remote} {}", namespace.join("/")));
-    let mut publisher =
-        IngestPublisher::new(Broadcast::new(connection, namespace), options.transcode);
+    let relay = options.connect(
+        format!("srt {remote} {}", stream.namespace.join("/")),
+        stream.token,
+    );
+    let mut publisher = IngestPublisher::new(
+        Broadcast::new(relay.connection.clone(), stream.namespace),
+        options.transcode,
+    );
     let mut packets = 0_u64;
     let mut discontinuities = 0_u64;
     while let Some(packet) = socket.next().await {
@@ -85,20 +90,34 @@ async fn publish(
     Ok(())
 }
 
-fn namespace_from_stream_id(stream_id: Option<&str>) -> Vec<String> {
-    let resource = match stream_id {
-        Some(control) if control.starts_with(ACCESS_CONTROL_PREFIX) => control
-            .strip_prefix(ACCESS_CONTROL_PREFIX)
-            .and_then(|fields| fields.split(',').find_map(|field| field.strip_prefix("r=")))
-            .unwrap_or(DEFAULT_NAMESPACE),
-        Some(plain) => plain,
-        None => DEFAULT_NAMESPACE,
-    };
-    let parts = split_namespace(resource);
-    if parts.is_empty() {
-        namespace_from_stream_id(Some(DEFAULT_NAMESPACE))
-    } else {
-        parts
+/// What a caller's stream ID asks to publish: the access control syntax
+/// (`#!::r=<namespace>,m=publish,s=<token>`) or a plain namespace path.
+#[derive(Debug, PartialEq)]
+struct StreamRequest {
+    namespace: Vec<String>,
+    /// The `s` (session) key, presented to the relay in place of `--auth-token`.
+    token: Option<String>,
+}
+
+impl StreamRequest {
+    fn parse(stream_id: Option<&str>) -> Self {
+        let (resource, token) = match stream_id {
+            Some(control) if control.starts_with(ACCESS_CONTROL_PREFIX) => {
+                let fields: Vec<&str> = control[ACCESS_CONTROL_PREFIX.len()..].split(',').collect();
+                let value = |key: &str| fields.iter().find_map(|field| field.strip_prefix(key));
+                (value("r="), value("s=").filter(|token| !token.is_empty()))
+            }
+            Some(plain) => (Some(plain), None),
+            None => (None, None),
+        };
+        let namespace = resource
+            .map(split_namespace)
+            .filter(|parts| !parts.is_empty())
+            .unwrap_or_else(|| split_namespace(DEFAULT_NAMESPACE));
+        Self {
+            namespace,
+            token: token.map(str::to_string),
+        }
     }
 }
 
@@ -108,38 +127,51 @@ mod tests {
 
     #[test]
     fn parses_srt_access_control_resource() {
-        // Arrange
-        let stream_id = "#!::r=live/camera-1,m=publish";
-
         // Act
-        let namespace = namespace_from_stream_id(Some(stream_id));
+        let stream = StreamRequest::parse(Some("#!::r=live/camera-1,m=publish"));
 
         // Assert
-        assert_eq!(namespace, ["live", "camera-1"]);
+        assert_eq!(
+            stream,
+            StreamRequest {
+                namespace: vec!["live".into(), "camera-1".into()],
+                token: None,
+            }
+        );
+    }
+
+    #[test]
+    fn takes_the_token_from_the_session_key() {
+        // Act
+        let stream = StreamRequest::parse(Some("#!::r=temp-a/live,m=publish,s=jwt.payload.sig"));
+
+        // Assert
+        assert_eq!(stream.namespace, ["temp-a", "live"]);
+        assert_eq!(stream.token.as_deref(), Some("jwt.payload.sig"));
     }
 
     #[test]
     fn accepts_plain_stream_id() {
-        // Arrange
-        let stream_id = "live/camera-2";
-
         // Act
-        let namespace = namespace_from_stream_id(Some(stream_id));
+        let stream = StreamRequest::parse(Some("live/camera-2"));
 
         // Assert
-        assert_eq!(namespace, ["live", "camera-2"]);
+        assert_eq!(stream.namespace, ["live", "camera-2"]);
+        assert_eq!(stream.token, None);
     }
 
     #[test]
     fn falls_back_when_stream_id_is_missing_or_empty() {
-        // Arrange / Act
-        let missing = namespace_from_stream_id(None);
-        let empty = namespace_from_stream_id(Some(""));
-        let without_resource = namespace_from_stream_id(Some("#!::m=publish"));
-
-        // Assert
-        assert_eq!(missing, ["anon", "srt", "live"]);
-        assert_eq!(empty, ["anon", "srt", "live"]);
-        assert_eq!(without_resource, ["anon", "srt", "live"]);
+        // Act / Assert
+        for stream_id in [None, Some(""), Some("#!::m=publish"), Some("#!::r=,s=")] {
+            assert_eq!(
+                StreamRequest::parse(stream_id),
+                StreamRequest {
+                    namespace: vec!["anon".into(), "srt".into(), "live".into()],
+                    token: None,
+                },
+                "{stream_id:?}"
+            );
+        }
     }
 }

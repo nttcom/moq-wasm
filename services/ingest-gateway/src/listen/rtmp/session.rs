@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use anyhow::Result;
+use auth_token::decode_unverified_payload;
 use bytes::Bytes;
 use mediapack::{
     MediaEvent, Timestamp, VideoConfig,
@@ -8,12 +9,10 @@ use mediapack::{
 };
 use rml_rtmp::sessions::{ServerSession, ServerSessionEvent, ServerSessionResult};
 
-use broadcast::{Broadcast, RelayConnection};
-
-use crate::listen::stats_panel::Registration;
+use broadcast::Broadcast;
 
 use crate::listen::{
-    ingest_publisher::{IngestOptions, IngestPublisher},
+    ingest_publisher::{IngestConnection, IngestOptions, IngestPublisher},
     namespace::split_namespace,
 };
 
@@ -26,26 +25,24 @@ pub struct RtmpCounters {
 pub struct RtmpState {
     label: String,
     pub counters: RtmpCounters,
-    pub connection: RelayConnection,
-    _registration: Option<Registration>,
-    transcode: bool,
+    options: IngestOptions,
     pub streams: HashMap<String, RtmpStream>,
 }
 
+/// Each stream has its own relay connection because its key may carry its own
+/// token.
 pub struct RtmpStream {
     demuxer: flv::Demuxer,
     publisher: IngestPublisher,
+    _relay: IngestConnection,
 }
 
 impl RtmpState {
     pub fn new(options: &IngestOptions, label: String) -> Self {
-        let (connection, registration) = options.connect(format!("rtmp {label}"));
         Self {
             label,
             counters: RtmpCounters::default(),
-            connection,
-            _registration: registration,
-            transcode: options.transcode,
+            options: options.clone(),
             streams: HashMap::new(),
         }
     }
@@ -60,16 +57,23 @@ impl RtmpState {
         if *counter == 1 || counter.is_multiple_of(1000) {
             tracing::debug!(peer = %label, app = %app_name, tag_type = ?tag.tag_type, packets = *counter, "RTMP media packets received");
         }
-        let (namespace_path, _stream_key) = split_namespace_and_key(app_name, stream_key);
+        let request = StreamRequest::parse(app_name, stream_key);
+        let namespace_path = request.namespace_path;
+        let options = &self.options;
         let stream = self
             .streams
             .entry(namespace_path.clone())
-            .or_insert_with(|| RtmpStream {
-                demuxer: flv::Demuxer::new(),
-                publisher: IngestPublisher::new(
-                    Broadcast::new(self.connection.clone(), split_namespace(&namespace_path)),
-                    self.transcode,
-                ),
+            .or_insert_with(|| {
+                let relay =
+                    options.connect(format!("rtmp {label} {namespace_path}"), request.token);
+                RtmpStream {
+                    demuxer: flv::Demuxer::new(),
+                    publisher: IngestPublisher::new(
+                        Broadcast::new(relay.connection.clone(), split_namespace(&namespace_path)),
+                        options.transcode,
+                    ),
+                    _relay: relay,
+                }
             });
         let events = match stream.demuxer.push_tag(&tag) {
             Ok(events) => events,
@@ -110,26 +114,25 @@ pub fn handle_event(
             stream_key,
             mode,
         } => {
-            let (namespace_path, cleaned_stream_key) =
-                split_namespace_and_key(&app_name, &stream_key);
-            tracing::info!(peer = %label, app = %app_name, stream = %cleaned_stream_key, namespace = %namespace_path, ?mode, "RTMP publish requested");
+            // The stream key may be a token, so only the namespace it names is logged.
+            let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
+            tracing::info!(peer = %label, app = %app_name, namespace = %namespace_path, ?mode, "RTMP publish requested");
             queue.extend(session.accept_request(request_id)?);
         }
         ServerSessionEvent::PublishStreamFinished {
             app_name,
             stream_key,
         } => {
-            tracing::info!(peer = %label, app = %app_name, stream = %stream_key, "RTMP publish finished");
-            let (namespace_path, _cleaned_stream_key) =
-                split_namespace_and_key(&app_name, &stream_key);
+            let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
+            tracing::info!(peer = %label, namespace = %namespace_path, "RTMP publish finished");
             state.streams.remove(&namespace_path);
         }
         ServerSessionEvent::StreamMetadataChanged {
             app_name,
-            stream_key,
+            stream_key: _,
             metadata: _,
         } => {
-            tracing::debug!(peer = %label, app = %app_name, stream = %stream_key, "RTMP metadata updated");
+            tracing::debug!(peer = %label, app = %app_name, "RTMP metadata updated");
         }
         ServerSessionEvent::AudioDataReceived {
             app_name,
@@ -172,13 +175,63 @@ pub fn handle_event(
     Ok(())
 }
 
-fn split_namespace_and_key(app_name: &str, stream_key: &str) -> (String, String) {
-    let mut parts: Vec<&str> = stream_key.split('/').collect();
-    if parts.len() >= 2 {
-        let last = parts.pop().unwrap_or_default();
-        let ns_suffix = parts.join("/");
-        (format!("{app_name}/{ns_suffix}"), last.to_string())
-    } else {
-        (app_name.to_string(), stream_key.to_string())
+/// What a publish asks for: the namespace is the app name followed by every
+/// `/`-separated stream key segment but the last, and that last segment, the
+/// stream name, is the token presented to the relay when it is a JWT.
+#[derive(Debug, PartialEq)]
+struct StreamRequest {
+    namespace_path: String,
+    token: Option<String>,
+}
+
+impl StreamRequest {
+    fn parse(app_name: &str, stream_key: &str) -> Self {
+        let (prefix, name) = stream_key.rsplit_once('/').unwrap_or(("", stream_key));
+        let namespace_path = if prefix.is_empty() {
+            app_name.to_string()
+        } else {
+            format!("{app_name}/{prefix}")
+        };
+        let token = decode_unverified_payload(name).map(|_| name.to_string());
+        Self {
+            namespace_path,
+            token,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use auth_token::sign_token;
+
+    use super::*;
+
+    #[test]
+    fn the_namespace_is_the_app_and_the_stream_key_without_its_name() {
+        // Act / Assert
+        assert_eq!(
+            StreamRequest::parse("anon/live/test", "stream"),
+            StreamRequest {
+                namespace_path: "anon/live/test".into(),
+                token: None,
+            }
+        );
+        assert_eq!(
+            StreamRequest::parse("anon", "live/test/stream").namespace_path,
+            "anon/live/test"
+        );
+    }
+
+    #[test]
+    fn a_stream_name_that_is_a_jwt_is_the_token() {
+        // Arrange
+        let token = sign_token(&serde_json::json!({ "appId": "temp-a" }), "s").unwrap();
+
+        // Act
+        let request = StreamRequest::parse("temp-a/live", &format!("test/{token}"));
+
+        // Assert
+        assert_eq!(request.namespace_path, "temp-a/live/test");
+        assert_eq!(request.token, Some(token));
     }
 }

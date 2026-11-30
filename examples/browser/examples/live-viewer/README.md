@@ -13,7 +13,7 @@ External ffmpeg/OBS routes publish anonymously to `anon/live/test` — select **
 | ffmpeg → local GStreamer ingest → cloud relay | `make gst-srt-publish GST_MOQT_URL=https://relay-1.moqt.research.skyway.io:443`, `make ffmpeg-srt-bbb-local`        | `https://relay-1.moqt.research.skyway.io:443` |
 | ffmpeg → local ingest → local relay           | `make relay`, `make gst-srt-publish` (or `make ingest-gateway`), `make ffmpeg-srt-bbb-local` (or `make ffmpeg-srt`) | `https://127.0.0.1:4433`                      |
 
-For OBS: SRT `srt://<host>:9000?mode=caller&streamid=anon/live/test` or RTMP `rtmp://<host>:1935/anon/live/test` (key `stream`), where `<host>` is `relay-1.moqt.research.skyway.io` or `localhost`. Override the viewer's default relay URL (`https://relay.moqt.research.skyway.io:443`) with `?moqtUrl=...`.
+For OBS: SRT `srt://<host>:9000?mode=caller&streamid=anon/live/test` or RTMP `rtmp://<host>:1935/anon/live/test` (key `stream`), where `<host>` is `relay-1.moqt.research.skyway.io` or `localhost`. In temporary mode the page's cloud ingest panel shows these with its temporary app's namespace and token (SRT stream ID `%23!::r=<namespace>,m=publish,s=<token>`, RTMP key `<token>`, ffmpeg `FFMPEG_SRT_STREAMID=...`), so the stream plays without selecting **Public**. Override the viewer's default relay URL (`https://relay.moqt.research.skyway.io:443`) with `?moqtUrl=...`.
 
 ## Controls
 

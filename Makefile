@@ -12,6 +12,8 @@ ONVIF_MOQT_URL ?= $(LOCAL_MOQT_URL)
 ONVIF_PUBLISH_NAMESPACE ?= anon/onvif/client
 ONVIF_SUBSCRIBE_NAMESPACE ?= anon/onvif/viewer
 ONVIF_AUTH_TOKEN ?=
+# With a temporary app's ONVIF_AUTH_TOKEN, the temporary-apps service that renews it.
+ONVIF_TEMPORARY_APPS_URL ?=
 RECORDER_MOQT_URL ?= $(LOCAL_MOQT_URL)
 RECORDER_NAMESPACE ?= anon/live/test
 RECORDER_STORE_URL ?= file://$(CURDIR)/recordings/store/
@@ -26,6 +28,8 @@ ONVIF_TLS_FLAGS = $(if $(filter $(LOCAL_RELAY_URLS),$(ONVIF_MOQT_URL)),--insecur
 RECORDER_TLS_FLAGS = $(if $(filter $(LOCAL_RELAY_URLS),$(RECORDER_MOQT_URL)),--insecure-skip-tls-verify)
 GST_TLS_PROPERTIES = $(if $(filter $(LOCAL_RELAY_URLS),$(GST_MOQT_URL)),insecure-skip-tls-verify=true)
 GST_SRT_ADDR ?= 0.0.0.0:9000
+# The ffmpeg-srt targets' stream ID: a namespace, or `%23!::r=<namespace>,m=publish,s=<token>` to publish with a token.
+FFMPEG_SRT_STREAMID ?= anon/live/test
 INGEST_GATEWAY_RTP_SDP ?= assets/rtp.sdp
 INGEST_GATEWAY_RTP_NAMESPACE ?= anon/live/test
 EGRESS_GATEWAY_NAMESPACE ?= anon/live/test
@@ -132,7 +136,7 @@ ffmpeg-srt:
 		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
 		-g 60 -sc_threshold 0 \
 		-c:a aac -ar 48000 -ac 2 \
-		-f mpegts "srt://localhost:9000?mode=caller&streamid=anon/live/test"
+		-f mpegts "srt://localhost:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
 
 # One RTP stream per output. The SDP FFmpeg writes names the ports, payload types and the AAC config, so the receiver needs it.
 ffmpeg-rtp:
@@ -163,7 +167,7 @@ ffmpeg-srt-bbb-local: $(BBB_FILE)
 		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
 		-g 60 -sc_threshold 0 \
 		-c:a aac -ar 48000 -ac 2 \
-		-f mpegts "srt://localhost:9000?mode=caller&streamid=anon/live/test"
+		-f mpegts "srt://localhost:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
 
 ffmpeg-srt-bbb-remote: $(BBB_FILE)
 	ffmpeg $(FFMPEG_REALTIME) -stream_loop -1 -i $(BBB_FILE) \
@@ -171,7 +175,7 @@ ffmpeg-srt-bbb-remote: $(BBB_FILE)
 		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
 		-g 60 -sc_threshold 0 \
 		-c:a aac -ar 48000 -ac 2 \
-		-f mpegts "srt://relay-1.moqt.research.skyway.io:9000?mode=caller&streamid=anon/live/test"
+		-f mpegts "srt://relay-1.moqt.research.skyway.io:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
 
 # ONVIF Bridges
 onvif:
@@ -188,6 +192,7 @@ onvif:
 		--publish-namespace $(ONVIF_PUBLISH_NAMESPACE) \
 		--command-namespace $(ONVIF_SUBSCRIBE_NAMESPACE) \
 		$(if $(ONVIF_AUTH_TOKEN),--auth-token $(ONVIF_AUTH_TOKEN)) \
+		$(if $(ONVIF_TEMPORARY_APPS_URL),--temporary-apps-url $(ONVIF_TEMPORARY_APPS_URL)) \
 		--video-track video \
 		--audio-track audio \
 		--command-track command \

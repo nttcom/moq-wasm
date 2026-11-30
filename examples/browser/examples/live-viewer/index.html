@@ -79,14 +79,18 @@
                   <h4>配信開始（ffmpeg / OBS）</h4>
                   <div class="setup-choice">
                     <h5>A. ffmpeg</h5>
-                    <pre><code>make ffmpeg-srt-bbb-remote</code></pre>
+                    <pre><code data-cloud-ingest="ffmpeg">make ffmpeg-srt-bbb-remote</code></pre>
                   </div>
                   <div class="setup-choice">
                     <h5>B. OBS（SRT URL）</h5>
-                    <pre><code>srt://relay-1.moqt.research.skyway.io:9000?mode=caller&amp;streamid=anon/live/test</code></pre>
+                    <pre><code data-cloud-ingest="srt">srt://relay-1.moqt.research.skyway.io:9000?mode=caller&amp;streamid=anon/live/test</code></pre>
                     <p class="hint">
-                      RTMP: <code>rtmp://relay-1.moqt.research.skyway.io:1935/anon/live/test</code> · キー
-                      <code>stream</code>
+                      RTMP:
+                      <code data-cloud-ingest="rtmp-server"
+                        >rtmp://relay-1.moqt.research.skyway.io:1935/anon/live/test</code
+                      >
+                      · キー
+                      <code data-cloud-ingest="rtmp-key">stream</code>
                     </p>
                   </div>
                 </li>
@@ -94,7 +98,7 @@
                   <h4>視聴</h4>
                   <p class="hint">
                     Relay <code>https://relay-1.moqt.research.skyway.io:443</code> · namespace
-                    <code>anon/live/test</code>
+                    <code data-cloud-ingest="namespace">anon/live/test</code>
                   </p>
                 </li>
               </ol>

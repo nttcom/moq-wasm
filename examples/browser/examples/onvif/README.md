@@ -15,6 +15,8 @@ make chrome
 
 Open `http://localhost:5173/moq-wasm/examples/onvif/`, pick the local relay, and click **Connect**.
 
+In temporary mode the cloud relay command carries the page's token and namespaces (`ONVIF_AUTH_TOKEN`, `ONVIF_TEMPORARY_APPS_URL`, `ONVIF_PUBLISH_NAMESPACE`, `ONVIF_SUBSCRIBE_NAMESPACE`); `ingest-gateway pull` renews the token at the temporary-apps service, so the camera keeps publishing under the page's app.
+
 ## Controls & Tracks
 
 - **Controller tab**: Press and hold the directional pad to send `continuous` pan/tilt commands (releasing sends `stop`), or click the center button to recenter.

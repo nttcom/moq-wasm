@@ -97,9 +97,11 @@ async fn publish(
     namespace: Vec<String>,
 ) -> Result<Option<(Bytes, rtp::Demuxer)>> {
     let label = namespace.join("/");
-    let (connection, _registration) = options.connect(format!("rtp {label}"));
-    let mut publisher =
-        IngestPublisher::new(Broadcast::new(connection, namespace), options.transcode);
+    let relay = options.connect(format!("rtp {label}"), None);
+    let mut publisher = IngestPublisher::new(
+        Broadcast::new(relay.connection.clone(), namespace),
+        options.transcode,
+    );
     let mut packets = 0_u64;
     let mut discontinuities = 0_u64;
     let mut restarted_sender = None;
