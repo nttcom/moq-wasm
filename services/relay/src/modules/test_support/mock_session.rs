@@ -83,6 +83,7 @@ pub(crate) struct RecordedControlMessages {
     namespace_subscriptions: Arc<Mutex<Vec<String>>>,
     refuses_namespace_subscriptions: Arc<std::sync::atomic::AtomicBool>,
     namespace_subscription_gate: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    ended_by_namespace_unsubscribe: Arc<Mutex<Vec<u64>>>,
     publishes: Arc<Mutex<Vec<SentPublish>>>,
     publish_dones: Arc<Mutex<Vec<(u64, PublishDoneCode)>>>,
 }
@@ -108,6 +109,7 @@ impl Default for RecordedControlMessages {
             namespace_subscriptions: Arc::default(),
             refuses_namespace_subscriptions: Arc::default(),
             namespace_subscription_gate: Arc::default(),
+            ended_by_namespace_unsubscribe: Arc::default(),
             publishes: Arc::default(),
             publish_dones: Arc::default(),
         }
@@ -229,6 +231,12 @@ impl RecordedControlMessages {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         *self.namespace_subscription_gate.lock().unwrap() = Some(gate.clone());
         gate
+    }
+
+    /// Makes the next UNSUBSCRIBE_NAMESPACE report it ended the
+    /// PUBLISH_NAMESPACEs of `request_ids`.
+    pub(crate) fn end_on_namespace_unsubscribe(&self, request_ids: &[u64]) {
+        *self.ended_by_namespace_unsubscribe.lock().unwrap() = request_ids.to_vec();
     }
 
     /// `subscribe <prefix>` or `unsubscribe <prefix>` per request, in order.
@@ -930,13 +938,15 @@ impl Subscriber for MockUpstreamSubscriber {
         Ok(())
     }
 
-    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<()> {
+    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<u64>> {
         self.recorded
             .namespace_subscriptions
             .lock()
             .unwrap()
             .push(format!("unsubscribe {namespace}"));
-        Ok(())
+        Ok(std::mem::take(
+            &mut *self.recorded.ended_by_namespace_unsubscribe.lock().unwrap(),
+        ))
     }
 
     async fn create_data_receiver(

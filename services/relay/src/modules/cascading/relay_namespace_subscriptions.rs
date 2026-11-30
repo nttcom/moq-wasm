@@ -19,7 +19,7 @@ pub(crate) struct RelayNamespaceSubscriptions {
 struct State {
     subscribed: HashSet<(SessionId, String)>,
     /// (session, Request ID) of PUBLISH_NAMESPACEs on replaced subscriptions;
-    /// their PUBLISH_NAMESPACE_DONE is ignored.
+    /// they and their PUBLISH_NAMESPACE_DONE are ignored.
     superseded: HashSet<(SessionId, u64)>,
     /// Per session, the subscriptions replaced by one not answered yet.
     replacing: HashMap<SessionId, Replacement>,
@@ -153,6 +153,10 @@ impl RelayNamespaceSubscriptions {
                 .into_iter()
                 .map(|request_id| (session_id, request_id)),
         );
+    }
+
+    pub(crate) fn is_superseded(&self, session_id: SessionId, request_id: u64) -> bool {
+        self.lock().superseded.contains(&(session_id, request_id))
     }
 
     pub(crate) fn take_superseded(&self, session_id: SessionId, request_id: u64) -> bool {

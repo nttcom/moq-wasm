@@ -554,7 +554,7 @@ impl Subscriber for Arc<PeerState> {
         unimplemented!("a scripted peer is a client; the relay subscribes namespaces at relays")
     }
 
-    async fn send_unsubscribe_namespace(&self, _namespace: String) -> anyhow::Result<()> {
+    async fn send_unsubscribe_namespace(&self, _namespace: String) -> anyhow::Result<Vec<u64>> {
         unimplemented!("a scripted peer is a client; the relay subscribes namespaces at relays")
     }
 
