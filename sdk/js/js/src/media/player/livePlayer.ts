@@ -88,7 +88,7 @@ export type LivePlayerOptions = {
   groupOrder?: 'ascending' | 'descending'
   /// Restrict playback to a single catalog source; otherwise every video and audio track is selectable.
   source?: LiveSource
-  /// Shared `AudioContext` for LOC audio, live and review (ignored for CMAF). The caller owns it, resumes it after a user gesture, and the player only disconnects its nodes (never suspends or closes it). Players in one `PlaybackGroup` must be given the same one or none.
+  /// Shared `AudioContext` for LOC audio, live and review (ignored for CMAF). The caller owns it, resumes it after a user gesture, and the player only disconnects its nodes (never suspends or closes it). Players in one `PlaybackGroup` must not be given different ones; one given none plays through the one the others were given.
   audioContext?: AudioContext
   /// Tolerance before ABR steps down on lag (`'low'` default; use `'high'` for screen shares). See `setLatencyTolerance`.
   latencyTolerance?: LatencyTolerance

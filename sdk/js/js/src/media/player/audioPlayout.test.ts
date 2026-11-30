@@ -143,7 +143,7 @@ test('a given context is left running and open when the playout pauses and close
 })
 
 test('a pause stops the sound on a given context and resumes it from where it stopped, then the chunks played meanwhile', () => {
-  // Arrange: a 100 ms chunk heard from 200 ms on, paused 10 ms into it, and a chunk played while paused
+  // Arrange: a 100 ms chunk started 160 ms on and heard from 200 ms, paused 10 ms after it started, and a chunk played while paused
   const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
   const playout = new AudioPlayout(
     () => undefined,

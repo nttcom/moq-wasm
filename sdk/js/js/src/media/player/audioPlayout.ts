@@ -83,7 +83,8 @@ type Held = {
 /// as drift.
 /// Pausing stops the scheduled sound and keeps it, and queues the chunks played
 /// meanwhile; resuming starts it again from where it stopped. The context runs
-/// on throughout, so a context shared with other sound can pause one playout.
+/// on throughout, so pausing one playout leaves other sound on a shared
+/// context playing.
 export class AudioPlayout {
   private output: Output | undefined
   private volume = 1
@@ -191,8 +192,8 @@ export class AudioPlayout {
     }
   }
 
-  /// The caller moves the clock the chunks are placed against by the pause
-  /// before resuming.
+  /// Before resuming, the caller shifts the clock the chunks are placed
+  /// against by the length of the pause.
   setPaused(paused: boolean): void {
     if (paused === (this.held !== undefined)) {
       return
