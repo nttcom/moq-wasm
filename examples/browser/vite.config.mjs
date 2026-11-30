@@ -14,14 +14,50 @@ const ACCESS_MODE_BEFORE_PAINT = `{
     hasToken ? 'temporary' : query.get('access') === 'public' ? 'public' : stored === 'temporary' || stored === 'public' ? stored : local ? 'public' : 'temporary'
 }`
 
-const accessModeBeforePaint = {
-  name: 'access-mode-before-paint',
-  transformIndexHtml: () => [{ tag: 'script', children: ACCESS_MODE_BEFORE_PAINT, injectTo: 'head-prepend' }]
+// Mirrors the language utils/i18n.ts reads from `<html lang>`. An English page stays hidden until its HTML
+// is parsed and swapped to English, which happens before the page's module scripts run.
+const LANG_BEFORE_PAINT = `{
+  const stored = localStorage.getItem('moqt.lang')
+  const lang = stored === 'ja' || stored === 'en' ? stored : navigator.language.startsWith('ja') ? 'ja' : 'en'
+  const root = document.documentElement
+  root.lang = lang
+  if (lang === 'en') {
+    root.style.visibility = 'hidden'
+    const localize = (element) => {
+      for (const { name, value } of Array.from(element.attributes)) {
+        if (name === 'data-en') {
+          const texts = Array.from(element.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE && node.data.trim())
+          if (texts.length === 0) {
+            element.append(value)
+          } else {
+            texts[0].data = value
+            texts.slice(1).forEach((node) => node.remove())
+          }
+        } else if (name.startsWith('data-en-')) {
+          element.setAttribute(name.slice('data-en-'.length), value)
+        }
+      }
+    }
+    document.addEventListener('readystatechange', () => {
+      if (document.readyState === 'interactive') {
+        document.querySelectorAll('*').forEach(localize)
+        root.style.visibility = ''
+      }
+    }, { once: true })
+  }
+}`
+
+const beforePaint = {
+  name: 'before-paint',
+  transformIndexHtml: () => [
+    { tag: 'script', children: ACCESS_MODE_BEFORE_PAINT, injectTo: 'head-prepend' },
+    { tag: 'script', children: LANG_BEFORE_PAINT, injectTo: 'head-prepend' }
+  ]
 }
 
 export default defineConfig({
   base: '/moq-wasm/',
-  plugins: [react(), accessModeBeforePaint],
+  plugins: [react(), beforePaint],
   resolve: {
     // The `source` export condition resolves `moq-wasm` to its TypeScript sources.
     conditions: ['source', ...defaultClientConditions]

@@ -30,6 +30,10 @@ make chrome         # Chrome trusting the local relay cert (make chrome:linux on
 | [`observability`](examples/observability/README.md)                                                                                                                                                                                                          | Live relay and Pub/Sub topology viewer (`services/observability`)              |
 | [`moq-chat-moderation`](examples/moq-chat-moderation/README.md), [`moq-camera-detection`](examples/moq-camera-detection/README.md), [`moq-ptz-tracking`](examples/moq-ptz-tracking/README.md), [`moq-ai-voice-agent`](examples/moq-ai-voice-agent/README.md) | Pipecat bot demos (see [`examples/python`](../python))                         |
 
+## Language
+
+The **EN / JP** switch in the top bar picks the page language (saved in `localStorage`; without a choice, Japanese browsers get Japanese and others English). Static HTML carries English in `data-en` / `data-en-<attribute>`, and script text uses `t(ja, en)` from [`utils/i18n.ts`](utils/i18n.ts). Playwright runs pin the `ja-JP` locale.
+
 ## Relay and authentication
 
 Use the tabs at the top right of the example list to pick an access mode (saved in `localStorage`):

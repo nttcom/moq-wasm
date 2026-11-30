@@ -341,6 +341,13 @@ body:not(:has(> .app-shell))::before {
   color: var(--text);
 }
 
+/* A narrow bar shows only the language not in use, which switches to it. */
+@media (max-width: 560px) {
+  .lang-switch button[aria-pressed='true'] {
+    display: none;
+  }
+}
+
 /* ---------- Badges and status ---------- */
 
 .badge {

@@ -29,6 +29,8 @@ export default defineConfig({
     baseURL,
     browserName: 'chromium',
     channel,
+    // The tests read the Japanese pages, which a browser without a stored choice gets only in this locale.
+    locale: 'ja-JP',
     headless: process.env.PLAYWRIGHT_HEADLESS !== 'false',
     ignoreHTTPSErrors: true,
     permissions: ['camera', 'microphone'],

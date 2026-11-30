@@ -10,6 +10,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.CONSOLE_E2E_BASE_URL,
     browserName: 'chromium',
+    // The tests read the Japanese pages, which a browser without a stored choice gets only in this locale.
+    locale: 'ja-JP',
     headless: process.env.PLAYWRIGHT_HEADLESS !== 'false',
     trace: 'retain-on-failure'
   }

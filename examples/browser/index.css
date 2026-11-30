@@ -154,9 +154,16 @@
   }
 }
 
-/* Below 360px the top bar has no room for the docs links beside the switches. */
-@media (max-width: 360px) {
+/* Below 480px the top bar has no room for the docs links beside the switches. */
+@media (max-width: 480px) {
   .docs-nav {
+    display: none;
+  }
+}
+
+/* The logo links to this page itself, so the narrowest bar keeps only the switches. */
+@media (max-width: 360px) {
+  .app-brand {
     display: none;
   }
 
