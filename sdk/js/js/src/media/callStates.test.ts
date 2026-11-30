@@ -50,6 +50,61 @@ test('the track is subscribed again until the gateway publishes it', async () =>
   await states.close()
 })
 
+test('a relay that waits for the gateway answers the SUBSCRIBE once the track is published', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const { updates, states } = following(fake)
+  await settle()
+  const heldBeforePublishing = fake.heldCount
+
+  // Act
+  fake.appear()
+  await settle()
+  fake.open('call')[0].deliver(0n, '{"state":"dialing"}')
+  await settle()
+
+  // Assert
+  expect(heldBeforePublishing).toBe(1)
+  expect(updates).toEqual([{ state: 'dialing', reason: undefined }])
+  await states.close()
+})
+
+test('a SUBSCRIBE whose rendezvous timed out is sent again at once', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const { states } = following(fake)
+  await settle()
+
+  // Act
+  fake.timeOutHeld()
+  await settle()
+
+  // Assert
+  expect(fake.heldCount).toBe(1)
+  await states.close()
+})
+
+test('a SUBSCRIBE the relay answers after close is unsubscribed', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const { states, run } = following(fake)
+  await settle()
+
+  // Act
+  await states.close()
+  fake.appear()
+  await run
+
+  // Assert
+  expect(fake.subscriptions.map((subscription) => subscription.closed)).toEqual([true])
+})
+
 test('a track that ends without ended ends the call with gateway', async () => {
   // Arrange
   const fake = new FakeTextTrackSession()

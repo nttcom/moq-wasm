@@ -98,6 +98,69 @@ test('a namespace nobody publishes is reported absent, then read once its publis
   expect(heard.catalogs).toEqual(['v1'])
 })
 
+test('a relay that waits for the publisher answers the catalog SUBSCRIBE once the publisher appears', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  const { listener, heard } = recordingListener()
+  catalog.listen(listener)
+  await catalog.start()
+  await settle()
+  const heldBeforeAppearing = fake.heldCount
+
+  // Act
+  fake.appear()
+  await settle()
+  fake.open('catalog')[0].deliver(1n, 'v1')
+  await settle()
+
+  // Assert: told absent by the first SUBSCRIBE, then held instead of retried after a pause
+  expect(heldBeforeAppearing).toBe(1)
+  expect(heard.absences).toEqual([undefined])
+  expect(heard.catalogs).toEqual(['v1'])
+})
+
+test('a catalog SUBSCRIBE whose rendezvous timed out is sent again at once', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  await settle()
+
+  // Act
+  fake.timeOutHeld()
+  await settle()
+
+  // Assert
+  expect(fake.heldCount).toBe(1)
+  await catalog.close()
+})
+
+test('a held SUBSCRIBE answered after close and a new start unsubscribes only itself', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  await settle()
+  await catalog.close()
+  await catalog.start()
+  await settle()
+
+  // Act
+  fake.appear()
+  await settle()
+
+  // Assert: both held SUBSCRIBEs were answered; the new start's stays
+  expect(fake.subscriptions).toHaveLength(2)
+  expect(fake.open('catalog')).toHaveLength(1)
+})
+
 test('a PUBLISH_DONE of the catalog reports the publisher absent with it and subscribes again', async () => {
   // Arrange
   const fake = new FakeTextTrackSession()
