@@ -47,7 +47,7 @@ export type CatalogSource = { name: string; label: string; video?: string; audio
 ///   A rendition `<name>_<rendition>` listed before its video, as when a
 ///   camera starts or a muted one comes back, joins the source `<name>` whose
 ///   media timeline `<name>_timeline` depends on it (draft-ietf-moq-msf-02
-///   §7.2), or else whose audio it names.
+///   §7.2), or else the source `<name>` its audio `<name>_audio` names.
 /// - An audio track `<name>_audio` belongs to the source `<name>`, `audio` to
 ///   `video`, and any other audio track to a source of its own name; an audio
 ///   altGroup joins the source one of its tracks belongs to by that rule, or
@@ -92,7 +92,6 @@ export function liveSource(source: CatalogSource): LiveSource {
   }
 }
 
-/// The source whose media timeline depends on the track `track`.
 function timelineSourceName(timelines: MediaCatalogTrack[], track: string): string | undefined {
   const timeline = timelines.find(({ name, depends }) => name.endsWith(TIMELINE_SUFFIX) && depends?.includes(track))
   return timeline?.name.slice(0, -TIMELINE_SUFFIX.length)

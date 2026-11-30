@@ -121,7 +121,7 @@ test('a rendition listed before its video joins the source its audio names', () 
 })
 
 test('a rendition listed before its video and audio joins the source whose media timeline depends on it', () => {
-  // Arrange: a starting camera lists its rendition before its video and its audio
+  // Arrange
   const video = [track('camera_low')]
   const timelines = [{ ...track('camera_timeline'), depends: ['camera_low'] }]
 
