@@ -1,15 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { type ClockFollower, ReviewClock } from './reviewClock'
+import { ReviewClock } from './reviewClock'
 import { type FakeAudioContext, FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 
 const CAPTURE_MICROS = 1_759_924_100_000_000
 const PAUSE_MS = 3_000
 
 let environment: FakeMediaEnvironment
-
-function idleFollower(): ClockFollower {
-  return { followPause: () => {}, followStart: () => {} }
-}
 
 test.beforeEach(() => {
   environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
@@ -28,8 +24,7 @@ test('resuming a paused clock moves the times it gives, and the frames its follo
       if (!paused) {
         resumedAfterMs.push(pausedForMs)
       }
-    },
-    followStart: () => {}
+    }
   })
   clock.anchor(CAPTURE_MICROS, false)
   const dueMs = clock.dueAt(CAPTURE_MICROS)
@@ -62,8 +57,8 @@ test('the position starts at the anchor before the first frame is due, and stand
 
 test('only the first follower to report drift since the anchor moves the clock, until it stops following', () => {
   // Arrange
-  const first = idleFollower()
-  const second = idleFollower()
+  const first = { followPause: () => {} }
+  const second = { followPause: () => {} }
   const clock = new ReviewClock()
   clock.follow(first)
   clock.follow(second)
@@ -96,59 +91,4 @@ test('a clock given the page context plays through it at any rate and leaves it 
   // Assert
   expect(context).toBe(pageContext)
   expect(pageContext.lifecycleCalls).toEqual([])
-})
-
-test('a held clock stays at its anchor until the last holder releases it, then falls due the lead after', () => {
-  // Arrange
-  const startedBy: number[] = []
-  const first = { ...idleFollower(), followStart: (shiftedMs: number) => startedBy.push(shiftedMs) }
-  const second = idleFollower()
-  const clock = new ReviewClock()
-  clock.follow(first)
-  clock.follow(second)
-  clock.anchor(CAPTURE_MICROS, false)
-  const held = [clock.hold(first), clock.hold(second)]
-
-  // Act
-  environment.advanceTo(environment.nowMs + 1_000)
-  clock.release(first)
-  const dueWhileSecondHolds = clock.dueAt(CAPTURE_MICROS)
-  environment.advanceTo(environment.nowMs + 500)
-  clock.release(second)
-
-  // Assert: the anchor was due 150 ms after it was set, 1.5 s before the last release
-  expect(held).toEqual([true, true])
-  expect(dueWhileSecondHolds).toBeLessThan(environment.nowMs)
-  expect(clock.dueAt(CAPTURE_MICROS)).toBe(environment.nowMs + 150)
-  expect(startedBy).toEqual([1_500])
-  expect(clock.held).toBe(false)
-})
-
-test('a clock that is running or paused cannot be held', () => {
-  // Arrange
-  const follower = idleFollower()
-  const running = new ReviewClock()
-  running.anchor(CAPTURE_MICROS, false)
-  environment.advanceTo(environment.nowMs + 150)
-  const paused = new ReviewClock()
-  paused.anchor(CAPTURE_MICROS, true)
-
-  // Act / Assert
-  expect([running.hold(follower), paused.hold(follower)]).toEqual([false, false])
-})
-
-test('a holder that stops following releases the clock', () => {
-  // Arrange
-  const follower = idleFollower()
-  const clock = new ReviewClock()
-  clock.follow(follower)
-  clock.anchor(CAPTURE_MICROS, false)
-  clock.hold(follower)
-  environment.advanceTo(environment.nowMs + 1_000)
-
-  // Act
-  clock.unfollow(follower)
-
-  // Assert
-  expect(clock.dueAt(CAPTURE_MICROS)).toBe(environment.nowMs + 150)
 })

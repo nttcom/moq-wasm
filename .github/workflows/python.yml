@@ -68,7 +68,50 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      pytest: ${{ steps.filter.outputs.pytest }}
+    steps:
+      - name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List changed files
+        id: changed
+        uses: ./.github/actions/list-changed-files
+
+      - name: Detect changed Python inputs
+        id: filter
+        shell: bash
+        env:
+          DIFF_BASE: ${{ steps.changed.outputs.base }}
+        run: |
+          set -euo pipefail
+
+          pytest=false
+          # on.paths except Cargo.lock, which is checked below.
+          while IFS= read -r path; do
+            case "$path" in
+              *.md) ;;
+              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/system-one-server/*|examples/python/haas-asr-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry-report/*|crates/telemetry/*|services/relay/*|services/vts/*|crates/auth-token/*|crates/telemetry-otlp/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
+            esac
+          done < changed-files.txt
+
+          # Cargo.lock selects the tests only when it changes a package the bindings or the servers they start depend on.
+          if [[ "$pytest" == "false" ]] && grep -qx Cargo.lock changed-files.txt; then
+            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" python relay vts auth-token)"
+            if [[ -n "$hits" ]]; then pytest=true; fi
+          fi
+
+          echo "pytest=$pytest" >> "$GITHUB_OUTPUT"
+
   pytest:
+    needs: changes
+    if: needs.changes.outputs.pytest == 'true'
     strategy:
       fail-fast: false
       matrix:

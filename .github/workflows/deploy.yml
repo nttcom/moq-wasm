@@ -42,7 +42,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.filter.outputs.build }}
+    steps:
+      - name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List changed files
+        id: changed
+        uses: ./.github/actions/list-changed-files
+
+      - name: Detect changed site inputs
+        id: filter
+        shell: bash
+        env:
+          DIFF_BASE: ${{ steps.changed.outputs.base }}
+        run: |
+          set -euo pipefail
+
+          build=false
+          # on.paths except Cargo.lock, which is checked below.
+          while IFS= read -r path; do
+            case "$path" in
+              sdk/js/js/README.md|sdk/python/README.md|sdk/rust/README.md) build=true ;;
+              *.md|examples/browser/tests/*|sdk/gstreamer/*|sdk/python/tests/*|sdk/js/js/src/*.test.ts) ;;
+              .github/workflows/deploy.yml|.github/actions/setup-wasm-pack/*|examples/browser/*|sdk/*|crates/auth-token/*|crates/broadcast/*|crates/mediapack/*|crates/moqt/*|crates/msf/*|crates/robotics/*|crates/telemetry/*|crates/telemetry-report/*|package.json|package-lock.json|Cargo.toml|rust-toolchain|.cargo/config.toml) build=true ;;
+            esac
+          done < changed-files.txt
+
+          # Cargo.lock selects the build only when it changes a package the three SDKs depend on.
+          if [[ "$build" == "false" ]] && grep -qx Cargo.lock changed-files.txt; then
+            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" wasm python moq-wasm)"
+            if [[ -n "$hits" ]]; then build=true; fi
+          fi
+
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
