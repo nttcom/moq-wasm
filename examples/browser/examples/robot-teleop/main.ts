@@ -1,4 +1,4 @@
-import { MoqSession, type MoqSubscription, type TrackWriter } from 'moq-wasm'
+import { MoqSession, type MoqSubscription, RequestError, RequestErrorCode, type TrackWriter } from 'moq-wasm'
 import { createBroadcast } from 'moq-wasm/media'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
@@ -19,6 +19,8 @@ const MAX_ACTION_AGE_MS = 300
 /// accepts the action.
 const CHUNK_ENTRIES = Math.ceil(MAX_ACTION_AGE_MS / SEND_INTERVAL_MS)
 const RESUBSCRIBE_DELAY_MS = 1_000
+/// How long the relay holds a SUBSCRIBE for the robot to connect (draft-18 RENDEZVOUS_TIMEOUT; the relay caps it).
+const ROBOT_RENDEZVOUS_MS = 10_000
 const ACTION_EVENT_TYPE = 'io.skyway.research.moqt.robotics.action.v1'
 
 const urlInput = element<HTMLInputElement>('url')
@@ -97,13 +99,18 @@ async function follow(
     try {
       subscription = await session.subscribeCurrentGroup(namespace, track, {
         priority: track === 'state' ? STATE_PRIORITY : CONTROL_PRIORITY,
-        deliveryTimeoutMs: MAX_ACTION_AGE_MS
+        deliveryTimeoutMs: MAX_ACTION_AGE_MS,
+        rendezvousTimeoutMs: ROBOT_RENDEZVOUS_MS
       })
       for await (const object of subscription) {
         onObject(object.objectPayload)
       }
-    } catch {
-      // The robot has not published the track yet.
+    } catch (error) {
+      // The relay waited for the robot until the rendezvous timeout: ask again at once.
+      if (!subscription && error instanceof RequestError && error.errorCode === RequestErrorCode.Timeout) {
+        continue
+      }
+      // TRACK_DOES_NOT_EXIST or a failed read: wait before asking again.
     }
     await subscription?.close()
     await new Promise((resolve) => setTimeout(resolve, RESUBSCRIBE_DELAY_MS))
