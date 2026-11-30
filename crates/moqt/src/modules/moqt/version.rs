@@ -1101,6 +1101,29 @@ impl ControlChannel {
             result => result,
         }
     }
+
+    /// `notify_end` for UNSUBSCRIBE_NAMESPACE that also returns the Request
+    /// IDs it ended (`Subscriber::unsubscribe_namespace`); empty on draft-14.
+    pub(crate) async fn unsubscribe_namespace(
+        &self,
+        track_namespace_prefix: Vec<String>,
+        interest: NamespaceInterest,
+    ) -> Result<Vec<RequestId>, TransportSendError> {
+        match self {
+            Self::Draft14(_) => self
+                .notify_end(Notification::UnsubscribeNamespace {
+                    track_namespace_prefix,
+                    interest,
+                })
+                .await
+                .map(|()| Vec::new()),
+            Self::Draft18(channel) => {
+                channel
+                    .unsubscribe_namespace(track_namespace_prefix, interest)
+                    .await
+            }
+        }
+    }
 }
 
 /// The receiving half of a control channel, consumed when the session starts.

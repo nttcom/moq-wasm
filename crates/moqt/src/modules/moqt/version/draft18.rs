@@ -36,6 +36,7 @@ use crate::{
                 enums::{RequestId, ResponseMessage},
                 error_codes::DataStreamResetCode,
                 handler::publish_done_handler::PublishDoneHandler,
+                namespace_interest::NamespaceInterest,
             },
             data_plane::stream::stream_sender::StreamSender,
             domains::{connection::Connection, session_context::SessionContext},
@@ -143,6 +144,8 @@ struct RequestStream {
     /// out for on it. No PUBLISH for them follows while the stream lives
     /// (§6.1), whatever prefix it moves to (§10.9.2).
     blocked_tracks: HashSet<(Vec<String>, String)>,
+    /// For a SUBSCRIBE_NAMESPACE this side sent: the namespaces it announced.
+    announced: Arc<AnnouncedNamespaces>,
     /// For a request the peer sent: whether this side's first response went
     /// out. No PUBLISH_BLOCKED precedes a SUBSCRIBE_TRACKS' REQUEST_OK
     /// (§6.1), and `cancel_incoming` keeps the response from being reset.
@@ -160,8 +163,83 @@ impl RequestStream {
             held_namespaces: None,
             update_waiters: Arc::default(),
             blocked_tracks: HashSet::new(),
+            announced: Arc::default(),
             accepted: false,
         }
+    }
+}
+
+/// The namespaces a SUBSCRIBE_NAMESPACE this side sent announced and no
+/// NAMESPACE_DONE withdrew, with the Request ID each reached the application
+/// under. Each change raises its event under the lock, so once the request
+/// ended, the PUBLISH_NAMESPACE_DONEs its end raises are exactly for the
+/// Request IDs `end` returned.
+#[derive(Debug, Default)]
+pub(super) struct AnnouncedNamespaces(std::sync::Mutex<Announced>);
+
+#[derive(Debug, Default)]
+struct Announced {
+    namespaces: HashMap<Vec<String>, RequestId>,
+    ended: bool,
+}
+
+impl AnnouncedNamespaces {
+    /// Records `namespace` under the Request ID `announce` raises it with,
+    /// unless it is recorded already. Returns `false` once the request ended.
+    pub(super) fn announce(
+        &self,
+        namespace: Vec<String>,
+        announce: impl FnOnce() -> RequestId,
+    ) -> bool {
+        let mut announced = self.lock();
+        if announced.ended {
+            return false;
+        }
+        announced
+            .namespaces
+            .entry(namespace)
+            .or_insert_with(announce);
+        true
+    }
+
+    /// Forgets `namespace` and passes its Request ID to `withdraw`. Returns
+    /// `None` once the request ended, and `Some(false)` when `namespace` was
+    /// not announced.
+    pub(super) fn withdraw(
+        &self,
+        namespace: &[String],
+        withdraw: impl FnOnce(RequestId),
+    ) -> Option<bool> {
+        let mut announced = self.lock();
+        if announced.ended {
+            return None;
+        }
+        let request_id = announced.namespaces.remove(namespace);
+        request_id.map(withdraw);
+        Some(request_id.is_some())
+    }
+
+    /// Ends the request and returns the Request IDs of the namespaces it
+    /// still announces, which `withdraw_all` withdraws.
+    fn end(&self) -> Vec<RequestId> {
+        let mut announced = self.lock();
+        announced.ended = true;
+        announced.namespaces.values().copied().collect()
+    }
+
+    /// Also ends the request.
+    pub(super) fn withdraw_all(&self, mut withdraw: impl FnMut(Vec<String>, RequestId)) {
+        let mut announced = self.lock();
+        announced.ended = true;
+        for (namespace, request_id) in announced.namespaces.drain() {
+            withdraw(namespace, request_id);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Announced> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -1085,6 +1163,42 @@ impl ControlChannel {
         }
     }
 
+    /// Returns the Request IDs of the namespaces the withdrawn subscriptions
+    /// still announced; each gets a PUBLISH_NAMESPACE_DONE event and no other
+    /// (§10.18).
+    pub(super) async fn unsubscribe_namespace(
+        &self,
+        track_namespace_prefix: Vec<String>,
+        interest: NamespaceInterest,
+    ) -> Result<Vec<RequestId>, TransportSendError> {
+        let mut kinds = Vec::new();
+        if interest.includes_namespaces() {
+            kinds.push(RequestStreamKind::SubscribeNamespace(
+                track_namespace_prefix.clone(),
+            ));
+        }
+        if interest.includes_tracks() {
+            kinds.push(RequestStreamKind::SubscribeTracks(track_namespace_prefix));
+        }
+        let streams: Vec<RequestStream> = {
+            let mut requests = self.requests();
+            kinds
+                .iter()
+                .filter_map(|kind| Self::take_by_kind(&mut requests.outgoing, kind))
+                .collect()
+        };
+        let mut ended = Vec::new();
+        for stream in streams {
+            ended.extend(stream.announced.end());
+            match cancel(Some(stream)).await {
+                // The lost connection ended the request already.
+                Ok(()) | Err(TransportSendError::ConnectionLost { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(ended)
+    }
+
     pub(super) async fn notify(
         &self,
         notification: Notification,
@@ -1180,28 +1294,10 @@ impl ControlChannel {
             Notification::UnsubscribeNamespace {
                 track_namespace_prefix,
                 interest,
-            } => {
-                let mut kinds = Vec::new();
-                if interest.includes_namespaces() {
-                    kinds.push(RequestStreamKind::SubscribeNamespace(
-                        track_namespace_prefix.clone(),
-                    ));
-                }
-                if interest.includes_tracks() {
-                    kinds.push(RequestStreamKind::SubscribeTracks(track_namespace_prefix));
-                }
-                let streams: Vec<RequestStream> = {
-                    let mut requests = self.requests();
-                    kinds
-                        .iter()
-                        .filter_map(|kind| Self::take_by_kind(&mut requests.outgoing, kind))
-                        .collect()
-                };
-                for stream in streams {
-                    cancel(Some(stream)).await?;
-                }
-                Ok(())
-            }
+            } => self
+                .unsubscribe_namespace(track_namespace_prefix, interest)
+                .await
+                .map(drop),
             Notification::GoAway(go_away) => {
                 let message = messages::encode_go_away(&messages::GoAwayMessage {
                     new_session_uri: go_away.new_session_uri,
@@ -3215,6 +3311,65 @@ mod tests {
             panic!("expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
         };
         assert_eq!(withdrawn.request_id, Some(announced[0]));
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_namespace_reports_exactly_the_announcements_whose_done_it_raises() {
+        // Arrange: live/late may reach the client before or after it unsubscribes
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-unsubscribe-namespace-ended", "moqt").await;
+        let subscriber = client.subscriber();
+        let request = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+        let publisher = server.publisher();
+        publisher
+            .publish_namespace("live/room".into())
+            .await
+            .unwrap();
+        let SessionEvent::PublishNamespace(room) = next_event(&client).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        publisher
+            .publish_namespace("live/late".into())
+            .await
+            .unwrap();
+
+        // Act
+        let ended = client
+            .subscriber()
+            .unsubscribe_namespace("live".into())
+            .await
+            .unwrap();
+        let mut announced = vec![room.request_id()];
+        let mut withdrawn = Vec::new();
+        while let Ok(event) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), next_event(&client)).await
+        {
+            match event {
+                SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
+                SessionEvent::PublishNamespaceDone(done) => {
+                    withdrawn.push(done.request_id.unwrap())
+                }
+                event => panic!("unexpected event {event:?}"),
+            }
+        }
+
+        // Assert: every namespace announced is withdrawn once, under a reported Request ID
+        let sorted = |mut ids: Vec<u64>| {
+            ids.sort_unstable();
+            ids
+        };
+        assert!(ended.contains(&room.request_id()));
+        assert_eq!(sorted(ended.clone()), sorted(announced));
+        assert_eq!(sorted(ended), sorted(withdrawn));
     }
 
     #[tokio::test]
@@ -5823,9 +5978,100 @@ mod tests {
     }
 
     mod properties {
+        use std::collections::HashMap;
+
         use proptest::{collection::vec, prelude::*};
 
-        use super::super::ServedFetch;
+        use super::super::{AnnouncedNamespaces, ServedFetch};
+
+        /// What a SUBSCRIBE_NAMESPACE stream hears or does, on one of three
+        /// namespaces.
+        #[derive(Debug, Clone, Copy)]
+        enum NamespaceOp {
+            Namespace(u8),
+            NamespaceDone(u8),
+            /// This side unsubscribes.
+            End,
+            /// The stream ends.
+            WithdrawAll,
+        }
+
+        fn namespace_ops() -> impl Strategy<Value = Vec<NamespaceOp>> {
+            let op = prop_oneof![
+                3 => (0..3u8).prop_map(NamespaceOp::Namespace),
+                2 => (0..3u8).prop_map(NamespaceOp::NamespaceDone),
+                1 => Just(NamespaceOp::End),
+                1 => Just(NamespaceOp::WithdrawAll),
+            ];
+            vec(op, 0..16)
+        }
+
+        proptest! {
+            /// `AnnouncedNamespaces` raises events like a map of announced
+            /// namespaces until the request ends; afterwards it raises none,
+            /// and withdrawing them all raises a withdrawal for exactly the
+            /// Request IDs `end` reported.
+            #[test]
+            fn after_the_end_only_the_reported_namespaces_are_withdrawn(ops in namespace_ops()) {
+                // Arrange
+                let announced = AnnouncedNamespaces::default();
+                let mut model: HashMap<Vec<String>, u64> = HashMap::new();
+                let (mut ended, mut next_request_id) = (false, 0);
+                let mut reported: Option<Vec<u64>> = None;
+
+                for op in ops {
+                    let mut raised = Vec::new();
+
+                    // Act
+                    match op {
+                        NamespaceOp::Namespace(n) => {
+                            let namespace = vec![n.to_string()];
+                            let accepted = announced.announce(namespace.clone(), || {
+                                next_request_id += 1;
+                                raised.push(next_request_id);
+                                next_request_id
+                            });
+                            // Assert
+                            prop_assert_eq!(accepted, !ended);
+                            if !ended && !model.contains_key(&namespace) {
+                                model.insert(namespace, next_request_id);
+                            }
+                        }
+                        NamespaceOp::NamespaceDone(n) => {
+                            let namespace = vec![n.to_string()];
+                            let withdrawn = announced.withdraw(&namespace, |request_id| raised.push(request_id));
+                            // Assert
+                            let expected = (!ended).then(|| model.remove(&namespace));
+                            prop_assert_eq!(withdrawn, expected.map(|id| id.is_some()));
+                            prop_assert_eq!(&raised, &expected.flatten().into_iter().collect::<Vec<_>>());
+                        }
+                        NamespaceOp::End => {
+                            let mut ids = announced.end();
+                            ids.sort_unstable();
+                            reported.get_or_insert(ids);
+                            ended = true;
+                        }
+                        NamespaceOp::WithdrawAll => {
+                            announced.withdraw_all(|_, request_id| raised.push(request_id));
+                            raised.sort_unstable();
+                            // Assert
+                            let mut expected: Vec<u64> = model.drain().map(|(_, id)| id).collect();
+                            expected.sort_unstable();
+                            prop_assert_eq!(&raised, &expected);
+                            if let Some(reported) = reported.take() {
+                                prop_assert_eq!(&raised, &reported);
+                            }
+                            reported = Some(Vec::new());
+                            ended = true;
+                        }
+                    }
+                    // Assert: no announcement once ended
+                    if ended {
+                        prop_assert!(matches!(op, NamespaceOp::WithdrawAll) || raised.is_empty());
+                    }
+                }
+            }
+        }
 
         /// Steps of serving a FETCH; `Attach` carries a stand-in for the
         /// response stream.

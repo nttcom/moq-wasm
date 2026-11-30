@@ -5,17 +5,14 @@
 //! becomes the cancellation message draft-14 would have sent.
 
 use crate::modules::moqt::domains::join_namespace;
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    sync::{Arc, Weak},
-};
+use std::sync::{Arc, Weak};
 
 use futures::{FutureExt, StreamExt, future::select, stream::FuturesOrdered};
 use tokio::sync::oneshot;
 use tracing::{Instrument, Span};
 
 use super::{
-    ControlChannel, RequestStream, RequestStreamKind, Scope, is_success,
+    AnnouncedNamespaces, ControlChannel, RequestStream, RequestStreamKind, Scope, is_success,
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{self, Message, has_mandatory_track_property},
     parameters::Parameter,
@@ -1043,6 +1040,7 @@ impl OutgoingRequestTask {
             kind,
             sender,
             reader_stop,
+            announced,
             ..
         } = stream;
         // The first message answers this side's request and raises no event.
@@ -1118,9 +1116,6 @@ impl OutgoingRequestTask {
             // the receiver and accepted.
             let _ = released.await;
         }
-        // Namespaces a SUBSCRIBE_NAMESPACE stream announced and not withdrawn,
-        // with the Request ID each was announced under.
-        let mut namespaces: HashMap<Vec<String>, RequestId> = HashMap::new();
         let mut update_answers = UpdateAnswers::default();
         loop {
             let received = tokio::select! {
@@ -1138,7 +1133,7 @@ impl OutgoingRequestTask {
                 return;
             };
             let Some(received) = received else {
-                Self::withdraw_namespaces(&context, namespaces);
+                Self::withdraw_namespaces(&context, &announced);
                 return;
             };
             match received {
@@ -1201,9 +1196,10 @@ impl OutgoingRequestTask {
                         return;
                     };
                     let namespace = [prefix.as_slice(), suffix.as_slice()].concat();
-                    if let Entry::Vacant(entry) = namespaces.entry(namespace.clone()) {
-                        entry.insert(Self::namespace_announced(&context, namespace));
-                    }
+                    // Raises no event once this side ended the request.
+                    announced.announce(namespace.clone(), || {
+                        Self::namespace_announced(&context, namespace)
+                    });
                 }
                 Ok(Some(Message::NamespaceDone(suffix))) => {
                     let RequestStreamKind::SubscribeNamespace(prefix) = &kind else {
@@ -1211,12 +1207,14 @@ impl OutgoingRequestTask {
                         return;
                     };
                     let namespace = [prefix.as_slice(), suffix.as_slice()].concat();
+                    let withdrawn = announced.withdraw(&namespace, |request_id| {
+                        Self::namespace_withdrawn(&context, namespace.clone(), request_id)
+                    });
                     // §10.18: NAMESPACE_DONE must follow its NAMESPACE.
-                    let Some(announced_request_id) = namespaces.remove(&namespace) else {
+                    if withdrawn == Some(false) {
                         close_on_violation(&context, "NAMESPACE_DONE before its NAMESPACE");
                         return;
-                    };
-                    Self::namespace_withdrawn(&context, namespace, announced_request_id);
+                    }
                 }
                 // The request ends at its first GOAWAY; a second is never read.
                 Ok(Some(Message::GoAway(go_away))) => {
@@ -1228,7 +1226,7 @@ impl OutgoingRequestTask {
                         new_session_uri = go_away.new_session_uri,
                         "GOAWAY on a request stream; ending the request"
                     );
-                    Self::withdraw_namespaces(&context, namespaces);
+                    Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::GoAway).await;
                     return;
                 }
@@ -1248,7 +1246,7 @@ impl OutgoingRequestTask {
                 }
                 Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
                 Ok(None) | Err(StreamReceiveError::Closed(_)) => {
-                    Self::withdraw_namespaces(&context, namespaces);
+                    Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
                     return;
                 }
@@ -1286,10 +1284,10 @@ impl OutgoingRequestTask {
 
     /// §10.18: the end of a SUBSCRIBE_NAMESPACE request withdraws every
     /// namespace it announced.
-    fn withdraw_namespaces(scope: &Scope, namespaces: HashMap<Vec<String>, RequestId>) {
-        for (namespace, request_id) in namespaces {
-            Self::namespace_withdrawn(scope, namespace, request_id);
-        }
+    fn withdraw_namespaces(scope: &Scope, announced: &AnnouncedNamespaces) {
+        announced.withdraw_all(|namespace, request_id| {
+            Self::namespace_withdrawn(scope, namespace, request_id)
+        });
     }
 
     fn namespace_withdrawn(scope: &Scope, namespace: Vec<String>, request_id: RequestId) {
