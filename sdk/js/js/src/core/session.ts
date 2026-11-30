@@ -95,6 +95,8 @@ export type MoqSubscribeOptions = {
   priority?: number
   /// `DELIVERY TIMEOUT` in ms (draft-14 §9.2.1.2): measured from relay receipt; on expiry the relay resets that subgroup stream and skips its remaining objects (omitted disables timeout-based resets).
   deliveryTimeoutMs?: number
+  /// `RENDEZVOUS_TIMEOUT` in ms (draft-18 §10.2.6): the relay holds the `SUBSCRIBE` this long for a publisher to appear (capped by the relay) and rejects it with `RequestErrorCode.Timeout` if none does. Omitted, or on draft-14, a track without a publisher is rejected at once with `TrackDoesNotExist`.
+  rendezvousTimeoutMs?: number
   /// Group Order (draft-14 §7, default `'ascending'`; immutable after `SUBSCRIBE`). `'ascending'` sends older groups first (delay grows on congestion); `'descending'` sends newest first (older groups arrive late or drop with `deliveryTimeoutMs`).
   groupOrder?: 'ascending' | 'descending'
 }
@@ -198,6 +200,7 @@ export class MoqSession {
         options.forward,
         options.priority,
         options.deliveryTimeoutMs,
+        options.rendezvousTimeoutMs,
         options.groupOrder
       )
     )
@@ -217,6 +220,7 @@ export class MoqSession {
         track,
         options.priority,
         options.deliveryTimeoutMs,
+        options.rendezvousTimeoutMs,
         options.groupOrder
       )
     )
@@ -238,6 +242,7 @@ export class MoqSession {
         newGroupAfter,
         options.priority,
         options.deliveryTimeoutMs,
+        options.rendezvousTimeoutMs,
         options.groupOrder
       )
     )

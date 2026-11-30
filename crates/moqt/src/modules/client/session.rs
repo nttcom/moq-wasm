@@ -79,6 +79,9 @@ impl Default for SubscribeOptions {
 pub struct GroupStartOptions {
     pub priority: u8,
     pub delivery_timeout: Option<Duration>,
+    /// As `SubscribeOptions::rendezvous_timeout`;
+    /// `TrackWatch::accept_current_group` ignores it.
+    pub rendezvous_timeout: Option<Duration>,
     pub group_order: GroupOrder,
 }
 
@@ -88,6 +91,7 @@ impl Default for GroupStartOptions {
         Self {
             priority: defaults.priority,
             delivery_timeout: defaults.delivery_timeout,
+            rendezvous_timeout: defaults.rendezvous_timeout,
             group_order: defaults.group_order,
         }
     }
@@ -99,6 +103,9 @@ impl GroupStartOptions {
             subscriber_priority: self.priority,
             delivery_timeout: self
                 .delivery_timeout
+                .map(|timeout| timeout.as_millis() as u64),
+            rendezvous_timeout: self
+                .rendezvous_timeout
                 .map(|timeout| timeout.as_millis() as u64),
             group_order: self.group_order,
             ..SubscribeOption::default()
@@ -204,12 +211,10 @@ impl Session {
         let option = SubscribeOption {
             filter_type: options.filter,
             forward: options.forward,
-            rendezvous_timeout: options
-                .rendezvous_timeout
-                .map(|timeout| timeout.as_millis() as u64),
             ..GroupStartOptions {
                 priority: options.priority,
                 delivery_timeout: options.delivery_timeout,
+                rendezvous_timeout: options.rendezvous_timeout,
                 group_order: options.group_order,
             }
             .subscribe_option()
@@ -547,6 +552,21 @@ mod tests {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
 
     fn assert_send<T: Send>(_: T) {}
+
+    #[test]
+    fn group_start_options_send_the_rendezvous_timeout_in_milliseconds() {
+        // Arrange
+        let options = GroupStartOptions {
+            rendezvous_timeout: Some(Duration::from_secs(5)),
+            ..GroupStartOptions::default()
+        };
+
+        // Act
+        let option = options.subscribe_option();
+
+        // Assert
+        assert_eq!(option.rendezvous_timeout, Some(5_000));
+    }
 
     #[tokio::test]
     async fn done_resolves_to_the_publish_done_that_ends_the_track() {

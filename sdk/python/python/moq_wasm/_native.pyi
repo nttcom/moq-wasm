@@ -60,6 +60,7 @@ class Session:
         forward: bool = True,
         priority: int | None = None,
         delivery_timeout: float | None = None,
+        rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
     ) -> asyncio.Future[Subscription]:
         """Send `SUBSCRIBE` (`largest_object`: after largest object; `next_group_start`: next group).
@@ -67,6 +68,9 @@ class Session:
         - `forward=False`: relay withholds objects until `set_forward(True)`.
         - `priority`: subscriber priority (default 128; lower goes first).
         - `delivery_timeout`: seconds from relay receipt before the relay resets the subgroup stream and skips its remaining objects.
+        - `rendezvous_timeout`: seconds the relay holds the `SUBSCRIBE` for a publisher to appear (draft-18 `RENDEZVOUS_TIMEOUT`,
+          capped by the relay) before rejecting it with `RequestErrorCode.TIMEOUT`. `None`, or on draft-14, rejects a track
+          without a publisher at once with `TRACK_DOES_NOT_EXIST`.
 
         Raises `ValueError` for unknown `filter` or `group_order`.
         """
@@ -78,6 +82,7 @@ class Session:
         *,
         priority: int | None = None,
         delivery_timeout: float | None = None,
+        rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
     ) -> asyncio.Future[Subscription]:
         """Subscribe from group start: joins the current group via joining `FETCH`, or sends `NEW_GROUP_REQUEST`
@@ -97,6 +102,7 @@ class Session:
         *,
         priority: int | None = None,
         delivery_timeout: float | None = None,
+        rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
     ) -> asyncio.Future[Subscription]:
         """Deliver the relay's current group via joining `FETCH`, then continue live. Options match `subscribe`."""

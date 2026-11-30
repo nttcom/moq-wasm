@@ -425,6 +425,7 @@ class Session:
         forward: bool = True,
         priority: int | None = None,
         delivery_timeout: float | None = None,
+        rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
     ) -> Subscription:
         """SUBSCRIBE (`_native.Session.subscribe`): by default only the objects published after
@@ -440,6 +441,7 @@ class Session:
                 forward=forward,
                 priority=priority,
                 delivery_timeout=delivery_timeout,
+                rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
             ),
         )
@@ -452,6 +454,7 @@ class Session:
         *,
         priority: int | None = None,
         delivery_timeout: float | None = None,
+        rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
     ) -> Subscription:
         """Subscribes from the first object of a group (`_native.Session.subscribe_group_start`);
@@ -466,6 +469,7 @@ class Session:
                 new_group_after,
                 priority=priority,
                 delivery_timeout=delivery_timeout,
+                rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
             ),
             joining=True,
@@ -488,6 +492,7 @@ class Session:
         *,
         priority: int | None = None,
         delivery_timeout: float | None = None,
+        rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
     ) -> Subscription:
         """The objects of the group the relay holds come first (a joining FETCH), then the live
@@ -502,6 +507,7 @@ class Session:
                 name,
                 priority=priority,
                 delivery_timeout=delivery_timeout,
+                rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
             ),
             joining=True,

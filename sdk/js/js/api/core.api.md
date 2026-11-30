@@ -159,6 +159,7 @@ export type MoqSubscribeOptions = {
     forward?: boolean;
     priority?: number;
     deliveryTimeoutMs?: number;
+    rendezvousTimeoutMs?: number;
     groupOrder?: 'ascending' | 'descending';
 };
 
