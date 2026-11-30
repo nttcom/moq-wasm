@@ -10,6 +10,7 @@
 mod cross_draft_codec;
 pub(crate) mod draft14;
 pub(crate) mod draft18;
+pub(crate) mod setup_uri;
 mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
@@ -1159,7 +1160,7 @@ pub(crate) async fn connect(
     match negotiated_version(transport_connection, offered)? {
         Version::Draft14 => {
             let (channel, receiver) =
-                draft14::setup::connect(transport_connection, authorization_token).await?;
+                draft14::setup::connect(transport_connection, authorization_token, target).await?;
             Ok((
                 ControlChannel::Draft14(Box::new(channel)),
                 ControlReceiver::Draft14(receiver),

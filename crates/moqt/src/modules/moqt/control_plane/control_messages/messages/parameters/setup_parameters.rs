@@ -70,9 +70,8 @@ impl SetupParameter {
             let key_value_pair = KeyValuePair::decode(buf)?;
             kv_pairs.push(key_value_pair);
         }
-        let path = bytes_value(&kv_pairs, 0x01)
-            .map(|value| String::from_utf8(value.to_vec()).context("PATH is not UTF-8"))
-            .transpose()?;
+        let path =
+            bytes_value(&kv_pairs, 0x01).map(|value| String::from_utf8_lossy(value).into_owned());
         let max_request_id = kv_pairs
             .iter()
             .find(|kv_pair| kv_pair.key == 0x02)
@@ -97,9 +96,8 @@ impl SetupParameter {
                     VariantType::Odd(_) => unreachable!(),
                     VariantType::Even(value) => value,
                 });
-        let authority = bytes_value(&kv_pairs, 0x05)
-            .map(|value| String::from_utf8(value.to_vec()).context("AUTHORITY is not UTF-8"))
-            .transpose()?;
+        let authority =
+            bytes_value(&kv_pairs, 0x05).map(|value| String::from_utf8_lossy(value).into_owned());
         let moq_implementation =
             bytes_value(&kv_pairs, 0x07).map(|value| String::from_utf8_lossy(value).into_owned());
         let trace_context = kv_pairs.iter().any(|kv_pair| kv_pair.key == TRACE_CONTEXT);
@@ -200,17 +198,16 @@ mod tests {
     use super::SetupParameter;
 
     #[test]
-    fn a_path_or_authority_that_is_not_utf8_fails_to_decode() {
-        for parameter_type in [0x01, 0x05] {
-            // Arrange: one parameter whose value is the byte 0xff
-            let bytes = [1, parameter_type, 1, 0xff];
+    fn a_path_or_authority_that_is_not_utf8_is_read_with_the_bytes_replaced() {
+        // Arrange: PATH and AUTHORITY whose values are the byte 0xff
+        let bytes = [2, 0x01, 1, 0xff, 0x05, 1, 0xff];
 
-            // Act
-            let decoded = SetupParameter::decode(&mut std::io::Cursor::new(&bytes[..]));
+        // Act
+        let decoded = SetupParameter::decode(&mut std::io::Cursor::new(&bytes[..])).unwrap();
 
-            // Assert
-            assert!(decoded.is_err(), "{parameter_type:#x}: {decoded:?}");
-        }
+        // Assert: U+FFFD fails the URI syntax check with MALFORMED_PATH / MALFORMED_AUTHORITY
+        assert_eq!(decoded.path.as_deref(), Some("\u{fffd}"));
+        assert_eq!(decoded.authority.as_deref(), Some("\u{fffd}"));
     }
 
     #[test]

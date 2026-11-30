@@ -442,13 +442,27 @@ async fn close_timed_out_setup(
     versions: &[Version],
     reason: &str,
 ) -> anyhow::Result<()> {
-    let code = version::negotiated_version(transport_conn, versions)?
-        .termination_code(TerminationErrorCode::ControlMessageTimeout);
-    transport_conn.close(code, reason);
+    let version = version::negotiated_version(transport_conn, versions)?;
+    close_setup(
+        transport_conn,
+        version,
+        TerminationErrorCode::ControlMessageTimeout,
+        reason,
+    )
+    .await;
+    Ok(())
+}
+
+pub(crate) async fn close_setup(
+    transport_conn: &BoxedConnection,
+    version: Version,
+    code: TerminationErrorCode,
+    reason: &str,
+) {
+    transport_conn.close(version.termination_code(code), reason);
     // WebTransport sends the code only while the connection outlives the
     // close, as in `Handshake::reject`.
     let _closed = executor::timeout(CLOSE_REASON_TIMEOUT, transport_conn.closed()).await;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -468,11 +482,11 @@ mod tests {
             },
             test_support::{
                 DRAFTS, HANDSHAKE_TIMEOUT, TEST_VERSIONS, WEB_SOCKET_ONLY, capture_telemetry,
-                client_with_config, connected_sessions, insecure_client_config, native_client,
-                native_client_with_config, self_signed_server_config, slow_udp_path,
-                spawn_connected_native_sessions, spawn_native_server,
-                spawn_native_server_handshake, spawn_native_server_handshake_offering,
-                udp_blocked_server, within,
+                client_with_config, connect_sessions_from, connected_sessions,
+                insecure_client_config, native_client, native_client_with_config,
+                self_signed_server_config, slow_udp_path, spawn_connected_native_sessions,
+                spawn_native_server, spawn_native_server_handshake,
+                spawn_native_server_handshake_offering, spawn_server, udp_blocked_server, within,
             },
             transport::client_crypto::{client_crypto, client_endpoint, quic_client_config},
         },
@@ -643,6 +657,26 @@ mod tests {
             "{:?}",
             logged[0].field("error")
         );
+    }
+
+    #[tokio::test]
+    async fn a_server_accepts_the_authority_and_path_of_a_moqt_url() {
+        for version in DRAFTS {
+            // Arrange
+            let (port, accept) = spawn_server("connect-with-path", version);
+            let client = client_with_config(insecure_client_config(), version);
+
+            // Act
+            let connected = connect_sessions_from(
+                &client,
+                &format!("moqt://localhost:{port}/moq|x?room=1&t={{a}}"),
+                accept,
+            )
+            .await;
+
+            // Assert
+            connected.unwrap();
+        }
     }
 
     #[tokio::test]

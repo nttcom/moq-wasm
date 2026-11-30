@@ -87,6 +87,7 @@ Everything above `version` operates on draft-independent intents; `version/<draf
 
 - **Client**: `Endpoint::connect(url)` → `Connecting` → `version::connect` (30 s `SERVER_SETUP_TIMEOUT`, or 10 s `MIGRATION_TIMEOUT` on GOAWAY) → `Session`. `ClientConfig.authorization_token` (`AuthorizationTokenSource`: fixed, async provider called before every `CLIENT_SETUP`, or `shared` `Mutex<String>`) sends `USE_VALUE` token type `0`.
 - **Server**: `Endpoint::accept()` returns non-blocking `Accepting` (`AcceptError::EndpointClosing` when closed; `refuse_new_connections()` fails new dials at transport level without touching existing sessions). `Accepting` runs transport handshake (10 s `TRANSPORT_HANDSHAKE_TIMEOUT`) + `version::accept` (10 s `CLIENT_SETUP_TIMEOUT`) → `Handshake` (exposes `authorization_tokens()`, `trace_context()`, `accept(session_span)`, `reject(code, reason)`).
+- **PATH / AUTHORITY (`version::setup_uri`)**: A `moqt://` client sends the URI's authority and path-abempty + query in its setup, percent-encoding what RFC 3986 disallows (draft-14 §9.3.2.1–2, draft-18 §10.3.1.1–2). The server serves every authority and path (the token picks the app), so it checks only their use: over WebTransport → `INVALID_AUTHORITY` / `INVALID_PATH`; over native QUIC or QMux, bad syntax → `MALFORMED_AUTHORITY` / `MALFORMED_PATH`; absent is accepted. A client closes on either in the server's setup with `INVALID_*`.
 
 ### `Session` Background Tasks (`ConnectionTasks`)
 

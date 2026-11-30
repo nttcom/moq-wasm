@@ -6,7 +6,10 @@ use super::{
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{Message, SetupMessage, encode_setup},
 };
-use crate::modules::moqt::version::IMPLEMENTATION;
+use crate::modules::moqt::version::{
+    IMPLEMENTATION, Version,
+    setup_uri::{check_client_setup, check_server_setup},
+};
 use crate::modules::{
     moqt::{
         control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken,
@@ -57,6 +60,11 @@ pub(crate) async fn connect(
     let mut peer = MessageReceiver::new(transport_connection.accept_uni().await?, MessageDecoder);
     let setup = receive_setup(&mut peer).await?;
     tracing::debug!(?setup.implementation, "Received SETUP");
+    if let Err(violation) = check_server_setup(setup.authority.as_deref(), setup.path.as_deref()) {
+        return Err(violation
+            .close(transport_connection, Version::Draft18)
+            .await);
+    }
     Ok((
         ControlChannel::new(control, 0, setup.declares_trace_context),
         peer,
@@ -70,6 +78,15 @@ pub(crate) async fn accept(
     let mut peer = MessageReceiver::new(transport_connection.accept_uni().await?, MessageDecoder);
     let client_setup = receive_setup(&mut peer).await?;
     tracing::debug!(?client_setup.implementation, "Received SETUP");
+    if let Err(violation) = check_client_setup(
+        &transport_connection.negotiated_protocol(),
+        client_setup.authority.as_deref(),
+        client_setup.path.as_deref(),
+    ) {
+        return Err(violation
+            .close(transport_connection, Version::Draft18)
+            .await);
+    }
     Ok(ServerHandshake { client_setup, peer })
 }
 
@@ -99,8 +116,8 @@ impl ServerHandshake {
 
 #[cfg(test)]
 mod tests {
-    use super::client_setup;
-    use crate::modules::transport::connect_target::ConnectTarget;
+    use super::*;
+    use crate::modules::test_support::{connect_transports_for, within};
 
     #[test]
     fn a_native_quic_client_states_the_authority_and_path() {
@@ -127,5 +144,77 @@ mod tests {
         // Assert
         assert_eq!(setup.authority, None);
         assert_eq!(setup.path, None);
+    }
+
+    /// Sends a SETUP with `authority` and `path` on `scheme` and returns the
+    /// server's setup error and the code the client saw.
+    async fn accept_client_setup_with(
+        scheme: &str,
+        authority: Option<&str>,
+        path: Option<&str>,
+    ) -> (anyhow::Error, Option<u32>) {
+        let (client, server) =
+            connect_transports_for("draft18-client-setup-uri", scheme, Version::Draft18).await;
+        let control = StreamSender::new(client.open_uni().await.unwrap());
+        let setup = SetupMessage {
+            authority: authority.map(str::to_string),
+            path: path.map(str::to_string),
+            ..SetupMessage::default()
+        };
+        control.send(&encode_setup(&setup).unwrap()).await.unwrap();
+        let error = within(accept(&server))
+            .await
+            .err()
+            .expect("the server accepted the SETUP");
+        (error, within(client.closed()).await.code)
+    }
+
+    #[tokio::test]
+    async fn the_server_closes_a_native_quic_session_whose_path_is_malformed() {
+        // Act
+        let (error, code) = accept_client_setup_with("moqt", Some("localhost"), Some("moq")).await;
+
+        // Assert: MALFORMED_PATH (0x9)
+        assert_eq!(code, Some(0x9), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn the_server_closes_a_web_transport_session_with_an_authority_or_path() {
+        // Act
+        let (authority_error, authority_code) =
+            accept_client_setup_with("https", Some("localhost"), None).await;
+        let (path_error, path_code) = accept_client_setup_with("https", None, Some("/moq")).await;
+
+        // Assert: INVALID_AUTHORITY (0x19) and INVALID_PATH (0x8)
+        assert_eq!(authority_code, Some(0x19), "{authority_error:#}");
+        assert_eq!(path_code, Some(0x8), "{path_error:#}");
+    }
+
+    #[tokio::test]
+    async fn the_client_closes_a_session_whose_server_setup_has_an_authority() {
+        // Arrange
+        let (client, server) =
+            connect_transports_for("draft18-server-setup-authority", "moqt", Version::Draft18)
+                .await;
+        let target = ConnectTarget::parse("moqt://localhost").unwrap();
+        let server_task = async {
+            let mut peer = MessageReceiver::new(server.accept_uni().await.unwrap(), MessageDecoder);
+            receive_setup(&mut peer).await.unwrap();
+            let control = StreamSender::new(server.open_uni().await.unwrap());
+            let setup = SetupMessage {
+                authority: Some("localhost".to_string()),
+                ..SetupMessage::default()
+            };
+            control.send(&encode_setup(&setup).unwrap()).await.unwrap();
+            server.closed().await.code
+        };
+
+        // Act
+        let (connected, code) =
+            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+
+        // Assert: INVALID_AUTHORITY (0x19)
+        assert!(connected.is_err());
+        assert_eq!(code, Some(0x19));
     }
 }
