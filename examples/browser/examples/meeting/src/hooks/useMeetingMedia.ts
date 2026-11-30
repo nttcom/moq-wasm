@@ -85,6 +85,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     frameRate: E2E_CAMERA_SETTINGS?.framerate ?? 30,
     echoCancellation: true,
     noiseSuppression: true,
+    rnnoise: false,
     autoGainControl: true
   })
   const [notice, setNotice] = useState<string | null>(null)
@@ -221,6 +222,12 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     captureSettings.width,
     session
   ])
+
+  useEffect(() => {
+    session?.publisher
+      .setNoiseSuppression(captureSettings.rnnoise)
+      .catch((error: unknown) => console.warn('Failed to switch noise suppression', error))
+  }, [captureSettings.rnnoise, session])
 
   const toggleCamera = useCallback(async () => {
     if (!session || cameraBusy) {
