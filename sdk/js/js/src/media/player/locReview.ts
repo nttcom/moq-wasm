@@ -39,8 +39,7 @@ export class LocReview {
   /// of their presentation, not the whole window at once: decoded frames hold
   /// GPU memory until they are shown. The function returns shortly before the
   /// last frame is due so the next window is decoded in time to follow on; a
-  /// window without video, as when the camera was off, returns shortly before
-  /// its last sound is due instead.
+  /// window without video returns shortly before its last sound is due instead.
   async play(
     frames: ReviewFrame[],
     audio: ReviewFrame[],

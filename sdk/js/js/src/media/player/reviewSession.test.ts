@@ -16,9 +16,8 @@ import { TrackSubscriptions } from './trackSubscriptions'
 const FIRST_GROUP = 100
 const LAST_GROUP = 109
 
-/// Records the start of each window it is given to play, the window itself in
-/// `windows`, and each position it is asked to seek to; `ended` resolves with
-/// the `throughMicros` of `reachedEnd`. A paused host holds each window it is
+/// Records each window it is given to play and each position it is asked to
+/// seek to; `ended` resolves with the `throughMicros` of `reachedEnd`. A paused host holds each window it is
 /// given, as a paused player does.
 function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
   const played: bigint[] = []

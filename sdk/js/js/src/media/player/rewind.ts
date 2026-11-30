@@ -25,8 +25,8 @@ export class GroupTimeline {
   /// before the viewer joined are seek targets too: the relay forwards a FETCH
   /// for what it has not cached to the publisher.
   private listed: GroupMark[] = []
-  /// Groups a FETCH found no video of; the media timeline can list them for a
-  /// while longer.
+  /// Groups a FETCH found evicted or missing; the media timeline can list them
+  /// for a while longer.
   private readonly forgotten = new Set<bigint>()
   /// A SUBSCRIBE lands in the middle of the group the publisher is writing, and
   /// the relay starts caching a track only once it has a subscriber, so this
