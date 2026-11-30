@@ -19,6 +19,7 @@ import {
 import { ASR_CHOICES, type CaptionsControls } from '../hooks/useCaptions'
 import { RECORDING_CHOICES, type RoomRecordingControls, pendingRecordingLabel } from '../hooks/useRoomRecording'
 import type { StageView } from '../utils/stageLayout'
+import { t } from '../../../../utils/i18n'
 
 interface ControlBarProps {
   cameraEnabled: boolean
@@ -51,13 +52,13 @@ export function ControlBar(props: ControlBarProps) {
   return (
     <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 border-t border-line bg-surface px-4 py-3 sm:justify-between">
       <div className="flex items-center gap-2">
-        <BarButton label="統計を表示" onClick={props.onOpenStats}>
+        <BarButton label={t('統計を表示', 'Show stats')} onClick={props.onOpenStats}>
           <BarChart3 className="h-5 w-5" />
         </BarButton>
       </div>
       <div className="flex items-center gap-3">
         <DeviceToggle
-          label="マイク"
+          label={t('マイク', 'Microphone')}
           testId="microphone-options-button"
           devices={props.audioDevices}
           selectedDeviceId={props.selectedAudioDeviceId}
@@ -65,7 +66,11 @@ export function ControlBar(props: ControlBarProps) {
           onOpenSettings={props.onOpenDevices}
         >
           <BarButton
-            label={props.microphoneEnabled ? 'マイクをオフ' : 'マイクをオン'}
+            label={
+              props.microphoneEnabled
+                ? t('マイクをオフ', 'Turn off microphone')
+                : t('マイクをオン', 'Turn on microphone')
+            }
             testId="toggle-microphone-button"
             off={!props.microphoneEnabled}
             disabled={props.microphoneBusy}
@@ -75,7 +80,7 @@ export function ControlBar(props: ControlBarProps) {
           </BarButton>
         </DeviceToggle>
         <DeviceToggle
-          label="カメラ"
+          label={t('カメラ', 'Camera')}
           testId="camera-options-button"
           devices={props.videoDevices}
           selectedDeviceId={props.selectedVideoDeviceId}
@@ -83,7 +88,7 @@ export function ControlBar(props: ControlBarProps) {
           onOpenSettings={props.onOpenDevices}
         >
           <BarButton
-            label={props.cameraEnabled ? 'カメラをオフ' : 'カメラをオン'}
+            label={props.cameraEnabled ? t('カメラをオフ', 'Turn off camera') : t('カメラをオン', 'Turn on camera')}
             testId="toggle-camera-button"
             off={!props.cameraEnabled}
             disabled={props.cameraBusy}
@@ -93,7 +98,11 @@ export function ControlBar(props: ControlBarProps) {
           </BarButton>
         </DeviceToggle>
         <BarButton
-          label={props.screenShareEnabled ? '画面共有を停止' : '画面共有を開始'}
+          label={
+            props.screenShareEnabled
+              ? t('画面共有を停止', 'Stop screen share')
+              : t('画面共有を開始', 'Start screen share')
+          }
           testId="screen-share-button"
           active={props.screenShareEnabled}
           disabled={props.cameraBusy}
@@ -108,7 +117,7 @@ export function ControlBar(props: ControlBarProps) {
           className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-red-600 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700"
         >
           <PhoneOff className="h-5 w-5" />
-          退出
+          {t('退出', 'Leave')}
         </button>
       </div>
       <div className="flex items-center gap-2">
@@ -116,14 +125,14 @@ export function ControlBar(props: ControlBarProps) {
           <ActivitiesButton recording={props.recording} captions={props.captions} />
         )}
         <BarButton
-          label={props.view === 'gallery' ? 'スピーカー表示' : 'ギャラリー表示'}
+          label={props.view === 'gallery' ? t('スピーカー表示', 'Speaker view') : t('ギャラリー表示', 'Gallery view')}
           testId="stage-view-button"
           onClick={props.onToggleView}
         >
           {props.view === 'gallery' ? <User className="h-5 w-5" /> : <LayoutGrid className="h-5 w-5" />}
         </BarButton>
         <BarButton
-          label={props.chatOpen ? 'チャットを閉じる' : 'チャットを開く'}
+          label={props.chatOpen ? t('チャットを閉じる', 'Close chat') : t('チャットを開く', 'Open chat')}
           testId="chat-toggle-button"
           active={props.chatOpen}
           onClick={props.onToggleChat}
@@ -163,8 +172,8 @@ function DeviceToggle({
     <div ref={menu.ref} className="relative flex items-center rounded-full bg-sunken ring-1 ring-inset ring-line">
       <button
         type="button"
-        aria-label={`${label}の設定`}
-        title={`${label}の設定`}
+        aria-label={t(`${label}の設定`, `${label} settings`)}
+        title={t(`${label}の設定`, `${label} settings`)}
         data-testid={testId}
         onClick={menu.toggle}
         className="inline-flex h-11 w-8 cursor-pointer items-center justify-center rounded-l-full pl-1 text-muted transition hover:text-fg"
@@ -176,7 +185,7 @@ function DeviceToggle({
         <MenuPanel align="left">
           <MenuHeading>{label}</MenuHeading>
           {devices.length === 0 ? (
-            <MenuNote>{label}が見つかりません</MenuNote>
+            <MenuNote>{t(`${label}が見つかりません`, `No ${label.toLowerCase()} found`)}</MenuNote>
           ) : (
             devices.map((device) => (
               <MenuItem
@@ -199,7 +208,7 @@ function DeviceToggle({
             }}
           >
             <Settings2 className="h-4 w-4" />
-            設定
+            {t('設定', 'Settings')}
           </MenuItem>
         </MenuPanel>
       )}
@@ -218,7 +227,12 @@ function ActivitiesButton({
   const recordingLive = recording?.active !== undefined
   return (
     <div ref={menu.ref} className="relative">
-      <BarButton label="アクティビティ" testId="activities-button" active={menu.open} onClick={menu.toggle}>
+      <BarButton
+        label={t('アクティビティ', 'Activities')}
+        testId="activities-button"
+        active={menu.open}
+        onClick={menu.toggle}
+      >
         <Shapes className="h-5 w-5" />
         {recordingLive && (
           <span className="absolute right-0 top-0 h-3 w-3 rounded-full bg-red-600 ring-2 ring-surface" />
@@ -249,7 +263,7 @@ function ReplaySection({ recording, onChoose }: { recording: RoomRecordingContro
   const latest = recording.replays.at(-1)
   return (
     <>
-      <MenuHeading>リプレイ</MenuHeading>
+      <MenuHeading>{t('リプレイ', 'Replay')}</MenuHeading>
       {latest ? (
         <MenuItem
           testId="record-play"
@@ -258,10 +272,10 @@ function ReplaySection({ recording, onChoose }: { recording: RoomRecordingContro
             window.open(latest.url, '_blank', 'noopener,noreferrer')
           }}
         >
-          最新の録画を開く
+          {t('最新の録画を開く', 'Open latest recording')}
         </MenuItem>
       ) : (
-        <MenuNote>録画はまだありません</MenuNote>
+        <MenuNote>{t('録画はまだありません', 'No recordings yet')}</MenuNote>
       )}
     </>
   )
@@ -272,7 +286,7 @@ function RecordSection({ recording, onChoose }: { recording: RoomRecordingContro
   const pending = pendingRecordingLabel(active)
   return (
     <>
-      <MenuHeading>録画</MenuHeading>
+      <MenuHeading>{t('録画', 'Recording')}</MenuHeading>
       {active ? (
         <MenuItem
           testId="record-stop"
@@ -283,7 +297,7 @@ function RecordSection({ recording, onChoose }: { recording: RoomRecordingContro
           }}
         >
           <CircleStop className="h-4 w-4 text-danger" />
-          {pending ?? '録画を停止'}
+          {pending ?? t('録画を停止', 'Stop recording')}
         </MenuItem>
       ) : (
         RECORDING_CHOICES.map(({ id, layout, composite, label, format }) => (
@@ -308,13 +322,23 @@ function RecordSection({ recording, onChoose }: { recording: RoomRecordingContro
 function TranscriptionSection({ captions, onChoose }: { captions: CaptionsControls; onChoose: () => void }) {
   const items: { id: string; label: string; checked?: boolean; onClick: () => void }[] = captions.active
     ? [
-        { id: 'show', label: '字幕を表示', checked: captions.on, onClick: () => captions.show(true) },
-        { id: 'hide', label: '字幕を隠す', checked: !captions.on, onClick: () => captions.show(false) },
+        {
+          id: 'show',
+          label: t('字幕を表示', 'Show captions'),
+          checked: captions.on,
+          onClick: () => captions.show(true)
+        },
+        {
+          id: 'hide',
+          label: t('字幕を隠す', 'Hide captions'),
+          checked: !captions.on,
+          onClick: () => captions.show(false)
+        },
         {
           id: 'stop',
-          label: '文字起こしを停止',
+          label: t('文字起こしを停止', 'Stop transcription'),
           onClick: () => {
-            if (window.confirm('全員の文字起こしを停止しますか？')) {
+            if (window.confirm(t('全員の文字起こしを停止しますか？', 'Stop transcription for everyone?'))) {
               captions.stop()
             }
           }
@@ -323,7 +347,7 @@ function TranscriptionSection({ captions, onChoose }: { captions: CaptionsContro
     : ASR_CHOICES.map(({ asr, label }) => ({ id: asr, label, onClick: () => captions.start(asr) }))
   return (
     <>
-      <MenuHeading>文字起こし</MenuHeading>
+      <MenuHeading>{t('文字起こし', 'STT')}</MenuHeading>
       {items.map(({ id, label, checked, onClick }) => (
         <MenuItem
           key={id}

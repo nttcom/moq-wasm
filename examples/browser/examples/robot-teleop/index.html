@@ -11,40 +11,42 @@
   <body data-title="Robot Teleop">
     <main class="page">
       <details class="card setup-toggle">
-        <summary><h2>使い方</h2></summary>
+        <summary><h2 data-en="How to use">使い方</h2></summary>
         <ol class="usage">
-          <li><code>cargo run -p moq-robot-sim -- --insecure</code> でロボットを起動</li>
-          <li>同じルーム名で「接続」</li>
-          <li>矢印キー / WASD で操縦（離すと停止）</li>
+          <li data-en=" starts the robot"><code>cargo run -p moq-robot-sim -- --insecure</code> でロボットを起動</li>
+          <li data-en="Connect with the same room name">同じルーム名で「接続」</li>
+          <li data-en="Drive with the arrow keys / WASD (release to stop)">矢印キー / WASD で操縦（離すと停止）</li>
         </ol>
       </details>
 
       <section class="card">
-        <div class="card-head"><h2>接続</h2></div>
+        <div class="card-head"><h2 data-en="Connection">接続</h2></div>
         <div class="controls">
           <div class="relay">
             <div id="urlPresets"></div>
             <input type="url" id="url" aria-label="Relay URL" />
           </div>
-          <label
+          <label data-en="Room "
             >ルーム <input type="text" id="room" value="anon/robot-teleop" data-testid="robot-teleop-room"
           /></label>
           <div class="button-row">
-            <button type="button" id="connectBtn" data-testid="robot-teleop-connect">接続</button>
+            <button type="button" id="connectBtn" data-testid="robot-teleop-connect" data-en="Connect">接続</button>
           </div>
         </div>
-        <p class="hint connection-status" id="status" data-testid="robot-teleop-status">未接続</p>
+        <p class="hint connection-status" id="status" data-testid="robot-teleop-status" data-en="Not connected">
+          未接続
+        </p>
       </section>
 
       <section class="card">
-        <div class="card-head"><h2>ロボット</h2></div>
+        <div class="card-head"><h2 data-en="Robot">ロボット</h2></div>
         <canvas class="pad" id="pad" width="400" height="400" tabindex="0"></canvas>
         <dl class="robot-stats">
-          <dt>位置</dt>
+          <dt data-en="Position">位置</dt>
           <dd id="position" data-testid="robot-teleop-position">-</dd>
-          <dt>操縦者</dt>
+          <dt data-en="Driver">操縦者</dt>
           <dd id="driver" data-testid="robot-teleop-driver">-</dd>
-          <dt>自分</dt>
+          <dt data-en="You">自分</dt>
           <dd id="operator" data-testid="robot-teleop-operator">-</dd>
         </dl>
       </section>

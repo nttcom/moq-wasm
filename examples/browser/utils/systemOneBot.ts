@@ -5,6 +5,7 @@ import { SystemOneStatusView } from './systemOneStatus'
 import { element, getErrorMessage, setStatus } from './page'
 import { type StatusState, botNamespace, botTypeOf } from 'moq-wasm/media'
 import { setUpRelayUrlControls } from './relayPicker'
+import { t } from './i18n'
 
 const EVENT_TIMELINE_TRACK = 'eventtimeline'
 
@@ -55,7 +56,7 @@ export function setUpSystemOneBotPage(options: SystemOneBotPageOptions): void {
 
   const join = async (): Promise<void> => {
     joinButton.disabled = true
-    setStatus('connection-status', '接続中', 'review')
+    setStatus('connection-status', t('接続中', 'Connecting'), 'review')
     try {
       await options.beforeConnect?.()
       const relayUrl = urlInput.value.trim()
@@ -63,7 +64,7 @@ export function setUpSystemOneBotPage(options: SystemOneBotPageOptions): void {
       session = joined
       void joined.closed.then(() => {
         if (session === joined) {
-          void reset('切断されました', 'error')
+          void reset(t('切断されました', 'Disconnected'), 'error')
         }
       })
       await options.onConnect(joined)
@@ -83,19 +84,22 @@ export function setUpSystemOneBotPage(options: SystemOneBotPageOptions): void {
         }
       })()
       await options.afterConnect?.(joined)
-      setStatus('connection-status', '接続済み', 'ok')
+      setStatus('connection-status', t('接続済み', 'Connected'), 'ok')
       leaveButton.disabled = false
       botButton.setInRoom(true)
     } catch (error) {
       session?.close()
-      await reset(`接続に失敗しました: ${getErrorMessage(error)}`, 'error')
+      await reset(
+        t(`接続に失敗しました: ${getErrorMessage(error)}`, `Failed to connect: ${getErrorMessage(error)}`),
+        'error'
+      )
     }
   }
 
   joinButton.addEventListener('click', () => void join())
   leaveButton.addEventListener('click', async () => {
     session?.close()
-    await reset('未接続', 'idle')
+    await reset(t('未接続', 'Not connected'), 'idle')
   })
 }
 

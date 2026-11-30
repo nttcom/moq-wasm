@@ -10,6 +10,7 @@ import { RANGE_NAMES, RANGES, type RangeName } from './timeRange'
 import { TopologyView } from './TopologyView'
 import { buildTopology, relativeNamespace } from './topology'
 import { access } from '../../../utils/access'
+import { t } from '../../../utils/i18n'
 
 const POLL_MS = 1_000
 const PAST_RATE_WINDOW_MS = 2_000
@@ -47,10 +48,10 @@ const shortAppId = (appId: string) => (appId.length > 12 ? `${appId.slice(0, 8)}
 
 /** Whose stats the page shows: the API answers only the app of the page's token, `anon` without one. */
 const appTitle = {
-  public: '公開 app（誰でも閲覧可）',
-  temporary: '一時 app（このブラウザで共有）',
-  given: 'URL トークンの app',
-  unavailable: '一時 app 取得失敗のため公開 app を表示'
+  public: t('公開 app（誰でも閲覧可）', 'Public app (visible to anyone)'),
+  temporary: t('一時 app（このブラウザで共有）', 'Temporary app (shared in this browser)'),
+  given: t('URL トークンの app', 'App of the URL token'),
+  unavailable: t('一時 app 取得失敗のため公開 app を表示', 'Showing the public app: the temporary app is unavailable')
 }[access.kind]
 
 const handlesArrowKeys = (target: EventTarget | null) =>
@@ -183,7 +184,7 @@ export default function App() {
   const drawerOpen = Boolean(selection) && !drawerClosed
   const selectionTitle = (() => {
     if (!selection) return ''
-    if (selection.kind === 'mesh') return 'すべての Relay'
+    if (selection.kind === 'mesh') return t('すべての Relay', 'All Relays')
     if (selection.kind === 'client') return topology.clients.get(selection.id)?.label ?? selection.id
     if (selection.kind === 'link') {
       const [from, to] = selection.id.split('>')
@@ -200,10 +201,10 @@ export default function App() {
           app <b>{shortAppId(access.namespaceRoot)}</b>
         </span>
         <span className="divider" aria-hidden="true" />
-        <label className="filter" title="Track Namespace で絞り込む">
+        <label className="filter" title={t('Track Namespace で絞り込む', 'Filter by Track Namespace')}>
           <Filter size={14} aria-hidden="true" />
           <input
-            aria-label="Track Namespace の prefix"
+            aria-label={t('Track Namespace の prefix', 'Track Namespace prefix')}
             className={filters.namespacePrefix ? 'active' : ''}
             list="namespace-options"
             placeholder="Track Namespace"
@@ -217,7 +218,7 @@ export default function App() {
             ))}
           </datalist>
           <button
-            aria-label="Namespace の絞り込みを解除"
+            aria-label={t('Namespace の絞り込みを解除', 'Clear the Namespace filter')}
             onClick={() => setFilters({ ...filters, namespacePrefix: '' })}
           >
             <X size={14} />
@@ -228,9 +229,9 @@ export default function App() {
           onClick={() => setNamespacesOpen(!namespacesOpen)}
         >
           <List size={14} aria-hidden="true" />
-          Namespace 一覧
+          {t('Namespace 一覧', 'Namespaces')}
         </button>
-        <div className="timeline" title="←→ ±1秒 / Shift+←→ ±10秒">
+        <div className="timeline" title={t('←→ ±1秒 / Shift+←→ ±10秒', '←→ ±1 s / Shift+←→ ±10 s')}>
           <div className="ranges">
             {RANGE_NAMES.map((name) => (
               <button key={name} className={name === range ? 'on' : ''} onClick={() => changeRange(name)}>
@@ -238,7 +239,7 @@ export default function App() {
               </button>
             ))}
           </div>
-          <button className="step" aria-label="10 秒戻る" onClick={() => stepBy(-COARSE_STEP_MS)}>
+          <button className="step" aria-label={t('10 秒戻る', 'Back 10 s')} onClick={() => stepBy(-COARSE_STEP_MS)}>
             <ChevronsLeft size={14} aria-hidden="true" />
             10s
           </button>
@@ -248,16 +249,16 @@ export default function App() {
             max={RANGES[range] / SEEK_STEP_MS}
             step={1}
             value={((atMs ?? nowMs) - windowStartMs) / SEEK_STEP_MS}
-            aria-label="表示する時刻"
+            aria-label={t('表示する時刻', 'Time shown')}
             onChange={(event) => seekTo(windowStartMs + Number(event.target.value) * SEEK_STEP_MS)}
           />
-          <button className="step" aria-label="10 秒進む" onClick={() => stepBy(COARSE_STEP_MS)}>
+          <button className="step" aria-label={t('10 秒進む', 'Forward 10 s')} onClick={() => stepBy(COARSE_STEP_MS)}>
             10s
             <ChevronsRight size={14} aria-hidden="true" />
           </button>
           <button className={`live${live ? '' : ' past'}`} onClick={() => setAtMs(null)}>
             <i />
-            {live ? 'ライブ' : seekLabel(atMs)}
+            {live ? t('ライブ', 'Live') : seekLabel(atMs)}
           </button>
         </div>
       </div>
@@ -280,11 +281,11 @@ export default function App() {
             left: (namespacesOpen ? NAMESPACE_PANEL_WIDTH : 0) + 16
           }}
         >
-          <span className="focus">グラフに表示中</span>
-          <span className="up">上り</span>
-          <span className="ok">下り損失 &lt; 1%</span>
-          <span className="warn">下り損失 1–5%</span>
-          <span className="bad">下り損失 &gt; 5%</span>
+          <span className="focus">{t('グラフに表示中', 'In the chart')}</span>
+          <span className="up">{t('上り', 'Uplink')}</span>
+          <span className="ok">{t('下り損失 < 1%', 'Downlink loss < 1%')}</span>
+          <span className="warn">{t('下り損失 1–5%', 'Downlink loss 1–5%')}</span>
+          <span className="bad">{t('下り損失 > 5%', 'Downlink loss > 5%')}</span>
         </div>
         {namespacesOpen && (
           <NamespacePanel

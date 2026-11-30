@@ -16,6 +16,7 @@ import { offeredVersions } from '../../utils/moqtVersion'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { urlFromQuery } from '../../utils/serviceUrl'
 import { setUpTabs } from '../../utils/tabs'
+import { t } from '../../utils/i18n'
 import { EVENT_KINDS, type TimelineEvent, captionAt, eventRecords, mergeEvents } from './timeline'
 
 /// One replay namespace, `<prefix>/<participant>/<content>/<session>`: a
@@ -94,13 +95,13 @@ function showPosition(): void {
 }
 
 const STATUS_LABELS = {
-  opening: '録画を開いています',
-  loading: '読み込み中',
-  ready: '準備完了',
-  paused: '一時停止中',
-  buffering: 'バッファリング中',
-  playing: '再生中',
-  finished: '再生終了'
+  opening: t('録画を開いています', 'Opening recording'),
+  loading: t('読み込み中', 'Loading'),
+  ready: t('準備完了', 'Ready'),
+  paused: t('一時停止中', 'Paused'),
+  buffering: t('バッファリング中', 'Buffering'),
+  playing: t('再生中', 'Playing'),
+  finished: t('再生終了', 'Finished')
 }
 
 function showStatus(state: keyof typeof STATUS_LABELS): void {
@@ -109,7 +110,7 @@ function showStatus(state: keyof typeof STATUS_LABELS): void {
 }
 
 function showPlaying(value: boolean): void {
-  play.ariaLabel = play.title = value ? '一時停止' : '再生'
+  play.ariaLabel = play.title = value ? t('一時停止', 'Pause') : t('再生', 'Play')
   play.dataset.playing = String(value)
   element('play-icon').setAttribute(
     'points',
@@ -357,7 +358,10 @@ function render(): void {
   if (errorText) {
     showNotice(errorText, 'error')
   } else if (!span || buffering) {
-    showNotice(span ? 'バッファリング中…' : '録画を読み込んでいます…', 'progress')
+    showNotice(
+      span ? t('バッファリング中…', 'Buffering…') : t('録画を読み込んでいます…', 'Loading recording…'),
+      'progress'
+    )
   } else {
     hideNotice()
   }
@@ -421,7 +425,9 @@ function renderTiles(
     visible += tile.element.hidden ? 0 : 1
     const failed = tile.sources.find(({ player }) => player.state.catalogStatus.state === 'error')?.player.state
     tile.state.value =
-      source?.player.state.playbackStatus.text ?? failed?.catalogStatus.text ?? 'この時刻の録画はありません'
+      source?.player.state.playbackStatus.text ??
+      failed?.catalogStatus.text ??
+      t('この時刻の録画はありません', 'Not recorded at this time')
     const utterance =
       tile.content === 'camera' && at !== undefined ? captionAt(current.events, tile.participant, at) : undefined
     tile.caption.textContent = utterance?.text ?? ''
@@ -440,7 +446,7 @@ function renderParticipants(current: OpenedRecording): void {
     return
   }
   chips.dataset.participants = participants.join('\n')
-  element('participants').textContent = `参加者 ${participants.length} 人`
+  element('participants').textContent = t(`参加者 ${participants.length} 人`, `${participants.length} participants`)
   chips.replaceChildren(
     ...participants.map((name) => {
       const chip = avatar(name, 'h-6 w-6 text-[11px]')
@@ -481,7 +487,7 @@ function renderEvents(current: OpenedRecording, at: number): void {
 }
 
 function showRoom(prefix: string[]): void {
-  element('room-name').textContent = prefix.at(-3) ?? '録画'
+  element('room-name').textContent = prefix.at(-3) ?? t('録画', 'Recording')
   element('recorded-at').textContent = ''
   element('participants').textContent = ''
   element('member-chips').replaceChildren()

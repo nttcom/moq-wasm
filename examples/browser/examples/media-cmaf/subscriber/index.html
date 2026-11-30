@@ -15,23 +15,29 @@
           <div class="workspace-main">
             <section class="card">
               <div class="card-head">
-                <h2>再生</h2>
+                <h2 data-en="Playback">再生</h2>
               </div>
               <moq-player
+                data-en-data-placeholder="Shown after Subscribe"
                 id="stage"
                 class="stage"
                 packaging="cmaf"
                 data-testid="subscriber-stage"
                 data-placeholder="Subscribe で表示"
               ></moq-player>
-              <p class="playback-stats" id="playout-stats" data-testid="subscriber-playout-stats">
+              <p
+                data-en="Waiting for media"
+                class="playback-stats"
+                id="playout-stats"
+                data-testid="subscriber-playout-stats"
+              >
                 メディアを待っています
               </p>
             </section>
 
             <section class="card stack">
               <div class="card-head">
-                <h2>購読</h2>
+                <h2 data-en="Subscribe">購読</h2>
               </div>
               <label
                 >Track Namespace
@@ -52,7 +58,7 @@
 
             <section class="card">
               <div class="card-head">
-                <h2>コンソール</h2>
+                <h2 data-en="Console">コンソール</h2>
               </div>
               <div id="logPanel" data-testid="subscriber-log-panel"></div>
             </section>
@@ -60,27 +66,28 @@
 
           <aside class="workspace-side">
             <section class="card stack">
-              <h2>接続</h2>
+              <h2 data-en="Connection">接続</h2>
               <div id="urlPresets"></div>
               <input type="url" name="url" id="url" aria-label="Relay URL" data-testid="subscriber-url-input" />
               <div class="button-row">
-                <button type="button" id="connectBtn" data-testid="subscriber-connect-button">
+                <button data-en="Connect" type="button" id="connectBtn" data-testid="subscriber-connect-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
                 </button>
-                <button type="button" id="closeBtn">
+                <button data-en="Close" type="button" id="closeBtn">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </section>
 
             <section class="card stack">
-              <h2>ステータス</h2>
+              <h2 data-en="Status">ステータス</h2>
               <div class="status-list">
                 <div class="status-item">
-                  <span class="status-label"
+                  <span data-en=" Connection" class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg> 接続</span
                   >
                   <span
+                    data-en="Not connected"
                     id="subscriber-connection-status"
                     class="status-value"
                     data-testid="subscriber-connection-status"
@@ -91,15 +98,23 @@
                   <span class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-list" /></svg> Catalog</span
                   >
-                  <span id="catalog-track-status" class="status-value" data-testid="subscriber-catalog-status"
+                  <span
+                    data-en="Catalog not loaded yet"
+                    id="catalog-track-status"
+                    class="status-value"
+                    data-testid="subscriber-catalog-status"
                     >catalog は未取得です</span
                   >
                 </div>
                 <div class="status-item">
-                  <span class="status-label"
+                  <span data-en=" Playback" class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg> 再生</span
                   >
-                  <span id="subscriber-playback-status" class="status-value" data-testid="subscriber-playback-status"
+                  <span
+                    data-en="Playback idle"
+                    id="subscriber-playback-status"
+                    class="status-value"
+                    data-testid="subscriber-playback-status"
                     >再生前</span
                   >
                 </div>

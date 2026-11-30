@@ -183,6 +183,14 @@
     content: 'この時点の文字起こしはありません';
   }
 
+  html[lang='en'] #chat:empty::before {
+    content: 'No chat at this point';
+  }
+
+  html[lang='en'] #transcript:empty::before {
+    content: 'No transcript at this point';
+  }
+
   .event-item {
     padding: 10px 12px;
     border: 1px solid var(--border);

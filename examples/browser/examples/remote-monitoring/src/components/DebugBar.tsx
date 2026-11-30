@@ -1,6 +1,7 @@
 import { Cctv, History } from 'lucide-react'
 import { cn } from '../../../../lib/ui/classNames'
 import { CameraId, ConnState } from '../types/monitoring'
+import { t } from '../../../../utils/i18n'
 
 interface Props {
   connState: ConnState
@@ -11,8 +12,8 @@ interface Props {
 }
 
 const connLabel: Record<ConnState, string> = {
-  connected: '接続済み',
-  closed: '未接続'
+  connected: t('接続済み', 'CONNECTED'),
+  closed: t('未接続', 'CLOSED')
 }
 
 const connDotClass: Record<ConnState, string> = {
@@ -39,8 +40,8 @@ export function DebugBar({ connState, relayUrl, cameras, reviewingCamera, review
 
       {/* cameras row */}
       <div className="flex items-center gap-2 flex-wrap">
-        <span className="flex shrink-0 items-center text-faint" title="配信中のカメラ">
-          <Cctv className="h-4 w-4" aria-label="カメラ" />
+        <span className="flex shrink-0 items-center text-faint" title={t('配信中のカメラ', 'Live cameras')}>
+          <Cctv className="h-4 w-4" aria-label={t('カメラ', 'Cameras')} />
         </span>
         {cameras.length > 0 ? (
           cameras.map((id) => (
@@ -61,7 +62,7 @@ export function DebugBar({ connState, relayUrl, cameras, reviewingCamera, review
 
       {/* review row */}
       <div className="flex items-center gap-2 flex-wrap">
-        <span className="flex shrink-0 items-center text-faint" title="REVIEW 中のカメラ">
+        <span className="flex shrink-0 items-center text-faint" title={t('REVIEW 中のカメラ', 'Camera in REVIEW')}>
           <History className="h-4 w-4" aria-label="REVIEW" />
         </span>
         {reviewingCamera && reviewStatus ? (

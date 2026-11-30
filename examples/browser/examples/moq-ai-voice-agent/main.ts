@@ -17,6 +17,7 @@ import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { randomName } from '../../utils/randomName'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { type TranscriptTurn, transcriptTurns } from './transcript'
+import { t } from '../../utils/i18n'
 
 const ROOM = pageRoomId()
 const ROOM_NAMESPACE = withNamespaceRoot(['anon', 'moq-ai-voice-agent', ROOM])
@@ -43,14 +44,14 @@ let muted = false
 startPageTelemetry('moq-ai-voice-agent', () => urlInput.value.trim())
 setUpRelayUrlControls(urlInput, element('urlPresets'))
 joinButton.addEventListener('click', () => void join())
-leaveButton.addEventListener('click', () => void leave('未接続', 'idle'))
+leaveButton.addEventListener('click', () => void leave(t('未接続', 'Not connected'), 'idle'))
 muteButton.addEventListener('click', () => void toggleMute())
 
 async function join(): Promise<void> {
   joinButton.disabled = true
   transcriptList.replaceChildren()
   transcriptEmpty.hidden = false
-  setStatus('connection-status', '接続中', 'review')
+  setStatus('connection-status', t('接続中', 'Connecting'), 'review')
   try {
     // Resumed from the click, as the browser allows only after a user gesture.
     audioContext = new AudioContext()
@@ -60,7 +61,7 @@ async function join(): Promise<void> {
     session = joined
     void joined.closed.then(() => {
       if (session === joined) {
-        void leave('切断されました', 'error')
+        void leave(t('切断されました', 'Disconnected'), 'error')
       }
     })
     broadcast = await createBroadcast(joined, [...ROOM_NAMESPACE, randomName()], {
@@ -80,12 +81,15 @@ async function join(): Promise<void> {
       },
       onRemove: () => setBotStatus(false)
     })
-    setStatus('connection-status', '接続済み', 'ok')
+    setStatus('connection-status', t('接続済み', 'Connected'), 'ok')
     leaveButton.disabled = false
     muteButton.disabled = false
     botButton.setInRoom(true)
   } catch (error) {
-    await leave(`接続に失敗しました: ${getErrorMessage(error)}`, 'error')
+    await leave(
+      t(`接続に失敗しました: ${getErrorMessage(error)}`, `Failed to connect: ${getErrorMessage(error)}`),
+      'error'
+    )
   }
 }
 
@@ -102,7 +106,7 @@ async function leave(text: string, state: StatusState): Promise<void> {
   await audioContext?.close().catch(() => undefined)
   audioContext = undefined
   muted = false
-  muteButton.textContent = 'ミュート'
+  muteButton.textContent = t('ミュート', 'Mute')
   setBotStatus(false)
   setStatus('connection-status', text, state)
   joinButton.disabled = false
@@ -116,7 +120,7 @@ async function toggleMute(): Promise<void> {
   }
   muted = !muted
   await microphone.setMuted('audio', muted)
-  muteButton.textContent = muted ? 'ミュート解除' : 'ミュート'
+  muteButton.textContent = muted ? t('ミュート解除', 'Unmute') : t('ミュート', 'Mute')
 }
 
 async function followTranscript(joined: MoqSession): Promise<void> {
@@ -151,5 +155,9 @@ function showTurn(turn: TranscriptTurn): void {
 
 function setBotStatus(joined: boolean): void {
   botButton.setBotPresent(joined)
-  setStatus('bot-status', joined ? 'bot 接続済み' : 'bot 未接続', joined ? 'ok' : 'idle')
+  setStatus(
+    'bot-status',
+    joined ? t('bot 接続済み', 'Bot connected') : t('bot 未接続', 'Bot not connected'),
+    joined ? 'ok' : 'idle'
+  )
 }

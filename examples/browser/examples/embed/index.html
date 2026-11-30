@@ -12,7 +12,7 @@
     <main class="page">
       <section class="card">
         <div class="card-head">
-          <h2>接続</h2>
+          <h2 data-en="Connection">接続</h2>
         </div>
         <div class="controls stack">
           <div id="urlPresets"></div>
@@ -20,15 +20,15 @@
           <label for="namespace">Track Namespace</label>
           <input type="text" id="namespace" data-testid="embed-namespace-input" />
           <div class="button-row">
-            <button type="button" id="playBtn" data-testid="embed-play-button">
+            <button type="button" id="playBtn" data-testid="embed-play-button" data-en="Play">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>再生
             </button>
-            <button type="button" id="stopBtn" class="danger" data-testid="embed-stop-button">
+            <button type="button" id="stopBtn" class="danger" data-testid="embed-stop-button" data-en="Stop">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
             </button>
           </div>
         </div>
-        <p class="hint" id="status" data-testid="embed-status">未接続</p>
+        <p class="hint" id="status" data-testid="embed-status" data-en="Not connected">未接続</p>
       </section>
 
       <section class="card">

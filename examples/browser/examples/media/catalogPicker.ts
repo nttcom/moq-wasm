@@ -2,6 +2,7 @@ import type { MoqSession } from 'moq-wasm'
 import { type MediaCatalogTrack, type MediaKind, extractCatalogTracks, parseCatalog } from 'moq-wasm/media'
 import { latestObjects } from '../../utils/latestObjects'
 import { element, parseTrackNamespace, setStatusText } from '../../utils/page'
+import { t } from '../../utils/i18n'
 
 type CatalogPick = Record<MediaKind, { tracks: MediaCatalogTrack[]; selected?: MediaCatalogTrack }>
 
@@ -23,7 +24,12 @@ function formatTrackLabel(kind: MediaKind, track: MediaCatalogTrack): string {
 }
 
 function placeholderOption(kind: MediaKind): HTMLOptionElement {
-  const option = new Option(`catalog の ${kind} トラックは未取得です`, '', true, true)
+  const option = new Option(
+    t(`catalog の ${kind} トラックは未取得です`, `Catalog ${kind} tracks are not loaded yet`),
+    '',
+    true,
+    true
+  )
   option.disabled = true
   return option
 }
@@ -65,8 +71,11 @@ export function setUpCatalogPicker(
     setStatusText(
       STATUS_ID,
       pick.video.tracks.length || pick.audio.tracks.length
-        ? `catalog を取得しました: video=${pick.video.tracks.length}, audio=${pick.audio.tracks.length}`
-        : 'catalog は未取得です'
+        ? t(
+            `catalog を取得しました: video=${pick.video.tracks.length}, audio=${pick.audio.tracks.length}`,
+            `Catalog loaded: video=${pick.video.tracks.length}, audio=${pick.audio.tracks.length}`
+          )
+        : t('catalog は未取得です', 'Catalog not loaded yet')
     )
   }
 
@@ -86,14 +95,17 @@ export function setUpCatalogPicker(
     const catalogTrackName = form['catalog-track-name'].value.trim()
     const connected = session()
     if (!connected) {
-      setStatusText(STATUS_ID, '先に接続してください')
+      setStatusText(STATUS_ID, t('先に接続してください', 'Connect first'))
       return
     }
     if (!catalogTrackName) {
-      setStatusText(STATUS_ID, 'catalog トラックを入力してください')
+      setStatusText(STATUS_ID, t('catalog トラックを入力してください', 'Catalog track is required'))
       return
     }
-    setStatusText(STATUS_ID, `catalog を Subscribe しました: ${catalogTrackName}`)
+    setStatusText(
+      STATUS_ID,
+      t(`catalog を Subscribe しました: ${catalogTrackName}`, `Catalog subscribe requested: ${catalogTrackName}`)
+    )
     // The publisher sends its catalog when it changes and every 30 s, so a
     // SUBSCRIBE alone would wait for the next one; the joining FETCH brings
     // the current one.
@@ -101,7 +113,7 @@ export function setUpCatalogPicker(
     void catalogs.done.then((done) => {
       if (done) {
         reset()
-        setStatusText(STATUS_ID, 'Publisher が catalog トラックを終了しました')
+        setStatusText(STATUS_ID, t('Publisher が catalog トラックを終了しました', 'Publisher ended the catalog track'))
       }
     })
     for await (const { objectPayload } of latestObjects(catalogs)) {
@@ -112,7 +124,7 @@ export function setUpCatalogPicker(
         render()
       } catch (error) {
         console.error('[CatalogPicker] failed to parse catalog', error)
-        setStatusText(STATUS_ID, 'catalog を解析できませんでした')
+        setStatusText(STATUS_ID, t('catalog を解析できませんでした', 'Catalog parse failed'))
       }
     }
   })

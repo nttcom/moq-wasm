@@ -7,6 +7,7 @@ import { relayUrlFromQuery } from '../../../utils/relayPresets'
 import { connectOptions } from '../../../utils/access'
 import { BROADCAST_ID_PARAM, broadcastNamespace, translatedNamespace } from '../liveTranslate'
 import { TranslationPlayer, type TranslationPlayerStats } from './translationPlayer'
+import { t } from '../../../utils/i18n'
 
 declare global {
   interface Window {
@@ -61,18 +62,24 @@ setInterval(logStats, STATS_LOG_INTERVAL_MS)
 async function watch(): Promise<void> {
   const broadcastId = broadcastIdInput.value.trim()
   if (!broadcastId) {
-    setStatusText('viewer-status', '下の「接続」で配信 ID を入力してください')
+    setStatusText(
+      'viewer-status',
+      t('下の「接続」で配信 ID を入力してください', 'Enter a broadcast ID under Connection below')
+    )
     connection.open = true
     return
   }
   try {
     await stop()
-    setStatusText('viewer-status', '接続中…')
+    setStatusText('viewer-status', t('接続中…', 'Connecting…'))
     session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
     await player.start(session, translatedNamespace(broadcastNamespace(broadcastId)))
     renderOverlay()
   } catch (error) {
-    setStatusText('viewer-status', `接続失敗: ${getErrorMessage(error)}`)
+    setStatusText(
+      'viewer-status',
+      t(`接続失敗: ${getErrorMessage(error)}`, `Failed to connect: ${getErrorMessage(error)}`)
+    )
   }
 }
 
@@ -95,7 +102,7 @@ function renderOverlay(): void {
   watchOverlay.hidden = !waiting
   watchButton.hidden = waiting
   languageBar.hidden = waiting
-  setStatusText('viewer-status', waiting ? '配信開始を待機中…' : '')
+  setStatusText('viewer-status', waiting ? t('配信開始を待機中…', 'Waiting for the stream to start…') : '')
 }
 
 function renderCaption(text: string): void {
@@ -106,7 +113,9 @@ function renderCaption(text: string): void {
 
 function renderTitle(): void {
   const broadcastId = broadcastIdInput.value.trim()
-  element<HTMLElement>('broadcast-title').textContent = broadcastId ? `配信 ${broadcastId}` : '配信を見る'
+  element<HTMLElement>('broadcast-title').textContent = broadcastId
+    ? t(`配信 ${broadcastId}`, `Stream ${broadcastId}`)
+    : t('配信を見る', 'Watch the stream')
 }
 
 function renderLanguages(): void {
@@ -132,7 +141,9 @@ function renderLanguages(): void {
   setStatusText(
     'language-status',
     player.languageNotice ??
-      (player.pendingLanguage ? `${player.pendingLanguage} に切り替えています` : `聞いている言語: ${player.language}`)
+      (player.pendingLanguage
+        ? t(`${player.pendingLanguage} に切り替えています`, `Switching to ${player.pendingLanguage}`)
+        : t(`聞いている言語: ${player.language}`, `Listening in: ${player.language}`))
   )
 }
 
@@ -146,16 +157,22 @@ function renderStats(): void {
   const ms = (value: number | undefined) =>
     value === undefined ? '--' : `${value >= 0 ? '+' : '-'}${Math.abs(Math.round(value))} ms`
   const entries: [string, string][] = [
-    ['遅延', stats.viewerDelayMs === undefined ? '--' : `${(stats.viewerDelayMs / 1_000).toFixed(2)} s`],
-    ['到着遅延', stats.arrivalDelayMs === undefined ? '--' : `${(stats.arrivalDelayMs / 1_000).toFixed(2)} s`],
-    ['バッファ', stats.bufferMs === undefined ? '--' : `${(stats.bufferMs / 1_000).toFixed(2)} s`],
-    ['A/V ずれ', ms(stats.syncOffsetMs)],
-    ['訳・原音ずれ', ms(stats.translationOffsetMs)],
-    ['言語切替', stats.lastSwitchSeconds === undefined ? '--' : `${stats.lastSwitchSeconds.toFixed(1)} s`],
-    ['破棄音声', String(stats.droppedLateAudio)],
-    ['破棄映像', String(stats.droppedLateVideo)],
+    [t('遅延', 'Delay'), stats.viewerDelayMs === undefined ? '--' : `${(stats.viewerDelayMs / 1_000).toFixed(2)} s`],
     [
-      '映像',
+      t('到着遅延', 'Arrival delay'),
+      stats.arrivalDelayMs === undefined ? '--' : `${(stats.arrivalDelayMs / 1_000).toFixed(2)} s`
+    ],
+    [t('バッファ', 'Buffer'), stats.bufferMs === undefined ? '--' : `${(stats.bufferMs / 1_000).toFixed(2)} s`],
+    [t('A/V ずれ', 'A/V offset'), ms(stats.syncOffsetMs)],
+    [t('訳・原音ずれ', 'Translation offset'), ms(stats.translationOffsetMs)],
+    [
+      t('言語切替', 'Language switch'),
+      stats.lastSwitchSeconds === undefined ? '--' : `${stats.lastSwitchSeconds.toFixed(1)} s`
+    ],
+    [t('破棄音声', 'Dropped audio'), String(stats.droppedLateAudio)],
+    [t('破棄映像', 'Dropped video'), String(stats.droppedLateVideo)],
+    [
+      t('映像', 'Video'),
       `${stats.frameSize ? `${stats.frameSize.width}x${stats.frameSize.height}` : '--'} ${Math.round(stats.receivedVideoKbps)} kbps`
     ]
   ]

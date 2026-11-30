@@ -13,20 +13,22 @@
     <main class="page">
       <details class="card setup-toggle">
         <summary>
-          <h2>使い方</h2>
+          <h2 data-en="How to use">使い方</h2>
         </summary>
-        <p class="hint">初回判定は起動のため時間がかかります</p>
+        <p class="hint" data-en="The first verdict takes a while as the model starts up">
+          初回判定は起動のため時間がかかります
+        </p>
         <div class="setup-routes">
           <details class="setup-panel setup-toggle">
             <summary>
               <h3 class="setup-flow">
-                <span class="setup-node setup-node-local"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
+                <span data-en="Browser" class="setup-node setup-node-local"
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small data-en="Camera"
                     >カメラ</small
                   ></span
                 >
                 <span class="setup-arrow" aria-hidden="true">↔</span>
-                <span class="setup-node setup-node-cloud"
+                <span data-en="Cloud Relay" class="setup-node setup-node-cloud"
                   ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>クラウド Relay<small
                     >MoQT</small
                   ></span
@@ -45,21 +47,21 @@
             </summary>
             <ol class="setup-steps">
               <li>
-                <h4>カメラを配信</h4>
-                <p class="hint">参加 →「bot を参加させる」</p>
+                <h4 data-en="Publish your camera">カメラを配信</h4>
+                <p class="hint" data-en="Join → “Add bot”">参加 →「bot を参加させる」</p>
               </li>
             </ol>
           </details>
           <details class="setup-panel setup-toggle">
             <summary>
               <h3 class="setup-flow">
-                <span class="setup-node setup-node-local"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
+                <span data-en="Browser" class="setup-node setup-node-local"
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small data-en="Camera"
                     >カメラ</small
                   ></span
                 >
                 <span class="setup-arrow" aria-hidden="true">↔</span>
-                <span class="setup-node setup-node-local"
+                <span data-en="Local Relay" class="setup-node setup-node-local"
                   ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>ローカル Relay<small
                     >MoQT</small
                   ></span
@@ -83,29 +85,34 @@
                     href="https://github.com/nttcom/moq-wasm/blob/master/examples/python/system-one-on-cloud-run.md"
                     target="_blank"
                     rel="noopener"
+                    data-en="Deploy d1-2B to Cloud Run"
                     >d1-2B を Cloud Run にデプロイ
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-link" /></svg
                   ></a>
                 </h4>
               </li>
               <li>
-                <h4>relay を起動</h4>
+                <h4 data-en="Start the relay">relay を起動</h4>
                 <pre><code>make relay</code></pre>
               </li>
               <li>
-                <h4>pipecat bot を登録</h4>
+                <h4 data-en="Register the pipecat bot">pipecat bot を登録</h4>
                 <p class="hint">
-                  <code>services/bot-dispatcher</code> の <code>BOT_DISPATCHER_TYPES</code> に登録（<a
+                  <code>services/bot-dispatcher</code><span data-en=": add to "> の </span
+                  ><code>BOT_DISPATCHER_TYPES</code><span data-en=" ("> に登録（</span
+                  ><a
                     href="https://github.com/nttcom/moq-wasm/blob/master/examples/python/moq-camera-detection/README.md"
                     target="_blank"
                     rel="noopener"
                     >README</a
-                  >）
+                  ><span data-en=")">）</span>
                 </p>
               </li>
               <li>
-                <h4>カメラを配信</h4>
-                <p class="hint">Local relay-a で参加 →「bot を参加させる」</p>
+                <h4 data-en="Publish your camera">カメラを配信</h4>
+                <p class="hint" data-en="Join on Local relay-a → “Add bot”">
+                  Local relay-a で参加 →「bot を参加させる」
+                </p>
                 <pre><code>make chrome</code></pre>
               </li>
             </ol>
@@ -116,24 +123,26 @@
         <div class="workspace-main">
           <section class="card">
             <div class="card-head">
-              <h2>カメラ</h2>
+              <h2 data-en="Camera">カメラ</h2>
             </div>
             <ul id="verdicts" class="camera-verdicts"></ul>
-            <div class="camera-stage" data-placeholder="参加すると表示">
+            <div class="camera-stage" data-placeholder="参加すると表示" data-en-data-placeholder="Shown after Join">
               <video id="preview" class="camera-preview" autoplay muted playsinline></video>
               <div id="boxes" class="box-overlay"></div>
             </div>
           </section>
           <section class="card">
             <div class="card-head">
-              <h2>
+              <h2 data-en="Questions">
                 質問
                 <span
                   class="tip"
                   tabindex="0"
                   role="img"
                   aria-label="「適用」で質問を更新"
+                  data-en-aria-label="Click “Apply” to update the questions"
                   data-tip="「適用」で質問を更新"
+                  data-en-data-tip="Click “Apply” to update the questions"
                   ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                 ></span>
               </h2>
@@ -141,10 +150,15 @@
             <form id="promptForm" class="prompt-form" novalidate>
               <div id="questions" class="question-list"></div>
               <div class="button-row">
-                <button type="submit" data-testid="camera-detection-apply-button">
+                <button type="submit" data-testid="camera-detection-apply-button" data-en="Apply">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-check" /></svg>適用
                 </button>
-                <button type="button" id="addQuestionBtn" data-testid="camera-detection-add-question-button">
+                <button
+                  type="button"
+                  id="addQuestionBtn"
+                  data-testid="camera-detection-add-question-button"
+                  data-en="Add question"
+                >
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>質問を追加
                 </button>
               </div>
@@ -153,23 +167,32 @@
         </div>
         <aside class="workspace-side">
           <section class="card stack">
-            <h2>接続</h2>
+            <h2 data-en="Connection">接続</h2>
             <div id="urlPresets"></div>
             <input type="url" id="url" aria-label="Relay URL" data-testid="camera-detection-url-input" />
             <div class="button-row">
-              <button type="button" id="joinBtn" data-testid="camera-detection-join-button">
+              <button data-en="Join" type="button" id="joinBtn" data-testid="camera-detection-join-button">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>参加
               </button>
-              <button type="button" id="leaveBtn" data-testid="camera-detection-leave-button" disabled>
+              <button data-en="Leave" type="button" id="leaveBtn" data-testid="camera-detection-leave-button" disabled>
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-out" /></svg>退出
               </button>
-              <button type="button" id="botBtn" class="secondary" data-testid="camera-detection-bot-button" disabled>
+              <button
+                type="button"
+                id="botBtn"
+                class="secondary"
+                data-testid="camera-detection-bot-button"
+                data-en="Add bot"
+                disabled
+              >
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>bot を参加させる
               </button>
             </div>
             <div class="status-list">
-              <span id="connection-status" class="status-dot" data-state="idle">未接続</span>
-              <span id="detector-status" class="status-dot" data-state="idle">bot 未接続</span>
+              <span id="connection-status" class="status-dot" data-state="idle" data-en="Not connected">未接続</span>
+              <span id="detector-status" class="status-dot" data-state="idle" data-en="Bot not connected"
+                >bot 未接続</span
+              >
               <span id="bot-room" class="status-dot" data-state="review"></span>
               <span
                 id="system-one-status"

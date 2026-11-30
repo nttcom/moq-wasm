@@ -3,27 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Live Translate 視聴 · MoQT Playground</title>
+    <title data-en="Live Translate Viewer · MoQT Playground">Live Translate 視聴 · MoQT Playground</title>
     <link rel="stylesheet" href="../../../utils/theme.css" />
     <link rel="stylesheet" href="../../../utils/components.css" />
     <link rel="stylesheet" href="./viewer.css" />
   </head>
-  <body data-title="Live Translate · 視聴">
+  <body data-en-data-title="Live Translate · Viewer" data-title="Live Translate · 視聴">
     <div class="page viewer-page">
       <header class="viewer-header">
-        <h1 id="broadcast-title" class="viewer-title" data-testid="viewer-title">配信を見る</h1>
+        <h1 data-en="Watch the stream" id="broadcast-title" class="viewer-title" data-testid="viewer-title">
+          配信を見る
+        </h1>
       </header>
 
       <section class="viewer-stage-frame">
         <div id="stage" class="viewer-stage" data-testid="viewer-stage"></div>
         <div id="watch-overlay" class="viewer-overlay viewer-overlay-center">
-          <button type="button" id="watchBtn" class="viewer-watch" data-testid="viewer-watch-button">
+          <button data-en="Watch " type="button" id="watchBtn" class="viewer-watch" data-testid="viewer-watch-button">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>視聴する
           </button>
           <p id="viewer-status" class="viewer-overlay-status" data-testid="viewer-status"></p>
         </div>
         <p id="captions" class="viewer-captions" data-testid="viewer-captions" hidden></p>
-        <nav id="language-bar" class="viewer-overlay viewer-language-bar" aria-label="音声の言語" hidden>
+        <nav
+          data-en-aria-label="Audio language"
+          id="language-bar"
+          class="viewer-overlay viewer-language-bar"
+          aria-label="音声の言語"
+          hidden
+        >
           <span id="language-status" class="viewer-language-status" data-testid="viewer-language-status"></span>
           <div id="language-options" class="viewer-language-options" data-testid="viewer-language-select"></div>
         </nav>
@@ -32,20 +40,20 @@
       <dl id="viewer-stats" class="viewer-stats" data-testid="viewer-stats" hidden></dl>
 
       <details id="connection" class="viewer-details">
-        <summary>
+        <summary data-en="Connection ">
           <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
         </summary>
         <div class="viewer-details-body">
           <div id="urlPresets"></div>
           <input type="url" id="url" aria-label="Relay URL" data-testid="viewer-url-input" />
-          <label for="broadcast-id">配信 ID</label>
+          <label data-en="Broadcast ID" for="broadcast-id">配信 ID</label>
           <input type="text" id="broadcast-id" data-testid="viewer-broadcast-id" />
-          <label class="checkbox-row">
+          <label data-en=" Mix in the original audio " class="checkbox-row">
             <input type="checkbox" id="monitor-original" data-testid="viewer-monitor-original" />
             原音声も重ねる
           </label>
           <div class="button-row">
-            <button type="button" id="stopBtn" class="secondary">
+            <button data-en="Stop " type="button" id="stopBtn" class="secondary">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
             </button>
           </div>
@@ -53,7 +61,7 @@
       </details>
 
       <details class="viewer-details">
-        <summary>
+        <summary data-en="Console ">
           <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-terminal" /></svg>コンソール
         </summary>
         <div id="logPanel" class="viewer-console" data-testid="viewer-log-panel"></div>

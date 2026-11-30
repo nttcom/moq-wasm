@@ -2,6 +2,7 @@ import { Camera } from 'lucide-react'
 import type { CaptureSettingsState } from '../types/captureConstraints'
 import { FIELD_CLASS } from '../../../../lib/ui/field'
 import { Tip } from '../../../../lib/ui/tip'
+import { t } from '../../../../utils/i18n'
 
 interface GetUserMediaFormProps {
   settings: CaptureSettingsState
@@ -27,8 +28,8 @@ export function GetUserMediaForm({
     <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-sm font-semibold text-fg">
-          getUserMedia の設定
-          <Tip note="取得時の解像度・音声処理を設定" />
+          {t('getUserMedia の設定', 'getUserMedia settings')}
+          <Tip note={t('取得時の解像度・音声処理を設定', 'Resolution and audio processing used for capture')} />
         </div>
         <button
           type="button"
@@ -41,7 +42,7 @@ export function GetUserMediaForm({
           }`}
         >
           <Camera className="h-4 w-4" />
-          適用して getUserMedia
+          {t('適用して getUserMedia', 'Apply & getUserMedia')}
         </button>
       </div>
       <div className="grid grid-cols-2 gap-3 text-sm text-fg">
@@ -51,7 +52,7 @@ export function GetUserMediaForm({
             checked={settings.videoEnabled}
             onChange={(e) => onChange({ videoEnabled: e.target.checked })}
           />
-          カメラを有効化
+          {t('カメラを有効化', 'Enable camera')}
         </label>
         <label className="flex items-center gap-2">
           <input
@@ -59,10 +60,10 @@ export function GetUserMediaForm({
             checked={settings.audioEnabled}
             onChange={(e) => onChange({ audioEnabled: e.target.checked })}
           />
-          マイクを有効化
+          {t('マイクを有効化', 'Enable microphone')}
         </label>
         <label className="col-span-2 flex items-center justify-between gap-2">
-          <span>解像度プリセット</span>
+          <span>{t('解像度プリセット', 'Resolution preset')}</span>
           <select
             value={matchedPreset ? matchedPreset.id : 'custom'}
             onChange={(e) => {
@@ -83,7 +84,7 @@ export function GetUserMediaForm({
         </label>
         <div className="col-span-2 grid grid-cols-2 gap-3">
           <label className="flex items-center justify-between gap-2">
-            <span>幅</span>
+            <span>{t('幅', 'Width')}</span>
             <input
               type="number"
               min={160}
@@ -94,7 +95,7 @@ export function GetUserMediaForm({
             />
           </label>
           <label className="flex items-center justify-between gap-2">
-            <span>高さ</span>
+            <span>{t('高さ', 'Height')}</span>
             <input
               type="number"
               min={120}
@@ -106,7 +107,7 @@ export function GetUserMediaForm({
           </label>
         </div>
         <label className="col-span-2 flex items-center justify-between gap-2">
-          <span>フレームレート</span>
+          <span>{t('フレームレート', 'Frame rate')}</span>
           <input
             type="number"
             min={1}
@@ -119,7 +120,7 @@ export function GetUserMediaForm({
       </div>
       <div className="grid grid-cols-1 gap-2 text-sm text-fg">
         <label className="flex items-center justify-between gap-2">
-          <span>エコーキャンセル</span>
+          <span>{t('エコーキャンセル', 'Echo cancellation')}</span>
           <input
             type="checkbox"
             checked={settings.echoCancellation}
@@ -127,7 +128,7 @@ export function GetUserMediaForm({
           />
         </label>
         <label className="flex items-center justify-between gap-2">
-          <span>ノイズ抑制</span>
+          <span>{t('ノイズ抑制', 'Noise suppression')}</span>
           <input
             type="checkbox"
             checked={settings.noiseSuppression}
@@ -135,7 +136,7 @@ export function GetUserMediaForm({
           />
         </label>
         <label className="flex items-center justify-between gap-2">
-          <span>自動ゲイン調整</span>
+          <span>{t('自動ゲイン調整', 'Auto gain control')}</span>
           <input
             type="checkbox"
             checked={settings.autoGainControl}

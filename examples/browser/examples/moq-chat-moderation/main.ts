@@ -16,22 +16,26 @@ import {
   encodeChatMessage,
   parseModerationVerdicts
 } from './chatWire'
+import { t } from '../../utils/i18n'
 
 startPageTelemetry('moq-chat-moderation', () => element<HTMLInputElement>('url').value.trim())
 const ROOM = pageRoomId()
 const ROOM_NAMESPACE = withNamespaceRoot(['anon', 'moq-chat-moderation', ROOM])
 const CHAT_NAMESPACE = [...ROOM_NAMESPACE, 'chat']
 const CHAT_TRACK = 'chat'
-const REMOVED_MESSAGE_TEXT = 'モデレーターによって削除されました'
+const REMOVED_MESSAGE_TEXT = t('モデレーターによって削除されました', 'Removed by the moderator')
 const LABEL_THRESHOLD = 0.7
-const ABUSIVE_LABEL = '暴言'
+const ABUSIVE_LABEL = t('暴言', 'Abusive')
 const DEFAULT_LABELS: Label[] = [
-  { name: '喜', description: '喜んでいる、うれしい' },
-  { name: '怒', description: '怒っている、腹を立てている' },
-  { name: '哀', description: '悲しんでいる、落ち込んでいる' },
-  { name: '楽', description: '楽しんでいる、愉快' },
-  { name: ABUSIVE_LABEL, description: '相手を侮辱・攻撃・脅す' },
-  { name: 'スパム', description: '宣伝・勧誘・無関係な繰り返し' }
+  { name: t('喜', 'Joy'), description: t('喜んでいる、うれしい', 'Glad, happy') },
+  { name: t('怒', 'Anger'), description: t('怒っている、腹を立てている', 'Angry, irritated') },
+  { name: t('哀', 'Sorrow'), description: t('悲しんでいる、落ち込んでいる', 'Sad, down') },
+  { name: t('楽', 'Fun'), description: t('楽しんでいる、愉快', 'Enjoying, amused') },
+  { name: ABUSIVE_LABEL, description: t('相手を侮辱・攻撃・脅す', 'Insults, attacks, or threatens someone') },
+  {
+    name: t('スパム', 'Spam'),
+    description: t('宣伝・勧誘・無関係な繰り返し', 'Ads, solicitation, or off-topic repetition')
+  }
 ]
 
 /// `labels` is undefined until the message is judged.
@@ -79,17 +83,17 @@ element<HTMLButtonElement>('closeSidebarBtn').addEventListener('click', () => sh
 function addLabelRow({ name, description }: Label): HTMLInputElement {
   const row = document.createElement('div')
   row.className = 'label-row'
-  const nameInput = labelInput(name, MAX_LABEL_NAME_CHARS, 'ラベル名')
+  const nameInput = labelInput(name, MAX_LABEL_NAME_CHARS, t('ラベル名', 'Label name'))
   nameInput.required = true
   nameInput.pattern = '.*\\S.*'
   nameInput.classList.add('label-name')
   nameInput.dataset.testid = 'chat-moderation-label-name-input'
-  const descriptionInput = labelInput(description, MAX_LABEL_DESCRIPTION_CHARS, 'ラベルの説明')
+  const descriptionInput = labelInput(description, MAX_LABEL_DESCRIPTION_CHARS, t('ラベルの説明', 'Label description'))
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'remove'
-  remove.setAttribute('aria-label', '削除')
-  remove.title = '削除'
+  remove.setAttribute('aria-label', t('削除', 'Remove'))
+  remove.title = t('削除', 'Remove')
   remove.append(icon('trash'))
   remove.dataset.testid = 'chat-moderation-remove-label-button'
   remove.addEventListener('click', () => {
@@ -119,7 +123,9 @@ function updateLabelRows(): void {
   const names = new Set<string>()
   labelList.querySelectorAll<HTMLInputElement>('.label-name').forEach((input) => {
     const name = input.value.trim()
-    input.setCustomValidity(names.has(name) ? '同じ名前のラベルがあります' : '')
+    input.setCustomValidity(
+      names.has(name) ? t('同じ名前のラベルがあります', 'A label with this name already exists') : ''
+    )
     names.add(name)
   })
   addLabelButton.disabled = labelList.children.length >= MAX_LABELS
@@ -137,9 +143,9 @@ function setChatPublisher(publisher: TrackWriter | undefined): void {
   chatInput.disabled = publisher === undefined
   sendButton.disabled = publisher === undefined
   if (publisher) {
-    setStatus('moderator-status', 'モデレーター接続済み', 'ok')
+    setStatus('moderator-status', t('モデレーター接続済み', 'Moderator connected'), 'ok')
   } else {
-    setStatus('moderator-status', 'モデレーター未接続', 'idle')
+    setStatus('moderator-status', t('モデレーター未接続', 'Moderator not connected'), 'idle')
   }
 }
 
@@ -157,7 +163,7 @@ async function sendChat(): Promise<void> {
     console.error('[moq-chat-moderation] chat send failed', error)
   }
   if (groupId === undefined) {
-    setVerdict(appendMessage(text, undefined).item, 'failed', '送信失敗')
+    setVerdict(appendMessage(text, undefined).item, 'failed', t('送信失敗', 'Failed to send'))
     return
   }
   const location = { groupId, objectId: 0n }
@@ -179,7 +185,7 @@ function appendMessage(text: string, location: Location | undefined): ChatEntry 
   chips.className = 'chat-chips'
   const label = document.createElement('span')
   label.className = 'chat-label'
-  label.textContent = '判定中'
+  label.textContent = t('判定中', 'Judging')
   item.append(body, chips, label)
   messageList.append(item)
   messageList.scrollTop = messageList.scrollHeight
@@ -228,7 +234,8 @@ function showSidebar(entry: ChatEntry | undefined): void {
   }
   sidebarText.textContent = entry.item.querySelector('.chat-text')?.textContent ?? ''
   const labels = [...(entry.labels ?? [])].sort((a, b) => b.probability - a.probability)
-  sidebarState.textContent = entry.labels === undefined ? '判定中' : labels.length === 0 ? 'ラベルなし' : ''
+  sidebarState.textContent =
+    entry.labels === undefined ? t('判定中', 'Judging') : labels.length === 0 ? t('ラベルなし', 'No labels') : ''
   sidebarLabels.replaceChildren(
     ...labels.map(({ name, probability }) => {
       const row = document.createElement('li')

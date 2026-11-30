@@ -1,5 +1,6 @@
 import { Radio, StepBack, StepForward } from 'lucide-react'
 import { Button } from '../../../../lib/ui/button'
+import { t } from '../../../../utils/i18n'
 
 interface Props {
   onStepBack: () => void
@@ -20,14 +21,20 @@ export function TransportControls({
 }: Props) {
   return (
     <div className="flex items-center gap-2">
-      <Button size="sm" variant="outline" title="1 秒戻す" onClick={onStepBack} disabled={disabled || !canStepBack}>
+      <Button
+        size="sm"
+        variant="outline"
+        title={t('1 秒戻す', 'Back 1 s')}
+        onClick={onStepBack}
+        disabled={disabled || !canStepBack}
+      >
         <StepBack className="h-4 w-4" />
         1s
       </Button>
       <Button
         size="sm"
         variant="outline"
-        title="1 秒進める"
+        title={t('1 秒進める', 'Forward 1 s')}
         onClick={onStepForward}
         disabled={disabled || !canStepForward}
       >
@@ -39,7 +46,7 @@ export function TransportControls({
         variant="outline"
         onClick={onReturnToLive}
         disabled={disabled}
-        title="LIVE に戻る"
+        title={t('LIVE に戻る', 'Back to LIVE')}
         className="ml-auto border-success/50 text-success hover:bg-success-soft"
       >
         <Radio className="h-4 w-4" />

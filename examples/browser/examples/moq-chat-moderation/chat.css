@@ -57,6 +57,10 @@
   text-align: center;
 }
 
+html[lang='en'] .chat-messages:empty::before {
+  content: 'No messages yet';
+}
+
 .chat-message {
   display: flex;
   flex-wrap: wrap;

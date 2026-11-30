@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { LiveStats } from 'moq-wasm/media'
 import type { RemoteVideoSource } from '../media/remotePlayers'
 import type { RemoteStatsSample } from '../types/stats'
+import { t } from '../../../../utils/i18n'
 
 type ChartYAxisPadding = {
   topRatio: number
@@ -68,12 +69,16 @@ const primaryStats = (sample: RemoteStatsSample) => sample.camera ?? sample.scre
 const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   {
     key: 'video-bitrate',
-    title: '映像ビットレート (kbps)',
+    title: t('映像ビットレート (kbps)', 'Video Bitrate (kbps)'),
     scale: VIDEO_BITRATE_SCALE,
     series: [
-      { label: 'カメラ', accessor: (sample) => sample.camera?.receivedKbps.video, colorClass: 'text-chart-cyan' },
       {
-        label: '画面共有',
+        label: t('カメラ', 'Camera'),
+        accessor: (sample) => sample.camera?.receivedKbps.video,
+        colorClass: 'text-chart-cyan'
+      },
+      {
+        label: t('画面共有', 'Screen'),
         accessor: (sample) => sample.screenshare?.receivedKbps.video,
         colorClass: 'text-chart-orange'
       }
@@ -81,26 +86,38 @@ const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   },
   {
     key: 'audio-bitrate',
-    title: '音声ビットレート (kbps)',
+    title: t('音声ビットレート (kbps)', 'Audio Bitrate (kbps)'),
     scale: AUDIO_BITRATE_SCALE,
     series: [
-      { label: '音声', accessor: (sample) => sample.camera?.receivedKbps.audio, colorClass: 'text-chart-emerald' }
+      {
+        label: t('音声', 'Audio'),
+        accessor: (sample) => sample.camera?.receivedKbps.audio,
+        colorClass: 'text-chart-emerald'
+      }
     ]
   },
   {
     key: 'playout-buffer',
-    title: '再生バッファ (ms)',
+    title: t('再生バッファ (ms)', 'Playout Buffer (ms)'),
     scale: PLAYOUT_SCALE,
     series: [
-      { label: 'バッファ', accessor: (sample) => primaryStats(sample)?.bufferMs, colorClass: 'text-chart-emerald' },
-      { label: '目標', accessor: (sample) => primaryStats(sample)?.targetBufferMs, colorClass: 'text-chart-orange' },
       {
-        label: '出力遅延',
+        label: t('バッファ', 'Buffer'),
+        accessor: (sample) => primaryStats(sample)?.bufferMs,
+        colorClass: 'text-chart-emerald'
+      },
+      {
+        label: t('目標', 'Target'),
+        accessor: (sample) => primaryStats(sample)?.targetBufferMs,
+        colorClass: 'text-chart-orange'
+      },
+      {
+        label: t('出力遅延', 'Output latency'),
         accessor: (sample) => primaryStats(sample)?.outputLatencyMs,
         colorClass: 'text-chart-sky'
       },
       {
-        label: 'ジッター (p95)',
+        label: t('ジッター (p95)', 'Jitter (p95)'),
         accessor: (sample) => primaryStats(sample)?.arrivalSpreadMs,
         colorClass: 'text-chart-rose'
       }
@@ -108,11 +125,11 @@ const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   },
   {
     key: 'viewer-delay',
-    title: 'pub→sub 遅延 (ms)',
+    title: t('pub→sub 遅延 (ms)', 'Pub to sub delay (ms)'),
     scale: PLAYOUT_SCALE,
     series: [
       {
-        label: 'pub→sub 遅延',
+        label: t('pub→sub 遅延', 'Pub to sub delay'),
         accessor: (sample) => primaryStats(sample)?.viewerDelayMs,
         colorClass: 'text-chart-cyan'
       }
@@ -120,10 +137,14 @@ const REMOTE_MEMBER_CHART_CONFIGS: SampleChartConfig<RemoteStatsSample>[] = [
   },
   {
     key: 'av-offset',
-    title: 'A/V ずれ (映像 − 音声, ms)',
+    title: t('A/V ずれ (映像 − 音声, ms)', 'A/V Offset (video − audio, ms)'),
     scale: AV_OFFSET_SCALE,
     series: [
-      { label: 'ずれ', accessor: (sample) => primaryStats(sample)?.syncOffsetMs, colorClass: 'text-chart-violet' }
+      {
+        label: t('ずれ', 'Offset'),
+        accessor: (sample) => primaryStats(sample)?.syncOffsetMs,
+        colorClass: 'text-chart-violet'
+      }
     ]
   }
 ]
@@ -141,50 +162,50 @@ const BOTH_SOURCES: RemoteVideoSource[] = ['camera', 'screenshare']
 const RECEIVE_METRICS: ReceiveMetric[] = [
   {
     key: 'video-bitrate',
-    title: '映像ビットレート (kbps)',
+    title: t('映像ビットレート (kbps)', 'Video Bitrate (kbps)'),
     scale: VIDEO_BITRATE_SCALE,
     value: (stats) => stats.receivedKbps.video
   },
   {
     key: 'audio-bitrate',
-    title: '音声ビットレート (kbps)',
+    title: t('音声ビットレート (kbps)', 'Audio Bitrate (kbps)'),
     scale: AUDIO_BITRATE_SCALE,
     value: (stats) => stats.receivedKbps.audio,
     cameraOnly: true
   },
   {
     key: 'playout-buffer',
-    title: '再生バッファ (ms)',
+    title: t('再生バッファ (ms)', 'Playout Buffer (ms)'),
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.bufferMs
   },
   {
     key: 'target-buffer',
-    title: '目標バッファ (ms)',
+    title: t('目標バッファ (ms)', 'Target Buffer (ms)'),
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.targetBufferMs
   },
   {
     key: 'output-latency',
-    title: '出力遅延 (ms)',
+    title: t('出力遅延 (ms)', 'Output Latency (ms)'),
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.outputLatencyMs
   },
   {
     key: 'jitter',
-    title: 'ジッター (p95, ms)',
+    title: t('ジッター (p95, ms)', 'Jitter (p95, ms)'),
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.arrivalSpreadMs
   },
   {
     key: 'viewer-delay',
-    title: 'pub→sub 遅延 (ms)',
+    title: t('pub→sub 遅延 (ms)', 'Pub to sub delay (ms)'),
     scale: PLAYOUT_SCALE,
     value: (stats) => stats.viewerDelayMs
   },
   {
     key: 'av-offset',
-    title: 'A/V ずれ (映像 − 音声, ms)',
+    title: t('A/V ずれ (映像 − 音声, ms)', 'A/V Offset (video − audio, ms)'),
     scale: AV_OFFSET_SCALE,
     value: (stats) => stats.syncOffsetMs
   }
@@ -193,14 +214,22 @@ const RECEIVE_METRICS: ReceiveMetric[] = [
 export type RemoteMemberStats = { id: string; name: string; samples: RemoteStatsSample[] }
 
 export function MeetingStats({ remoteMembers }: { remoteMembers: RemoteMemberStats[] }) {
-  return <StatsChartList charts={buildReceiveCharts(remoteMembers)} emptyMessage="受信したメディアはまだありません。" />
+  return (
+    <StatsChartList
+      charts={buildReceiveCharts(remoteMembers)}
+      emptyMessage={t('受信したメディアはまだありません。', 'No received media yet.')}
+    />
+  )
 }
 
 export function RemoteMemberStatsCharts({ samples }: { samples: RemoteStatsSample[] }) {
   return (
     <StatsChartList
       charts={buildSampleCharts(REMOTE_MEMBER_CHART_CONFIGS, samples)}
-      emptyMessage="この参加者の Subscribe 中 Track の指標はありません。"
+      emptyMessage={t(
+        'この参加者の Subscribe 中 Track の指標はありません。',
+        'No subscribed track metrics for this member.'
+      )}
     />
   )
 }
@@ -366,7 +395,7 @@ function MetricChart({
                 className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-fg transition ${
                   hidden ? 'border-line opacity-40' : 'border-line-strong bg-fg/[0.04]'
                 }`}
-                title={hidden ? '系列を表示' : '系列を隠す'}
+                title={hidden ? t('系列を表示', 'Show series') : t('系列を隠す', 'Hide series')}
               >
                 <span className={`inline-block h-2 w-2 rounded-sm bg-current ${entry.colorClass}`} />
                 <span>{entry.label}</span>
@@ -431,7 +460,7 @@ function MetricChart({
         <div
           className={`flex ${CHART_HEIGHT_CLASS} items-center justify-center rounded-md bg-sunken text-xs text-muted`}
         >
-          データなし
+          {t('データなし', 'No data')}
         </div>
       )}
     </section>

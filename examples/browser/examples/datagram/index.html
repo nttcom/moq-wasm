@@ -12,17 +12,17 @@
   <body data-title="Datagram vs Stream">
     <main class="page">
       <details class="card setup-toggle">
-        <summary><h2>使い方</h2></summary>
+        <summary><h2 data-en="How to use">使い方</h2></summary>
         <ol class="usage">
-          <li>
+          <li data-en="Start sends and receives over Stream and Datagram at once">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>「開始」で Stream / Datagram
             を同時送受信
           </li>
-          <li>
+          <li data-en="Move the cursor on the pad">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-crosshair" /></svg
             >パッド上でカーソルを動かす
           </li>
-          <li>
+          <li data-en="Add packet loss and compare ">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-zap" /></svg>パケットロスを入れて比較
             <span
               class="tip"
@@ -30,6 +30,8 @@
               role="img"
               aria-label="macOS: Network Link Conditioner / Linux: sudo tc qdisc add dev &lt;dev&gt; root netem loss 5% delay 30ms。Stream は再送で止まり、Datagram は欠落のみで遅延しません"
               data-tip="macOS: Network Link Conditioner / Linux: sudo tc qdisc add dev &lt;dev&gt; root netem loss 5% delay 30ms。Stream は再送で止まり、Datagram は欠落のみで遅延しません"
+              data-en-aria-label="macOS: Network Link Conditioner / Linux: sudo tc qdisc add dev &lt;dev&gt; root netem loss 5% delay 30ms. Stream stalls on retransmission; Datagram only drops, without delay"
+              data-en-data-tip="macOS: Network Link Conditioner / Linux: sudo tc qdisc add dev &lt;dev&gt; root netem loss 5% delay 30ms. Stream stalls on retransmission; Datagram only drops, without delay"
               ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
             ></span>
           </li>
@@ -38,7 +40,7 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>
+          <h2 data-en="Connection ">
             接続
             <span
               class="tip"
@@ -46,6 +48,8 @@
               role="img"
               aria-label="Relay 経由で 2 トラックを自己送受信します"
               data-tip="Relay 経由で 2 トラックを自己送受信します"
+              data-en-aria-label="Sends two tracks to itself through the Relay"
+              data-en-data-tip="Sends two tracks to itself through the Relay"
               ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
             ></span>
           </h2>
@@ -57,24 +61,33 @@
           </div>
           <div class="actions">
             <div class="button-row">
-              <button type="button" id="startBtn" data-testid="datagram-start-button">
+              <button type="button" id="startBtn" data-testid="datagram-start-button" data-en="Start">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>開始
               </button>
-              <button type="button" id="stopBtn" class="danger" data-testid="datagram-stop-button" disabled>
+              <button
+                type="button"
+                id="stopBtn"
+                class="danger"
+                data-testid="datagram-stop-button"
+                disabled
+                data-en="Stop"
+              >
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
               </button>
             </div>
-            <label class="inline-toggle"><input type="checkbox" id="autoMove" checked />自動で動かす</label>
+            <label class="inline-toggle" data-en="Move automatically"
+              ><input type="checkbox" id="autoMove" checked />自動で動かす</label
+            >
           </div>
         </div>
-        <p class="hint connection-status" id="status" data-testid="datagram-status">未接続</p>
+        <p class="hint connection-status" id="status" data-testid="datagram-status" data-en="Not connected">未接続</p>
       </section>
 
       <section class="compare">
         <article class="card lane" data-lane="stream">
           <div class="lane-head">
             <h2>Subgroup stream</h2>
-            <span class="lane-tag">再送あり・順序保証</span>
+            <span class="lane-tag" data-en="Retransmitted, in order">再送あり・順序保証</span>
           </div>
           <canvas class="pad" id="pad-stream" width="640" height="400"></canvas>
           <dl class="lane-stats" id="stats-stream" data-testid="datagram-stats-stream"></dl>
@@ -83,7 +96,7 @@
         <article class="card lane" data-lane="datagram">
           <div class="lane-head">
             <h2>Datagram</h2>
-            <span class="lane-tag">再送なし・順不同</span>
+            <span class="lane-tag" data-en="No retransmission, unordered">再送なし・順不同</span>
           </div>
           <canvas class="pad" id="pad-datagram" width="640" height="400"></canvas>
           <dl class="lane-stats" id="stats-datagram" data-testid="datagram-stats-datagram"></dl>

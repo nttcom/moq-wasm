@@ -5,6 +5,7 @@ import { Button } from '../../../../lib/ui/button'
 import { Input } from '../../../../lib/ui/input'
 import { Label } from '../../../../lib/ui/label'
 import { RelayPicker } from '../../../../lib/ui/relay-picker'
+import { t } from '../../../../utils/i18n'
 
 interface JoinRoomFormProps {
   onJoin: (roomName: string, userName: string, relayUrl: string) => void
@@ -34,7 +35,7 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
         className="flex w-full max-w-md flex-col gap-5 rounded-xl border border-line bg-surface p-8 shadow-lg"
       >
         <div className="space-y-2">
-          <Label htmlFor="roomName">ルーム名</Label>
+          <Label htmlFor="roomName">{t('ルーム名', 'Room name')}</Label>
           <div className="relative">
             <Users className={INPUT_ICON_CLASS_NAME} aria-hidden="true" />
             <Input
@@ -51,7 +52,7 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
           </div>
         </div>
         <div className="space-y-2">
-          <Label htmlFor="userName">表示名</Label>
+          <Label htmlFor="userName">{t('表示名', 'Display name')}</Label>
           <div className="relative">
             <User className={INPUT_ICON_CLASS_NAME} aria-hidden="true" />
             <Input
@@ -85,7 +86,7 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
           disabled={!roomName.trim() || !userName.trim() || connecting}
         >
           {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}
-          {connecting ? '接続中…' : 'ルームに参加'}
+          {connecting ? t('接続中…', 'Connecting…') : t('ルームに参加', 'Join room')}
         </Button>
       </form>
     </main>

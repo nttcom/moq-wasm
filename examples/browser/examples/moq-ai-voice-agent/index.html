@@ -13,14 +13,14 @@
     <main class="page">
       <details class="card setup-toggle">
         <summary>
-          <h2>使い方</h2>
+          <h2 data-en="How to use">使い方</h2>
         </summary>
         <div class="setup-routes">
           <details class="setup-panel setup-toggle" open>
             <summary>
               <h3 class="setup-flow">
-                <span class="setup-node setup-node-local"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
+                <span data-en="Browser" class="setup-node setup-node-local"
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small data-en="Mic"
                     >マイク</small
                   ></span
                 >
@@ -44,19 +44,23 @@
             </summary>
             <ol class="setup-steps">
               <li>
-                <h4>pipecat bot を登録</h4>
+                <h4 data-en="Register the pipecat bot">pipecat bot を登録</h4>
                 <p class="hint">
-                  <code>services/bot-dispatcher</code> の <code>BOT_DISPATCHER_TYPES</code> に登録（<a
+                  <code>services/bot-dispatcher</code><span data-en=": add to "> の </span
+                  ><code>BOT_DISPATCHER_TYPES</code><span data-en=" ("> に登録（</span
+                  ><a
                     href="https://github.com/nttcom/moq-wasm/blob/master/examples/python/moq-ai-voice-agent/README.md"
                     target="_blank"
                     rel="noopener"
                     >README</a
-                  >）
+                  ><span data-en=")">）</span>
                 </p>
               </li>
               <li>
-                <h4>接続して話す</h4>
-                <p class="hint">一時トークンで 参加 →「bot を参加させる」</p>
+                <h4 data-en="Connect and talk">接続して話す</h4>
+                <p class="hint" data-en="Join with a temporary token → “Add bot”">
+                  一時トークンで 参加 →「bot を参加させる」
+                </p>
               </li>
             </ol>
           </details>
@@ -65,25 +69,32 @@
       <div class="workspace">
         <div class="workspace-main">
           <section class="card stack">
-            <h2>会話</h2>
+            <h2 data-en="Conversation">会話</h2>
             <ol id="transcript" class="voice-agent-transcript" data-testid="voice-agent-transcript"></ol>
-            <p id="transcript-empty" class="hint">まだ会話はありません</p>
+            <p id="transcript-empty" class="hint" data-en="No conversation yet">まだ会話はありません</p>
             <div id="bot-player" hidden></div>
           </section>
         </div>
         <aside class="workspace-side">
           <section class="card stack">
-            <h2>接続</h2>
+            <h2 data-en="Connection">接続</h2>
             <div id="urlPresets"></div>
             <input type="url" id="url" aria-label="Relay URL" data-testid="voice-agent-url-input" />
             <div class="button-row">
-              <button type="button" id="joinBtn" data-testid="voice-agent-join-button">
+              <button data-en="Join" type="button" id="joinBtn" data-testid="voice-agent-join-button">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>参加
               </button>
-              <button type="button" id="leaveBtn" data-testid="voice-agent-leave-button" disabled>
+              <button data-en="Leave" type="button" id="leaveBtn" data-testid="voice-agent-leave-button" disabled>
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-out" /></svg>退出
               </button>
-              <button type="button" id="muteBtn" class="secondary" data-testid="voice-agent-mute-button" disabled>
+              <button
+                type="button"
+                id="muteBtn"
+                class="secondary"
+                data-testid="voice-agent-mute-button"
+                data-en="Mute"
+                disabled
+              >
                 ミュート
               </button>
               <button type="button" id="botBtn" class="secondary" data-testid="voice-agent-bot-button" disabled>
@@ -91,8 +102,13 @@
               </button>
             </div>
             <div class="status-list">
-              <span id="connection-status" class="status-dot" data-state="idle">未接続</span>
-              <span id="bot-status" class="status-dot" data-state="idle" data-testid="voice-agent-bot-status"
+              <span id="connection-status" class="status-dot" data-state="idle" data-en="Not connected">未接続</span>
+              <span
+                id="bot-status"
+                class="status-dot"
+                data-state="idle"
+                data-testid="voice-agent-bot-status"
+                data-en="Bot not connected"
                 >bot 未接続</span
               >
               <span id="bot-room" class="status-dot" data-state="review"></span>

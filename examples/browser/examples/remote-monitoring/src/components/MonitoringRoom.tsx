@@ -12,6 +12,7 @@ import { Tip } from '../../../../lib/ui/tip'
 import { Button } from '../../../../lib/ui/button'
 import { CameraPlayers } from '../monitor/cameraPlayers'
 import { pageHref, useUrlSync } from '../hooks/useUrlSync'
+import { t } from '../../../../utils/i18n'
 
 interface Props {
   location: string
@@ -32,7 +33,10 @@ function stepsForwardWithinReview({ mode, seek }: LivePlayerState): boolean {
 }
 const MICROS_PER_SECOND = 1_000_000
 
-const KEYBOARD_NOTE = '←→ カメラ切替 / 右の一覧クリックで選択\n↓・メインクリック: REVIEW（←→ コマ送り / ↑ LIVE）'
+const KEYBOARD_NOTE = t(
+  '←→ カメラ切替 / 右の一覧クリックで選択\n↓・メインクリック: REVIEW（←→ コマ送り / ↑ LIVE）',
+  '←→ switch camera / click the list on the right to select\n↓ or click the main view: REVIEW (←→ step / ↑ LIVE)'
+)
 
 export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
   const [relayUrl, setRelayUrl] = useState(defaultRelayUrl)
@@ -101,7 +105,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
       })
       setConnStatus('connected')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '接続できませんでした')
+      setError(e instanceof Error ? e.message : t('接続できませんでした', 'Connect failed'))
       setConnStatus('error')
     }
   }
@@ -180,7 +184,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
           <span
             className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-sunken px-2.5 py-0.5 font-mono text-xs text-muted"
-            title="ロケーション"
+            title={t('ロケーション', 'location')}
           >
             <MapPin className="h-3 w-3" />
             {location}
@@ -193,24 +197,24 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
             className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-raised px-3 text-sm font-semibold text-fg transition hover:bg-hover"
           >
             <Plus className="h-4 w-4" />
-            カメラを追加
+            {t('カメラを追加', 'Add camera')}
           </a>
           {(connStatus === 'idle' || connStatus === 'error') && (
             <Button onClick={handleConnect}>
               <Plug className="h-4 w-4" />
-              接続
+              {t('接続', 'Connect')}
             </Button>
           )}
           {connStatus === 'connecting' && (
             <Button disabled variant="outline">
               <Loader2 className="h-4 w-4 animate-spin" />
-              接続中…
+              {t('接続中…', 'Connecting…')}
             </Button>
           )}
           {connStatus === 'connected' && (
             <span className="inline-flex h-9 items-center gap-2 rounded-md border border-success/40 bg-success-soft px-3 text-sm font-semibold text-success">
               <span className="h-2 w-2 rounded-full bg-success shadow-[0_0_0_3px] shadow-success/25" />
-              接続済み
+              {t('接続済み', 'Connected')}
             </span>
           )}
         </div>

@@ -17,21 +17,21 @@
         </div>
         <div class="connection-room">
           <div class="room-row">
-            <span class="status-label">ルーム</span>
+            <span class="status-label" data-en="Room">ルーム</span>
             <code id="room"></code>
           </div>
           <div class="button-row">
-            <button type="button" id="joinBtn" data-testid="phone-join-button">
+            <button type="button" id="joinBtn" data-testid="phone-join-button" data-en="Connect">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>接続
             </button>
           </div>
-          <p class="hint" id="status" data-testid="phone-status">未接続</p>
+          <p class="hint" id="status" data-testid="phone-status" data-en="Not connected">未接続</p>
         </div>
       </section>
 
       <section class="card call-card">
         <form class="dial" id="dialForm">
-          <label class="field"
+          <label class="field" data-en="Phone number (E.164)"
             >電話番号（E.164）<input
               type="tel"
               id="number"
@@ -39,26 +39,35 @@
               data-testid="phone-number"
               required
           /></label>
-          <button type="submit" id="callBtn" data-testid="phone-call-button" disabled>
+          <button type="submit" id="callBtn" data-testid="phone-call-button" disabled data-en="Call">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-send" /></svg>発信
           </button>
         </form>
 
         <div class="incoming" id="incoming" data-testid="phone-incoming" hidden>
-          <span>着信: <strong id="incomingFrom"></strong></span>
-          <button type="button" id="answerBtn" data-testid="phone-answer-button">応答</button>
-          <button type="button" id="declineBtn" class="danger" data-testid="phone-decline-button">拒否</button>
+          <span data-en="Incoming: ">着信: <strong id="incomingFrom"></strong></span>
+          <button type="button" id="answerBtn" data-testid="phone-answer-button" data-en="Answer">応答</button>
+          <button type="button" id="declineBtn" class="danger" data-testid="phone-decline-button" data-en="Decline">
+            拒否
+          </button>
         </div>
 
         <div class="call-row">
-          <span class="status-label">通話</span>
-          <strong id="state" data-testid="phone-state" data-state="idle">なし</strong>
+          <span class="status-label" data-en="Call">通話</span>
+          <strong id="state" data-testid="phone-state" data-state="idle" data-en="None">なし</strong>
           <span class="hint" id="audio" data-testid="phone-audio" data-kbps="0"></span>
-          <button type="button" id="hangUpBtn" class="danger" data-testid="phone-hangup-button" disabled>
+          <button
+            type="button"
+            id="hangUpBtn"
+            class="danger"
+            data-testid="phone-hangup-button"
+            disabled
+            data-en="Hang up"
+          >
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x" /></svg>切る
           </button>
         </div>
-        <div class="keypad" role="group" aria-label="ダイヤルパッド">
+        <div class="keypad" role="group" aria-label="ダイヤルパッド" data-en-aria-label="Dial pad">
           <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button
           ><button type="button" data-digit="3">3</button><button type="button" data-digit="4">4</button
           ><button type="button" data-digit="5" data-testid="phone-dtmf-5">5</button
@@ -68,8 +77,10 @@
           ><button type="button" data-digit="#">#</button>
         </div>
         <p class="hint">
-          SIP gateway（<code>services/sip-gateway</code>）とローカルアプリサーバー（既定
-          <code>http://127.0.0.1:8097</code>、<code>?appServerUrl=</code> で変更可）で発着信します。
+          <span data-en="Calls go through the SIP gateway (">SIP gateway（</span><code>services/sip-gateway</code
+          ><span data-en=") and a local app server (default ">）とローカルアプリサーバー（既定 </span
+          ><code>http://127.0.0.1:8097</code><span data-en=", change with ">、</span><code>?appServerUrl=</code
+          ><span data-en=")."> で変更可）で発着信します。</span>
         </p>
       </section>
     </main>

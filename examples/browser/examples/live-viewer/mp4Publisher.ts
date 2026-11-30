@@ -12,6 +12,7 @@ import type { PublishPreview } from './publishPreview'
 import { StreamMonitor, type StreamRecord } from './streamMonitor'
 import { getErrorMessage } from '../../utils/page'
 import { connectOptions } from '../../utils/access'
+import { t } from '../../utils/i18n'
 
 const MILLIS_PER_MICRO = 1 / 1_000
 const ATOM_HEADER_LENGTH = 8
@@ -95,7 +96,10 @@ export class Mp4Publisher {
     this.preview.start(media.video.codec, media.reorderDelayMicros)
     this.running = this.publish(session, broadcast, media, options)
     this.callbacks.onStatus(
-      `${options.file.name} (${describeMedia(media)}) を ${options.namespace.join('/')} へ Publish 中`,
+      t(
+        `${options.file.name} (${describeMedia(media)}) を ${options.namespace.join('/')} へ Publish 中`,
+        `Publishing ${options.file.name} (${describeMedia(media)}) to ${options.namespace.join('/')}`
+      ),
       'ok'
     )
     this.callbacks.onLog('info', `publishing ${options.file.name} to ${options.url} ${options.namespace.join('/')}`)
@@ -130,9 +134,15 @@ export class Mp4Publisher {
     let status: Parameters<Mp4PublisherCallbacks['onStatus']>
     try {
       const completed = await this.pace(broadcast, media, options)
-      status = [completed ? 'Publish が完了しました' : 'Publish を停止しました', 'idle']
+      status = [
+        completed ? t('Publish が完了しました', 'Publish finished') : t('Publish を停止しました', 'Publish stopped'),
+        'idle'
+      ]
     } catch (error) {
-      status = [`Publish に失敗しました: ${getErrorMessage(error)}`, 'error']
+      status = [
+        t(`Publish に失敗しました: ${getErrorMessage(error)}`, `Publish failed: ${getErrorMessage(error)}`),
+        'error'
+      ]
       this.callbacks.onLog('error', `publish: ${getErrorMessage(error)}`)
     }
     this.broadcast = undefined

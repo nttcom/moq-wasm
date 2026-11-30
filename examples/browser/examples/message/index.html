@@ -42,6 +42,10 @@
         content: '未送信';
       }
 
+      html[lang='en'] #send-status:empty::before {
+        content: 'Not sent';
+      }
+
       @media (max-width: 720px) {
         .message-grid,
         .message-split {
@@ -130,6 +134,8 @@
                       role="img"
                       aria-label="SUBSCRIBE / FETCH / TRACK_STATUS に応答（チェックで PUBLISH も送信）"
                       data-tip="SUBSCRIBE / FETCH / TRACK_STATUS に応答（チェックで PUBLISH も送信）"
+                      data-en-aria-label="Answers SUBSCRIBE / FETCH / TRACK_STATUS (checked: also sends PUBLISH)"
+                      data-en-data-tip="Answers SUBSCRIBE / FETCH / TRACK_STATUS (checked: also sends PUBLISH)"
                       ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                     ></span>
                   </h3>
@@ -137,17 +143,21 @@
                 <div class="field-grid">
                   <label>Track Namespace <input type="text" id="publish-namespace" value="anon/vc/aa" /></label>
                   <label>Track Name <input type="text" id="publish-track" value="track" /></label>
-                  <label>保持期間 (ms) <input type="text" id="publish-retention" value="60000" /></label>
+                  <label data-en="Retention (ms)"
+                    >保持期間 (ms) <input type="text" id="publish-retention" value="60000"
+                  /></label>
                 </div>
                 <div class="button-row action-row">
                   <button type="button" id="publishTrackBtn">
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-upload" /></svg>Publish track
                   </button>
-                  <label class="inline-toggle"><input type="checkbox" id="publish-publish" /> PUBLISH も送信</label>
+                  <label data-en="Send PUBLISH" class="inline-toggle"
+                    ><input type="checkbox" id="publish-publish" /> PUBLISH も送信</label
+                  >
                 </div>
                 <hr class="divider" />
                 <div class="field-grid">
-                  <label>ペイロード <input type="text" id="write-payload" value="hello" /></label>
+                  <label data-en="Payload">ペイロード <input type="text" id="write-payload" value="hello" /></label>
                 </div>
                 <div class="button-row action-row">
                   <button type="button" id="writeBtn">
@@ -156,7 +166,7 @@
                   <button type="button" id="writeGroupBtn">
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>writeGroup
                   </button>
-                  <label class="inline-toggle"
+                  <label data-en="New group" class="inline-toggle"
                     ><input type="checkbox" id="write-new-group" checked /> 新しい Group</label
                   >
                 </div>
@@ -185,7 +195,7 @@
                   <div class="field-grid">
                     <label>Track Namespace <input type="text" id="subscribe-namespace" value="anon/vc/aa" /></label>
                     <label>Track Name <input type="text" id="subscribe-track" value="track" /></label>
-                    <label
+                    <label data-en="Filter"
                       >フィルタ
                       <select id="subscribe-filter">
                         <option value="largestObject" selected>Largest Object</option>
@@ -220,6 +230,8 @@
                         role="img"
                         aria-label="End Object 0 = End Group 全体"
                         data-tip="End Object 0 = End Group 全体"
+                        data-en-aria-label="End Object 0 = the whole End Group"
+                        data-en-data-tip="End Object 0 = the whole End Group"
                         ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                       ></span>
                     </h3>
@@ -261,32 +273,37 @@
 
           <aside class="workspace-side">
             <section class="card stack">
-              <h2>接続</h2>
+              <h2 data-en="Connection">接続</h2>
               <div id="urlPresets"></div>
               <input type="url" name="url" id="url" aria-label="Relay URL" />
               <div class="button-row">
-                <button type="button" id="connectBtn">
+                <button data-en="Connect" type="button" id="connectBtn">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
                 </button>
-                <button type="button" id="closeBtn">
+                <button data-en="Close" type="button" id="closeBtn">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </section>
 
             <section class="card stack">
-              <h2>最後のリクエスト</h2>
+              <h2 data-en="Last request">最後のリクエスト</h2>
               <p id="send-status" class="hint"></p>
             </section>
 
             <section class="card stack">
-              <h2>受信したオブジェクト</h2>
-              <div id="received-text" class="feed" data-empty="受信オブジェクトなし"></div>
+              <h2 data-en="Received objects">受信したオブジェクト</h2>
+              <div
+                id="received-text"
+                class="feed"
+                data-empty="受信オブジェクトなし"
+                data-en-data-empty="No objects received"
+              ></div>
             </section>
 
             <section class="card stack">
               <div class="card-head">
-                <h2>コンソール</h2>
+                <h2 data-en="Console">コンソール</h2>
               </div>
               <div id="logPanel"></div>
             </section>

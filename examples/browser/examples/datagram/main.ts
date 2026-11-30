@@ -11,6 +11,7 @@ import {
   decodeCursorSample,
   encodeCursorSample
 } from './cursorWire'
+import { t } from '../../utils/i18n'
 
 const LANES = ['stream', 'datagram'] as const
 type Lane = (typeof LANES)[number]
@@ -55,7 +56,7 @@ for (const lane of LANES) {
   })
 }
 startButton.addEventListener('click', () => void start())
-stopButton.addEventListener('click', () => void stop('停止しました'))
+stopButton.addEventListener('click', () => void stop(t('停止しました', 'Stopped')))
 requestAnimationFrame(draw)
 setInterval(renderStats, 250)
 
@@ -72,7 +73,7 @@ function setStatus(text: string): void {
 
 async function start(): Promise<void> {
   startButton.disabled = true
-  setStatus('接続中…')
+  setStatus(t('接続中…', 'Connecting…'))
   let session: MoqSession | undefined
   try {
     session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
@@ -91,15 +92,15 @@ async function start(): Promise<void> {
     running = opened
     void session.closed.then(({ reason }) => {
       if (running === opened) {
-        void stop(`切断されました: ${reason}`)
+        void stop(t(`切断されました: ${reason}`, `Disconnected: ${reason}`))
       }
     })
     stopButton.disabled = false
-    setStatus(`送受信中: ${namespace.join('/')}`)
+    setStatus(t(`送受信中: ${namespace.join('/')}`, `Sending and receiving: ${namespace.join('/')}`))
   } catch (error) {
     session?.close()
     startButton.disabled = false
-    setStatus(`開始できませんでした: ${getErrorMessage(error)}`)
+    setStatus(t(`開始できませんでした: ${getErrorMessage(error)}`, `Could not start: ${getErrorMessage(error)}`))
   }
 }
 
@@ -173,12 +174,15 @@ function renderStats(): void {
 function renderSummary(list: HTMLElement, summary: TrackSummary): void {
   const ms = (value: number | undefined) => (value === undefined ? '–' : `${value.toFixed(1)} ms`)
   const rows: [string, string][] = [
-    ['受信数', summary.received.toString()],
-    ['欠落', summary.lost.toString()],
-    ['順不同', summary.reordered.toString()],
-    ['遅延 (最新)', ms(summary.lastLatencyMs)],
-    ['遅延 (中央値 / p95)', `${ms(summary.medianLatencyMs)} / ${ms(summary.p95LatencyMs)}`],
-    ['最大受信間隔 (10 秒)', ms(summary.maxGapMs)]
+    [t('受信数', 'Received'), summary.received.toString()],
+    [t('欠落', 'Lost'), summary.lost.toString()],
+    [t('順不同', 'Reordered'), summary.reordered.toString()],
+    [t('遅延 (最新)', 'Latency (latest)'), ms(summary.lastLatencyMs)],
+    [
+      t('遅延 (中央値 / p95)', 'Latency (median / p95)'),
+      `${ms(summary.medianLatencyMs)} / ${ms(summary.p95LatencyMs)}`
+    ],
+    [t('最大受信間隔 (10 秒)', 'Max receive gap (10 s)'), ms(summary.maxGapMs)]
   ]
   list.dataset.received = summary.received.toString()
   list.replaceChildren(
@@ -266,8 +270,8 @@ function drawChart(
   const { ctx, width, height } = context(canvas)
   ctx.fillStyle = colors.muted
   ctx.font = '11px sans-serif'
-  ctx.fillText(`遅延 ${maxMs.toFixed(0)} ms`, 6, 14)
-  ctx.fillText('過去 10 秒', width - 62, height - 6)
+  ctx.fillText(t(`遅延 ${maxMs.toFixed(0)} ms`, `Latency ${maxMs.toFixed(0)} ms`), 6, 14)
+  ctx.fillText(t('過去 10 秒', 'Last 10 s'), width - 62, height - 6)
   ctx.strokeStyle = colors.accent
   ctx.lineWidth = 1.5
   ctx.beginPath()

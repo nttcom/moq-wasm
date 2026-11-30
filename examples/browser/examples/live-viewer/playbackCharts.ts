@@ -1,3 +1,4 @@
+import { t } from '../../utils/i18n'
 export const SAMPLE_INTERVAL_MS = 500
 const WINDOW_SAMPLES = 120
 const HEIGHT = 84
@@ -53,14 +54,14 @@ type Frame = {
 
 const CHARTS: ChartSpec[] = [
   {
-    title: 'バッファ',
+    title: t('バッファ', 'Buffer'),
     unit: 'ms',
     headline: 'bufferMs',
     series: [
-      { key: 'outputLatencyMs', label: '出力レイテンシ', color: 'var(--series-3)', band: true },
-      { key: 'spreadMs', label: '音声ジッター (p-p)', color: 'var(--series-4)', band: true },
-      { key: 'targetMs', label: '目標', color: 'var(--series-2)' },
-      { key: 'bufferMs', label: 'バッファ', color: 'var(--series-1)' }
+      { key: 'outputLatencyMs', label: t('出力レイテンシ', 'output latency'), color: 'var(--series-3)', band: true },
+      { key: 'spreadMs', label: t('音声ジッター (p-p)', 'audio jitter (p-p)'), color: 'var(--series-4)', band: true },
+      { key: 'targetMs', label: t('目標', 'target'), color: 'var(--series-2)' },
+      { key: 'bufferMs', label: t('バッファ', 'buffer'), color: 'var(--series-1)' }
     ],
     wide: true
   },
@@ -71,10 +72,10 @@ const CHARTS: ChartSpec[] = [
     series: [{ key: 'delayMs', label: 'pub to sub delay', color: 'var(--series-1)' }]
   },
   {
-    title: 'ビットレート',
+    title: t('ビットレート', 'Bitrate'),
     unit: 'kbps',
     headline: 'kbps',
-    series: [{ key: 'kbps', label: 'ビットレート', color: 'var(--series-1)' }]
+    series: [{ key: 'kbps', label: t('ビットレート', 'bitrate'), color: 'var(--series-1)' }]
   },
   {
     title: 'A/V',

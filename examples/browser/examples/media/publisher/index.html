@@ -14,18 +14,25 @@
           <div class="workspace-main">
             <section class="card">
               <div class="card-head">
-                <h2>プレビュー</h2>
+                <h2 data-en="Preview">プレビュー</h2>
               </div>
-              <div class="stage" id="preview-stage" data-placeholder="getUserMedia で表示">
+              <div
+                data-en-data-placeholder="Shown after getUserMedia"
+                class="stage"
+                id="preview-stage"
+                data-placeholder="getUserMedia で表示"
+              >
                 <video id="video" autoplay muted playsinline data-testid="publisher-video"></video>
               </div>
             </section>
 
             <section class="card stack">
               <div class="card-head">
-                <h2>
+                <h2 data-en=" Publish settings ">
                   配信設定
                   <span
+                    data-en-aria-label="Published tracks: catalog / video / audio / video_timeline / chat"
+                    data-en-data-tip="Published tracks: catalog / video / audio / video_timeline / chat"
                     class="tip"
                     tabindex="0"
                     role="img"
@@ -57,10 +64,15 @@
                 <button type="button" id="publishBtn" class="primary" data-testid="publisher-send-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-radio" /></svg>Publish
                 </button>
-                <button type="button" id="muteVideoBtn" data-testid="publisher-mute-video-button">
+                <button data-en="Mute video" type="button" id="muteVideoBtn" data-testid="publisher-mute-video-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-video-off" /></svg>映像をミュート
                 </button>
-                <button type="button" id="shareScreenBtn" data-testid="publisher-share-screen-button">
+                <button
+                  data-en="Share screen"
+                  type="button"
+                  id="shareScreenBtn"
+                  data-testid="publisher-share-screen-button"
+                >
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-monitor-up" /></svg>画面を共有
                 </button>
               </div>
@@ -68,7 +80,7 @@
 
             <section class="card">
               <div class="card-head">
-                <h2>コンソール</h2>
+                <h2 data-en="Console">コンソール</h2>
               </div>
               <div id="logPanel" data-testid="publisher-log-panel"></div>
             </section>
@@ -76,35 +88,45 @@
 
           <aside class="workspace-side">
             <section class="card stack">
-              <h2>接続</h2>
+              <h2 data-en="Connection">接続</h2>
               <div id="urlPresets"></div>
               <input type="url" name="url" id="url" aria-label="Relay URL" data-testid="publisher-url-input" />
               <div class="button-row">
-                <button type="button" id="connectBtn" data-testid="publisher-connect-button">
+                <button data-en="Connect" type="button" id="connectBtn" data-testid="publisher-connect-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
                 </button>
-                <button type="button" id="closeBtn" data-testid="publisher-close-button">
+                <button data-en="Close" type="button" id="closeBtn" data-testid="publisher-close-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </section>
 
             <section class="card stack">
-              <h2>ステータス</h2>
+              <h2 data-en="Status">ステータス</h2>
               <div class="status-list">
                 <div class="status-item">
-                  <span class="status-label"
+                  <span data-en=" Connection" class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg> 接続</span
                   >
-                  <span id="publisher-connection-status" class="status-value" data-testid="publisher-connection-status">
+                  <span
+                    data-en="Not connected"
+                    id="publisher-connection-status"
+                    class="status-value"
+                    data-testid="publisher-connection-status"
+                  >
                     未接続
                   </span>
                 </div>
                 <div class="status-item">
-                  <span class="status-label"
+                  <span data-en=" Capture" class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-camera" /></svg> キャプチャ</span
                   >
-                  <span id="publisher-capture-status" class="status-value" data-testid="publisher-capture-status">
+                  <span
+                    data-en="Capture idle"
+                    id="publisher-capture-status"
+                    class="status-value"
+                    data-testid="publisher-capture-status"
+                  >
                     キャプチャ前
                   </span>
                 </div>
@@ -112,12 +134,17 @@
                   <span class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-radio" /></svg> Publish</span
                   >
-                  <span id="publisher-send-status" class="status-value" data-testid="publisher-send-status">
+                  <span
+                    data-en="Not publishing"
+                    id="publisher-send-status"
+                    class="status-value"
+                    data-testid="publisher-send-status"
+                  >
                     Publish していません
                   </span>
                 </div>
                 <div class="status-item">
-                  <span class="status-label"
+                  <span data-en=" Encode" class="status-label"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-film" /></svg> エンコード</span
                   >
                   <span id="publisher-encode-status" class="status-value" data-testid="publisher-encode-status">

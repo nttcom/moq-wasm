@@ -1,4 +1,5 @@
 import { type Access, shareUrl } from './access'
+import { t } from './i18n'
 
 type TemporaryAccess = Extract<Access, { kind: 'temporary' }>
 
@@ -6,7 +7,7 @@ type TemporaryAccess = Extract<Access, { kind: 'temporary' }>
 /// the link, shown by the example list and by every example's access bar.
 export function temporaryStatus(access: TemporaryAccess, remainingText: (minutes: number) => string): HTMLElement[] {
   const app = document.createElement('span')
-  app.append('トークン ')
+  app.append(t('トークン ', 'Token '))
   const code = document.createElement('code')
   code.textContent = `${access.namespaceRoot.slice(0, 11)}…`
   code.title = access.namespaceRoot
@@ -20,11 +21,11 @@ export function temporaryStatus(access: TemporaryAccess, remainingText: (minutes
   window.setInterval(update, 30_000)
   const copy = document.createElement('button')
   copy.type = 'button'
-  copy.textContent = '共有リンクをコピー'
+  copy.textContent = t('共有リンクをコピー', 'Copy shared link')
   copy.addEventListener('click', async () => {
     await navigator.clipboard.writeText(shareUrl(access.current()))
-    copy.textContent = 'コピーしました'
-    window.setTimeout(() => (copy.textContent = '共有リンクをコピー'), 2000)
+    copy.textContent = t('コピーしました', 'Copied')
+    window.setTimeout(() => (copy.textContent = t('共有リンクをコピー', 'Copy shared link')), 2000)
   })
   return [app, remaining, copy]
 }

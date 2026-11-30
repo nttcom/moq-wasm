@@ -22,6 +22,7 @@ import {
   type VideoEncodingSettings
 } from '../types/videoEncoding'
 import { FIELD_CLASS } from '../../../../lib/ui/field'
+import { t } from '../../../../utils/i18n'
 
 const DEVICE_MODAL_FIELD_CLASS = 'flex items-center justify-between gap-3 text-sm text-fg'
 
@@ -130,7 +131,7 @@ export function MemberGrid({
           name={localMember.name}
           testId={share ? 'member-share-local' : 'member-card-local'}
           stream={share ? localScreenShareStream : localVideoStream}
-          label={share ? '画面共有' : 'あなた'}
+          label={share ? t('画面共有', 'Screen') : t('あなた', 'You')}
           speaking={false}
           caption={share ? undefined : captions?.captions.get(localMember.name)}
         />
@@ -151,7 +152,7 @@ export function MemberGrid({
           name={member.name}
           testId={`member-share-${member.name}`}
           picture={picture}
-          label="画面共有"
+          label={t('画面共有', 'Screen share')}
           speaking={false}
           onOpenDetails={() => setDetailsTarget(member.id)}
         />
@@ -167,7 +168,9 @@ export function MemberGrid({
         speaking={speakingMemberIds.has(member.id)}
         caption={captions?.captions.get(member.name)}
         footer={
-          <span data-testid={`member-stats-${member.name}`}>{stats ? formatLiveStats(stats) : 'メディア待機中'}</span>
+          <span data-testid={`member-stats-${member.name}`}>
+            {stats ? formatLiveStats(stats) : t('メディア待機中', 'Awaiting media')}
+          </span>
         }
         onOpenDetails={() => setDetailsTarget(member.id)}
       />
@@ -245,7 +248,7 @@ export function MemberGrid({
         captions={captions}
       />
       {isDeviceModalOpen && (
-        <DeviceModal title="デバイス設定" onClose={() => setIsDeviceModalOpen(false)}>
+        <DeviceModal title={t('デバイス設定', 'Device settings')} onClose={() => setIsDeviceModalOpen(false)}>
           <div className="space-y-4">
             <GetUserMediaForm
               settings={captureSettings}
@@ -257,18 +260,18 @@ export function MemberGrid({
             />
             <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-fg">
-                ハードウェアエンコード
-                <Tip note="ハードウェアアクセラレーション設定" />
+                {t('ハードウェアエンコード', 'Hardware encoding')}
+                <Tip note={t('ハードウェアアクセラレーション設定', 'Hardware acceleration preference')} />
               </div>
               <OptionSelect
-                label="カメラ"
+                label={t('カメラ', 'Camera')}
                 className={DEVICE_MODAL_FIELD_CLASS}
                 options={VIDEO_HARDWARE_ACCELERATION_OPTIONS}
                 value={selectedVideoEncoding.hardwareAcceleration}
                 onChange={(option) => void onSelectVideoEncoding({ hardwareAcceleration: option.value })}
               />
               <OptionSelect
-                label="画面共有"
+                label={t('画面共有', 'Screen share')}
                 className={DEVICE_MODAL_FIELD_CLASS}
                 options={VIDEO_HARDWARE_ACCELERATION_OPTIONS}
                 value={selectedScreenShareEncoding.hardwareAcceleration}
@@ -279,7 +282,7 @@ export function MemberGrid({
         </DeviceModal>
       )}
       {isStatsModalOpen && (
-        <DeviceModal title="統計" onClose={() => setIsStatsModalOpen(false)} size="wide">
+        <DeviceModal title={t('統計', 'Stats')} onClose={() => setIsStatsModalOpen(false)} size="wide">
           <MeetingStats
             remoteMembers={remoteMembers.map((member) => ({
               id: member.id,
@@ -299,7 +302,7 @@ export function MemberGrid({
                 onSelectTrack={(role, trackName) => onSelectTrack(detailsMember.id, role, trackName)}
               />
               <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
-                <div className="text-sm font-semibold text-fg">再生</div>
+                <div className="text-sm font-semibold text-fg">{t('再生', 'Playout')}</div>
                 <PlayoutControls
                   value={playoutSettings.get(detailsMember.id)}
                   onChange={(settings) => onChangePlayoutSettings(detailsMember.id, settings)}
@@ -315,7 +318,7 @@ export function MemberGrid({
 }
 
 function FilmstripButton({ open, onClick }: { open: boolean; onClick: () => void }) {
-  const label = open ? '参加者を隠す' : '参加者を表示'
+  const label = open ? t('参加者を隠す', 'Hide participants') : t('参加者を表示', 'Show participants')
   return (
     <button
       type="button"
@@ -401,7 +404,7 @@ function DeviceModal({
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-line-strong bg-raised px-3 text-sm font-medium text-fg transition hover:bg-hover"
           >
             <X className="h-4 w-4" />
-            閉じる
+            {t('閉じる', 'Close')}
           </button>
         </div>
         {children}
@@ -447,10 +450,10 @@ function OptionSelect<T extends { id: string; label: string }>({
 }
 
 const SUBSCRIBE_ROW_TITLES: Record<CatalogSubscribeRole, string> = {
-  video: '映像 Track',
-  screenshare: '画面共有 Track',
-  audio: '音声 Track',
-  chat: 'チャット Track'
+  video: t('映像 Track', 'Video Track'),
+  screenshare: t('画面共有 Track', 'Screenshare Track'),
+  audio: t('音声 Track', 'Audio Track'),
+  chat: t('チャット Track', 'Chat Track')
 }
 
 type TrackRow = {
@@ -576,13 +579,16 @@ function TrackSubscribeRow({
         >
           {tracks.length === 0 ? (
             <option value="" className="bg-surface text-fg">
-              Track がありません
+              {t('Track がありません', 'No tracks')}
             </option>
           ) : (
             <>
               {auto !== undefined && (
                 <option value={AUTO_TRACK_SELECTION} className="bg-surface text-fg">
-                  {`自動 (${tracks.find((track) => track.name === selected)?.label ?? selected})`}
+                  {t(
+                    `自動 (${tracks.find((track) => track.name === selected)?.label ?? selected})`,
+                    `Auto (${tracks.find((track) => track.name === selected)?.label ?? selected})`
+                  )}
                 </option>
               )}
               {tracks.map((track) => (
@@ -598,11 +604,15 @@ function TrackSubscribeRow({
   )
 }
 
-const CATALOG_STATUS_LABELS = { subscribed: 'Subscribe 済み', waiting: '待機中…', loading: '読み込み中…' }
+const CATALOG_STATUS_LABELS = {
+  subscribed: t('Subscribe 済み', 'Subscribed'),
+  waiting: t('待機中…', 'Waiting...'),
+  loading: t('読み込み中…', 'Loading...')
+}
 const SUBSCRIBE_STATUS_LABELS = {
-  subscribing: 'Subscribe 中…',
-  subscribed: 'Subscribe 済み',
-  'not-subscribed': '未 Subscribe'
+  subscribing: t('Subscribe 中…', 'Subscribing...'),
+  subscribed: t('Subscribe 済み', 'Subscribed'),
+  'not-subscribed': t('未 Subscribe', 'Not subscribed')
 }
 
 function catalogStatus(view: RemoteMemberView | undefined): keyof typeof CATALOG_STATUS_LABELS {

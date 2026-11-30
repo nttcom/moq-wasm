@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CENTER, CLIENT_HALF, ENVIRONMENT_RADIUS, type HalfSize, type Layout, type Point, RELAY_HALF } from './layout'
 import { MESH, type Selection, type Visibility, routesOf } from './selection'
 import { type Link, type Topology, linkMbps } from './topology'
+import { t } from '../../../utils/i18n'
 
 interface ViewBox {
   x: number
@@ -332,7 +333,7 @@ export function TopologyView({
             select(MESH)
           }}
         >
-          <title>すべての Relay を表示</title>
+          <title>{t('すべての Relay を表示', 'Show all Relays')}</title>
           <rect
             x={CENTER.x - 60}
             y={CENTER.y - ENVIRONMENT_RADIUS - 10}
@@ -342,7 +343,7 @@ export function TopologyView({
             className="pill"
           />
           <text x={CENTER.x} y={CENTER.y - ENVIRONMENT_RADIUS + 4} textAnchor="middle">
-            すべての Relay
+            {t('すべての Relay', 'Relays')}
           </text>
         </g>
         <g>
@@ -475,14 +476,14 @@ export function TopologyView({
             })}
         </g>
       </svg>
-      <div className="zoom" role="group" aria-label="ズーム">
-        <button aria-label="拡大" onClick={() => zoomFromCenter(1 / ZOOM_STEP)}>
+      <div className="zoom" role="group" aria-label={t('ズーム', 'Zoom')}>
+        <button aria-label={t('拡大', 'Zoom in')} onClick={() => zoomFromCenter(1 / ZOOM_STEP)}>
           +
         </button>
-        <button aria-label="縮小" onClick={() => zoomFromCenter(ZOOM_STEP)}>
+        <button aria-label={t('縮小', 'Zoom out')} onClick={() => zoomFromCenter(ZOOM_STEP)}>
           −
         </button>
-        <button aria-label="全体を表示" title="全体を表示" onClick={fit}>
+        <button aria-label={t('全体を表示', 'Fit all')} title={t('全体を表示', 'Fit all')} onClick={fit}>
           ⤢
         </button>
       </div>

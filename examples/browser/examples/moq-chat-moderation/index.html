@@ -13,20 +13,22 @@
     <main class="page">
       <details class="card setup-toggle">
         <summary>
-          <h2>使い方</h2>
+          <h2 data-en="How to use">使い方</h2>
         </summary>
-        <p class="hint">初回判定は起動のため時間がかかります</p>
+        <p class="hint" data-en="The first verdict takes a while as the model starts up">
+          初回判定は起動のため時間がかかります
+        </p>
         <div class="setup-routes">
           <details class="setup-panel setup-toggle">
             <summary>
               <h3 class="setup-flow">
-                <span class="setup-node setup-node-local"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
+                <span data-en="Browser" class="setup-node setup-node-local"
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small data-en="Chat"
                     >チャット</small
                   ></span
                 >
                 <span class="setup-arrow" aria-hidden="true">↔</span>
-                <span class="setup-node setup-node-cloud"
+                <span data-en="Cloud Relay" class="setup-node setup-node-cloud"
                   ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>クラウド Relay<small
                     >MoQT</small
                   ></span
@@ -45,20 +47,20 @@
             </summary>
             <ol class="setup-steps">
               <li>
-                <h4>参加 →「bot を参加させる」</h4>
+                <h4 data-en="Join → “Add bot”">参加 →「bot を参加させる」</h4>
               </li>
             </ol>
           </details>
           <details class="setup-panel setup-toggle">
             <summary>
               <h3 class="setup-flow">
-                <span class="setup-node setup-node-local"
-                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small
+                <span data-en="Browser" class="setup-node setup-node-local"
+                  ><svg aria-hidden="true"><use href="/icons.svg#icon-monitor" /></svg>ブラウザ<small data-en="Chat"
                     >チャット</small
                   ></span
                 >
                 <span class="setup-arrow" aria-hidden="true">↔</span>
-                <span class="setup-node setup-node-local"
+                <span data-en="Local Relay" class="setup-node setup-node-local"
                   ><svg aria-hidden="true"><use href="/icons.svg#icon-server" /></svg>ローカル Relay<small
                     >MoQT</small
                   ></span
@@ -82,38 +84,43 @@
                     href="https://github.com/nttcom/moq-wasm/blob/master/examples/python/system-one-on-cloud-run.md"
                     target="_blank"
                     rel="noopener"
+                    data-en="Deploy d1-2B to Cloud Run"
                     >d1-2B を Cloud Run にデプロイ
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-link" /></svg
                   ></a>
                 </h4>
               </li>
               <li>
-                <h4>relay を起動</h4>
+                <h4 data-en="Start the relay">relay を起動</h4>
                 <pre><code>make relay</code></pre>
               </li>
               <li>
-                <h4>
+                <h4 data-en="Register the moderator">
                   モデレーターを登録
                   <span
                     class="tip"
                     tabindex="0"
                     role="img"
                     aria-label="gcloud に roles/run.invoker が必要"
+                    data-en-aria-label="gcloud needs roles/run.invoker"
                     data-tip="gcloud に roles/run.invoker が必要"
+                    data-en-data-tip="gcloud needs roles/run.invoker"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                   ></span>
                 </h4>
                 <p class="hint">
-                  <code>services/bot-dispatcher</code> の <code>BOT_DISPATCHER_TYPES</code> に登録（<a
+                  <code>services/bot-dispatcher</code><span data-en=": add to "> の </span
+                  ><code>BOT_DISPATCHER_TYPES</code><span data-en=" ("> に登録（</span
+                  ><a
                     href="https://github.com/nttcom/moq-wasm/blob/master/examples/python/moq-chat-moderation/README.md"
                     target="_blank"
                     rel="noopener"
                     >README</a
-                  >）
+                  ><span data-en=")">）</span>
                 </p>
               </li>
               <li>
-                <h4>Local relay-a で参加 →「bot を参加させる」</h4>
+                <h4 data-en="Join on Local relay-a → “Add bot”">Local relay-a で参加 →「bot を参加させる」</h4>
                 <pre><code>make chrome</code></pre>
               </li>
             </ol>
@@ -124,14 +131,16 @@
         <div class="workspace-main">
           <section class="card chat-card">
             <div class="card-head">
-              <h2>
+              <h2 data-en="Chat">
                 チャット
                 <span
                   class="tip"
                   tabindex="0"
                   role="img"
                   aria-label="クリックで判定内訳を表示"
+                  data-en-aria-label="Click a message to see its breakdown"
                   data-tip="クリックで判定内訳を表示"
+                  data-en-data-tip="Click a message to see its breakdown"
                   ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                 ></span>
               </h2>
@@ -142,12 +151,13 @@
                 type="text"
                 id="chatInput"
                 placeholder="メッセージを入力"
+                data-en-placeholder="Type a message"
                 maxlength="1000"
                 autocomplete="off"
                 data-testid="chat-moderation-input"
                 disabled
               />
-              <button type="submit" id="sendBtn" data-testid="chat-moderation-send-button" disabled>
+              <button type="submit" id="sendBtn" data-testid="chat-moderation-send-button" data-en="Send" disabled>
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-send" /></svg>送信
               </button>
             </form>
@@ -155,23 +165,32 @@
         </div>
         <aside class="workspace-side">
           <section class="card stack">
-            <h2>接続</h2>
+            <h2 data-en="Connection">接続</h2>
             <div id="urlPresets"></div>
             <input type="url" id="url" aria-label="Relay URL" data-testid="chat-moderation-url-input" />
             <div class="button-row">
-              <button type="button" id="joinBtn" data-testid="chat-moderation-join-button">
+              <button data-en="Join" type="button" id="joinBtn" data-testid="chat-moderation-join-button">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>参加
               </button>
-              <button type="button" id="leaveBtn" data-testid="chat-moderation-leave-button" disabled>
+              <button data-en="Leave" type="button" id="leaveBtn" data-testid="chat-moderation-leave-button" disabled>
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-out" /></svg>退出
               </button>
-              <button type="button" id="botBtn" class="secondary" data-testid="chat-moderation-bot-button" disabled>
+              <button
+                type="button"
+                id="botBtn"
+                class="secondary"
+                data-testid="chat-moderation-bot-button"
+                data-en="Add bot"
+                disabled
+              >
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>bot を参加させる
               </button>
             </div>
             <div class="status-list">
-              <span id="connection-status" class="status-dot" data-state="idle">未接続</span>
-              <span id="moderator-status" class="status-dot" data-state="idle">モデレーター未接続</span>
+              <span id="connection-status" class="status-dot" data-state="idle" data-en="Not connected">未接続</span>
+              <span id="moderator-status" class="status-dot" data-state="idle" data-en="Moderator not connected"
+                >モデレーター未接続</span
+              >
               <span id="bot-room" class="status-dot" data-state="review"></span>
               <span
                 id="system-one-status"
@@ -183,14 +202,16 @@
           </section>
           <section id="sidebar" class="card stack chat-sidebar" data-testid="chat-moderation-sidebar" hidden>
             <div class="card-title-row">
-              <h2>判定</h2>
+              <h2 data-en="Verdict">判定</h2>
               <button
                 type="button"
                 id="closeSidebarBtn"
                 class="secondary compact-button"
                 data-testid="chat-moderation-sidebar-close-button"
                 aria-label="閉じる"
+                data-en-aria-label="Close"
                 title="閉じる"
+                data-en-title="Close"
               >
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x" /></svg>
               </button>
@@ -200,14 +221,16 @@
             <ol id="sidebarLabels" class="label-scores"></ol>
           </section>
           <section class="card stack">
-            <h2>
+            <h2 data-en="Labels">
               ラベル
               <span
                 class="tip"
                 tabindex="0"
                 role="img"
                 aria-label="70% 以上でラベル付与（「暴言」は削除）"
+                data-en-aria-label="Labels at 70% or more (“Abusive” is removed)"
                 data-tip="70% 以上でラベル付与（「暴言」は削除）"
+                data-en-data-tip="Labels at 70% or more (“Abusive” is removed)"
                 ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
               ></span>
             </h2>
@@ -217,6 +240,7 @@
               id="addLabelBtn"
               class="secondary add-row"
               data-testid="chat-moderation-add-label-button"
+              data-en="Add label"
             >
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plus" /></svg>ラベルを追加
             </button>

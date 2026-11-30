@@ -7,6 +7,7 @@ import { connectOptions } from '../../../utils/access'
 import { buildVideoEncoding } from '../../media/videoEncoding'
 import { randomName } from '../../../utils/randomName'
 import { type TranslationRequest, broadcastNamespace, requestTranslation, viewerUrl } from '../liveTranslate'
+import { t } from '../../../utils/i18n'
 
 const COPIED_LABEL_MS = 1_500
 
@@ -38,7 +39,7 @@ async function startBroadcast(): Promise<void> {
   try {
     await stopBroadcast()
     const url = urlInput.value.trim()
-    setStatusText('streamer-status', 'カメラとマイクを要求しています')
+    setStatusText('streamer-status', t('カメラとマイクを要求しています', 'Requesting camera and microphone'))
     mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: true,
       video: { width: { ideal: 1280 }, height: { ideal: 720 } }
@@ -48,7 +49,11 @@ async function startBroadcast(): Promise<void> {
     session = await MoqSession.connect(url, connectOptions())
     const namespace = broadcastNamespace(broadcastId)
     broadcast = await createBroadcast(session, namespace, {
-      onError: (error) => setStatusText('streamer-status', `Publish に失敗しました: ${getErrorMessage(error)}`)
+      onError: (error) =>
+        setStatusText(
+          'streamer-status',
+          t(`Publish に失敗しました: ${getErrorMessage(error)}`, `Publish failed: ${getErrorMessage(error)}`)
+        )
     })
     await broadcast.addSource('camera', {
       label: 'Camera',
@@ -58,13 +63,15 @@ async function startBroadcast(): Promise<void> {
     translation = await requestTranslation(url)
     setStatusText(
       'streamer-status',
-      [`${namespace.join('/')} を配信中`, translation.notice].filter((text) => text !== undefined).join(' / ')
+      [t(`${namespace.join('/')} を配信中`, `Broadcasting ${namespace.join('/')}`), translation.notice]
+        .filter((text) => text !== undefined)
+        .join(' / ')
     )
     showViewerLink(viewerUrl(broadcastId, url))
   } catch (error) {
     translation?.release()
     translation = undefined
-    setStatusText('streamer-status', `失敗しました: ${getErrorMessage(error)}`)
+    setStatusText('streamer-status', t(`失敗しました: ${getErrorMessage(error)}`, `Failed: ${getErrorMessage(error)}`))
   }
 }
 
@@ -82,7 +89,7 @@ async function stopBroadcast(): Promise<void> {
   mediaStream = undefined
   delete element<HTMLElement>('preview-stage').dataset.started
   if (stopped) {
-    setStatusText('streamer-status', '停止しました')
+    setStatusText('streamer-status', t('停止しました', 'Stopped'))
   }
 }
 
@@ -99,9 +106,12 @@ async function copyText(button: HTMLButtonElement, text: string): Promise<void> 
   const label = (button.dataset.label ??= labelElement.textContent ?? '')
   try {
     await navigator.clipboard.writeText(text)
-    labelElement.textContent = 'コピーしました'
+    labelElement.textContent = t('コピーしました', 'Copied')
     setTimeout(() => (labelElement.textContent = label), COPIED_LABEL_MS)
   } catch (error) {
-    setStatusText('streamer-status', `コピーに失敗しました: ${getErrorMessage(error)}`)
+    setStatusText(
+      'streamer-status',
+      t(`コピーに失敗しました: ${getErrorMessage(error)}`, `Copy failed: ${getErrorMessage(error)}`)
+    )
   }
 }

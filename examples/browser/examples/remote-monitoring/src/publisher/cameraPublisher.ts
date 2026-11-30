@@ -1,6 +1,7 @@
 import type { MoqSession } from 'moq-wasm'
 import { type LocalBroadcast, createBroadcast } from 'moq-wasm/media'
 import { type CameraId, type VideoSource } from '../types/monitoring'
+import { t } from '../../../../utils/i18n'
 
 const log = (...args: unknown[]) => console.log('[pub][camera]', ...args)
 
@@ -142,7 +143,7 @@ export class CameraPublisher {
       video.addEventListener(
         'error',
         () => {
-          reject(new Error(`動画ファイルを読み込めません: ${url}`))
+          reject(new Error(t(`動画ファイルを読み込めません: ${url}`, `Could not load the video file: ${url}`)))
         },
         { once: true }
       )
