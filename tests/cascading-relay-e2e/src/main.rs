@@ -1104,7 +1104,9 @@ async fn send_ordered_objects(
     count: usize,
 ) -> anyhow::Result<()> {
     let stream_factory = session.publisher().create_stream(&downstream_subscription);
-    let uninitialized = stream_factory.next().await?;
+    let uninitialized = stream_factory
+        .next(moqt::object::StreamPriority::NEUTRAL)
+        .await?;
     let mut stream = uninitialized.start(GROUP_ZERO).await?;
     for index in 0..count {
         let payload = Bytes::from(ordered_object_payload(index));
@@ -1237,7 +1239,9 @@ async fn send_test_object(
     payload: &'static [u8],
 ) -> anyhow::Result<()> {
     let stream_factory = session.publisher().create_stream(&downstream_subscription);
-    let uninitialized = stream_factory.next().await?;
+    let uninitialized = stream_factory
+        .next(moqt::object::StreamPriority::NEUTRAL)
+        .await?;
     let mut stream = uninitialized.start(GROUP_ZERO).await?;
     stream
         .send_object(&group_zero_object(0, Bytes::from_static(payload)))

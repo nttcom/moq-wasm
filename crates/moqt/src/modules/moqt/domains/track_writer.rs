@@ -236,16 +236,16 @@ impl TrackWriter {
 
     async fn open_group(&mut self) -> anyhow::Result<GroupSender> {
         let group_id = self.numbering.next()?;
-        let stream = self.factory.next().await?;
-        self.opened_streams += 1;
-        stream
-            .set_priority(StreamPriority {
+        let stream = self
+            .factory
+            .next(StreamPriority {
                 subscriber_priority: self.subscriber_priority,
                 publisher_priority: self.publisher_priority,
                 group_position: 0,
                 subgroup_id: 0,
             })
             .await?;
+        self.opened_streams += 1;
         let sender = stream
             .start(SubgroupStart {
                 group_id,

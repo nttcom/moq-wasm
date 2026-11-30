@@ -19,6 +19,15 @@ pub struct StreamPriority {
 }
 
 impl StreamPriority {
+    /// Mid-range priorities for the first subgroup of the next group, used by
+    /// a sender that does not rank its streams.
+    pub const NEUTRAL: Self = Self {
+        subscriber_priority: 128,
+        publisher_priority: 128,
+        group_position: 0,
+        subgroup_id: 0,
+    };
+
     pub fn transport_priority(&self) -> i32 {
         let key = (u64::from(self.subscriber_priority) << SUBSCRIBER_PRIORITY_SHIFT)
             | (u64::from(self.publisher_priority) << PUBLISHER_PRIORITY_SHIFT)

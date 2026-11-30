@@ -14,8 +14,7 @@ impl StreamSenderFactory for moqt::object::StreamDataSenderFactory {
         &mut self,
         priority: moqt::object::StreamPriority,
     ) -> anyhow::Result<Box<dyn DataSender>> {
-        let sender = moqt::object::StreamDataSenderFactory::next(self).await?;
-        sender.set_priority(priority).await?;
+        let sender = moqt::object::StreamDataSenderFactory::next(self, priority).await?;
         Ok(Box::new(StreamSender::new(sender)))
     }
 }

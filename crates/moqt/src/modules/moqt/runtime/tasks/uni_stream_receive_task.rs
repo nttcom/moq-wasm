@@ -104,6 +104,7 @@ impl UniStreamReceiveTask {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::StreamPriority;
     use bytes::{Bytes, BytesMut};
 
     use crate::{
@@ -119,7 +120,7 @@ mod tests {
     async fn a_later_stream_is_read_while_an_earlier_one_has_no_header(track: PublishedTrack) {
         // Arrange
         let factory = track.client.publisher().create_stream(&track.published);
-        let _headerless = factory.next().await.unwrap();
+        let _headerless = factory.next(StreamPriority::NEUTRAL).await.unwrap();
         let object = Object {
             location: location(1, 0),
             forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },

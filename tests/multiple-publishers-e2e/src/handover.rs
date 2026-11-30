@@ -98,7 +98,9 @@ async fn send_clock_groups(
             continue;
         }
         last_group_id = Some(group_id);
-        let uninitialized = stream_factory.next().await?;
+        let uninitialized = stream_factory
+            .next(moqt::object::StreamPriority::NEUTRAL)
+            .await?;
         let mut stream = uninitialized
             .start(crate::subgroup_zero(group_id, 128))
             .await?;

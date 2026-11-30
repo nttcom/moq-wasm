@@ -90,7 +90,7 @@ async fn send_group(
     who: &str,
     group_id: u64,
 ) -> anyhow::Result<()> {
-    let sender = factory.next().await?;
+    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
     let mut stream = sender
         .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
         .await?;

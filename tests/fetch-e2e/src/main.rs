@@ -100,7 +100,7 @@ fn subgroup_zero(group_id: u64, priority: u8) -> SubgroupStart {
 }
 
 async fn send_group(factory: &StreamDataSenderFactory, group_id: u64) -> anyhow::Result<()> {
-    let sender = factory.next().await?;
+    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
     let mut stream = sender
         .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
         .await?;
@@ -451,7 +451,7 @@ async fn publisher_event_loop(
                 let publication = handler.into_subscription(track_alias);
                 let factory = session.publisher().create_stream(&publication);
                 for group_id in 0..GROUPS {
-                    let sender = factory.next().await?;
+                    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
                     let mut stream = sender
                         .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
                         .await?;
