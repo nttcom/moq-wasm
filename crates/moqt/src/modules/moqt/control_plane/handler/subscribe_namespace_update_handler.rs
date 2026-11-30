@@ -5,6 +5,7 @@ use crate::modules::moqt::control_plane::{
     handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
     namespace_interest::NamespaceInterest,
 };
+use crate::modules::moqt::domains::join_namespace;
 
 /// How the application answered a namespace subscription update.
 pub(crate) type PrefixUpdateDecision = Result<(), (RequestErrorCode, String)>;
@@ -64,8 +65,8 @@ impl SubscribeNamespaceUpdateHandler {
     ) -> (Self, NamespaceUpdateAnswerReceiver) {
         let (answer_slot, answer_receiver) = UpdateAnswerSlot::new();
         let handler = Self {
-            track_namespace_prefix: track_namespace_prefix.join("/"),
-            new_track_namespace_prefix: new_track_namespace_prefix.join("/"),
+            track_namespace_prefix: join_namespace(track_namespace_prefix),
+            new_track_namespace_prefix: join_namespace(new_track_namespace_prefix),
             new_track_namespace_prefix_tuple: new_track_namespace_prefix.to_vec(),
             interest,
             answer_slot,

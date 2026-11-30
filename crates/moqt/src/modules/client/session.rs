@@ -1184,6 +1184,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_watch_reports_a_peer_namespace_element_containing_slash_as_one_element() {
+        // Arrange: the peer publishes through `moqt_session()` because `client::Session` refuses `/` in an element
+        let (client, server) = connected_client_sessions("client-watch-slash").await;
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let namespace = ["room", "directory/filename"];
+
+        // Act
+        within(
+            server
+                .moqt_session()
+                .publisher()
+                .publish_namespace(crate::namespace::join_namespace(&namespace)),
+        )
+        .await
+        .unwrap();
+        let published = within(watch.next()).await;
+
+        // Assert
+        assert_eq!(
+            published,
+            Some(NamespaceEvent {
+                namespace: namespace.map(str::to_string).to_vec(),
+                active: true,
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn closing_a_namespace_watch_ends_the_read_that_waits() {
         // Arrange
         let (client, _server) = connected_client_sessions("client-watch-close").await;

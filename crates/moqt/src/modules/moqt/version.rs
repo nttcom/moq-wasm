@@ -14,6 +14,7 @@ mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
 
+use crate::modules::moqt::domains::join_namespace;
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
@@ -551,7 +552,7 @@ impl RequestSummary {
         Self {
             kind,
             request_id,
-            track_namespace: track_namespace.map(|tuple| tuple.join("/")),
+            track_namespace: track_namespace.map(join_namespace),
             track_name: track_name.map(str::to_string),
         }
     }

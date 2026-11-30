@@ -11,14 +11,13 @@ pub(crate) mod track_follower;
 pub(crate) mod track_watch;
 pub(crate) mod track_writer;
 
-use crate::RequestFailure;
+use crate::{RequestFailure, modules::moqt::domains};
 
-/// The `/`-joined form `moqt::Session` takes, which splits it back at `/`
-/// into the Track Namespace tuple.
+/// Fails with `InvalidNamespace` when an element contains `/`.
 fn join_namespace(namespace: &[impl AsRef<str>]) -> Result<String, RequestFailure> {
     let elements: Vec<&str> = namespace.iter().map(AsRef::as_ref).collect();
     if elements.iter().any(|element| element.contains('/')) {
         return Err(RequestFailure::InvalidNamespace);
     }
-    Ok(elements.join("/"))
+    Ok(domains::join_namespace(&elements))
 }

@@ -1,4 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
+use crate::modules::moqt::domains::join_namespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -47,7 +48,7 @@ impl PublishNamespaceHandler {
                 .logical_request_id(publish_namespace.request_id),
             guard,
             trace_context: publish_namespace.trace_context,
-            track_namespace: publish_namespace.track_namespace.join("/"),
+            track_namespace: join_namespace(&publish_namespace.track_namespace),
             track_namespace_tuple: publish_namespace.track_namespace,
         }
     }
