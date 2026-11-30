@@ -15,6 +15,7 @@ class FakeMember implements GroupMember {
   readonly calls: Call[] = []
   link: GroupLink | undefined
   paused = false
+  audioContext: AudioContext | undefined
 
   constructor(
     public playable: PlayableRange | undefined,
@@ -314,4 +315,24 @@ test('an onStateChange that throws is reported, and the group still places its p
   expect(reported).toEqual([error, error, error])
   expect(member.kinds.slice(-2)).toEqual(['align', 'hold'])
   expect(group.state).toMatchObject({ ended: true, paused: true })
+})
+
+test('the group plays through the context its players were given, and refuses a player given another', () => {
+  // Arrange
+  const pageContext = new AudioContext({ sampleRate: 48_000 })
+  const given = new FakeMember(live(0, 10))
+  given.audioContext = pageContext
+  const other = new FakeMember(live(0, 10))
+  other.audioContext = new AudioContext({ sampleRate: 48_000 })
+  const plain = new FakeMember(live(0, 10))
+  const group = groupOf(given)
+
+  // Act
+  group.add(fakePlayer(plain))
+  const addOther = () => group.add(fakePlayer(other))
+
+  // Assert
+  expect(addOther).toThrow('the same audioContext')
+  expect(other.link).toBeUndefined()
+  expect(plain.link?.clock.audioContext(44_100)).toBe(pageContext)
 })

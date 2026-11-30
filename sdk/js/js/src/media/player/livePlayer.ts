@@ -88,7 +88,7 @@ export type LivePlayerOptions = {
   groupOrder?: 'ascending' | 'descending'
   /// Restrict playback to a single catalog source; otherwise every video and audio track is selectable.
   source?: LiveSource
-  /// Shared `AudioContext` for live LOC audio (ignored for review and CMAF). The caller owns it, resumes it after a user gesture, and the player only disconnects its nodes (never suspends or closes it).
+  /// Shared `AudioContext` for LOC audio, live and review (ignored for CMAF). The caller owns it, resumes it after a user gesture, and the player only disconnects its nodes (never suspends or closes it). Players in one `PlaybackGroup` must not be given different ones; one given none plays through the one the others were given.
   audioContext?: AudioContext
   /// Tolerance before ABR steps down on lag (`'low'` default; use `'high'` for screen shares). See `setLatencyTolerance`.
   latencyTolerance?: LatencyTolerance
@@ -277,6 +277,7 @@ export class LivePlayer {
       options.audioContext
     )
     this.unregisterStats = registerPlayerStats(() => this.statsSample())
+    this.reviewClock.usePageContext(options.audioContext)
     this.locReview = new LocReview(
       this.stage.reviewCanvas,
       {
@@ -312,7 +313,7 @@ export class LivePlayer {
     for (const video of this.stage.videos()) {
       this.watchPresentedFrames(video)
     }
-    registerGroupMember(this, this.groupMember())
+    registerGroupMember(this, this.groupMember(options.audioContext))
   }
 
   get state(): LivePlayerState {
@@ -1610,8 +1611,9 @@ export class LivePlayer {
     this.applyPaused(true)
   }
 
-  private groupMember(): GroupMember {
+  private groupMember(audioContext: AudioContext | undefined): GroupMember {
     return {
+      audioContext,
       range: () => {
         const axis = this.timeline.axis()
         return axis.seekable

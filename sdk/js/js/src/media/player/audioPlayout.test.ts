@@ -142,6 +142,37 @@ test('a given context is left running and open when the playout pauses and close
   expect(context.lifecycleCalls).toEqual([])
 })
 
+test('a pause stops the sound on a given context and resumes it from where it stopped, then the chunks played meanwhile', () => {
+  // Arrange: a 100 ms chunk started 160 ms on and heard from 200 ms, paused 10 ms after it started, and a chunk played while paused
+  const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
+  const playout = new AudioPlayout(
+    () => undefined,
+    () => context
+  )
+  const startMs = environment.nowMs
+  let pausedForMs = 0
+  playout.play(fakeAudioData(SAMPLE_RATE, 4_800), 1_000_000, () => startMs + 200 + pausedForMs)
+  environment.advanceTo(startMs + 170)
+  playout.setPaused(true)
+  playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_100_000, () => startMs + 300 + pausedForMs)
+  const startsWhilePaused = environment.sourceStarts.length
+  environment.advanceTo(startMs + 3_170)
+
+  // Act
+  pausedForMs = 3_000
+  playout.setPaused(false)
+  environment.advanceTo(startMs + 3_190)
+
+  // Assert: the first chunk goes on 10 ms into it, and the second follows it
+  const [first, resumed, queued] = environment.sourceStarts
+  expect(startsWhilePaused).toBe(1)
+  expect(first.stopped).toBe(true)
+  expect(resumed.when).toBeCloseTo((startMs + 3_170) / 1_000)
+  expect(resumed.offset).toBeCloseTo(0.01)
+  expect(queued.when).toBeCloseTo((startMs + 3_260) / 1_000)
+  expect(context.lifecycleCalls).toEqual([])
+})
+
 test('a repetition on a given context at another rate is made at the rate of the stream it repeats', () => {
   // Arrange: a 44.1 kHz context, and a 48 kHz chunk due 100 ms from now that runs out with nothing after it
   const context = new AudioContext({ sampleRate: 44_100 }) as FakeAudioContext

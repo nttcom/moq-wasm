@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { ReviewClock } from './reviewClock'
-import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
+import { type FakeAudioContext, FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 
 const CAPTURE_MICROS = 1_759_924_100_000_000
 const PAUSE_MS = 3_000
@@ -73,4 +73,22 @@ test('only the first follower to report drift since the anchor moves the clock, 
 
   // Assert
   expect(clock.dueAt(CAPTURE_MICROS)).toBe(dueMs + 11)
+})
+
+test('a clock given the page context plays through it at any rate and leaves it running while paused', () => {
+  // Arrange
+  const pageContext = new AudioContext({ sampleRate: 48_000 }) as FakeAudioContext
+  const clock = new ReviewClock()
+  clock.usePageContext(pageContext)
+  clock.anchor(CAPTURE_MICROS, false)
+
+  // Act
+  const context = clock.audioContext(44_100)
+  clock.setPaused(true)
+  clock.setPaused(false)
+  clock.close()
+
+  // Assert
+  expect(context).toBe(pageContext)
+  expect(pageContext.lifecycleCalls).toEqual([])
 })
