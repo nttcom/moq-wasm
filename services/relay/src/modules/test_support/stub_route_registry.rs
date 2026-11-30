@@ -38,6 +38,9 @@ pub(crate) struct StubRouteRegistry {
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
     migration_target: Option<String>,
     draining: AtomicBool,
+    /// `mark_draining` and `find_migration_target` never return, as when
+    /// Redis cannot be reached.
+    unreachable: bool,
     /// The namespaces other relays publish; `None` leaves the namespace routes
     /// unused, so a call fails the test.
     namespace_routes: Option<Vec<String>>,
@@ -55,6 +58,7 @@ impl StubRouteRegistry {
             unregistered_track_publishers: Mutex::new(Vec::new()),
             migration_target: None,
             draining: AtomicBool::new(false),
+            unreachable: false,
             namespace_routes: None,
             namespace_subscriber_relay_ids: None,
         }
@@ -98,6 +102,13 @@ impl StubRouteRegistry {
         Self {
             migration_target: migration_target.map(str::to_string),
             ..Self::new(PublisherLookup::MustNotBeCalled)
+        }
+    }
+
+    pub(crate) fn unreachable(migration_target: Option<&str>) -> Self {
+        Self {
+            unreachable: true,
+            ..Self::with_migration_target(migration_target)
         }
     }
 
@@ -180,10 +191,16 @@ impl RelayRouteRegistry for StubRouteRegistry {
 
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
+        if self.unreachable {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 
     async fn find_migration_target(&self) -> anyhow::Result<Option<String>> {
+        if self.unreachable {
+            std::future::pending::<()>().await;
+        }
         Ok(self.migration_target.clone())
     }
 

@@ -1,6 +1,6 @@
 # [S] Confirm browser sessions move to another relay on GOAWAY in production
 
-Next: after the next production relay restart, search browser telemetry for `GOAWAY received; migrating the session` (`crates/moqt/src/modules/moqt/domains/session/migration_task.rs:223`) and the relay's `sending GOAWAY to every session` (`services/relay/src/relay_server/drain.rs:53`).
+Next: after the next production relay restart, search browser telemetry for `GOAWAY received; migrating the session` (`crates/moqt/src/modules/moqt/domains/session/migration_task.rs:223`) and the relay's `sending GOAWAY to every session` (`services/relay/src/relay_server/drain.rs:64`).
 
 ## Goal
 

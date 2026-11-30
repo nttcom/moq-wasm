@@ -8,6 +8,17 @@ use crate::modules::{
     session::{session_event::SessionEvent, session_repository::SessionRepository},
 };
 
+/// Per-call limit for the drain's route registry calls. An unreachable Redis
+/// keeps a call redialing with backoff for about 9 s; past this limit the
+/// GOAWAYs go out without the registry.
+const ROUTE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn within_route_registry_timeout<T>(
+    call: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::time::timeout(ROUTE_REGISTRY_TIMEOUT, call).await?
+}
+
 /// Session migration, draft-14 §3.5: the relay leaves the route registry's
 /// active set, tells every client session where to reconnect with GOAWAY and
 /// waits for the clients to close. Each client session's worker is told the
@@ -21,10 +32,10 @@ pub(crate) async fn drain_client_sessions(
     route_registry: &dyn RelayRouteRegistry,
     timeout: Duration,
 ) {
-    if let Err(error) = route_registry.mark_draining().await {
+    if let Err(error) = within_route_registry_timeout(route_registry.mark_draining()).await {
         tracing::warn!(%error, "failed to mark this relay as draining in the route registry");
     }
-    let target = match route_registry.find_migration_target().await {
+    let target = match within_route_registry_timeout(route_registry.find_migration_target()).await {
         Ok(target) => target,
         Err(error) => {
             tracing::warn!(%error, "failed to look up a migration target; clients reuse the current URI");
@@ -192,6 +203,22 @@ mod tests {
         assert!(drained.is_ok(), "a relay peer must not hold the drain");
         assert_eq!(recorded.go_aways(), vec![""]);
         assert!(recorded.closes().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_route_registry_does_not_hold_back_the_go_aways() {
+        // Arrange
+        let (repository, recorded, _mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(1);
+        let registry = StubRouteRegistry::unreachable(Some("relay-b.example:4433"));
+        let started = tokio::time::Instant::now();
+
+        // Act
+        drain_client_sessions(&repository, &registry, Duration::from_secs(5)).await;
+
+        // Assert: 1 s per registry call plus the 5 s drain timeout; no target, so the GOAWAY names no URI
+        assert_eq!(recorded.go_aways(), vec![""]);
+        assert_eq!(started.elapsed(), Duration::from_secs(7));
     }
 
     #[tokio::test]
