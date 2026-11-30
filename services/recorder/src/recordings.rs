@@ -22,7 +22,7 @@ use crate::{
     room_state::{CompositeState, MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::{HEARTBEAT_INTERVAL, now_ms},
     store::RecordingStore,
-    token_refresh_task::TokenRenewal,
+    token_renewal::TokenRenewal,
 };
 
 /// A recording job that has not written its state for this long is treated

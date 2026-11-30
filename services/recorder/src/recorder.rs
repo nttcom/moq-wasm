@@ -27,7 +27,7 @@ use crate::{
     Args,
     recording::{Layout, RecordedFile, Recording, Uploader},
     relay::{self, RelayConnection, ServiceToken, Track},
-    token_refresh_task::{TokenRenewal, read_token_file},
+    token_renewal::{TokenRenewal, read_token_file},
     track_list::track_table,
     upload_task::{UploadQueue, UploadTask},
 };
@@ -40,7 +40,6 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     let connection = RelayConnection::connect_service(
         &args.relay,
         !args.insecure_skip_tls_verify,
-        &args.namespace,
         &ServiceToken {
             token: auth_token,
             renewal: args.auth_token_file.clone().map(TokenRenewal::File),

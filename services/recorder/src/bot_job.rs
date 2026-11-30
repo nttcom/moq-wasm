@@ -22,7 +22,7 @@ use crate::{
     room_state::{CompositeState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     state_sync_task::{StateSyncTask, bot_state, now_ms, with_status},
     store::RecordingStore,
-    token_refresh_task::TokenRenewal,
+    token_renewal::TokenRenewal,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

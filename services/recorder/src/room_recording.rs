@@ -96,13 +96,9 @@ pub(crate) async fn record(
             clock,
         })
     });
-    let connection = RelayConnection::connect_service(
-        &config.relay,
-        config.verify_certificate,
-        &config.namespace_prefix,
-        &config.token,
-    )
-    .await?;
+    let connection =
+        RelayConnection::connect_service(&config.relay, config.verify_certificate, &config.token)
+            .await?;
     let result = follow_members(
         &connection.session,
         &config,

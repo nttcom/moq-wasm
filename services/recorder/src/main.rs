@@ -25,7 +25,7 @@ mod state_sync_task;
 mod store;
 #[cfg(test)]
 mod test_support;
-mod token_refresh_task;
+mod token_renewal;
 mod track_list;
 mod upload_task;
 mod vod;
