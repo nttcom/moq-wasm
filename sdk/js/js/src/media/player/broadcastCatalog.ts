@@ -1,14 +1,16 @@
-import { RequestError, RequestErrorCode } from '../../core/requestError'
 import type { MoqSession, PublishDone } from '../../core/session'
 import { forwardSdkLog, sdkLog } from '../../core/log'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { getErrorMessage } from '../internal/status'
 import { callPage } from '../internal/callPage'
+import { PUBLISHER_RENDEZVOUS_MS, type PublisherAbsence, publisherAbsence } from '../internal/publisherRendezvous'
 import { type DeliveryObserver, UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { TextTracks } from './textTrack'
 import { CATALOG_PRIORITY } from './trackPriority'
 import type { LogLevel, TrackContext } from './trackContext'
 
+/// Pause before the catalog SUBSCRIBE is sent again after an immediate
+/// TRACK_DOES_NOT_EXIST.
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
@@ -27,8 +29,9 @@ export type BroadcastCatalogListener = {
   onCatalog(text: string): void
   /// Nobody publishes the namespace: the relay answered the catalog SUBSCRIBE
   /// with TRACK_DOES_NOT_EXIST, or the publisher ended the catalog with
-  /// PUBLISH_DONE (`done`). The catalog SUBSCRIBE is retried until the
-  /// publisher returns. A listener added meanwhile is told at once.
+  /// PUBLISH_DONE (`done`). The catalog SUBSCRIBE is sent again, asking the
+  /// relay to wait for the publisher, until the publisher returns. A listener
+  /// added meanwhile is told at once.
   onPublisherAbsent(done: PublishDone | undefined): void
 }
 
@@ -108,16 +111,17 @@ export class BroadcastCatalog {
     await this.textTracks.unsubscribeAll()
   }
 
+  /// The first SUBSCRIBE asks for an immediate answer, so `start` reports a
+  /// missing publisher at once.
   private async run(): Promise<void> {
     this.generation += 1
     const generation = this.generation
-    if (!(await this.subscribe(generation))) {
+    if ((await this.subscribe(generation)) !== 'subscribed') {
       void this.waitForPublisher(generation)
     }
   }
 
-  /// Returns false when nobody publishes the namespace.
-  private async subscribe(generation: number): Promise<boolean> {
+  private async subscribe(generation: number, rendezvousTimeoutMs?: number): Promise<'subscribed' | PublisherAbsence> {
     const onText = (text: string, groupId: bigint) => {
       if (this.newestGroupId !== undefined && groupId < this.newestGroupId) {
         return
@@ -125,27 +129,31 @@ export class BroadcastCatalog {
       this.newestGroupId = groupId
       this.update({ kind: 'catalog', text })
     }
+    let unsubscribe: () => Promise<void>
     try {
-      await this.textTracks.subscribe(CATALOG_TRACK_NAME, onText, {
+      unsubscribe = await this.textTracks.subscribe(CATALOG_TRACK_NAME, onText, {
         currentGroup: true,
         priority: CATALOG_PRIORITY,
+        rendezvousTimeoutMs,
         onEnded: (done) => this.publisherLeft(generation, done)
       })
     } catch (error) {
-      if (!(error instanceof RequestError && error.errorCode === RequestErrorCode.TrackDoesNotExist)) {
+      const absence = publisherAbsence(error)
+      if (!absence) {
         throw error
       }
       // A publisher that ended the catalog stays reported with its PUBLISH_DONE.
       if (generation === this.generation && this.latest?.kind !== 'absent') {
         this.update({ kind: 'absent', done: undefined })
       }
-      return false
+      return absence
     }
-    // A close while the SUBSCRIBE was in flight found nothing to unsubscribe.
+    // A close while the SUBSCRIBE was in flight found nothing to unsubscribe;
+    // a later start may have subscribed again since.
     if (generation !== this.generation) {
-      await this.textTracks.unsubscribeAll()
+      await unsubscribe()
     }
-    return true
+    return 'subscribed'
   }
 
   private publisherLeft(generation: number, done: PublishDone): void {
@@ -157,16 +165,23 @@ export class BroadcastCatalog {
     void this.waitForPublisher(generation)
   }
 
+  /// Asks the relay to wait for the publisher, and waits itself between
+  /// SUBSCRIBEs only when the relay answered at once.
   private async waitForPublisher(generation: number): Promise<void> {
+    let absence: PublisherAbsence = 'timedOut'
     for (;;) {
-      await new Promise((resolve) => setTimeout(resolve, PUBLISHER_RETRY_MS))
+      if (absence === 'absent') {
+        await new Promise((resolve) => setTimeout(resolve, PUBLISHER_RETRY_MS))
+      }
       if (generation !== this.generation) {
         return
       }
       try {
-        if (await this.subscribe(generation)) {
+        const subscribed = await this.subscribe(generation, PUBLISHER_RENDEZVOUS_MS)
+        if (subscribed === 'subscribed') {
           return
         }
+        absence = subscribed
       } catch (error) {
         this.context.log('error', `waiting for the publisher: ${getErrorMessage(error)}`)
         return

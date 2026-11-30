@@ -16,6 +16,8 @@ type TextTrackOptions = {
   /// For a track whose every object replaces the one before, so that a late
   /// object need not be delivered.
   delivery?: Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
+  /// Asks the relay to wait this long for the track's publisher.
+  rendezvousTimeoutMs?: number
 }
 
 type TextSubscription = { id: bigint; name: string; handle: MoqSubscription }
@@ -25,10 +27,20 @@ export class TextTracks {
 
   constructor(private readonly context: TrackContext) {}
 
-  async subscribe(name: string, onText: TextTrackHandler, options: TextTrackOptions = {}): Promise<void> {
+  /// Resolves to a function that unsubscribes this subscription only; like
+  /// `unsubscribeAll`, it never rejects.
+  async subscribe(
+    name: string,
+    onText: TextTrackHandler,
+    options: TextTrackOptions = {}
+  ): Promise<() => Promise<void>> {
     const { namespace } = this.context
     const session = sessionOf(this.context)
-    const subscribe = { priority: options.priority ?? TEXT_PRIORITY, ...options.delivery }
+    const subscribe = {
+      priority: options.priority ?? TEXT_PRIORITY,
+      rendezvousTimeoutMs: options.rendezvousTimeoutMs,
+      ...options.delivery
+    }
     const handle = options.currentGroup
       ? await session.subscribeCurrentGroup(namespace, name, subscribe)
       : await session.subscribe(namespace, name, subscribe)
@@ -46,6 +58,10 @@ export class TextTracks {
       }
     })().catch((error: unknown) => this.context.log('info', `${name} read ended: ${error}`))
     this.context.log('info', `subscribed ${namespace.join('/')}/${name}`)
+    return () => {
+      const index = this.subscribed.indexOf(subscription)
+      return this.close(index < 0 ? [] : this.subscribed.splice(index, 1))
+    }
   }
 
   private end(
@@ -66,7 +82,11 @@ export class TextTracks {
   /// Never rejects: a failed UNSUBSCRIBE is logged and the other tracks are
   /// still unsubscribed.
   async unsubscribeAll(): Promise<void> {
-    for (const { id, name, handle } of this.subscribed.splice(0)) {
+    await this.close(this.subscribed.splice(0))
+  }
+
+  private async close(removed: TextSubscription[]): Promise<void> {
+    for (const { id, name, handle } of removed) {
       this.context.observer.forget(id)
       if (this.context.session?.isOpen) {
         await handle.close().catch((error: unknown) => {

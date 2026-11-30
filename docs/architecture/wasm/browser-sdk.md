@@ -119,7 +119,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 
 ## 会議の再生を `LivePlayer` に載せる
 
-メンバーの source ごとに `LivePlayer` を作り、内部部品 (`LocLive` 等) は公開しない。draft-14 §9.7 が同一 session での重複 `SUBSCRIBE` を禁じるため、1 broadcast の catalog を1度だけ購読し再購読・`PUBLISH_DONE` を管理する `BroadcastCatalog` を `LivePlayer.start(session, namespace, catalog)` で共有する（省略時は player が自前で生成・クローズ）。
+メンバーの source ごとに `LivePlayer` を作り、内部部品 (`LocLive` 等) は公開しない。draft-14 §9.7 が同一 session での重複 `SUBSCRIBE` を禁じるため、1 broadcast の catalog を1度だけ購読し再購読・`PUBLISH_DONE` を管理する `BroadcastCatalog` を `LivePlayer.start(session, namespace, catalog)` で共有する（省略時は player が自前で生成・クローズ）。publisher 不在中は catalog を `RENDEZVOUS_TIMEOUT` 10 s 付きで再購読して relay に待たせ、即時の `TRACK_DOES_NOT_EXIST` のときだけ 2 s 空ける。
 
 ### `LivePlayer` の会議向け機能
 
