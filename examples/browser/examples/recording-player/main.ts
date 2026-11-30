@@ -93,8 +93,24 @@ function showPosition(): void {
   position.value = `${clock(Number(seek.value))} / ${clock(Number(seek.max))}`
 }
 
+const STATUS_LABELS = {
+  opening: 'Opening recording',
+  loading: 'Loading',
+  ready: 'Ready',
+  paused: 'Paused',
+  buffering: 'Buffering',
+  playing: 'Playing',
+  finished: 'Finished'
+}
+
+function showStatus(state: keyof typeof STATUS_LABELS): void {
+  status.dataset.state = state
+  status.value = STATUS_LABELS[state]
+}
+
 function showPlaying(value: boolean): void {
   play.ariaLabel = play.title = value ? 'Pause' : 'Play'
+  play.dataset.playing = String(value)
   element('play-icon').setAttribute(
     'points',
     value ? '6 4 10 4 10 20 6 20 6 4 14 4 18 4 18 20 14 20 14 4' : '6 3 20 12 6 21 6 3'
@@ -123,6 +139,7 @@ function hideNotice(): void {
 
 function failure(error: unknown): void {
   errorText = getErrorMessage(error)
+  status.dataset.state = 'error'
   status.value = errorText
   showNotice(errorText, 'error')
 }
@@ -344,19 +361,22 @@ function render(): void {
   } else {
     hideNotice()
   }
-  status.value =
-    errorText ??
-    (ended
-      ? 'Finished'
+  if (errorText) {
+    return
+  }
+  showStatus(
+    ended
+      ? 'finished'
       : !span || loading
-        ? 'Loading'
+        ? 'loading'
         : !current.started
-          ? 'Ready'
+          ? 'ready'
           : paused
-            ? 'Paused'
+            ? 'paused'
             : buffering
-              ? 'Buffering'
-              : 'Playing')
+              ? 'buffering'
+              : 'playing'
+  )
 }
 
 /// Whether the source plays at `at`: from its start to its end, or, for a
@@ -495,7 +515,7 @@ async function open(): Promise<void> {
   seek.max = seek.value = '0'
   showPosition()
   showPlaying(false)
-  status.value = 'Opening recording'
+  showStatus('opening')
   const accessToken = token.value || undefined
   let session: MoqSession | undefined
   try {

@@ -74,7 +74,7 @@ function createMeetingClientPageModel(page: Page) {
     leaveButton: page.getByTestId('room-leave-button'),
     toggleCameraButton: page.getByTestId('toggle-camera-button'),
     toggleMicrophoneButton: page.getByTestId('toggle-microphone-button'),
-    screenShareButton: page.getByRole('button', { name: /screen share$/ }),
+    screenShareButton: page.getByTestId('screen-share-button'),
     chatInput: page.getByTestId('chat-message-input'),
     chatSendButton: page.getByTestId('chat-send-button'),
     joinError: page.getByTestId('join-error')

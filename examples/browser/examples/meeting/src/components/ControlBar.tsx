@@ -94,6 +94,7 @@ export function ControlBar(props: ControlBarProps) {
         </DeviceToggle>
         <BarButton
           label={props.screenShareEnabled ? 'Stop screen share' : 'Start screen share'}
+          testId="screen-share-button"
           active={props.screenShareEnabled}
           disabled={props.cameraBusy}
           onClick={props.onToggleScreenShare}
