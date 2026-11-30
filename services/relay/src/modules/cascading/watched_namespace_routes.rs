@@ -4,13 +4,16 @@ use std::{
 };
 
 use crate::modules::{
-    cascading::route_registry::RelayRouteRegistry, domain::track_key::TrackNamespace,
+    cascading::route_registry::RelayRouteRegistry,
+    domain::track_key::{TrackNamespace, namespace_and_prefixes},
 };
 
 /// The watched-namespace routes this relay holds in the route registry.
-/// `watch` registers one as soon as a client asks for a track; `reconcile`
-/// drops a route only after two passes in a row found no client watching the
-/// namespace, so a route registered just before its track exists survives.
+/// `watch` registers them as soon as a client asks for a track: one for the
+/// track's namespace and one for each of its prefixes, since a publisher of
+/// any of them serves the track (draft-18 §9.5). `reconcile` drops a route
+/// only after two passes in a row found no client watching the namespace, so
+/// a route registered just before its track exists survives.
 pub(crate) struct WatchedNamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
     unwatched_at_last_pass: tokio::sync::Mutex<HashMap<TrackNamespace, bool>>,
@@ -25,6 +28,12 @@ impl WatchedNamespaceRoutes {
     }
 
     pub(crate) async fn watch(&self, track_namespace: &str) {
+        for watched in namespace_and_prefixes(track_namespace) {
+            self.watch_one(watched).await;
+        }
+    }
+
+    async fn watch_one(&self, track_namespace: &str) {
         let newly_watched = self
             .unwatched_at_last_pass
             .lock()
@@ -47,9 +56,16 @@ impl WatchedNamespaceRoutes {
         }
     }
 
+    /// `watched` holds the namespaces of the tracks clients want; their
+    /// prefixes stay registered with them.
     pub(crate) async fn reconcile(&self, watched: &HashSet<TrackNamespace>) {
-        for track_namespace in watched {
-            self.watch(track_namespace).await;
+        let watched: HashSet<TrackNamespace> = watched
+            .iter()
+            .flat_map(|track_namespace| namespace_and_prefixes(track_namespace))
+            .map(str::to_string)
+            .collect();
+        for track_namespace in &watched {
+            self.watch_one(track_namespace).await;
         }
 
         let released: Vec<TrackNamespace> = {
@@ -128,6 +144,25 @@ mod tests {
 
         // Assert
         assert_eq!(registry.watched_namespace_calls(), vec!["register ns"]);
+    }
+
+    #[tokio::test]
+    async fn watching_a_namespace_registers_its_prefixes_too() {
+        // Arrange
+        let registry = recording_registry();
+        let routes = WatchedNamespaceRoutes::new(registry.clone());
+
+        // Act
+        routes.watch("a/b").await;
+        routes.reconcile(&watched(&["a/b"])).await;
+        routes.reconcile(&watched(&["a/b"])).await;
+
+        // Assert: a relay publishing `a` serves tracks of `a/b` (draft-18 §9.5),
+        // so `a` stays registered while `a/b` is watched
+        assert_eq!(
+            registry.watched_namespace_calls(),
+            vec!["register a/b", "register a"]
+        );
     }
 
     #[tokio::test]

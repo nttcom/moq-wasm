@@ -9,7 +9,11 @@ use crate::modules::{
     },
     control_plane::sequences::connect_relay,
     directory::InMemoryLocalPubSubDirectory,
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
+    domain::{
+        session_id::SessionId,
+        session_peer::SessionPeer,
+        track_key::{TrackKey, namespace_and_prefixes},
+    },
 };
 
 /// A remote relay is only dialled by whoever sends it the request, so a relay
@@ -78,17 +82,28 @@ impl UpstreamPublisherResolver {
         publishers
     }
 
-    /// A relay holding both routes is one publisher: one session leads to it.
+    /// The relays publishing the track, its namespace, or a prefix of its
+    /// namespace (draft-18 §9.5). A relay holding several of those routes is
+    /// one publisher: one session leads to it.
     async fn find_publisher_relays(&self, track_key: &TrackKey) -> Vec<RelayInfo> {
-        let mut relays = Vec::new();
-        match self
-            .route_registry
-            .find_active_namespace_publishers(&track_key.track_namespace)
-            .await
-        {
-            Ok(found) => relays.extend(found),
-            Err(err) => {
-                tracing::warn!(error = ?err, track_namespace = %track_key.track_namespace, "failed to find publisher relays")
+        let mut relays: Vec<RelayInfo> = Vec::new();
+        let mut add = |found: Vec<RelayInfo>| {
+            for relay in found {
+                if !relays.iter().any(|known| known.relay_id == relay.relay_id) {
+                    relays.push(relay);
+                }
+            }
+        };
+        for track_namespace in namespace_and_prefixes(&track_key.track_namespace) {
+            match self
+                .route_registry
+                .find_active_namespace_publishers(track_namespace)
+                .await
+            {
+                Ok(found) => add(found),
+                Err(err) => {
+                    tracing::warn!(error = ?err, %track_namespace, "failed to find publisher relays")
+                }
             }
         }
         match self
@@ -96,13 +111,7 @@ impl UpstreamPublisherResolver {
             .find_active_track_publishers(track_key)
             .await
         {
-            Ok(found) => {
-                for relay in found {
-                    if !relays.iter().any(|known| known.relay_id == relay.relay_id) {
-                        relays.push(relay);
-                    }
-                }
-            }
+            Ok(found) => add(found),
             Err(err) => tracing::warn!(
                 error = ?err,
                 track_namespace = %track_key.track_namespace,
@@ -236,6 +245,35 @@ mod tests {
 
         // Assert
         assert_eq!(relay_ids(&resolved), vec!["relay-a", "relay-b", "relay-c"]);
+    }
+
+    #[tokio::test]
+    async fn looks_up_relays_publishing_the_namespace_or_a_prefix_of_it() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        let registry = Arc::new(StubRouteRegistry::new(PublisherLookup::Found {
+            namespace_relay_ids: vec!["relay-a"],
+            track_relay_ids: vec![],
+        }));
+        let resolver = UpstreamPublisherResolver::new(
+            registry.clone(),
+            Arc::new(InterRelayConnectionManager::new(
+                Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
+                unused_inter_relay_client_config(),
+            )),
+        );
+
+        // Act
+        let resolved = resolver
+            .resolve(&table, "a/b/c", "track", SessionPeer::Client)
+            .await;
+
+        // Assert: draft-18 §9.5; a relay found for several prefixes is one publisher
+        assert_eq!(
+            registry.namespace_publisher_lookups(),
+            vec!["a/b/c", "a/b", "a"]
+        );
+        assert_eq!(relay_ids(&resolved), vec!["relay-a"]);
     }
 
     #[tokio::test]

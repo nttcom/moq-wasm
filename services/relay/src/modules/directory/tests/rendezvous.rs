@@ -97,6 +97,24 @@ async fn a_publish_namespace_of_the_track_namespace_wakes_its_waiter() {
 }
 
 #[tokio::test]
+async fn a_publish_namespace_of_a_prefix_of_the_track_namespace_wakes_its_waiter() {
+    // Arrange
+    let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+    let mut waiter = table.register_rendezvous_waiter(
+        1,
+        10,
+        TrackKey::new("room/member", "track"),
+        SessionPeer::Client,
+    );
+
+    // Act
+    table.register_publish_namespace(2, 0, "room".to_string(), SessionPeer::Client);
+
+    // Assert: draft-18 §9.5
+    assert!(woken(&mut waiter).await);
+}
+
+#[tokio::test]
 async fn a_publish_namespace_of_another_namespace_leaves_the_waiter_asleep() {
     // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
