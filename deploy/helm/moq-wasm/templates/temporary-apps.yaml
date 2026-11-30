@@ -1,0 +1,82 @@
+{{- if .Values.temporaryApps.enabled }}
+{{- $selector := dict "root" . "name" "temporary-apps" }}
+{{- $name := printf "%s-temporary-apps" .Release.Name }}
+{{- /*
+The secret that signs temporary apps' tokens, shared with the VTS and
+bot-dispatcher. Kept across upgrades: a new one would end every temporary app.
+*/ -}}
+{{- $secretName := printf "%s-temporary-app" .Release.Name }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+data:
+  secret: {{ if $existing }}{{ index $existing.data "secret" }}{{ else }}{{ randAlphaNum 48 | b64enc }}{{ end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" $selector | nindent 8 }}
+    spec:
+      containers:
+        - name: temporary-apps
+          image: {{ include "moq-wasm.image" (dict "root" . "name" "temporary-apps") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: PORT
+              value: "8083"
+            - name: TEMPORARY_APPS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: secret
+            - name: TEMPORARY_APPS_TRUSTED_PROXY_HOPS
+              value: {{ .Values.temporaryApps.trustedProxyHops | quote }}
+            {{- if and .Values.temporaryApps.botTypes (include "moq-wasm.botDispatcher.enabled" .) }}
+            - name: TEMPORARY_APPS_BOT_DISPATCHER_URL
+              value: http://{{ .Release.Name }}-bot-dispatcher:8098
+            - name: TEMPORARY_APPS_BOT_TYPES
+              value: {{ join "," .Values.temporaryApps.botTypes | quote }}
+            {{- end }}
+            {{- with include "moq-wasm.otelEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8083
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.temporaryApps.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8083
+      targetPort: http
+{{- end }}

@@ -1,0 +1,366 @@
+{{- if .Values.observability.enabled }}
+{{- $clickhouse := printf "%s-clickhouse" .Release.Name }}
+{{- $collector := printf "%s-otel-collector" .Release.Name }}
+{{- $observability := printf "%s-observability" .Release.Name }}
+{{- $hyperdx := printf "%s-hyperdx" .Release.Name }}
+{{- $mongo := printf "%s-hyperdx-mongo" .Release.Name }}
+{{- /*
+The ClickHouse password. Kept across upgrades: ClickHouse sets it only when
+it first starts on an empty volume.
+*/ -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $clickhouse }}
+{{- $password := randAlphaNum 32 }}
+{{- if $existing }}
+{{- $password = index $existing.data "password" | b64dec }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $clickhouse }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+stringData:
+  password: {{ $password }}
+  hyperdx-connections: {{ list (dict "name" "ClickHouse" "host" (printf "http://%s:8123" $clickhouse) "username" "observability" "password" $password) | toJson | quote }}
+{{- with .Values.observability.clickhouse.config }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $clickhouse }}
+  labels:
+    {{- include "moq-wasm.labels" $ | nindent 4 }}
+data:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $clickhouse }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" (dict "root" . "name" "clickhouse") | nindent 4 }}
+spec:
+  serviceName: {{ $clickhouse }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" (dict "root" . "name" "clickhouse") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" (dict "root" . "name" "clickhouse") | nindent 8 }}
+    spec:
+      # The image runs as uid 101, which must be able to write the volume.
+      securityContext:
+        fsGroup: 101
+      containers:
+        - name: clickhouse
+          image: {{ .Values.observability.clickhouse.image }}
+          env:
+            - name: CLICKHOUSE_USER
+              value: observability
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $clickhouse }}
+                  key: password
+            - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8123
+            - name: native
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/clickhouse
+            {{- range $file, $_ := .Values.observability.clickhouse.config }}
+            # One file at a time: the image keeps files of its own in config.d.
+            - name: config
+              mountPath: /etc/clickhouse-server/config.d/{{ $file }}
+              subPath: {{ $file }}
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml .Values.observability.clickhouse.resources | nindent 12 }}
+      {{- if .Values.observability.clickhouse.config }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $clickhouse }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.observability.clickhouse.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $clickhouse }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" (dict "root" . "name" "clickhouse") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8123
+      targetPort: http
+    - name: native
+      port: 9000
+      targetPort: native
+---
+# Writes what the services and the browsers report into the `otel` database of
+# ClickHouse, where rows expire after seven days.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $collector }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" (dict "root" . "name" "otel-collector") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" (dict "root" . "name" "otel-collector") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" (dict "root" . "name" "otel-collector") | nindent 8 }}
+    spec:
+      containers:
+        - name: otel-collector
+          image: {{ .Values.observability.collector.image }}
+          env:
+            - name: CLICKHOUSE_ENDPOINT
+              value: tcp://{{ $clickhouse }}:9000?dial_timeout=10s
+            - name: CLICKHOUSE_USER
+              value: observability
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $clickhouse }}
+                  key: password
+            - name: HYPERDX_OTEL_EXPORTER_CLICKHOUSE_DATABASE
+              value: otel
+            - name: HYPERDX_OTEL_EXPORTER_TABLES_TTL
+              value: 168h
+            - name: HYPERDX_LOG_LEVEL
+              value: info
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+          resources:
+            {{- toYaml .Values.observability.collector.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $collector }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" (dict "root" . "name" "otel-collector") | nindent 4 }}
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $observability }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" (dict "root" . "name" "observability") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" (dict "root" . "name" "observability") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" (dict "root" . "name" "observability") | nindent 8 }}
+    spec:
+      containers:
+        - name: observability
+          image: {{ include "moq-wasm.image" (dict "root" . "name" "observability") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: CLICKHOUSE_URL
+              value: http://{{ $clickhouse }}:8123
+            - name: CLICKHOUSE_USER
+              value: observability
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $clickhouse }}
+                  key: password
+            - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+              value: http://{{ $collector }}:4318/v1/metrics
+            - name: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+              value: http://{{ $collector }}:4318/v1/logs
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: http://{{ $collector }}:4318/v1/traces
+            - name: AUTH_VTS_URL
+              value: {{ include "moq-wasm.vtsUrl" . }}
+          ports:
+            - name: http
+              containerPort: 8095
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.observability.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $observability }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" (dict "root" . "name" "observability") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8095
+      targetPort: http
+{{- if .Values.observability.hyperdx.enabled }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $mongo }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx-mongo") | nindent 4 }}
+spec:
+  serviceName: {{ $mongo }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx-mongo") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx-mongo") | nindent 8 }}
+    spec:
+      containers:
+        - name: mongo
+          image: {{ .Values.observability.hyperdx.mongoImage }}
+          ports:
+            - name: mongo
+              containerPort: 27017
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.observability.hyperdx.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $mongo }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx-mongo") | nindent 4 }}
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: mongo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $hyperdx }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx") | nindent 8 }}
+    spec:
+      containers:
+        - name: hyperdx
+          image: {{ .Values.observability.hyperdx.image }}
+          env:
+            # The browser reaches HyperDX through `kubectl port-forward`.
+            - name: FRONTEND_URL
+              value: http://localhost:8080
+            - name: HYPERDX_APP_URL
+              value: http://localhost
+            - name: HYPERDX_APP_PORT
+              value: "8080"
+            - name: HYPERDX_API_PORT
+              value: "8000"
+            - name: SERVER_URL
+              value: http://127.0.0.1:8000
+            - name: HYPERDX_LOG_LEVEL
+              value: info
+            - name: USAGE_STATS_ENABLED
+              value: "false"
+            - name: MONGO_URI
+              value: mongodb://{{ $mongo }}:27017/hyperdx
+            - name: DEFAULT_CONNECTIONS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $clickhouse }}
+                  key: hyperdx-connections
+            - name: DEFAULT_SOURCES
+              value: {{ .Files.Get "files/hyperdx-sources.json" | fromJsonArray | toJson | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            {{- toYaml .Values.observability.hyperdx.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $hyperdx }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}
+{{- end }}

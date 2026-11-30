@@ -1,0 +1,133 @@
+{{- if .Values.recorder.enabled }}
+{{- $selector := dict "root" . "name" "recorder" }}
+{{- $name := printf "%s-recorder" .Release.Name }}
+{{- $image := include "moq-wasm.image" (dict "root" . "name" "recorder") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+  {{- with .Values.recorder.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+# A recording Job starts the Job that composites it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+data:
+  # `recorder composite` stops by itself; six hours only ends one that hangs.
+  composite-job.json: {{ include "moq-wasm.job" (dict "root" . "type" "composite" "image" $image "serviceAccountName" $name "maxSeconds" 21600 "resources" .Values.recorder.composite.resources "volumes" (include "moq-wasm.recorder.volumes" . | fromYamlArray) "volumeMounts" (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" $selector | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with include "moq-wasm.recorder.securityContext" . }}
+      securityContext:
+        {{- . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: recorder
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - serve
+            - --listen
+            - 0.0.0.0:8096
+            {{- include "moq-wasm.recorder.args" . | nindent 12 }}
+            {{- range .Values.recorder.allowedOrigins }}
+            - --allowed-origin
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: AUTH_VTS_URL
+              value: {{ include "moq-wasm.vtsUrl" . }}
+            {{- if .Values.temporaryApps.enabled }}
+            - name: TEMPORARY_APPS_URL
+              value: http://{{ .Release.Name }}-temporary-apps:8083
+            {{- end }}
+            {{- with include "moq-wasm.otelEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8096
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          {{- with include "moq-wasm.recorder.volumeMounts" . }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.recorder.resources | nindent 12 }}
+      {{- with include "moq-wasm.recorder.volumes" . }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+  {{- with .Values.recorder.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8096
+      targetPort: http
+{{- end }}

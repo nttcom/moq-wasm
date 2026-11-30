@@ -1,0 +1,157 @@
+{{- define "moq-wasm.labels" -}}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end -}}
+
+{{- define "moq-wasm.selector" -}}
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+app.kubernetes.io/name: {{ .name }}
+{{- end -}}
+
+{{- define "moq-wasm.image" -}}
+{{ required "image.registry is required" .root.Values.image.registry }}/{{ .name }}:{{ required "image.tag is required" .root.Values.image.tag }}
+{{- end -}}
+
+{{- define "moq-wasm.env" -}}
+{{- range $name, $value := . }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "moq-wasm.headless" -}}
+{{ .Release.Name }}-relay-headless
+{{- end -}}
+
+{{/* Relays dial each other on the Pod network by these names, so the inner certificate must name them. */}}
+{{- define "moq-wasm.innerDomain" -}}
+{{ include "moq-wasm.headless" . }}.{{ .Release.Namespace }}.svc.cluster.local
+{{- end -}}
+
+{{/* Empty for a single relay, which needs no route registry. */}}
+{{- define "moq-wasm.redisUrl" -}}
+{{- if gt (int .Values.relay.replicas) 1 -}}
+redis://{{ .Release.Name }}-redis:6379
+{{- end -}}
+{{- end -}}
+
+{{- define "moq-wasm.relayUrl" -}}
+{{- if .Values.relayUrl -}}
+{{ .Values.relayUrl }}
+{{- else -}}
+https://{{ .Release.Name }}-relay-0.{{ include "moq-wasm.innerDomain" . }}:4433
+{{- end -}}
+{{- end -}}
+
+{{- define "moq-wasm.vtsUrl" -}}
+http://{{ .Release.Name }}-vts:8081/verify
+{{- end -}}
+
+{{/* Non-empty when a bot type exists for bot-dispatcher to start. */}}
+{{- define "moq-wasm.botDispatcher.enabled" -}}
+{{- if or .Values.recorder.enabled .Values.bots.types -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "moq-wasm.otelEnv" -}}
+{{- if .Values.observability.enabled -}}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: http://{{ .Release.Name }}-otel-collector:4317
+{{- end -}}
+{{- end -}}
+
+{{- define "moq-wasm.recorder.args" -}}
+- --relay
+- {{ include "moq-wasm.relayUrl" . }}
+{{- if not .Values.relayUrl }}
+- --insecure-skip-tls-verify
+{{- end }}
+- --store
+- {{ required "recorder.store is required" .Values.recorder.store }}
+{{- end -}}
+
+{{- define "moq-wasm.recorder.volumes" -}}
+{{- with .Values.recorder.existingClaim -}}
+- name: recordings
+  persistentVolumeClaim:
+    claimName: {{ . }}
+{{- end -}}
+{{- end -}}
+
+{{- define "moq-wasm.recorder.volumeMounts" -}}
+{{- if .Values.recorder.existingClaim -}}
+- name: recordings
+  mountPath: /recordings
+{{- end -}}
+{{- end -}}
+
+{{/* The image runs as uid 65532, which must be able to write the claimed volume. */}}
+{{- define "moq-wasm.recorder.securityContext" -}}
+{{- if .Values.recorder.existingClaim -}}
+fsGroup: 65532
+{{- end -}}
+{{- end -}}
+
+{{/*
+A Job that bot-dispatcher or the recorder starts. The starter appends the
+arguments and names the Job `generateName` followed by the bot ID
+(32 characters) or the recording ID. A Job name is 63 characters at most,
+so `generateName` is cut to 31.
+*/}}
+{{- define "moq-wasm.job" -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: {{ printf "%s-%s" .root.Release.Name .type | trunc 30 | trimSuffix "-" }}-
+  labels:
+    {{- include "moq-wasm.labels" .root | nindent 4 }}
+    {{- include "moq-wasm.selector" (dict "root" .root "name" .type) | nindent 4 }}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  # A bot ends by itself at max_seconds; this only stops one that hangs.
+  activeDeadlineSeconds: {{ add .maxSeconds 900 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" (dict "root" .root "name" .type) | nindent 8 }}
+      annotations:
+        # Moving the Pod to another node would end the bot.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .serviceAccountName }}
+      # On SIGTERM a bot leaves its room and uploads what it holds.
+      terminationGracePeriodSeconds: 300
+      {{- with .securityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: main
+          image: {{ .image }}
+          imagePullPolicy: {{ .root.Values.image.pullPolicy }}
+          {{- with .env }}
+          env:
+            {{- include "moq-wasm.env" . | nindent 12 }}
+          {{- end }}
+          {{- with .envFromSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          {{- with .resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .volumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end -}}

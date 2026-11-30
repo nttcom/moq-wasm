@@ -1,0 +1,187 @@
+{{- $selector := dict "root" . "name" "relay" }}
+{{- $innerTls := printf "%s-relay-inner-tls" .Release.Name }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-relay
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+spec:
+  serviceName: {{ include "moq-wasm.headless" . }}
+  replicas: {{ .Values.relay.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" $selector | nindent 8 }}
+    spec:
+      # Longer than RELAY_DRAIN_TIMEOUT_SECS (30 s) so that clients get GOAWAY and time to leave.
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: relay
+          image: {{ include "moq-wasm.image" (dict "root" . "name" "relay") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: RELAY_ID
+              value: $(POD_NAME)
+            - name: RELAY_ADVERTISE_HOST
+              value: $(POD_NAME).{{ include "moq-wasm.innerDomain" . }}
+            {{- with .Values.relay.publicHost }}
+            - name: RELAY_PUBLIC_HOST
+              value: {{ . | quote }}
+            {{- end }}
+            # Unprivileged ports, so the non-root image needs no capability.
+            - name: RELAY_PORT
+              value: "4433"
+            - name: RELAY_INNER_PORT
+              value: "4434"
+            - name: RELAY_CERT_DIR
+              value: /etc/relay/tls
+            - name: RELAY_INNER_CERT_DIR
+              value: /etc/relay/inner-tls
+            - name: RELAY_INNER_CA_FILE
+              value: /etc/relay/inner-tls/cert.pem
+            {{- with include "moq-wasm.redisUrl" . }}
+            - name: REDIS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: AUTH_VTS_URL
+              value: {{ include "moq-wasm.vtsUrl" . }}
+            - name: AUTH_RELAY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.authSecret }}
+                  key: relay-token
+            {{- with include "moq-wasm.otelEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- include "moq-wasm.env" .Values.relay.env | nindent 12 }}
+          ports:
+            - name: client-udp
+              containerPort: 4433
+              protocol: UDP
+            - name: client-tcp
+              containerPort: 4433
+              protocol: TCP
+            - name: inner
+              containerPort: 4434
+              protocol: UDP
+          readinessProbe:
+            tcpSocket:
+              port: client-tcp
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/relay/tls
+              readOnly: true
+            - name: inner-tls
+              mountPath: /etc/relay/inner-tls
+              readOnly: true
+          resources:
+            {{- toYaml .Values.relay.resources | nindent 12 }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ .Values.relay.tls.secretName | default $innerTls }}
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+        - name: inner-tls
+          secret:
+            secretName: {{ $innerTls }}
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "moq-wasm.headless" . }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  # Relays dial each other during startup, before they are ready.
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+  ports:
+    - name: inner
+      port: 4434
+      protocol: UDP
+{{- range $index := until (int .Values.relay.replicas) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-relay-{{ $index }}
+  labels:
+    {{- include "moq-wasm.labels" $ | nindent 4 }}
+  {{- with $.Values.relay.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  {{- if lt $index (len $.Values.relay.service.loadBalancerIPs) }}
+  loadBalancerIP: {{ index $.Values.relay.service.loadBalancerIPs $index }}
+  {{- end }}
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+    statefulset.kubernetes.io/pod-name: {{ $.Release.Name }}-relay-{{ $index }}
+  ports:
+    - name: client-udp
+      port: {{ $.Values.relay.service.port }}
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: {{ $.Values.relay.service.port }}
+      targetPort: client-tcp
+      protocol: TCP
+{{- end }}
+{{- if .Values.relay.service.shared.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-relay
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+  {{- with .Values.relay.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  {{- with .Values.relay.service.shared.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+  ports:
+    - name: client-udp
+      port: {{ .Values.relay.service.port }}
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: {{ .Values.relay.service.port }}
+      targetPort: client-tcp
+      protocol: TCP
+{{- end }}

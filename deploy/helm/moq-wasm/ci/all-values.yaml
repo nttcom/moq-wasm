@@ -1,0 +1,56 @@
+# Every component on, for `helm lint`.
+image:
+  registry: registry.example/moq-wasm
+  tag: ci
+relayUrl: https://relay.example.com:443
+relay:
+  replicas: 3
+  publicHost: relay-$(POD_INDEX).example.com:443
+  tls:
+    secretName: relay-tls
+  service:
+    loadBalancerIPs: ["203.0.113.10", "203.0.113.11", "203.0.113.12"]
+    shared:
+      enabled: true
+      loadBalancerIP: 203.0.113.9
+recorder:
+  enabled: true
+  store: gs://bucket/recordings
+  allowedOrigins: ["https://app.example.com"]
+  service:
+    annotations:
+      cloud.google.com/backend-config: '{"default": "recorder"}'
+bots:
+  types:
+    voice-agent:
+      image: registry.example/voice-agent:1
+      args: ["--relay-url", "https://relay.example.com"]
+      graceSeconds: 30
+      maxSeconds: 3600
+      maxRunning: 4
+      env:
+        LOG_LEVEL: info
+      envFromSecret: voice-agent-keys
+      serviceAccount:
+        annotations:
+          iam.gke.io/gcp-service-account: voice-agent@project.iam.gserviceaccount.com
+temporaryApps:
+  enabled: true
+  botTypes: ["recorder", "voice-agent"]
+ingestGateway:
+  enabled: true
+  args: ["--transcode"]
+observability:
+  enabled: true
+  clickhouse:
+    config:
+      parts.xml: |
+        <clickhouse><merge_tree><old_parts_lifetime>60</old_parts_lifetime></merge_tree></clickhouse>
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    botDispatcher: bots.example.com
+    recorder: recorder.example.com
+    temporaryApps: apps.example.com
+    observability: observability.example.com

@@ -1,0 +1,69 @@
+# moq-wasm Helm chart
+
+Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../../services/vts/README.md) on Kubernetes. Recording, bots, temporary apps, ingest and observability are added with one value each.
+
+| Component | Enabled by | Adds |
+| --- | --- | --- |
+| Relays, VTS | always | `<release>-relay` StatefulSet with one `LoadBalancer` Service per relay, `<release>-vts` Deployment |
+| Redis | `relay.replicas` above `1` | Route registry of cascading relays |
+| [Recording](../../../services/recorder/README.md) | `recorder.enabled` | `recorder serve` API, and the `recorder` bot type |
+| [Bots](../../../services/bot-dispatcher/README.md) | `recorder.enabled` or `bots.types` | `bot-dispatcher`, which starts each bot as a Job |
+| [Temporary apps](../../../services/temporary-apps/README.md) | `temporaryApps.enabled` | Token issuer for `temp-…` apps, with a generated signing secret |
+| [Ingest](../../../services/ingest-gateway/README.md) | `ingestGateway.enabled` | RTMP (TCP 1935) and SRT (UDP 9000) on a `LoadBalancer` Service |
+| [Observability](../../../services/observability/README.md) | `observability.enabled` | Statistics API, ClickHouse, an OpenTelemetry collector the services export to, and HyperDX |
+
+[`values.yaml`](values.yaml) documents every value.
+
+## Install
+
+1. Build and push the images of the services you enable (`services/<service>/Dockerfile`; the relay with `--build-arg RELAY_BUILD_PROFILE=release`) as `<registry>/<service>:<tag>`.
+2. Create the auth Secret: an `apps.json` registry with an `isRelay` app, and a relay token signed by it without `--relay-id` so all relays share it.
+
+   ```shell
+   AUTH_TOKEN_SECRET=<relay app secret> cargo run -p auth-token --features cli -- \
+     --app-id <relay app id> --publish "" --subscribe "" --ttl 365d > relay-token
+   kubectl create secret generic moq-wasm-auth --from-file=apps.json --from-file=relay-token
+   ```
+
+3. Create a `kubernetes.io/tls` Secret with a certificate that names the relays, and point the names at the LoadBalancers' IPs.
+4. Install:
+
+   ```shell
+   helm install moqt deploy/helm/moq-wasm \
+     --set image.registry=<registry>,image.tag=<tag> \
+     --set relay.tls.secretName=<tls secret> \
+     --set 'relay.publicHost=relay-$(POD_INDEX).example.com:443'
+   kubectl get service -l app.kubernetes.io/instance=moqt   # EXTERNAL-IP of each relay
+   ```
+
+Without `relay.tls.secretName` the relays serve a self-signed certificate: clients must skip certificate verification (e.g. `moq-cli --insecure`) and browsers cannot connect.
+
+## Relays
+
+- Clients and GOAWAY name one relay, so each relay has a `LoadBalancer` Service of its own (`<release>-relay-<n>`). Change the count with `relay.replicas`, not `kubectl scale`.
+- `relay.service.shared.enabled` adds `<release>-relay`, one more `LoadBalancer` over all relays: the address clients start from.
+- Relays dial each other on the Pod network under in-cluster names. The inner port therefore serves a self-signed certificate that the chart generates once (`<release>-relay-inner-tls`), whatever certificate the client port serves.
+- A `LoadBalancer` that carries UDP and TCP on one port needs platform support. `relay.service.annotations` defaults to what GKE needs.
+
+## Recording and bots
+
+`bot-dispatcher` starts a bot by creating a Job from the manifest of its type and appending the bot's arguments. The bot gets its key from a Secret that the Job owns, so both go an hour after the bot ends.
+
+- `recorder.store` is where recordings go. The recording Jobs write it and the API reads it, so it is an object store (`gs://…`) or, with `recorder.existingClaim`, a volume every Pod can mount (`file:///recordings/store/`).
+- A bot of your own is one entry of `bots.types` with its image. Its `args` follow the image's entrypoint, or start with the program when the image has none.
+- Bots reach a relay at `relayUrl`. Set it to a name the relays' certificate carries.
+- Access to cloud services comes from the service accounts: annotate them through `vts.serviceAccount`, `botDispatcher.serviceAccount`, `recorder.serviceAccount` and each bot type's `serviceAccount`. Every bot type runs as an account of its own.
+
+## Observability
+
+With `observability.enabled` the services export to the collector, which writes to ClickHouse; rows expire after seven days. HyperDX has no Ingress: reach it with `kubectl port-forward service/<release>-hyperdx 8080`.
+
+## HTTP services
+
+`ingress.enabled` renders one Ingress with a rule per host under `ingress.hosts`. Browsers call `recorder`, `temporaryApps` and `observability`; app servers outside the cluster call `botDispatcher`.
+
+## Limitations
+
+- The Secrets the chart generates (inner certificate, temporary-app secret, ClickHouse password) are read back from the cluster on upgrade. A tool that renders the chart without reaching the cluster makes new ones every time.
+- Signed download URLs of recordings need a `gs://` store.
+- `bot-dispatcher` keeps its records on a volume unless `botDispatcher.store` names an object store, and then runs as one replica.
