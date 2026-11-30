@@ -153,10 +153,12 @@ impl TrackWriter {
         payload: Bytes,
         extension_headers: ExtensionHeaders,
     ) -> anyhow::Result<()> {
-        let extension_headers = self.with_pending_group_gap(extension_headers);
         let GroupSlot::Open(group) = &mut self.slot else {
             bail!("write before start_group");
         };
+        let extension_headers = self
+            .numbering
+            .with_pending_gap(group.group_id, extension_headers);
         let result = group.write_object(payload, extension_headers).await;
         if result.is_err() {
             self.slot = GroupSlot::NoGroup;
@@ -167,7 +169,9 @@ impl TrackWriter {
     pub async fn write_group(&mut self, payload: Bytes) -> anyhow::Result<()> {
         self.finish_current_group().await;
         let mut group = self.open_group().await?;
-        let extension_headers = self.with_pending_group_gap(ExtensionHeaders::default());
+        let extension_headers = self
+            .numbering
+            .with_pending_gap(group.group_id, ExtensionHeaders::default());
         group.write_object(payload, extension_headers).await?;
         group.finish().await
     }
@@ -210,16 +214,6 @@ impl TrackWriter {
 
     pub fn current_group_id(&self) -> Option<u64> {
         self.slot.open_id()
-    }
-
-    fn with_pending_group_gap(
-        &mut self,
-        mut extension_headers: ExtensionHeaders,
-    ) -> ExtensionHeaders {
-        if let Some(gap) = self.numbering.take_gap() {
-            extension_headers.push_prior_group_id_gap(gap);
-        }
-        extension_headers
     }
 
     /// A group the subscriber stopped or the transport reset cannot be
@@ -322,8 +316,17 @@ struct GroupNumbering {
     first: u64,
     /// `None` once group u64::MAX opened: no group follows it.
     next: Option<u64>,
-    /// Never `Some(0)`.
-    pending_gap: Option<u64>,
+    pending_gap: Option<PendingGap>,
+}
+
+/// A Prior Group ID Gap set for the first object of a group; never `0`.
+/// It stays pending when the group's stream fails to open, and only an
+/// object of that group carries it: on another group it would say groups
+/// that exist do not (draft-18 §12.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingGap {
+    group_id: u64,
+    gap: u64,
 }
 
 impl GroupNumbering {
@@ -355,9 +358,12 @@ impl GroupNumbering {
         Ok(skipped)
     }
 
-    /// The next object carries `gap`; `0` clears the gap.
+    /// The next object of the next group carries `gap`; `0` clears the gap.
     fn set_gap(&mut self, gap: u64) {
-        self.pending_gap = (gap > 0).then_some(gap);
+        self.pending_gap = self
+            .next
+            .filter(|_| gap > 0)
+            .map(|group_id| PendingGap { group_id, gap });
     }
 
     fn next(&self) -> anyhow::Result<u64> {
@@ -373,8 +379,23 @@ impl GroupNumbering {
         self.next = Some(group_id);
     }
 
-    fn take_gap(&mut self) -> Option<u64> {
-        self.pending_gap.take()
+    fn with_pending_gap(
+        &mut self,
+        group_id: u64,
+        mut extension_headers: ExtensionHeaders,
+    ) -> ExtensionHeaders {
+        if let Some(gap) = self.take_gap(group_id) {
+            extension_headers.push_prior_group_id_gap(gap);
+        }
+        extension_headers
+    }
+
+    /// Takes the pending gap; returns it only if it was set for `group_id`.
+    fn take_gap(&mut self, group_id: u64) -> Option<u64> {
+        self.pending_gap
+            .take()
+            .filter(|pending| pending.group_id == group_id)
+            .map(|pending| pending.gap)
     }
 
     fn groups(&self) -> u64 {
@@ -440,6 +461,7 @@ impl GroupSender {
 mod tests {
     use bytes::Bytes;
 
+    use super::GroupNumbering;
     use crate::{
         Session, Subscription, TrackWriter, Version,
         modules::test_support::{
@@ -704,6 +726,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_gap_left_by_a_group_that_failed_to_open_is_not_carried_by_another_group() {
+        // Arrange: group 2 announces group 1 missing, and its stream fails to open
+        let mut numbering = GroupNumbering::new(0);
+        numbering.skip_to(2).unwrap();
+        numbering.set_gap(1);
+
+        // Act: an object of group 3 starts the writer's first group, as after Forward State 0
+        numbering.skip_to(3).unwrap();
+        let carried = numbering.take_gap(3);
+
+        // Assert: group 2 exists, so no object of group 3 may say it does not
+        assert_eq!(carried, None);
+    }
+
+    #[test]
+    fn a_gap_left_by_a_group_that_failed_to_open_is_carried_by_its_next_object() {
+        // Arrange
+        let mut numbering = GroupNumbering::new(0);
+        numbering.skip_to(2).unwrap();
+        numbering.set_gap(1);
+
+        // Act: a later object of group 2 joins it on a new stream
+        numbering.skip_to(2).unwrap();
+        let carried = numbering.take_gap(2);
+
+        // Assert
+        assert_eq!(carried, Some(1));
+    }
+
     mod properties {
         use proptest::{collection::vec, prelude::*};
 
@@ -723,7 +775,9 @@ mod tests {
             /// an abandoned group still open since the last skip can be.
             Rewind,
             SetGap(u64),
-            TakeGap,
+            /// Takes the gap for an object of the group it was set for when
+            /// `true`, and of another group otherwise.
+            TakeGap(bool),
         }
 
         fn step() -> impl Strategy<Value = Step> {
@@ -732,7 +786,7 @@ mod tests {
                 Just(Step::Open),
                 Just(Step::Rewind),
                 prop_oneof![Just(0), Just(1), Just(u64::MAX)].prop_map(Step::SetGap),
-                Just(Step::TakeGap),
+                any::<bool>().prop_map(Step::TakeGap),
             ]
         }
 
@@ -742,7 +796,8 @@ mod tests {
         struct Model {
             first: u128,
             next: u128,
-            pending_gap: u128,
+            /// (group it was set for, gap).
+            pending_gap: Option<(u128, u128)>,
         }
 
         const EXHAUSTED: u128 = 1 << 64;
@@ -775,7 +830,7 @@ mod tests {
             ) {
                 // Arrange
                 let mut numbering = GroupNumbering::new(first_group_id);
-                let mut model = Model { first: first_group_id.into(), next: first_group_id.into(), pending_gap: 0 };
+                let mut model = Model { first: first_group_id.into(), next: first_group_id.into(), pending_gap: None };
                 let mut rejoinable = None;
 
                 for step in steps {
@@ -806,22 +861,33 @@ mod tests {
                         }
                         Step::SetGap(gap) => {
                             numbering.set_gap(gap);
-                            model.pending_gap = gap.into();
+                            model.pending_gap = (gap > 0 && model.next < EXHAUSTED).then_some((model.next, gap.into()));
                             (true, true)
                         }
-                        Step::TakeGap => {
-                            let gap = numbering.take_gap();
-                            let expected = (model.pending_gap > 0).then(|| u64::try_from(model.pending_gap).unwrap());
-                            model.pending_gap = 0;
+                        Step::TakeGap(of_its_group) => {
+                            let set_for = model.pending_gap.map_or(0, |(group_id, _)| u64::try_from(group_id).unwrap());
+                            let group_id = if of_its_group { set_for } else { set_for.wrapping_add(1) };
+                            let gap = numbering.take_gap(group_id);
+                            let expected = model
+                                .pending_gap
+                                .take()
+                                .filter(|(set_for, _)| *set_for == u128::from(group_id))
+                                .map(|(_, gap)| u64::try_from(gap).unwrap());
                             (gap == expected, true)
                         }
                     };
 
-                    // Assert: same outcome, Group IDs and gap as the model; a gap is never `Some(0)`
+                    // Assert: same outcome, Group IDs and gap as the model; a gap is never `0`
                     prop_assert_eq!(succeeded, expected, "{:?}", step);
                     prop_assert_eq!(numbering.groups(), model.groups());
                     prop_assert_eq!(numbering.next, u64::try_from(model.next).ok());
-                    prop_assert_eq!(numbering.pending_gap, (model.pending_gap > 0).then(|| u64::try_from(model.pending_gap).unwrap()));
+                    prop_assert_eq!(
+                        numbering.pending_gap,
+                        model.pending_gap.map(|(group_id, gap)| PendingGap {
+                            group_id: u64::try_from(group_id).unwrap(),
+                            gap: u64::try_from(gap).unwrap(),
+                        })
+                    );
                 }
             }
         }
