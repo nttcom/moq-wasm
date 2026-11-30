@@ -17,6 +17,7 @@ import {
   videoFramerate
 } from './internal/encoders/sourceEncoding'
 import type { SourcePublicationStats } from './internal/encoders/publishStats'
+import type { AudioProcessor, ProcessedAudio } from './audioProcessor'
 
 const TARGET = 'moq-wasm::media::local_broadcast'
 
@@ -63,6 +64,9 @@ export type SourceInput = Omit<SourceOptions, 'videoLabel' | 'stillFrameRepeat'>
   /// The SDK captures the screen with `getDisplayMedia`: call `addSource` from
   /// a user gesture. Takes the place of `video`, `audio` and `stream`.
   display?: true | DisplayMediaStreamOptions
+  /// Processes the audio before it is encoded, such as a noise suppressor; the audio
+  /// `setAudio` gives later too. `setAudioProcessor` switches it.
+  audioProcessor?: AudioProcessor
 }
 
 /// What a listener throws is reported with `reportError`, as an exception of an
@@ -82,8 +86,9 @@ export type LocalSourceListener = {
 
 export interface LocalSource {
   readonly name: string
-  /// The tracks the source publishes, for the page's own preview. A track
-  /// replaced by `setVideo` or `setAudio` is replaced in this same stream.
+  /// The tracks the source publishes, for the page's own preview, with the
+  /// audio as captured, before the `audioProcessor`. A track replaced by
+  /// `setVideo` or `setAudio` is replaced in this same stream.
   readonly stream: MediaStream
   /// Replaces the video: a new device (the SDK stops the track it captured
   /// before) or a track of the page. `false` stops publishing the video and
@@ -92,6 +97,11 @@ export interface LocalSource {
   setVideo(input: TrackInput | false): Promise<void>
   /// `setVideo` for the audio.
   setAudio(input: TrackInput | false): Promise<void>
+  /// Publishes the audio through `processor` from now on, or as captured with
+  /// `undefined`, without capturing it again; the audio `setAudio` gives
+  /// later too. Encodes the previous audio until `processor` resolves, and
+  /// rejects with what it rejects with.
+  setAudioProcessor(processor: AudioProcessor | undefined): Promise<void>
   /// Stops publishing `kind` and keeps its device. Subscribers see the same as
   /// after `setVideo(false)`: the track leaves the catalog.
   setMuted(kind: MediaKind, muted: boolean): Promise<void>
@@ -193,6 +203,7 @@ class Broadcast implements LocalBroadcast {
     try {
       const tracks = await capture(input)
       try {
+        await processAudio(tracks, input.audioProcessor)
         const source = await this.publish(name, trackNames, input, tracks)
         this.sources.set(name, source)
         return source
@@ -215,7 +226,15 @@ class Broadcast implements LocalBroadcast {
       throw new Error('the broadcast is closed')
     }
     const audioName = audioTrackName(name)
-    const { label = name, video: _video, audio: _audio, stream: _stream, display: _display, ...encoderOptions } = input
+    const {
+      label = name,
+      video: _video,
+      audio: _audio,
+      stream: _stream,
+      display: _display,
+      audioProcessor,
+      ...encoderOptions
+    } = input
     // The catalog lists `stillFrameRepeat` once, so a track `setVideo` gives
     // later is resent or not as the first one.
     const video = tracks.find(({ kind }) => kind === 'video')?.track
@@ -241,14 +260,19 @@ class Broadcast implements LocalBroadcast {
           onDemandChange
         ),
       { video: name, audio: audioName },
-      new MediaStream(tracks.map(({ track }) => track)),
+      new MediaStream(tracks.map(encodedTrack)),
       options,
       this.startedAtMs,
       this.report,
       this.session
     )
-    return new Source({ session: this.session, namespace: this.namespace, name }, trackNames, encoding, tracks, () =>
-      this.removeSource(name)
+    return new Source(
+      { session: this.session, namespace: this.namespace, name },
+      trackNames,
+      encoding,
+      tracks,
+      audioProcessor,
+      () => this.removeSource(name)
     )
   }
 
@@ -292,6 +316,19 @@ type CapturedTrack = {
   track: MediaStreamTrack
   /// The SDK captured it, so the SDK stops it.
   owned: boolean
+  /// What the source's `audioProcessor` made of an audio track.
+  processed?: ProcessedAudio
+}
+
+function encodedTrack({ track, processed }: CapturedTrack): MediaStreamTrack {
+  return processed?.track ?? track
+}
+
+async function processAudio(tracks: CapturedTrack[], processor: AudioProcessor | undefined): Promise<void> {
+  const audio = tracks.find(({ kind }) => kind === 'audio')
+  if (audio && processor) {
+    audio.processed = await processor(audio.track)
+  }
 }
 
 async function capture(input: SourceInput): Promise<CapturedTrack[]> {
@@ -317,7 +354,8 @@ async function capture(input: SourceInput): Promise<CapturedTrack[]> {
 }
 
 function release(tracks: CapturedTrack[]): void {
-  for (const { track, owned } of tracks) {
+  for (const { track, owned, processed } of tracks) {
+    processed?.close()
     if (owned) {
       track.stop()
     }
@@ -373,6 +411,7 @@ class Source implements LocalSource {
     readonly trackNames: string[],
     private readonly encoding: SourceEncoding,
     tracks: CapturedTrack[],
+    private audioProcessor: AudioProcessor | undefined,
     private readonly removeFromBroadcast: () => Promise<void>
   ) {
     this.name = identity.name
@@ -398,6 +437,27 @@ class Source implements LocalSource {
 
   setAudio(input: TrackInput | false): Promise<void> {
     return this.set('audio', input)
+  }
+
+  async setAudioProcessor(processor: AudioProcessor | undefined): Promise<void> {
+    this.audioProcessor = processor
+    const captured = this.tracks.get('audio')
+    if (this.closed || !captured || (!processor && !captured.processed)) {
+      return
+    }
+    const processed = processor && (await processor(captured.track))
+    // A later call, a new audio or the source's close took over meanwhile.
+    if (this.audioProcessor !== processor || this.tracks.get('audio') !== captured) {
+      processed?.close()
+      return
+    }
+    await this.encoding.replaceTrack('audio', processed?.track ?? captured.track)
+    if (this.tracks.get('audio') !== captured) {
+      processed?.close()
+      return
+    }
+    captured.processed?.close()
+    captured.processed = processed
   }
 
   setMuted(kind: MediaKind, muted: boolean): Promise<void> {
@@ -440,8 +500,14 @@ class Source implements LocalSource {
       return
     }
     const [next] = await captureInputs({ [kind]: input })
+    try {
+      await processAudio([next], this.audioProcessor)
+    } catch (error) {
+      release([next])
+      throw error
+    }
     // The encoder moves to the new track before the old one is stopped.
-    await this.encoding.replaceTrack(kind, next.track)
+    await this.encoding.replaceTrack(kind, encodedTrack(next))
     if (this.closed) {
       release([next])
       return
@@ -500,7 +566,7 @@ class Source implements LocalSource {
     if (this.closed || this.tracks.get(captured.kind) !== captured) {
       return
     }
-    await this.encoding.removeTrack(captured.kind, captured.track)
+    await this.encoding.removeTrack(captured.kind, encodedTrack(captured))
     if (this.tracks.get(captured.kind) !== captured) {
       return
     }

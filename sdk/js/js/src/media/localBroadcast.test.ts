@@ -3,6 +3,7 @@ import { createBroadcast, type LocalSource } from './localBroadcast'
 import { FakeCaptureEnvironment, FakeTrack } from './testing/fakeCaptureEnvironment'
 import { settle } from '../testing/settle'
 import { collectReportedErrors } from './internal/testing/reportedErrors'
+import type { AudioProcessor } from './audioProcessor'
 
 const reported = collectReportedErrors()
 
@@ -19,6 +20,37 @@ test.afterEach(() => {
 async function cameraSource(camera: FakeTrack): Promise<LocalSource> {
   const broadcast = await createBroadcast(environment.session, ['room'])
   return broadcast.addSource('camera', { video: camera as unknown as MediaStreamTrack })
+}
+
+/// An `AudioProcessor` that records the tracks it made and the ones closed;
+/// `hold` makes its next call wait for the returned function.
+class FakeAudioProcessor {
+  readonly made: FakeTrack[] = []
+  readonly closed: FakeTrack[] = []
+  private held: Promise<void> | undefined
+
+  readonly process: AudioProcessor = async () => {
+    const track = new FakeTrack('audio')
+    this.made.push(track)
+    const held = this.held
+    this.held = undefined
+    await held
+    return { track: track as unknown as MediaStreamTrack, close: () => this.closed.push(track) }
+  }
+
+  hold(): () => void {
+    const release = Promise.withResolvers<void>()
+    this.held = release.promise
+    return release.resolve
+  }
+}
+
+async function microphoneSource(microphone: FakeTrack, processor?: FakeAudioProcessor): Promise<LocalSource> {
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  return broadcast.addSource('microphone', {
+    audio: microphone as unknown as MediaStreamTrack,
+    audioProcessor: processor?.process
+  })
 }
 
 function holdRemoval(): () => void {
@@ -86,7 +118,7 @@ test("a shared screen's still picture is repeated and listed so, and a camera's 
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const camera = new FakeTrack('video')
-  const screen = new FakeTrack('video', undefined, { displaySurface: 'monitor' })
+  const screen = new FakeTrack('video', { displaySurface: 'monitor' })
 
   // Act
   await broadcast.addSource('camera', { video: camera as unknown as MediaStreamTrack })
@@ -177,4 +209,118 @@ test('an onError that throws is reported and the later failures still reach it',
   // Assert
   expect(reported).toEqual([error, error])
   expect(heard).toEqual(['Error: video encoder 0: encoderError: first', 'Error: video encoder 0: encoderError: second'])
+})
+
+test("addSource encodes the processor's audio and previews the microphone's", async () => {
+  // Arrange
+  const microphone = new FakeTrack('audio')
+  const processor = new FakeAudioProcessor()
+
+  // Act
+  const source = await microphoneSource(microphone, processor)
+
+  // Assert
+  expect(environment.encoders(processor.made[0])).toHaveLength(1)
+  expect(environment.encoders(microphone)).toHaveLength(0)
+  expect(source.stream.getAudioTracks()).toEqual([microphone])
+})
+
+test('setAudioProcessor switches the encoded audio and closes the previous processing', async () => {
+  // Arrange
+  const microphone = new FakeTrack('audio')
+  const first = new FakeAudioProcessor()
+  const second = new FakeAudioProcessor()
+  const source = await microphoneSource(microphone, first)
+
+  // Act
+  await source.setAudioProcessor(second.process)
+  await settle()
+
+  // Assert
+  expect(environment.encoders(second.made[0])).toHaveLength(1)
+  expect(environment.encoders(first.made[0])).toHaveLength(0)
+  expect(first.closed).toEqual(first.made)
+})
+
+test('setAudioProcessor(undefined) encodes the microphone as captured', async () => {
+  // Arrange
+  const microphone = new FakeTrack('audio')
+  const processor = new FakeAudioProcessor()
+  const source = await microphoneSource(microphone, processor)
+
+  // Act
+  await source.setAudioProcessor(undefined)
+  await settle()
+
+  // Assert
+  expect(environment.encoders(microphone)).toHaveLength(1)
+  expect(processor.closed).toEqual(processor.made)
+})
+
+test('a setAudioProcessor overtaken by a later one closes its processing and leaves the later one encoded', async () => {
+  // Arrange
+  const microphone = new FakeTrack('audio')
+  const slow = new FakeAudioProcessor()
+  const fast = new FakeAudioProcessor()
+  const source = await microphoneSource(microphone)
+  const releaseSlow = slow.hold()
+  const overtaken = source.setAudioProcessor(slow.process)
+
+  // Act
+  await source.setAudioProcessor(fast.process)
+  releaseSlow()
+  await overtaken
+  await settle()
+
+  // Assert
+  expect(slow.closed).toEqual(slow.made)
+  expect(environment.encoders(fast.made[0])).toHaveLength(1)
+  expect(fast.closed).toEqual([])
+})
+
+test('setAudio runs the new microphone through the processor and closes the old processing', async () => {
+  // Arrange
+  const processor = new FakeAudioProcessor()
+  const next = new FakeTrack('audio')
+  const source = await microphoneSource(new FakeTrack('audio'), processor)
+
+  // Act
+  await source.setAudio(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  expect(processor.made).toHaveLength(2)
+  expect(environment.encoders(processor.made[1])).toHaveLength(1)
+  expect(processor.closed).toEqual([processor.made[0]])
+})
+
+test('removeSource closes the processing', async () => {
+  // Arrange
+  const processor = new FakeAudioProcessor()
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.addSource('microphone', { audio: true, audioProcessor: processor.process })
+
+  // Act
+  await broadcast.removeSource('microphone')
+
+  // Assert
+  expect(processor.closed).toEqual(processor.made)
+  expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
+})
+
+test('addSource rejects with the processor failure and releases the microphone', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const failure = new Error('no AudioWorklet')
+
+  // Act
+  const adding = broadcast.addSource('microphone', {
+    audio: true,
+    audioProcessor: () => Promise.reject(failure)
+  })
+
+  // Assert
+  await expect(adding).rejects.toBe(failure)
+  expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
+  expect(broadcast.source('microphone')).toBeUndefined()
 })
