@@ -439,16 +439,12 @@ impl Origin {
         let key = track_key(namespace, track_name);
         let mut state = self.state.lock().await;
         let track = state.track_mut(&key)?;
-        match &mut track.new_group_requests {
-            Some(requests) => requests.notify_on(requested),
-            None => {
-                track.new_group_requests = Some(NewGroupRequests::new(
-                    requested,
-                    track.numbering.largest(),
-                    executor::now(),
-                ));
-            }
-        }
+        NewGroupRequests::accept(
+            &mut track.new_group_requests,
+            requested,
+            track.numbering.largest(),
+            executor::now(),
+        );
         Ok(())
     }
 

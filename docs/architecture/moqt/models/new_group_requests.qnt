@@ -1,9 +1,10 @@
 // A model of the NEW_GROUP_REQUEST throttle of one Origin track
 // (draft-18 §10.2.13): `NewGroupRequests`
-// (crates/moqt/src/modules/moqt/domains/origin/new_group_requests.rs :16-97),
+// (crates/moqt/src/modules/moqt/domains/origin/new_group_requests.rs :16-105),
 // its `NewGroupDelayTask` (origin/new_group_delay_task.rs), and the Origin
-// calls that drive it (origin.rs): `accept_new_group_requests` (:447-480)
-// creates the track's `NewGroupRequests` or swaps its Notify;
+// calls that drive it (origin.rs): `accept_new_group_requests` →
+// `NewGroupRequests::accept` creates the track's `NewGroupRequests` or swaps
+// its Notify;
 // `OriginTrack::request_new_group` (:321-331), reached from
 // `accept_subscribe`, `publish` and `apply_update`, calls `request`;
 // `OriginTrack::store` (:342-370), reached from every write, calls

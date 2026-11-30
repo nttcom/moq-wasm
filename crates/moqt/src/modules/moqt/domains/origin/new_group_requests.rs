@@ -37,23 +37,31 @@ enum Outstanding {
 }
 
 impl NewGroupRequests {
-    /// `largest` is the track's largest object at `now` (`executor::now`):
-    /// its group is taken to begin now, so it is throttled like any other.
-    pub(super) fn new(requested: Arc<Notify>, largest: Option<Location>, now: Duration) -> Self {
-        Self {
-            requested,
-            open_group: largest.map(|largest| OpenGroup {
-                began_at: now,
-                objects: largest.object_id + 1,
-            }),
-            outstanding: None,
+    /// Makes the track's requests (`requests`) notify `requested`, creating
+    /// them if absent. New requests take the group of `largest` (the largest
+    /// object at `now`, `executor::now`) to begin now, so that group is
+    /// throttled like any other. Existing requests keep their outstanding
+    /// request; one already held back still notifies the `requested` it was
+    /// accepted with.
+    pub(super) fn accept(
+        requests: &mut Option<Self>,
+        requested: Arc<Notify>,
+        largest: Option<Location>,
+        now: Duration,
+    ) {
+        match requests {
+            Some(requests) => requests.requested = requested,
+            None => {
+                *requests = Some(Self {
+                    requested,
+                    open_group: largest.map(|largest| OpenGroup {
+                        began_at: now,
+                        objects: largest.object_id + 1,
+                    }),
+                    outstanding: None,
+                });
+            }
         }
-    }
-
-    /// Has later requests notify `requested`; a request held back notifies
-    /// the one it was accepted with.
-    pub(super) fn notify_on(&mut self, requested: Arc<Notify>) {
-        self.requested = requested;
     }
 
     /// Call at `now` (`executor::now`) for a request the open group does not
@@ -126,7 +134,9 @@ mod tests {
     /// holds `objects` objects, and what they notify.
     fn requests_in_group_of(objects: u64) -> (NewGroupRequests, Arc<Notify>) {
         let requested = Arc::new(Notify::new());
-        let mut requests = NewGroupRequests::new(requested.clone(), None, BEGAN_AT);
+        let mut requests = None;
+        NewGroupRequests::accept(&mut requests, requested.clone(), None, BEGAN_AT);
+        let mut requests = requests.unwrap();
         for object_id in 0..objects {
             requests.object_placed(placed(GROUP_ID, object_id), BEGAN_AT);
         }
