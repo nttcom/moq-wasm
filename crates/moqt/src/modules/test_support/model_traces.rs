@@ -42,10 +42,6 @@ pub(crate) fn action(state: &Value) -> &str {
 }
 
 /// The value the action picked for its `nondet` binding `name`, if it ran one.
-#[allow(
-    dead_code,
-    reason = "for the model-based tests of models with nondet picks, tuples, sets and maps"
-)]
 pub(crate) fn nondet<'a>(state: &'a Value, name: &str) -> Option<&'a Value> {
     let pick = &state["mbt::nondetPicks"][name];
     (tag(pick) == "Some").then(|| &pick["value"])
@@ -76,27 +72,15 @@ pub(crate) fn tag(value: &Value) -> &str {
     value["tag"].as_str().unwrap()
 }
 
-#[allow(
-    dead_code,
-    reason = "for the model-based tests of models with nondet picks, tuples, sets and maps"
-)]
 pub(crate) fn tuple(value: &Value) -> &[Value] {
     value["#tup"].as_array().unwrap()
 }
 
-#[allow(
-    dead_code,
-    reason = "for the model-based tests of models with nondet picks, tuples, sets and maps"
-)]
 pub(crate) fn set(value: &Value) -> &[Value] {
     value["#set"].as_array().unwrap()
 }
 
 /// The entries of a map, as key-value pairs.
-#[allow(
-    dead_code,
-    reason = "for the model-based tests of models with nondet picks, tuples, sets and maps"
-)]
 pub(crate) fn map(value: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     value["#map"].as_array().unwrap().iter().map(|entry| {
         let entry = entry.as_array().unwrap();
