@@ -1,9 +1,11 @@
 mod listen;
 mod pull;
+mod token_renewal;
 
 use anyhow::Result;
 use broadcast::MoqtTarget;
 use clap::{Args, Parser, Subcommand};
+use token_renewal::TokenRenewal;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -37,6 +39,11 @@ struct RelayArgs {
     /// Authorization token (JWT) presented to the relay in CLIENT_SETUP
     #[arg(long, env = "MOQT_AUTH_TOKEN")]
     auth_token: Option<String>,
+
+    /// Temporary-apps service that renews temporary app tokens (`temp-…` root),
+    /// so a stream or camera publishing with one outlives its 1-hour expiry
+    #[arg(long, env = "TEMPORARY_APPS_URL")]
+    temporary_apps_url: Option<String>,
 }
 
 impl RelayArgs {
@@ -46,6 +53,10 @@ impl RelayArgs {
             auth_token: self.auth_token.clone(),
             verify_certificate: !self.insecure_skip_tls_verify,
         })
+    }
+
+    fn token_renewal(&self) -> TokenRenewal {
+        TokenRenewal::new(self.temporary_apps_url.clone())
     }
 }
 

@@ -6,6 +6,7 @@ description = "Bridges RTMP/SRT/RTP pushes and ONVIF cameras into MSF broadcasts
 
 [dependencies]
 anyhow = { workspace = true }
+auth-token = { path = "../../crates/auth-token", features = ["temporary-apps-client"] }
 base64 = { workspace = true }
 broadcast = { path = "../../crates/broadcast" }
 bytes = { workspace = true }

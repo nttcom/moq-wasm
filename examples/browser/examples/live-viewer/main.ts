@@ -1,5 +1,5 @@
 import { MoqSession, reportLog } from 'moq-wasm'
-import { connectOptions } from '../../utils/access'
+import { connectOptions, temporaryAppToken, withNamespaceRoot } from '../../utils/access'
 import { Mp4Publisher } from './mp4Publisher'
 import { PlaybackCharts, SAMPLE_INTERVAL_MS } from './playbackCharts'
 import { PublishPreview } from './publishPreview'
@@ -29,6 +29,7 @@ import 'moq-wasm/media/controls.css'
 /// Each draw rebuilds every stream monitor's SVG through innerHTML, too costly
 /// to run on every frame.
 const STREAM_RENDER_INTERVAL_MS = 100
+const CLOUD_INGEST_HOST = 'relay-1.moqt.research.skyway.io'
 
 let session: MoqSession | undefined
 startPageTelemetry('live-viewer', () => element<HTMLInputElement>('url').value.trim())
@@ -66,6 +67,7 @@ const mp4Publisher = new Mp4Publisher(
 )
 
 initializeMediaExamplePage('namespace')
+showTemporaryIngestCommands()
 element<HTMLButtonElement>('watchBtn').addEventListener('click', () => void watchStream())
 element<HTMLButtonElement>('stopBtn').addEventListener('click', () => void stopStream())
 element<HTMLButtonElement>('publishBtn').addEventListener('click', () => void publishMp4())
@@ -273,4 +275,25 @@ function appendLog(level: 'info' | 'warn' | 'error', message: string): void {
   entry.className = `log-entry log-${level}`
   entry.textContent = `${new Date().toLocaleTimeString()} ${message}`
   panel.prepend(entry)
+}
+
+/// In temporary mode the cloud ingest route carries the page's token (the RTMP stream key, the SRT
+/// stream ID's `s` key), so the stream lands under the page's app (services/ingest-gateway/README.md).
+function showTemporaryIngestCommands(): void {
+  const token = temporaryAppToken()
+  if (!token) {
+    return
+  }
+  const namespace = withNamespaceRoot(['anon', 'live', 'test']).join('/')
+  const streamId = `%23!::r=${namespace},m=publish,s=${token}`
+  const commands: Record<string, string> = {
+    ffmpeg: `FFMPEG_SRT_STREAMID='${streamId}' make ffmpeg-srt-bbb-remote`,
+    srt: `srt://${CLOUD_INGEST_HOST}:9000?mode=caller&streamid=${streamId}`,
+    'rtmp-server': `rtmp://${CLOUD_INGEST_HOST}:1935/${namespace}`,
+    'rtmp-key': token,
+    namespace
+  }
+  for (const code of document.querySelectorAll<HTMLElement>('[data-cloud-ingest]')) {
+    code.textContent = commands[code.dataset.cloudIngest ?? ''] ?? code.textContent
+  }
 }

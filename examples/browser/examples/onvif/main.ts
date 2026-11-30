@@ -1,5 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import { connectOptions } from '../../utils/access'
+import { connectOptions, temporaryAppToken, temporaryAppsUrl, withNamespaceRoot } from '../../utils/access'
 import type { TrackWriter } from 'moq-wasm'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import 'moq-wasm/element'
@@ -325,3 +325,25 @@ createRelayPicker(element('relay-picker'), relayUrl, (url) => {
 })
 setUpPtzTabs()
 setUpController()
+showTemporaryCameraCommand()
+
+/// In temporary mode the camera publishes under the page's app with the page's token, which
+/// ingest-gateway renews at the temporary-apps service.
+function showTemporaryCameraCommand(): void {
+  const token = temporaryAppToken()
+  if (!token) {
+    return
+  }
+  const namespace = (path: string) => withNamespaceRoot(['anon', 'onvif', path]).join('/')
+  element('cloud-onvif-command').textContent = [
+    'RELAY=https://relay-1.moqt.research.skyway.io:443',
+    '',
+    'ONVIF_MOQT_URL=$RELAY \\',
+    `  ONVIF_AUTH_TOKEN='${token}' \\`,
+    `  ONVIF_TEMPORARY_APPS_URL=${temporaryAppsUrl()} \\`,
+    `  ONVIF_PUBLISH_NAMESPACE=${namespace('client')} \\`,
+    `  ONVIF_SUBSCRIBE_NAMESPACE=${namespace('viewer')} \\`,
+    '  make onvif',
+    'make browser'
+  ].join('\n')
+}

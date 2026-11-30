@@ -1,31 +1,57 @@
 use anyhow::Result;
 use broadcast::{
-    Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks, VideoTrackInfo,
+    Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks, TokenRefreshTask,
+    VideoTrackInfo,
 };
 use mediapack::MediaEvent;
 
-use crate::listen::{
-    renditions::RenditionFanout,
-    stats_panel::{ConnectionRegistry, Registration},
+use crate::{
+    listen::{
+        renditions::RenditionFanout,
+        stats_panel::{ConnectionRegistry, Registration},
+    },
+    token_renewal::TokenRenewal,
 };
 
 #[derive(Clone)]
 pub struct IngestOptions {
     pub moqt: Option<MoqtTarget>,
+    pub token_renewal: TokenRenewal,
     pub transcode: bool,
     pub stats: Option<ConnectionRegistry>,
 }
 
+/// A relay connection kept together with its stats panel entry and token
+/// renewal task.
+pub struct IngestConnection {
+    pub connection: RelayConnection,
+    _registration: Option<Registration>,
+    _token_refresh: Option<TokenRefreshTask>,
+}
+
 impl IngestOptions {
-    /// A connection to the relay, shown on the stats panel under `label` for
-    /// as long as the registration lives.
-    pub fn connect(&self, label: String) -> (RelayConnection, Option<Registration>) {
-        let connection = RelayConnection::new(self.moqt.clone());
+    /// A connection to the relay, shown on the stats panel under `label`.
+    /// `token`, carried by the stream, replaces `--auth-token`. The token in
+    /// use is renewed when it is a temporary app's and `--temporary-apps-url`
+    /// is set.
+    pub fn connect(&self, label: String, token: Option<String>) -> IngestConnection {
+        let target = self.moqt.clone().map(|target| MoqtTarget {
+            auth_token: token.or(target.auth_token),
+            ..target
+        });
+        let token = target.as_ref().and_then(|target| target.auth_token.clone());
+        let connection = RelayConnection::new(target);
         let registration = self
             .stats
             .as_ref()
             .map(|registry| registry.register(label, &connection));
-        (connection, registration)
+        let token_refresh =
+            token.and_then(|token| self.token_renewal.run_for_connection(&connection, &token));
+        IngestConnection {
+            connection,
+            _registration: registration,
+            _token_refresh: token_refresh,
+        }
     }
 }
 

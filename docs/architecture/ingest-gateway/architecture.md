@@ -13,7 +13,7 @@ Subcommands split by connection direction (not protocol), matching deployment pl
 | `listen` | `listen` | Server: accepts pushed RTMP, SRT, and RTP streams; opens one `Broadcast` per stream. Deployed where publishers can reach its ports. |
 | `pull` | `pull` | Client: pulls one RTSP stream or ONVIF camera's profiles into one `Broadcast`. Deployed next to the camera. |
 
-`main` initializes telemetry under service name `ingest-gateway` and flattens shared `RelayArgs` (`--moqt-url`, `--auth-token`, `--insecure-skip-tls-verify`) into both subcommands.
+`main` initializes telemetry under service name `ingest-gateway` and flattens shared `RelayArgs` (`--moqt-url`, `--auth-token`, `--temporary-apps-url`, `--insecure-skip-tls-verify`) into both subcommands.
 
 ```mermaid
 flowchart LR
@@ -58,6 +58,17 @@ All defaults stay under `anon/**` because relays admit tokenless publishers only
 | RTMP | URL app name + all `/`-separated stream key segments except the last | — |
 | RTP | `--rtp-namespace` | `anon/rtp/live` |
 
+### Stream Tokens
+A stream may carry a token that replaces `--auth-token`, so it publishes under that token's root (such as a temporary app's `temp-…`, which the examples' temporary mode uses):
+
+| Protocol | Token source | Why |
+| --- | --- | --- |
+| SRT | `s` key of the access control stream ID (`#!::r=temp-…/live,m=publish,s=<jwt>`) | The SRT access control syntax's session key, also used for credentials by other SRT servers; a ~200-byte JWT fits the 512-byte stream ID. |
+| RTMP | Last stream key segment (the stream name) when it decodes as a JWT | The stream key is RTMP's secret by convention and is never part of the namespace; any other name keeps the tokenless behavior. |
+
+- **One connection per stream**: Each RTMP stream (not each TCP connection) and each SRT caller opens its own `RelayConnection` with its token, so streams of different apps on one RTMP connection stay apart.
+- **Never logged**: Logs carry the namespace only, never the stream ID or stream key.
+
 ## `pull`
 
 One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrides camera profiles while ONVIF handles PTZ only). `onvif` encapsulates `GetProfiles`, `GetStreamUri`, and PTZ; the rest of `pull` knows only RTSP URLs.
@@ -67,3 +78,9 @@ One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrid
 - **Timestamp clamping**: `ArrivalClamp` shifts camera-origin RTSP timestamps so no capture time lies in the future relative to sample arrival ([proptest.md](proptest.md)).
 - **ONVIF PTZ**: `CommandSubscriber` subscribes to `--command-namespace` on the same relay session and forwards commands serially to a PTZ worker thread.
 - **Exit**: Process exits when the relay ends all profile tracks or the command subscription closes.
+
+## Token Renewal
+`token_renewal::TokenRenewal` renews the token in force when it is an unexpired temporary app token and `--temporary-apps-url` is set, via `auth_token::renew_temporary_app_token` (renews within 5 min of expiry, as `recorder` does). Other tokens are presented unchanged until they expire.
+
+- **`listen`**: `broadcast::TokenRefreshTask` on each stream's `RelayConnection` (covering a stream token and `--auth-token`).
+- **`pull`**: `SessionTokenRefreshTask` on the session shared by the broadcast and the PTZ command subscription, which no `RelayConnection` owns; the session's `AuthorizationTokenSource` reads the same token, so a reconnect after GOAWAY presents the renewed one.
