@@ -190,6 +190,12 @@ test("callbacks of the page that throw are reported and leave the broadcast's an
   await page.goto(PAGE_PATH)
   await startPublishing(session.publisher)
   const throwing = () => page.evaluate(() => window.remoteBroadcastE2E.throwing())
+  /// Counters that grow while the broadcast and the player play.
+  const counts = async () => {
+    const { heard, playerVideoObjects } = await throwing()
+    const { audioLevels, liveFrames, playerAudioLevels } = heard
+    return { audioLevels, liveFrames, playerAudioLevels, playerVideoObjects }
+  }
 
   try {
     // Act: the page plays the broadcast through callbacks that throw
@@ -198,19 +204,22 @@ test("callbacks of the page that throw are reported and leave the broadcast's an
       namespace: mediaE2EConfig.namespace.split('/')
     })
 
-    // Assert: the view plays, and the listener after the throwing one hears the source and its audio levels
+    // Assert: the view plays, and the listener after the throwing one and the throwing player callbacks have run
     await expect.poll(async () => (await camera(page))?.video, { timeout: 20_000 }).toBe('playing')
-    await expect.poll(async () => (await throwing()).heard.audioLevels, { timeout: 20_000 }).toBeGreaterThan(0)
-    const before = await throwing()
-    await page.waitForTimeout(DELIVERY_WAIT_MS)
-    const after = await throwing()
+    await expect.poll(async () => Math.min(...Object.values(await counts())), { timeout: 20_000 }).toBeGreaterThan(0)
+    const before = await counts()
 
-    // Assert: the player goes on showing frames and reading audio
-    expect(after.heard.events).toEqual(['add camera'])
-    expect(after.heard.liveFrames).toBeGreaterThan(before.heard.liveFrames)
-    expect(after.heard.playerAudioLevels).toBeGreaterThan(before.heard.playerAudioLevels)
-    expect(after.heard.audioLevels).toBeGreaterThan(before.heard.audioLevels)
-    expect(after.playerVideoObjects).toBeGreaterThan(before.playerVideoObjects)
+    // Assert: after the callbacks threw, the broadcast and the player go on reading audio and showing frames
+    await expect
+      .poll(
+        async () => {
+          const now = await counts()
+          return (Object.keys(now) as (keyof typeof now)[]).filter((key) => now[key] <= before[key])
+        },
+        { timeout: 20_000 }
+      )
+      .toEqual([])
+    expect((await throwing()).heard.events).toEqual(['add camera'])
 
     // Act / Assert: a shared screen is added and removed past the throwing listener
     await session.publisher.shareScreenButton.click()
