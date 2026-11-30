@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { processAlive, relayAPid } from './goaway-e2e-arrange'
 import { arrangeLiveViewerE2ESession, closeLiveViewerE2ESession, expectVideoDecoded } from './live-viewer-e2e-arrange'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 const STEADY_MS = 5_000
 const AFTER_SWITCH_MS = 10_000
@@ -65,7 +66,7 @@ test('live playback continues when the relay shuts down with GOAWAY', async ({ b
 
   try {
     await viewer.watchButton.click()
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
     await expectVideoDecoded(viewer.video)
     await recordPresentedFrames(viewer.page)
     const steadyFrom = await viewer.page.evaluate(() => performance.now())
@@ -85,7 +86,7 @@ test('live playback continues when the relay shuts down with GOAWAY', async ({ b
     console.log(JSON.stringify({ before, across }))
     expect(across.maxGapMs).toBeLessThan(Math.max(250, before.maxGapMs * 2))
     expect(across.meanGapMs).toBeLessThanOrEqual(before.meanGapMs * ACROSS_MEAN_GAP_TOLERANCE)
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
 
     // Assert: relay A exits once the viewer and the publisher have left it, and frames keep coming through relay B
     await expect.poll(() => processAlive(relayAPid), { timeout: 20_000 }).toBe(false)

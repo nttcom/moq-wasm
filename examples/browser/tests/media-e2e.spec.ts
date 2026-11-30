@@ -5,6 +5,7 @@ import {
   type PublisherPageModel,
   type SubscriberPageModel
 } from './media-e2e-arrange'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 async function expectInitialConfiguration(
   publisher: PublisherPageModel,
@@ -87,7 +88,7 @@ async function expectScreenShareToJoinAndLeaveTheCatalog(
 async function expectSubscriberPlayback(subscriber: SubscriberPageModel): Promise<void> {
   // Assert
   await expect(subscriber.receiveStatus).toHaveText(/受信した映像 Object: [1-9]/)
-  await expect(subscriber.playbackStatus).toContainText('Playing')
+  await expectPlayerStatus(subscriber.playbackStatus, 'playing')
   await expect.poll(async () => subscriber.video.evaluate((video) => video.readyState)).toBeGreaterThanOrEqual(2)
   await expect.poll(async () => subscriber.video.evaluate((video) => video.currentTime)).toBeGreaterThan(0)
   await expect.poll(async () => subscriber.video.evaluate((video) => video.paused)).toBe(false)

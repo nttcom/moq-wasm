@@ -50,7 +50,7 @@ async function expectInterFramesDecoded(video: import('@playwright/test').Locato
 // Assert that the member's audio plays: the A/V offset is only reported while audio chunks are
 // being scheduled on a running AudioContext alongside shown frames.
 async function expectAudioPlaying(stats: import('@playwright/test').Locator): Promise<void> {
-  await expect(stats).toHaveText(/A\/V [+-]\d+ ms/, { timeout: 30_000 })
+  await expect(stats).toHaveAttribute('data-sync-offset-ms', /\d/, { timeout: 30_000 })
 }
 
 // Widest polyline across all stats charts, as a fraction of its chart's width; 1 means a line spans the whole chart.
@@ -173,8 +173,9 @@ test('a viewer who joins long after the last keyframe sees the camera without wa
 
 // NaN while the stats line shows no delays yet, so a poll on them keeps waiting.
 async function arrivalDelaysMs(stats: import('@playwright/test').Locator): Promise<{ audio: number; video: number }> {
-  const match = (await stats.textContent())?.match(/arrival delay A (-?\d+) \/ V (-?\d+) ms/)
-  return match ? { audio: Number(match[1]), video: Number(match[2]) } : { audio: Number.NaN, video: Number.NaN }
+  const audio = await stats.getAttribute('data-arrival-delay-audio-ms')
+  const video = await stats.getAttribute('data-arrival-delay-video-ms')
+  return { audio: Number(audio ?? Number.NaN), video: Number(video ?? Number.NaN) }
 }
 
 test('a camera whose first frame comes seconds after it is turned on stays in step with the audio', async ({
@@ -725,7 +726,9 @@ test('a viewer shows the pub to sub delay of a member who only has the microphon
 
     // Assert: without video, the delay comes from the audio track
     await expectTrackStatus(bob.page.page, 'audio', 'alice', 'subscribed', 60_000)
-    await expect(getMemberStats(bob.page.page, 'alice')).toHaveText(/pub to sub delay \d+ ms/, { timeout: 30_000 })
+    await expect(getMemberStats(bob.page.page, 'alice')).toHaveAttribute('data-viewer-delay-ms', /\d/, {
+      timeout: 30_000
+    })
   } finally {
     await alice.context.close()
     await bob.context.close()

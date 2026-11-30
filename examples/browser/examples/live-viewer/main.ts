@@ -15,13 +15,13 @@ import {
 } from './streamMonitor'
 import { element, getErrorMessage, parseTrackNamespace, setStatus, initializeMediaExamplePage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { showLiveStats, showPlayerStatus } from '../../utils/playerStatus'
 import {
   CATALOG_TRACK_NAME,
   type LivePictureKind,
   LivePlayer,
   type LivePlayerState,
-  PlayerControls,
-  formatLiveStats
+  PlayerControls
 } from 'moq-wasm/media'
 import 'moq-wasm/media/player.css'
 import 'moq-wasm/media/controls.css'
@@ -148,9 +148,9 @@ async function publishMp4(): Promise<void> {
 
 function renderPlayer(): void {
   const state = player.state
-  setStatus('catalog-status', state.catalogStatus.text, state.catalogStatus.state)
-  setStatus('playback-status', state.playbackStatus.text, state.playbackStatus.state)
-  setStatus('rewind-status', state.rewindStatus.text, state.rewindStatus.state)
+  showPlayerStatus(element('catalog-status'), state.catalogStatus)
+  showPlayerStatus(element('playback-status'), state.playbackStatus)
+  showPlayerStatus(element('rewind-status'), state.rewindStatus)
   stage.toggleAttribute('data-started', state.started)
   controls.render()
 }
@@ -158,7 +158,11 @@ function renderPlayer(): void {
 function renderVideoStats(): void {
   const stats = player.stats()
   controls.renderBuffer(stats)
-  element<HTMLSpanElement>('video-stats').textContent = `${formatLiveStats(stats)} · ${stats.videoObjects} objects`
+  showLiveStats(
+    element('video-stats'),
+    stats,
+    t(` · Object ${stats.videoObjects} 個`, ` · ${stats.videoObjects} objects`)
+  )
 }
 
 function renderPublishStreams(state: LivePlayerState): void {

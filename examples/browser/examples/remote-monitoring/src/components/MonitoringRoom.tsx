@@ -10,6 +10,7 @@ import { TransportControls } from './TransportControls'
 import { RelayUrlField } from './RelayUrlField'
 import { Tip } from '../../../../lib/ui/tip'
 import { Button } from '../../../../lib/ui/button'
+import { formatPlayerStatus } from '../../../../utils/playerStatus'
 import { CameraPlayers } from '../monitor/cameraPlayers'
 import { pageHref, useUrlSync } from '../hooks/useUrlSync'
 import { t } from '../../../../utils/i18n'
@@ -280,7 +281,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
         relayUrl={relayUrl}
         cameras={cameras}
         reviewingCamera={mode === 'review' && stageId ? stageId : null}
-        reviewStatus={stageState?.rewindStatus.text ?? null}
+        reviewStatus={stageState ? formatPlayerStatus(stageState.rewindStatus) : null}
       />
     </main>
   )

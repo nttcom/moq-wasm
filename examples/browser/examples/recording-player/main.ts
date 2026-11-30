@@ -12,6 +12,7 @@ import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
 import { getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { formatPlayerStatus } from '../../utils/playerStatus'
 import { offeredVersions } from '../../utils/moqtVersion'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { urlFromQuery } from '../../utils/serviceUrl'
@@ -425,8 +426,8 @@ function renderTiles(
     visible += tile.element.hidden ? 0 : 1
     const failed = tile.sources.find(({ player }) => player.state.catalogStatus.state === 'error')?.player.state
     tile.state.value =
-      source?.player.state.playbackStatus.text ??
-      failed?.catalogStatus.text ??
+      (source && formatPlayerStatus(source.player.state.playbackStatus)) ??
+      (failed && formatPlayerStatus(failed.catalogStatus)) ??
       t('この時刻の録画はありません', 'Not recorded at this time')
     const utterance =
       tile.content === 'camera' && at !== undefined ? captionAt(current.events, tile.participant, at) : undefined

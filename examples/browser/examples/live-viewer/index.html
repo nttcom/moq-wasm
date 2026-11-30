@@ -232,14 +232,27 @@ make chrome</code></pre>
                   id="playback-status"
                   class="status-dot"
                   data-state="idle"
+                  data-status="playbackIdle"
+                  data-en="Playback idle"
                   data-testid="live-viewer-playback-status"
-                  >Playback idle</span
+                  >再生待機中</span
                 >
-                <span id="rewind-status" class="status-dot" data-state="ok" data-testid="live-viewer-rewind-status"
-                  >Live</span
+                <span
+                  id="rewind-status"
+                  class="status-dot"
+                  data-state="ok"
+                  data-status="live"
+                  data-en="Live"
+                  data-testid="live-viewer-rewind-status"
+                  >ライブ</span
                 >
-                <span id="catalog-status" class="status-dot" data-state="idle" data-testid="live-viewer-catalog-status"
-                  >Catalog not loaded yet</span
+                <span
+                  id="catalog-status"
+                  class="status-dot"
+                  data-state="idle"
+                  data-en="Catalog not loaded yet"
+                  data-testid="live-viewer-catalog-status"
+                  >catalog は未取得です</span
                 >
               </div>
               <div class="media-grid">

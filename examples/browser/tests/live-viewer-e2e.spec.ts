@@ -7,6 +7,7 @@ import {
   rewindableSeconds,
   syncOffsetMs
 } from './live-viewer-e2e-arrange'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 test('live viewer plays the ingested stream, switches renditions and rewinds', async ({ browser }) => {
   // Arrange
@@ -23,8 +24,8 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
 
     // Assert
     await expect(viewer.connectionStatus).toContainText('接続しました:')
-    await expect(viewer.catalogStatus).toContainText(/Catalog loaded: [1-9]/)
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.catalogStatus, 'tracksLoaded', { 'video-tracks': /^[1-9]/ })
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)
     await expectVideoDecoded(viewer.video)
 
@@ -44,9 +45,9 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.seekbar.press('Home')
 
     // Assert: the rewound audio plays with the rewound picture
-    await expect(viewer.rewindStatus).toContainText(/Rewound \d/)
-    await expect(viewer.rewindStatus).toContainText(/A\/V [+-]\d+ ms/, { timeout: 20_000 })
-    await expect(viewer.playbackStatus).toContainText('Reviewing')
+    await expectPlayerStatus(viewer.rewindStatus, 'rewound')
+    await expect(viewer.rewindStatus).toHaveAttribute('data-sync-offset-ms', /\d/, { timeout: 20_000 })
+    await expectPlayerStatus(viewer.playbackStatus, 'reviewing')
     await expect(viewer.liveButton).toHaveClass(/reviewing/)
     await expect(viewer.reviewCanvas).toBeVisible()
 
@@ -75,11 +76,11 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.seekbar.press('End')
 
     // Assert
-    await expect(viewer.rewindStatus).toContainText('Live')
+    await expectPlayerStatus(viewer.rewindStatus, 'live')
     await expect(viewer.seekPosition).toHaveText('LIVE')
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)
     await expect(viewer.video).toBeVisible()
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
 
     // Act
     const slider = await viewer.seekbar.boundingBox()
@@ -90,13 +91,13 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
 
     // Assert
     await expect(viewer.seekPosition).toHaveText(/-\d+\.\ds/)
-    await expect(viewer.rewindStatus).toHaveText('Live')
+    await expectPlayerStatus(viewer.rewindStatus, 'live')
 
     // Act
     await viewer.page.mouse.up()
 
     // Assert
-    await expect(viewer.rewindStatus).toContainText(/Rewound \d/)
+    await expectPlayerStatus(viewer.rewindStatus, 'rewound')
 
     // Act
     await viewer.liveButton.click()
@@ -119,7 +120,7 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.page.keyboard.press('ArrowDown')
 
     // Assert
-    await expect(viewer.playbackStatus).toContainText('Reviewing')
+    await expectPlayerStatus(viewer.playbackStatus, 'reviewing')
     await expect(viewer.seekPosition).toHaveText(/-[5-7]\.\ds/)
     const skippedTo = await thumbValue(viewer)
     expect(skippedTo).toBeLessThan(Number(await viewer.seekbar.getAttribute('max')))
@@ -152,8 +153,8 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.qualityButton.click()
     await expect(viewer.qualityMenu).toBeVisible()
     await expect(viewer.videoTrackSelect).toHaveValue('@auto')
-    await expect(viewer.playbackStatus).toContainText('Playing ')
-    const playing = (await viewer.playbackStatus.innerText()).replace('Playing ', '')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
+    const playing = (await viewer.playbackStatus.getAttribute('data-track-name')) ?? ''
     const rendition = await renditionOption(viewer, playing)
     await viewer.videoTrackSelect.selectOption(rendition)
 
@@ -190,7 +191,7 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
   try {
     // Act
     await viewer.watchButton.click()
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
     await viewer.qualityButton.click()
     await viewer.packagingSelect.selectOption('cmaf')
 
@@ -208,8 +209,8 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'volume')).toBeCloseTo(0.3, 5)
 
     // Act: a quality change re-opens the MediaSource with the rendition's init segment
-    await expect(viewer.playbackStatus).toContainText('Playing ')
-    const playing = (await viewer.playbackStatus.innerText()).replace('Playing ', '').replace(/_cmaf$/, '')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
+    const playing = ((await viewer.playbackStatus.getAttribute('data-track-name')) ?? '').replace(/_cmaf$/, '')
     const rendition = await renditionOption(viewer, playing)
     const previousSource = await mediaProp(viewer.visibleVideo, 'src')
     await viewer.videoTrackSelect.selectOption(rendition)
@@ -232,8 +233,8 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     await viewer.seekbar.press('Home')
 
     // Assert: review plays from its own MediaSource while the live one stays hidden
-    await expect(viewer.rewindStatus).toContainText(/Rewound \d/)
-    await expect(viewer.playbackStatus).toContainText('Reviewing')
+    await expectPlayerStatus(viewer.rewindStatus, 'rewound')
+    await expectPlayerStatus(viewer.playbackStatus, 'reviewing')
     await expect(viewer.reviewCanvas).toBeHidden()
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'src'), { timeout: 20_000 }).not.toBe(liveSource)
     await expect(liveVideo).toBeHidden()
@@ -268,7 +269,7 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     await viewer.liveButton.click()
 
     // Assert: the live element received nothing while reviewing and moves past where it stopped once delivery resumes
-    await expect(viewer.rewindStatus).toContainText('Live')
+    await expectPlayerStatus(viewer.rewindStatus, 'live')
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)
     await expect(viewer.speedSelect).toBeDisabled()
     await expect(liveVideo).toBeVisible()
@@ -290,14 +291,14 @@ test('a second viewer joining a subscription the relay already holds gets the ca
 
   try {
     await first.viewer.watchButton.click()
-    await expect(first.viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(first.viewer.playbackStatus, 'playing')
 
     // Act
     await second.viewer.watchButton.click()
 
     // Assert: the catalog is resent every 30 s, so a catalog loaded within the timeout came through the joining FETCH
-    await expect(second.viewer.catalogStatus).toContainText(/Catalog loaded: [1-9]/)
-    await expect(second.viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(second.viewer.catalogStatus, 'tracksLoaded', { 'video-tracks': /^[1-9]/ })
+    await expectPlayerStatus(second.viewer.playbackStatus, 'playing')
     await expectVideoDecoded(second.viewer.video)
   } finally {
     await closeLiveViewerE2ESession(second)
@@ -321,7 +322,7 @@ test('live viewer rewinds to groups from before it started watching, placed by t
 
     // Act
     await viewer.watchButton.click()
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
     const watchedAt = Date.now()
 
     // Assert: the timeline lists at once what live playback alone would take 40 s to observe
@@ -339,8 +340,8 @@ test('live viewer rewinds to groups from before it started watching, placed by t
     await viewer.seekbar.fill(String(Math.round(Number(await viewer.seekbar.getAttribute('max')) - 40)))
 
     // Assert
-    await expect(viewer.rewindStatus).toContainText(/Rewound \d/)
-    expect(rewoundSeconds(await viewer.rewindStatus.innerText())).toBeGreaterThan((Date.now() - watchedAt) / 1_000 + 20)
+    await expectPlayerStatus(viewer.rewindStatus, 'rewound')
+    expect(await rewoundSeconds(viewer.rewindStatus)).toBeGreaterThan((Date.now() - watchedAt) / 1_000 + 20)
     await expect(viewer.logPanel).toContainText(/fetched \d+ objects from group/)
     await expect.poll(async () => reviewedSeconds(viewer), { timeout: 20_000 }).toBeGreaterThan(3)
 
@@ -349,9 +350,7 @@ test('live viewer rewinds to groups from before it started watching, placed by t
     await viewer.seekbar.press('Home')
 
     // Assert
-    await expect
-      .poll(async () => rewoundSeconds(await viewer.rewindStatus.innerText()), { timeout: 20_000 })
-      .toBeGreaterThan(45)
+    await expect.poll(async () => rewoundSeconds(viewer.rewindStatus), { timeout: 20_000 }).toBeGreaterThan(45)
     await expect.poll(async () => reviewedSeconds(viewer), { timeout: 20_000 }).toBeGreaterThan(3)
   } finally {
     await closeLiveViewerE2ESession(session)
@@ -365,9 +364,8 @@ async function mediaProp<K extends 'src' | 'currentTime' | 'playbackRate' | 'pau
   return media.evaluate((element, property) => (element as HTMLMediaElement)[property], key)
 }
 
-function rewoundSeconds(rewindStatus: string): number {
-  const match = rewindStatus.match(/Rewound (\d+\.\d)s/)
-  return match ? Number(match[1]) : 0
+async function rewoundSeconds(rewindStatus: Locator): Promise<number> {
+  return Number((await rewindStatus.getAttribute('data-behind-seconds')) ?? '0')
 }
 
 async function thumbValue(viewer: LiveViewerPageModel): Promise<number> {

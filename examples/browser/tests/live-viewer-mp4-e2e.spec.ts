@@ -13,6 +13,7 @@ import {
 } from './live-viewer-e2e-arrange'
 import { type MessagePageModel, openMessagePage } from './message-e2e-arrange'
 import { probeRecording, recordFromCache } from './recorder-e2e-arrange'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 const resolution = `${MP4_FIXTURE.width}x${MP4_FIXTURE.height}`
 /// Well under the 10 s the relay waits for a FETCH response the browser publisher never sends.
@@ -56,8 +57,17 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
 
     // Assert
     await expect(viewer.connectionStatus).toContainText('接続しました:')
-    await expect(viewer.catalogStatus).toHaveText('Catalog loaded: 1 video / 1 audio')
-    await expect(viewer.playbackStatus).toContainText('Playing video', { timeout: FIRST_VIDEO_TIMEOUT_MS })
+    await expectPlayerStatus(viewer.catalogStatus, 'tracksLoaded', {
+      source: 'catalog',
+      'video-tracks': '1',
+      'audio-tracks': '1'
+    })
+    await expectPlayerStatus(
+      viewer.playbackStatus,
+      'playing',
+      { 'track-name': 'video' },
+      { timeout: FIRST_VIDEO_TIMEOUT_MS }
+    )
     await expectVideoDecoded(viewer.video)
     await expect(viewer.videoStats).toContainText(resolution)
 
@@ -97,8 +107,8 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
     await viewer.seekbar.press('Home')
 
     // Assert
-    await expect(viewer.rewindStatus).toContainText(/Rewound \d/)
-    await expect(viewer.playbackStatus).toContainText('Reviewing')
+    await expectPlayerStatus(viewer.rewindStatus, 'rewound')
+    await expectPlayerStatus(viewer.playbackStatus, 'reviewing')
     await expect(viewer.reviewCanvas).toBeVisible()
     await expect(viewer.logPanel).toContainText(/fetched \d+ objects/)
 
@@ -107,7 +117,7 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
 
     // Assert
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)
-    await expect(viewer.playbackStatus).toContainText('Playing video')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing', { 'track-name': 'video' })
 
     // Act
     await viewer.stopPublishButton.click()
@@ -117,18 +127,31 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
     await expect(viewer.publishStreams).toBeHidden()
     await expect(viewer.publishPreview).toBeHidden()
     // Assert: the catalog's PUBLISH_DONE sets the status, whichever track's PUBLISH_DONE arrives first
-    await expect(viewer.playbackStatus).toHaveText('Publisher ended the catalog track: publisher session closed')
+    await expectPlayerStatus(viewer.playbackStatus, 'publisherEnded', {
+      'track-name': 'catalog',
+      reason: 'publisher session closed'
+    })
     await expect(viewer.logPanel).toContainText('catalog ended by the publisher')
-    await expect(viewer.catalogStatus).toHaveText('Waiting for the publisher to return')
+    await expectPlayerStatus(viewer.catalogStatus, 'waitingForPublisher', { returning: 'true' })
 
     // Act: the publisher comes back
     await viewer.publishButton.click()
 
     // Assert: the viewer follows it without being restarted
-    await expect(viewer.catalogStatus).toHaveText('Catalog loaded: 1 video / 1 audio', {
-      timeout: PUBLISHER_RETURN_TIMEOUT_MS
-    })
-    await expect(viewer.playbackStatus).toContainText('Playing video', { timeout: PUBLISHER_RETURN_TIMEOUT_MS })
+    await expectPlayerStatus(
+      viewer.catalogStatus,
+      'tracksLoaded',
+      { source: 'catalog', 'video-tracks': '1', 'audio-tracks': '1' },
+      {
+        timeout: PUBLISHER_RETURN_TIMEOUT_MS
+      }
+    )
+    await expectPlayerStatus(
+      viewer.playbackStatus,
+      'playing',
+      { 'track-name': 'video' },
+      { timeout: PUBLISHER_RETURN_TIMEOUT_MS }
+    )
   } finally {
     await closeLiveViewerE2ESession(session)
   }
@@ -142,16 +165,21 @@ test('a viewer started before the publisher plays once it publishes', async ({ b
 
   try {
     await viewer.watchButton.click()
-    await expect(viewer.catalogStatus).toHaveText('Waiting for the publisher')
+    await expectPlayerStatus(viewer.catalogStatus, 'waitingForPublisher', { returning: 'false' })
 
     // Act
     await viewer.mp4FileInput.setInputFiles(fixturePath)
     await viewer.publishButton.click()
 
     // Assert
-    await expect(viewer.catalogStatus).toHaveText('Catalog loaded: 1 video / 1 audio', {
-      timeout: PUBLISHER_RETURN_TIMEOUT_MS
-    })
+    await expectPlayerStatus(
+      viewer.catalogStatus,
+      'tracksLoaded',
+      { source: 'catalog', 'video-tracks': '1', 'audio-tracks': '1' },
+      {
+        timeout: PUBLISHER_RETURN_TIMEOUT_MS
+      }
+    )
     await expectVideoDecoded(viewer.video)
   } finally {
     await closeLiveViewerE2ESession(session)
@@ -178,7 +206,11 @@ test('live viewer publishes the MP3 audio of an uploaded MP4 as it is', async ({
     await viewer.watchButton.click()
 
     // Assert
-    await expect(viewer.catalogStatus).toHaveText('Catalog loaded: 1 video / 1 audio')
+    await expectPlayerStatus(viewer.catalogStatus, 'tracksLoaded', {
+      source: 'catalog',
+      'video-tracks': '1',
+      'audio-tracks': '1'
+    })
     await expectVideoDecoded(viewer.video)
     await expect.poll(async () => syncOffsetMs(viewer), { timeout: 20_000 }).toBeLessThan(40)
   } finally {
@@ -229,7 +261,7 @@ test('a FETCH reaching before the relay cache is answered by the browser MP4 pub
     await viewer.publishButton.click()
     await expect(viewer.publishStatus).toContainText('Publish 中')
     await viewer.watchButton.click()
-    await expect(viewer.playbackStatus).toContainText('Playing video')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing', { 'track-name': 'video' })
     fetcher = await openMessagePage(session.context, liveViewerE2EConfig.moqtUrl)
     await fetcher.connectButton.click()
     await expect(fetcher.sendStatus).toHaveText('接続しました')
@@ -278,7 +310,12 @@ test('a paused viewer steps through still frames and resumes from the last one',
     await expect(viewer.publishStatus).toHaveText(publishingStatus(mp4FixtureFileName('aac'), namespace, 'mp4a.40.2'))
     await viewer.watchButton.click()
     await expect(viewer.connectionStatus).toContainText('接続しました:')
-    await expect(viewer.playbackStatus).toContainText('Playing video', { timeout: FIRST_VIDEO_TIMEOUT_MS })
+    await expectPlayerStatus(
+      viewer.playbackStatus,
+      'playing',
+      { 'track-name': 'video' },
+      { timeout: FIRST_VIDEO_TIMEOUT_MS }
+    )
     await expect.poll(async () => rewindableSeconds(viewer), { timeout: 30_000 }).toBeGreaterThan(3)
     await viewer.seekbar.hover()
     await viewer.playPauseButton.click()
@@ -288,7 +325,7 @@ test('a paused viewer steps through still frames and resumes from the last one',
     await skipBack1Button.click()
 
     // Assert: the review opens on the frame at the position and holds it while paused
-    await expect(viewer.rewindStatus).toContainText(/Rewound \d/)
+    await expectPlayerStatus(viewer.rewindStatus, 'rewound')
     await expect(viewer.playPauseButton).toHaveAttribute('aria-pressed', 'true')
     await expect.poll(async () => reviewCanvasWidth(viewer.reviewCanvas)).toBeGreaterThan(0)
     const firstStill = await canvasDigest(viewer.reviewCanvas)
@@ -310,7 +347,7 @@ test('a paused viewer steps through still frames and resumes from the last one',
     // Assert: resuming plays on from the still frame with the audio of that position
     await expect(viewer.playPauseButton).toHaveAttribute('aria-pressed', 'false')
     await expect.poll(async () => canvasDigest(viewer.reviewCanvas), { timeout: 10_000 }).not.toBe(secondStill)
-    await expect(viewer.rewindStatus).toContainText(/A\/V [+-]\d+ ms/, { timeout: 20_000 })
+    await expect(viewer.rewindStatus).toHaveAttribute('data-sync-offset-ms', /\d/, { timeout: 20_000 })
   } finally {
     await closeLiveViewerE2ESession(session)
   }

@@ -1,11 +1,11 @@
 import { MoqSession } from 'moq-wasm'
 import 'moq-wasm/element'
-import { formatLiveStats } from 'moq-wasm/media'
 import 'moq-wasm/media/player.css'
 import { connectOptions } from '../../../utils/access'
 import { element, parseTrackNamespace, setStatusText, initializeMediaExamplePage } from '../../../utils/page'
 import { startPageTelemetry } from '../../../utils/pageTelemetry'
 import { t } from '../../../utils/i18n'
+import { formatLiveStats, showPlayerStatus } from '../../../utils/playerStatus'
 
 let session: MoqSession | undefined
 const form = element<HTMLFormElement>('form')
@@ -20,9 +20,9 @@ function renderPlayer(): void {
   if (!state) {
     return
   }
-  setStatusText('catalog-track-status', state.catalogStatus.text)
+  showPlayerStatus(element('catalog-track-status'), state.catalogStatus)
   if (state.started) {
-    setStatusText('subscriber-playback-status', state.playbackStatus.text)
+    showPlayerStatus(element('subscriber-playback-status'), state.playbackStatus)
   }
 }
 

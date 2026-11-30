@@ -172,11 +172,10 @@ export async function receivedCellsAhead(viewer: LiveViewerPageModel, label: str
   }, label)
 }
 
-/// The stats line reads `A/V +12 ms` once both media have been presented and
-/// `A/V --` until then.
+/// The stats line carries `data-sync-offset-ms` once both media have been presented.
 export async function syncOffsetMs(viewer: LiveViewerPageModel): Promise<number> {
-  const match = (await viewer.videoStats.innerText()).match(/A\/V ([+-]\d+) ms/)
-  return match ? Math.abs(Number(match[1])) : Number.POSITIVE_INFINITY
+  const offset = await viewer.videoStats.getAttribute('data-sync-offset-ms')
+  return offset === null ? Number.POSITIVE_INFINITY : Math.abs(Number(offset))
 }
 
 export async function rewindableSeconds(viewer: LiveViewerPageModel): Promise<number> {

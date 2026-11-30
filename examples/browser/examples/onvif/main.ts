@@ -2,8 +2,8 @@ import { MoqSession } from 'moq-wasm'
 import { connectOptions, temporaryAppToken, temporaryAppsUrl, withNamespaceRoot } from '../../utils/access'
 import type { TrackWriter } from 'moq-wasm'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { formatPlayerStatus, showLiveStats } from '../../utils/playerStatus'
 import 'moq-wasm/element'
-import { formatLiveStats } from 'moq-wasm/media'
 import { LOAD_BALANCED_RELAY_PRESET, relayUrlFromQuery } from '../../utils/relayPresets'
 import { createRelayPicker } from '../../utils/relayPicker'
 import { icon } from '../../utils/icon'
@@ -70,14 +70,16 @@ function renderPlayer(): void {
   stage.toggleAttribute('data-started', state?.started ?? false)
   if (state) {
     const { catalogStatus, playbackStatus, rewindStatus } = state
-    element('playback-status').textContent = `${playbackStatus.text} · ${rewindStatus.text} · ${catalogStatus.text}`
+    element('playback-status').textContent = [playbackStatus, rewindStatus, catalogStatus]
+      .map(formatPlayerStatus)
+      .join(' · ')
   }
 }
 
 function renderVideoStats(): void {
   const stats = stage.player?.stats()
   if (stats) {
-    element('video-stats').textContent = formatLiveStats(stats)
+    showLiveStats(element('video-stats'), stats)
   }
 }
 

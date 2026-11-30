@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { MEDIA_CMAF_PUBLISHER_PATH, MEDIA_CMAF_SUBSCRIBER_PATH } from '../playwright.helpers'
 import { arrangeMediaE2ESession, mediaE2EConfig } from './media-e2e-arrange'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 test('a subscriber plays the CMAF video of a broadcast published with cmaf: true', async ({ browser }) => {
   // Arrange: the CMAF publisher page publishes the camera; the subscriber page opens on the same URL and namespace
@@ -25,7 +26,7 @@ test('a subscriber plays the CMAF video of a broadcast published with cmaf: true
     await subscriber.trackSubscribeButton.click()
 
     // Assert: the MSE video on screen advances
-    await expect(subscriber.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(subscriber.playbackStatus, 'playing')
     await expect.poll(() => shownVideo.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0)
     await expect.poll(() => shownVideo.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false)
   } finally {
