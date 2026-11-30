@@ -4,7 +4,7 @@
 Accepted (2026-09-09)
 
 ## What
-Optional dependency of `auth-token` (`json`, `rustls`, `default-features = false`, gated behind `vts-client`). `VtsClient` (`vts_client.rs`) POSTs client JWTs to VTS and parses verified claims for `relay`, `bot-dispatcher`, `sip-gateway`, `observability`, and `recorder`.
+Optional dependency of `auth-token` (`json`, `rustls`, `default-features = false`, gated behind `vts-client`). `VtsClient` (`vts_client.rs`) POSTs client JWTs to VTS and parses verified claims for `relay`, `bot-dispatcher`, `sip-gateway`, `observability`, and `recorder`. Behind `temporary-apps-client`, `renew_temporary_app_token` (`temporary_apps_client.rs`) POSTs a temporary app token to `temporary-apps` for renewal.
 
 ## Context
 Relays and services do not hold app signing secrets; they verify client JWTs via a single HTTP call to VTS per session.

@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [features]
 cli = ["dep:clap"]
+temporary-apps-client = ["dep:reqwest"]
 vts-client = ["dep:reqwest", "dep:telemetry-otlp", "dep:tracing"]
 
 [[bin]]
