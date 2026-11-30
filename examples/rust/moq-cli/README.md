@@ -25,7 +25,7 @@ moq-cli subscribe --relay moqt://localhost:4433 --track anon/live/video --insecu
 ## Publish and subscribe
 
 - `publish` reads H.264 Annex-B (or H.265 with `--codec h265`, e.g. `ffmpeg ... -c:v copy -f hevc -`) and publishes `catalog`, `video` (LOC), `video_timeline`, and `chat` with the Rust SDK (`sdk/rust`).
-- Access units are timestamped on arrival; pace file inputs with `ffmpeg -re` (excess input is dropped).
+- Access units are timestamped with the Unix time their first bytes arrived; pace file inputs with `ffmpeg -re` (excess input is dropped).
 - `subscribe` writes raw track payloads to stdout (Annex-B for `video`).
 
 ## Auth token

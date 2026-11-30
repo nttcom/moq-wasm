@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use anyhow::{Context, Result};
 use moq_wasm::{
     Session,
@@ -44,16 +46,10 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
     source.configure_video(codec)?;
     let mut splitter = AnnexBSplitter::new(codec)?;
     let mut video_started = false;
-    // The stream has no timestamps: each access unit takes its arrival, 1 µs
-    // after the previous one when one read completes several.
+    // Wall clock at the start plus monotonic elapsed time: a Unix time that cannot run backwards.
     let started = Instant::now();
-    let mut last_micros = None;
-    let mut arrival = || {
-        let elapsed = started.elapsed().as_micros() as u64;
-        let micros = last_micros.map_or(elapsed, |last: u64| elapsed.max(last + 1));
-        last_micros = Some(micros);
-        micros
-    };
+    let started_unix_micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64;
+    let mut stamps = ArrivalStamps::default();
 
     let mut reader = tokio::io::stdin();
     let mut read_buf = vec![0u8; READ_BUFFER_BYTES];
@@ -76,8 +72,10 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
             splitter.push(&read_buf[..read])
         }
         .context("failed to read the input; check --codec")?;
-        for access_unit in access_units {
-            source.push_video(access_unit, arrival())?;
+        let now = started_unix_micros + started.elapsed().as_micros() as u64;
+        let timestamps = stamps.of_read(now, access_units.len());
+        for (access_unit, timestamp) in access_units.into_iter().zip(timestamps) {
+            source.push_video(access_unit, timestamp)?;
             if !video_started {
                 info!("video started");
                 video_started = true;
@@ -89,4 +87,81 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
         }
     }
     broadcast.close().await
+}
+
+/// The stream has no timestamps, so an access unit takes the time its first bytes arrived (LOC
+/// Timestamp, draft-ietf-moq-loc-04 §2.3.1: Unix time in µs). It does not mark where an access
+/// unit ends either: one completes only in the read that brings the next one's first bytes, a
+/// whole frame interval later.
+#[derive(Default)]
+struct ArrivalStamps {
+    /// When the access unit still being read began.
+    began: Option<u64>,
+    last: Option<u64>,
+}
+
+impl ArrivalStamps {
+    /// The timestamps of the `completed` access units that the read at `now` completed, each at
+    /// least 1 µs after the one before.
+    fn of_read(&mut self, now: u64, completed: usize) -> Vec<u64> {
+        let began = self.began.unwrap_or(now);
+        let stamps = (0..completed)
+            .map(|index| {
+                let arrived = if index == 0 { began } else { now };
+                let micros = self.last.map_or(arrived, |last| arrived.max(last + 1));
+                self.last = Some(micros);
+                micros
+            })
+            .collect();
+        self.began = Some(if completed > 0 { now } else { began });
+        stamps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_access_unit_is_stamped_with_the_read_its_first_bytes_arrived_in() {
+        // Arrange: a frame a second, each completed by the read that brings the next one
+        let mut stamps = ArrivalStamps::default();
+
+        // Act
+        let first_read = stamps.of_read(1_000_000, 0);
+        let second_read = stamps.of_read(2_000_000, 1);
+        let third_read = stamps.of_read(3_000_000, 1);
+
+        // Assert
+        assert_eq!(first_read, Vec::<u64>::new());
+        assert_eq!(second_read, vec![1_000_000]);
+        assert_eq!(third_read, vec![2_000_000]);
+    }
+
+    #[test]
+    fn access_units_completed_by_one_read_are_stamped_a_microsecond_apart() {
+        // Arrange
+        let mut stamps = ArrivalStamps::default();
+        stamps.of_read(1_000_000, 0);
+
+        // Act: the first began in the read before, the other two in this one
+        let timestamps = stamps.of_read(2_000_000, 3);
+
+        // Assert
+        assert_eq!(timestamps, vec![1_000_000, 2_000_000, 2_000_001]);
+    }
+
+    #[test]
+    fn a_read_that_completes_nothing_leaves_the_beginning_where_it_was() {
+        // Arrange: a keyframe that takes three reads
+        let mut stamps = ArrivalStamps::default();
+        stamps.of_read(1_000_000, 0);
+        stamps.of_read(1_010_000, 0);
+
+        // Act
+        let timestamps = stamps.of_read(2_000_000, 1);
+
+        // Assert
+        assert_eq!(timestamps, vec![1_000_000]);
+    }
 }
