@@ -23,13 +23,14 @@ Each instance module is preceded by `// expect: ok` or `// expect: violation`; `
 To see a counterexample, run `verify` without `--backend tlc` (Apalache, bounded by `--max-steps`) or `run` with the same `--main`; both print the trace.
 
 ## Model-based tests
-`mbt.sh` generates random traces of a `*_current` instance with `quint run --mbt` and replays them on the code with an ignored Rust test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java) and runs in CI on changes to `crates/moqt` or the models.
+`mbt.sh` generates random traces of each instance preceded by `// mbt: <test>` with `quint run --mbt` and replays them on the code with `<test>`, the full path of an ignored `moqt` test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java) and runs in CI on changes to `crates/moqt` or the models.
 
 ```sh
-docs/architecture/moqt/models/mbt.sh              # 500 traces, random seed (printed)
+docs/architecture/moqt/models/mbt.sh              # every marked instance, 500 traces each, random seed (printed)
+docs/architecture/moqt/models/mbt.sh group_cutover.qnt   # one file
 SEED=1 TRACES=100 docs/architecture/moqt/models/mbt.sh
 ```
 
-It covers `new_group_requests_current` (`origin/new_group_requests/model_based_tests.rs`).
+A test reads the traces with `test_support::model_traces` and replays them with a driver of its own.
 
-A test drives the code at the granularity of the model's actions (here `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time.
+A test drives the code at the granularity of the model's actions (for `new_group_requests.qnt`, `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time.

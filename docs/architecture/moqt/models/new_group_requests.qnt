@@ -39,8 +39,8 @@
 //   new_group_requests_without_throttle, new_group_requests_reenable_seeded;
 //   `--invariant requestedGroupsFollowLongGroups` for the
 //   permit carried across groups)
-// Model-based test: mbt.sh replays traces of new_group_requests_current on
-// the code (new_group_requests/model_based_tests.rs).
+// Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
+// on the code (new_group_requests/model_based_tests.rs).
 module new_group_requests {
   const MIN_DURATION: int
   const MIN_OBJECTS: int
@@ -282,6 +282,7 @@ module new_group_requests {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::origin::new_group_requests::model_based_tests::the_code_follows_every_trace_of_the_model
 module new_group_requests_current {
   import new_group_requests(
     MIN_DURATION = 2, MIN_OBJECTS = 2, MAX_TIME = 4,
