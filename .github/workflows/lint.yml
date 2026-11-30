@@ -53,10 +53,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/list-changed-files
+      - id: changed
+        uses: ./.github/actions/list-changed-files
       - name: Detect changed lint inputs
         id: filter
         shell: bash
+        env:
+          DIFF_BASE: ${{ steps.changed.outputs.base }}
         run: |
           set -euo pipefail
 
@@ -96,13 +99,19 @@ jobs:
 
             # The wasm crate and the crates it builds from (cargo tree -p wasm --target wasm32-unknown-unknown).
             case "$path" in
-              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|Cargo.lock|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
+              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
             esac
 
             case "$path" in
               services/console/web/*) console_web=true ;;
             esac
           done < changed-files.txt
+
+          # Cargo.lock selects the SDK package only when it changes a package wasm depends on.
+          if [[ "$sdk_package" == "false" ]] && grep -qx Cargo.lock changed-files.txt; then
+            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" wasm)"
+            if [[ -n "$hits" ]]; then sdk_package=true; fi
+          fi
 
           {
             echo "rust=$rust"
