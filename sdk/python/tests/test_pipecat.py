@@ -4368,8 +4368,9 @@ async def test_a_decoding_closed_while_an_object_without_a_picture_is_decoded_re
     await within(asyncio.to_thread(entered.wait, TIMEOUT_SECONDS))
 
     # Act
-    await within(pictures.aclose())
+    closing = asyncio.ensure_future(pictures.aclose())
     gate.set()
+    await within(closing)
 
     # Assert
     with pytest.raises(StopAsyncIteration):
@@ -4391,7 +4392,9 @@ def video_decoders(monkeypatch) -> list[weakref.ref]:
     return decoders
 
 
-async def test_a_closed_decoding_keeps_no_decoder_once_the_decode_in_flight_finished(monkeypatch, video_decoders):
+async def test_a_closed_decoding_returns_once_the_decode_in_flight_finished_keeping_no_decoder_or_picture(
+    monkeypatch, video_decoders, kept_media
+):
     # Arrange: a group left open, whose second object the worker decodes until the gate opens, as
     # the decoding is closed
     gate = threading.Event()
@@ -4419,14 +4422,19 @@ async def test_a_closed_decoding_keeps_no_decoder_once_the_decode_in_flight_fini
     await within(asyncio.to_thread(entered.wait, TIMEOUT_SECONDS))
 
     # Act
-    await within(pictures.aclose())
+    closing = asyncio.ensure_future(pictures.aclose())
+    await asyncio.sleep(0.01)
+    closed_before_the_decode = closing.done()
     gate.set()
+    await within(closing)
     with pytest.raises(StopAsyncIteration):
         await within(reading)
-    gc.collect()
 
-    # Assert: the decoder is freed, while the caller still holds the closed decoding, and the
-    # caller reads its objects on
+    # Assert: the decoder and both pictures, the one read and the one the worker decoded, are
+    # freed, while the caller still holds the closed decoding, and the caller reads its objects on
+    assert not closed_before_the_decode
+    assert len(kept_media.pictures) == 2
+    assert kept_media.alive() == (0, 0)
     assert [decoder for decoder in video_decoders if decoder() is not None] == []
     assert (await within(anext(source))).object_id == 2
 
@@ -4750,6 +4758,47 @@ async def test_closed_followed_pictures_keep_no_decoder_but_the_video_config_the
     # Assert
     assert [decoder for decoder in video_decoders if decoder() is not None] == []
     assert pictures.config == config
+    await session.close()
+
+
+async def test_closed_followed_pictures_return_once_the_decode_in_flight_finished_keeping_no_picture(
+    monkeypatch, kept_media
+):
+    # Arrange: the worker decodes the second object until the gate opens, as the pictures are closed
+    gate = threading.Event()
+    entered = threading.Event()
+    take = codecs._PictureDecoder.take
+
+    def gated(self, video_object) -> list:
+        if video_object.object_id == 1:
+            entered.set()
+            gate.wait(TIMEOUT_SECONDS)
+        return take(self, video_object)
+
+    monkeypatch.setattr(codecs._PictureDecoder, "take", gated)
+    relay = FakeRelay()
+    session = await open_session(relay)
+    native = relay.sessions[0]
+    native.tracks["camera"] = [[*video_frames(2), STAY_OPEN]]
+    pictures = follow_pictures(RemoteBroadcast(session, [*ROOM, "alice"]), "camera", "avc1.42e01f")
+    await within(anext(pictures))
+    reading = asyncio.ensure_future(anext(pictures))
+    await within(asyncio.to_thread(entered.wait, TIMEOUT_SECONDS))
+
+    # Act
+    closing = asyncio.ensure_future(pictures.aclose())
+    await asyncio.sleep(0.01)
+    closed_before_the_decode = closing.done()
+    gate.set()
+    await within(closing)
+    with pytest.raises(StopAsyncIteration):
+        await within(reading)
+
+    # Assert: the read returned one picture, copied with its Largest Location, and the worker
+    # decoded another
+    assert not closed_before_the_decode
+    assert len(kept_media.pictures) == 3
+    assert kept_media.alive() == (0, 0)
     await session.close()
 
 

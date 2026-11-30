@@ -18,7 +18,7 @@ from av.error import FFmpegError
 from av.video.frame import PictureType
 
 from moq_wasm._native import Location, NoiseSuppressor, Object
-from moq_wasm._once import in_thread, retrieve
+from moq_wasm._once import in_thread, retrieve, wait_through_cancellation
 from moq_wasm.media import Following, RemoteBroadcast
 from moq_wasm.media._remote_broadcast import DEFAULT_DELIVERY_TIMEOUT_SECONDS, _Objects
 
@@ -480,7 +480,8 @@ def decode_pictures(
       `MAX_OPEN_GROUPS` newer groups, or at EOF; `follow()` / `subscriptions()` yield End-of-Group
       only with `end_of_group=True`). Does not close `objects`; timing out a read can cancel
       an async generator (use `Subscription`, `RemoteBroadcast.subscriptions()`, or `follow_pictures()`
-      with timeouts). `aclose()` stops reads immediately and frees decoders once any in-flight worker step finishes.
+      with timeouts). `aclose()` stops reads immediately and returns once any in-flight worker step finishes,
+      with the decoders and the pictures it decoded freed.
     """
     return _DecodedPictures(objects, codec, interval, config)
 
@@ -494,8 +495,7 @@ class _DecodedPictures(Following[DecodedPicture]):
 
     def __init__(self, objects: AsyncIterable[Object], codec: str, interval: float, config: bytes | None):
         super().__init__("the pictures")
-        # None once closed: the decoders and the pictures they hold are freed, once a decoding in a
-        # worker finished.
+        # None once closed: the decoders and the pictures they hold are freed.
         self._decoder: _PictureDecoder | None = _PictureDecoder(codec, interval, config)
         self._objects = aiter(objects)
         self._objects_ended = False
@@ -535,10 +535,14 @@ class _DecodedPictures(Following[DecodedPicture]):
 
     async def _release(self) -> None:
         # A read in flight, waiting on the caller's objects or on a decoding in a worker, is not
-        # waited for: it finds the decoding closed and drops what it read.
+        # waited for: it finds the decoding closed and drops what it read. The decoding in the
+        # worker is waited for: until the loop has taken its pictures, they outlive the close.
+        decoding = self._decoding
         self._decoder = None
         self._decoding = None
         self._pictures.clear()
+        if decoding is not None:
+            await wait_through_cancellation([decoding])
 
 
 class _PictureDecoder:
@@ -811,12 +815,13 @@ class FollowedPictures(Following[DecodedPicture]):
             return replace(picture, largest=self._largest)
 
     async def _release(self) -> None:
+        pictures, self._pictures = self._pictures, None
         try:
             await self._subscriptions.aclose()
         finally:
-            # The decoders and the pictures they hold, freed once a decoding a cancelled read left
-            # in a worker finished; the Video Config learned stays for `config`.
-            self._pictures = None
+            # The Video Config learned stays for `config`.
+            if pictures is not None:
+                await pictures.aclose()
 
 
 class _NotedObjects:
