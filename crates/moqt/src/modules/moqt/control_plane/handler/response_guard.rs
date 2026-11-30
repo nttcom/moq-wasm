@@ -195,6 +195,9 @@ impl Drop for Request {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::{
         RequestErrorCode, SessionEvent,
