@@ -8,10 +8,10 @@ import {
   samplesFor,
   trimRepetition
 } from './audioSplice'
+import { positionMicrosFrom } from './playoutClock'
 
 const MILLIS_PER_SECOND = 1_000
 const MICROS_PER_MILLI = 1_000
-const POSITION_STALE_MS = 1_000
 /// Within this distance a chunk continues the previous one sample for sample
 /// and the difference is reported as drift for the clock to absorb. Capture
 /// timestamps are millisecond-precise, `currentTime` advances a render
@@ -249,10 +249,7 @@ export class AudioPlayout {
   }
 
   positionMicrosAt(nowMs: number): number | undefined {
-    if (!this.last || this.last.captureMicros === undefined || nowMs - this.last.atMs > POSITION_STALE_MS) {
-      return undefined
-    }
-    return this.last.captureMicros + (nowMs - this.last.atMs) * MICROS_PER_MILLI
+    return positionMicrosFrom(this.last, nowMs)
   }
 
   private hold(): void {

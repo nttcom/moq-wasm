@@ -1,4 +1,5 @@
 const MICROS_PER_MILLI = 1_000
+const POSITION_STALE_MS = 1_000
 
 /// Maps capture timestamps onto the local clock so that audio and video
 /// captured at the same instant are presented at the same instant.
@@ -49,6 +50,18 @@ export class PlayoutClock {
     this.origin = undefined
     this.originChanged()
   }
+}
+
+/// The capture timestamp presented at `nowMs`, extrapolated from `last`;
+/// undefined when `last` is older than `POSITION_STALE_MS`.
+export function positionMicrosFrom(
+  last: { captureMicros: number | undefined; atMs: number } | undefined,
+  nowMs: number
+): number | undefined {
+  if (!last || last.captureMicros === undefined || nowMs - last.atMs > POSITION_STALE_MS) {
+    return undefined
+  }
+  return last.captureMicros + (nowMs - last.atMs) * MICROS_PER_MILLI
 }
 
 type PlayoutPosition = { positionMicrosAt(nowMs: number): number | undefined }

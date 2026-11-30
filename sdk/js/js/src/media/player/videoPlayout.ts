@@ -1,5 +1,5 @@
-const MICROS_PER_MILLI = 1_000
-const POSITION_STALE_MS = 1_000
+import { positionMicrosFrom } from './playoutClock'
+
 const LATE_MS = 33
 
 type PendingFrame = {
@@ -85,10 +85,7 @@ export class VideoPlayout {
   }
 
   positionMicrosAt(nowMs: number): number | undefined {
-    if (!this.last || nowMs - this.last.atMs > POSITION_STALE_MS) {
-      return undefined
-    }
-    return this.last.captureMicros + (nowMs - this.last.atMs) * MICROS_PER_MILLI
+    return positionMicrosFrom(this.last, nowMs)
   }
 
   private keepCaptureOrder(): void {
