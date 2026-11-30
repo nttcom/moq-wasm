@@ -652,6 +652,9 @@ impl fmt::Debug for Connection {
 }
 
 #[cfg(test)]
+mod object_sinks_model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
