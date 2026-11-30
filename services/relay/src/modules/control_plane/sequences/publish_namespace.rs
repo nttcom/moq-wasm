@@ -46,6 +46,17 @@ impl PublishNamespace {
 
         let peer = super::session_peer(session_id, forwarder).await;
         let is_origin = peer == SessionPeer::Client;
+        // Announced on a replaced subscription that ended before this was
+        // heard; the wider subscription announces it again.
+        if !is_origin
+            && cascading_relay_context
+                .inter_relay_connection_manager
+                .namespace_subscriptions
+                .is_superseded(session_id, handler.request_id())
+        {
+            tracing::debug!(session_id, request_id = handler.request_id(), %track_namespace, "namespace of a replaced namespace subscription ignored");
+            return;
+        }
 
         table.register_publish_namespace(
             session_id,

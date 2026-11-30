@@ -539,11 +539,11 @@ async fn subscribe_at_publisher_relays(
 
 /// Unsubscribes each of `replaced` and returns the namespaces they brought.
 /// Call before subscribing the wider namespace (draft-18 §10.18 refuses an
-/// overlap). Their publications leave the directory here and their
-/// PUBLISH_NAMESPACE_DONEs are ignored, so clients keep the namespaces the
-/// wider subscription announces again; the PUBLISH_NAMESPACE_DONE of one
-/// announced on them after this waits for
-/// `RelayNamespaceSubscriptions::finish_replacement`.
+/// overlap). Their publications leave the directory here. The
+/// PUBLISH_NAMESPACEs the unsubscribe ended, heard yet or not, are ignored
+/// with their PUBLISH_NAMESPACE_DONEs, so clients keep the namespaces the
+/// wider subscription announces again; any other PUBLISH_NAMESPACE_DONE
+/// under them waits for `RelayNamespaceSubscriptions::finish_replacement`.
 async fn end_replaced_subscriptions(
     session_id: SessionId,
     replaced: &[String],
@@ -564,11 +564,15 @@ async fn end_replaced_subscriptions(
                 .into_iter()
                 .map(|(track_namespace, _)| track_namespace),
         );
-        if let Err(error) = forwarder
+        match forwarder
             .unsubscribe_namespace(session_id, track_namespace_prefix.clone())
             .await
         {
-            tracing::debug!(%error, session_id, %track_namespace_prefix, "failed to unsubscribe the replaced namespace subscription");
+            // Includes those announced but not heard of yet.
+            Ok(ended) => manager.namespace_subscriptions.supersede(session_id, ended),
+            Err(error) => {
+                tracing::debug!(%error, session_id, %track_namespace_prefix, "failed to unsubscribe the replaced namespace subscription")
+            }
         }
     }
     superseded
@@ -1269,6 +1273,55 @@ mod tests {
             vec!["ns/bob/transcript/ja"]
         );
         assert!(ctx.subscriber.publish_namespace_dones().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_namespace_announced_mid_replacement_but_heard_late_is_not_withdrawn() {
+        // Arrange: the narrower request's end withdraws ns/bob/transcript/ja, which relay-b announced on it before the end reached it
+        const MID_SWAP_REQUEST_ID: u64 = 9;
+        let ctx =
+            downstream_publish_context(Arc::new(InMemoryLocalPubSubDirectory::new()), || Ok(true))
+                .await;
+        let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
+        let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
+        manager
+            .namespace_subscriptions
+            .insert(PUBLISHER_RELAY_SESSION, "ns/bob/transcript");
+        publisher_relay.end_on_namespace_unsubscribe(&[MID_SWAP_REQUEST_ID]);
+
+        // Act: this relay hears of it only after the wider subscription was answered
+        handle_subscribe_namespace_with(
+            &ctx,
+            Arc::new(StubRouteRegistry::with_remote_namespaces(
+                &["ns/bob", "ns/bob/transcript", "ns/bob/transcript/ja"],
+                vec!["relay-b"],
+            )),
+            &manager,
+            &MockSubscribeNamespaceHandler::new("ns"),
+        )
+        .await;
+        announce_from_publisher_relay(&ctx, &manager, "ns/bob/transcript/ja", MID_SWAP_REQUEST_ID)
+            .await;
+        withdraw_from_publisher_relay(&ctx, &manager, "ns/bob/transcript/ja", MID_SWAP_REQUEST_ID)
+            .await;
+        announce_from_publisher_relay(&ctx, &manager, "ns/bob/transcript/ja", 0).await;
+        let dones_while_published = ctx.subscriber.publish_namespace_dones();
+        withdraw_from_publisher_relay(&ctx, &manager, "ns/bob/transcript/ja", 0).await;
+
+        // Assert: announced once by the wider subscription, and withdrawn with it
+        assert_eq!(
+            publisher_relay.namespace_subscriptions(),
+            vec!["unsubscribe ns/bob/transcript", "subscribe ns/bob"]
+        );
+        assert_eq!(
+            ctx.subscriber.publish_namespaces(),
+            vec!["ns/bob/transcript/ja"]
+        );
+        assert!(dones_while_published.is_empty());
+        assert_eq!(
+            ctx.subscriber.publish_namespace_dones(),
+            vec!["ns/bob/transcript/ja"]
+        );
     }
 
     #[tokio::test(start_paused = true)]

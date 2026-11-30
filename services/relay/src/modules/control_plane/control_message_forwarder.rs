@@ -384,7 +384,7 @@ impl ControlMessageForwarder {
         &self,
         session_id: SessionId,
         track_namespace_prefix: String,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<u64>> {
         let subscriber = self.subscriber(session_id).await?;
         tracing::debug!("forwarding UNSUBSCRIBE_NAMESPACE");
         subscriber

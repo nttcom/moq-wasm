@@ -33,7 +33,10 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
     /// SUBSCRIBE_NAMESPACE for namespaces only; returns once the publisher
     /// accepts it.
     async fn send_subscribe_namespace(&self, namespace: String) -> anyhow::Result<()>;
-    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<()>;
+    /// Returns the Request IDs of the PUBLISH_NAMESPACEs it ended; a
+    /// PUBLISH_NAMESPACE_DONE event follows for each unless the connection
+    /// is lost.
+    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<u64>>;
     async fn create_data_receiver(
         &mut self,
         subscription: &UpstreamSubscription,
@@ -116,8 +119,8 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<()> {
-        self.unsubscribe_namespace(namespace).await.map(drop)
+    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<u64>> {
+        self.unsubscribe_namespace(namespace).await
     }
 
     #[tracing::instrument(
