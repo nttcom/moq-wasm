@@ -103,6 +103,10 @@ impl Session {
     /// DELIVERY TIMEOUT (draft-14 §9.2.1.2): the relay stops sending an object that
     /// many milliseconds after receiving it; without it every object is sent.
     /// `group_order` is `"ascending"` (the default) or `"descending"` (§7).
+    /// `rendezvous_timeout_ms` is the RENDEZVOUS_TIMEOUT (draft-18 §10.2.6):
+    /// how long the relay holds the SUBSCRIBE for a publisher to appear before
+    /// it answers TIMEOUT; without it the relay answers at once. Draft-14
+    /// sends none.
     #[allow(clippy::too_many_arguments)]
     pub async fn subscribe(
         &self,
@@ -112,18 +116,23 @@ impl Session {
         forward: Option<bool>,
         priority: Option<u8>,
         delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
     ) -> Result<Subscription, JsValue> {
         self.scope
             .scoped(async {
-                let delivery =
-                    group_start_options(priority, delivery_timeout_ms, group_order.as_deref())?;
+                let delivery = group_start_options(
+                    priority,
+                    delivery_timeout_ms,
+                    rendezvous_timeout_ms,
+                    group_order.as_deref(),
+                )?;
                 let options = SubscribeOptions {
                     filter: filter_type(filter.as_deref())?,
                     forward: forward.unwrap_or(true),
                     priority: delivery.priority,
                     delivery_timeout: delivery.delivery_timeout,
-                    rendezvous_timeout: None,
+                    rendezvous_timeout: delivery.rendezvous_timeout,
                     group_order: delivery.group_order,
                 };
                 let subscription = self
@@ -138,7 +147,8 @@ impl Session {
 
     /// Subscribes and reads the group the largest object is in from its first
     /// object, through a joining FETCH (draft-14 §9.16.2). `priority`,
-    /// `delivery_timeout_ms` and `group_order` are as in `subscribe`.
+    /// `delivery_timeout_ms`, `rendezvous_timeout_ms` and `group_order` are as
+    /// in `subscribe`.
     #[wasm_bindgen(js_name = subscribeCurrentGroup)]
     pub async fn subscribe_current_group(
         &self,
@@ -146,12 +156,17 @@ impl Session {
         track: String,
         priority: Option<u8>,
         delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
     ) -> Result<Subscription, JsValue> {
         self.scope
             .scoped(async {
-                let options =
-                    group_start_options(priority, delivery_timeout_ms, group_order.as_deref())?;
+                let options = group_start_options(
+                    priority,
+                    delivery_timeout_ms,
+                    rendezvous_timeout_ms,
+                    group_order.as_deref(),
+                )?;
                 let subscription = self
                     .session
                     .subscribe_current_group(&namespace, &track, options)
@@ -167,9 +182,10 @@ impl Session {
     /// current group, through a joining FETCH, or, when the track has
     /// dynamic groups and its largest object ID is `new_group_after` or
     /// more, a new group it asks the publisher to start (NEW_GROUP_REQUEST,
-    /// §10.2.13). `priority`, `delivery_timeout_ms` and `group_order` are as in
-    /// `subscribe`.
+    /// §10.2.13). `priority`, `delivery_timeout_ms`, `rendezvous_timeout_ms`
+    /// and `group_order` are as in `subscribe`.
     #[wasm_bindgen(js_name = subscribeGroupStart)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn subscribe_group_start(
         &self,
         namespace: Vec<String>,
@@ -177,12 +193,17 @@ impl Session {
         new_group_after: u32,
         priority: Option<u8>,
         delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
     ) -> Result<Subscription, JsValue> {
         self.scope
             .scoped(async {
-                let options =
-                    group_start_options(priority, delivery_timeout_ms, group_order.as_deref())?;
+                let options = group_start_options(
+                    priority,
+                    delivery_timeout_ms,
+                    rendezvous_timeout_ms,
+                    group_order.as_deref(),
+                )?;
                 let subscription = self
                     .session
                     .subscribe_group_start(&namespace, &track, new_group_after.into(), options)
@@ -849,12 +870,14 @@ fn filter_type(filter: Option<&str>) -> Result<FilterType, JsValue> {
 fn group_start_options(
     priority: Option<u8>,
     delivery_timeout_ms: Option<u32>,
+    rendezvous_timeout_ms: Option<u32>,
     group_order: Option<&str>,
 ) -> Result<GroupStartOptions, JsValue> {
     let defaults = GroupStartOptions::default();
     Ok(GroupStartOptions {
         priority: priority.unwrap_or(defaults.priority),
         delivery_timeout: delivery_timeout_ms.map(|ms| Duration::from_millis(ms.into())),
+        rendezvous_timeout: rendezvous_timeout_ms.map(|ms| Duration::from_millis(ms.into())),
         group_order: match group_order {
             None | Some("ascending") => GroupOrder::Ascending,
             Some("descending") => GroupOrder::Descending,
