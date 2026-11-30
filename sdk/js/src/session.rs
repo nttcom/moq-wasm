@@ -54,13 +54,40 @@ impl Session {
         let versions = Version::offered(versions.as_deref()).map_err(anyhow_error)?;
         let scope = SessionScope::new();
         scope
-            .scoped(connect_session(
-                url,
-                token,
-                wasm_load_wait_ms,
-                versions,
-                scope,
-            ))
+            .scoped(async move {
+                let authorization_token = token_source(token, scope)?;
+                tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
+                let endpoint = Endpoint::<BROWSER>::create_client(&ClientConfig {
+                    authorization_token,
+                    versions,
+                    ..ClientConfig::default()
+                })
+                .map_err(anyhow_error)?;
+                let session = endpoint
+                    .connect(&url)
+                    .await
+                    .map_err(anyhow_error)?
+                    .await
+                    .map_err(anyhow_error)?;
+                let session = client::Session::new(session);
+                let closed = future_to_promise(scope.scoped({
+                    let session = session.moqt_session().clone();
+                    async move {
+                        let close = session.closed().await;
+                        Ok(CloseInfo {
+                            code: close.code,
+                            reason: close.reason,
+                        }
+                        .into())
+                    }
+                }));
+                Ok(Session {
+                    session,
+                    scope,
+                    closed,
+                    _endpoint: endpoint,
+                })
+            })
             .await
     }
 
@@ -782,47 +809,6 @@ pub struct TransportStats {
     pub sent_bytes: f64,
     #[wasm_bindgen(readonly, js_name = receivedBytes)]
     pub received_bytes: f64,
-}
-
-async fn connect_session(
-    url: String,
-    token: JsValue,
-    wasm_load_wait_ms: f64,
-    versions: Vec<Version>,
-    scope: SessionScope,
-) -> Result<Session, JsValue> {
-    let authorization_token = token_source(token, scope)?;
-    tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
-    let endpoint = Endpoint::<BROWSER>::create_client(&ClientConfig {
-        authorization_token,
-        versions,
-        ..ClientConfig::default()
-    })
-    .map_err(anyhow_error)?;
-    let session = endpoint
-        .connect(&url)
-        .await
-        .map_err(anyhow_error)?
-        .await
-        .map_err(anyhow_error)?;
-    let session = client::Session::new(session);
-    let closed = future_to_promise(scope.scoped({
-        let session = session.moqt_session().clone();
-        async move {
-            let close = session.closed().await;
-            Ok(CloseInfo {
-                code: close.code,
-                reason: close.reason,
-            }
-            .into())
-        }
-    }));
-    Ok(Session {
-        session,
-        scope,
-        closed,
-        _endpoint: endpoint,
-    })
 }
 
 /// Gives `scope` the token, or each token the provider resolves to.
