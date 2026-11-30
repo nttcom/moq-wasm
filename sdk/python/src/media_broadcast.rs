@@ -127,6 +127,7 @@ impl MediaBroadcast {
             label,
             video_bitrate,
             video_framerate,
+            video_still_frame_repeat: None,
             cmaf,
             on_demand,
         };

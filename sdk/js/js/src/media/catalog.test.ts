@@ -128,6 +128,29 @@ test('a track keeps whether it is live and the duration of one that is not', () 
   expect([audio.isLive, audio.trackDuration]).toEqual([true, undefined])
 })
 
+test("a video keeps the still frame repeat of this SDK's publisher, absent elsewhere", () => {
+  // Arrange
+  const catalog = {
+    version: 1,
+    tracks: [
+      {
+        name: 'screen',
+        packaging: 'loc',
+        role: 'video',
+        isLive: true,
+        'io.skyway.research.moqt.stillFrameRepeat': 1_000
+      },
+      { name: 'camera', packaging: 'loc', role: 'video', isLive: true }
+    ]
+  }
+
+  // Act
+  const [screen, camera] = extractCatalogTracks(catalog)
+
+  // Assert
+  expect([screen.stillFrameRepeat, camera.stillFrameRepeat]).toEqual([1_000, undefined])
+})
+
 test('an event timeline keeps the type of its records', () => {
   // Arrange
   const catalog = {

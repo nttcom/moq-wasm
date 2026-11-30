@@ -263,6 +263,9 @@ pub struct SourceTracks {
     /// The most frames per second the source encodes the video at, known
     /// when the source caps it.
     pub video_framerate: Option<u32>,
+    /// Milliseconds after which the source repeats a picture that stands
+    /// still, listed as each video track's `stillFrameRepeat`.
+    pub video_still_frame_repeat: Option<u64>,
     /// Set by a source that encodes a keyframe when asked: notified when a
     /// subscriber of the video or of one of its renditions asks for a new
     /// group (draft-18 §10.2.13), which the next keyframe starts.
@@ -284,6 +287,7 @@ impl Default for SourceTracks {
             switching_set: VIDEO_TRACK_NAME.to_string(),
             video_bitrate: None,
             video_framerate: None,
+            video_still_frame_repeat: None,
             keyframe_requests: None,
             demand_sender: None,
         }
@@ -318,6 +322,8 @@ pub struct VideoTrackInfo {
     /// Frames per second, known when the publisher caps the track's frame
     /// rate; the catalog lists `NOMINAL_FRAMERATE` otherwise.
     pub framerate: Option<u32>,
+    /// `SourceTracks::video_still_frame_repeat` of the track's source.
+    pub still_frame_repeat: Option<u64>,
     pub cmaf: bool,
     /// `SourceTracks::switching_set` of the track's source.
     pub switching_set: String,
@@ -348,6 +354,7 @@ impl VideoTrackInfo {
             config: config.clone(),
             bitrate: None,
             framerate: None,
+            still_frame_repeat: None,
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
@@ -432,6 +439,7 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
         loc.mime_type = Some(video_mime_type(&info.codec).to_string());
         let framerate = info.framerate.unwrap_or(NOMINAL_FRAMERATE);
         loc.framerate = Some(f64::from(framerate));
+        loc.still_frame_repeat = info.still_frame_repeat;
         loc.width = Some(info.width);
         loc.height = Some(info.height);
         loc.bitrate = Some(video_bitrate(
@@ -792,6 +800,7 @@ mod tests {
             }),
             bitrate: None,
             framerate: None,
+            still_frame_repeat: None,
             cmaf: true,
             switching_set: switching_set.to_string(),
             source: switching_set.to_string(),

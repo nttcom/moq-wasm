@@ -30,6 +30,8 @@ pub struct MediaSourceConfig {
     pub video_bitrate: Option<u64>,
     /// The frame rate the video encoder is capped at.
     pub video_framerate: Option<u32>,
+    /// Milliseconds after which the source repeats a picture that stands still.
+    pub video_still_frame_repeat: Option<u64>,
     pub cmaf: bool,
     /// Publishes the video, its renditions and the audio on demand
     /// (draft-18 §10.10), reported through `MediaSource::demand_changes`.
@@ -100,6 +102,7 @@ impl MediaSource {
             cmaf: config.cmaf,
             video_bitrate: config.video_bitrate,
             video_framerate: config.video_framerate,
+            video_still_frame_repeat: config.video_still_frame_repeat,
             keyframe_requests: Some(keyframe_requests.clone()),
             demand_sender,
         };
@@ -428,6 +431,7 @@ mod tests {
                 label: "camera".to_string(),
                 video_bitrate: None,
                 video_framerate: None,
+                video_still_frame_repeat: None,
                 cmaf: false,
                 on_demand,
             },

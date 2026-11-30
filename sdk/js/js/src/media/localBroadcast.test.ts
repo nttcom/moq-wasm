@@ -82,6 +82,23 @@ test('the video is encoded while a subscriber takes its CMAF sibling and not its
   expect(encoder.messages.filter(({ type }) => type === 'wanted').at(-1)).toMatchObject({ rendition: 0, wanted: true })
 })
 
+test("a shared screen's still picture is repeated and listed so, and a camera's is not", async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const camera = new FakeTrack('video')
+  const screen = new FakeTrack('video', undefined, { displaySurface: 'monitor' })
+
+  // Act
+  await broadcast.addSource('camera', { video: camera as unknown as MediaStreamTrack })
+  await broadcast.addSource('screen', { video: screen as unknown as MediaStreamTrack })
+
+  // Assert: `addSource` takes the repeat after the bitrate and the frame rate
+  const repeats = (track: FakeTrack) =>
+    environment.encoders(track)[0].messages.some(({ type }) => type === 'resendStillFrames')
+  expect([repeats(camera), repeats(screen)]).toEqual([false, true])
+  expect(environment.broadcast.addedSources.map((args) => args[4])).toEqual([undefined, 1_000])
+})
+
 test('addSource rejects and releases the camera when the broadcast closes while its tracks are declared', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])

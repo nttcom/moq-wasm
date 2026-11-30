@@ -2,6 +2,7 @@ import { MoqSession } from 'moq-wasm'
 import {
   type BroadcastWatch,
   LivePlayer,
+  type LocalSource,
   RemoteBroadcast,
   type SourceView,
   createBroadcast,
@@ -139,6 +140,83 @@ function throwing() {
   }
 }
 
+/// Chrome's track a page writes frames to, absent from the DOM types.
+declare class MediaStreamTrackGenerator extends MediaStreamTrack {
+  constructor(init: { kind: 'video' })
+  readonly writable: WritableStream<VideoFrame>
+}
+
+let stillSource: LocalSource | undefined
+const stillCanvas = document.createElement('canvas')
+let generator: MediaStreamTrackGenerator | undefined
+/// How long `writeGenerated` writes frames, so a subscriber has taken the
+/// track up before the last ones.
+const GENERATED_MS = 2_000
+
+/// Publishes a 1080p picture painted once, from a canvas, which Chrome
+/// captures only when it changes, or from a generator track that
+/// `writeGenerated` writes to.
+async function publishStill(url: string, namespace: string[], capture: 'canvas' | 'generator'): Promise<void> {
+  const canvas = stillCanvas
+  canvas.width = 1920
+  canvas.height = 1080
+  generator = capture === 'generator' ? new MediaStreamTrackGenerator({ kind: 'video' }) : undefined
+  const track = generator ?? canvas.captureStream().getVideoTracks()[0]
+  const session = await MoqSession.connect(url, connectOptions())
+  const broadcast = await createBroadcast(session, namespace)
+  stillSource = await broadcast.addSource('screen', { video: track })
+  const context = canvas.getContext('2d')!
+  context.fillStyle = 'teal'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.fillStyle = 'white'
+  context.font = '48px sans-serif'
+  for (let line = 0; line < 18; line++) {
+    context.fillText(
+      `A shared document, line ${line}: the quick brown fox jumps over the lazy dog`,
+      40,
+      60 * (line + 1)
+    )
+  }
+}
+
+/// Writes the still picture to the generator track at 30 fps for
+/// `GENERATED_MS` and then no more, as a camera that froze.
+async function writeGenerated(): Promise<void> {
+  const writer = generator!.writable.getWriter()
+  for (let at = 0; at < GENERATED_MS; at += 33) {
+    await writer.write(new VideoFrame(stillCanvas, { timestamp: at * 1000 }))
+    await new Promise((resolve) => setTimeout(resolve, 33))
+  }
+}
+
+function stillPublished() {
+  const video = stillSource?.stats().video
+  return { encodedKbps: video?.encodedKbps, encodedFramesPerSecond: video?.encodedFramesPerSecond }
+}
+
+/// Times the still player turned stalled.
+let stalls = 0
+
+async function playStill(url: string, namespace: string[]): Promise<void> {
+  const session = await MoqSession.connect(url, connectOptions())
+  let stalled = false
+  const still: LivePlayer = new LivePlayer({
+    container: document.getElementById('player') as HTMLElement,
+    callbacks: {
+      onStateChange: () => {
+        stalls += !stalled && still.state.stalled ? 1 : 0
+        stalled = still.state.stalled
+      }
+    }
+  })
+  player = still
+  await still.start(session, namespace)
+}
+
+function stillPlayback() {
+  return { stalls, stalled: player?.state.stalled ?? false, videoObjects: player?.stats().videoObjects ?? 0 }
+}
+
 const api = {
   start,
   snapshot,
@@ -147,7 +225,12 @@ const api = {
   startWatching,
   watched: () => [...watched],
   startThrowing,
-  throwing
+  throwing,
+  publishStill,
+  stillPublished,
+  writeGenerated,
+  playStill,
+  stillPlayback
 }
 
 declare global {

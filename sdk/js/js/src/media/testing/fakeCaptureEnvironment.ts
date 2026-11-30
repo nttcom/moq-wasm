@@ -4,20 +4,27 @@ const FAKED_GLOBALS = ['MediaStream', 'MediaStreamTrack', 'Worker', 'navigator']
 
 type Kind = 'video' | 'audio'
 
+/// A camera's or a microphone's track, or a shared screen's with a
+/// `displaySurface` in `settings`.
 export class FakeTrack {
   stopped = false
 
   constructor(
     readonly kind: Kind,
-    readonly clonedFrom?: FakeTrack
+    readonly clonedFrom?: FakeTrack,
+    readonly settings: MediaTrackSettings = {}
   ) {}
+
+  getSettings(): MediaTrackSettings {
+    return this.settings
+  }
 
   stop(): void {
     this.stopped = true
   }
 
   clone(): FakeTrack {
-    return new FakeTrack(this.kind, this)
+    return new FakeTrack(this.kind, this, this.settings)
   }
 
   private readonly endedListeners: (() => void)[] = []
@@ -113,8 +120,10 @@ class FakeMediaBroadcast {
 
   /// The callback the last `addSource` was given.
   onDemandChange: (trackName: string, wanted: boolean) => void = () => {}
+  readonly addedSources: unknown[][] = []
 
   addSource(...args: unknown[]): FakeMediaSource {
+    this.addedSources.push(args)
     this.onDemandChange = args.at(-1) as (trackName: string, wanted: boolean) => void
     const source = new FakeMediaSource()
     this.sources.push(source)

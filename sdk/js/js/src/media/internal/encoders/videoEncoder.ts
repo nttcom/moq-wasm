@@ -5,6 +5,7 @@ import { EncoderWarmUp } from './encoderWarmUp'
 import { fallbackBounds, fitEncodeSize, fitWithinBounds, type Size } from './encodeSize'
 import { FrameRateLimit } from './frameRateLimit'
 import { KeyframeSchedule } from './keyframeSchedule'
+import { StillFrameResend } from './stillFrameResend'
 import {
   DEFAULT_KEYFRAME_INTERVAL_SECONDS,
   type RenditionEncoderConfig,
@@ -238,9 +239,10 @@ async function initializeEncoders(frame: VideoFrame): Promise<boolean> {
 const warmUp = new EncoderWarmUp((error) => workerLog('warn', TARGET, 'encoder warm-up failed', { error }))
 let started = false
 let lastFrameTimestamp: number | undefined
-/// The frames read from the stream and those a `frame` message brings are
-/// encoded one at a time.
+/// The frames read from the stream and the resent ones are encoded one at a time.
 let encoding: Promise<unknown> = Promise.resolve()
+/// Set by a `resendStillFrames` message, for a source that captures only on change.
+let stillFrames: StillFrameResend | undefined
 
 function encodeInTurn(videoFrame: VideoFrame): Promise<boolean> {
   const encoded = encoding.then(() => encodeFrame(videoFrame))
@@ -251,12 +253,14 @@ function encodeInTurn(videoFrame: VideoFrame): Promise<boolean> {
 /// Closes `videoFrame`. False when no encoder could be configured for the
 /// stream's first frame, which ends the encoding.
 async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
-  // The frame a `frame` message brings can be one the stream brings as well.
+  // A frame the stream brings right after a resend can be stamped before it.
   if (lastFrameTimestamp !== undefined && videoFrame.timestamp <= lastFrameTimestamp) {
+    const restamped = new VideoFrame(videoFrame, { timestamp: lastFrameTimestamp + 1 })
     videoFrame.close()
-    return true
+    videoFrame = restamped
   }
   lastFrameTimestamp = videoFrame.timestamp
+  stillFrames?.arrived(videoFrame)
 
   if (renditions.some(needsEncoder)) {
     if (started) {
@@ -320,6 +324,14 @@ async function startVideoEncode(videoReadableStream: ReadableStream<VideoFrame>)
     rendition.captureTimestamps.reset()
   }
   const videoReader = videoReadableStream.getReader()
+  try {
+    await encodeStream(videoReader)
+  } finally {
+    stillFrames?.stop()
+  }
+}
+
+async function encodeStream(videoReader: ReadableStreamDefaultReader<VideoFrame>): Promise<void> {
   while (true) {
     let videoResult: ReadableStreamReadResult<VideoFrame>
     try {
@@ -338,15 +350,6 @@ async function startVideoEncode(videoReadableStream: ReadableStream<VideoFrame>)
   }
 }
 
-/// Encodes a frame the page read from a clone of the track, placed after
-/// the frames already encoded.
-function encodeRefreshFrame(frame: VideoFrame): void {
-  const timestamp = Math.max(frame.timestamp, (lastFrameTimestamp ?? frame.timestamp - 1) + 1)
-  const refresh = new VideoFrame(frame, { timestamp })
-  frame.close()
-  void encodeInTurn(refresh)
-}
-
 self.onmessage = async (event) => {
   if (event.data.type === 'keyframeInterval') {
     keyframeSchedule.intervalMicros = event.data.keyframeIntervalMicros
@@ -359,8 +362,10 @@ self.onmessage = async (event) => {
       // A rendition taken up again starts with a keyframe, on the same frame as the others.
       forceNextKeyframe ||= rendition.wanted
     }
-  } else if (event.data.type === 'frame') {
-    encodeRefreshFrame(event.data.frame)
+  } else if (event.data.type === 'resendStillFrames') {
+    stillFrames = new StillFrameResend((frame, timestamp) => {
+      void encodeInTurn(new VideoFrame(frame, { timestamp }))
+    })
   } else if (event.data.type === 'encoderConfig') {
     renditions[0].setConfig(event.data.config)
   } else if (event.data.type === 'renditionConfigs') {

@@ -1,10 +1,18 @@
-import { type Page, expect, test } from '@playwright/test'
+import { type Browser, type Page, expect, test } from '@playwright/test'
+import { startPausableTcpProxy } from './pausable-tcp-proxy'
 import { arrangeMediaE2ESession, mediaE2EConfig, type PublisherPageModel } from './media-e2e-arrange'
 import type { ViewSnapshot } from './remote-broadcast/main'
 
 const PAGE_PATH = '/moq-wasm/tests/remote-broadcast/index.html'
 /// Long enough for a 15 fps camera to deliver several video objects.
 const DELIVERY_WAIT_MS = 1_500
+/// Twice the 3 s a player waits before a repeated still picture counts as stalled.
+const STILL_WAIT_MS = 6_000
+/// Well above what a still 1080p picture repeated once a second encodes to.
+const STILL_MAX_KBPS = 100
+/// The shortest a repeated still picture can stand before it stalls: three
+/// 1 s repeats, less the second since the last repeat at most.
+const STILL_STALL_MIN_MS = 2_000
 /// Well under the relay's idle timeout, after which it withdraws the
 /// namespaces of a session that went silent.
 const WITHDRAW_TIMEOUT_MS = 5_000
@@ -229,5 +237,93 @@ test("callbacks of the page that throw are reported and leave the broadcast's an
     ])
   } finally {
     await session.context.close()
+  }
+})
+
+/// Publishes a 1080p still picture captured by `capture` through a pausable
+/// proxy on one page and plays it on another.
+async function arrangeStill(browser: Browser, capture: 'canvas' | 'generator') {
+  const session = await arrangeMediaE2ESession(browser)
+  const publisherPage = await session.context.newPage()
+  const page = await session.context.newPage()
+  await Promise.all([publisherPage.goto(PAGE_PATH), page.goto(PAGE_PATH)])
+  const namespace = [...mediaE2EConfig.namespace.split('/'), `still-${capture}`]
+  const proxy = await startPausableTcpProxy(Number(new URL(mediaE2EConfig.moqtUrl).port))
+  await publisherPage.evaluate(
+    ({ url, namespace, capture }) => window.remoteBroadcastE2E.publishStill(url, namespace, capture),
+    { url: `https://127.0.0.1:${proxy.port}`, namespace, capture }
+  )
+  await page.evaluate(({ url, namespace }) => window.remoteBroadcastE2E.playStill(url, namespace), {
+    url: mediaE2EConfig.moqtUrl,
+    namespace
+  })
+  if (capture === 'generator') {
+    await publisherPage.evaluate(() => window.remoteBroadcastE2E.writeGenerated())
+  }
+  return {
+    proxy,
+    playback: () => page.evaluate(() => window.remoteBroadcastE2E.stillPlayback()),
+    published: () => publisherPage.evaluate(() => window.remoteBroadcastE2E.stillPublished()),
+    close: async () => {
+      await session.context.close()
+      proxy.close()
+    }
+  }
+}
+
+test('a still canvas plays without stalling, and objects held up on the path stall it after three repeats', async ({
+  browser
+}) => {
+  // Arrange
+  const still = await arrangeStill(browser, 'canvas')
+
+  try {
+    // Act
+    await expect.poll(async () => (await still.playback()).videoObjects, { timeout: 20_000 }).toBeGreaterThan(0)
+    const playing = await still.playback()
+    await new Promise((resolve) => setTimeout(resolve, STILL_WAIT_MS))
+    const after = await still.playback()
+
+    // Assert: the publisher repeats the picture about once a second, cheaply, so the player never stalls
+    expect(after).toEqual(expect.objectContaining({ stalls: playing.stalls, stalled: false }))
+    expect(after.videoObjects).toBeGreaterThan(playing.videoObjects)
+    const { encodedKbps, encodedFramesPerSecond } = await still.published()
+    expect(encodedKbps).toBeLessThan(STILL_MAX_KBPS)
+    expect(encodedFramesPerSecond).toBeLessThanOrEqual(2)
+
+    // Act
+    const pausedAt = Date.now()
+    still.proxy.pause()
+
+    // Assert
+    await expect.poll(async () => (await still.playback()).stalled, { timeout: 8_000 }).toBe(true)
+    expect(Date.now() - pausedAt).toBeGreaterThanOrEqual(STILL_STALL_MIN_MS)
+
+    // Act / Assert: the player recovers once the publisher sends again
+    still.proxy.resume()
+    await expect.poll(async () => (await still.playback()).stalled, { timeout: 10_000 }).toBe(false)
+  } finally {
+    await still.close()
+  }
+})
+
+test('a picture that stops coming from a source other than a screen or a canvas is not repeated and stalls', async ({
+  browser
+}) => {
+  // Arrange
+  const still = await arrangeStill(browser, 'generator')
+
+  try {
+    // Act
+    await expect.poll(async () => (await still.playback()).stalled, { timeout: 20_000 }).toBe(true)
+    const stalled = await still.playback()
+    await new Promise((resolve) => setTimeout(resolve, STILL_WAIT_MS / 2))
+
+    // Assert
+    expect(stalled.videoObjects).toBeGreaterThan(0)
+    expect(await still.playback()).toEqual(stalled)
+    expect((await still.published()).encodedFramesPerSecond).toBe(0)
+  } finally {
+    await still.close()
   }
 })
