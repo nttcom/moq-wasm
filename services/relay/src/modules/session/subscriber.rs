@@ -117,7 +117,7 @@ impl Subscriber for moqt::Subscriber {
         fields(track_namespace_prefix = %namespace)
     )]
     async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<()> {
-        self.unsubscribe_namespace(namespace).await
+        self.unsubscribe_namespace(namespace).await.map(drop)
     }
 
     #[tracing::instrument(

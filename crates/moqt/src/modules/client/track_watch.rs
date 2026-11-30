@@ -86,7 +86,8 @@ impl TrackWatch {
         self.session
             .subscriber()
             .unsubscribe_namespace(self.prefix.clone())
-            .await
+            .await?;
+        Ok(())
     }
 }
 

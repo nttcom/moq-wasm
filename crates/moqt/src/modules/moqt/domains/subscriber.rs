@@ -864,14 +864,17 @@ impl Subscriber {
     }
 
     /// Withdraws every namespace subscription for `namespace`, whatever its
-    /// interest.
+    /// interest. Returns the Request IDs of the PUBLISH_NAMESPACEs this
+    /// ended: on draft-18 those the subscription still announced (§10.18),
+    /// each followed by a `PublishNamespaceDone` event unless the connection
+    /// is lost; on draft-14 none, as announcements outlive it.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.unsubscribe_namespace",
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    pub async fn unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<()> {
+    pub async fn unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<RequestId>> {
         if let Some(carried) = self.session.read_carried().await {
             carried.update(|carried| {
                 carried
@@ -880,16 +883,19 @@ impl Subscriber {
             });
         }
         let vec_namespace = namespace_tuple(&namespace);
+        let mut ended = Vec::new();
         for connection in self.session.live_connections() {
-            connection
-                .control
-                .notify_end(Notification::UnsubscribeNamespace {
-                    track_namespace_prefix: vec_namespace.clone(),
-                    interest: NamespaceInterest::NamespacesAndTracks,
-                })
-                .await?;
+            ended.extend(
+                connection
+                    .control
+                    .unsubscribe_namespace(
+                        vec_namespace.clone(),
+                        NamespaceInterest::NamespacesAndTracks,
+                    )
+                    .await?,
+            );
         }
-        Ok(())
+        Ok(ended)
     }
 
     /// Withdraws the namespace subscription `interest` for `namespace` that
