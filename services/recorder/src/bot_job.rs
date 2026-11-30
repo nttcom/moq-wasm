@@ -253,7 +253,7 @@ async fn launch_composite(
         "--work-dir".to_string(),
         work_dir.display().to_string(),
     ];
-    match launcher.launch(command, Vec::new()).await {
+    match launcher.launch(id, command, Vec::new()).await {
         Ok(()) => {
             tracing::info!(id, "composite job launched");
             None

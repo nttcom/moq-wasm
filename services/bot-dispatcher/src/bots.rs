@@ -192,7 +192,7 @@ impl Bots {
         let env = key
             .map(|key| vec![(BOT_KEY_ENV.to_string(), key)])
             .unwrap_or_default();
-        if let Err(error) = kind.launcher.launch(args, env).await {
+        if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
             let failed = BotRecord {
                 state: BotState::Failed,
                 error: Some(format!("cannot launch the bot: {error:#}")),
