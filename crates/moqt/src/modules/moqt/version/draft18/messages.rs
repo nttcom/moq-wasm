@@ -540,6 +540,7 @@ fn decode_subscribe(buf: &mut Bytes, allowed: &[u64]) -> Result<Subscribe, Decod
         filter_type: UNFILTERED,
         authorization_tokens: vec![],
         delivery_timeout: None,
+        rendezvous_timeout: None,
         new_group_request: None,
         trace_context: None,
     };
@@ -551,10 +552,11 @@ fn decode_subscribe(buf: &mut Bytes, allowed: &[u64]) -> Result<Subscribe, Decod
             Parameter::SubscriptionFilter(filter) => subscribe.filter_type = filter,
             Parameter::AuthorizationToken(token) => subscribe.authorization_tokens.push(token),
             Parameter::ObjectDeliveryTimeout(timeout) => subscribe.delivery_timeout = Some(timeout),
+            Parameter::RendezvousTimeout(timeout) => subscribe.rendezvous_timeout = Some(timeout),
             Parameter::NewGroupRequest(group) => subscribe.new_group_request = Some(group),
             Parameter::TraceContext(trace_context) => subscribe.trace_context = trace_context,
             // Allowed in SUBSCRIBE and not acted on.
-            Parameter::SubgroupDeliveryTimeout(_) | Parameter::RendezvousTimeout(_) => {}
+            Parameter::SubgroupDeliveryTimeout(_) => {}
             // `get_parameters` refused these: no caller's `allowed` lists them.
             Parameter::Expires(_)
             | Parameter::LargestObject(_)
@@ -576,6 +578,9 @@ fn subscribe_parameters(subscribe: &Subscribe) -> Vec<Parameter> {
     }
     if let Some(timeout) = subscribe.delivery_timeout {
         parameters.push(Parameter::ObjectDeliveryTimeout(timeout));
+    }
+    if let Some(timeout) = subscribe.rendezvous_timeout {
+        parameters.push(Parameter::RendezvousTimeout(timeout));
     }
     if let Some(group) = subscribe.new_group_request {
         parameters.push(Parameter::NewGroupRequest(group));
@@ -1232,6 +1237,7 @@ mod tests {
             },
             authorization_tokens: vec![AuthorizationToken::use_value_utf8("jwt")],
             delivery_timeout: Some(1500),
+            rendezvous_timeout: Some(500),
             new_group_request: Some(8),
             trace_context: None,
         }

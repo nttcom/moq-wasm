@@ -373,6 +373,7 @@ impl Subscriber {
             filter_type: FilterType::LargestObject,
             authorization_tokens,
             delivery_timeout: None,
+            rendezvous_timeout: None,
             new_group_request: None,
             trace_context: None,
         };
@@ -1305,6 +1306,7 @@ async fn send_subscribe_request(
         filter_type: option.filter_type,
         authorization_tokens: vec![],
         delivery_timeout: option.delivery_timeout,
+        rendezvous_timeout: option.rendezvous_timeout,
         new_group_request: option.new_group_request,
         trace_context: current_trace_context(&connection.control),
     };

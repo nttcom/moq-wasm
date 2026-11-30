@@ -18,7 +18,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Unanswered,
-    /// `accept`, `reject` or a session close answered the request.
+    /// `accept`, `reject` or a session close answered the request, or the
+    /// requester cancelled it and wants no answer.
     Answered,
 }
 

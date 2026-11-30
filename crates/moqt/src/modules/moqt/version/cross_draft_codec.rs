@@ -201,7 +201,7 @@ fn draft14_expresses_subscribe(subscribe: &Subscribe) -> bool {
 }
 
 /// Draft-14 lays TRACK_STATUS out as SUBSCRIBE (§9.17) and has no
-/// NEW_GROUP_REQUEST.
+/// NEW_GROUP_REQUEST or RENDEZVOUS_TIMEOUT (draft-18 §10.2.6).
 fn draft14_subscribe() -> Draft<Subscribe> {
     Draft {
         name: "draft-14",
@@ -210,6 +210,7 @@ fn draft14_subscribe() -> Draft<Subscribe> {
         expresses: draft14_expresses_subscribe,
         carries: |subscribe| Subscribe {
             new_group_request: None,
+            rendezvous_timeout: None,
             ..subscribe.clone()
         },
     }
@@ -269,6 +270,7 @@ fn draft18_track_status() -> Draft<Subscribe> {
             },
             authorization_tokens: track_status.authorization_tokens.clone(),
             delivery_timeout: None,
+            rendezvous_timeout: None,
             new_group_request: None,
             trace_context: None,
         },

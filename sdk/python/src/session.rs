@@ -165,6 +165,7 @@ impl Session {
             forward,
             priority: delivery.priority,
             delivery_timeout: delivery.delivery_timeout,
+            rendezvous_timeout: None,
             group_order: delivery.group_order,
         };
         let session = self.session.clone();

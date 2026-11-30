@@ -51,6 +51,11 @@ pub struct SubscribeOptions {
     /// The DELIVERY TIMEOUT (draft-14 §9.2.1.2): the relay stops sending an
     /// object this long after receiving it. `None` has every object sent.
     pub delivery_timeout: Option<Duration>,
+    /// The RENDEZVOUS_TIMEOUT (draft-18 §10.2.6): how long the relay holds the
+    /// SUBSCRIBE for a publisher to appear and answers TIMEOUT when none does.
+    /// `None` sends no parameter, which asks for an immediate answer.
+    /// Draft-14 has no such parameter and sends none.
+    pub rendezvous_timeout: Option<Duration>,
     pub group_order: GroupOrder,
 }
 
@@ -62,6 +67,7 @@ impl Default for SubscribeOptions {
             forward: defaults.forward,
             priority: defaults.subscriber_priority,
             delivery_timeout: None,
+            rendezvous_timeout: None,
             group_order: defaults.group_order,
         }
     }
@@ -198,6 +204,9 @@ impl Session {
         let option = SubscribeOption {
             filter_type: options.filter,
             forward: options.forward,
+            rendezvous_timeout: options
+                .rendezvous_timeout
+                .map(|timeout| timeout.as_millis() as u64),
             ..GroupStartOptions {
                 priority: options.priority,
                 delivery_timeout: options.delivery_timeout,
