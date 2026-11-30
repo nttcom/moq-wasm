@@ -311,11 +311,12 @@ pub(crate) async fn start_egress(
     let (publisher, subscriber_mailbox_sender) = {
         let repository = forwarder.repository.lock().await;
         (
-            repository.publisher(request.subscriber_session_id),
+            repository.egress_publisher(request.subscriber_session_id),
             repository.mailbox(request.subscriber_session_id),
         )
     };
-    let (Some(publisher), Some(subscriber_mailbox_sender)) = (publisher, subscriber_mailbox_sender)
+    let (Some((publisher, preemptible_streams)), Some(subscriber_mailbox_sender)) =
+        (publisher, subscriber_mailbox_sender)
     else {
         tracing::error!(
             subscriber_session_id = request.subscriber_session_id,
@@ -339,6 +340,7 @@ pub(crate) async fn start_egress(
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
         publisher,
+        preemptible_streams,
         subscriber_mailbox_sender,
         parent_span: Span::current(),
         ready_sender: request.ready_sender,

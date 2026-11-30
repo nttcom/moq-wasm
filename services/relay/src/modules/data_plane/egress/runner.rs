@@ -15,6 +15,7 @@ use crate::modules::{
 
 use super::{
     group_sender::{GroupSender, subscriber_left_reason},
+    preemptible_streams::PreemptibleStreams,
     scheduler::{EgressScheduler, SchedulerExit},
 };
 
@@ -32,6 +33,8 @@ pub(crate) enum RunnerExit {
 pub(crate) struct Downstream {
     pub(crate) session_id: SessionId,
     pub(crate) publisher: Arc<dyn Publisher>,
+    /// Shared by every subscription of the session.
+    pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) subscription: DownstreamSubscription,
 }
 

@@ -10,7 +10,10 @@ use crate::logging::{link_span, relay_hostname};
 use crate::modules::{
     data_plane::{
         cache::track_cache::TrackCache,
-        egress::runner::{Downstream, EgressRunner, RunnerExit},
+        egress::{
+            preemptible_streams::PreemptibleStreams,
+            runner::{Downstream, EgressRunner, RunnerExit},
+        },
     },
     domain::{runner_signals::DownstreamRunnerSignals, session_id::SessionId, track_key::TrackKey},
     session::{
@@ -24,6 +27,7 @@ pub(crate) struct EgressStart {
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
     pub(crate) publisher: Box<dyn Publisher>,
+    pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) subscriber_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) cache: Arc<TrackCache>,
     /// The request that starts the egress; the egress outlives it and links to it.
@@ -67,6 +71,7 @@ impl EgressTask {
             Downstream {
                 session_id: start.subscriber_session_id,
                 publisher: Arc::from(start.publisher),
+                preemptible_streams: start.preemptible_streams,
                 subscription: start.downstream_subscription,
             },
             start.ready_sender,
@@ -157,6 +162,7 @@ mod tests {
             track_key: ctx.track_key.clone(),
             downstream_subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             publisher: Box::new(ctx.publisher.clone()),
+            preemptible_streams: Arc::default(),
             subscriber_mailbox_sender: ctx.subscriber_mailbox_sender.clone(),
             cache: ctx.cache.clone(),
             parent_span: Span::none(),
