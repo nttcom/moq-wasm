@@ -1,0 +1,25 @@
+{{- /*
+A self-signed certificate naming every relay's in-cluster name, served on the
+inner port, where relays trust it to dial each other, and on the client port
+too while `relay.tls.secretName` is empty.
+Kept across upgrades so that a rollout does not change it under live relays.
+*/ -}}
+{{- $name := printf "%s-relay-inner-tls" .Release.Name }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+type: kubernetes.io/tls
+data:
+{{- if $existing }}
+  tls.crt: {{ index $existing.data "tls.crt" }}
+  tls.key: {{ index $existing.data "tls.key" }}
+{{- else }}
+  {{- $domain := include "moq-wasm.innerDomain" . }}
+  {{- $cert := genSelfSignedCert $domain nil (list (printf "*.%s" $domain)) 3650 }}
+  tls.crt: {{ $cert.Cert | b64enc }}
+  tls.key: {{ $cert.Key | b64enc }}
+{{- end }}
