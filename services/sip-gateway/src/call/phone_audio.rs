@@ -27,12 +27,13 @@ impl PhoneAudioTask {
     pub(crate) fn run(
         leg: Arc<RtpLeg>,
         codec: G711,
+        noise_suppression: bool,
         mut writer: BroadcastWriter,
         last_audio_sender: watch::Sender<Instant>,
     ) -> Self {
         let join_handle = tokio::spawn(async move {
             let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
-            let transcoder = match Transcoder::g711_to_opus(codec, opus_sender) {
+            let transcoder = match Transcoder::g711_to_opus(codec, noise_suppression, opus_sender) {
                 Ok(transcoder) => transcoder,
                 Err(error) => {
                     tracing::error!(%error, "phone audio not transcoded");

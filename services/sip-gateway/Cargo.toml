@@ -18,6 +18,7 @@ http-server = { path = "../../crates/http-server" }
 hyper = { version = "1.10.1", features = ["http1", "server"] }
 mediapack = { path = "../../crates/mediapack", features = ["moqt"] }
 moqt = { path = "../../crates/moqt" }
+noise-suppressor = { path = "../../crates/noise-suppressor" }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 rsipstack = { version = "0.8.6", default-features = false, features = ["platform-tokio", "rustls-aws-lc-rs"] }
 rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

@@ -56,6 +56,8 @@ pub(crate) struct CallContext {
     /// The address the trunk sends media to, when it is not the bound one.
     pub(crate) media_address: Option<IpAddr>,
     pub(crate) max_duration: Duration,
+    /// Runs RNNoise on the phone's audio before it is published.
+    pub(crate) noise_suppression: bool,
 }
 
 /// One call, from its INVITE to its end.
@@ -350,6 +352,7 @@ impl Call {
         let _phone_audio = PhoneAudioTask::run(
             self.leg.clone(),
             negotiated.codec,
+            context.noise_suppression,
             writer,
             last_audio_sender,
         );
