@@ -479,6 +479,7 @@ impl RelayHarness {
             Downstream {
                 session_id: DOWNSTREAM_SESSION_ID,
                 publisher: Arc::new(publisher),
+                preemptible_streams: Arc::default(),
                 subscription,
             },
             ready_sender,

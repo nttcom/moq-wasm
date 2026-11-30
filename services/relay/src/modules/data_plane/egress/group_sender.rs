@@ -38,6 +38,7 @@ use crate::modules::{
 
 use super::{
     group_positions::{GroupPosition, GroupPositions},
+    preemptible_streams::{PreemptibleStream, PreemptibleStreams},
     runner::Downstream,
     scheduler::GroupSendTask,
 };
@@ -302,6 +303,9 @@ struct StreamSendTask {
     source: SubgroupSource,
     object_id: ObjectCursor,
     factory: SharedStreamSenderFactory,
+    preemptible_streams: Arc<PreemptibleStreams>,
+    /// `Some` while a stream is open and its subscription has a DELIVERY TIMEOUT.
+    preemptible: Option<PreemptibleStream>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
 }
@@ -440,6 +444,11 @@ impl GroupSender {
                                         source: self.source(&task, Some(position)),
                                         object_id: task.object_id,
                                         factory,
+                                        preemptible_streams: self
+                                            .downstream
+                                            .preemptible_streams
+                                            .clone(),
+                                        preemptible: None,
                                         delivery_stats: self.delivery_stats.clone(),
                                         unencodable: self.unencodable.clone(),
                                     },
@@ -456,6 +465,8 @@ impl GroupSender {
                                 source: self.source(&task, Some(position)),
                                 object_id: task.object_id,
                                 factory,
+                                preemptible_streams: self.downstream.preemptible_streams.clone(),
+                                preemptible: None,
                                 delivery_stats: self.delivery_stats.clone(),
                                 unencodable: self.unencodable.clone(),
                             }));
@@ -589,6 +600,7 @@ impl GroupSender {
                 }
                 SubgroupNext::Held => {
                     stream_priority = None;
+                    task.preemptible = None;
                     if let Some(sender) = sender.take() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
                         Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled)
@@ -617,6 +629,10 @@ impl GroupSender {
                     Ok((opened, priority)) => {
                         sender = Some(opened);
                         stream_priority = Some(priority);
+                        task.preemptible = deadline.map(|_| {
+                            task.preemptible_streams
+                                .register(priority.transport_priority())
+                        });
                     }
                     Err(end_reason) => {
                         sent.end_reason = end_reason;
@@ -632,8 +648,11 @@ impl GroupSender {
                 NextObject::Object(object) => match object.load().await {
                     Ok(loaded) => {
                         tracing::debug!(object_id, "egress sending subgroup object");
-                        let written =
-                            within(deadline, open.send_object(SubgroupPart::Object(loaded))).await;
+                        let written = unless_preempted(
+                            &mut task.preemptible,
+                            within(deadline, open.send_object(SubgroupPart::Object(loaded))),
+                        )
+                        .await;
                         match written {
                             Some(Ok(())) => {}
                             Some(Err(error)) => {
@@ -672,8 +691,11 @@ impl GroupSender {
                 },
                 NextObject::Partial(partial) => {
                     tracing::debug!(object_id, "egress forwarding an arriving subgroup object");
-                    let Some(forwarded) =
-                        within(deadline, forward_partial(open.as_mut(), &partial)).await
+                    let Some(forwarded) = unless_preempted(
+                        &mut task.preemptible,
+                        within(deadline, forward_partial(open.as_mut(), &partial)),
+                    )
+                    .await
                     else {
                         sent.end_reason = Self::timed_out(sender, &task).await;
                         return sent;
@@ -779,6 +801,7 @@ impl GroupSender {
                             None => std::future::pending().await,
                         }
                     } => return false,
+                    () = preempted(task.preemptible.as_mut()) => return false,
                     () = moved => {}
                 }
             }
@@ -836,11 +859,23 @@ impl GroupSender {
         );
         let credit_deadline = Instant::now() + STREAM_CREDIT_TIMEOUT;
         let delivery_deadline = deadline.filter(|&deadline| deadline < credit_deadline);
-        let opened = within(
-            Some(delivery_deadline.unwrap_or(credit_deadline)),
-            task.factory.next(priority),
-        )
-        .await;
+        let mut open = std::pin::pin!(task.factory.next(priority));
+        let mut first_poll = true;
+        // An open that cannot complete at once waits for stream credit, which
+        // the lowest-priority preemptible stream below it gives up.
+        let open = std::future::poll_fn(|cx| {
+            let polled = open.as_mut().poll(cx);
+            if polled.is_pending()
+                && std::mem::take(&mut first_poll)
+                && task
+                    .preemptible_streams
+                    .preempt_below(priority.transport_priority())
+            {
+                tracing::debug!("preempting a lower-priority stream for its stream credit");
+            }
+            polled
+        });
+        let opened = within(Some(delivery_deadline.unwrap_or(credit_deadline)), open).await;
         let mut sender = match opened {
             Some(Ok(sender)) => sender,
             Some(Err(e)) => {
@@ -1100,6 +1135,29 @@ enum PartialForwardFailure {
     SendFailed(anyhow::Error),
 }
 
+/// The output of `work`, or `None` when a higher-priority open preempts the
+/// stream first; a preempted stream is reset as one past its delivery timeout.
+async fn unless_preempted<T>(
+    preemptible: &mut Option<PreemptibleStream>,
+    work: impl Future<Output = Option<T>>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        output = work => output,
+        () = preempted(preemptible.as_mut()) => None,
+    }
+}
+
+async fn preempted(preemptible: Option<&mut PreemptibleStream>) {
+    match preemptible {
+        Some(preemptible) => {
+            preemptible.preempted().await;
+            tracing::debug!("a higher-priority open preempted the egress stream");
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// The output of `work`, or `None` when `deadline` passes first. A deadline already
 /// passed gives `None` without polling `work`, so an expired object is never
 /// handed to the transport (draft-18 §8 OBJECT_DELIVERY_TIMEOUT).
@@ -1161,8 +1219,8 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::{
-        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, STREAM_CREDIT_TIMEOUT,
-        send_failure_reason,
+        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, PreemptibleStreams,
+        STREAM_CREDIT_TIMEOUT, send_failure_reason,
     };
     use crate::modules::{
         data_plane::cache::track_cache::TrackCache,
@@ -1196,14 +1254,21 @@ mod tests {
         publisher: MockPublisher,
         control: DeliveryControl,
     ) -> mpsc::Sender<GroupSendTask> {
-        run_group_sender_ending(cache, publisher, control, mpsc::channel(1).0)
+        run_group_sender_on(
+            cache,
+            publisher,
+            control,
+            mpsc::channel(1).0,
+            Arc::default(),
+        )
     }
 
-    fn run_group_sender_ending(
+    fn run_group_sender_on(
         cache: &Arc<TrackCache>,
         publisher: MockPublisher,
         control: DeliveryControl,
         subscription_end_sender: mpsc::Sender<PublishDoneReason>,
+        preemptible_streams: Arc<PreemptibleStreams>,
     ) -> mpsc::Sender<GroupSendTask> {
         let (task_sender, task_receiver) = mpsc::channel(1);
         let group_sender = GroupSender::new(
@@ -1212,6 +1277,7 @@ mod tests {
             Downstream {
                 session_id: 2,
                 publisher: Arc::new(publisher),
+                preemptible_streams,
                 subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             },
             task_receiver,
@@ -1287,11 +1353,12 @@ mod tests {
         let _open = open_group(&cache, 0, &[0]);
         let (publisher, MockPublisherObservers { mut priorities, .. }) = MockPublisher::channel();
         let (end_sender, mut end_receiver) = mpsc::channel(1);
-        let task_sender = run_group_sender_ending(
+        let task_sender = run_group_sender_on(
             &cache,
             publisher.stalling_stream_opens(),
             delivery_control(true),
             end_sender,
+            Arc::default(),
         );
         task_sender.send(send_task(0)).await.unwrap();
         within(priorities.recv())
@@ -1316,11 +1383,12 @@ mod tests {
         let (end_sender, mut end_receiver) = mpsc::channel(1);
         let long_timeout = delivery_control(true)
             .with_delivery_timeout(Some(2 * STREAM_CREDIT_TIMEOUT.as_millis() as u64));
-        let task_sender = run_group_sender_ending(
+        let task_sender = run_group_sender_on(
             &cache,
             publisher.stalling_stream_opens(),
             long_timeout,
             end_sender,
+            Arc::default(),
         );
         task_sender.send(send_task(0)).await.unwrap();
         within(priorities.recv())
@@ -1334,6 +1402,92 @@ mod tests {
 
         // Assert: the group sender ends with every task, and nothing ended the subscription
         assert_eq!(within(end_receiver.recv()).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_higher_priority_open_without_stream_credit_resets_a_lower_priority_stream() {
+        // Arrange: a low-priority subscription with a DELIVERY TIMEOUT holds a stream it cannot write
+        let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let low_cache = Arc::new(TrackCache::new());
+        let _low_group = open_group(&low_cache, 0, &[0, 1]);
+        let (low_publisher, mut low_observers) = MockPublisher::channel();
+        let mut low_control = delivery_control(true).with_delivery_timeout(Some(60_000));
+        low_control.subscriber_priority = 200;
+        let low_tasks = run_group_sender_on(
+            &low_cache,
+            low_publisher.stalling_writes(),
+            low_control,
+            mpsc::channel(1).0,
+            preemptible_streams.clone(),
+        );
+        low_tasks.send(send_task(0)).await.unwrap();
+        let header = within(low_observers.sent.recv()).await;
+        assert!(matches!(
+            header,
+            Some(Sent::Object(moqt::object::SubgroupPart::Header(_)))
+        ));
+        let high_cache = Arc::new(TrackCache::new());
+        let _high_group = open_group(&high_cache, 0, &[0]);
+        let (high_publisher, _high_observers) = MockPublisher::channel();
+        let mut high_control = delivery_control(true);
+        high_control.subscriber_priority = 64;
+        let high_tasks = run_group_sender_on(
+            &high_cache,
+            high_publisher.stalling_stream_opens(),
+            high_control,
+            mpsc::channel(1).0,
+            preemptible_streams,
+        );
+
+        // Act
+        high_tasks.send(send_task(0)).await.unwrap();
+
+        // Assert
+        let reset = within(next_end(&mut low_observers.sent)).await;
+        assert!(matches!(
+            reset,
+            Sent::Reset(moqt::object::DataStreamResetCode::DeliveryTimeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_stream_without_a_delivery_timeout_is_not_preempted() {
+        // Arrange
+        let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let low_cache = Arc::new(TrackCache::new());
+        let _low_group = open_group(&low_cache, 0, &[0, 1]);
+        let (low_publisher, mut low_observers) = MockPublisher::channel();
+        let mut low_control = delivery_control(true);
+        low_control.subscriber_priority = 200;
+        let low_tasks = run_group_sender_on(
+            &low_cache,
+            low_publisher.stalling_writes(),
+            low_control,
+            mpsc::channel(1).0,
+            preemptible_streams.clone(),
+        );
+        low_tasks.send(send_task(0)).await.unwrap();
+        within(low_observers.sent.recv()).await;
+        let high_cache = Arc::new(TrackCache::new());
+        let _high_group = open_group(&high_cache, 0, &[0]);
+        let (high_publisher, mut high_observers) = MockPublisher::channel();
+        let mut high_control = delivery_control(true);
+        high_control.subscriber_priority = 64;
+        let high_tasks = run_group_sender_on(
+            &high_cache,
+            high_publisher.stalling_stream_opens(),
+            high_control,
+            mpsc::channel(1).0,
+            preemptible_streams.clone(),
+        );
+
+        // Act
+        high_tasks.send(send_task(0)).await.unwrap();
+        within(high_observers.priorities.recv()).await;
+
+        // Assert: nothing listed, so nothing to preempt
+        assert!(!preemptible_streams.preempt_below(i32::MAX));
+        assert!(low_observers.sent.try_recv().is_err());
     }
 
     const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);

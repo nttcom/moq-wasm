@@ -8,6 +8,7 @@ use tracing::Span;
 
 use crate::modules::{
     auth::{session_expiry_task::SessionExpiryTask, verified_token::VerifiedToken},
+    data_plane::egress::preemptible_streams::PreemptibleStreams,
     domain::{session_id::SessionId, session_peer::SessionPeer, track_key::namespace_has_prefix},
     session::{
         Session, publisher::Publisher, remote_address_watch_task::RemoteAddressWatchTask,
@@ -45,6 +46,7 @@ struct SessionEntry {
     /// PUBLISH_NAMESPACE and PUBLISH_NAMESPACE_DONE on the session, so the
     /// session gets them in the order they were recorded.
     announcement_lock: Arc<tokio::sync::Mutex<()>>,
+    preemptible_streams: Arc<PreemptibleStreams>,
 }
 
 pub(crate) struct SessionState {
@@ -124,6 +126,7 @@ impl SessionRepository {
                 mailbox_sender,
                 announced_namespaces: HashSet::new(),
                 announcement_lock: Arc::default(),
+                preemptible_streams: Arc::default(),
             },
         );
         self.update_client_session_count();
@@ -223,6 +226,18 @@ impl SessionRepository {
         self.sessions
             .get(&session_id)
             .map(|entry| entry.session.as_publisher())
+    }
+
+    pub(crate) fn egress_publisher(
+        &self,
+        session_id: SessionId,
+    ) -> Option<(Box<dyn Publisher>, Arc<PreemptibleStreams>)> {
+        self.sessions.get(&session_id).map(|entry| {
+            (
+                entry.session.as_publisher(),
+                entry.preemptible_streams.clone(),
+            )
+        })
     }
 
     /// See `SessionEntry::announcement_lock`; `None` once the session is

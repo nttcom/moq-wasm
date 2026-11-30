@@ -130,7 +130,6 @@ Lower numeric priority goes first (draft-14 §7) so control never queues behind 
 | Direct Rust archive reader for exporter | Duplicates archive parsing already served by recorder VOD replay |
 
 ### Not Implemented Yet
-- `relay`: open higher-priority streams ahead of lower-priority ones waiting for credit (`docs/todos/high/relay-lower-priority-streams-block-higher-priority.md`).
 - `bot-dispatcher` `policy` type + Rust bot-protocol client.
 - Python SDK robotics wrapper.
 - LeRobot exporter, MCAP export, and ROS 2 bridge.
