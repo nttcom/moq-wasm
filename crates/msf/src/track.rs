@@ -105,6 +105,15 @@ pub struct Track {
     pub max_grp_sap_starting_type: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_obj_sap_starting_type: Option<u32>,
+    /// A field of this project, not of draft-ietf-moq-msf-02 (§5 lets a
+    /// producer add fields; the dotted name cannot collide with the draft's):
+    /// while the picture stands still, the publisher repeats it every this
+    /// many milliseconds, so a longer gap is held up on the path.
+    #[serde(
+        rename = "io.skyway.research.moqt.stillFrameRepeat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub still_frame_repeat: Option<u64>,
 }
 
 impl Track {
@@ -160,6 +169,7 @@ impl Track {
             track_duration: None,
             max_grp_sap_starting_type: None,
             max_obj_sap_starting_type: None,
+            still_frame_repeat: None,
         }
     }
 
@@ -382,6 +392,23 @@ mod tests {
         assert!(json.contains("\"maxGrpSapStartingType\":1"));
         assert!(json.contains("\"maxObjSapStartingType\":2"));
         assert_eq!(serde_json::from_str::<Track>(&json).unwrap(), track);
+    }
+
+    #[test]
+    fn still_frame_repeat_takes_a_name_outside_the_draft_and_is_absent_by_default() {
+        // Arrange
+        let plain = Track::new("video", KnownPackaging::Loc, true);
+        let mut still = plain.clone();
+        still.still_frame_repeat = Some(1_000);
+
+        // Act
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        let still_json = serde_json::to_string(&still).unwrap();
+
+        // Assert
+        assert!(!plain_json.contains("stillFrameRepeat"));
+        assert!(still_json.contains("\"io.skyway.research.moqt.stillFrameRepeat\":1000"));
+        assert_eq!(serde_json::from_str::<Track>(&still_json).unwrap(), still);
     }
 
     #[test]
