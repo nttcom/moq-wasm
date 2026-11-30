@@ -2,3 +2,6 @@
 # formatting for logs and errors, and cleanup on drop.
 exclude_globs = ["**/test_support.rs", "**/test_support/**", "**/src/bin/**"]
 exclude_re = ["impl (fmt::|std::fmt::)?(Display|Debug) for", "impl Drop for"]
+# Mutants are tested per package, so features enabled only by dependents
+# (e.g. auth-token's `vts-client`) leave their tests uncompiled.
+all_features = true
