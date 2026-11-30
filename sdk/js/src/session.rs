@@ -1,14 +1,14 @@
 use std::{sync::Arc, time::Duration};
 
 use js_sys::{Function, Promise, Uint8Array};
-use mediapack::loc::from_extension_headers;
+use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers};
 use moqt::{
     AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, TerminationErrorCode, Version,
     client::{
         self, FetchError, GroupReadError, GroupStartOptions, PublishTrackOptions, ReceivedObject,
         RequestError, SubscribeOptions, SubscriptionEvent,
     },
-    object::{GroupOrder, Location},
+    object::{ExtensionHeaders, GroupOrder, Location},
     publish::Retention,
     subscribe::FilterType,
     wire::request_error_code_to_wire,
@@ -19,11 +19,7 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use broadcast::RelayConnection;
 
 use crate::{
-    anyhow_error, js_error,
-    loc::{encode_loc_header, parse_loc_header},
-    log_sink::SessionScope,
-    media_broadcast::MediaBroadcast,
-    mp4::Mp4Index,
+    anyhow_error, js_error, log_sink::SessionScope, media_broadcast::MediaBroadcast, mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
 };
 
@@ -453,15 +449,20 @@ impl TrackWriter {
         new_group: bool,
         loc_header: JsValue,
     ) -> Result<Option<u64>, JsValue> {
+        let extension_headers = if loc_header.is_undefined() || loc_header.is_null() {
+            ExtensionHeaders::default()
+        } else {
+            let extensions: Vec<LocExtension> = serde_wasm_bindgen::from_value(loc_header)
+                .map_err(|err| js_error(format!("invalid loc header: {err}")))?;
+            to_extension_headers(&extensions)
+        };
         self.scope
-            .scoped(async {
-                let extension_headers = parse_loc_header(loc_header)?;
+            .scoped(
                 self.writer
-                    .write(payload.into(), new_group, extension_headers)
-                    .await
-                    .map_err(anyhow_error)
-            })
+                    .write(payload.into(), new_group, extension_headers),
+            )
             .await
+            .map_err(anyhow_error)
     }
 
     /// Sends `payload` as a group of its own, the layout of an MSF catalog
@@ -750,7 +751,8 @@ impl MoqObject {
     /// (draft-ietf-moq-loc-04).
     #[wasm_bindgen(getter, js_name = locHeader)]
     pub fn loc_header(&self) -> Result<JsValue, JsValue> {
-        encode_loc_header(&from_extension_headers(&self.0.extension_headers))
+        serde_wasm_bindgen::to_value(&from_extension_headers(&self.0.extension_headers))
+            .map_err(|err| js_error(format!("loc header: {err}")))
     }
 }
 

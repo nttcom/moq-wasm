@@ -1,6 +1,4 @@
 #[cfg(target_arch = "wasm32")]
-mod loc;
-#[cfg(target_arch = "wasm32")]
 mod log_sink;
 #[cfg(target_arch = "wasm32")]
 mod media_broadcast;
