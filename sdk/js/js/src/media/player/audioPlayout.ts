@@ -159,10 +159,7 @@ export class AudioPlayout {
   }
 
   flush(): void {
-    for (const source of this.sources.keys()) {
-      source.stop()
-    }
-    this.sources.clear()
+    this.stopSources()
     if (this.held) {
       this.held.sources = []
     }
@@ -171,8 +168,6 @@ export class AudioPlayout {
     this.last = undefined
     this.skippedHead = undefined
     this.compressionDebtSamples = 0
-    clearTimeout(this.concealmentTimer)
-    this.concealmentTimer = undefined
     this.lastChunk = undefined
     this.concealment = undefined
   }
@@ -254,13 +249,17 @@ export class AudioPlayout {
 
   private hold(): void {
     const sources = [...this.sources].map(([source, startAt]) => ({ buffer: source.buffer!, startAt }))
+    this.stopSources()
+    this.held = { sources, contextTime: this.output?.context.currentTime ?? 0, nowMs: performance.now() }
+  }
+
+  private stopSources(): void {
     for (const source of this.sources.keys()) {
       source.stop()
     }
     this.sources.clear()
     clearTimeout(this.concealmentTimer)
     this.concealmentTimer = undefined
-    this.held = { sources, contextTime: this.output?.context.currentTime ?? 0, nowMs: performance.now() }
   }
 
   private release(): void {
