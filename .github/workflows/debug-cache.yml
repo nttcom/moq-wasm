@@ -8,7 +8,7 @@ env:
   CARGO_NET_RETRY: "10"
   CARGO_INCREMENTAL: "0"
 jobs:
-  debug:
+  save:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -17,16 +17,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
           toolchain: 1.100.0
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: debug-${{ github.run_id }}
+      - env:
+          CI: "true"
+        run: cargo build -p fetch-e2e
+  restore:
+    needs: save
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: false
-          shared-key: e2e
-      - name: Inspect
-        env:
+          shared-key: debug-${{ github.run_id }}
+      - env:
           CI: "true"
         run: |
-          set -x
-          ls -la target || true
-          find target -maxdepth 3 | head -50
-          du -sh target ~/.cargo/registry ~/.cargo/git ~/.cargo/bin 2>/dev/null || true
-          du -sh target/* target/*/* 2>/dev/null | sort -h | tail -30
+          du -sh target target/debug/build
+          ls target/debug/build | grep -E "^(proc-macro2|unicode-ident|aws-lc-sys)$" || true
+          cargo build -p fetch-e2e 2>&1 | tee build.log
+          echo "Compiling lines: $(grep -c ' Compiling' build.log)"
