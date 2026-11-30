@@ -147,7 +147,10 @@ mod tests {
     use super::{authorize_request, reject_unauthorized};
     use crate::modules::{
         auth::{
-            test_support::{app_token, request_error_code, spawn_relay_and_connect_client},
+            test_support::{
+                app_token, client_endpoint, connect, request_error_code,
+                spawn_relay_and_connect_client, spawn_relay_without_authentication,
+            },
             verified_token::VerifiedToken,
         },
         session::moqt_session_event::MoqtSessionEvent,
@@ -209,6 +212,49 @@ mod tests {
 
         // Act / Assert: returns instead of reaching the unreachable arm
         reject_unauthorized(event, denied).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_authentication_any_client_publishes_and_subscribes_anywhere() {
+        // Arrange
+        let relay = spawn_relay_without_authentication();
+        let publisher = connect(relay.port, client_endpoint(None)).await;
+        let subscriber = connect(relay.port, client_endpoint(Some("jwt".to_string()))).await;
+
+        // Act
+        let published_namespace = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            publisher
+                .publisher()
+                .publish_namespace("nonexistent/x".to_string()),
+        )
+        .await
+        .unwrap();
+        let published = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            publisher.publisher().publish(
+                "OTHER/room".to_string(),
+                "video".to_string(),
+                PublishOption::default(),
+            ),
+        )
+        .await
+        .unwrap();
+        let subscribed = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            subscriber.subscriber().subscribe(
+                "OTHER/room".to_string(),
+                "video".to_string(),
+                SubscribeOption::default(),
+            ),
+        )
+        .await
+        .unwrap();
+
+        // Assert
+        assert!(published_namespace.is_ok());
+        assert!(published.is_ok());
+        assert!(subscribed.is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -25,8 +25,9 @@ Empty values are treated as unset.
 | `RELAY_CERT_DIR` | `services/relay/keys` | Directory containing `cert.pem` and `key.pem` |
 | `REDIS_URL` | unset | Shared route registry for cascading relays (unset = standalone) |
 | `RELAY_DRAIN_TIMEOUT_SECS` | `30` | Grace period after `GOAWAY` on Ctrl+C / SIGTERM |
-| `AUTH_VTS_URL` | required | VTS `/verify` endpoint (e.g. `http://vts:8081/verify`) |
-| `AUTH_RELAY_TOKEN` | required | Inter-relay JWT signed with `--relay-id <RELAY_ID>` |
+| `AUTH_VTS_URL` | required unless `RELAY_AUTH_DISABLED=true` | VTS `/verify` endpoint (e.g. `http://vts:8081/verify`) |
+| `AUTH_RELAY_TOKEN` | required unless `RELAY_AUTH_DISABLED=true` | Inter-relay JWT signed with `--relay-id <RELAY_ID>` |
+| `RELAY_AUTH_DISABLED` | `false` | `true` turns authentication off for a dedicated test relay (e.g. moq-interop-runner): every client may publish and subscribe to every namespace, client tokens are ignored, and the inter-relay port admits no relay. Refuses to start with `REDIS_URL` |
 | `AUTH_MAX_TOKEN_TTL_SECONDS` | `86400` | Maximum accepted client token lifetime |
 | `AUTH_CLOCK_LEEWAY_SECONDS` | `60` | Clock skew tolerance for `iat`/`exp` |
 | `RELAY_CACHE_TTL_SECS` | `60` | In-memory object cache TTL |

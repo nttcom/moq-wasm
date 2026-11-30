@@ -37,6 +37,10 @@ pub(crate) async fn refresh_token(
             "token refresh is not supported on inter-relay sessions",
         ));
     }
+    // Without authentication the token is ignored.
+    if current.unrestricted {
+        return Ok(current.clone());
+    }
     let token = extract_token(authorization_tokens).map_err(|error| match error {
         TokenParameterError::Missing => rejected(
             RequestErrorCode::NotSupported,
@@ -118,6 +122,18 @@ mod tests {
 
         // Assert
         assert_eq!(result.unwrap(), renewed);
+    }
+
+    #[tokio::test]
+    async fn unrestricted_session_ignores_the_token_and_stays_unrestricted() {
+        // Arrange
+        let current = VerifiedToken::unrestricted();
+
+        // Act
+        let result = refresh(StubOutcome::Unauthorized, Some(&current), &jwt()).await;
+
+        // Assert
+        assert_eq!(result.unwrap(), VerifiedToken::unrestricted());
     }
 
     #[tokio::test]

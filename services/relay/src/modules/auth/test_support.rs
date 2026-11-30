@@ -38,6 +38,7 @@ pub(crate) fn app_token(publish: Option<&str>, subscribe: Option<&str>) -> Verif
         is_relay: false,
         expires_at: None,
         relay_id: None,
+        unrestricted: false,
     }
 }
 
@@ -132,11 +133,20 @@ pub(crate) fn spawn_relay_offering_with_rendezvous(
     versions: &[moqt::Version],
     rendezvous_timeout: Duration,
 ) -> RunningRelay {
+    serve_clients(relay_server_offering(
+        token,
+        route_registry,
+        versions,
+        rendezvous_timeout,
+    ))
+}
+
+fn serve_clients(relay: OfferingRelay) -> RunningRelay {
     let OfferingRelay {
         server,
         cert_path,
         cert_dir,
-    } = relay_server_offering(token, route_registry, versions, rendezvous_timeout);
+    } = relay;
     let handler = server.spawn_client_transport::<QUIC>(0).unwrap();
     RunningRelay {
         port: handler.local_port,
@@ -163,6 +173,28 @@ pub(crate) fn relay_server_offering(
     versions: &[moqt::Version],
     rendezvous_timeout: Duration,
 ) -> OfferingRelay {
+    let authenticator = SessionAuthenticator {
+        verifier: Arc::new(StubVerifier(StubOutcome::Verified(token))),
+        disabled: false,
+    };
+    relay_server_authenticating(authenticator, route_registry, versions, rendezvous_timeout)
+}
+
+pub(crate) fn spawn_relay_without_authentication() -> RunningRelay {
+    serve_clients(relay_server_authenticating(
+        SessionAuthenticator::from_config(None).unwrap(),
+        Arc::new(NoopRelayRouteRegistry),
+        TEST_VERSIONS,
+        DEFAULT_RENDEZVOUS_TIMEOUT,
+    ))
+}
+
+fn relay_server_authenticating(
+    authenticator: SessionAuthenticator,
+    route_registry: Arc<dyn RelayRouteRegistry>,
+    versions: &[moqt::Version],
+    rendezvous_timeout: Duration,
+) -> OfferingRelay {
     let cert_dir = TempDir::new("auth-test");
     let CertificateFiles {
         cert_path,
@@ -176,9 +208,7 @@ pub(crate) fn relay_server_offering(
             repo: SessionRepository::new(session_added_sender),
             session_added_receiver,
             route_registry,
-            authenticator: SessionAuthenticator {
-                verifier: Arc::new(StubVerifier(StubOutcome::Verified(token))),
-            },
+            authenticator,
             inter_relay_client: unused_inter_relay_client_config(),
             versions: versions.to_vec(),
             data_plane: DataPlaneConfig {

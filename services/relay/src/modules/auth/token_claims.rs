@@ -21,6 +21,7 @@ pub(crate) fn build_verified_token(
         is_relay: token.is_relay,
         expires_at,
         relay_id: token.is_relay.then_some(token.claims.relay_id).flatten(),
+        unrestricted: false,
     })
 }
 

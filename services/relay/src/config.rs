@@ -43,6 +43,26 @@ fn port_number(value: Option<String>, name: &str) -> anyhow::Result<Option<u16>>
         .transpose()
 }
 
+/// `None` when `RELAY_AUTH_DISABLED` is `true`: client sessions then reach
+/// every namespace, so the relay must stay standalone.
+fn auth_config(
+    disabled: Option<String>,
+    redis_url: Option<&str>,
+    env: AuthEnv,
+) -> anyhow::Result<Option<AuthConfig>> {
+    match disabled.as_deref() {
+        None | Some("false") => return AuthConfig::from_env_values(env).map(Some),
+        Some("true") => {}
+        Some(text) => bail!("RELAY_AUTH_DISABLED must be true or false, got {text:?}"),
+    }
+    if redis_url.is_some() {
+        bail!(
+            "RELAY_AUTH_DISABLED=true cannot be combined with REDIS_URL: a relay without authentication must not join other relays"
+        );
+    }
+    Ok(None)
+}
+
 impl AuthConfig {
     fn from_env_values(env: AuthEnv) -> anyhow::Result<Self> {
         let (Some(verify_url), Some(relay_token)) = (env.vts_url, env.relay_token) else {
@@ -177,7 +197,8 @@ pub struct RelayConfig {
     /// How long a shutdown waits for the clients to leave after GOAWAY
     /// before closing them with GOAWAY_TIMEOUT.
     pub drain_timeout: Duration,
-    pub auth: AuthConfig,
+    /// `None` when authentication is disabled (`RELAY_AUTH_DISABLED`).
+    pub auth: Option<AuthConfig>,
     pub cache: CacheConfig,
     pub disk_cache: Option<DiskCacheConfig>,
     /// The most the relay waits for an upstream FETCH to complete before it
@@ -231,19 +252,31 @@ impl RelayConfig {
             "RELAY_DRAIN_TIMEOUT_SECS",
             Duration::from_secs(30),
         )?;
-        let auth = AuthConfig::from_env_values(AuthEnv {
-            vts_url: non_empty_env("AUTH_VTS_URL"),
-            relay_token: non_empty_env("AUTH_RELAY_TOKEN"),
-            max_token_ttl_seconds: non_empty_env("AUTH_MAX_TOKEN_TTL_SECONDS"),
-            clock_leeway_seconds: non_empty_env("AUTH_CLOCK_LEEWAY_SECONDS"),
-        })?;
-        if let Some(token_relay_id) = relay_token_names_another_relay(&auth.relay_token, &relay_id)
-        {
-            tracing::warn!(
-                relay_id,
-                token_relay_id,
-                "AUTH_RELAY_TOKEN names another relay; other relays record this relay under that name"
-            );
+        let auth = auth_config(
+            non_empty_env("RELAY_AUTH_DISABLED"),
+            redis_url.as_deref(),
+            AuthEnv {
+                vts_url: non_empty_env("AUTH_VTS_URL"),
+                relay_token: non_empty_env("AUTH_RELAY_TOKEN"),
+                max_token_ttl_seconds: non_empty_env("AUTH_MAX_TOKEN_TTL_SECONDS"),
+                clock_leeway_seconds: non_empty_env("AUTH_CLOCK_LEEWAY_SECONDS"),
+            },
+        )?;
+        match &auth {
+            Some(auth) => {
+                if let Some(token_relay_id) =
+                    relay_token_names_another_relay(&auth.relay_token, &relay_id)
+                {
+                    tracing::warn!(
+                        relay_id,
+                        token_relay_id,
+                        "AUTH_RELAY_TOKEN names another relay; other relays record this relay under that name"
+                    );
+                }
+            }
+            None => tracing::warn!(
+                "authentication disabled; every client session may publish and subscribe to every namespace"
+            ),
         }
         let cache = CacheConfig::from_env_values(
             non_empty_env("RELAY_CACHE_TTL_SECS"),
@@ -289,8 +322,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        AuthConfig, AuthEnv, CacheConfig, DEFAULT_DISK_CACHE_BYTES, DiskCacheConfig, moqt_versions,
-        port_number,
+        AuthConfig, AuthEnv, CacheConfig, DEFAULT_DISK_CACHE_BYTES, DiskCacheConfig, auth_config,
+        moqt_versions, port_number,
     };
     use auth_token::ClaimPolicy;
 
@@ -375,6 +408,48 @@ mod tests {
     fn missing_configuration_refuses_to_start() {
         // Act / Assert
         assert!(AuthConfig::from_env_values(AuthEnv::default()).is_err());
+    }
+
+    #[test]
+    fn disabled_authentication_needs_no_auth_variables() {
+        // Act
+        let auth = auth_config(Some("true".to_string()), None, AuthEnv::default()).unwrap();
+
+        // Assert
+        assert_eq!(auth, None);
+    }
+
+    #[test]
+    fn disabled_authentication_with_redis_refuses_to_start() {
+        // Act
+        let error = auth_config(
+            Some("true".to_string()),
+            Some("redis://redis:6379"),
+            vts_env(),
+        )
+        .unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("REDIS_URL"), "{error}");
+    }
+
+    #[test]
+    fn enabled_authentication_without_auth_variables_refuses_to_start() {
+        // Act / Assert
+        assert!(auth_config(Some("false".to_string()), None, AuthEnv::default()).is_err());
+        assert!(auth_config(None, None, AuthEnv::default()).is_err());
+    }
+
+    #[test]
+    fn auth_disabled_other_than_true_or_false_is_an_error() {
+        // Act
+        let error = auth_config(Some("1".to_string()), None, vts_env()).unwrap_err();
+
+        // Assert
+        assert_eq!(
+            error.to_string(),
+            "RELAY_AUTH_DISABLED must be true or false, got \"1\""
+        );
     }
 
     #[test]

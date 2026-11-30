@@ -14,6 +14,9 @@ pub(crate) struct VerifiedToken {
     /// The peer relay of a relay session: the `relayId` claim of the token it
     /// presented, or the relay this relay dialed. `None` for a client.
     pub(crate) relay_id: Option<String>,
+    /// Reaches every namespace without being a relay token. Set on every
+    /// client session when `RELAY_AUTH_DISABLED` is set.
+    pub(crate) unrestricted: bool,
 }
 
 impl VerifiedToken {
@@ -25,6 +28,7 @@ impl VerifiedToken {
             is_relay: true,
             expires_at: None,
             relay_id: None,
+            unrestricted: false,
         }
     }
 
@@ -36,6 +40,19 @@ impl VerifiedToken {
             is_relay: false,
             expires_at: None,
             relay_id: None,
+            unrestricted: false,
+        }
+    }
+
+    pub(crate) fn unrestricted() -> Self {
+        Self {
+            app_id: String::new(),
+            publish: Some(vec![]),
+            subscribe: Some(vec![]),
+            is_relay: false,
+            expires_at: None,
+            relay_id: None,
+            unrestricted: true,
         }
     }
 

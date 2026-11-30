@@ -21,7 +21,7 @@ pub(crate) fn authorize(
             reason: "namespace is empty",
         });
     };
-    if !token.is_relay && *app_id != token.app_id {
+    if !token.is_relay && !token.unrestricted && *app_id != token.app_id {
         return Err(Denied {
             reason: "namespace does not belong to the token's appId",
         });
@@ -211,6 +211,31 @@ mod tests {
                 .unwrap_err()
                 .reason,
             "namespace does not belong to the token's appId"
+        );
+    }
+
+    #[test]
+    fn unrestricted_token_reaches_every_namespace() {
+        // Arrange
+        let token = VerifiedToken::unrestricted();
+
+        // Act / Assert
+        assert!(
+            authorize(
+                &token,
+                Operation::Subscribe,
+                &namespace(&["nonexistent", "x"])
+            )
+            .is_ok()
+        );
+        assert!(authorize(&token, Operation::Publish, &namespace(&["APP", "room"])).is_ok());
+        assert!(
+            authorize(
+                &token,
+                Operation::Publish,
+                &namespace(&["moq-test-00", "room"])
+            )
+            .is_ok()
         );
     }
 }

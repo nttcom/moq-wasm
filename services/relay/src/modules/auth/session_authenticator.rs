@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use moqt::{AuthorizationToken, TerminationErrorCode};
 
 use crate::{
@@ -17,6 +18,21 @@ use crate::{
 
 pub(crate) struct SessionAuthenticator {
     pub(crate) verifier: Arc<dyn TokenVerifier>,
+    /// `RELAY_AUTH_DISABLED`: every client session is unrestricted whatever
+    /// token it sends.
+    pub(crate) disabled: bool,
+}
+
+/// Rejects every token, so the inter-relay endpoint admits no relay.
+struct AuthenticationDisabled;
+
+#[async_trait]
+impl TokenVerifier for AuthenticationDisabled {
+    async fn verify(&self, _token: &str) -> Result<VerifiedToken, VerifyError> {
+        Err(VerifyError::Unauthorized(
+            "authentication is disabled".to_string(),
+        ))
+    }
 }
 
 #[derive(Debug)]
@@ -26,12 +42,20 @@ pub(crate) struct Rejected {
 }
 
 impl SessionAuthenticator {
-    pub(crate) fn from_config(auth: &AuthConfig) -> anyhow::Result<Self> {
+    /// `None` disables authentication.
+    pub(crate) fn from_config(auth: Option<&AuthConfig>) -> anyhow::Result<Self> {
+        let Some(auth) = auth else {
+            return Ok(Self {
+                verifier: Arc::new(AuthenticationDisabled),
+                disabled: true,
+            });
+        };
         Ok(Self {
             verifier: Arc::new(VtsTokenVerifier::new(
                 auth.verify_url.clone(),
                 auth.claim_policy,
             )?),
+            disabled: false,
         })
     }
 
@@ -41,6 +65,9 @@ impl SessionAuthenticator {
         accepted_peer: &SessionPeer,
     ) -> Result<VerifiedToken, Rejected> {
         let relay_endpoint = matches!(accepted_peer, SessionPeer::Relay);
+        if self.disabled && !relay_endpoint {
+            return Ok(VerifiedToken::unrestricted());
+        }
         let token = match extract_token(authorization_tokens) {
             Ok(token) => token,
             Err(TokenParameterError::Missing) if !relay_endpoint => {
@@ -103,6 +130,7 @@ mod tests {
     fn authenticator(outcome: StubOutcome) -> SessionAuthenticator {
         SessionAuthenticator {
             verifier: Arc::new(StubVerifier(outcome)),
+            disabled: false,
         }
     }
 
@@ -123,6 +151,41 @@ mod tests {
 
         // Assert
         assert_eq!(token, VerifiedToken::anonymous());
+    }
+
+    #[tokio::test]
+    async fn disabled_authentication_ignores_the_client_token() {
+        // Arrange
+        let authenticator = SessionAuthenticator::from_config(None).unwrap();
+
+        // Act
+        let with_token = authenticator
+            .authenticate(&jwt_tokens(), &SessionPeer::Client)
+            .await
+            .unwrap();
+        let without_token = authenticator
+            .authenticate(&[], &SessionPeer::Client)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(with_token, VerifiedToken::unrestricted());
+        assert_eq!(without_token, VerifiedToken::unrestricted());
+    }
+
+    #[tokio::test]
+    async fn disabled_authentication_admits_no_relay() {
+        // Arrange
+        let authenticator = SessionAuthenticator::from_config(None).unwrap();
+
+        // Act
+        let rejected = authenticator
+            .authenticate(&jwt_tokens(), &SessionPeer::Relay)
+            .await
+            .unwrap_err();
+
+        // Assert
+        assert_eq!(rejected.code, TerminationErrorCode::Unauthorized);
     }
 
     #[tokio::test]
