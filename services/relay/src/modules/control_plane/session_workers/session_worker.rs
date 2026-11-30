@@ -5,7 +5,12 @@ use moqt::object::ContentExists;
 use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
-use super::{WorkerDeps, session_cleanup::cleanup_session, session_event_span::session_event_span};
+use super::{
+    WorkerDeps,
+    held_joining_fetches::{HeldJoiningFetch, HeldJoiningFetches},
+    session_cleanup::cleanup_session,
+    session_event_span::session_event_span,
+};
 use crate::logging::{link_span, relay_hostname};
 use crate::modules::{
     auth::{
@@ -46,6 +51,7 @@ pub(super) struct SessionWorker {
     session_id: SessionId,
     session_span: Span,
     deps: WorkerDeps,
+    held_joining_fetches: HeldJoiningFetches,
 }
 
 impl SessionWorker {
@@ -64,10 +70,11 @@ impl SessionWorker {
             .unwrap_or_else(|| unreachable!("worker started for a session not in the repository"));
         let session_span = session_span
             .unwrap_or_else(|| unreachable!("worker started for a session without a span"));
-        let worker = Self {
+        let mut worker = Self {
             session_id,
             session_span,
             deps,
+            held_joining_fetches: HeldJoiningFetches::default(),
         };
 
         loop {
@@ -118,7 +125,7 @@ impl SessionWorker {
         }
     }
 
-    async fn handle_relay_event(&self, event: SessionEvent) {
+    async fn handle_relay_event(&mut self, event: SessionEvent) {
         let session_id = self.session_id;
         match event {
             SessionEvent::MalformedTrackDetected(track_key) => {
@@ -184,12 +191,13 @@ impl SessionWorker {
                     .await;
             }
             SessionEvent::RendezvousEnded(held) => {
+                let request_id = held.request_id();
                 let event_span = tracing::info_span!(
                     parent: None,
                     "relay.rendezvous_ended",
                     session_id = %session_id,
                     relay_hostname = relay_hostname(),
-                    request_id = held.request_id(),
+                    request_id,
                 );
                 link_span(&event_span, &self.session_span);
                 Subscribe {
@@ -206,6 +214,7 @@ impl SessionWorker {
                 )
                 .instrument(event_span)
                 .await;
+                self.release_joining_fetches(request_id).await;
             }
             SessionEvent::ProtocolViolationDetected { reason } => {
                 self.session_span.in_scope(|| {
@@ -220,7 +229,7 @@ impl SessionWorker {
         }
     }
 
-    async fn handle_moqt_event(&self, event: MoqtSessionEvent) {
+    async fn handle_moqt_event(&mut self, event: MoqtSessionEvent) {
         let session_id = self.session_id;
         let session_span = self.session_span.clone();
         let deps = &self.deps;
@@ -348,21 +357,20 @@ impl SessionWorker {
                     )
                     .instrument(event_span)
                     .await;
+                self.release_joining_fetches(request_id).await;
             }
             MoqtSessionEvent::Fetch(handler) => {
-                Fetch {
-                    fill_timeout: deps.fetch_fill_timeout,
-                }
-                .handle(
+                let fetch = HeldJoiningFetch {
+                    handler,
+                    span: event_span,
+                };
+                if let Some(fetch) = self.held_joining_fetches.hold_if_joining_held(
                     session_id,
                     &deps.local_pub_sub_directory,
-                    &deps.cache_store,
-                    &deps.control_message_forwarder,
-                    &deps.upstream_publisher_resolver,
-                    handler,
-                )
-                .instrument(event_span)
-                .await;
+                    fetch,
+                ) {
+                    self.fetch(fetch).await;
+                }
             }
             MoqtSessionEvent::TrackStatus(handler) if handler.authorization_tokens().is_empty() => {
                 TrackStatus {}
@@ -489,6 +497,31 @@ impl SessionWorker {
                     .instrument(event_span)
                     .await;
             }
+        }
+    }
+
+    async fn fetch(&self, HeldJoiningFetch { handler, span }: HeldJoiningFetch) {
+        Fetch {
+            fill_timeout: self.deps.fetch_fill_timeout,
+        }
+        .handle(
+            self.session_id,
+            &self.deps.local_pub_sub_directory,
+            &self.deps.cache_store,
+            &self.deps.control_message_forwarder,
+            &self.deps.upstream_publisher_resolver,
+            handler,
+        )
+        .instrument(span)
+        .await;
+    }
+
+    /// Handles the Joining FETCHes held for the SUBSCRIBE `request_id`, whose
+    /// hold ended: against its subscription if it was served, or as FETCHes
+    /// of an unknown one otherwise.
+    async fn release_joining_fetches(&mut self, request_id: u64) {
+        for fetch in self.held_joining_fetches.release(request_id) {
+            self.fetch(fetch).await;
         }
     }
 

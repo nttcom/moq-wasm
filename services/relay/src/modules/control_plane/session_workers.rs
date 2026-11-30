@@ -1,3 +1,4 @@
+mod held_joining_fetches;
 mod session_cleanup;
 mod session_event_span;
 mod session_worker;

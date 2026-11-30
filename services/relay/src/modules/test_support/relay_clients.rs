@@ -72,8 +72,12 @@ pub(crate) struct TrackPublisher {
 
 impl TrackPublisher {
     pub(crate) async fn run(relay: &RunningRelay) -> Self {
+        Self::serve(relay, Origin::default()).await
+    }
+
+    /// Serves `origin`, whose `TRACK` may already hold objects.
+    pub(crate) async fn serve(relay: &RunningRelay, origin: Origin) -> Self {
         let session = connect_client(relay).await;
-        let origin = Origin::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
             .await;
