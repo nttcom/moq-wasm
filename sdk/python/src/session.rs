@@ -87,21 +87,26 @@ fn filter_type(filter: &str) -> PyResult<FilterType> {
     }
 }
 
+fn seconds(name: &str, seconds: Option<f64>) -> PyResult<Option<Duration>> {
+    seconds
+        .map(|seconds| {
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_| PyValueError::new_err(format!("invalid {name}: {seconds}")))
+        })
+        .transpose()
+}
+
 fn group_start_options(
     priority: Option<u8>,
     delivery_timeout: Option<f64>,
+    rendezvous_timeout: Option<f64>,
     group_order: &str,
 ) -> PyResult<GroupStartOptions> {
     let defaults = GroupStartOptions::default();
-    let delivery_timeout = delivery_timeout
-        .map(|seconds| {
-            Duration::try_from_secs_f64(seconds)
-                .map_err(|_| PyValueError::new_err(format!("invalid delivery_timeout: {seconds}")))
-        })
-        .transpose()?;
     Ok(GroupStartOptions {
         priority: priority.unwrap_or(defaults.priority),
-        delivery_timeout,
+        delivery_timeout: seconds("delivery_timeout", delivery_timeout)?,
+        rendezvous_timeout: seconds("rendezvous_timeout", rendezvous_timeout)?,
         group_order: match group_order {
             "ascending" => GroupOrder::Ascending,
             "descending" => GroupOrder::Descending,
@@ -146,7 +151,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         namespace, name, *, filter = "largest_object", forward = true, priority = None,
-        delivery_timeout = None, group_order = "ascending"
+        delivery_timeout = None, rendezvous_timeout = None, group_order = "ascending"
     ))]
     fn subscribe<'py>(
         &self,
@@ -157,15 +162,17 @@ impl Session {
         forward: bool,
         priority: Option<u8>,
         delivery_timeout: Option<f64>,
+        rendezvous_timeout: Option<f64>,
         group_order: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let delivery = group_start_options(priority, delivery_timeout, group_order)?;
+        let delivery =
+            group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
         let options = SubscribeOptions {
             filter: filter_type(filter)?,
             forward,
             priority: delivery.priority,
             delivery_timeout: delivery.delivery_timeout,
-            rendezvous_timeout: None,
+            rendezvous_timeout: delivery.rendezvous_timeout,
             group_order: delivery.group_order,
         };
         let session = self.session.clone();
@@ -181,7 +188,7 @@ impl Session {
 
     #[pyo3(signature = (
         namespace, name, new_group_after, *, priority = None, delivery_timeout = None,
-        group_order = "ascending"
+        rendezvous_timeout = None, group_order = "ascending"
     ))]
     #[allow(clippy::too_many_arguments)]
     fn subscribe_group_start<'py>(
@@ -192,9 +199,11 @@ impl Session {
         new_group_after: u64,
         priority: Option<u8>,
         delivery_timeout: Option<f64>,
+        rendezvous_timeout: Option<f64>,
         group_order: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let options = group_start_options(priority, delivery_timeout, group_order)?;
+        let options =
+            group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
@@ -248,8 +257,10 @@ impl Session {
     }
 
     #[pyo3(signature = (
-        namespace, name, *, priority = None, delivery_timeout = None, group_order = "ascending"
+        namespace, name, *, priority = None, delivery_timeout = None, rendezvous_timeout = None,
+        group_order = "ascending"
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn subscribe_current_group<'py>(
         &self,
         py: Python<'py>,
@@ -257,9 +268,11 @@ impl Session {
         name: String,
         priority: Option<u8>,
         delivery_timeout: Option<f64>,
+        rendezvous_timeout: Option<f64>,
         group_order: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let options = group_start_options(priority, delivery_timeout, group_order)?;
+        let options =
+            group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {

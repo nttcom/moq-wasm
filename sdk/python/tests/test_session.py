@@ -156,6 +156,16 @@ async def test_a_subscribe_to_a_track_the_publisher_does_not_have_fails(relay_ur
         await session.close()
 
 
+async def test_a_subscribe_with_a_rendezvous_timeout_and_no_publisher_fails_with_timeout(relay_url):
+    # Arrange
+    subscriber = await connect(relay_url)
+
+    # Act / Assert: the relay held the SUBSCRIBE instead of answering TrackDoesNotExist at once
+    with pytest.raises(RuntimeError, match="Timeout"):
+        await within(subscriber.subscribe([*room(), "alice"], TRACK, rendezvous_timeout=0.2))
+    await subscriber.close()
+
+
 async def test_a_run_of_workers_in_a_task_group_returns_its_timeout_once_their_broadcast_was_withdrawn(relay_url):
     # Arrange: one worker publishes a broadcast until cancelled, the other idles
     namespace = [*room(), "bot"]
