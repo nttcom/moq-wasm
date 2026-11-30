@@ -160,7 +160,7 @@ Bots join with a 1-hour token that subscribes to `<room>` and publishes only und
 | `BOT_DISPATCHER_REGISTRY_FILE` | unset | Local app registry file used to sign bot tokens (this or bucket required*) |
 | `BOT_DISPATCHER_REGISTRY_BUCKET`, `BOT_DISPATCHER_REGISTRY_OBJECT` | unset, `registry.json` | Cloud Storage app registry |
 | `BOT_DISPATCHER_TEMPORARY_APP_SECRET` | unset | Signing secret for temporary apps (unset disables temporary-app bot tokens) |
-| `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT` | unset | Comma-separated Cloud Run job service accounts (unset allows local bots only) |
+| `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT` | unset | Comma-separated Cloud Run job service accounts (unset allows only `local` and `kubernetes` bots) |
 | `BOT_DISPATCHER_INSECURE_SKIP_AUTH` | unset | `true` skips auth and issues no bot token (local dev only) |
 | `PORT` | `8098` | Listen port |
 
@@ -185,9 +185,10 @@ Bots join with a 1-hour token that subscribes to `<room>` and publishes only und
 }
 ```
 
-- `launcher`: `{"kind": "cloud-run", "job": ...}` (requires `run.jobs.runWithOverrides`) or `{"kind": "local", "program": <path>}`.
+- `launcher`: `{"kind": "cloud-run", "job": ...}` (requires `run.jobs.runWithOverrides`), `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` or `{"kind": "local", "program": <path>}`.
+- A `kubernetes` bot is a Job in `bot-dispatcher`'s own namespace: the manifest with `args` and the arguments below appended to its first container's, named `metadata.generateName` followed by the bot ID (keep the prefix within 31 characters). The service account of `bot-dispatcher` needs to create Jobs and Secrets and to delete Jobs there; [`deploy/helm`](../../deploy/helm) sets this up.
 - `options` (optional): map from option name to a non-empty array of allowed JSON scalars (string, boolean, number). Malformed tables fail startup.
-- `bot-dispatcher` appends `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty` is `true`), `--max-seconds`, and (if present) `--options <JSON>` to `args`. Local bots receive their auth key in `BOT_DISPATCHER_BOT_KEY`.
+- `bot-dispatcher` appends `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty` is `true`), `--max-seconds`, and (if present) `--options <JSON>` to `args`. `local` and `kubernetes` bots receive their auth key in `BOT_DISPATCHER_BOT_KEY` (for `kubernetes` from a Secret deleted with the Job).
 
 ## Running locally
 

@@ -36,7 +36,7 @@ sequenceDiagram
     V-->>B: appId, claims
     B->>B: Acquire (type, room) holder, mark starting
     B->>J: Launch job (bot id only)
-    J->>B: POST /bots/recorder/{id}/token (Google ID token / local key)
+    J->>B: POST /bots/recorder/{id}/token (Google ID token / bot key)
     B-->>J: Scoped 1 h bot token for X
     J->>R: connect, SUBSCRIBE_NAMESPACE X, PUBLISH_NAMESPACE X/bots/recorder
     R->>P: PUBLISH_NAMESPACE X/bots/recorder (UI shows REC)
@@ -63,7 +63,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 - **Bot token**: Signed by `bot-dispatcher` (`Claims::issued`) reading the app's current secret from `app-registry` on every sign (or temp secret) so rotations/deletions take effect at next renewal. Lives 1 hour; bots renew 5 min before expiry via relay in-session refresh (`TokenRefreshTask` / `moq_wasm.connect`). Refused once the bot is no longer running.
   - `recorder`: `subscribe: <room>`, `publish: <room>/bots/recorder`
   - AI bots: `subscribe: <room>`, `publish: <room>/bots/<type>`
-- **Bot authentication**: Jobs start with only their bot ID (no secrets in args) and call `/token` and `/heartbeat` with a Google ID token (`aud` = `BOT_DISPATCHER_PUBLIC_URL`, RS256 against Google JWKS, `email` in `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT`). For bot types using a local launcher (`{"kind": "local", …}`), a random per-bot key is passed via `BOT_DISPATCHER_BOT_KEY` env var instead. JWKS URL is configurable for unit tests.
+- **Bot authentication**: Jobs start with only their bot ID (no secrets in args) and call `/token` and `/heartbeat` with a Google ID token (`aud` = `BOT_DISPATCHER_PUBLIC_URL`, RS256 against Google JWKS, `email` in `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT`). For bot types using a `local` or `kubernetes` launcher, a random per-bot key is passed via `BOT_DISPATCHER_BOT_KEY` env var instead: a child process's environment, or a Kubernetes Secret only the Job's container reads, so reading the Job's manifest does not reveal it. JWKS URL is configurable for unit tests.
 
 ### Bots in the Room
 - **Presence namespace**: `<room>/bots/<type>` (4 elements under `<app>/<room>`), so 3-element participant logic ignores bots and usernames cannot collide. Pages detect bots directly from `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` instead of polling (`botNamespace`, `botTypeOf`, and `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
@@ -76,7 +76,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 | AI bots | `30 s` | `1 h` |
 
 ### Launchers, State & API
-- **Launchers**: Uses shared `crates/job-launcher` (`CloudRun` job execution with overridden args, or `Local` child process; also used by `recorder composite`). Alternative faster launchers can be added per bot type without changing the API.
+- **Launchers**: Uses shared `crates/job-launcher` (`CloudRun` job execution with overridden args, `Kubernetes` Job named after the bot ID, or `Local` child process; also used by `recorder composite`). Alternative faster launchers can be added per bot type without changing the API.
 - **Stateless service**: All state lives in an object store (`gs://` or `file://`): one JSON record per bot plus one holder per `(type, room)` pointing to the latest bot. Holders use `PutMode::Create` / conditional replace only after the prior bot is inactive and are never deleted, guaranteeing at most one active bot per `(type, room)` across any number of instances.
 - **Active index**: `active/<type>/<app>/<id>` holds an empty object per bot that may still be active, so `max_running` and `GET /bots?state=running` read only those instead of every room holder ever written (holders stay as the room history the room routes report). Launch writes the entry after the record and before launching; a bot's heartbeat rewrites it while the bot has not ended and deletes it when it reports `finished`/`failed` (as does a launcher error); reads drop entries whose bot is silent past the timeouts below. Rewriting on every heartbeat indexes bots launched before the index existed within one heartbeat of deploy. Like the room-holder scan before it, the `max_running` count is read before the room is taken, so concurrent launches of one type on different instances can briefly exceed it.
 - **Heartbeat & output**: States (`starting`, `running`, `stopping`, `finished`, `failed`) and an optional type-specific JSON object `output` are written only by `bot-dispatcher` from heartbeats (omitting `output` or sending `null` clears it, so bots include it on every heartbeat; non-objects return `400 invalid_request`; `recorder` reports `{"recording_id": "<id>"}`). A bot silent for **90 s** (or **5 min** before its first heartbeat, allowing ~2 min first-run image import) is marked `failed` and replaceable. `recorder` keeps its own recording/file metadata separately for `recorder serve`.
@@ -119,6 +119,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 }
 ```
 - **Local launcher**: Use `{"kind": "local", "program": "<path>"}` for local dev.
+- **Kubernetes launcher**: `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` creates that Job in `bot-dispatcher`'s own namespace with the bot's arguments appended to its first container's (malformed manifests fail startup). Its `metadata.generateName` plus the 32-character bot ID must fit a Job name (63 characters).
 - **Option allow-list (`options`)**: Optional map from option key to non-empty array of allowed JSON scalars (malformed tables fail startup). `POST /bots/{type}` returns `400 invalid_options` before taking the room on non-objects, unknown keys, or unlisted values (cross-option checks like `composite: true` + `format: "moq"` stay in the bot; types without a table forward unchecked).
 - **CLI args & spend bounds**: Bots receive `args` + `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty: true`), `--max-seconds`, and optional `--options <JSON>`. No per-app limits or opening hours: `max_running`, idle grace (unless `stay_when_empty: true`), `max_seconds`, and the deployment's daily cost cap bound spend.
 
@@ -140,7 +141,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `launch_auth.rs` | `LaunchAuth` | Verifies launch tokens via `VtsClient` (≤ 5 min, non-relay, `bots` covers room) |
 | `signer.rs` | `BotTokenSigner` | Signs bot tokens from registry or temp secret |
 | `store.rs` | `BotStore` | Persists bot records, stop flags, room holders, active index |
-| `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (`IdTokenVerifier` or local key) |
+| `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (`IdTokenVerifier` or bot key) |
 | `server.rs` | `BotDispatcherServer` | HTTP routes on `HttpServer` under `bot_dispatcher.request` span |
 
 ## Consequences, Alternatives & Open Questions

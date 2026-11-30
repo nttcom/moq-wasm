@@ -36,7 +36,7 @@ pub(crate) struct BotRecord {
     pub(crate) error: Option<String>,
     pub(crate) created_at_ms: u64,
     pub(crate) updated_at_ms: u64,
-    /// SHA-256 of the key a locally launched bot authenticates with, in hex.
+    /// SHA-256, in hex, of the key the bot authenticates with, when it was launched with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key_sha256: Option<String>,
     /// What the bot's latest heartbeat reported it produces, specific to its type.
