@@ -44,6 +44,7 @@ export {
   type LiveTracks,
   type Packaging,
   type PlayerStatus,
+  type PlayerStatusDetail,
   LivePlayer
 } from './player/livePlayer'
 export type { LogLevel } from './player/trackContext'

@@ -94,7 +94,31 @@ export type LivePlayerOptions = {
   latencyTolerance?: LatencyTolerance
 }
 
-export type PlayerStatus = { text: string; state: StatusState }
+/// What a `PlayerStatus` reports, as a `key` and the values its text is made of,
+/// for a page that words the status itself.
+export type PlayerStatusDetail =
+  | { key: 'catalogNotLoaded' }
+  /// `returning`: the publisher ended its tracks with PUBLISH_DONE.
+  | { key: 'waitingForPublisher'; returning: boolean }
+  | { key: 'catalogError'; message: string }
+  /// `source`: `given` is the `LiveTracks` the page passed.
+  | { key: 'tracksLoaded'; source: 'catalog' | 'given'; videoTracks: number; audioTracks: number }
+  | { key: 'playbackIdle' }
+  | { key: 'playing'; trackName: string }
+  | { key: 'reviewing' }
+  | { key: 'outOfRange' }
+  | { key: 'ended' }
+  /// The publisher ended `trackName` with PUBLISH_DONE; `reason` is its Reason Phrase, empty when none.
+  | { key: 'publisherEnded'; trackName: string; reason: string }
+  | { key: 'live' }
+  /// `syncOffsetMs`: A/V sync offset of the review playout, undefined until measured.
+  | { key: 'rewound'; behindSeconds: number; syncOffsetMs: number | undefined }
+  | { key: 'vod'; syncOffsetMs: number | undefined }
+  | { key: 'rewindUnavailable'; reason: 'nothingBuffered' | 'noVideoCodec' | 'noInitSegment' }
+  | { key: 'rewindFailed'; message: string }
+
+/// `text` is the English wording of the detail, and `state` its kind for styling.
+export type PlayerStatus = PlayerStatusDetail & { text: string; state: StatusState }
 
 /// The LOC tracks of a publisher that announces no catalog; at least one
 /// video or audio track.
@@ -204,9 +228,9 @@ export class LivePlayer {
   /// to: on a high-density screen a rendition may be scaled up by the device
   /// pixel ratio. Undefined while the container has no height.
   private pictureHeightPx: number | undefined
-  private catalogStatus: PlayerStatus = { text: 'Catalog not loaded yet', state: 'idle' }
-  private playbackStatus: PlayerStatus = { text: 'Playback idle', state: 'idle' }
-  private rewindStatus: PlayerStatus = { text: 'Live', state: 'ok' }
+  private catalogStatus = playerStatus({ key: 'catalogNotLoaded' })
+  private playbackStatus = playerStatus({ key: 'playbackIdle' })
+  private rewindStatus = playerStatus({ key: 'live' })
 
   constructor(options: LivePlayerOptions) {
     this.callbacks = options.callbacks ?? {}
@@ -306,7 +330,7 @@ export class LivePlayer {
       seek: (captureMicros) => (this.group ? this.group.placeAgain() : this.seekAlone(captureMicros)),
       failed: (description) => {
         this.stallWatch.clear()
-        this.setRewindStatus(`Rewind failed: ${description}`, 'error')
+        this.setRewindStatus({ key: 'rewindFailed', message: description })
       }
     }
     this.stage.show(this.locLive.picture.element)
@@ -457,8 +481,8 @@ export class LivePlayer {
             return
           }
           await (done
-            ? this.forgetPublisher('Waiting for the publisher to return', publisherEndedText(CATALOG_TRACK_NAME, done))
-            : this.forgetPublisher('Waiting for the publisher', 'Playback idle'))
+            ? this.forgetPublisher(true, publisherEnded(CATALOG_TRACK_NAME, done))
+            : this.forgetPublisher(false, { key: 'playbackIdle' }))
         })
     })
     this.catalog = { catalog, owned, unlisten }
@@ -474,7 +498,7 @@ export class LivePlayer {
       if (!(error instanceof RequestError && error.errorCode === RequestErrorCode.TrackDoesNotExist)) {
         throw error
       }
-      await this.queueTrackChange(() => this.forgetPublisher('Waiting for the publisher', 'Playback idle'))
+      await this.queueTrackChange(() => this.forgetPublisher(false, { key: 'playbackIdle' }))
       return false
     }
   }
@@ -502,13 +526,13 @@ export class LivePlayer {
 
   /// Called when the video track the page gave ends with PUBLISH_DONE, or the
   /// audio track while no video is subscribed.
-  /// `playbackText` reports that PUBLISH_DONE: the wasm client drops the other
+  /// `ended` reports that PUBLISH_DONE: the wasm client drops the other
   /// tracks' PUBLISH_DONE once `forgetPublisher` has unsubscribed them.
-  private async publisherLeft(playbackText: string): Promise<void> {
+  private async publisherLeft(ended: PlayerStatusDetail): Promise<void> {
     const generation = this.watchGeneration
     await this.queueTrackChange(async () => {
       if (generation === this.watchGeneration) {
-        await this.forgetPublisher('Waiting for the publisher to return', playbackText)
+        await this.forgetPublisher(true, ended)
       }
     })
     void this.waitForPublisher(generation)
@@ -523,11 +547,12 @@ export class LivePlayer {
     if (catalog?.owned) {
       await catalog.catalog.close()
     }
-    await this.forgetPublisher('Catalog not loaded yet', 'Playback idle')
+    await this.forgetPublisher(undefined, { key: 'playbackIdle' })
   }
 
   /// Clears the tracks, so the next catalog subscribes its tracks anew.
-  private async forgetPublisher(catalogText: string, playbackText: string): Promise<void> {
+  /// `returning` is undefined once the player stops waiting for a publisher.
+  private async forgetPublisher(returning: boolean | undefined, playback: PlayerStatusDetail): Promise<void> {
     // Before the review ends, so going live sends no SUBSCRIBE_UPDATE to the
     // subscriptions being unsubscribed.
     const unsubscribing = this.subscriptions.unsubscribeAll()
@@ -550,8 +575,10 @@ export class LivePlayer {
     this.selected = { video: '', audio: '' }
     this.videoObjectCount = 0
     this.audioObjectCount = 0
-    this.catalogStatus = { text: catalogText, state: 'idle' }
-    this.playbackStatus = { text: playbackText, state: 'idle' }
+    this.catalogStatus = playerStatus(
+      returning === undefined ? { key: 'catalogNotLoaded' } : { key: 'waitingForPublisher', returning }
+    )
+    this.playbackStatus = playerStatus(playback)
     this.changed()
   }
 
@@ -797,7 +824,7 @@ export class LivePlayer {
     }
     const target = this.timeline.groups.resolveSeekTarget(captureMicros)
     if (!target) {
-      this.setRewindStatus('Rewind unavailable: nothing buffered yet', 'error')
+      this.setRewindStatus({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
       return
     }
     const session = this.beginReview(target, captureMicros)
@@ -821,7 +848,7 @@ export class LivePlayer {
     this.cmafReview.close()
     this.stallWatch.clear()
     this.applyVolume()
-    this.playbackStatus = { text: 'Out of range', state: 'idle' }
+    this.playbackStatus = playerStatus({ key: 'outOfRange' })
     this.changed()
   }
 
@@ -854,9 +881,9 @@ export class LivePlayer {
     this.locReview.playout.start(clock, session.anchorMicros)
     this.applyPaused(this.paused)
     this.applyVolume()
-    this.playbackStatus = this.timeline.live
-      ? { text: 'Reviewing', state: 'review' }
-      : { text: `Playing ${this.selected.video}`, state: 'ok' }
+    this.playbackStatus = playerStatus(
+      this.timeline.live ? { key: 'reviewing' } : { key: 'playing', trackName: this.selected.video }
+    )
     this.changed()
     session.start()
   }
@@ -902,7 +929,7 @@ export class LivePlayer {
       this.awaitingLiveFrame = true
     }
     this.cmafReview.close()
-    this.rewindStatus = { text: 'Live', state: 'ok' }
+    this.rewindStatus = playerStatus({ key: 'live' })
     this.changed()
   }
 
@@ -980,8 +1007,8 @@ export class LivePlayer {
     callPage(() => this.callbacks.onStateChange?.())
   }
 
-  private setRewindStatus(text: string, state: StatusState): void {
-    this.rewindStatus = { text, state }
+  private setRewindStatus(detail: PlayerStatusDetail): void {
+    this.rewindStatus = playerStatus(detail)
     this.changed()
   }
 
@@ -999,12 +1026,12 @@ export class LivePlayer {
       const changed = this.replaceAllTracks(
         await playableVideoTracks(ofSource('video').filter(isLocTrack)),
         ofSource('audio').filter(isLocTrack),
-        'Catalog loaded'
+        'catalog'
       )
       await this.subscribeMediaTimeline(catalog)
       await this.subscribeReplacedTracks(changed)
     } catch (error) {
-      this.catalogStatus = { text: `Catalog error: ${getErrorMessage(error)}`, state: 'error' }
+      this.catalogStatus = playerStatus({ key: 'catalogError', message: getErrorMessage(error) })
       this.changed()
       this.context.log('error', `catalog: ${getErrorMessage(error)}`)
     }
@@ -1016,14 +1043,23 @@ export class LivePlayer {
     }
     this.cmafTracks = []
     const video = await playableVideoTracks(tracks.video ?? [])
-    await this.subscribeReplacedTracks(this.replaceAllTracks(video, tracks.audio ?? [], 'Tracks given'))
+    await this.subscribeReplacedTracks(this.replaceAllTracks(video, tracks.audio ?? [], 'given'))
   }
 
-  private replaceAllTracks(video: MediaCatalogTrack[], audio: MediaCatalogTrack[], source: string): boolean {
+  private replaceAllTracks(
+    video: MediaCatalogTrack[],
+    audio: MediaCatalogTrack[],
+    source: 'catalog' | 'given'
+  ): boolean {
     this.timeline.applyCatalogTracks([...video, ...audio])
     const videoChanged = this.replaceTracks('video', video)
     const audioChanged = this.replaceTracks('audio', audio)
-    this.catalogStatus = { text: `${source}: ${video.length} video / ${audio.length} audio`, state: 'ok' }
+    this.catalogStatus = playerStatus({
+      key: 'tracksLoaded',
+      source,
+      videoTracks: video.length,
+      audioTracks: audio.length
+    })
     this.changed()
     return videoChanged || audioChanged
   }
@@ -1342,19 +1378,19 @@ export class LivePlayer {
     if (kind === 'video') {
       this.stallWatch.clear()
     }
-    const playbackText = publisherEndedText(kind, done)
-    this.playbackStatus = { text: playbackText, state: 'idle' }
+    const ended = publisherEnded(kind, done)
+    this.playbackStatus = playerStatus(ended)
     this.changed()
     if (leading && this.givenTracks) {
-      void this.publisherLeft(playbackText)
+      void this.publisherLeft(ended)
     }
   }
 
   private notePlaying(trackName: string): void {
-    const text = `Playing ${trackName}`
-    const statusChanged = !this.review && this.playbackStatus.text !== text
+    const status = this.playbackStatus
+    const statusChanged = !this.review && !(status.key === 'playing' && status.trackName === trackName)
     if (statusChanged) {
-      this.playbackStatus = { text, state: 'ok' }
+      this.playbackStatus = playerStatus({ key: 'playing', trackName })
     }
     const now = performance.now()
     if (!statusChanged && now - this.progressNotifiedAt < PROGRESS_NOTIFY_INTERVAL_MS) {
@@ -1487,7 +1523,7 @@ export class LivePlayer {
     }
     const config = this.reviewVideoConfig()
     if (!config) {
-      this.setRewindStatus('Rewind unavailable: the video track has no codec', 'error')
+      this.setRewindStatus({ key: 'rewindUnavailable', reason: 'noVideoCodec' })
       return false
     }
     return this.locReview.play(
@@ -1504,7 +1540,7 @@ export class LivePlayer {
     if (this.cmafReview.needsOpen) {
       const video = this.cmafSourceOf(this.playedTrack('video'))
       if (!video) {
-        this.setRewindStatus('Rewind unavailable: the CMAF track has no init segment', 'error')
+        this.setRewindStatus({ key: 'rewindUnavailable', reason: 'noInitSegment' })
         return false
       }
       const origin = session.originMicros
@@ -1586,10 +1622,12 @@ export class LivePlayer {
     if (!review) {
       return
     }
-    const offset = this.locReview.playout.syncOffsetMs()
-    const sync = offset === undefined ? '' : ` · A/V ${formatSyncOffset(offset)}`
-    const position = this.timeline.live ? `Rewound ${review.behindSeconds.toFixed(1)}s` : 'VOD'
-    this.setRewindStatus(`${position}${sync}`, 'review')
+    const syncOffsetMs = this.locReview.playout.syncOffsetMs()
+    this.setRewindStatus(
+      this.timeline.live
+        ? { key: 'rewound', behindSeconds: review.behindSeconds, syncOffsetMs }
+        : { key: 'vod', syncOffsetMs }
+    )
   }
 
   /// Stops once the last frame is due, paused like a media element that has
@@ -1607,7 +1645,7 @@ export class LivePlayer {
     }
     session.playheadMicros = throughMicros ?? session.playheadMicros
     this.ended = true
-    this.playbackStatus = { text: 'Ended', state: 'idle' }
+    this.playbackStatus = playerStatus({ key: 'ended' })
     this.applyPaused(true)
   }
 
@@ -1687,9 +1725,64 @@ export class LivePlayer {
   }
 }
 
-function publisherEndedText(trackName: string, done: PublishDone): string {
-  const reason = done.reason ? `: ${done.reason}` : ''
-  return `Publisher ended the ${trackName} track${reason}`
+function publisherEnded(trackName: string, done: PublishDone): PlayerStatusDetail {
+  return { key: 'publisherEnded', trackName, reason: done.reason }
+}
+
+function playerStatus(detail: PlayerStatusDetail): PlayerStatus {
+  return { ...detail, ...playerStatusWording(detail) }
+}
+
+function playerStatusWording(detail: PlayerStatusDetail): { text: string; state: StatusState } {
+  switch (detail.key) {
+    case 'catalogNotLoaded':
+      return { text: 'Catalog not loaded yet', state: 'idle' }
+    case 'waitingForPublisher':
+      return {
+        text: detail.returning ? 'Waiting for the publisher to return' : 'Waiting for the publisher',
+        state: 'idle'
+      }
+    case 'catalogError':
+      return { text: `Catalog error: ${detail.message}`, state: 'error' }
+    case 'tracksLoaded': {
+      const source = detail.source === 'catalog' ? 'Catalog loaded' : 'Tracks given'
+      return { text: `${source}: ${detail.videoTracks} video / ${detail.audioTracks} audio`, state: 'ok' }
+    }
+    case 'playbackIdle':
+      return { text: 'Playback idle', state: 'idle' }
+    case 'playing':
+      return { text: `Playing ${detail.trackName}`, state: 'ok' }
+    case 'reviewing':
+      return { text: 'Reviewing', state: 'review' }
+    case 'outOfRange':
+      return { text: 'Out of range', state: 'idle' }
+    case 'ended':
+      return { text: 'Ended', state: 'idle' }
+    case 'publisherEnded': {
+      const reason = detail.reason ? `: ${detail.reason}` : ''
+      return { text: `Publisher ended the ${detail.trackName} track${reason}`, state: 'idle' }
+    }
+    case 'live':
+      return { text: 'Live', state: 'ok' }
+    case 'rewound':
+      return { text: `Rewound ${detail.behindSeconds.toFixed(1)}s${syncSuffix(detail.syncOffsetMs)}`, state: 'review' }
+    case 'vod':
+      return { text: `VOD${syncSuffix(detail.syncOffsetMs)}`, state: 'review' }
+    case 'rewindUnavailable':
+      return { text: `Rewind unavailable: ${REWIND_UNAVAILABLE_TEXT[detail.reason]}`, state: 'error' }
+    case 'rewindFailed':
+      return { text: `Rewind failed: ${detail.message}`, state: 'error' }
+  }
+}
+
+const REWIND_UNAVAILABLE_TEXT = {
+  nothingBuffered: 'nothing buffered yet',
+  noVideoCodec: 'the video track has no codec',
+  noInitSegment: 'the CMAF track has no init segment'
+} as const
+
+function syncSuffix(offsetMs: number | undefined): string {
+  return offsetMs === undefined ? '' : ` · A/V ${formatSyncOffset(offsetMs)}`
 }
 
 /// The bridge lists a CMAF sibling next to every LOC track; the WebCodecs

@@ -628,9 +628,55 @@ export class PlayerControls {
 }
 
 // @public (undocumented)
-export type PlayerStatus = {
+export type PlayerStatus = PlayerStatusDetail & {
     text: string;
     state: StatusState;
+};
+
+// @public (undocumented)
+export type PlayerStatusDetail = {
+    key: 'catalogNotLoaded';
+} | {
+    key: 'waitingForPublisher';
+    returning: boolean;
+} | {
+    key: 'catalogError';
+    message: string;
+} | {
+    key: 'tracksLoaded';
+    source: 'catalog' | 'given';
+    videoTracks: number;
+    audioTracks: number;
+} | {
+    key: 'playbackIdle';
+} | {
+    key: 'playing';
+    trackName: string;
+} | {
+    key: 'reviewing';
+} | {
+    key: 'outOfRange';
+} | {
+    key: 'ended';
+} | {
+    key: 'publisherEnded';
+    trackName: string;
+    reason: string;
+} | {
+    key: 'live';
+} | {
+    key: 'rewound';
+    behindSeconds: number;
+    syncOffsetMs: number | undefined;
+} | {
+    key: 'vod';
+    syncOffsetMs: number | undefined;
+} | {
+    key: 'rewindUnavailable';
+    reason: 'nothingBuffered' | 'noVideoCodec' | 'noInitSegment';
+} | {
+    key: 'rewindFailed';
+    message: string;
 };
 
 // @public (undocumented)
