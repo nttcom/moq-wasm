@@ -48,6 +48,10 @@ export class LocReview {
     originMicros: number,
     isCurrent: () => boolean
   ): Promise<boolean> {
+    if (frames.length === 0) {
+      // No frame at the position will be shown to release a held clock.
+      this.playout.releaseClock()
+    }
     if (audioConfig) {
       this.playout.decodeAudio(audio, audioConfig)
     }
