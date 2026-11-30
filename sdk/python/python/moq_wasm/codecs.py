@@ -156,9 +156,7 @@ class _PcmResampler:
         """The rest of the stream: what the resampler holds, then silence up to the input's
         duration. The next call starts a new stream."""
         pcm = self._drain()
-        missing = round(self._samples_in) - self._samples_out
-        if missing > 0:
-            pcm += bytes(missing * self._channels * 2)
+        pcm += bytes(self.held_samples * self._channels * 2)
         self.reset()
         return pcm
 
