@@ -11,6 +11,7 @@ import { element, getErrorMessage, parseTrackNamespace } from '../../utils/page'
 import { setUpTabs } from '../../utils/tabs'
 import 'moq-wasm/media/player.css'
 import 'moq-wasm/media/controls.css'
+import { t } from '../../utils/i18n'
 
 type CommandKind = 'absolute' | 'relative' | 'continuous' | 'stop' | 'center'
 
@@ -39,10 +40,10 @@ const COMMANDS: Array<{ type: CommandKind; label: string; disabled?: FieldKey[] 
 ]
 
 const FIELD_LABELS: Record<FieldKey, string> = {
-  pan: 'パン',
-  tilt: 'チルト',
-  zoom: 'ズーム',
-  speed: '速度'
+  pan: t('パン', 'Pan'),
+  tilt: t('チルト', 'Tilt'),
+  zoom: t('ズーム', 'Zoom'),
+  speed: t('速度', 'Speed')
 }
 
 const DEFAULT_VALUES: Record<FieldKey, number> = {
@@ -57,7 +58,7 @@ let relayUrl = relayUrlFromQuery() ?? LOAD_BALANCED_RELAY_PRESET.value
 const stage = element<HTMLElementTagNameMap['moq-player']>('stage')
 stage.addEventListener('statechange', renderPlayer)
 stage.addEventListener('liveframe', renderVideoStats)
-stage.addEventListener('error', () => updateStatus('status', '再生に失敗しました', false))
+stage.addEventListener('error', () => updateStatus('status', t('再生に失敗しました', 'playback failed'), false))
 startPageTelemetry('onvif', () => relayUrl)
 let commandWriter: TrackWriter | undefined
 // Commands go out one at a time so a Stop never overtakes the move it ends.
@@ -119,21 +120,21 @@ function enqueueCommand(payload: CommandPayload): void {
     .then(() => sendPayload(payload))
     .catch((err) => {
       console.error(err)
-      updateStatus('status', 'コマンド送信に失敗しました', false)
+      updateStatus('status', t('コマンド送信に失敗しました', 'command send failed'), false)
     })
 }
 
 async function sendPayload(payload: CommandPayload): Promise<void> {
   if (!commandWriter) {
-    updateStatus('status', '未接続', false)
+    updateStatus('status', t('未接続', 'not connected'), false)
     return
   }
   const bytes = new TextEncoder().encode(JSON.stringify(payload))
   if ((await commandWriter.writeGroup(bytes)) === undefined) {
-    updateStatus('command-state', 'カメラを購読していません', false)
+    updateStatus('command-state', t('カメラを購読していません', 'camera not subscribed'), false)
     return
   }
-  updateStatus('status', `${payload.type} を送信しました`, true)
+  updateStatus('status', t(`${payload.type} を送信しました`, `sent ${payload.type}`), true)
 }
 
 function sendCommand(command: CommandKind, row: HTMLElement): void {
@@ -168,7 +169,7 @@ function buildCommandUI(): void {
 
     const button = document.createElement('button')
     button.type = 'button'
-    button.append(icon('send'), '送信')
+    button.append(icon('send'), t('送信', 'Send'))
     button.addEventListener('click', () => sendCommand(command.type, row))
 
     header.append(title, button)
@@ -245,7 +246,7 @@ async function connect(): Promise<void> {
   const commandTrack = inputValue('command-track')
 
   if (!publishNamespace.length || !subscribeNamespace.length) {
-    showConnectError('詳細設定で namespace を設定してください。')
+    showConnectError(t('詳細設定で namespace を設定してください。', 'Set the namespaces in Advanced settings.'))
     return
   }
 
@@ -254,7 +255,9 @@ async function connect(): Promise<void> {
   session = connected
   void connected.closed.then(() => {
     if (session === connected) {
-      void disconnect().then(() => showConnectError('Relay が接続を閉じました。'))
+      void disconnect().then(() =>
+        showConnectError(t('Relay が接続を閉じました。', 'The relay closed the connection.'))
+      )
     }
   })
   await connected.announce(publishNamespace)
@@ -265,14 +268,14 @@ async function connect(): Promise<void> {
   void followCameraSubscriptions(writer)
   element('live-relay').textContent = url
   showLiveView(true)
-  updateStatus('status', '接続中', true)
+  updateStatus('status', t('接続中', 'connected'), true)
   stage.setAttribute('namespace', subscribeNamespace.join('/'))
   stage.session = connected
 }
 
 async function followCameraSubscriptions(writer: TrackWriter): Promise<void> {
   while (await writer.nextSubscriber()) {
-    if (commandWriter === writer) updateStatus('command-state', '準備完了', true)
+    if (commandWriter === writer) updateStatus('command-state', t('準備完了', 'ready'), true)
   }
 }
 
@@ -287,7 +290,7 @@ async function disconnect(): Promise<void> {
   commandWriter = undefined
   closing?.close()
   element<HTMLFieldSetElement>('ptz-controls').disabled = true
-  updateStatus('command-state', 'カメラを待機中', false)
+  updateStatus('command-state', t('カメラを待機中', 'waiting for camera'), false)
   showLiveView(false)
   showConnectError(null)
 }
@@ -296,20 +299,20 @@ const connectButton = element<HTMLButtonElement>('connect-btn')
 const connectLabel = element('connect-label')
 connectButton.addEventListener('click', async () => {
   connectButton.disabled = true
-  connectLabel.textContent = '接続中…'
+  connectLabel.textContent = t('接続中…', 'Connecting…')
   try {
     await connect()
   } catch (err) {
     console.error(err)
     if (element<HTMLElement>('live-view').hidden) {
       await disconnect().catch(console.error)
-      showConnectError(`接続に失敗しました: ${getErrorMessage(err)}`)
+      showConnectError(t(`接続に失敗しました: ${getErrorMessage(err)}`, `Connection failed: ${getErrorMessage(err)}`))
     } else {
-      updateStatus('status', '再生に失敗しました', false)
+      updateStatus('status', t('再生に失敗しました', 'playback failed'), false)
     }
   } finally {
     connectButton.disabled = false
-    connectLabel.textContent = '接続'
+    connectLabel.textContent = t('接続', 'Connect')
   }
 })
 

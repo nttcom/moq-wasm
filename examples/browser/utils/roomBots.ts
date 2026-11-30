@@ -4,6 +4,7 @@
 import { temporaryAppToken, temporaryAppsUrl } from './access'
 import { icon } from './icon'
 import { getErrorMessage } from './page'
+import { t } from './i18n'
 
 export type BotState = 'starting' | 'running' | 'stopping' | 'finished' | 'failed'
 
@@ -70,9 +71,9 @@ async function answer<T>(response: Response): Promise<T> {
 type BotPresence = 'absent' | 'starting' | 'present'
 
 const BOT_BUTTON_LABELS: Record<BotPresence, string> = {
-  absent: 'bot を参加させる',
-  starting: 'bot 起動中…',
-  present: 'bot 参加中'
+  absent: t('bot を参加させる', 'Add bot'),
+  starting: t('bot 起動中…', 'Starting bot…'),
+  present: t('bot 参加中', 'Bot joined')
 }
 
 /// The button that starts the room's bot of `type` for the page of a temporary app. It can be pressed
@@ -127,8 +128,8 @@ export class RoomBotButton {
       if (!(error instanceof BotsError && error.status === 409)) {
         this.notice.textContent =
           error instanceof BotsError && error.status === 503
-            ? '空いているボットがありません'
-            : `ボットを起動できません: ${getErrorMessage(error)}`
+            ? t('空いているボットがありません', 'No bot is available')
+            : t(`ボットを起動できません: ${getErrorMessage(error)}`, `Could not start a bot: ${getErrorMessage(error)}`)
         this.notice.style.display = ''
       }
       this.render()

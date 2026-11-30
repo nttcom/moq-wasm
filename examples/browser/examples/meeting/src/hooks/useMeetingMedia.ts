@@ -9,6 +9,7 @@ import {
 import type { CaptureSettingsState } from '../types/captureConstraints'
 import { E2E_CAMERA_SETTINGS, INITIAL_CAMERA_ENCODING_SETTINGS } from '../media/meetingCatalog'
 import { DominantSpeaker } from '../media/dominantSpeaker'
+import { t } from '../../../../utils/i18n'
 
 const SPEAKER_UPDATE_INTERVAL_MS = 250
 const NOTICE_DURATION_MS = 4000
@@ -134,9 +135,9 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       onPublishError: (message) => setNotice(message),
       onMicrophoneSwitched: (track) => {
         setSelectedAudioDeviceId(track.getSettings().deviceId ?? null)
-        setNotice(`マイク: ${track.label}`)
+        setNotice(t(`マイク: ${track.label}`, `Microphone: ${track.label}`))
       },
-      onMicrophoneLost: () => setNotice('マイクを使用できません')
+      onMicrophoneLost: () => setNotice(t('マイクを使用できません', 'Microphone unavailable'))
     })
     const dominantSpeaker = new DominantSpeaker()
     players.setHandlers({

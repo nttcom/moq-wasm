@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CameraId } from '../types/monitoring'
 import { PreviewCamera } from './PreviewCamera'
+import { t } from '../../../../utils/i18n'
 
 const PAGE_SIZE = 4
 
@@ -36,7 +37,7 @@ export function PreviewStrip({ cameraIds, stageId, hostOf, onSelect }: Props) {
 
   return (
     <div className="flex w-full flex-col gap-2.5 rounded-xl border border-line bg-surface p-3 shadow-sm">
-      <p className="text-sm font-semibold text-fg">カメラ</p>
+      <p className="text-sm font-semibold text-fg">{t('カメラ', 'Cameras')}</p>
       {/* Under the stage: two thumbnails a row on a phone, four from sm. Beside it from lg: one column. */}
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-1">
         {visible.map((id) => (
@@ -55,7 +56,9 @@ export function PreviewStrip({ cameraIds, stageId, hostOf, onSelect }: Props) {
           ))}
       </div>
       {cameraIds.length === 0 && (
-        <p className="rounded-md border border-dashed border-line-strong py-6 text-center text-xs text-faint">なし</p>
+        <p className="rounded-md border border-dashed border-line-strong py-6 text-center text-xs text-faint">
+          {t('なし', 'None')}
+        </p>
       )}
       {pageCount > 1 && (
         <div className="flex items-center justify-between text-xs text-muted">

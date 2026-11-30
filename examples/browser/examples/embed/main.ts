@@ -4,6 +4,7 @@ import 'moq-wasm/media/controls.css'
 import { connectOptions } from '../../utils/access'
 import { element, getErrorMessage, initializeMediaExamplePage, setStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { t } from '../../utils/i18n'
 
 const url = element<HTMLInputElement>('url')
 const namespace = element<HTMLInputElement>('namespace')
@@ -17,15 +18,22 @@ showSnippet()
 element<HTMLButtonElement>('playBtn').addEventListener('click', () => {
   player.setAttribute('src', url.value.trim())
   player.setAttribute('namespace', namespace.value.trim())
-  setStatus('status', `再生中: ${namespace.value.trim()}`, 'ok')
+  setStatus('status', t(`再生中: ${namespace.value.trim()}`, `Playing: ${namespace.value.trim()}`), 'ok')
   showSnippet()
 })
 element<HTMLButtonElement>('stopBtn').addEventListener('click', () => {
   player.removeAttribute('src')
-  setStatus('status', '未接続', 'idle')
+  setStatus('status', t('未接続', 'Not connected'), 'idle')
 })
 player.addEventListener('error', (event) => {
-  setStatus('status', `失敗: ${getErrorMessage((event as ErrorEvent).error)}`, 'error')
+  setStatus(
+    'status',
+    t(
+      `失敗: ${getErrorMessage((event as ErrorEvent).error)}`,
+      `Failed: ${getErrorMessage((event as ErrorEvent).error)}`
+    ),
+    'error'
+  )
 })
 
 function showSnippet(): void {

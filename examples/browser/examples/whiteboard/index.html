@@ -17,40 +17,60 @@
         </div>
         <div class="connection-room">
           <div class="room-row">
-            <span class="status-label">ルーム</span>
+            <span class="status-label" data-en="Room">ルーム</span>
             <code id="room"></code>
           </div>
           <div class="button-row">
-            <button type="button" id="joinBtn" data-testid="whiteboard-join-button">
+            <button type="button" id="joinBtn" data-testid="whiteboard-join-button" data-en="Join">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>参加
             </button>
-            <button type="button" id="leaveBtn" data-testid="whiteboard-leave-button" disabled>
+            <button type="button" id="leaveBtn" data-testid="whiteboard-leave-button" disabled data-en="Leave">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-out" /></svg>退出
             </button>
           </div>
-          <p class="hint" id="status" data-testid="whiteboard-status">未接続</p>
+          <p class="hint" id="status" data-testid="whiteboard-status" data-en="Not connected">未接続</p>
           <ul id="participants" class="participants" data-testid="whiteboard-participants"></ul>
         </div>
       </section>
 
       <section class="card board-card">
-        <div class="toolbar" role="group" aria-label="描画ツール">
+        <div class="toolbar" role="group" aria-label="描画ツール" data-en-aria-label="Drawing tools">
           <div class="tool-group">
-            <button type="button" data-tool="pen" aria-pressed="true">
+            <button type="button" data-tool="pen" aria-pressed="true" data-en="Pen">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-pencil" /></svg>ペン
             </button>
-            <button type="button" data-tool="eraser" aria-pressed="false" data-testid="whiteboard-eraser-button">
+            <button
+              type="button"
+              data-tool="eraser"
+              aria-pressed="false"
+              data-testid="whiteboard-eraser-button"
+              data-en="Eraser"
+            >
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-eraser" /></svg>消しゴム
             </button>
           </div>
           <span class="toolbar-divider" aria-hidden="true"></span>
-          <label class="inline-field">色<input type="color" id="color" value="#0f766e" /></label>
-          <label class="inline-field">太さ<input type="range" id="width" min="1" max="24" value="4" /></label>
+          <label class="inline-field" data-en="Color">色<input type="color" id="color" value="#0f766e" /></label>
+          <label class="inline-field" data-en="Width"
+            >太さ<input type="range" id="width" min="1" max="24" value="4"
+          /></label>
           <span class="toolbar-divider" aria-hidden="true"></span>
-          <button type="button" id="clearBtn" class="danger" data-testid="whiteboard-clear-button" disabled>
+          <button
+            type="button"
+            id="clearBtn"
+            class="danger"
+            data-testid="whiteboard-clear-button"
+            disabled
+            data-en="Clear all"
+          >
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-trash" /></svg>全消去
           </button>
-          <span class="hint stroke-count" id="strokeCount" data-testid="whiteboard-stroke-count" data-count="0"
+          <span
+            class="hint stroke-count"
+            id="strokeCount"
+            data-testid="whiteboard-stroke-count"
+            data-count="0"
+            data-en="0 strokes"
             >0 ストローク</span
           >
         </div>

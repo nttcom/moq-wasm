@@ -7,6 +7,7 @@ import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { randomName } from '../../utils/randomName'
 import { urlFromQuery } from '../../utils/serviceUrl'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { t } from '../../utils/i18n'
 
 const DEFAULT_APP_SERVER_URL = 'http://127.0.0.1:8097'
 const AUDIO_STATS_MS = 1_000
@@ -15,10 +16,10 @@ type Incoming = { call_id: string; from: string; to: string }
 type Joined = { session: MoqSession; namespace: string[] }
 
 const STATE_LABELS: Record<PhoneCallState, string> = {
-  dialing: '発信中',
-  ringing: '呼び出し中',
-  answered: '通話中',
-  ended: '終了'
+  dialing: t('発信中', 'Dialing'),
+  ringing: t('呼び出し中', 'Ringing'),
+  answered: t('通話中', 'In call'),
+  ended: t('終了', 'Ended')
 }
 
 const urlInput = element<HTMLInputElement>('url')
@@ -89,16 +90,16 @@ function resumeAudio(): AudioContext {
 async function join(): Promise<void> {
   resumeAudio()
   joinButton.disabled = true
-  setStatus('接続しています')
+  setStatus(t('接続しています', 'Connecting'))
   try {
     const { token, namespace } = (await appServer<{ token: string; namespace: string[] }>('/token', { room: ROOM }))!
     const session = await MoqSession.connect(urlInput.value.trim(), { token, versions: offeredVersions() })
     joined = { session, namespace }
-    setStatus('接続中')
+    setStatus(t('接続中', 'Connected'))
     callButton.disabled = false
     void waitForCalls()
   } catch (error) {
-    setStatus(`接続できません: ${getErrorMessage(error)}`)
+    setStatus(t(`接続できません: ${getErrorMessage(error)}`, `Could not connect: ${getErrorMessage(error)}`))
     joinButton.disabled = false
   }
 }
@@ -139,7 +140,7 @@ async function waitForCalls(): Promise<void> {
         incomingBox.hidden = false
       }
     } catch (error) {
-      setStatus(`着信を待てません: ${getErrorMessage(error)}`)
+      setStatus(t(`着信を待てません: ${getErrorMessage(error)}`, `Could not wait for calls: ${getErrorMessage(error)}`))
       await new Promise((resolve) => setTimeout(resolve, 2_000))
     }
   }
@@ -200,5 +201,5 @@ function showState(state: PhoneCallState, reason: string | undefined): void {
 function showAudio(): void {
   const kbps = [...(call?.phone.sources.values() ?? [])].reduce((sum, view) => sum + view.stats().receivedKbps.audio, 0)
   audioText.dataset.kbps = kbps.toFixed(0)
-  audioText.textContent = `電話の音声 ${kbps.toFixed(0)} kbps`
+  audioText.textContent = t(`電話の音声 ${kbps.toFixed(0)} kbps`, `Phone audio ${kbps.toFixed(0)} kbps`)
 }

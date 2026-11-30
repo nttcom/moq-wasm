@@ -1,13 +1,17 @@
-/// The bar at the top of every example: the way back to the list, where the page sits, and the access chip.
+/// The bar at the top of every example: the way back to the list, where the page sits, the language
+/// switch, and the access chip.
 ///
 /// The page names itself with `<body data-title>` (else its `<title>`), names the page above it with
 /// `data-parent-title` and `data-parent-href`, and asks for a full-width bar with `data-shell="wide"`.
+/// An English page swaps those names with `data-en-*` (utils/i18n.ts).
 /// It links utils/theme.css itself, so the colors apply before this module runs.
 ///
 /// The bar is drawn at once; the access chip follows once utils/access.ts has resolved the page's
 /// token, which may wait for the token mint.
 
 import { withPageQuery } from './pageQuery'
+import { t } from './i18n'
+import { createLangSwitch } from './langSwitch'
 
 const shell = document.createElement('header')
 shell.className = 'app-shell'
@@ -25,9 +29,9 @@ brand.innerHTML = `<span class="app-logo"><svg aria-hidden="true"><use href="${i
 
 const breadcrumb = document.createElement('nav')
 breadcrumb.className = 'app-breadcrumb'
-breadcrumb.setAttribute('aria-label', 'パンくずリスト')
+breadcrumb.setAttribute('aria-label', t('パンくずリスト', 'Breadcrumb'))
 const trail = document.createElement('ol')
-trail.append(crumb('サンプル一覧', home))
+trail.append(crumb(t('サンプル一覧', 'Examples'), home))
 const { parentTitle, parentHref } = document.body.dataset
 if (parentTitle && parentHref) {
   trail.append(crumb(parentTitle, withPageQuery(parentHref)))
@@ -37,6 +41,7 @@ breadcrumb.append(trail)
 
 const end = document.createElement('div')
 end.className = 'app-shell-end'
+end.append(createLangSwitch())
 
 inner.append(brand, breadcrumb, end)
 shell.append(inner)

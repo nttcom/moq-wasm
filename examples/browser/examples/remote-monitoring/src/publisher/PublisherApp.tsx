@@ -10,13 +10,14 @@ import { Button } from '../../../../lib/ui/button'
 import { Input } from '../../../../lib/ui/input'
 import { Label } from '../../../../lib/ui/label'
 import { pageHref, useUrlSync } from '../hooks/useUrlSync'
+import { t } from '../../../../utils/i18n'
 
 type Status = 'idle' | 'connecting' | 'starting' | 'live' | 'error'
 
 const SOURCE_LABELS: Record<VideoSourceType, string> = {
-  synthetic: '合成',
-  camera: 'カメラ',
-  file: 'ファイル'
+  synthetic: t('合成', 'Synthetic'),
+  camera: t('カメラ', 'Camera'),
+  file: t('ファイル', 'File')
 }
 
 interface Props {
@@ -76,7 +77,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
       if (videoRef.current) videoRef.current.srcObject = stream
       setStatus('live')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '配信を開始できませんでした')
+      setError(e instanceof Error ? e.message : t('配信を開始できませんでした', 'Start failed'))
       session.disconnect()
       sessionRef.current = null
       setStatus('error')
@@ -92,7 +93,9 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
             <Webcam className="h-[18px] w-[18px]" />
           </span>
           <div>
-            <h1 className="text-lg font-bold leading-tight tracking-tight">カメラを配信する</h1>
+            <h1 className="text-lg font-bold leading-tight tracking-tight">
+              {t('カメラを配信する', 'Publish a camera')}
+            </h1>
           </div>
           {isIdle && (
             <a
@@ -100,7 +103,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
               className="ml-2 inline-flex items-center gap-1 text-sm font-medium text-accent hover:text-accent-hover"
             >
               <ArrowLeft className="h-4 w-4" />
-              Monitor に戻る
+              {t('Monitor に戻る', 'Back to Monitor')}
             </a>
           )}
         </div>
@@ -108,19 +111,19 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
           {isIdle && (
             <Button onClick={handleStart} disabled={!canStart}>
               <Radio className="h-4 w-4" />
-              配信開始
+              {t('配信開始', 'Start publishing')}
             </Button>
           )}
           {status === 'connecting' && (
             <Button disabled variant="outline">
               <Loader2 className="h-4 w-4 animate-spin" />
-              接続中…
+              {t('接続中…', 'Connecting…')}
             </Button>
           )}
           {status === 'starting' && (
             <Button disabled variant="outline">
               <Loader2 className="h-4 w-4 animate-spin" />
-              起動中…
+              {t('起動中…', 'Starting…')}
             </Button>
           )}
           {status === 'live' && (
@@ -137,7 +140,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
         <div className="space-y-4 rounded-xl border border-line bg-surface p-4 shadow-sm">
           <div className="grid items-start gap-3 md:grid-cols-[1fr_1fr_2fr]">
             <div className="space-y-1">
-              <Label className="text-xs text-muted">カメラ名</Label>
+              <Label className="text-xs text-muted">{t('カメラ名', 'Camera name')}</Label>
               <Input
                 value={camId}
                 onChange={(e) => setCamId(e.target.value.trim())}
@@ -146,7 +149,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted">ロケーション</Label>
+              <Label className="text-xs text-muted">{t('ロケーション', 'Location')}</Label>
               <Input
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
@@ -159,7 +162,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
 
           {/* video source selector */}
           <div className="space-y-2">
-            <Label className="text-xs text-muted">映像ソース</Label>
+            <Label className="text-xs text-muted">{t('映像ソース', 'Video source')}</Label>
             <div className="flex w-fit gap-0.5 rounded-lg border border-line bg-sunken p-0.5">
               {(['synthetic', 'camera', 'file'] as VideoSourceType[]).map((t) => (
                 <button
@@ -185,7 +188,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
                   className="font-mono text-xs"
                   placeholder="/moq-wasm/videos/cam01.mp4"
                 />
-                <Tip note="public/videos/ 以下のパスを指定" end />
+                <Tip note={t('public/videos/ 以下のパスを指定', 'A path under public/videos/')} end />
               </div>
             )}
           </div>
@@ -223,7 +226,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
             </span>
           </div>
           <div className="flex gap-3 text-xs text-muted">
-            <span>映像ソース:</span>
+            <span>{t('映像ソース:', 'Source:')}</span>
             <span className="text-muted">
               {SOURCE_LABELS[sourceType]}
               {sourceType === 'file' ? ` — ${fileUrl}` : ''}

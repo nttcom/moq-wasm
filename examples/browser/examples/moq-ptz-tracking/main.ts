@@ -7,6 +7,7 @@ import { icon } from '../../utils/icon'
 import { element, setStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import 'moq-wasm/media/player.css'
+import { t } from '../../utils/i18n'
 
 // One room per app: ingest-gateway pull publishes the camera at `<room>/onvif/client` and follows the
 // tracker's commands at `<room>/bots/ptz-tracking/command` (examples/python/moq-ptz-tracking).
@@ -85,12 +86,12 @@ setUpSystemOneBotPage({
     sentPrompt = { targets: [] }
   }
 })
-addTargetRow('人')
+addTargetRow(t('人', 'person'))
 targetForm.addEventListener('submit', (event) => {
   event.preventDefault()
   const inputs = [...targetList.querySelectorAll('input')]
   const targets = [...new Set(inputs.map((input) => input.value.trim()).filter((text) => text))]
-  inputs[0].setCustomValidity(targets.length > 0 ? '' : '追従する対象を入力してください')
+  inputs[0].setCustomValidity(targets.length > 0 ? '' : t('追従する対象を入力してください', 'Enter a target to track'))
   if (targetForm.reportValidity()) {
     setTrackingTargets(targets)
   }
@@ -106,13 +107,13 @@ function addTargetRow(value: string): HTMLInputElement {
   input.value = value
   input.maxLength = 100
   input.autocomplete = 'off'
-  input.setAttribute('aria-label', '追従する対象')
+  input.setAttribute('aria-label', t('追従する対象', 'Target to track'))
   input.dataset.testid = 'ptz-tracking-target-input'
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'remove'
-  remove.setAttribute('aria-label', '削除')
-  remove.title = '削除'
+  remove.setAttribute('aria-label', t('削除', 'Remove'))
+  remove.title = t('削除', 'Remove')
   remove.append(icon('trash'))
   remove.dataset.testid = 'ptz-tracking-remove-target-button'
   remove.addEventListener('click', () => {
@@ -135,7 +136,11 @@ function updateTargetRows(): void {
 }
 
 function setTrackerStatus(joined: boolean): void {
-  setStatus('tracker-status', joined ? 'bot 接続済み' : 'bot 未接続', joined ? 'ok' : 'idle')
+  setStatus(
+    'tracker-status',
+    joined ? t('bot 接続済み', 'Bot connected') : t('bot 未接続', 'Bot not connected'),
+    joined ? 'ok' : 'idle'
+  )
   showRecord(undefined)
 }
 
@@ -181,18 +186,25 @@ type TrackerRecord = {
 function showRecord(record: TrackerRecord | undefined): void {
   const boxes = record && record.boxes !== 'not visible' ? record.boxes : []
   positionLabel.dataset.position = !record ? 'pending' : boxes.length === 0 ? 'unknown' : 'answer'
-  positionLabel.textContent = !record ? pendingText() : boxes.length === 0 ? '見つかりません' : countText(boxes)
+  positionLabel.textContent = !record
+    ? pendingText()
+    : boxes.length === 0
+      ? t('見つかりません', 'Not found')
+      : countText(boxes)
   drawTargetBoxes(boxes)
   moveLabel.textContent =
     record && (record.panSeconds !== 0 || record.tiltSeconds !== 0)
-      ? `パン ${formatSeconds(record.panSeconds)}・チルト ${formatSeconds(record.tiltSeconds)}`
+      ? t(
+          `パン ${formatSeconds(record.panSeconds)}・チルト ${formatSeconds(record.tiltSeconds)}`,
+          `Pan ${formatSeconds(record.panSeconds)}, tilt ${formatSeconds(record.tiltSeconds)}`
+        )
       : ''
 }
 
 function countText(boxes: TargetBox[]): string {
   return sentPrompt.targets
     .map((target, index) => `${target} ${boxes.filter(([found]) => found === index).length}`)
-    .join('・')
+    .join(t('・', ', '))
 }
 
 function drawTargetBoxes(boxes: TargetBox[]): void {
@@ -205,9 +217,11 @@ function drawTargetBoxes(boxes: TargetBox[]): void {
 
 function pendingText(): string {
   if (trackingTargets.length === 0) {
-    return '停止中'
+    return t('停止中', 'Stopped')
   }
-  return sentPrompt.targets.length === 0 ? '映像を待っています' : '判定待ち'
+  return sentPrompt.targets.length === 0
+    ? t('映像を待っています', 'Waiting for video')
+    : t('判定待ち', 'Waiting for a verdict')
 }
 
 function renderViewerDelay(): void {
@@ -224,5 +238,5 @@ function renderViewerDelay(): void {
 }
 
 function formatSeconds(seconds: number): string {
-  return `${seconds > 0 ? '+' : ''}${seconds.toFixed(2)} 秒`
+  return `${seconds > 0 ? '+' : ''}${seconds.toFixed(2)} ${t('秒', 's')}`
 }

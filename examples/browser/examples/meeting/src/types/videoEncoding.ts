@@ -1,3 +1,4 @@
+import { t } from '../../../../utils/i18n'
 export type VideoResolutionOption = {
   id: string
   label: string
@@ -37,8 +38,8 @@ export const VIDEO_RESOLUTION_OPTIONS: VideoResolutionOption[] = [
 ]
 
 export const VIDEO_HARDWARE_ACCELERATION_OPTIONS: VideoHardwareAccelerationOption[] = [
-  { id: 'prefer-hardware', label: 'ハードウェア優先', value: 'prefer-hardware' },
-  { id: 'prefer-software', label: 'ソフトウェア優先', value: 'prefer-software' }
+  { id: 'prefer-hardware', label: t('ハードウェア優先', 'Prefer hardware'), value: 'prefer-hardware' },
+  { id: 'prefer-software', label: t('ソフトウェア優先', 'Prefer software'), value: 'prefer-software' }
 ]
 
 export const DEFAULT_VIDEO_ENCODING_SETTINGS: VideoEncodingSettings = {

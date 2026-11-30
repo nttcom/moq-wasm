@@ -1,9 +1,10 @@
 import type { MediaCatalogTrack } from 'moq-wasm/media'
+import { t } from '../../../utils/i18n'
 
 export const ORIGINAL_LANGUAGE = 'ja'
 
 const LANGUAGE_LABELS: Record<string, string> = {
-  ja: '日本語（原音声）',
+  ja: t('日本語（原音声）', '日本語 (original)'),
   en: 'English',
   es: 'Español',
   de: 'Deutsch',

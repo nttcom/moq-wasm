@@ -14,8 +14,10 @@
       <div id="app">
         <details class="card setup-toggle">
           <summary>
-            <h2>配信の開始方法</h2>
+            <h2 data-en="How to start a stream">配信の開始方法</h2>
             <span
+              data-en-aria-label="Run each command in its own terminal (H.264 / AAC)"
+              data-en-data-tip="Run each command in its own terminal (H.264 / AAC)"
               class="tip"
               tabindex="0"
               role="img"
@@ -28,8 +30,9 @@
             <details class="setup-panel setup-toggle">
               <summary>
                 <h3 class="setup-flow">
-                  <span class="setup-node setup-node-local"
+                  <span data-en="MP4 file" class="setup-node setup-node-local"
                     ><svg aria-hidden="true"><use href="/icons.svg#icon-clapperboard" /></svg>MP4 ファイル<small
+                      data-en="Browser"
                       >ブラウザ</small
                     ></span
                   >
@@ -43,12 +46,14 @@
               </summary>
               <ol class="setup-steps">
                 <li>
-                  <h4>MP4 を配信</h4>
-                  <p class="hint">右の MP4 Publish でファイルを選択し Publish</p>
+                  <h4 data-en="Publish an MP4">MP4 を配信</h4>
+                  <p data-en="Pick a file in MP4 Publish on the right and Publish" class="hint">
+                    右の MP4 Publish でファイルを選択し Publish
+                  </p>
                 </li>
                 <li>
-                  <h4>視聴</h4>
-                  <p class="hint">同じ Relay・namespace で視聴</p>
+                  <h4 data-en="Watch">視聴</h4>
+                  <p data-en="Watch with the same Relay and namespace" class="hint">同じ Relay・namespace で視聴</p>
                 </li>
               </ol>
             </details>
@@ -76,7 +81,7 @@
               </summary>
               <ol class="setup-steps">
                 <li>
-                  <h4>配信開始（ffmpeg / OBS）</h4>
+                  <h4 data-en="Start streaming (ffmpeg / OBS)">配信開始（ffmpeg / OBS）</h4>
                   <div class="setup-choice">
                     <h5>A. ffmpeg</h5>
                     <pre><code data-cloud-ingest="ffmpeg">make ffmpeg-srt-bbb-remote</code></pre>
@@ -89,13 +94,13 @@
                       <code data-cloud-ingest="rtmp-server"
                         >rtmp://relay-1.moqt.research.skyway.io:1935/anon/live/test</code
                       >
-                      · キー
+                      · <span data-en="key">キー</span>
                       <code data-cloud-ingest="rtmp-key">stream</code>
                     </p>
                   </div>
                 </li>
                 <li>
-                  <h4>視聴</h4>
+                  <h4 data-en="Watch">視聴</h4>
                   <p class="hint">
                     Relay <code>https://relay-1.moqt.research.skyway.io:443</code> · namespace
                     <code data-cloud-ingest="namespace">anon/live/test</code>
@@ -127,15 +132,15 @@
               </summary>
               <ol class="setup-steps">
                 <li>
-                  <h4>ローカル Ingestion 起動</h4>
+                  <h4 data-en="Start local Ingestion">ローカル Ingestion 起動</h4>
                   <pre><code>make gst-srt-publish GST_MOQT_URL=https://relay-1.moqt.research.skyway.io:443</code></pre>
                 </li>
                 <li>
-                  <h4>配信開始（ffmpeg / OBS）</h4>
+                  <h4 data-en="Start streaming (ffmpeg / OBS)">配信開始（ffmpeg / OBS）</h4>
                   <div class="setup-choice">
                     <h5>A. ffmpeg</h5>
                     <pre><code>make ffmpeg-srt-bbb-local</code></pre>
-                    <p class="hint">テストパターン: <code>make ffmpeg-srt</code></p>
+                    <p data-en="Test pattern: " class="hint">テストパターン: <code>make ffmpeg-srt</code></p>
                   </div>
                   <div class="setup-choice">
                     <h5>B. OBS（SRT URL）</h5>
@@ -143,7 +148,7 @@
                   </div>
                 </li>
                 <li>
-                  <h4>視聴</h4>
+                  <h4 data-en="Watch">視聴</h4>
                   <p class="hint">
                     Relay <code>https://relay-1.moqt.research.skyway.io:443</code> · namespace
                     <code>anon/live/test</code>
@@ -175,19 +180,19 @@
               </summary>
               <ol class="setup-steps">
                 <li>
-                  <h4>ローカル Relay 起動</h4>
+                  <h4 data-en="Start local Relay">ローカル Relay 起動</h4>
                   <pre><code>make relay</code></pre>
                 </li>
                 <li>
-                  <h4>ローカル Ingestion 起動</h4>
+                  <h4 data-en="Start local Ingestion">ローカル Ingestion 起動</h4>
                   <pre><code>make gst-srt-publish GST_MOQT_URL=https://127.0.0.1:4433</code></pre>
                 </li>
                 <li>
-                  <h4>配信開始（ffmpeg / OBS）</h4>
+                  <h4 data-en="Start streaming (ffmpeg / OBS)">配信開始（ffmpeg / OBS）</h4>
                   <div class="setup-choice">
                     <h5>A. ffmpeg</h5>
                     <pre><code>make ffmpeg-srt-bbb-local</code></pre>
-                    <p class="hint">テストパターン: <code>make ffmpeg-srt</code></p>
+                    <p data-en="Test pattern: " class="hint">テストパターン: <code>make ffmpeg-srt</code></p>
                   </div>
                   <div class="setup-choice">
                     <h5>B. OBS（SRT URL）</h5>
@@ -195,7 +200,7 @@
                   </div>
                 </li>
                 <li>
-                  <h4>視聴</h4>
+                  <h4 data-en="Watch">視聴</h4>
                   <pre><code>make browser
 
 make chrome</code></pre>
@@ -209,8 +214,10 @@ make chrome</code></pre>
           <div class="workspace-main">
             <section class="card stack">
               <div class="card-head">
-                <h2>再生</h2>
+                <h2 data-en="Playback">再生</h2>
                 <span
+                  data-en-aria-label="Hover to show the seek bar (←→ ±1 s / ↓↑ ±5 s). The underline marks the playable range. With --transcode, quality switches automatically (pin it with the gear)"
+                  data-en-data-tip="Hover to show the seek bar (←→ ±1 s / ↓↑ ±5 s). The underline marks the playable range. With --transcode, quality switches automatically (pin it with the gear)"
                   class="tip end"
                   id="seek-hint"
                   tabindex="0"
@@ -237,13 +244,19 @@ make chrome</code></pre>
               </div>
               <div class="media-grid">
                 <div class="playback-panel">
-                  <div id="stage" class="viewer-stage player-stage" data-idle="視聴で再生開始">
+                  <div
+                    id="stage"
+                    class="viewer-stage player-stage"
+                    data-idle="視聴で再生開始"
+                    data-en-data-idle="Press Watch to play"
+                  >
                     <div id="delivery-overlay" class="viewer-delivery" data-testid="live-viewer-delivery-overlay">
                       <svg
                         id="delivery-grid"
                         class="viewer-delivery-grid"
                         role="img"
                         aria-label="再生中のフレーム以降に受信した Object"
+                        data-en-aria-label="Received objects from the playing frame onward"
                         data-testid="live-viewer-delivery-grid"
                       ></svg>
                       <svg
@@ -251,16 +264,19 @@ make chrome</code></pre>
                         class="viewer-delivery-grid viewer-delivery-grid-review"
                         role="img"
                         aria-label="巻き戻し FETCH で再生中のフレーム以降に受信した Object"
+                        data-en-aria-label="Received objects of the reviewed FETCH from the playing frame onward"
                         style="display: none"
                         data-testid="live-viewer-delivery-grid-review"
                       ></svg>
                     </div>
                     <button
+                      data-en-title="Show / hide delivery"
                       type="button"
                       id="deliveryToggleBtn"
                       class="viewer-button viewer-delivery-toggle"
                       aria-pressed="true"
                       aria-label="受信状況の表示を切り替え"
+                      data-en-aria-label="Toggle delivery grid"
                       title="受信状況の表示 / 非表示"
                       data-testid="live-viewer-delivery-toggle-button"
                     >
@@ -269,9 +285,11 @@ make chrome</code></pre>
                   </div>
                   <div class="subscribe-streams">
                     <div class="card-title-row">
-                      <h3>
+                      <h3 data-en="Subscribe Streams">
                         受信ストリーム
                         <span
+                          data-en-aria-label="Recent groups of each track as bars (a bar open at its right end is still being received)"
+                          data-en-data-tip="Recent groups of each track as bars (a bar open at its right end is still being received)"
                           class="tip"
                           tabindex="0"
                           role="img"
@@ -284,7 +302,7 @@ make chrome</code></pre>
                     </div>
                     <div class="stream-graph">
                       <div class="stream-controls">
-                        <label for="stream-window"
+                        <label data-en="Window (s)" for="stream-window"
                           >表示範囲（秒）
                           <input
                             id="stream-window"
@@ -312,6 +330,7 @@ make chrome</code></pre>
                         class="stream-monitor"
                         role="img"
                         aria-label="トラックごとの Subgroup ストリーム"
+                        data-en-aria-label="Subgroup streams per track"
                         data-testid="live-viewer-stream-monitor"
                       ></svg>
                     </div>
@@ -320,6 +339,7 @@ make chrome</code></pre>
                       class="stream-monitor stream-monitor-review"
                       role="img"
                       aria-label="巻き戻しの FETCH ストリーム（独自の時間軸）"
+                      data-en-aria-label="FETCH streams of the review, on their own time axis"
                       style="display: none"
                       data-testid="live-viewer-stream-monitor-review"
                     ></svg>
@@ -332,7 +352,7 @@ make chrome</code></pre>
 
             <section class="card">
               <div class="card-head">
-                <h2>コンソール</h2>
+                <h2 data-en="Console">コンソール</h2>
               </div>
               <div id="logPanel" data-testid="live-viewer-log-panel"></div>
             </section>
@@ -340,13 +360,15 @@ make chrome</code></pre>
           <aside class="workspace-side">
             <section class="card stack">
               <div class="card-head">
-                <h2>視聴</h2>
+                <h2 data-en="Stream">視聴</h2>
               </div>
               <div id="urlPresets"></div>
               <input type="url" id="url" aria-label="Relay URL" data-testid="live-viewer-url-input" />
               <label for="namespace"
                 >Track Namespace
                 <span
+                  data-en-aria-label="The namespace is app/stream for RTMP and the streamid for SRT"
+                  data-en-data-tip="The namespace is app/stream for RTMP and the streamid for SRT"
                   class="tip"
                   tabindex="0"
                   role="img"
@@ -357,14 +379,15 @@ make chrome</code></pre>
                 <input type="text" id="namespace" value="anon/live/test" data-testid="live-viewer-namespace-input" />
               </label>
               <div class="button-row">
-                <button type="button" id="watchBtn" data-testid="live-viewer-watch-button">
+                <button data-en="Watch" type="button" id="watchBtn" data-testid="live-viewer-watch-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>視聴
                 </button>
-                <button type="button" id="stopBtn" data-testid="live-viewer-stop-button">
+                <button data-en="Stop" type="button" id="stopBtn" data-testid="live-viewer-stop-button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
                 </button>
               </div>
               <span
+                data-en="Not connected"
                 id="connection-status"
                 class="status-dot"
                 data-state="idle"
@@ -375,8 +398,10 @@ make chrome</code></pre>
 
             <section class="card stack">
               <div class="card-head">
-                <h2>MP4 配信</h2>
+                <h2 data-en="MP4 Publish">MP4 配信</h2>
                 <span
+                  data-en-aria-label="Publish an H.264 + AAC/MP3 MP4 to the Relay and namespace above"
+                  data-en-data-tip="Publish an H.264 + AAC/MP3 MP4 to the Relay and namespace above"
                   class="tip end"
                   tabindex="0"
                   role="img"
@@ -387,25 +412,35 @@ make chrome</code></pre>
               </div>
               <div class="field-row publish-row">
                 <label for="mp4-file"
-                  ><span class="field-title"
+                  ><span class="field-title" data-en="MP4 file"
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-file-play" /></svg>MP4
                     ファイル</span
                   >
                   <input type="file" id="mp4-file" accept="video/mp4,.mp4" data-testid="live-viewer-mp4-file-input" />
                 </label>
-                <label for="mp4-loop" class="publish-loop"
+                <label data-en="Loop" for="mp4-loop" class="publish-loop"
                   ><input type="checkbox" id="mp4-loop" checked data-testid="live-viewer-mp4-loop-input" />ループ</label
                 >
                 <div class="button-row">
                   <button type="button" id="publishBtn" data-testid="live-viewer-publish-button">
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-radio" /></svg>Publish
                   </button>
-                  <button type="button" id="stopPublishBtn" data-testid="live-viewer-stop-publish-button">
+                  <button
+                    data-en="Stop"
+                    type="button"
+                    id="stopPublishBtn"
+                    data-testid="live-viewer-stop-publish-button"
+                  >
                     <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
                   </button>
                 </div>
               </div>
-              <span id="publish-status" class="status-dot" data-state="idle" data-testid="live-viewer-publish-status"
+              <span
+                data-en="Publish idle"
+                id="publish-status"
+                class="status-dot"
+                data-state="idle"
+                data-testid="live-viewer-publish-status"
                 >配信待ち</span
               >
               <div id="publish-live" class="publish-live" style="display: none">
@@ -415,7 +450,7 @@ make chrome</code></pre>
                 </div>
                 <div class="publish-streams" data-testid="live-viewer-publish-streams">
                   <div class="card-title-row">
-                    <h3>送信ストリーム</h3>
+                    <h3 data-en="Publish Streams">送信ストリーム</h3>
                     <span id="publish-stream-stats" class="stream-meta" data-testid="live-viewer-publish-stream-stats"
                       >-</span
                     >
@@ -425,6 +460,7 @@ make chrome</code></pre>
                     class="stream-monitor"
                     role="img"
                     aria-label="MP4 配信がトラックごとに送る Subgroup ストリーム"
+                    data-en-aria-label="Subgroup streams the MP4 publisher sends per track"
                     data-testid="live-viewer-publish-stream-monitor"
                   ></svg>
                 </div>

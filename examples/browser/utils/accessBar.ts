@@ -1,12 +1,13 @@
 import { type Access, CAUTION, access } from './access'
 import { icon, tip } from './icon'
 import { temporaryStatus } from './temporaryStatus'
+import { t } from './i18n'
 
 /// The chip at the end of the app shell that shows which namespace root the page uses and who can see it.
 export function createAccessBar(): HTMLElement {
   const bar = document.createElement('aside')
   bar.setAttribute('role', 'note')
-  bar.setAttribute('aria-label', '接続モード')
+  bar.setAttribute('aria-label', t('接続モード', 'Access mode'))
   bar.className = `access-bar ${access.kind}`
   bar.replaceChildren(...content(access))
   return bar
@@ -17,23 +18,42 @@ function content(access: Access): HTMLElement[] {
     case 'public':
       return [
         dot(),
-        label('公開'),
-        detail('誰でも視聴できます'),
-        info('anon に公開されます。機密・個人情報は入力不可（一覧で一時トークンに切替可）', 'warning')
+        label(t('公開', 'Public')),
+        detail(t('誰でも視聴できます', 'Anyone can watch')),
+        info(
+          t(
+            'anon に公開されます。機密・個人情報は入力不可（一覧で一時トークンに切替可）',
+            'Published to anon. Do not enter confidential or personal information (switch to a temporary token on the example list)'
+          ),
+          'warning'
+        )
       ]
     case 'given':
-      return [dot(), label('トークン'), detail(`URL トークン（${access.namespaceRoot}）で接続`)]
+      return [
+        dot(),
+        label(t('トークン', 'Token')),
+        detail(
+          t(`URL トークン（${access.namespaceRoot}）で接続`, `Connected with the URL token (${access.namespaceRoot})`)
+        )
+      ]
     case 'unavailable':
-      return [dot(), label('一時トークン'), detail(access.reason), info(access.reason, 'danger')]
+      return [dot(), label(t('一時トークン', 'Temporary token')), detail(access.reason), info(access.reason, 'danger')]
     case 'temporary': {
-      const [app, remaining, copy] = temporaryStatus(access, (minutes) => `残り ${minutes} 分`)
+      const [app, remaining, copy] = temporaryStatus(access, (minutes) =>
+        t(`残り ${minutes} 分`, `${minutes} min left`)
+      )
       app.classList.add('access-detail')
       return [
         dot(),
-        label('一時トークン'),
+        label(t('一時トークン', 'Temporary token')),
         app,
         remaining,
-        info(`共有リンクを知る人だけが参加・視聴できます。${CAUTION}`),
+        info(
+          t(
+            `共有リンクを知る人だけが参加・視聴できます。${CAUTION}`,
+            `Only people with the shared link can join and watch. ${CAUTION}`
+          )
+        ),
         copy
       ]
     }

@@ -1,5 +1,6 @@
 import { TOKEN_FRAGMENT, access, bearerToken, renewedTemporaryToken, withNamespaceRoot } from '../../utils/access'
 import { LOCAL_HOSTS, type ServiceUrls, resolveServiceUrl } from '../../utils/serviceUrl'
+import { t } from '../../utils/i18n'
 
 export const BROADCAST_ID_PARAM = 'id'
 const TRANSLATED_NAMESPACE_SUFFIX = 'translated'
@@ -11,8 +12,8 @@ const TRANSLATOR_URLS: ServiceUrls = {
 }
 
 const REFUSALS: Record<string, string> = {
-  full: '翻訳枠が満席です。時間をおいて再試行してください',
-  relay_refused: '翻訳サービスが Relay に接続できません'
+  full: t('翻訳枠が満席です。時間をおいて再試行してください', 'All translation slots are taken. Try again later'),
+  relay_refused: t('翻訳サービスが Relay に接続できません', 'The translation service cannot reach the Relay')
 }
 
 export function broadcastNamespace(broadcastId: string): string[] {
@@ -38,11 +39,17 @@ export async function requestTranslation(relayUrl: string): Promise<TranslationR
   if (access.kind !== 'temporary') {
     // Only a translator on this machine watches the public root.
     const local = URL.canParse(relayUrl) && LOCAL_HOSTS.has(new URL(relayUrl).hostname)
-    return { notice: local ? undefined : '翻訳は一時トークンでのみ利用できます', release: () => {} }
+    return {
+      notice: local
+        ? undefined
+        : t('翻訳は一時トークンでのみ利用できます', 'Translation is available only with a temporary token'),
+      release: () => {}
+    }
   }
   const translatorUrl = resolveServiceUrl(window.location.search, relayUrl, TRANSLATOR_URLS)
   const refused = (reason: unknown): TranslationRequest => ({
-    notice: REFUSALS[String(reason)] ?? `翻訳を開始できません（${reason}）`,
+    notice:
+      REFUSALS[String(reason)] ?? t(`翻訳を開始できません（${reason}）`, `Could not start translation (${reason})`),
     release: () => {}
   })
   try {

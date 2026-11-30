@@ -10,19 +10,22 @@
   <body data-title="Recording Player" data-shell="wide">
     <div class="player-app flex flex-col">
       <div class="player-bar flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
-        <h1 id="room-name" class="truncate text-[0.95rem] font-semibold">録画</h1>
-        <span class="badge">リプレイ</span>
+        <h1 data-en="Recording" id="room-name" class="truncate text-[0.95rem] font-semibold">録画</h1>
+        <span data-en="REPLAY" class="badge">リプレイ</span>
         <span
           id="alignment"
           tabindex="0"
           title="時刻は概算同期（送信側の時計は未校正）"
+          data-en-title="Times are roughly aligned (sender clocks are not calibrated)"
           class="player-muted cursor-help"
           >ⓘ</span
         >
         <span id="recorded-at" class="player-muted"></span>
         <span id="participants" class="player-muted"></span>
         <div id="member-chips" class="flex -space-x-1"></div>
-        <output id="status" role="status" class="player-muted ml-auto truncate text-xs">録画を選択してください</output>
+        <output id="status" role="status" class="player-muted ml-auto truncate text-xs" data-en="Select a recording"
+          >録画を選択してください</output
+        >
       </div>
       <div class="relative flex min-h-0 flex-1 max-[860px]:flex-col">
         <main class="player-stage relative min-w-0 flex-1">
@@ -38,19 +41,29 @@
                 <input id="recorder" type="url" value="http://127.0.0.1:8096" required class="field" />
               </label>
               <label class="field-label">
-                <span>録画 ID</span>
-                <input id="recording" type="text" required placeholder="録画 ID" class="field" />
+                <span data-en="Recording ID">録画 ID</span>
+                <input
+                  id="recording"
+                  type="text"
+                  required
+                  placeholder="録画 ID"
+                  data-en-placeholder="Recording ID"
+                  class="field"
+                />
               </label>
               <div class="space-y-2">
                 <div id="relayPresets"></div>
                 <input id="relay" type="url" required aria-label="Relay URL" class="field" />
               </div>
               <label class="field-label">
-                <span>アクセストークン <span class="player-subtle font-normal">（任意）</span></span>
+                <span
+                  ><span data-en="Access token">アクセストークン</span>
+                  <span class="player-subtle font-normal" data-en="(optional)">（任意）</span></span
+                >
                 <input id="token" type="password" autocomplete="off" class="field" />
               </label>
               <p id="open-error" class="player-error hidden text-sm"></p>
-              <button id="load" class="primary-button w-full">
+              <button id="load" class="primary-button w-full" data-en="Play">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>再生する
               </button>
             </form>
@@ -62,10 +75,17 @@
         >
           <div class="player-sidebar-head flex items-center px-3 py-2.5">
             <div id="sidebar-tabs" class="segmented" role="tablist">
-              <button type="button" role="tab" data-tab="chat" class="sidebar-tab" aria-selected="true">
+              <button type="button" role="tab" data-tab="chat" class="sidebar-tab" aria-selected="true" data-en="Chat">
                 チャット
               </button>
-              <button type="button" role="tab" data-tab="transcript" class="sidebar-tab" aria-selected="false">
+              <button
+                type="button"
+                role="tab"
+                data-tab="transcript"
+                class="sidebar-tab"
+                aria-selected="false"
+                data-en="Transcript"
+              >
                 文字起こし
               </button>
             </div>
@@ -77,7 +97,16 @@
         </aside>
       </div>
       <div class="player-controls flex items-center gap-3 px-4 py-3">
-        <button id="play" type="button" aria-label="再生" title="再生" disabled class="round-button primary">
+        <button
+          id="play"
+          type="button"
+          aria-label="再生"
+          data-en-aria-label="Play"
+          title="再生"
+          data-en-title="Play"
+          disabled
+          class="round-button primary"
+        >
           <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <polygon id="play-icon" points="6 3 20 12 6 21 6 3" />
           </svg>
@@ -91,10 +120,19 @@
           value="0"
           disabled
           aria-label="再生位置"
+          data-en-aria-label="Position"
           class="min-w-0 flex-1"
         />
         <output id="position" class="player-muted shrink-0 font-mono text-sm tabular-nums">00:00 / 00:00</output>
-        <button id="reopen" type="button" aria-label="別の録画を開く" title="別の録画を開く" class="round-button">
+        <button
+          id="reopen"
+          type="button"
+          aria-label="別の録画を開く"
+          title="別の録画を開く"
+          data-en-aria-label="Open another recording"
+          data-en-title="Open another recording"
+          class="round-button"
+        >
           <svg class="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
             <path
               d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"
@@ -105,8 +143,10 @@
           id="toggle-sidebar"
           type="button"
           aria-label="チャットと文字起こし"
+          data-en-aria-label="Chat and transcript"
           aria-pressed="true"
           title="チャットと文字起こし"
+          data-en-title="Chat and transcript"
           class="round-button"
         >
           <svg class="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">

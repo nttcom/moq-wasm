@@ -5,6 +5,7 @@ import type { TranscriptRecord } from 'moq-wasm/media'
 import { type TranscriberStatus, freshCaptions, transcriptRecordKey } from '../media/transcript'
 import type { LocalSession } from '../session/localSession'
 import { TRANSCRIBER_AVAILABLE, TRANSCRIBER_BOT_TYPE } from '../session/trackNamespace'
+import { t } from '../../../../utils/i18n'
 
 /// How often a page that started the transcriber asks `bot-dispatcher` whether it failed before joining the room.
 const STARTING_POLL_INTERVAL_MS = 5_000
@@ -70,7 +71,9 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
         .then((bot) => {
           if (bot?.id !== startingId || bot.state === 'failed' || bot.state === 'finished') {
             setStartingId(undefined)
-            setError(bot?.state === 'failed' ? 'transcriber の起動に失敗しました' : undefined)
+            setError(
+              bot?.state === 'failed' ? t('transcriber の起動に失敗しました', 'transcriber failed to start') : undefined
+            )
           }
         })
         .catch((caught) => console.warn('[meeting][captions] cannot read the transcriber', caught))

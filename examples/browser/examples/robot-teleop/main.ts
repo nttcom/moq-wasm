@@ -5,6 +5,7 @@ import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { element, getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { type RobotState, decodeControl, decodeState, encodeAction, isDriveKey, velocityOf } from './teleopWire'
+import { t } from '../../utils/i18n'
 
 const SEND_INTERVAL_MS = 50
 const SPEED = 0.5
@@ -48,7 +49,7 @@ function setStatus(text: string): void {
 
 async function connect(): Promise<void> {
   connectButton.disabled = true
-  setStatus('接続中…')
+  setStatus(t('接続中…', 'Connecting…'))
   try {
     const session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
     const room = withNamespaceRoot(roomInput.value.trim().split('/'))
@@ -74,13 +75,13 @@ async function connect(): Promise<void> {
     void follow(session, robot, 'control', (payload) => {
       const control = decodeControl(payload)
       if (control) {
-        element('driver').textContent = `${control.driver ?? 'なし'} (${control.reason})`
+        element('driver').textContent = `${control.driver ?? t('なし', 'none')} (${control.reason})`
       }
     })
     startSending(session, writer)
-    setStatus('接続しました')
+    setStatus(t('接続しました', 'Connected'))
   } catch (error) {
-    setStatus(`接続できません: ${getErrorMessage(error)}`)
+    setStatus(t(`接続できません: ${getErrorMessage(error)}`, `Could not connect: ${getErrorMessage(error)}`))
     connectButton.disabled = false
   }
 }
@@ -125,7 +126,11 @@ function startSending(session: MoqSession, writer: TrackWriter): void {
       { seq, basis: state.t, dtMs: SEND_INTERVAL_MS, entries: CHUNK_ENTRIES, velocity: velocityOf(held, SPEED) },
       Date.now()
     )
-    void writer.writeGroup(payload).catch((error) => setStatus(`送れません: ${getErrorMessage(error)}`))
+    void writer
+      .writeGroup(payload)
+      .catch((error) =>
+        setStatus(t(`送れません: ${getErrorMessage(error)}`, `Could not send: ${getErrorMessage(error)}`))
+      )
   }, SEND_INTERVAL_MS)
 }
 

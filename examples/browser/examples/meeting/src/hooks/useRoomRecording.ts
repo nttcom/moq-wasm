@@ -4,6 +4,7 @@ import { getErrorMessage } from '../../../../utils/page'
 import { type RecordingLayout, type RecordingFormat, type Recorder, listRecordings } from '../recording/recorderApi'
 import { latestBot, startBot, stopBot } from '../../../../utils/roomBots'
 import { type ActiveRecording, RECORDER_BOT_TYPE, activeRecording } from '../recording/recorderBot'
+import { t } from '../../../../utils/i18n'
 
 const POLL_INTERVAL_MS = 5_000
 
@@ -14,18 +15,39 @@ export const RECORDING_CHOICES: {
   label: string
   format?: RecordingFormat
 }[] = [
-  { id: 'moq', layout: 'combined', composite: false, format: 'moq', label: 'チャットと文字起こしを含めて会議を録画' },
-  { id: 'composite', layout: 'combined', composite: true, label: '全 Track を 1 ファイルに' },
-  { id: 'combined', layout: 'combined', composite: false, label: 'ユーザーごとの Track を 1 ファイルに' },
-  { id: 'per-track', layout: 'per-track', composite: false, label: 'Track ごとに 1 ファイル' }
+  {
+    id: 'moq',
+    layout: 'combined',
+    composite: false,
+    format: 'moq',
+    label: t('チャットと文字起こしを含めて会議を録画', 'Record meeting with chat and transcript')
+  },
+  {
+    id: 'composite',
+    layout: 'combined',
+    composite: true,
+    label: t('全 Track を 1 ファイルに', 'All Track in one file')
+  },
+  {
+    id: 'combined',
+    layout: 'combined',
+    composite: false,
+    label: t('ユーザーごとの Track を 1 ファイルに', 'User Track in one file')
+  },
+  {
+    id: 'per-track',
+    layout: 'per-track',
+    composite: false,
+    label: t('Track ごとに 1 ファイル', 'Per Track in one file')
+  }
 ]
 
 export function pendingRecordingLabel(active: ActiveRecording | undefined): string | null {
   switch (active?.state) {
     case 'starting':
-      return '録画を開始しています'
+      return t('録画を開始しています', 'Starting the recording')
     case 'stopping':
-      return '録画を停止しています'
+      return t('録画を停止しています', 'Stopping the recording')
     default:
       return null
   }

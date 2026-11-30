@@ -6,6 +6,7 @@ import { type Selection, type Visibility } from './selection'
 import { RANGE_NAMES, RANGES, type RangeName } from './timeRange'
 import { type Topology } from './topology'
 import { moveBetweenTabs } from '../../../utils/tabs'
+import { t } from '../../../utils/i18n'
 
 const POINTS = 90
 const LIVE_REFRESH_MS = 5_000
@@ -124,11 +125,11 @@ export function ChartDrawer(props: Props) {
   }
 
   return (
-    <section className="drawer" style={{ height }} aria-label="グラフ">
-      <div className="drawer-grip" title="ドラッグで高さを変更" onPointerDown={onGripDown} />
+    <section className="drawer" style={{ height }} aria-label={t('グラフ', 'Charts')}>
+      <div className="drawer-grip" title={t('ドラッグで高さを変更', 'Drag to resize')} onPointerDown={onGripDown} />
       <div className="drawer-head">
         <b>{title}</b>
-        <small>{hoverMs === null ? '最新' : new Date(hoverMs).toLocaleString()}</small>
+        <small>{hoverMs === null ? t('最新', 'latest') : new Date(hoverMs).toLocaleString()}</small>
         {error && <small className="error">{error}</small>}
         <div className="ranges">
           {RANGE_NAMES.map((name) => (
@@ -137,7 +138,7 @@ export function ChartDrawer(props: Props) {
             </button>
           ))}
         </div>
-        <button className="close" aria-label="グラフを閉じる" onClick={onClose}>
+        <button className="close" aria-label={t('グラフを閉じる', 'Close charts')} onClick={onClose}>
           ×
         </button>
       </div>

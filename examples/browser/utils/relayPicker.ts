@@ -7,10 +7,11 @@ import {
   type RelayPreset
 } from './relayPresets'
 import { moveBetweenTabs, syncTabStops } from './tabs'
+import { t } from './i18n'
 
 type RelayTab = 'cloud' | 'local'
 
-const RELAY_TAB_LABELS: Record<RelayTab, string> = { cloud: 'クラウド', local: 'ローカル' }
+const RELAY_TAB_LABELS: Record<RelayTab, string> = { cloud: t('クラウド', 'Cloud'), local: t('ローカル', 'Local') }
 
 export type RelayPicker = {
   /** Checks the option of `url` and opens its tab. A URL that matches no preset unchecks every option. */
@@ -83,7 +84,7 @@ export function createRelayPicker(
   const setOpen = (value: boolean) => {
     open = value
     body.hidden = !open
-    toggle.textContent = open ? '閉じる' : '変更'
+    toggle.textContent = open ? t('閉じる', 'Close') : t('変更', 'Change')
     toggle.setAttribute('aria-expanded', String(open))
   }
   toggle.addEventListener('click', () => setOpen(!open))
@@ -97,7 +98,7 @@ export function createRelayPicker(
       (candidate) => candidate.value === selectedUrl
     )
     const name = document.createElement('b')
-    name.textContent = preset?.label ?? 'カスタム'
+    name.textContent = preset?.label ?? t('カスタム', 'Custom')
     const url = document.createElement('code')
     url.textContent = selectedUrl
     summary.replaceChildren(name, url)
@@ -125,7 +126,7 @@ export function createRelayPicker(
     if (variant === 'default') {
       const badge = document.createElement('span')
       badge.className = 'relay-picker-badge'
-      badge.textContent = '既定'
+      badge.textContent = t('既定', 'Default')
       name.append(badge)
     }
     const helper = document.createElement('span')

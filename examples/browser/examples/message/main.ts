@@ -10,6 +10,7 @@ import { connectOptions } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { element, getErrorMessage, parseTrackNamespace, buildDefaultTrackNamespace } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { t } from '../../utils/i18n'
 
 let session: MoqSession | undefined
 let announcement: Announcement | undefined
@@ -61,9 +62,9 @@ function published(): TrackWriter {
 async function send(label: string, request: () => Promise<unknown>): Promise<void> {
   try {
     await request()
-    setSendStatus(`${label} を送信しました`)
+    setSendStatus(t(`${label} を送信しました`, `Sent ${label}`))
   } catch (error) {
-    setSendStatus(`${label} に失敗しました: ${getErrorMessage(error)}`)
+    setSendStatus(t(`${label} に失敗しました: ${getErrorMessage(error)}`, `Failed ${label}: ${getErrorMessage(error)}`))
   }
 }
 
@@ -113,16 +114,16 @@ onClick('connectBtn', async () => {
         reset()
       }
     })
-    setSendStatus('接続しました')
+    setSendStatus(t('接続しました', 'Connected'))
   } catch (error) {
-    setSendStatus(`接続に失敗しました: ${getErrorMessage(error)}`)
+    setSendStatus(t(`接続に失敗しました: ${getErrorMessage(error)}`, `Failed to connect: ${getErrorMessage(error)}`))
   }
 })
 
 onClick('closeBtn', () => {
   session?.close()
   reset()
-  setSendStatus('切断しました')
+  setSendStatus(t('切断しました', 'Closed'))
 })
 
 onClick('announceBtn', () =>
@@ -165,9 +166,13 @@ onClick('publishTrackBtn', async () => {
       retentionMs: Number(value('publish-retention')),
       publish: checked('publish-publish')
     })
-    setSendStatus(`publishTrack しました: ${trackNamespace.join('/')}/${track}`)
+    setSendStatus(
+      t(`publishTrack しました: ${trackNamespace.join('/')}/${track}`, `Published ${trackNamespace.join('/')}/${track}`)
+    )
   } catch (error) {
-    setSendStatus(`publishTrack に失敗しました: ${getErrorMessage(error)}`)
+    setSendStatus(
+      t(`publishTrack に失敗しました: ${getErrorMessage(error)}`, `Failed publishTrack: ${getErrorMessage(error)}`)
+    )
   }
 })
 

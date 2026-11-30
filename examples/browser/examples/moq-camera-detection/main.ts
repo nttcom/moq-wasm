@@ -7,6 +7,7 @@ import { type BoxEdges, boxColor, drawBoxes } from '../../utils/boxOverlay'
 import { latestRecordForPrompt, onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
 import { element, setStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { t } from '../../utils/i18n'
 
 startPageTelemetry('moq-camera-detection', () => element<HTMLInputElement>('url').value.trim())
 const ROOM = pageRoomId()
@@ -39,7 +40,11 @@ const boxOverlay = element<HTMLDivElement>('boxes')
 const promptForm = element<HTMLFormElement>('promptForm')
 const questionList = element<HTMLDivElement>('questions')
 const addQuestionButton = element<HTMLButtonElement>('addQuestionBtn')
-addQuestionRow({ type: 'choice', question: '人が映っていますか？', choices: ['はい', 'いいえ'] })
+addQuestionRow({
+  type: 'choice',
+  question: t('人が映っていますか？', 'Is a person in view?'),
+  choices: [t('はい', 'Yes'), t('いいえ', 'No')]
+})
 let appliedPrompt = readPrompt()
 
 setUpSystemOneBotPage({
@@ -102,9 +107,9 @@ function addQuestionRow(question: Question): void {
   const row = document.createElement('div')
   row.className = 'question-row'
   const type = document.createElement('select')
-  type.setAttribute('aria-label', '質問の種類')
+  type.setAttribute('aria-label', t('質問の種類', 'Question type'))
   type.dataset.testid = 'camera-detection-question-type'
-  type.append(new Option('選択式', 'choice'), new Option('枠', 'boxes'))
+  type.append(new Option(t('選択式', 'Choice'), 'choice'), new Option(t('枠', 'Boxes'), 'boxes'))
   type.value = question.type
   const text = document.createElement('input')
   text.type = 'text'
@@ -115,16 +120,16 @@ function addQuestionRow(question: Question): void {
   const choices = document.createElement('input')
   choices.type = 'text'
   choices.autocomplete = 'off'
-  choices.setAttribute('aria-label', '選択肢（カンマ区切り）')
-  choices.placeholder = '選択肢（カンマ区切り）'
+  choices.setAttribute('aria-label', t('選択肢（カンマ区切り）', 'Choices (comma-separated)'))
+  choices.placeholder = t('選択肢（カンマ区切り）', 'Choices (comma-separated)')
   choices.className = 'question-choices'
   choices.dataset.testid = 'camera-detection-choices-input'
   choices.value = question.type === 'choice' ? question.choices.join(', ') : ''
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'remove'
-  remove.setAttribute('aria-label', '削除')
-  remove.title = '削除'
+  remove.setAttribute('aria-label', t('削除', 'Remove'))
+  remove.title = t('削除', 'Remove')
   remove.append(icon('trash'))
   remove.dataset.testid = 'camera-detection-remove-question-button'
   remove.addEventListener('click', () => {
@@ -143,7 +148,7 @@ function updateQuestionRows(): void {
     const { type, text, choices, remove } = rowFields(row)
     const boxes = type.value === 'boxes'
     row.style.setProperty('--box-color', boxColor(index))
-    text.placeholder = boxes ? '探すもの' : '質問'
+    text.placeholder = boxes ? t('探すもの', 'What to find') : t('質問', 'Question')
     text.setAttribute('aria-label', text.placeholder)
     text.maxLength = boxes ? MAX_TARGET_LENGTH : MAX_QUESTION_LENGTH
     choices.hidden = boxes
@@ -185,7 +190,7 @@ function validateQuestions(): boolean {
     const { text, choices } = rowFields(row)
     const question = readQuestion(row)
     if (question.type === 'boxes') {
-      text.setCustomValidity(question.target ? '' : '探すものを入力してください')
+      text.setCustomValidity(question.target ? '' : t('探すものを入力してください', 'Enter what to find'))
       choices.setCustomValidity('')
       continue
     }
@@ -193,8 +198,15 @@ function validateQuestions(): boolean {
       question.choices.length >= 2 &&
       question.choices.length <= MAX_CHOICES &&
       question.choices.every((choice) => choice.length <= MAX_CHOICE_LENGTH)
-    text.setCustomValidity(question.question ? '' : '質問を入力してください')
-    choices.setCustomValidity(validChoices ? '' : `選択肢は 2〜${MAX_CHOICES} 個、各 ${MAX_CHOICE_LENGTH} 文字以内`)
+    text.setCustomValidity(question.question ? '' : t('質問を入力してください', 'Enter a question'))
+    choices.setCustomValidity(
+      validChoices
+        ? ''
+        : t(
+            `選択肢は 2〜${MAX_CHOICES} 個、各 ${MAX_CHOICE_LENGTH} 文字以内`,
+            `2 to ${MAX_CHOICES} choices, each up to ${MAX_CHOICE_LENGTH} characters`
+          )
+    )
   }
   return promptForm.reportValidity()
 }
@@ -220,7 +232,11 @@ async function sendPrompt(): Promise<void> {
 }
 
 function setDetectorStatus(joined: boolean): void {
-  setStatus('detector-status', joined ? 'bot 接続済み' : 'bot 未接続', joined ? 'ok' : 'idle')
+  setStatus(
+    'detector-status',
+    joined ? t('bot 接続済み', 'Bot connected') : t('bot 未接続', 'Bot not connected'),
+    joined ? 'ok' : 'idle'
+  )
 }
 
 /// One badge per applied question, and the boxes of every boxes question over the preview.
@@ -236,9 +252,9 @@ function showVerdicts(answers: Answer[] | undefined): void {
       badge.dataset.verdict = answer === undefined ? 'pending' : answer === null ? 'unknown' : 'answer'
       badge.textContent =
         answer === undefined
-          ? '判定待ち'
+          ? t('判定待ち', 'Waiting for a verdict')
           : answer === null
-            ? '判定できません'
+            ? t('判定できません', 'Cannot tell')
             : Array.isArray(answer)
               ? `${question.type === 'boxes' ? question.target : ''} ${answer.length}`
               : answer

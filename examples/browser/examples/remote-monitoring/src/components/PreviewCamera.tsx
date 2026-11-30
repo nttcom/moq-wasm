@@ -1,6 +1,7 @@
 import { cn } from '../../../../lib/ui/classNames'
 import { CameraId } from '../types/monitoring'
 import { PlayerHost } from './PlayerHost'
+import { t } from '../../../../utils/i18n'
 
 interface Props {
   cameraId: CameraId
@@ -22,7 +23,7 @@ export function PreviewCamera({ cameraId, host, onStage, onClick }: Props) {
       <div className="absolute inset-0 bg-neutral-950">
         {onStage ? (
           <div className="absolute inset-0 flex items-center justify-center text-xs font-medium text-teal-300">
-            メインに表示中
+            {t('メインに表示中', 'On main view')}
           </div>
         ) : (
           <PlayerHost host={host} />

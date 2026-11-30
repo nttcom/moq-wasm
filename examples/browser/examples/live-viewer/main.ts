@@ -25,6 +25,7 @@ import {
 } from 'moq-wasm/media'
 import 'moq-wasm/media/player.css'
 import 'moq-wasm/media/controls.css'
+import { t } from '../../utils/i18n'
 
 /// Each draw rebuilds every stream monitor's SVG through innerHTML, too costly
 /// to run on every frame.
@@ -99,11 +100,15 @@ async function watchStream(): Promise<void> {
     await stopStream()
     const url = element<HTMLInputElement>('url').value.trim()
     session = await MoqSession.connect(url, connectOptions())
-    setStatus('connection-status', `接続しました: ${url}`, 'ok')
+    setStatus('connection-status', t(`接続しました: ${url}`, `Connected: ${url}`), 'ok')
     appendLog('info', `connected to ${url}`)
     await player.start(session, trackNamespace())
   } catch (error) {
-    setStatus('connection-status', `接続に失敗しました: ${getErrorMessage(error)}`, 'error')
+    setStatus(
+      'connection-status',
+      t(`接続に失敗しました: ${getErrorMessage(error)}`, `Failed: ${getErrorMessage(error)}`),
+      'error'
+    )
     appendLog('error', getErrorMessage(error))
   }
 }
@@ -114,16 +119,16 @@ async function stopStream(): Promise<void> {
   await player.stop()
   session?.close()
   session = undefined
-  setStatus('connection-status', '未接続', 'idle')
+  setStatus('connection-status', t('未接続', 'Not connected'), 'idle')
 }
 
 async function publishMp4(): Promise<void> {
   const file = element<HTMLInputElement>('mp4-file').files?.[0]
   if (!file) {
-    setStatus('publish-status', 'MP4 ファイルを選択してください', 'error')
+    setStatus('publish-status', t('MP4 ファイルを選択してください', 'Choose an MP4 file first'), 'error')
     return
   }
-  setStatus('publish-status', `${file.name} を開いています`, 'idle')
+  setStatus('publish-status', t(`${file.name} を開いています`, `Opening ${file.name}`), 'idle')
   try {
     await mp4Publisher.start({
       file,
@@ -132,7 +137,11 @@ async function publishMp4(): Promise<void> {
       loop: element<HTMLInputElement>('mp4-loop').checked
     })
   } catch (error) {
-    setStatus('publish-status', `Publish に失敗しました: ${getErrorMessage(error)}`, 'error')
+    setStatus(
+      'publish-status',
+      t(`Publish に失敗しました: ${getErrorMessage(error)}`, `Publish failed: ${getErrorMessage(error)}`),
+      'error'
+    )
     appendLog('error', `publish: ${getErrorMessage(error)}`)
   }
 }
@@ -174,7 +183,7 @@ function renderPublishStreams(state: LivePlayerState): void {
   )
   element<HTMLSpanElement>('publish-stream-stats').textContent = records.length
     ? `${summarizeStreams(records, [], now)} · ${Math.round(streamKbps(records, streamWindowSeconds, now))} kbps`
-    : '購読者はまだいません'
+    : t('購読者はまだいません', 'no subscriber yet')
 }
 
 function renderStreams(): void {

@@ -5,6 +5,7 @@ import 'moq-wasm/media/player.css'
 import { connectOptions } from '../../../utils/access'
 import { element, parseTrackNamespace, setStatusText, initializeMediaExamplePage } from '../../../utils/page'
 import { startPageTelemetry } from '../../../utils/pageTelemetry'
+import { t } from '../../../utils/i18n'
 
 let session: MoqSession | undefined
 const form = element<HTMLFormElement>('form')
@@ -29,19 +30,19 @@ function renderStats(): void {
   const stats = stage.player?.stats()
   element('playout-stats').textContent =
     !stats || (stats.bufferMs === undefined && stats.frameSize === undefined)
-      ? 'メディアを待っています'
+      ? t('メディアを待っています', 'Waiting for media')
       : formatLiveStats(stats)
 }
 
 function initializeStatuses(): void {
-  setStatusText('subscriber-connection-status', '未接続')
-  setStatusText('catalog-track-status', 'catalog は未取得です')
-  setStatusText('subscriber-playback-status', '再生前')
+  setStatusText('subscriber-connection-status', t('未接続', 'Not connected'))
+  setStatusText('catalog-track-status', t('catalog は未取得です', 'Catalog not loaded yet'))
+  setStatusText('subscriber-playback-status', t('再生前', 'Playback idle'))
 }
 
 element('sendSubscribeBtn').addEventListener('click', () => {
   if (!session) {
-    setStatusText('subscriber-playback-status', '先に接続してください')
+    setStatusText('subscriber-playback-status', t('先に接続してください', 'Connect first'))
     return
   }
   // The audio has no CMAF track, so the player plays the video alone.
@@ -58,13 +59,13 @@ element('closeBtn').addEventListener('click', async () => {
   initializeStatuses()
   renderStats()
   stage.removeAttribute('data-started')
-  setStatusText('subscriber-connection-status', '切断しました')
+  setStatusText('subscriber-connection-status', t('切断しました', 'Disconnected'))
 })
 
 element('connectBtn').addEventListener('click', async () => {
   const url = form.url.value
   session = await MoqSession.connect(url, connectOptions())
-  setStatusText('subscriber-connection-status', `接続しました: ${url}`)
+  setStatusText('subscriber-connection-status', t(`接続しました: ${url}`, `Connected: ${url}`))
 })
 
 initializeMediaExamplePage('subscribe-track-namespace')

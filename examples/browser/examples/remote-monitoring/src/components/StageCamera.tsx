@@ -3,6 +3,7 @@ import { cn } from '../../../../lib/ui/classNames'
 import { CameraId, MonitorMode, ConnState } from '../types/monitoring'
 import { PlayerHost } from './PlayerHost'
 import { formatBehindLive } from './SeekBar'
+import { t } from '../../../../utils/i18n'
 
 interface Props {
   /// Undefined until the location's first camera is announced.
@@ -42,7 +43,9 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
         {!cameraId && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <span className="text-sm text-neutral-400">
-              {connState === 'connected' ? 'カメラ待機中…' : '接続してカメラを表示'}
+              {connState === 'connected'
+                ? t('カメラ待機中…', 'Waiting for camera…')
+                : t('接続してカメラを表示', 'Connect to show cameras')}
             </span>
           </div>
         )}
@@ -51,12 +54,14 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
       {/* banners */}
       {isUnhealthy && cameraId && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 text-white backdrop-blur-[2px]">
-          <span className="text-base font-medium">⚠ 接続が切れました</span>
+          <span className="text-base font-medium">⚠ {t('接続が切れました', 'Connection lost')}</span>
         </div>
       )}
       {lost && !isUnhealthy && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 text-white backdrop-blur-[2px]">
-          <span className="text-base font-medium">カメラ切断。別のカメラを選択してください</span>
+          <span className="text-base font-medium">
+            {t('カメラ切断。別のカメラを選択してください', 'Camera disconnected. Select another camera')}
+          </span>
         </div>
       )}
 
@@ -81,7 +86,7 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
       {!isReview && cameraId && !lost && (
         <div
           className="absolute bottom-11 right-3 z-10 flex items-center gap-1 rounded bg-black/55 px-2 py-0.5 text-xs text-white/80 backdrop-blur-sm"
-          title="クリック / ↓ で REVIEW"
+          title={t('クリック / ↓ で REVIEW', 'Click / ↓ for REVIEW')}
         >
           <History className="h-3.5 w-3.5" />↓
         </div>

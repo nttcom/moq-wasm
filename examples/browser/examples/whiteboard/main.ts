@@ -6,6 +6,7 @@ import { randomName } from '../../utils/randomName'
 import { element, getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { Board, type BoardOp, type Stroke, decodeOp, encodeOp, strokeId } from './board'
+import { t } from '../../utils/i18n'
 
 const TRACK = 'board'
 /// A new group, starting with a snapshot, after this many of this page's own operations.
@@ -56,7 +57,7 @@ let drawing: Drawing | undefined
 let redrawPending = false
 
 joinButton.addEventListener('click', () => void join())
-leaveButton.addEventListener('click', () => void leave('退出しました'))
+leaveButton.addEventListener('click', () => void leave(t('退出しました', 'Left')))
 clearButton.addEventListener('click', () => {
   if (joined) {
     publish(joined, { kind: 'clear', at: board.nextStamp(joined.me) })
@@ -94,7 +95,7 @@ function selectTool(selected: Tool): void {
 
 async function join(): Promise<void> {
   joinButton.disabled = true
-  setStatus('接続中…')
+  setStatus(t('接続中…', 'Connecting…'))
   let session: MoqSession | undefined
   try {
     session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
@@ -121,16 +122,16 @@ async function join(): Promise<void> {
     void followPeers(opened)
     void session.closed.then(({ reason }) => {
       if (joined === opened) {
-        void leave(`切断されました: ${reason}`)
+        void leave(t(`切断されました: ${reason}`, `Disconnected: ${reason}`))
       }
     })
     setEnabled(true)
     renderParticipants()
-    setStatus(`参加中: ${me}`)
+    setStatus(t(`参加中: ${me}`, `Joined: ${me}`))
   } catch (error) {
     session?.close()
     joinButton.disabled = false
-    setStatus(`参加できませんでした: ${getErrorMessage(error)}`)
+    setStatus(t(`参加できませんでした: ${getErrorMessage(error)}`, `Could not join: ${getErrorMessage(error)}`))
   }
 }
 
@@ -349,12 +350,12 @@ function redraw(): void {
     }
     ctx.stroke()
   }
-  strokeCount.textContent = `${strokes.length} ストローク`
+  strokeCount.textContent = t(`${strokes.length} ストローク`, `${strokes.length} strokes`)
   strokeCount.dataset.count = strokes.length.toString()
 }
 
 function renderParticipants(): void {
-  const names = joined ? [`${joined.me}（自分）`, ...[...joined.peers.keys()].sort()] : []
+  const names = joined ? [t(`${joined.me}（自分）`, `${joined.me} (you)`), ...[...joined.peers.keys()].sort()] : []
   participantList.replaceChildren(
     ...names.map((name) => {
       const item = document.createElement('li')

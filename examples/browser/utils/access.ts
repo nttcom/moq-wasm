@@ -7,6 +7,7 @@ import type { MoqConnectOptions } from 'moq-wasm'
 
 import { offeredVersions } from './moqtVersion'
 import { LOCAL_HOSTS, resolveServiceUrl } from './serviceUrl'
+import { t } from './i18n'
 
 export type AccessMode = 'temporary' | 'public'
 
@@ -38,7 +39,10 @@ export const TOKEN_FRAGMENT = 'jwt'
 /// it keep the mode their reader chose.
 export const ACCESS_MODE_PARAM = 'access'
 
-export const CAUTION = '検証用です。機密情報や個人情報は入力しないでください'
+export const CAUTION = t(
+  '検証用です。機密情報や個人情報は入力しないでください',
+  'For testing only. Do not enter confidential or personal information'
+)
 /// A token is refreshed this long before it expires, so a reconnect never presents an expired one.
 const REFRESH_MARGIN_SECONDS = 5 * 60
 
@@ -145,7 +149,9 @@ async function resolveAccess(): Promise<Access> {
   if (fragment && fragment.appId !== sessionStorage.getItem(TAB_APP_KEY)) {
     // A link someone shared: it joins its app, and so do the examples opened after it.
     if (fragment.expiresAt <= nowSeconds()) {
-      return unavailable('共有リンクの期限切れです。新しいリンクをもらってください')
+      return unavailable(
+        t('共有リンクの期限切れです。新しいリンクをもらってください', 'The shared link has expired. Ask for a new one')
+      )
     }
     writeAccessMode('temporary')
     localStorage.setItem(TOKEN_KEY, JSON.stringify(newer(fragment, storedToken())))
@@ -157,7 +163,12 @@ async function resolveAccess(): Promise<Access> {
   try {
     if (!token || token.expiresAt <= nowSeconds()) {
       if (fragment) {
-        return unavailable('リンクの期限切れです。一覧でトークンを作り直してください')
+        return unavailable(
+          t(
+            'リンクの期限切れです。一覧でトークンを作り直してください',
+            'The link has expired. Renew the token on the example list'
+          )
+        )
       }
       token = await startNewTemporaryApp()
     } else if (token.expiresAt - nowSeconds() < REFRESH_MARGIN_SECONDS) {
@@ -169,7 +180,12 @@ async function resolveAccess(): Promise<Access> {
     }
   } catch (error) {
     console.warn('[access] temporary token unavailable', error)
-    return unavailable('一時トークンを取得できません。再読み込みか公開モードに切替えてください')
+    return unavailable(
+      t(
+        '一時トークンを取得できません。再読み込みか公開モードに切替えてください',
+        'Could not get a temporary token. Reload or switch to Public'
+      )
+    )
   }
   return joinTemporaryApp(token)
 }

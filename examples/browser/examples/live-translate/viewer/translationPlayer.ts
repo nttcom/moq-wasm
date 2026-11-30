@@ -13,6 +13,7 @@ import {
 import { getErrorMessage } from '../../../utils/page'
 import { CaptionLane } from './captionLane'
 import { type LanguageOption, ORIGINAL_LANGUAGE, languageOptions } from './languages'
+import { t } from '../../../utils/i18n'
 
 /// Every track plays this long after its capture timestamp, so a translation
 /// that arrives a few seconds after the speech still plays with its picture.
@@ -324,7 +325,8 @@ export class TranslationPlayer {
       if (this.incoming === translation) {
         this.incoming = undefined
       }
-      this.notice = `${option.label} は利用できません: ${error instanceof RequestError ? error.reasonPhrase : getErrorMessage(error)}`
+      const reason = error instanceof RequestError ? error.reasonPhrase : getErrorMessage(error)
+      this.notice = t(`${option.label} は利用できません: ${reason}`, `${option.label} is unavailable: ${reason}`)
       this.callbacks.onLog('error', `${option.label} is unavailable: ${getErrorMessage(error)}`)
     }
   }
@@ -338,7 +340,7 @@ export class TranslationPlayer {
     }
     const reason = done.reason || `status ${done.code}`
     const label = this.languages.find((option) => option.lang === translation.lang)?.label ?? translation.lang
-    this.notice = `${label} の翻訳が止まりました: ${reason}`
+    this.notice = t(`${label} の翻訳が止まりました: ${reason}`, `${label} translation stopped: ${reason}`)
     this.callbacks.onLog('warn', `${translation.lang} ended by the translator: ${reason}`)
     if (this.translation === translation) {
       this.player?.setVolume(1, CROSSFADE_TIME_CONSTANT_SECONDS)

@@ -3,31 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Live Translate 配信 · MoQT Playground</title>
+    <title data-en="Live Translate Streamer · MoQT Playground">Live Translate 配信 · MoQT Playground</title>
     <link rel="stylesheet" href="../../../utils/theme.css" />
     <link rel="stylesheet" href="../../../utils/components.css" />
     <link rel="stylesheet" href="./streamer.css" />
   </head>
-  <body data-title="Live Translate · 配信">
+  <body data-en-data-title="Live Translate · Streamer" data-title="Live Translate · 配信">
     <main class="page">
       <div id="app" class="workspace">
         <div class="workspace-main">
           <section class="card">
             <div class="card-head">
-              <h2>プレビュー</h2>
+              <h2 data-en="Preview">プレビュー</h2>
             </div>
-            <div id="preview-stage" class="stage" data-placeholder="「配信開始」で表示">
+            <div
+              data-en-data-placeholder="Shown after Start streaming"
+              id="preview-stage"
+              class="stage"
+              data-placeholder="「配信開始」で表示"
+            >
               <video id="preview" autoplay muted playsinline></video>
             </div>
           </section>
         </div>
         <aside class="workspace-side">
           <section class="card stack">
-            <h2>配信</h2>
+            <h2 data-en="Stream">配信</h2>
             <div id="urlPresets"></div>
             <input type="url" id="url" aria-label="Relay URL" data-testid="streamer-url-input" />
             <div class="broadcast-id">
-              <span class="status-label">配信 ID</span>
+              <span data-en="Broadcast ID" class="status-label">配信 ID</span>
               <div class="broadcast-id-row">
                 <strong id="broadcast-id" data-testid="streamer-broadcast-id"></strong>
                 <button
@@ -37,24 +42,32 @@
                   data-testid="streamer-copy-broadcast-id"
                 >
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-copy" /></svg
-                  ><span class="label">コピー</span>
+                  ><span data-en="Copy" class="label">コピー</span>
                 </button>
               </div>
             </div>
             <div class="button-row">
-              <button type="button" id="startBtn" data-testid="streamer-start-button" disabled>
+              <button
+                data-en="Start streaming "
+                type="button"
+                id="startBtn"
+                data-testid="streamer-start-button"
+                disabled
+              >
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-radio" /></svg>配信開始
               </button>
-              <button type="button" id="stopBtn">
+              <button data-en="Stop " type="button" id="stopBtn">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-square" /></svg>停止
               </button>
             </div>
             <p id="streamer-status" class="hint" data-testid="streamer-status"></p>
           </section>
           <section id="viewer-link-section" class="card stack viewer-link-card" hidden>
-            <h2>
+            <h2 data-en=" Viewer link ">
               視聴リンク
               <span
+                data-en-aria-label="Link to share with viewers"
+                data-en-data-tip="Link to share with viewers"
                 class="tip"
                 tabindex="0"
                 role="img"
@@ -67,7 +80,7 @@
             <div class="button-row">
               <button type="button" id="copyViewerLinkBtn" data-testid="streamer-copy-viewer-link">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-copy" /></svg
-                ><span class="label">リンクをコピー</span>
+                ><span data-en="Copy link" class="label">リンクをコピー</span>
               </button>
             </div>
           </section>

@@ -1,4 +1,5 @@
 import React from 'react'
+import { t } from '../../../../utils/i18n'
 
 interface Props {
   replayableStartSeconds: number
@@ -31,14 +32,17 @@ export function SeekBar({ replayableStartSeconds, liveEdgeSeconds, playheadSecon
       <div>
         <div className="flex justify-between items-baseline mb-1.5">
           <span className="text-faint">
-            履歴：{formatBehindLive(totalSeconds)} 〜 LIVE
+            {t('履歴：', 'History: ')}
+            {formatBehindLive(totalSeconds)} 〜 LIVE
             {onJump && (
               <span className="text-faint ml-2" style={{ fontSize: '10px' }}>
-                クリックで移動
+                {t('クリックで移動', 'Click to seek')}
               </span>
             )}
           </span>
-          <span className="text-warning font-bold">遅れ {formatBehindLive(behindSeconds)}</span>
+          <span className="text-warning font-bold">
+            {t('遅れ', 'Behind')} {formatBehindLive(behindSeconds)}
+          </span>
         </div>
         <div
           className={`relative h-11 rounded-lg overflow-hidden border border-line bg-sunken ${onJump ? 'cursor-pointer' : 'cursor-default'}`}

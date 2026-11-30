@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { MoreHorizontal } from 'lucide-react'
 import { MediaStreamVideo, PictureFrame } from './MediaStreamElements'
+import { t } from '../../../../utils/i18n'
 
 interface ParticipantTileProps {
   name: string
@@ -60,8 +61,8 @@ export function ParticipantTile({
       {onOpenDetails && (
         <button
           type="button"
-          aria-label={`${name} の詳細`}
-          title="詳細"
+          aria-label={t(`${name} の詳細`, `Details of ${name}`)}
+          title={t('詳細', 'Details')}
           data-testid={menuTestId}
           onClick={onOpenDetails}
           className="absolute right-2 top-2 rounded-full bg-black/60 p-1.5 text-white opacity-0 transition hover:bg-black/80 focus:opacity-100 group-hover:opacity-100"

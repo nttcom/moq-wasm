@@ -9,6 +9,7 @@ import {
 } from './access'
 import { icon } from './icon'
 import { temporaryStatus } from './temporaryStatus'
+import { t } from './i18n'
 
 // The example list's mode switch in the top bar. A change is stored and the page reloads, so access is
 // resolved again for the new mode.
@@ -32,11 +33,13 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('.access-switch [
 switch (access.kind) {
   case 'public':
     // Everything sent is open to everyone, so the mark warns instead of informing.
-    describe('誰でも視聴できます')
+    describe(t('誰でも視聴できます', 'Anyone can watch'))
     tone('warning', 'triangle-alert')
     break
   case 'given':
-    describe(`URL トークン（${access.namespaceRoot}）で接続`)
+    describe(
+      t(`URL トークン（${access.namespaceRoot}）で接続`, `Connected with the URL token (${access.namespaceRoot})`)
+    )
     break
   case 'unavailable':
     // A red mark in place of the ⓘ, so the failure shows without taking room on the page.
@@ -45,16 +48,19 @@ switch (access.kind) {
     tone('danger', 'circle-alert')
     break
   case 'temporary': {
-    describe('共有リンクを知る人だけが参加・視聴できます')
-    const shown = temporaryStatus(access, (minutes) => `残り ${minutes} 分`)
+    describe(t('共有リンクを知る人だけが参加・視聴できます', 'Only people with the shared link can join and watch'))
+    const shown = temporaryStatus(access, (minutes) => t(`残り ${minutes} 分`, `${minutes} min left`))
     const renew = document.createElement('button')
     renew.type = 'button'
-    renew.append(icon('refresh-cw'), 'トークンを作り直す')
+    renew.append(icon('refresh-cw'), t('トークンを作り直す', 'Renew token'))
     renew.addEventListener('click', async () => {
       await startNewTemporaryApp()
       reloadWithoutToken()
     })
-    renew.title = '新しい一時トークンを発行します（開いている会議は継続、以降のページは別空間）'
+    renew.title = t(
+      '新しい一時トークンを発行します（開いている会議は継続、以降のページは別空間）',
+      'Issues a new temporary token (open meetings continue; pages opened afterwards use a separate space)'
+    )
     status.replaceChildren(...shown, renew)
   }
 }
@@ -75,8 +81,8 @@ function openNote(): void {
   text.textContent = description.dataset.tip ?? ''
   const close = document.createElement('button')
   close.type = 'button'
-  close.setAttribute('aria-label', '閉じる')
-  close.title = '閉じる'
+  close.setAttribute('aria-label', t('閉じる', 'Close'))
+  close.title = t('閉じる', 'Close')
   close.append(icon('x'))
   close.addEventListener('click', () => {
     note.remove()

@@ -4,7 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MoQT Playground</title>
-    <meta name="description" content="MoQT をブラウザで試す Example 集" />
+    <meta
+      name="description"
+      content="MoQT をブラウザで試す Example 集"
+      data-en-content="Examples for trying MoQT in the browser"
+    />
     <link rel="stylesheet" href="./utils/theme.css" />
     <link rel="stylesheet" href="./index.css" />
   </head>
@@ -17,7 +21,7 @@
           ></span>
           <span class="app-brand-name">MoQT Playground</span>
         </a>
-        <nav class="docs-nav" aria-label="SDK ドキュメント">
+        <nav class="docs-nav" aria-label="SDK ドキュメント" data-en-aria-label="SDK documentation">
           <a href="docs/js/index.html"
             ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-book-open" /></svg>JS<span
               class="docs-suffix"
@@ -49,11 +53,11 @@
           <span class="tip" id="access-description" tabindex="0" role="img"
             ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
           ></span>
-          <div class="segmented access-switch" role="group" aria-label="接続モード">
-            <button type="button" data-access-mode="temporary" data-testid="access-temporary">
+          <div class="segmented access-switch" role="group" aria-label="接続モード" data-en-aria-label="Access mode">
+            <button type="button" data-access-mode="temporary" data-testid="access-temporary" data-en="Temporary token">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-link" /></svg>一時トークン
             </button>
-            <button type="button" data-access-mode="public" data-testid="access-public">
+            <button data-en="Public" type="button" data-access-mode="public" data-testid="access-public">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-globe" /></svg>公開
             </button>
           </div>
@@ -66,25 +70,33 @@
       <div class="access-status" id="access-status"></div>
 
       <div class="toolbar">
-        <div class="filters" role="group" aria-label="カテゴリで絞り込む">
-          <button type="button" data-filter="all" aria-pressed="true">すべて<span class="count"></span></button>
-          <button type="button" data-filter="meeting" aria-pressed="false">Web 会議<span class="count"></span></button>
-          <button type="button" data-filter="monitoring" aria-pressed="false">
+        <div class="filters" role="group" aria-label="カテゴリで絞り込む" data-en-aria-label="Filter by category">
+          <button type="button" data-filter="all" aria-pressed="true" data-en="All">
+            すべて<span class="count"></span>
+          </button>
+          <button type="button" data-filter="meeting" aria-pressed="false" data-en="Web meetings">
+            Web 会議<span class="count"></span>
+          </button>
+          <button type="button" data-filter="monitoring" aria-pressed="false" data-en="Remote monitoring">
             遠隔監視<span class="count"></span>
           </button>
-          <button type="button" data-filter="live" aria-pressed="false">ライブ配信<span class="count"></span></button>
-          <button type="button" data-filter="ai" aria-pressed="false">AI 連携<span class="count"></span></button>
-          <button type="button" data-filter="low-level" aria-pressed="false">
+          <button type="button" data-filter="live" aria-pressed="false" data-en="Live streaming">
+            ライブ配信<span class="count"></span>
+          </button>
+          <button type="button" data-filter="ai" aria-pressed="false" data-en="AI">
+            AI 連携<span class="count"></span>
+          </button>
+          <button type="button" data-filter="low-level" aria-pressed="false" data-en="Low-level API">
             低レベル API<span class="count"></span>
           </button>
-          <button type="button" data-filter="operations" aria-pressed="false">
+          <button type="button" data-filter="operations" aria-pressed="false" data-en="Operations">
             運用ツール<span class="count"></span>
           </button>
         </div>
       </div>
       <section class="section" id="meeting" data-section="meeting" aria-labelledby="meeting-heading">
         <div class="section-heading">
-          <h2 id="meeting-heading">Web 会議</h2>
+          <h2 id="meeting-heading" data-en="Web meetings">Web 会議</h2>
         </div>
         <div class="group">
           <a class="example featured" href="examples/meeting/index.html">
@@ -144,10 +156,14 @@
             </div>
             <div class="example-body">
               <div class="example-title"><h3>Meeting</h3></div>
-              <p>多人数ビデオ会議。画面共有・チャット対応</p>
+              <p data-en="Multi-party video meetings with screen sharing and chat">
+                多人数ビデオ会議。画面共有・チャット対応
+              </p>
               <div class="example-foot">
-                <span class="tag">映像・音声</span><span class="tag">画面共有</span><span class="tag">チャット</span
-                ><span class="example-open"
+                <span class="tag" data-en="Video &amp; audio">映像・音声</span
+                ><span class="tag" data-en="Screen sharing">画面共有</span
+                ><span class="tag" data-en="Chat">チャット</span
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -163,8 +179,8 @@
               </div>
               <div class="example-row-text">
                 <h3>Recording Player</h3>
-                <p>Meeting の録画を FETCH で再生</p>
-                <span class="badge warning requires-token-note">一時トークンのみ</span>
+                <p data-en="Play Meeting recordings with FETCH">Meeting の録画を FETCH で再生</p>
+                <span class="badge warning requires-token-note" data-en="Temporary token only">一時トークンのみ</span>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -200,7 +216,9 @@
               </div>
               <div class="example-row-text">
                 <h3>Whiteboard</h3>
-                <p>共有ホワイトボード。途中参加でも描画を復元</p>
+                <p data-en="Shared whiteboard that restores drawings for late joiners">
+                  共有ホワイトボード。途中参加でも描画を復元
+                </p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -210,12 +228,15 @@
                   ><span class="th-wave"
                     ><i style="height: 40%"></i><i style="height: 70%"></i><i style="height: 50%"></i
                     ><i style="height: 85%"></i><i style="height: 45%"></i></span
-                  ><span class="th-bubble me">+81 90 …</span><span class="th-bubble ai">通話中</span></span
+                  ><span class="th-bubble me">+81 90 …</span
+                  ><span class="th-bubble ai" data-en="On call">通話中</span></span
                 >
               </div>
               <div class="example-row-text">
                 <h3>Phone</h3>
-                <p>SIP gateway 経由の発着信（ローカル限定）</p>
+                <p data-en="Make and receive calls via the SIP gateway (local only)">
+                  SIP gateway 経由の発着信（ローカル限定）
+                </p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -225,7 +246,7 @@
 
       <section class="section" id="monitoring" data-section="monitoring" aria-labelledby="monitoring-heading">
         <div class="section-heading">
-          <h2 id="monitoring-heading">遠隔監視</h2>
+          <h2 id="monitoring-heading" data-en="Remote monitoring">遠隔監視</h2>
         </div>
         <div class="group">
           <a class="example featured" href="examples/remote-monitoring/index.html">
@@ -249,8 +270,8 @@
                       <circle cx="90" cy="51.5" r="2.4" />
                       <path d="M86.5 62 C86.5 51 93.5 51 93.5 62 Z" />
                     </g></svg
-                  ><span class="th-cam-label">CAM 1 · 正面入口</span><span class="th-live-dot">REC</span
-                  ><span class="th-time">2026-11-18 09:42:13</span></span
+                  ><span class="th-cam-label" data-en="CAM 1 · Front entrance">CAM 1 · 正面入口</span
+                  ><span class="th-live-dot">REC</span><span class="th-time">2026-11-18 09:42:13</span></span
                 ><span class="th-side"
                   ><span
                     ><svg class="th-cctv-scene" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
@@ -267,7 +288,7 @@
                       <path class="edge" d="M32 62 H128" />
                       <rect class="box" x="104" y="70" width="22" height="14" />
                       <rect class="box" x="110" y="62" width="14" height="8" /></svg
-                    ><span class="th-cam-label">搬入口</span></span
+                    ><span class="th-cam-label" data-en="Loading dock">搬入口</span></span
                   ><span
                     ><svg class="th-cctv-scene" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
                       <rect class="wall" width="160" height="58" />
@@ -276,7 +297,7 @@
                       <rect class="sign" x="62" y="24" width="36" height="8" rx="1" />
                       <path class="plant" d="M140 58 c-6 -10 -2 -20 0 -26 c2 6 6 16 0 26 Z" />
                       <rect class="box" x="136" y="58" width="8" height="10" /></svg
-                    ><span class="th-cam-label">受付</span></span
+                    ><span class="th-cam-label" data-en="Reception">受付</span></span
                   ><span
                     ><svg class="th-cctv-scene" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
                       <rect class="wall" width="160" height="50" />
@@ -285,17 +306,17 @@
                       <rect class="box" x="18" y="34" width="22" height="26" />
                       <path class="arm" d="M40 46 H128" />
                       <path class="stripe" d="M52 46 h8 M72 46 h8 M92 46 h8 M112 46 h8" /></svg
-                    ><span class="th-cam-label">ゲート</span></span
+                    ><span class="th-cam-label" data-en="Gate">ゲート</span></span
                   ></span
                 ></span
               >
             </div>
             <div class="example-body">
               <div class="example-title"><h3>Remote Monitoring</h3></div>
-              <p>USB カメラ映像をブラウザで遠隔監視</p>
+              <p data-en="Monitor USB camera video remotely in the browser">USB カメラ映像をブラウザで遠隔監視</p>
               <div class="example-foot">
-                <span class="tag">USB カメラ</span><span class="tag">Rust CLI</span
-                ><span class="example-open"
+                <span class="tag" data-en="USB camera">USB カメラ</span><span class="tag">Rust CLI</span
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -324,7 +345,7 @@
               </div>
               <div class="example-row-text">
                 <h3>ONVIF</h3>
-                <p>PTZ カメラを遠隔操作・監視</p>
+                <p data-en="Control and monitor PTZ cameras remotely">PTZ カメラを遠隔操作・監視</p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -334,7 +355,7 @@
 
       <section class="section" id="live" data-section="live" aria-labelledby="live-heading">
         <div class="section-heading">
-          <h2 id="live-heading">ライブ配信</h2>
+          <h2 id="live-heading" data-en="Live streaming">ライブ配信</h2>
         </div>
         <div class="group">
           <a class="example featured" href="examples/live-viewer/index.html">
@@ -352,7 +373,7 @@
                         ><svg viewBox="0 0 24 24">
                           <path d="M4 10 H8 L13 6 V18 L8 14 H4 Z" />
                           <path class="line" d="M16 9 a4 4 0 0 1 0 6" /></svg
-                        ><span class="th-tube-live">ライブ</span><span class="th-tube-spacer"></span
+                        ><span class="th-tube-live" data-en="LIVE">ライブ</span><span class="th-tube-spacer"></span
                         ><svg viewBox="0 0 24 24">
                           <circle class="line" cx="12" cy="12" r="3" />
                           <circle class="line" cx="12" cy="12" r="7.5" stroke-dasharray="3 2.2" /></svg
@@ -363,11 +384,13 @@
                           /></svg></span></span></span
                   ><span class="th-tube-meta"
                     ><span class="th-avatar"></span
-                    ><span class="th-tube-title"><b>MoQ で届ける低遅延ライブ</b><small>1.2 万人が視聴中</small></span
-                    ><span class="th-follow">フォロー</span></span
+                    ><span class="th-tube-title"
+                      ><b data-en="Low-latency live over MoQ">MoQ で届ける低遅延ライブ</b
+                      ><small data-en="12K watching">1.2 万人が視聴中</small></span
+                    ><span class="th-follow" data-en="Follow">フォロー</span></span
                   ></span
                 ><span class="th-tube-chat"
-                  ><span class="th-tube-chat-head">ライブチャット</span
+                  ><span class="th-tube-chat-head" data-en="Live chat">ライブチャット</span
                   ><span class="th-tube-msg"
                     ><i class="th-avatar"></i><span><b style="width: 40%"></b><em style="width: 90%"></em></span></span
                   ><span class="th-tube-msg"
@@ -383,10 +406,10 @@
             </div>
             <div class="example-body">
               <div class="example-title"><h3>Live Viewer</h3></div>
-              <p>RTMP / SRT や MP4 のライブ配信を視聴</p>
+              <p data-en="Watch live streams from RTMP / SRT or MP4">RTMP / SRT や MP4 のライブ配信を視聴</p>
               <div class="example-foot">
                 <span class="tag">RTMP / SRT</span><span class="tag">gstreamer</span
-                ><span class="example-open"
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -410,7 +433,9 @@
               </div>
               <div class="example-row-text">
                 <h3>Live Translate</h3>
-                <p>配信音声を視聴者の言語へリアルタイム翻訳</p>
+                <p data-en="Translate stream audio into the viewer&#39;s language in real time">
+                  配信音声を視聴者の言語へリアルタイム翻訳
+                </p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -420,7 +445,7 @@
 
       <section class="section" id="ai" data-section="ai" aria-labelledby="ai-heading">
         <div class="section-heading">
-          <h2 id="ai-heading">AI 連携</h2>
+          <h2 id="ai-heading" data-en="AI">AI 連携</h2>
         </div>
         <div class="group">
           <a class="example featured" href="examples/moq-camera-detection/index.html">
@@ -431,18 +456,19 @@
                   <path class="steam" d="M15 8 q-3 -4 0 -7 M22 8 q-3 -4 0 -7" />
                   <path class="body" d="M8 12 h24 l-3 22 a3 3 0 0 1 -3 2.6 h-12 a3 3 0 0 1 -3 -2.6 z" />
                   <path class="handle" d="M31 16 h3 a5 5 0 0 1 0 10 h-4" /></svg
-                ><span class="th-box" style="left: 22%; top: 18%; width: 32%; height: 82%"><b>人 0.94</b></span
+                ><span class="th-box" style="left: 22%; top: 18%; width: 32%; height: 82%"
+                  ><b data-en="person 0.94">人 0.94</b></span
                 ><span class="th-box" style="left: 65%; top: 44%; width: 19%; height: 38%"
-                  ><b>カップ 0.88</b></span
+                  ><b data-en="cup 0.88">カップ 0.88</b></span
                 ></span
               >
             </div>
             <div class="example-body">
               <div class="example-title"><h3>Camera Detection</h3></div>
-              <p>カメラ映像を見て AI が質問に回答</p>
+              <p data-en="AI answers questions about camera video">カメラ映像を見て AI が質問に回答</p>
               <div class="example-foot">
-                <span class="tag">pipecat</span><span class="tag">映像</span
-                ><span class="example-open"
+                <span class="tag">pipecat</span><span class="tag" data-en="Video">映像</span
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -454,14 +480,15 @@
                 <span class="th-chatlog"
                   ><span class="th-msg"><b>alice</b>Great stream today!<em class="ok">OK</em></span
                   ><span class="th-msg removed"
-                    ><b>troll42</b><s>You are all idiots</s><em class="ng">削除されました</em></span
+                    ><b>troll42</b><s>You are all idiots</s
+                    ><em data-en="Removed by moderator" class="ng">削除されました</em></span
                   ><span class="th-msg"><b>carol</b>When is the next one?<em class="ok">OK</em></span
-                  ><span class="th-input">メッセージを入力</span></span
+                  ><span data-en="Send a message…" class="th-input">メッセージを入力</span></span
                 >
               </div>
               <div class="example-row-text">
                 <h3>Chat Moderation</h3>
-                <p>AI がチャットを判定し暴言を削除</p>
+                <p data-en="AI reviews chat and removes abusive messages">AI がチャットを判定し暴言を削除</p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -469,13 +496,16 @@
               <div class="example-thumb" aria-hidden="true">
                 <span class="th-cam"
                   ><span class="th-person" style="width: 34%; left: 58%"></span
-                  ><span class="th-box dashed" style="left: 44%; top: 14%; width: 28%; height: 80%"><b>追従中</b></span
+                  ><span class="th-box dashed" style="left: 44%; top: 14%; width: 28%; height: 80%"
+                    ><b data-en="Tracking">追従中</b></span
                   ><svg class="th-cross" viewBox="0 0 160 90"><path d="M80 37v16M72 45h16" /></svg
                 ></span>
               </div>
               <div class="example-row-text">
                 <h3>PTZ Tracking</h3>
-                <p>AI が対象を検出し PTZ カメラで自動追従</p>
+                <p data-en="AI detects a target and the PTZ camera follows it">
+                  AI が対象を検出し PTZ カメラで自動追従
+                </p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -486,13 +516,13 @@
                     ><i style="height: 30%"></i><i style="height: 55%"></i><i style="height: 80%"></i
                     ><i style="height: 45%"></i><i style="height: 95%"></i><i style="height: 60%"></i
                     ><i style="height: 35%"></i><i style="height: 70%"></i><i style="height: 40%"></i></span
-                  ><span class="th-bubble me">明日の天気は？</span
-                  ><span class="th-bubble ai">晴れのち曇りです</span></span
+                  ><span class="th-bubble me" data-en="Weather tomorrow?">明日の天気は？</span
+                  ><span class="th-bubble ai" data-en="Sunny, then cloudy">晴れのち曇りです</span></span
                 >
               </div>
               <div class="example-row-text">
                 <h3>AI Voice Agent</h3>
-                <p>AI と音声でリアルタイム会話</p>
+                <p data-en="Talk with AI by voice in real time">AI と音声でリアルタイム会話</p>
               </div>
               <svg class="example-row-go" aria-hidden="true"><use href="/icons.svg#icon-arrow-right" /></svg>
             </a>
@@ -502,7 +532,7 @@
 
       <section class="section" id="low-level" data-section="low-level" aria-labelledby="low-level-heading">
         <div class="section-heading">
-          <h2 id="low-level-heading">低レベル API</h2>
+          <h2 id="low-level-heading" data-en="Low-level API">低レベル API</h2>
         </div>
         <div class="grid">
           <a class="example" href="examples/message/index.html">
@@ -511,10 +541,12 @@
                 ><svg><use href="/icons.svg#icon-message-square-code" /></svg
               ></span>
               <div class="example-title"><h3>Message</h3></div>
-              <p>MoQT 制御メッセージを手動送信して応答を確認</p>
+              <p data-en="Send MoQT control messages by hand and check the responses">
+                MoQT 制御メッセージを手動送信して応答を確認
+              </p>
               <div class="example-foot">
-                <span class="tag">制御メッセージ</span
-                ><span class="example-open"
+                <span class="tag" data-en="Control messages">制御メッセージ</span
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -526,10 +558,12 @@
                 ><svg><use href="/icons.svg#icon-zap" /></svg
               ></span>
               <div class="example-title"><h3>Datagram vs Stream</h3></div>
-              <p>Subgroup ストリームと Datagram の遅延・欠落を比較</p>
+              <p data-en="Compare latency and loss of Subgroup streams and Datagrams">
+                Subgroup ストリームと Datagram の遅延・欠落を比較
+              </p>
               <div class="example-foot">
                 <span class="tag">Datagram</span><span class="tag">Subgroup</span
-                ><span class="example-open"
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -541,10 +575,12 @@
                 ><svg><use href="/icons.svg#icon-crosshair" /></svg
               ></span>
               <div class="example-title"><h3>Robot Teleop</h3></div>
-              <p>ロボットを遠隔操縦し、操作途絶時の停止を確認</p>
+              <p data-en="Teleoperate a robot and check it stops when control is lost">
+                ロボットを遠隔操縦し、操作途絶時の停止を確認
+              </p>
               <div class="example-foot">
                 <span class="tag">Event timeline</span><span class="tag">Priority</span
-                ><span class="example-open"
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -556,10 +592,10 @@
                 ><svg><use href="/icons.svg#icon-video" /></svg
               ></span>
               <div class="example-title"><h3>Media</h3></div>
-              <p>カメラ映像を MSF / LOC で送受信・再生</p>
+              <p data-en="Send, receive, and play camera video with MSF / LOC">カメラ映像を MSF / LOC で送受信・再生</p>
               <div class="example-foot">
                 <span class="tag">MSF</span><span class="tag">LOC</span
-                ><span class="example-open"
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -571,10 +607,10 @@
                 ><svg><use href="/icons.svg#icon-film" /></svg
               ></span>
               <div class="example-title"><h3>Media CMAF</h3></div>
-              <p>映像・音声を CMAF 形式で送受信・再生</p>
+              <p data-en="Send, receive, and play video and audio as CMAF">映像・音声を CMAF 形式で送受信・再生</p>
               <div class="example-foot">
                 <span class="tag">MSF</span><span class="tag">CMAF</span
-                ><span class="example-open"
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -586,10 +622,12 @@
                 ><svg><use href="/icons.svg#icon-play" /></svg
               ></span>
               <div class="example-title"><h3>Embed</h3></div>
-              <p>&lt;moq-player&gt; タグだけで配信を埋め込み再生</p>
+              <p data-en="Embed and play a stream with just a &lt;moq-player&gt; tag">
+                &lt;moq-player&gt; タグだけで配信を埋め込み再生
+              </p>
               <div class="example-foot">
                 <span class="tag">Web Component</span
-                ><span class="example-open"
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -600,7 +638,7 @@
 
       <section class="section" id="operations" data-section="operations" aria-labelledby="operations-heading">
         <div class="section-heading">
-          <h2 id="operations-heading">運用ツール</h2>
+          <h2 id="operations-heading" data-en="Operations">運用ツール</h2>
         </div>
         <div class="grid">
           <a class="example span-all" href="examples/observability/index.html">
@@ -710,14 +748,17 @@
                   <circle cx="284" cy="88" r="3.2" />
                   <text x="290" y="82">TYO</text>
                 </g></svg
-              ><span class="th-metrics"><b>5</b> Relay<i></i><b>128</b> セッション<i></i><b>0.2%</b> 損失</span>
+              ><span class="th-metrics"
+                ><b>5</b> Relay<i></i><b>128</b> <span data-en="Sessions">セッション</span><i></i><b>0.2%</b>
+                <span data-en="Loss">損失</span></span
+              >
             </div>
             <div class="example-body">
               <div class="example-title"><h3>Observability</h3></div>
-              <p>Relay と Pub/Sub の通信状況をトポロジー表示</p>
+              <p data-en="Show relay and Pub/Sub traffic as a topology">Relay と Pub/Sub の通信状況をトポロジー表示</p>
               <div class="example-foot">
-                <span class="tag">トポロジー</span><span class="tag">Pub/Sub</span
-                ><span class="example-open"
+                <span class="tag" data-en="Topology">トポロジー</span><span class="tag">Pub/Sub</span
+                ><span class="example-open" data-en="Open"
                   >開く<svg><use href="/icons.svg#icon-arrow-right" /></svg
                 ></span>
               </div>
@@ -729,6 +770,10 @@
     <script type="module" src="./utils/preserveQueryLinks.js"></script>
     <script type="module" src="./utils/accessSwitch.ts"></script>
     <script type="module" src="./utils/versionSwitch.ts"></script>
+    <script type="module">
+      import { createLangSwitch } from './utils/langSwitch.ts'
+      document.querySelector('.version-switch').before(createLangSwitch())
+    </script>
     <script type="module" src="./utils/exampleFilter.ts"></script>
   </body>
 </html>

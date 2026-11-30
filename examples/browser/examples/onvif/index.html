@@ -13,7 +13,7 @@
       <section id="connect-view">
         <div class="card stack connect-card">
           <div class="card-header">
-            <h2>接続</h2>
+            <h2 data-en="Connect">接続</h2>
             <button
               id="settings-btn"
               class="secondary icon-btn"
@@ -21,7 +21,9 @@
               commandfor="settings-modal"
               command="show-modal"
               title="詳細設定"
+              data-en-title="Advanced settings"
               aria-label="詳細設定"
+              data-en-aria-label="Advanced settings"
             >
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-settings" /></svg>
             </button>
@@ -30,7 +32,7 @@
           <div id="connect-error" class="connect-error" role="alert" hidden></div>
           <button id="connect-btn" type="button">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg
-            ><span id="connect-label">接続</span>
+            ><span data-en="Connect" id="connect-label">接続</span>
           </button>
         </div>
       </section>
@@ -40,17 +42,23 @@
           <div class="card video-card">
             <div class="card-header">
               <div>
-                <h2>ライブ映像</h2>
+                <h2 data-en="Live Video">ライブ映像</h2>
                 <div class="muted"><span id="live-relay"></span> · <span id="playback-status">Playback idle</span></div>
               </div>
               <div class="live-actions">
-                <div class="status" id="status"><span></span>未接続</div>
-                <button id="disconnect-btn" class="secondary" type="button">
+                <div data-en="disconnected" class="status" id="status"><span></span>未接続</div>
+                <button data-en="Disconnect" id="disconnect-btn" class="secondary" type="button">
                   <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </div>
-            <moq-player id="stage" class="player-stage" controls data-idle="カメラ映像を待機中"></moq-player>
+            <moq-player
+              id="stage"
+              class="player-stage"
+              controls
+              data-idle="カメラ映像を待機中"
+              data-en-data-idle="Waiting for camera video"
+            ></moq-player>
             <div class="muted" id="video-stats">-</div>
           </div>
 
@@ -64,33 +72,75 @@
                   role="img"
                   aria-label="コントローラー: 長押しで移動 / コマンド: JSON コマンド送信"
                   data-tip="コントローラー: 長押しで移動 / コマンド: JSON コマンド送信"
+                  data-en-aria-label="Controller: press and hold to move / Commands: send JSON commands"
+                  data-en-data-tip="Controller: press and hold to move / Commands: send JSON commands"
                   ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
                 ></span>
               </h2>
-              <div class="status" id="command-state"><span></span>カメラを待機中</div>
+              <div data-en="waiting for camera" class="status" id="command-state"><span></span>カメラを待機中</div>
             </div>
-            <div id="ptz-tabs" class="segmented segmented-wide" role="tablist" aria-label="PTZ の操作方法">
-              <button type="button" role="tab" data-tab="controller" aria-selected="true">コントローラー</button>
-              <button type="button" role="tab" data-tab="commands" aria-selected="false">コマンド</button>
+            <div
+              id="ptz-tabs"
+              class="segmented segmented-wide"
+              role="tablist"
+              aria-label="PTZ の操作方法"
+              data-en-aria-label="PTZ control mode"
+            >
+              <button type="button" role="tab" data-tab="controller" aria-selected="true" data-en="Controller">
+                コントローラー
+              </button>
+              <button type="button" role="tab" data-tab="commands" aria-selected="false" data-en="Commands">
+                コマンド
+              </button>
             </div>
             <fieldset id="ptz-controls" class="ptz-controls" disabled>
               <div id="ptz-panel-controller" class="stack" role="tabpanel">
                 <div class="pad">
-                  <button type="button" class="pad-btn pad-up" data-move="up" aria-label="上へチルト">&#9650;</button>
-                  <button type="button" class="pad-btn pad-left" data-move="left" aria-label="左へパン">&#9664;</button>
+                  <button
+                    type="button"
+                    class="pad-btn pad-up"
+                    data-move="up"
+                    aria-label="上へチルト"
+                    data-en-aria-label="Tilt up"
+                  >
+                    &#9650;
+                  </button>
+                  <button
+                    type="button"
+                    class="pad-btn pad-left"
+                    data-move="left"
+                    aria-label="左へパン"
+                    data-en-aria-label="Pan left"
+                  >
+                    &#9664;
+                  </button>
                   <button
                     type="button"
                     class="pad-btn pad-home"
                     id="center-btn"
                     aria-label="中央へ戻す"
+                    data-en-aria-label="Center"
                     title="中央へ戻す"
+                    data-en-title="Center"
                   >
                     &#8962;
                   </button>
-                  <button type="button" class="pad-btn pad-right" data-move="right" aria-label="右へパン">
+                  <button
+                    type="button"
+                    class="pad-btn pad-right"
+                    data-move="right"
+                    aria-label="右へパン"
+                    data-en-aria-label="Pan right"
+                  >
                     &#9654;
                   </button>
-                  <button type="button" class="pad-btn pad-down" data-move="down" aria-label="下へチルト">
+                  <button
+                    type="button"
+                    class="pad-btn pad-down"
+                    data-move="down"
+                    aria-label="下へチルト"
+                    data-en-aria-label="Tilt down"
+                  >
                     &#9660;
                   </button>
                 </div>
@@ -104,13 +154,15 @@
 
         <details class="card setup-toggle">
           <summary>
-            <h2>映像送信の開始方法</h2>
+            <h2 data-en="How to start sending video">映像送信の開始方法</h2>
             <span
               class="tip"
               tabindex="0"
               role="img"
               aria-label="別ターミナルで配信（.env に ONVIF_IP / USERNAME / PASSWORD を設定）"
               data-tip="別ターミナルで配信（.env に ONVIF_IP / USERNAME / PASSWORD を設定）"
+              data-en-aria-label="Publish from another terminal (set ONVIF_IP / USERNAME / PASSWORD in .env)"
+              data-en-data-tip="Publish from another terminal (set ONVIF_IP / USERNAME / PASSWORD in .env)"
               ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
             ></span>
           </summary>
@@ -130,7 +182,11 @@ make browser</code></pre>
                 <div class="command-title">Local Relay</div>
                 <code class="setup-relay-url">https://127.0.0.1:4433</code>
               </div>
-              <pre><code>make relay
+              <pre><code data-en="make relay
+
+make onvif
+make browser
+make chrome  # opens with the self-signed certificate allowed">make relay
 
 make onvif
 make browser
@@ -144,22 +200,22 @@ make chrome  # 自己署名証明書を許可して開く</code></pre>
     <dialog id="settings-modal" class="modal" closedby="any">
       <div class="modal-content">
         <div class="modal-header">
-          <h2>詳細設定</h2>
+          <h2 data-en="Advanced Settings">詳細設定</h2>
           <form method="dialog">
-            <button class="secondary">
+            <button class="secondary" data-en="Close">
               <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-x" /></svg>閉じる
             </button>
           </form>
         </div>
-        <label>
+        <label data-en="Publish Namespace (announce)">
           Publish する namespace（announce）
           <input id="publish-namespace" type="text" value="anon/onvif/viewer" />
         </label>
-        <label>
+        <label data-en="Subscribe Namespace (video)">
           Subscribe する namespace（映像）
           <input id="subscribe-namespace" type="text" value="anon/onvif/client" />
         </label>
-        <label>
+        <label data-en="Command Track">
           コマンドの Track Name
           <input id="command-track" type="text" value="command" />
         </label>

@@ -1,5 +1,6 @@
 import type { MoqSession } from 'moq-wasm'
 import { latestObjects } from './latestObjects'
+import { t } from './i18n'
 
 const STATUS_TRACK = 'status'
 
@@ -45,9 +46,9 @@ export class SystemOneStatusView {
     this.element.style.display = this.state === 'ready' ? 'none' : ''
     this.element.textContent =
       this.state === 'starting'
-        ? `d1-2B 起動中（${elapsedSeconds} 秒）`
+        ? t(`d1-2B 起動中（${elapsedSeconds} 秒）`, `d1-2B starting (${elapsedSeconds} s)`)
         : this.state === 'slow'
-          ? `d1-2B 応答待ち（${elapsedSeconds} 秒）`
+          ? t(`d1-2B 応答待ち（${elapsedSeconds} 秒）`, `Waiting for d1-2B (${elapsedSeconds} s)`)
           : ''
   }
 }

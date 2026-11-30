@@ -1,17 +1,18 @@
 import { Circle, CircleStop, ExternalLink } from 'lucide-react'
 import { RECORDING_CHOICES, type RoomRecordingControls, pendingRecordingLabel } from '../hooks/useRoomRecording'
+import { t } from '../../../../utils/i18n'
 
 export function RecordPanel({ recording }: { recording: RoomRecordingControls | null }) {
   if (!recording) {
-    return <p className="mt-4 text-sm text-muted">録画は利用できません</p>
+    return <p className="mt-4 text-sm text-muted">{t('録画は利用できません', 'Recording is not available')}</p>
   }
   return (
     <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4">
       {recording.canRecord && <RecordControls recording={recording} />}
-      <div className="text-xs font-semibold uppercase tracking-wide text-muted">録画</div>
+      <div className="text-xs font-semibold uppercase tracking-wide text-muted">{t('録画', 'Recordings')}</div>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
         {recording.replays.length === 0 ? (
-          <p className="text-sm text-faint">録画はまだありません</p>
+          <p className="text-sm text-faint">{t('録画はまだありません', 'No recordings yet')}</p>
         ) : (
           recording.replays.toReversed().map((replay) => (
             <a
@@ -48,11 +49,13 @@ function RecordControls({ recording }: { recording: RoomRecordingControls }) {
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-left text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <CircleStop className="h-4 w-4" />
-          {pending ?? '録画を停止'}
+          {pending ?? t('録画を停止', 'Stop recording')}
         </button>
       ) : (
         <>
-          <div className="text-xs font-semibold uppercase tracking-wide text-muted">録画を開始</div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+            {t('録画を開始', 'Start recording')}
+          </div>
           {RECORDING_CHOICES.map(({ id, layout, composite, label, format }) => (
             <button
               key={id}

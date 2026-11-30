@@ -1,5 +1,6 @@
 import { Users, Video } from 'lucide-react'
 import type { ActiveRecording } from '../recording/recorderBot'
+import { t } from '../../../../utils/i18n'
 
 export type HeaderMember = { id: string; name: string; speaking: boolean; states: Record<string, string> }
 
@@ -29,7 +30,7 @@ export function RoomHeader({ roomName, members, recording, transcribing, transcr
           data-testid="recording-badge"
           className="rounded-full border border-line-strong bg-sunken px-2 py-0.5 text-xs font-semibold text-muted"
         >
-          開始中
+          {t('開始中', 'Starting')}
         </span>
       )}
       {(recording === 'recording' || recording === 'stopping') && (
@@ -44,15 +45,15 @@ export function RoomHeader({ roomName, members, recording, transcribing, transcr
       {transcribing && (
         <span
           data-testid="transcriber-badge"
-          title="文字起こし中"
+          title={t('文字起こし中', 'Transcribing')}
           className="rounded-full border border-line-strong bg-sunken px-2 py-0.5 text-xs font-semibold text-muted"
         >
-          {transcriberStarting ? 'CC 開始中' : 'CC'}
+          {transcriberStarting ? t('CC 開始中', 'CC starting') : 'CC'}
         </span>
       )}
       <span className="ml-auto flex items-center gap-1.5 text-muted">
         <Users className="h-4 w-4" />
-        {members.length + 1} 人
+        {members.length + 1} {t('人', 'participants')}
       </span>
       <div className="flex -space-x-1.5">
         {members.map((member) => (

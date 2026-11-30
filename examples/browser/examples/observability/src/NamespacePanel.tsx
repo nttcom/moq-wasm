@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { type NamespaceSummary, type PublishedNamespaces, fetchNamespaces } from './api'
 import { relativeNamespace } from './topology'
+import { t } from '../../../utils/i18n'
 
 export const NAMESPACE_PANEL_WIDTH = 420
 const LIVE_REFRESH_MS = 10_000
@@ -54,23 +55,30 @@ export function NamespacePanel({ spanMs, toMs, live, onPick, onClose }: Props) {
     <section
       className="namespace-panel"
       style={{ width: NAMESPACE_PANEL_WIDTH }}
-      aria-label="Publish された Track Namespace"
+      aria-label={t('Publish された Track Namespace', 'Published Track Namespaces')}
     >
       <div className="panel-head">
-        <b>Namespace 一覧</b>
-        <button className="close" aria-label="Namespace 一覧を閉じる" onClick={onClose}>
+        <b>{t('Namespace 一覧', 'Namespaces')}</b>
+        <button
+          className="close"
+          aria-label={t('Namespace 一覧を閉じる', 'Close the Namespace list')}
+          onClick={onClose}
+        >
           ×
         </button>
       </div>
       <div className="panel-counts">
         {result
-          ? `Namespace ${result.namespaces.length} 件 · 購読 ${result.subscriptions} 件 · クライアント ${result.clients} 件`
-          : '読み込み中'}
+          ? t(
+              `Namespace ${result.namespaces.length} 件 · 購読 ${result.subscriptions} 件 · クライアント ${result.clients} 件`,
+              `${result.namespaces.length} namespaces · ${result.subscriptions} subscriptions · ${result.clients} clients`
+            )
+          : t('読み込み中', 'loading')}
         {error && <span className="error"> {error}</span>}
       </div>
       <input
         className="panel-search"
-        placeholder="検索（例: room1）"
+        placeholder={t('検索（例: room1）', 'Search (e.g. room1)')}
         value={search}
         onChange={(event) => setSearch(event.target.value)}
       />
@@ -86,12 +94,14 @@ export function NamespacePanel({ spanMs, toMs, live, onPick, onClose }: Props) {
               </span>
               <span className={`namespace-time${published ? ' live-now' : ''}`}>
                 {timeOf(summary.first_seen_ms, spansDays)} –{' '}
-                {published ? 'ライブ' : timeOf(summary.last_seen_ms, spansDays)}
+                {published ? t('ライブ', 'Live') : timeOf(summary.last_seen_ms, spansDays)}
               </span>
             </button>
           )
         })}
-        {result && rows.length === 0 && <div className="note">該当する Namespace なし</div>}
+        {result && rows.length === 0 && (
+          <div className="note">{t('該当する Namespace なし', 'No matching Namespace')}</div>
+        )}
       </div>
     </section>
   )

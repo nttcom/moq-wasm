@@ -1,6 +1,7 @@
 import type { Id, SeriesTarget } from './api'
 import type { Selection, Visibility } from './selection'
 import { type RelayedVia, type Route, type Topology, relativeNamespace, trackKeyOf } from './topology'
+import { t } from '../../../utils/i18n'
 
 export interface LineRef {
   label: string
@@ -76,19 +77,33 @@ function relayCharts(relayId: string): ChartGroup[] {
   const line = (label: string, target: SeriesTarget, metric: string): LineRef => ({ label, relayId, target, metric })
   return groups([
     [
-      'ネットワーク',
+      t('ネットワーク', 'Network'),
       [
-        chart('スループット', 'Mbps', [line('受信', relay, 'ingress_mbps'), line('送信', relay, 'egress_mbps')]),
-        chart('送信損失（ビットレート加重）', '%', [line('損失', relay, 'egress_loss_percent')]),
-        chart('輻輳イベント', '/s', [line('イベント', relay, 'congestion_per_s')]),
-        chart('フロー制御による停止', '/s', [
-          line('Relay のウィンドウで停止したクライアント', relay, 'peers_blocked_per_s'),
-          line('クライアントのウィンドウで停止した Relay', relay, 'relay_blocked_per_s')
+        chart(t('スループット', 'Throughput'), 'Mbps', [
+          line(t('受信', 'Ingress'), relay, 'ingress_mbps'),
+          line(t('送信', 'Egress'), relay, 'egress_mbps')
         ]),
-        chart('クライアントによるストリームのリセット', '/s', [line('リセット', relay, 'peer_resets_per_s')])
+        chart(t('送信損失（ビットレート加重）', 'Egress loss (bitrate-weighted)'), '%', [
+          line(t('損失', 'Loss'), relay, 'egress_loss_percent')
+        ]),
+        chart(t('輻輳イベント', 'Congestion events'), '/s', [line(t('イベント', 'Events'), relay, 'congestion_per_s')]),
+        chart(t('フロー制御による停止', 'Flow-control blocked'), '/s', [
+          line(t('Relay のウィンドウで停止したクライアント', 'Clients by relay window'), relay, 'peers_blocked_per_s'),
+          line(t('クライアントのウィンドウで停止した Relay', 'Relay by client windows'), relay, 'relay_blocked_per_s')
+        ]),
+        chart(t('クライアントによるストリームのリセット', 'Streams reset by clients'), '/s', [
+          line(t('リセット', 'Resets'), relay, 'peer_resets_per_s')
+        ])
       ]
     ],
-    ['セッション', [chart('クライアントセッション', '', [line('クライアント', relay, 'sessions')])]]
+    [
+      t('セッション', 'Sessions'),
+      [
+        chart(t('クライアントセッション', 'Client sessions'), '', [
+          line(t('クライアント', 'Clients'), relay, 'sessions')
+        ])
+      ]
+    ]
   ])
 }
 
@@ -112,45 +127,61 @@ function sessionCharts(
   const { uplink, downlink, bitrate } = direction
   return groups([
     [
-      'メディア',
+      t('メディア', 'Media'),
       [
         bitrate === 'session'
-          ? chart('ビットレート', 'Mbps', [
-              uplink && line(`${UP} Relay が受信`, 'received_mbps'),
-              downlink && line(`${DOWN} Relay が送信`, 'sent_mbps')
+          ? chart(t('ビットレート', 'Bitrate'), 'Mbps', [
+              uplink && line(t(`${UP} Relay が受信`, `${UP} received by relay`), 'received_mbps'),
+              downlink && line(t(`${DOWN} Relay が送信`, `${DOWN} sent by relay`), 'sent_mbps')
             ])
           : bitrate,
         uplink
           ? chart(
-              'Object 到着間隔の最大値',
+              t('Object 到着間隔の最大値', 'Max object arrival gap'),
               'ms',
               trackLines(topology, relayId, sessionId, visible, 'max_arrival_gap_ms')
             )
           : null,
-        downlink ? chart('配信遅延', 'ms', subscriptionLines(received, 'lag_ms')) : null
+        downlink ? chart(t('配信遅延', 'Delivery lag'), 'ms', subscriptionLines(received, 'lag_ms')) : null
       ]
     ],
     [
-      'トランスポート',
+      t('トランスポート', 'Transport'),
       [
         chart('RTT', 'ms', [line('RTT', 'rtt_ms')]),
-        downlink ? chart('下り損失', '%', [line('損失', 'loss_percent')]) : null,
+        downlink ? chart(t('下り損失', 'Downlink loss'), '%', [line(t('損失', 'Loss'), 'loss_percent')]) : null,
         downlink ? chart('cwnd', 'KB', [line('cwnd', 'cwnd_kb')]) : null,
-        downlink ? chart('輻輳イベント', '/s', [line('イベント', 'congestion_per_s')]) : null
+        downlink
+          ? chart(t('輻輳イベント', 'Congestion events'), '/s', [line(t('イベント', 'Events'), 'congestion_per_s')])
+          : null
       ]
     ],
     [
-      'ストリーム',
+      t('ストリーム', 'Streams'),
       [
-        chart('フロー制御による停止', '/s', [
-          uplink && line(`${UP} Relay のウィンドウで停止したクライアント`, 'peer_blocked_per_s'),
-          downlink && line(`${DOWN} クライアントのウィンドウで停止した Relay`, 'relay_blocked_per_s')
+        chart(t('フロー制御による停止', 'Flow-control blocked'), '/s', [
+          uplink &&
+            line(
+              t(`${UP} Relay のウィンドウで停止したクライアント`, `${UP} client by relay window`),
+              'peer_blocked_per_s'
+            ),
+          downlink &&
+            line(
+              t(`${DOWN} クライアントのウィンドウで停止した Relay`, `${DOWN} relay by client window`),
+              'relay_blocked_per_s'
+            )
         ]),
-        chart('クライアントからのストリーム信号', '/s', [
+        chart(t('クライアントからのストリーム信号', 'Stream signals from client'), '/s', [
           uplink && line(`${UP} RESET_STREAM`, 'peer_resets_per_s'),
           downlink && line(`${DOWN} STOP_SENDING`, 'stop_sending_per_s')
         ]),
-        downlink ? chart('Relay によるストリームのリセット', '/s', subscriptionLines(received, 'resets_per_s')) : null
+        downlink
+          ? chart(
+              t('Relay によるストリームのリセット', 'Streams reset by relay'),
+              '/s',
+              subscriptionLines(received, 'resets_per_s')
+            )
+          : null
       ]
     ]
   ])
@@ -161,20 +192,36 @@ function meshCharts(topology: Topology): ChartGroup[] {
   const perRelay = (target: SeriesTarget, metric: string): LineRef[] =>
     relayIds.map((relayId) => ({ label: relayId, relayId, target, metric }))
   const relay: SeriesTarget = { target: 'relay' }
-  const total = 'すべての Relay'
+  const total = t('すべての Relay', 'All relays')
   return groups([
     [
-      'ネットワーク',
+      t('ネットワーク', 'Network'),
       [
-        { title: '送信', unit: 'Mbps', lines: perRelay(relay, 'egress_mbps'), totalLabel: total },
-        { title: '受信', unit: 'Mbps', lines: perRelay(relay, 'ingress_mbps'), totalLabel: total },
-        { title: '送信損失（ビットレート加重）', unit: '%', lines: perRelay(relay, 'egress_loss_percent') },
-        { title: '輻輳イベント', unit: '/s', lines: perRelay(relay, 'congestion_per_s'), totalLabel: total }
+        { title: t('送信', 'Egress'), unit: 'Mbps', lines: perRelay(relay, 'egress_mbps'), totalLabel: total },
+        { title: t('受信', 'Ingress'), unit: 'Mbps', lines: perRelay(relay, 'ingress_mbps'), totalLabel: total },
+        {
+          title: t('送信損失（ビットレート加重）', 'Egress loss (bitrate-weighted)'),
+          unit: '%',
+          lines: perRelay(relay, 'egress_loss_percent')
+        },
+        {
+          title: t('輻輳イベント', 'Congestion events'),
+          unit: '/s',
+          lines: perRelay(relay, 'congestion_per_s'),
+          totalLabel: total
+        }
       ]
     ],
     [
-      'セッション',
-      [{ title: 'クライアントセッション', unit: '', lines: perRelay(relay, 'sessions'), totalLabel: total }]
+      t('セッション', 'Sessions'),
+      [
+        {
+          title: t('クライアントセッション', 'Client sessions'),
+          unit: '',
+          lines: perRelay(relay, 'sessions'),
+          totalLabel: total
+        }
+      ]
     ]
   ])
 }
@@ -204,7 +251,7 @@ export function chartGroups(topology: Topology, selection: Selection, visible: V
       uplink: true,
       downlink: false,
       bitrate: chart(
-        'ビットレート',
+        t('ビットレート', 'Bitrate'),
         'Mbps',
         trackLines(topology, relayId, session.session_id, visible, 'received_mbps')
       )
@@ -213,7 +260,7 @@ export function chartGroups(topology: Topology, selection: Selection, visible: V
   return sessionCharts(topology, relayId, session.session_id, visible, carried, {
     uplink: false,
     downlink: true,
-    bitrate: chart('ビットレート', 'Mbps', subscriptionLines(carried, 'sent_mbps'))
+    bitrate: chart(t('ビットレート', 'Bitrate'), 'Mbps', subscriptionLines(carried, 'sent_mbps'))
   })
 }
 
@@ -225,7 +272,16 @@ function interRelayCharts(topology: Topology, via: RelayedVia, carried: Route[],
   const { relayId, sessionId, bySender } = via
   if (!bySender) {
     return groups([
-      ['メディア', [chart('ビットレート', 'Mbps', trackLines(topology, relayId, sessionId, visible, 'received_mbps'))]]
+      [
+        t('メディア', 'Media'),
+        [
+          chart(
+            t('ビットレート', 'Bitrate'),
+            'Mbps',
+            trackLines(topology, relayId, sessionId, visible, 'received_mbps')
+          )
+        ]
+      ]
     ])
   }
   const sender = topology.relays.find((relay) => relay.id === relayId)?.snapshot
@@ -247,7 +303,16 @@ function interRelayCharts(topology: Topology, via: RelayedVia, carried: Route[],
       metric
     }))
   return groups([
-    ['メディア', [chart('ビットレート', 'Mbps', lines('sent_mbps')), chart('配信遅延', 'ms', lines('lag_ms'))]],
-    ['ストリーム', [chart('Relay によるストリームのリセット', '/s', lines('resets_per_s'))]]
+    [
+      t('メディア', 'Media'),
+      [
+        chart(t('ビットレート', 'Bitrate'), 'Mbps', lines('sent_mbps')),
+        chart(t('配信遅延', 'Delivery lag'), 'ms', lines('lag_ms'))
+      ]
+    ],
+    [
+      t('ストリーム', 'Streams'),
+      [chart(t('Relay によるストリームのリセット', 'Streams reset by relay'), '/s', lines('resets_per_s'))]
+    ]
   ])
 }
