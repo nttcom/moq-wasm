@@ -199,7 +199,7 @@ export function getMemberCard(page: Page, memberName: string): Locator {
   return page.getByTestId(`member-card-${memberName}`)
 }
 
-// Wait until a remote member's header chip reports its catalog state (e.g. 'Subscribed').
+// Wait until a remote member's header chip reports its catalog state (e.g. 'subscribed').
 export async function expectCatalogStatus(page: Page, memberName: string, status: string, timeout = 15_000) {
   await expect(getMemberChip(page, memberName)).toHaveAttribute('data-catalog-status', status, { timeout })
 }
@@ -237,7 +237,7 @@ export function getTrackSelect(page: Page, role: 'video' | 'screenshare', member
   return page.getByTestId(`track-select-${role}-${memberName}`)
 }
 
-// Wait until a remote member's header chip reports a per-role subscription state (e.g. 'Subscribed').
+// Wait until a remote member's header chip reports a per-role subscription state (e.g. 'subscribed').
 export async function expectTrackStatus(
   page: Page,
   role: 'video' | 'audio' | 'chat' | 'screenshare',
