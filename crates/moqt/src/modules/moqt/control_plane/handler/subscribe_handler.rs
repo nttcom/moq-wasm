@@ -225,6 +225,17 @@ impl SubscribeHandler {
         rejected
     }
 
+    /// Records that the subscriber cancelled this SUBSCRIBE before it was
+    /// answered (UNSUBSCRIBE, or a reset request stream on draft-18 §3.3.2):
+    /// `ok*` and `error` then send nothing, and dropping the handler sends no
+    /// NOT_SUPPORTED.
+    pub fn cancelled(&self) {
+        self.guard.mark_responded();
+        if let Some(served) = &self.served {
+            served.refused();
+        }
+    }
+
     pub fn request_id(&self) -> u64 {
         self.request_id
     }
@@ -267,12 +278,44 @@ mod tests {
                 version::Notification,
             },
             test_support::{
-                DRAFTS, connected_sessions, connected_sessions_following_go_away,
-                mandatory_track_properties, next_event, spawn_connected_native_sessions,
+                DRAFTS, capture_telemetry, connected_sessions,
+                connected_sessions_following_go_away, mandatory_track_properties, next_event,
+                spawn_connected_native_sessions,
             },
         },
         object::{ContentExists, GroupOrder},
     };
+
+    #[tokio::test]
+    async fn a_cancelled_subscribe_dropped_unanswered_sends_nothing() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let (client, server) = spawn_connected_native_sessions("subscribe-handler-cancelled").await;
+        let _request = tokio::spawn(async move {
+            client
+                .subscriber()
+                .subscribe(
+                    "ns".to_string(),
+                    "track".to_string(),
+                    SubscribeOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE from the client");
+        };
+
+        // Act
+        handler.cancelled();
+        let late_ok = handler.ok(0, ContentExists::False).await;
+        drop(handler);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        // Assert: neither the late answer nor the drop auto-reply is sent
+        assert!(late_ok.is_ok());
+        assert!(telemetry.events("SUBSCRIBE_OK sent").is_empty());
+        assert!(telemetry.events("SUBSCRIBE_ERROR sent").is_empty());
+    }
 
     #[tokio::test]
     async fn a_draft14_subscribe_ok_with_a_mandatory_track_property_is_sent_as_a_refusal() {
