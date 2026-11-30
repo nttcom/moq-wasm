@@ -793,6 +793,7 @@ mod tests {
             }),
             bitrate: None,
             framerate: None,
+            still_frame_repeat: None,
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),

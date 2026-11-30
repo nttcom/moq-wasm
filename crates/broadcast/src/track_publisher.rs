@@ -128,6 +128,7 @@ impl TrackPublisher {
                     source: self.tracks.video.clone(),
                     bitrate: self.tracks.video_bitrate,
                     framerate: self.tracks.video_framerate,
+                    still_frame_repeat: self.tracks.video_still_frame_repeat,
                     ..VideoTrackInfo::from_config(config, self.tracks.video_label.clone())?
                 };
                 self.broadcast
@@ -863,6 +864,7 @@ mod tests {
                 cmaf: false,
                 video_bitrate: Some(300_000),
                 video_framerate: Some(15),
+                video_still_frame_repeat: Some(1_000),
                 ..SourceTracks::default()
             },
         );
@@ -881,6 +883,8 @@ mod tests {
         let other = track("video/profile_2").unwrap();
         assert_eq!(video.bitrate, Some(300_000));
         assert_eq!(video.framerate, Some(15.0));
+        assert_eq!(video.still_frame_repeat, Some(1_000));
+        assert_eq!(other.still_frame_repeat, None);
         assert!(video.alt_group.is_some() && video.alt_group == other.alt_group);
         assert!(track("video/profile_1_cmaf").is_none());
         assert!(track("video/profile_1_timeline").is_some());

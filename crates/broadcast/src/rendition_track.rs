@@ -53,6 +53,9 @@ pub struct RenditionTrack {
     /// `SourceTracks::video` of the source, whose media timeline lists the
     /// rendition's groups.
     source: String,
+    /// The source's `SourceTracks::video_still_frame_repeat`: the rendition
+    /// is encoded from the same frames.
+    still_frame_repeat: Option<u64>,
     video_codec: VideoCodec,
     groups: StartedGroups,
     cmaf: Option<CmafVideo>,
@@ -69,6 +72,7 @@ impl RenditionTrack {
             timing: writer.shared_timing(),
             switching_set: writer.source_tracks().switching_set.clone(),
             source: writer.source_tracks().video.clone(),
+            still_frame_repeat: writer.source_tracks().video_still_frame_repeat,
             config,
             video_codec: VideoCodec::H264,
             groups: StartedGroups::default(),
@@ -89,6 +93,7 @@ impl RenditionTrack {
                 let info = VideoTrackInfo {
                     bitrate: self.config.bitrate,
                     framerate: self.config.framerate,
+                    still_frame_repeat: self.still_frame_repeat,
                     switching_set: self.switching_set.clone(),
                     source: self.source.clone(),
                     cmaf: self.config.cmaf,
@@ -293,6 +298,7 @@ mod tests {
         let source = SourceTracks {
             video: "video/profile_1".to_string(),
             switching_set: "profile_1".to_string(),
+            video_still_frame_repeat: Some(1_000),
             ..SourceTracks::default()
         };
         broadcast
@@ -334,6 +340,7 @@ mod tests {
         let profile = track("video/profile_1").unwrap();
         assert_eq!(low.bitrate, Some(300_000));
         assert_eq!(low.framerate, Some(15.0));
+        assert_eq!(low.still_frame_repeat, Some(1_000));
         assert!(low.alt_group.is_some() && low.alt_group == profile.alt_group);
         assert!(track("video_low_cmaf").is_none());
         assert!(track("video/profile_1_timeline").is_some());

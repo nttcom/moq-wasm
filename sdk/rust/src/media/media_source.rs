@@ -65,6 +65,7 @@ impl MediaSource {
             label: options.label,
             video_bitrate: options.video_bitrate,
             video_framerate: options.video_framerate,
+            video_still_frame_repeat: None,
             cmaf: false,
             on_demand: options.on_demand,
         };

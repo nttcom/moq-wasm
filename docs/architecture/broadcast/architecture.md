@@ -42,6 +42,7 @@ flowchart LR
 **Catalog metadata (`msf-02` §5.1.7, §5.2.4.1, §5.2.14)**
 - **Init data**: Base64-encoded in `initDataList` keyed by track name (`initRef`) for AAC `AudioSpecificConfig`; A-law/Opus/MP3 need only codec, sample rate, and channels.
 - **Video codec**: WebCodecs string from bitstream (VP9 infers lowest fitting level, matching `vpcC`).
+- **Still frame repeat**: `SourceTracks::video_still_frame_repeat` is listed on the source's video tracks (renditions and CMAF siblings included) as `io.skyway.research.moqt.stillFrameRepeat` (ms), a producer-added field (§5) for a source that repeats a still picture.
 - **Estimates**: Missing `bitrate`/`framerate` are estimated (video scales known switching-set bitrate by pixel count or codec/size/fps, default 30 fps; audio from codec/channels; audio placeholder = AAC-LC 48 kHz stereo).
 
 ### CMAF Siblings (draft-ietf-moq-cmsf-01)
