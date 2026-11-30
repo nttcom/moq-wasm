@@ -4204,6 +4204,7 @@ dependencies = [
  "hyper 1.12.0",
  "mediapack",
  "moqt",
+ "noise-suppressor",
  "proptest",
  "reqwest",
  "rsipstack",

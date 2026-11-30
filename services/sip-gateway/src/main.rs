@@ -93,6 +93,8 @@ async fn main() -> anyhow::Result<()> {
             .is_none_or(|value| value != "true"),
         media_address,
         max_duration: Duration::from_secs(number("SIP_GATEWAY_MAX_CALL_SECONDS", 3_600)?),
+        noise_suppression: non_empty_env("SIP_GATEWAY_NOISE_SUPPRESSION")
+            .is_some_and(|value| value == "true"),
     };
     let max_calls_per_app = usize::try_from(number("SIP_GATEWAY_MAX_CALLS_PER_APP", 2)?)?;
 

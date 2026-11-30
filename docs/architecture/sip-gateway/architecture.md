@@ -149,7 +149,7 @@ await call.hangUp()
 ### Media & Session Timers
 
 #### Media Pipeline
-- **Phone → MoQT**: 20 ms G.711 RTP → GStreamer (`mulawdec`/`alawdec`, `audioresample`, `opusenc`) → 48 kHz Opus LOC objects via `broadcast`. Capture timestamps step 20 ms from first published frame (no RTCP SR).
+- **Phone → MoQT**: 20 ms G.711 RTP → GStreamer (`mulawdec`/`alawdec`, `audioresample`, `opusenc`) → 48 kHz Opus LOC objects via `broadcast`. With `SIP_GATEWAY_NOISE_SUPPRESSION`, a buffer probe on `opusenc`'s sink pad runs `noise_suppressor::NoiseSuppressor` on the 48 kHz S16LE audio (10 ms more latency). Capture timestamps step 20 ms from first published frame (no RTCP SR).
 - **MoQT → Phone**: `BroadcastReader` with `VideoChoice::Off` (prevents meeting peers from encoding video) → `opusdec` → 8 kHz G.711 → 20 ms playout buffer (starts at 40 ms, drops oldest down to 40 ms above 120 ms; emits comfort silence when empty so trunks do not drop idle RTP). Subscribed from `LargestObject` with short `DELIVERY TIMEOUT`.
 
 #### Teardown & RFC 4028 Session Timers (`sip_trunk/session_timer`)
@@ -184,6 +184,7 @@ await call.hangUp()
 | `SIP_GATEWAY_VTS_URL`, `SIP_GATEWAY_REGISTRY_FILE` or `SIP_GATEWAY_REGISTRY_BUCKET` / `SIP_GATEWAY_REGISTRY_OBJECT` | Token verification and app phone settings |
 | `SIP_GATEWAY_INSECURE_SKIP_AUTH` | `true` skips auth and joins without token (unauthenticated relay only; inbound returns `404` without registry) |
 | `SIP_GATEWAY_MAX_CALLS_PER_APP` / `SIP_GATEWAY_MAX_CALL_SECONDS` | Defaults: `2` and `3600` |
+| `SIP_GATEWAY_NOISE_SUPPRESSION` | `true` runs RNNoise on the phone's audio before Opus (off by default: RNNoise is trained on wideband speech, and its effect on 8 kHz telephone audio is unmeasured) |
 
 #### Deployment & Telemetry
 - **Deployment**: Requires a static public IP for inbound TLS (5061) and UDP SRTP (VM or GKE node in the relay's region; Cloud Run cannot accept SIP/SRTP).
