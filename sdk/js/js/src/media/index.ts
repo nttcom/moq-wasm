@@ -21,6 +21,7 @@ export {
   type TrackInput,
   createBroadcast
 } from './localBroadcast'
+export { type AudioProcessor, type ProcessedAudio, rnnoise } from './audioProcessor'
 export {
   type RemoteBroadcastListener,
   type RemoteBroadcastOptions,

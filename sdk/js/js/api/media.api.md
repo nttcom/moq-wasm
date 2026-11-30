@@ -58,6 +58,9 @@ export type AudioLevel = {
 };
 
 // @public (undocumented)
+export type AudioProcessor = (track: MediaStreamTrack) => Promise<ProcessedAudio>;
+
+// @public (undocumented)
 export type AudioPublishStats = EncodedRateStats & {
     encoderErrors: number;
     input: AudioInputStats;
@@ -374,6 +377,8 @@ export interface LocalSource {
     // (undocumented)
     setAudio(input: TrackInput | false): Promise<void>;
     // (undocumented)
+    setAudioProcessor(processor: AudioProcessor | undefined): Promise<void>;
+    // (undocumented)
     setMuted(kind: MediaKind, muted: boolean): Promise<void>;
     // (undocumented)
     setVideo(input: TrackInput | false): Promise<void>;
@@ -689,6 +694,12 @@ export type Playhead = {
 };
 
 // @public (undocumented)
+export type ProcessedAudio = {
+    track: MediaStreamTrack;
+    close(): void;
+};
+
+// @public (undocumented)
 export class RemoteBroadcast {
     constructor(session: MoqSession, namespace: string[], options?: RemoteBroadcastOptions);
     // (undocumented)
@@ -749,6 +760,9 @@ export type ReviewFetchWindow = {
 };
 
 // @public (undocumented)
+export const rnnoise: AudioProcessor;
+
+// @public (undocumented)
 export type SeekAxis = {
     liveEdgeSeconds: number;
     replayableStartSeconds: number;
@@ -764,6 +778,7 @@ export type SourceInput = Omit<SourceOptions, 'videoLabel' | 'stillFrameRepeat'>
     audio?: TrackInput;
     stream?: MediaStream;
     display?: true | DisplayMediaStreamOptions;
+    audioProcessor?: AudioProcessor;
 };
 
 // @public (undocumented)

@@ -69,6 +69,21 @@ Try it:
 2. Click **Publish camera** and allow camera access — your preview and namespace appear.
 3. Open [Live Viewer](https://nttcom.github.io/moq-wasm/examples/live-viewer/?access=public), select **relay-1**, paste the namespace, and click **Watch**. Close the publisher tab to stop.
 
+### Noise suppression
+
+Pass an `audioProcessor` to run the microphone through a noise suppressor before it is encoded. The SDK includes `rnnoise` ([RNNoise](https://github.com/xiph/rnnoise) in an `AudioWorklet`); wrap any other library as an `AudioProcessor` the same way:
+
+```js
+import { rnnoise } from 'moq-wasm/media'
+
+const microphone = await broadcast.addSource('microphone', { audio: true, audioProcessor: rnnoise })
+await microphone.setAudioProcessor(undefined) // publish the microphone as captured
+await microphone.setAudioProcessor(async (track) => {
+  const processed = await otherLibrary.process(track)
+  return { track: processed, close: () => otherLibrary.stop() }
+})
+```
+
 ## Watch a broadcast
 
 ### Option A: `LivePlayer`

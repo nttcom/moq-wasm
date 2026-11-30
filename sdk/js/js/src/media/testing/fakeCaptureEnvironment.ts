@@ -1,6 +1,6 @@
 import type { MoqSession } from '../../core/session'
 
-const FAKED_GLOBALS = ['MediaStream', 'MediaStreamTrack', 'Worker', 'navigator'] as const
+const FAKED_GLOBALS = ['MediaStream', 'MediaStreamTrack', 'Worker', 'navigator', 'MediaStreamTrackProcessor'] as const
 
 type Kind = 'video' | 'audio'
 
@@ -11,7 +11,6 @@ export class FakeTrack {
 
   constructor(
     readonly kind: Kind,
-    readonly clonedFrom?: FakeTrack,
     readonly settings: MediaTrackSettings = {}
   ) {}
 
@@ -21,10 +20,6 @@ export class FakeTrack {
 
   stop(): void {
     this.stopped = true
-  }
-
-  clone(): FakeTrack {
-    return new FakeTrack(this.kind, this, this.settings)
   }
 
   private readonly endedListeners: (() => void)[] = []
@@ -66,7 +61,17 @@ class FakeMediaStream {
   }
 }
 
-type WorkerMessage = { type?: string; track?: FakeTrack; rendition?: number; wanted?: boolean }
+type WorkerMessage = {
+  type?: string
+  track?: FakeTrack
+  videoStream?: FakeReadable
+  audioStream?: FakeReadable
+  rendition?: number
+  wanted?: boolean
+}
+
+/// The `readable` of the fake `MediaStreamTrackProcessor`, which names its track.
+type FakeReadable = { track: FakeTrack }
 
 class FakeWorker {
   readonly messages: WorkerMessage[] = []
@@ -84,7 +89,7 @@ class FakeWorker {
     return (
       !this.terminated &&
       !this.messages.some(({ type }) => type === 'stop') &&
-      this.messages.some((message) => message.track?.clonedFrom === track)
+      this.messages.some((message) => (message.videoStream ?? message.audioStream)?.track === track)
     )
   }
 }
@@ -132,7 +137,7 @@ class FakeMediaBroadcast {
 }
 
 /// `capturedTracks` lists the tracks `getUserMedia` captured; `workers` every
-/// encoder worker started.
+/// encoder worker started. Tracks are read with a `MediaStreamTrackProcessor`.
 export class FakeCaptureEnvironment {
   readonly workers: FakeWorker[] = []
   readonly capturedTracks: FakeTrack[] = []
@@ -169,6 +174,9 @@ export class FakeCaptureEnvironment {
     return {
       MediaStream: FakeMediaStream,
       MediaStreamTrack: FakeTrack,
+      MediaStreamTrackProcessor: function (this: FakeReadable & { readable: FakeReadable }, { track }: FakeReadable) {
+        this.readable = { track }
+      },
       Worker: class extends FakeWorker {
         constructor() {
           super()
