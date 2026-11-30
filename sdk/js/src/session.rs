@@ -216,7 +216,6 @@ impl Session {
 
     /// A Standalone FETCH (draft-14 §9.16.1). `end_object` is the End
     /// Location's Object: the last object plus 1, and 0 means the whole group.
-    #[allow(clippy::too_many_arguments)]
     pub async fn fetch(
         &self,
         namespace: Vec<String>,
