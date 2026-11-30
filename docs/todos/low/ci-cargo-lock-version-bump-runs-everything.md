@@ -1,11 +1,11 @@
-# [M] Skip E2E when Cargo.lock changes only an unrelated crate's version
+# [S] Select Python, deploy, and sdk-package jobs by the Cargo.lock packages they build
 
-Next: in the `changes` job of `.github/workflows/e2e.yml`, replace the `Cargo.lock` pattern in each suite's case with a check of which packages the lock diff touches.
+Next: in the `sdk_package` case of `.github/workflows/lint.yml:99`, drop `Cargo.lock` and select the job with `.github/scripts/cargo-lock-changes.py` as `.github/workflows/e2e.yml` does.
 
 ## Goal
 
-A release PR that bumps only an unrelated crate (for example `gst-plugin-moqt` or `moq-wasm`) runs only the suites that depend on it. Today every suite runs, because each one matches any `Cargo.lock` change.
+A release PR that bumps only an unrelated crate (for example `gst-plugin-moqt`) skips the `sdk-package` lint job, `python.yml`, and `deploy.yml`. E2E already does; these still run on any `Cargo.lock` change.
 
 ## Plan
 
-The same pattern selects jobs in `python.yml`, `deploy.yml` and the `sdk-package` lint job; one helper that maps a lock diff to the changed package names could serve all of them.
+`python.yml` and `deploy.yml` filter with `on.paths` only, so each needs a `changes` job (with `list-changed-files`) before the helper can gate it.
