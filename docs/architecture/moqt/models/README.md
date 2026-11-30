@@ -9,7 +9,7 @@ Quint models of the state machines listed in [`../state-machines.md`](../state-m
 - Instances are small (2 actors, ids 0..3) so that TLC explores **every** reachable state.
 
 ## Running
-Needs Node and Java 17+ (`quint verify` downloads Apalache, which translates the model for TLC).
+Needs Node and Java 21+ (`quint verify` downloads Apalache, which translates the model for TLC).
 
 ```sh
 docs/architecture/moqt/models/check.sh                    # every instance, TLC, compared with the expectation

@@ -2,7 +2,7 @@
 # Checks every instance of every model exhaustively with TLC and compares the
 # outcome of its `safety` invariant with the expectation below.
 #
-# Usage (Java 17+ on PATH):  docs/architecture/moqt/models/check.sh [file.qnt ...]
+# Usage (Java 21+ on PATH):  docs/architecture/moqt/models/check.sh [file.qnt ...]
 # QUINT overrides the quint command (default: npx @informalsystems/quint@0.34.0).
 set -uo pipefail
 cd "$(dirname "$0")"
