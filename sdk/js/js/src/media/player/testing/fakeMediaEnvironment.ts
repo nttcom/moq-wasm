@@ -20,6 +20,8 @@ export class FakeMediaEnvironment {
   nowMs = 1_000
   /// How long a new AudioContext reports an output latency of 0.
   outputStartUpMs = 0
+  /// Every `AudioBufferSourceNode.start`, with whether it was stopped since.
+  readonly sourceStarts: { when: number; offset: number; stopped: boolean }[] = []
   private timers: Timer[] = []
   private nextTimerId = 1
   private readonly originals = new Map<string, PropertyDescriptor | undefined>()
@@ -116,10 +118,26 @@ export class FakeMediaEnvironment {
         disconnect() {}
       },
       AudioBufferSourceNode: class {
+        readonly buffer: unknown
+        private started: { when: number; offset: number; stopped: boolean } | undefined
+
+        constructor(_context: unknown, { buffer }: { buffer: unknown }) {
+          this.buffer = buffer
+        }
+
         connect() {}
         addEventListener() {}
-        start() {}
-        stop() {}
+
+        start(when: number, offset = 0) {
+          this.started = { when, offset, stopped: false }
+          environment.sourceStarts.push(this.started)
+        }
+
+        stop() {
+          if (this.started) {
+            this.started.stopped = true
+          }
+        }
       }
     }
   }

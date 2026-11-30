@@ -5,18 +5,19 @@ const MICROS_PER_MILLI = 1_000
 /// so it has been fetched and decoded by then.
 const REVIEW_LEAD_MS = 150
 
-/// A review playing on the clock: it holds its frames while the clock is
-/// paused and moves them by the pause when it resumes.
+/// A review playing on the clock: it holds its frames and its sound while the
+/// clock is paused and moves them by the pause when it resumes.
 export interface ClockFollower {
   followPause(paused: boolean, pausedForMs: number): void
 }
 
 /// The clock a review is presented on. It maps capture timestamps onto local
-/// time from the position it is anchored at, and owns the AudioContext the
-/// review's sound plays through. Pausing freezes the position and suspends
-/// the context; resuming moves every time the clock gives, and the frames its
-/// followers hold, by the pause. Every review on it starts again after
-/// `anchor`.
+/// time from the position it is anchored at, and gives the AudioContext the
+/// review's sound plays through: the page's when it is given one, its own
+/// otherwise. Pausing freezes the position; resuming moves every time the
+/// clock gives, and the frames and sound its followers hold, by the pause. The
+/// context runs on throughout, so the page's can go on playing other sound.
+/// Every review on it starts again after `anchor`.
 ///
 /// A player owns one; a `PlaybackGroup` shares one between its players, so
 /// they present the same capture time at the same moment. The sound's drift
@@ -29,6 +30,7 @@ export class ReviewClock {
   private readonly followers = new Set<ClockFollower>()
   private driftSource: ClockFollower | undefined
   private context: AudioContext | undefined
+  private pageContext: AudioContext | undefined
   private anchorMicros: number | undefined
   private pausedAtMs: number | undefined
 
@@ -41,10 +43,19 @@ export class ReviewClock {
     this.anchorMicros = captureMicros
     this.driftSource = undefined
     this.pausedAtMs = paused ? performance.now() : undefined
-    this.applyPauseToContext()
   }
 
-  /// Releases the audio context; a later review creates another.
+  /// The page's context, which the page resumes and the clock never suspends
+  /// or closes; undefined goes back to one of the clock's own. A review
+  /// playing moves to it with its next chunk.
+  usePageContext(context: AudioContext | undefined): void {
+    if (context && context !== this.pageContext) {
+      this.close()
+    }
+    this.pageContext = context
+  }
+
+  /// Releases the clock's own audio context; a later review creates another.
   close(): void {
     void this.context?.close()
     this.context = undefined
@@ -55,7 +66,6 @@ export class ReviewClock {
     this.anchorMicros = undefined
     this.driftSource = undefined
     this.pausedAtMs = undefined
-    this.applyPauseToContext()
   }
 
   /// When the sample captured at `captureMicros` is due; now while the clock
@@ -84,7 +94,6 @@ export class ReviewClock {
       for (const follower of this.followers) {
         follower.followPause(true, 0)
       }
-      this.applyPauseToContext()
       return
     }
     const pausedForMs = performance.now() - (this.pausedAtMs ?? 0)
@@ -93,7 +102,6 @@ export class ReviewClock {
     for (const follower of this.followers) {
       follower.followPause(false, pausedForMs)
     }
-    this.applyPauseToContext()
   }
 
   follow(follower: ClockFollower): void {
@@ -120,31 +128,26 @@ export class ReviewClock {
     return this.driftSource === undefined || this.driftSource === follower
   }
 
-  /// The context is created on first use, after the page's gesture, so the
+  /// The page's context when the clock is given one, which resamples every
+  /// stream. Its own is created on first use, after the page's gesture, so the
   /// autoplay policy lets it run. It runs at the stream's sample rate and is
   /// replaced when that rate changes, so no chunk is resampled on its own.
   /// While another review plays on it, it is kept instead, and a stream at
   /// another rate is resampled to the context's.
   audioContext(sampleRate: number): AudioContext {
+    if (this.pageContext) {
+      return this.pageContext
+    }
     if (this.context && this.context.sampleRate !== sampleRate && this.followers.size <= 1) {
       void this.context.close()
       this.context = undefined
     }
     if (!this.context) {
       this.context = new AudioContext({ sampleRate })
-      this.applyPauseToContext()
+      if (this.context.state === 'suspended') {
+        void this.context.resume()
+      }
     }
     return this.context
-  }
-
-  private applyPauseToContext(): void {
-    if (!this.context) {
-      return
-    }
-    if (this.paused) {
-      void this.context.suspend()
-    } else if (this.context.state === 'suspended') {
-      void this.context.resume()
-    }
   }
 }

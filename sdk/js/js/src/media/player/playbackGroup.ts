@@ -32,7 +32,7 @@ export type PlaybackGroupState = {
 type Entry = { member: GroupMember; placement: 'live' | 'aligned' | 'held' | undefined }
 
 /// Plays several `LivePlayer`s at one position, on one clock and one
-/// AudioContext: a meeting rewound for everyone, or a recorded meeting played
+/// AudioContext, the page's when the players were given one: a meeting rewound for everyone, or a recorded meeting played
 /// back with everyone in step. The position is the LOC capture timestamp,
 /// which the publishers stamp from one wall clock. While live, each player
 /// plays at its own live edge; the players are aligned only while rewinding
@@ -67,14 +67,20 @@ export class PlaybackGroup {
   /// The player takes the group's pause and position. A VOD player joining a
   /// live group starts the group at the earliest start of the known ranges,
   /// the same way a VOD player starts once its media timeline arrives. Throws
-  /// when the player is in another group.
+  /// when the player is in another group, or was given another
+  /// `LivePlayerOptions.audioContext` than a player in this group.
   add(player: LivePlayer): void {
     if (this.members.has(player)) {
       return
     }
     const entry: Entry = { member: groupMemberOf(player), placement: undefined }
+    const audioContext = entry.member.audioContext ?? this.pageAudioContext()
+    if (this.pageAudioContext() && audioContext !== this.pageAudioContext()) {
+      throw new Error('the players in a PlaybackGroup must be given the same audioContext')
+    }
     entry.member.join(this.linkFor(entry))
     this.members.set(player, entry)
+    this.clock.usePageContext(audioContext)
     entry.member.setPaused(this.paused)
     if (!this.reviewing && entry.member.range()?.live === false) {
       this.seek(0)
@@ -92,6 +98,7 @@ export class PlaybackGroup {
       return
     }
     this.members.delete(player)
+    this.clock.usePageContext(this.pageAudioContext())
     entry.member.leave(this.state.positionMicros)
     this.changed()
   }
@@ -241,6 +248,11 @@ export class PlaybackGroup {
       this.ended = true
       this.setPaused(true)
     }
+  }
+
+  /// The one context the players were given, if any.
+  private pageAudioContext(): AudioContext | undefined {
+    return [...this.members.values()].find(({ member }) => member.audioContext)?.member.audioContext
   }
 
   private ranges(): PlayableRange[] {

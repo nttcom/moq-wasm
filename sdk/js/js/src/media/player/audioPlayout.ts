@@ -51,6 +51,14 @@ type Scheduled = {
 
 type Concealment = { period: Channels; played: number }
 
+/// The sound a pause stopped: each buffer with the context time it started
+/// at, and where the pause fell on the context's and the page's clock.
+type Held = {
+  sources: { buffer: AudioBuffer; startAt: number }[]
+  contextTime: number
+  nowMs: number
+}
+
 /// Plays decoded audio through an AudioContext running at the stream's sample
 /// rate, or through the one it is given, which resamples a stream at another
 /// rate. Chunks are appended whole at a write head so the waveform stays
@@ -73,6 +81,9 @@ type Concealment = { period: Channels; played: number }
 /// pitch period repeats, fading out, until a chunk arrives. That chunk fades in
 /// from the repetition and starts where it ended, so it reports the repetition
 /// as drift.
+/// Pausing stops the scheduled sound and keeps it, and queues the chunks played
+/// meanwhile; resuming starts it again from where it stopped. The context runs
+/// on throughout, so a context shared with other sound can pause one playout.
 export class AudioPlayout {
   private output: Output | undefined
   private volume = 1
@@ -87,6 +98,7 @@ export class AudioPlayout {
   private lastChunk: { channels: Channels; sampleRate: number } | undefined
   private concealment: Concealment | undefined
   private last: Scheduled | undefined
+  private held: Held | undefined
   breaks = 0
   shedMs = 0
   concealedMs = 0
@@ -127,11 +139,13 @@ export class AudioPlayout {
       joinFrom: this.skippedHead
     }
     this.skippedHead = undefined
-    if (isRendering(output.context) && this.waiting.length === 0) {
+    if (!this.held && isRendering(output.context) && this.waiting.length === 0) {
       this.schedule(output, chunk)
     } else {
       this.waiting.push(chunk)
-      this.awaitRendering(output)
+      if (!this.held) {
+        this.awaitRendering(output)
+      }
     }
   }
 
@@ -148,6 +162,9 @@ export class AudioPlayout {
       source.stop()
     }
     this.sources.clear()
+    if (this.held) {
+      this.held.sources = []
+    }
     this.waiting.length = 0
     this.writeHead = undefined
     this.last = undefined
@@ -171,6 +188,19 @@ export class AudioPlayout {
     if (this.output) {
       const { context, gain } = this.output
       gain.gain.setTargetAtTime(volume, context.currentTime, rampSeconds)
+    }
+  }
+
+  /// The caller moves the clock the chunks are placed against by the pause
+  /// before resuming.
+  setPaused(paused: boolean): void {
+    if (paused === (this.held !== undefined)) {
+      return
+    }
+    if (paused) {
+      this.hold()
+    } else {
+      this.release()
     }
   }
 
@@ -224,6 +254,42 @@ export class AudioPlayout {
     return this.last.captureMicros + (nowMs - this.last.atMs) * MICROS_PER_MILLI
   }
 
+  private hold(): void {
+    const sources = [...this.sources].map(([source, startAt]) => ({ buffer: source.buffer!, startAt }))
+    for (const source of this.sources.keys()) {
+      source.stop()
+    }
+    this.sources.clear()
+    clearTimeout(this.concealmentTimer)
+    this.concealmentTimer = undefined
+    this.held = { sources, contextTime: this.output?.context.currentTime ?? 0, nowMs: performance.now() }
+  }
+
+  private release(): void {
+    const held = this.held!
+    this.held = undefined
+    if (this.last) {
+      this.last.atMs += performance.now() - held.nowMs
+    }
+    const output = this.output
+    if (!output) {
+      return
+    }
+    const shift = output.context.currentTime - held.contextTime
+    for (const { buffer, startAt } of held.sources) {
+      if (startAt + shift + buffer.duration > output.context.currentTime) {
+        this.startBuffer(output, buffer, startAt + shift)
+      }
+    }
+    if (this.writeHead !== undefined) {
+      this.writeHead += shift
+      this.armConcealment(output)
+    }
+    if (this.waiting.length > 0) {
+      this.awaitRendering(output)
+    }
+  }
+
   private schedule(output: Output, chunk: Chunk): void {
     const { context } = output
     const nowMs = performance.now()
@@ -252,16 +318,20 @@ export class AudioPlayout {
   }
 
   private start(output: Output, channels: Channels, sampleRate: number, startAt: number): void {
-    const { context, gain } = output
-    const buffer = context.createBuffer(channels.length, channels[0].length, sampleRate)
+    const buffer = output.context.createBuffer(channels.length, channels[0].length, sampleRate)
     channels.forEach((channel, index) => buffer.copyToChannel(channel, index))
+    this.startBuffer(output, buffer, startAt)
+    this.writeHead = startAt + buffer.duration
+    this.armConcealment(output)
+  }
+
+  /// A buffer whose start has passed is played from the part due now.
+  private startBuffer({ context, gain }: Output, buffer: AudioBuffer, startAt: number): void {
     const source = new AudioBufferSourceNode(context, { buffer })
     source.connect(gain)
     source.addEventListener('ended', () => this.sources.delete(source))
-    source.start(startAt)
+    source.start(Math.max(startAt, context.currentTime), Math.max(0, context.currentTime - startAt))
     this.sources.set(source, startAt)
-    this.writeHead = startAt + buffer.duration
-    this.armConcealment(output)
   }
 
   private armConcealment(output: Output): void {
@@ -375,7 +445,7 @@ export class AudioPlayout {
     }
     this.renderingPoll = setTimeout(() => {
       this.renderingPoll = undefined
-      if (this.output !== output) {
+      if (this.output !== output || this.held) {
         return
       }
       if (!isRendering(output.context)) {

@@ -7,6 +7,8 @@ export type PlayableRange = { startMicros: number; endMicros: number; live: bool
 
 /// How a `PlaybackGroup` drives one of its players.
 export type GroupMember = {
+  /// `LivePlayerOptions.audioContext`.
+  readonly audioContext: AudioContext | undefined
   /// Undefined until the player's seek axis is known.
   range(): PlayableRange | undefined
   /// The capture timestamp on screen while live, which a skip measures from.

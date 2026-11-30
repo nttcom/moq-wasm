@@ -43,6 +43,7 @@ export class ReviewPlayout implements ClockFollower {
     if (clock.paused) {
       this.video.setPaused(true)
       this.video.showNextWhilePaused()
+      this.audio.setPaused(true)
     }
   }
 
@@ -50,6 +51,7 @@ export class ReviewPlayout implements ClockFollower {
     this.video.flush()
     this.video.setPaused(false)
     this.audio.flush()
+    this.audio.setPaused(false)
     this.audioDecoder?.close()
     this.audioDecoder = undefined
     this.pendingCaptureMicros.length = 0
@@ -61,6 +63,7 @@ export class ReviewPlayout implements ClockFollower {
       this.video.shift(pausedForMs)
     }
     this.video.setPaused(paused)
+    this.audio.setPaused(paused)
   }
 
   /// Frames before the position are decoded for the ones after them and
