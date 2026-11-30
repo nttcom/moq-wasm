@@ -284,6 +284,7 @@ impl StreamDataSender<HeaderSent> {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::StreamPriority;
     use bytes::Bytes;
 
     use crate::{
@@ -327,7 +328,13 @@ mod tests {
         // Arrange
         let track = published_track("sender-round-trip").await;
         let factory = track.client.publisher().create_stream(&track.published);
-        let mut sender = factory.next().await.unwrap().start(START).await.unwrap();
+        let mut sender = factory
+            .next(StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(START)
+            .await
+            .unwrap();
         let sent = [
             object(63, ObjectStatus::Normal, b"\x00a\xff"),
             object(64, ObjectStatus::Normal, b""),
@@ -368,7 +375,13 @@ mod tests {
                 ends_group: false,
                 ..START
             };
-            let mut sender = factory.next().await.unwrap().start(start).await.unwrap();
+            let mut sender = factory
+                .next(StreamPriority::NEUTRAL)
+                .await
+                .unwrap()
+                .start(start)
+                .await
+                .unwrap();
 
             within(async {
                 // Act
@@ -390,7 +403,13 @@ mod tests {
         // Arrange
         let track = published_track("sender-reset").await;
         let factory = track.client.publisher().create_stream(&track.published);
-        let mut sender = factory.next().await.unwrap().start(START).await.unwrap();
+        let mut sender = factory
+            .next(StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(START)
+            .await
+            .unwrap();
         let sent = object(63, ObjectStatus::Normal, b"\x00before-reset\xff");
         let mut receiver = within(async {
             sender.send_object(&sent).await.unwrap();
@@ -427,7 +446,13 @@ mod tests {
         // Arrange
         let track = published_track("sender-decreasing").await;
         let factory = track.client.publisher().create_stream(&track.published);
-        let mut sender = factory.next().await.unwrap().start(START).await.unwrap();
+        let mut sender = factory
+            .next(StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(START)
+            .await
+            .unwrap();
         sender
             .send_object(&object(2, ObjectStatus::Normal, b"a"))
             .await
@@ -448,7 +473,13 @@ mod tests {
 
     async fn sender_on(track: PublishedTrack) -> (PublishedTrack, SubgroupObjectSender) {
         let factory = track.client.publisher().create_stream(&track.published);
-        let sender = factory.next().await.unwrap().start(START).await.unwrap();
+        let sender = factory
+            .next(StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(START)
+            .await
+            .unwrap();
         (track, sender)
     }
 
@@ -580,7 +611,7 @@ mod tests {
         let track = published_track("sender-payload-first-id").await;
         let factory = track.client.publisher().create_stream(&track.published);
         let mut sender = factory
-            .next()
+            .next(StreamPriority::NEUTRAL)
             .await
             .unwrap()
             .start_raw(START.group_id, SubgroupId::FirstObjectIdDelta, 0)

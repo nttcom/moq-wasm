@@ -217,6 +217,7 @@ impl Recorded {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::StreamPriority;
     use bytes::Bytes;
 
     use super::{CopySource, ObjectLedger, Recorded};
@@ -729,7 +730,7 @@ mod tests {
                 .client
                 .publisher()
                 .create_stream(&track.published)
-                .next()
+                .next(StreamPriority::NEUTRAL)
                 .await
                 .unwrap()
                 .start(SubgroupStart {

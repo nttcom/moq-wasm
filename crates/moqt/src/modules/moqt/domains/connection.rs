@@ -22,7 +22,7 @@ use crate::{
             },
             data_plane::stream::{
                 fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups,
-                unacknowledged_streams::UnacknowledgedStreams,
+                stream_open_queue::StreamOpenQueue, unacknowledged_streams::UnacknowledgedStreams,
             },
             domains::{group_cutover::GroupCutover, session_events::SessionEventSender},
             runtime::dispatch::incoming_object::{
@@ -30,7 +30,7 @@ use crate::{
             },
             version::{ControlChannel, OutgoingRequest, PendingResponse, RequestIdReservation},
         },
-        transport::transport_connection::BoxedConnection,
+        transport::transport_connection::{BoxedConnection, BoxedSendStream},
     },
 };
 
@@ -95,6 +95,7 @@ pub(crate) struct Connection {
         std::sync::Mutex<HashMap<RequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
     /// The subgroup and FETCH streams `Session::close` waits for.
     pub(crate) unacknowledged_streams: UnacknowledgedStreams,
+    stream_opens: StreamOpenQueue<anyhow::Result<BoxedSendStream>>,
 }
 
 #[derive(Default)]
@@ -413,7 +414,22 @@ impl Connection {
             object_sinks: tokio::sync::Mutex::default(),
             fetch_notification_map: std::sync::Mutex::new(HashMap::new()),
             unacknowledged_streams: UnacknowledgedStreams::default(),
+            stream_opens: StreamOpenQueue::default(),
         }
+    }
+
+    /// Opens a unidirectional stream once every open waiting here with a
+    /// higher `transport_priority`, and every earlier one with the same,
+    /// has its stream.
+    pub(crate) fn open_uni(
+        self: &Arc<Self>,
+        transport_priority: i32,
+    ) -> impl Future<Output = anyhow::Result<BoxedSendStream>> + use<> {
+        let connection = self.clone();
+        self.stream_opens.open(transport_priority, move || {
+            let connection = connection.clone();
+            Box::pin(async move { connection.transport.open_uni().await })
+        })
     }
 
     pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {

@@ -122,7 +122,7 @@ impl ServedTrack {
     async fn send_stream_group(&self, group_id: u64) -> anyhow::Result<()> {
         let factory = self.session.publisher().create_stream(&self.subscription);
         let mut stream = factory
-            .next()
+            .next(moqt::object::StreamPriority::NEUTRAL)
             .await?
             .start(SubgroupStart {
                 group_id,

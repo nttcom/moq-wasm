@@ -88,7 +88,7 @@ async fn send_group(
     attempt: &str,
     payload_of: impl Fn(u64) -> String,
 ) -> anyhow::Result<()> {
-    let sender = factory.next().await?;
+    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
     let mut stream = sender
         .start(subgroup_zero(GROUP_ID, PUBLISHER_PRIORITY))
         .await?;
@@ -142,7 +142,7 @@ async fn publish_malformed_immutable_extensions(track_name: &str) -> anyhow::Res
         .await?;
     let factory = publisher.create_stream(&subscription);
     let mut stream = factory
-        .next()
+        .next(moqt::object::StreamPriority::NEUTRAL)
         .await?
         .start(subgroup_zero(GROUP_ID, PUBLISHER_PRIORITY))
         .await?;

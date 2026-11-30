@@ -238,6 +238,7 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, SessionEvent, TerminationErrorCode,
         modules::test_support::{
@@ -369,7 +370,7 @@ mod tests {
             // Arrange: a data stream outlives the session and keeps the connection referenced
             let track = published_track_over("session-drop-held-stream", version).await;
             let factory = track.client.publisher().create_stream(&track.published);
-            let _stream = factory.next().await.unwrap();
+            let _stream = factory.next(StreamPriority::NEUTRAL).await.unwrap();
 
             // Act
             drop((factory, track.published, track.client));

@@ -369,7 +369,9 @@ fn expect_unauthorized(error: RequestFailure, label: &str) -> anyhow::Result<()>
 
 async fn send_test_object(session: Arc<Session>, subscription: Subscription) -> anyhow::Result<()> {
     let stream_factory = session.publisher().create_stream(&subscription);
-    let uninitialized = stream_factory.next().await?;
+    let uninitialized = stream_factory
+        .next(moqt::object::StreamPriority::NEUTRAL)
+        .await?;
     let mut stream = uninitialized
         .start(SubgroupStart {
             group_id: 0,

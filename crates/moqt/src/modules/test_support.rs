@@ -70,8 +70,8 @@ use crate::{
     },
     object::{
         DataReceiver, ExtensionHeaders, ForwardingPreference, KeyValuePair, Location, Object,
-        ObjectStatus, StreamDataReceiver, StreamDataSenderFactory, Subgroup, SubgroupObjectSender,
-        SubgroupStart, TrackData, VariantType,
+        ObjectStatus, StreamDataReceiver, StreamDataSenderFactory, StreamPriority, Subgroup,
+        SubgroupObjectSender, SubgroupStart, TrackData, VariantType,
     },
     publish::PublishOption,
     server::Handshake,
@@ -1088,7 +1088,7 @@ pub(crate) async fn open_subgroup(
     group_id: u64,
 ) -> OpenSubgroup {
     let sender = factory
-        .next()
+        .next(StreamPriority::NEUTRAL)
         .await
         .unwrap()
         .start(SubgroupStart {
@@ -1131,7 +1131,7 @@ pub(crate) async fn open_raw_subgroup(
     subgroup_id: SubgroupId,
 ) -> SubgroupObjectSender {
     factory
-        .next()
+        .next(StreamPriority::NEUTRAL)
         .await
         .unwrap()
         .start_raw(group_id, subgroup_id, PUBLISHER_PRIORITY)
@@ -1159,7 +1159,7 @@ pub(crate) async fn send_subgroup_object(
     let mut sender = session
         .publisher()
         .create_stream(subscription)
-        .next()
+        .next(StreamPriority::NEUTRAL)
         .await
         .unwrap()
         .start(SubgroupStart {

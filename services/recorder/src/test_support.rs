@@ -554,7 +554,7 @@ pub(crate) fn reset_stream_publisher(
                     ends_group: false,
                 };
                 let mut first = factory
-                    .next()
+                    .next(moqt::object::StreamPriority::NEUTRAL)
                     .await
                     .unwrap()
                     .start(start(&reset))
@@ -567,7 +567,7 @@ pub(crate) fn reset_stream_publisher(
                     .await
                     .unwrap();
                 let mut second = factory
-                    .next()
+                    .next(moqt::object::StreamPriority::NEUTRAL)
                     .await
                     .unwrap()
                     .start(start(&object))

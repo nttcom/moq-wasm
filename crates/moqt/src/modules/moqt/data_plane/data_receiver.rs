@@ -89,6 +89,7 @@ impl DataReceiver {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::StreamPriority;
     use crate::{
         Version,
         modules::moqt::data_plane::object::subgroup::SubgroupId,
@@ -120,7 +121,7 @@ mod tests {
             .client
             .publisher()
             .create_stream(&track.published)
-            .next()
+            .next(StreamPriority::NEUTRAL)
             .await
             .unwrap()
             .start(SubgroupStart {
