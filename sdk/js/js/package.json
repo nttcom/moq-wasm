@@ -29,7 +29,7 @@
     }
   },
   "scripts": {
-    "wasm": "wasm-pack build ../ --target web --out-name moqt --out-dir=js/pkg",
+    "wasm": "wasm-pack build ../ --target web --out-name moqt --out-dir=js/pkg -- --config profile.release.lto=true --config profile.release.codegen-units=1 --config 'profile.release.opt-level=\"s\"'",
     "wasm:dev": "wasm-pack build --dev ../ --target web --out-name moqt --out-dir=js/pkg",
     "build": "vite build && tsc -p tsconfig.build.json",
     "lint": "tsc --noEmit",

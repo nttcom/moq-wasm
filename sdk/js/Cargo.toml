@@ -29,4 +29,4 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 wasm-bindgen-futures = "0.4.73"
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = false
+wasm-opt = ["-Os"]

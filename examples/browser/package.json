@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "description": "moq-wasm client",
   "scripts": {
-    "wasm": "wasm-pack build ../../sdk/js --target web --out-name moqt --out-dir=js/pkg",
-    "wasm:dev": "wasm-pack build --dev ../../sdk/js --target web --out-name moqt --out-dir=js/pkg",
+    "wasm": "npm --prefix ../../sdk/js/js run wasm",
+    "wasm:dev": "npm --prefix ../../sdk/js/js run wasm:dev",
     "dev": "npm run wasm:dev && vite",
     "build": "npm run wasm && vite build",
     "lint": "tsc --noEmit",
