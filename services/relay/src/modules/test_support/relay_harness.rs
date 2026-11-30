@@ -119,11 +119,15 @@ impl EgressRunnerHandle {
         });
     }
 
-    pub(crate) async fn expect_publish_done(&mut self) -> SentPublishDone {
-        tokio::time::timeout(RECV_TIMEOUT, self.publish_done.recv())
+    pub(crate) async fn expect_publish_done_within(&mut self, window: Duration) -> SentPublishDone {
+        tokio::time::timeout(window, self.publish_done.recv())
             .await
             .expect("egress should send PUBLISH_DONE")
             .expect("egress dropped its publisher before PUBLISH_DONE")
+    }
+
+    pub(crate) async fn expect_publish_done(&mut self) -> SentPublishDone {
+        self.expect_publish_done_within(RECV_TIMEOUT).await
     }
 
     pub(crate) async fn assert_nothing_sent_within(&mut self, window: Duration) {
@@ -132,6 +136,11 @@ impl EgressRunnerHandle {
             sent.is_err(),
             "egress must not open or close a downstream stream: {sent:?}"
         );
+    }
+
+    /// Everything sent downstream and not yet received by the test.
+    pub(crate) fn sent_so_far(&mut self) -> Vec<Sent> {
+        std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
     /// Call after PUBLISH_DONE; the runner sends it only once its streams are done.
@@ -417,6 +426,17 @@ impl RelayHarness {
     ) -> EgressRunnerHandle {
         self.start_egress_to(
             MockPublisher::channel_taking_datagrams_up_to(limit),
+            moqt::subscribe::FilterType::LargestObject,
+            None,
+        )
+        .await
+    }
+
+    /// Egress to a subscriber that never grants stream credit.
+    pub(crate) async fn start_egress_stalling_stream_opens(&self) -> EgressRunnerHandle {
+        let (publisher, observers) = MockPublisher::channel();
+        self.start_egress_to(
+            (publisher.stalling_stream_opens(), observers),
             moqt::subscribe::FilterType::LargestObject,
             None,
         )
