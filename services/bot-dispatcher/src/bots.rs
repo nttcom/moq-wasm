@@ -367,8 +367,6 @@ impl Bots {
             ..record
         };
         self.store.write(&updated).await?;
-        // Writing the index entry on every heartbeat, not only at launch,
-        // indexes bots launched before the index existed.
         if updated.state.has_ended() {
             self.store.remove_active(&updated).await?;
         } else {
@@ -407,8 +405,9 @@ impl Bots {
         }
     }
 
-    /// The bots of the app whose room is `namespace_prefix` or lies under
-    /// it and that have not ended, in type name and then launch order.
+    /// The bots of `app_id` that have not ended and whose room is
+    /// `namespace_prefix` or under it by whole path elements, in type name
+    /// and then launch order.
     pub(crate) async fn active(
         &self,
         app_id: &str,
