@@ -97,9 +97,9 @@ jobs:
               .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/js/*) js=true ;;
             esac
 
-            # The wasm crate and the crates it builds from (cargo tree -p wasm --target wasm32-unknown-unknown).
+            # The wasm and noise-suppressor crates and the crates they build from (cargo tree -p wasm -p noise-suppressor --target wasm32-unknown-unknown).
             case "$path" in
-              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
+              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/noise-suppressor/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
             esac
 
             case "$path" in
@@ -149,7 +149,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The crates the wasm module is built from, with the features its build uses.
       - name: Run Clippy for wasm32
-        run: cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings
       - name: Check code formatting
         run: cargo fmt --all -- --check
       - name: Run Unit Tests
