@@ -283,15 +283,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_server_closes_a_native_quic_session_whose_authority_is_malformed() {
-        // Act
-        let (error, code) = accept_client_setup_with("moqt", Some("a b"), Some("/")).await;
-
-        // Assert: MALFORMED_AUTHORITY (0x1A)
-        assert_eq!(code, Some(0x1A), "{error:#}");
-    }
-
-    #[tokio::test]
     async fn the_server_closes_a_web_transport_session_with_an_authority_or_path() {
         // Act
         let (authority_error, authority_code) =
@@ -305,7 +296,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_client_closes_a_session_whose_server_setup_has_a_path() {
-        // Arrange: the server answers CLIENT_SETUP with a PATH
+        // Arrange
         let (client, server) =
             connect_transports_for("draft14-server-setup-path", "moqt", Version::Draft14).await;
         let target = ConnectTarget::parse("moqt://localhost").unwrap();

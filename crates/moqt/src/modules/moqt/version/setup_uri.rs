@@ -6,11 +6,7 @@
 
 use super::Version;
 use crate::modules::{
-    executor,
-    moqt::{
-        control_plane::constants::TerminationErrorCode,
-        domains::session_creator::CLOSE_REASON_TIMEOUT,
-    },
+    moqt::{control_plane::constants::TerminationErrorCode, domains::session_creator::close_setup},
     transport::{application_protocol::NegotiatedProtocol, transport_connection::BoxedConnection},
 };
 
@@ -23,17 +19,12 @@ pub(crate) struct SetupViolation {
 }
 
 impl SetupViolation {
-    /// Closes the session with the violation's code and returns it as the
-    /// setup's error.
     pub(crate) async fn close(
         self,
         transport_connection: &BoxedConnection,
         version: Version,
     ) -> anyhow::Error {
-        transport_connection.close(version.termination_code(self.code), self.reason);
-        // WebTransport sends the code only while the connection outlives the
-        // close, as in `Handshake::reject`.
-        let _closed = executor::timeout(CLOSE_REASON_TIMEOUT, transport_connection.closed()).await;
+        close_setup(transport_connection, version, self.code, self.reason).await;
         self.into()
     }
 }
@@ -46,11 +37,7 @@ pub(crate) fn check_client_setup(
     path: Option<&str>,
 ) -> Result<(), SetupViolation> {
     if matches!(protocol, NegotiatedProtocol::WebTransport { .. }) {
-        return check_absent(
-            authority,
-            path,
-            ["AUTHORITY over WebTransport", "PATH over WebTransport"],
-        );
+        return check_absent(authority, path);
     }
     if authority.is_some_and(|authority| !is_authority(authority)) {
         return Err(SetupViolation {
@@ -67,33 +54,24 @@ pub(crate) fn check_client_setup(
     Ok(())
 }
 
-/// Checks that a server's setup has no AUTHORITY or PATH.
 pub(crate) fn check_server_setup(
     authority: Option<&str>,
     path: Option<&str>,
 ) -> Result<(), SetupViolation> {
-    check_absent(
-        authority,
-        path,
-        ["AUTHORITY from the server", "PATH from the server"],
-    )
+    check_absent(authority, path)
 }
 
-fn check_absent(
-    authority: Option<&str>,
-    path: Option<&str>,
-    [authority_reason, path_reason]: [&'static str; 2],
-) -> Result<(), SetupViolation> {
+fn check_absent(authority: Option<&str>, path: Option<&str>) -> Result<(), SetupViolation> {
     if authority.is_some() {
         return Err(SetupViolation {
             code: TerminationErrorCode::InvalidAuthority,
-            reason: authority_reason,
+            reason: "unexpected AUTHORITY",
         });
     }
     if path.is_some() {
         return Err(SetupViolation {
             code: TerminationErrorCode::InvalidPath,
-            reason: path_reason,
+            reason: "unexpected PATH",
         });
     }
     Ok(())
@@ -154,7 +132,7 @@ fn is_authority(authority: &str) -> bool {
             None if rest.is_empty() => "",
             None => return false,
         };
-        (is_ip_literal(literal), port)
+        (literal.parse::<std::net::Ipv6Addr>().is_ok(), port)
     } else {
         let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
         (
@@ -163,25 +141,6 @@ fn is_authority(authority: &str) -> bool {
         )
     };
     host_is_valid && port.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// The inside of RFC 3986 `IP-literal`: an IPv6 address or `IPvFuture`.
-fn is_ip_literal(literal: &str) -> bool {
-    if literal.parse::<std::net::Ipv6Addr>().is_ok() {
-        return true;
-    }
-    let Some(future) = literal.strip_prefix(['v', 'V']) else {
-        return false;
-    };
-    let Some((version, address)) = future.split_once('.') else {
-        return false;
-    };
-    !version.is_empty()
-        && version.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && !address.is_empty()
-        && address
-            .bytes()
-            .all(|byte| is_unreserved(byte) || is_sub_delim(byte) || byte == b':')
 }
 
 /// RFC 3986 `path-abempty [ "?" query ]`.
@@ -252,7 +211,7 @@ mod tests {
             (Some("relay.example:4443"), Some("/moq?room=1")),
             (Some("127.0.0.1:4433"), Some("")),
             (Some("[::1]:4433"), Some("/")),
-            (Some("[v1.fe80::a+en1]"), Some("/a%2Fb/;x=1@c:d")),
+            (Some("[fe80::a]"), Some("/a%2Fb/;x=1@c:d")),
             (Some("user:pass@relay.example:"), Some("?a=/b?c")),
             (Some("relay%2Eexample"), Some("/%E3%81%82")),
         ] {
@@ -361,8 +320,6 @@ mod tests {
     }
 
     proptest! {
-        /// Every `moqt://` URI the client accepts yields an AUTHORITY and
-        /// PATH the server accepts.
         #[test]
         fn the_authority_and_path_of_any_moqt_uri_pass_the_server_check(
             userinfo in proptest::option::of("[^/?#@\\[\\]\\\\]{0,6}"),
