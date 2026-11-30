@@ -1,9 +1,13 @@
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
-use anyhow::Result;
-use moqt::executor::{self, AbortOnDrop, MaybeSend};
+use anyhow::{Context, Result};
+use moqt::{
+    Session,
+    executor::{self, AbortOnDrop, MaybeSend},
+};
+use tokio::sync::Mutex;
 
-use super::RelayConnection;
+use super::{RelayConnection, token_app_id};
 
 #[cfg(not(test))]
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -12,7 +16,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Dropping it stops the refreshes.
 pub struct TokenRefreshTask {
-    _join_handle: AbortOnDrop,
+    _join_handle: Option<AbortOnDrop>,
 }
 
 impl TokenRefreshTask {
@@ -25,10 +29,53 @@ impl TokenRefreshTask {
         F: Fn(String) -> Fut + MaybeSend + 'static,
         Fut: Future<Output = Result<String>> + MaybeSend + 'static,
     {
+        let Some(current) = connection.auth_token.clone() else {
+            return Self { _join_handle: None };
+        };
+        Self::poll(current, renew, move |token| {
+            let connection = connection.clone();
+            async move { connection.refresh_auth_token(token).await }
+        })
+    }
+
+    /// `run` for a session that no `RelayConnection` owns, such as one shared
+    /// between a broadcast and the caller's own subscriptions. `current` is
+    /// the token the session's `AuthorizationTokenSource::shared` presents on
+    /// its next connection; a token the relay accepts replaces it.
+    pub fn run_for_session<F, Fut>(
+        session: Arc<Session>,
+        current: Arc<Mutex<String>>,
+        renew: F,
+    ) -> Self
+    where
+        F: Fn(String) -> Fut + MaybeSend + 'static,
+        Fut: Future<Output = Result<String>> + MaybeSend + 'static,
+    {
+        Self::poll(current.clone(), renew, move |token| {
+            let session = session.clone();
+            let current = current.clone();
+            async move {
+                session
+                    .subscriber()
+                    .refresh_authorization_token(token_app_id(&token)?, &token)
+                    .await
+                    .context("refresh the authorization token")?;
+                *current.lock().await = token;
+                Ok(())
+            }
+        })
+    }
+
+    /// Calls `refresh` with each token `renew` returns that differs from
+    /// `current`; `refresh` stores it in `current` once it is in force.
+    fn poll<F, Fut, R, RFut>(current: Arc<Mutex<String>>, renew: F, refresh: R) -> Self
+    where
+        F: Fn(String) -> Fut + MaybeSend + 'static,
+        Fut: Future<Output = Result<String>> + MaybeSend + 'static,
+        R: Fn(String) -> RFut + MaybeSend + 'static,
+        RFut: Future<Output = Result<()>> + MaybeSend + 'static,
+    {
         let join_handle = executor::spawn("broadcast-token-refresh", async move {
-            let Some(current) = connection.auth_token.clone() else {
-                return;
-            };
             loop {
                 executor::sleep(POLL_INTERVAL).await;
                 let in_force = current.lock().await.clone();
@@ -40,7 +87,7 @@ impl TokenRefreshTask {
                         continue;
                     }
                 };
-                match connection.refresh_auth_token(token).await {
+                match refresh(token).await {
                     Ok(()) => tracing::info!("authorization token refreshed"),
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "authorization token refresh failed");
@@ -50,14 +97,14 @@ impl TokenRefreshTask {
         })
         .abort_on_drop();
         Self {
-            _join_handle: join_handle,
+            _join_handle: Some(join_handle),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex as StdMutex;
 
     use anyhow::bail;
 
@@ -65,7 +112,7 @@ mod tests {
     use crate::{
         broadcast::Broadcast,
         relay_connection::MoqtTarget,
-        test_support::{FakeRelay, REFUSED_TOKEN, TEST_TIMEOUT, token},
+        test_support::{FakeRelay, REFUSED_TOKEN, TEST_TIMEOUT, connect, token},
     };
 
     const REFRESH_REQUEST: &str = "TRACK_STATUS app/update_auth_token renewed";
@@ -87,11 +134,11 @@ mod tests {
     fn run_recording<F>(
         connection: RelayConnection,
         renew: F,
-    ) -> (TokenRefreshTask, Arc<Mutex<Vec<String>>>)
+    ) -> (TokenRefreshTask, Arc<StdMutex<Vec<String>>>)
     where
         F: Fn(&str, usize) -> Result<String> + Send + 'static,
     {
-        let calls = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(StdMutex::new(Vec::new()));
         let recorded = calls.clone();
         let task = TokenRefreshTask::run(connection, move |current| {
             let call = {
@@ -105,7 +152,7 @@ mod tests {
         (task, calls)
     }
 
-    async fn wait_for_calls(calls: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
+    async fn wait_for_calls(calls: &StdMutex<Vec<String>>, count: usize) -> Vec<String> {
         tokio::time::timeout(TEST_TIMEOUT, async {
             loop {
                 let seen = calls.lock().unwrap().clone();
@@ -203,5 +250,162 @@ mod tests {
 
         // Assert
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    fn run_polling<F>(
+        current: Arc<Mutex<String>>,
+        renew: F,
+    ) -> (TokenRefreshTask, Arc<StdMutex<Vec<String>>>)
+    where
+        F: Fn(&str) -> Result<String> + Send + 'static,
+    {
+        let refreshed = Arc::new(StdMutex::new(Vec::new()));
+        let recorded = refreshed.clone();
+        let task = TokenRefreshTask::poll(
+            current.clone(),
+            move |in_force| {
+                let renewed = renew(&in_force);
+                async move { renewed }
+            },
+            move |token| {
+                recorded.lock().unwrap().push(token.clone());
+                let current = current.clone();
+                async move {
+                    if token == REFUSED_TOKEN {
+                        bail!("refused");
+                    }
+                    *current.lock().await = token;
+                    Ok(())
+                }
+            },
+        );
+        (task, refreshed)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_poll_waits_one_interval() {
+        // Arrange
+        let current = Arc::new(Mutex::new("old".to_string()));
+
+        // Act
+        let (_task, refreshed) = run_polling(current.clone(), |_| Ok("new".to_string()));
+        tokio::time::sleep(POLL_INTERVAL / 2).await;
+        let before = refreshed.lock().unwrap().clone();
+        tokio::time::sleep(POLL_INTERVAL).await;
+
+        // Assert
+        assert!(before.is_empty());
+        assert_eq!(*refreshed.lock().unwrap(), ["new"]);
+        assert_eq!(*current.lock().await, "new");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_token_in_force_is_refreshed_only_once() {
+        // Arrange
+        let current = Arc::new(Mutex::new("old".to_string()));
+
+        // Act
+        let (_task, refreshed) = run_polling(current, |_| Ok("new".to_string()));
+        tokio::time::sleep(POLL_INTERVAL * 5).await;
+
+        // Assert
+        assert_eq!(*refreshed.lock().unwrap(), ["new"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_renew_is_retried_one_interval_later() {
+        // Arrange
+        let current = Arc::new(Mutex::new("old".to_string()));
+        let calls = StdMutex::new(0);
+
+        // Act
+        let (_task, refreshed) = run_polling(current, move |_| {
+            let mut calls = calls.lock().unwrap();
+            *calls += 1;
+            if *calls == 1 {
+                bail!("the issuer is unreachable");
+            }
+            Ok("new".to_string())
+        });
+        tokio::time::sleep(POLL_INTERVAL + POLL_INTERVAL / 2).await;
+        let after_failure = refreshed.lock().unwrap().clone();
+        tokio::time::sleep(POLL_INTERVAL).await;
+
+        // Assert
+        assert!(after_failure.is_empty());
+        assert_eq!(*refreshed.lock().unwrap(), ["new"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_refresh_keeps_the_token_in_force_and_is_retried() {
+        // Arrange
+        let current = Arc::new(Mutex::new("old".to_string()));
+
+        // Act
+        let (_task, refreshed) = run_polling(current.clone(), |_| Ok(REFUSED_TOKEN.to_string()));
+        tokio::time::sleep(POLL_INTERVAL * 3 + POLL_INTERVAL / 2).await;
+
+        // Assert
+        assert_eq!(
+            *refreshed.lock().unwrap(),
+            [REFUSED_TOKEN, REFUSED_TOKEN, REFUSED_TOKEN]
+        );
+        assert_eq!(*current.lock().await, "old");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_task_stops_the_polls() {
+        // Arrange
+        let current = Arc::new(Mutex::new("old".to_string()));
+        let (task, refreshed) = run_polling(current, |_| Ok(REFUSED_TOKEN.to_string()));
+
+        // Act
+        drop(task);
+        tokio::time::sleep(POLL_INTERVAL * 3).await;
+
+        // Assert
+        assert!(refreshed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_sends_the_renewed_token_and_keeps_it_for_its_next_connection() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("task-session");
+        let session = connect(&relay.url).await;
+        let current = Arc::new(Mutex::new("secret".to_string()));
+
+        // Act
+        let _task = TokenRefreshTask::run_for_session(session, current.clone(), |_| async {
+            Ok(token("renewed"))
+        });
+        relay.wait_for_request(REFRESH_REQUEST).await;
+
+        // Assert
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while *current.lock().await != token("renewed") {
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        })
+        .await
+        .expect("the accepted token must become the one in force");
+    }
+
+    #[tokio::test]
+    async fn a_session_keeps_the_token_in_force_when_the_relay_refuses_the_renewed_one() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("task-session-refused");
+        let session = connect(&relay.url).await;
+        let current = Arc::new(Mutex::new("secret".to_string()));
+        let refused = format!("TRACK_STATUS app/update_auth_token {REFUSED_TOKEN}");
+
+        // Act
+        let _task = TokenRefreshTask::run_for_session(session, current.clone(), |_| async {
+            Ok(token(REFUSED_TOKEN))
+        });
+        relay.wait_for_request(&refused).await;
+        relay.wait_for_request(&refused).await;
+
+        // Assert
+        assert_eq!(*current.lock().await, "secret");
     }
 }
