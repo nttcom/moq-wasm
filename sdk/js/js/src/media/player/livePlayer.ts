@@ -298,6 +298,7 @@ export class LivePlayer {
       playWindow: (window, session) => this.playReviewWindow(window, session),
       reachedEnd: (session, throughMicros) => void this.endPlayback(session, throughMicros),
       windowStarted: () => this.renderReviewStatus(),
+      windowsEnded: () => this.locReview.playout.releaseClock(),
       paused: () => this.paused,
       fastForwardDrained: () => this.playbackRateAdjustable() && this.playbackRate > 1 && this.cmafReview.drained(),
       observeLiveVideoGroup: (groupId) => this.observeLiveVideoGroup(groupId),
@@ -775,9 +776,9 @@ export class LivePlayer {
   /// A position at or past the live edge goes live. Any other position is
   /// replayed from the closed keyframe group that holds it: the frames before it
   /// are decoded without pacing and only the ones from the position on are shown.
-  /// A paused player stays paused on the frame at the position. A position
-  /// before the first group plays from the first group. In a `PlaybackGroup`,
-  /// seeks the group.
+  /// Playback starts at the position once its frame is decoded. A paused player
+  /// stays paused on the frame at the position. A position before the first
+  /// group plays from the first group. In a `PlaybackGroup`, seeks the group.
   seek(captureMicros: number): void {
     if (this.group) {
       this.group.seek(captureMicros)
