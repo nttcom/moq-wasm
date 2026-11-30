@@ -37,6 +37,8 @@
 //   quint verify --backend tlc --main object_sinks_current --invariant safety object_sinks.qnt    # passes
 //   quint verify --backend tlc --main object_sinks_without_expire_on_install --invariant safety object_sinks.qnt  # violates noStaleDrain
 //   quint verify --backend tlc --main object_sinks_no_total_check --invariant safety object_sinks.qnt  # violates bufferBounded
+// Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
+// on the code (connection/object_sinks_model_based_tests.rs).
 module object_sinks {
   const ALIASES: Set[str]
   const PERIOD: int
@@ -226,6 +228,7 @@ module object_sinks {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::connection::object_sinks_model_based_tests::the_code_follows_every_trace_of_the_model
 module object_sinks_current {
   import object_sinks(
     ALIASES = Set("a1", "a2"),
