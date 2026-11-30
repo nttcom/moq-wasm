@@ -79,14 +79,14 @@ function videoAspectRatio(video: import('@playwright/test').Locator): Promise<nu
 
 // Wait until a remote member's catalog is fully subscribed on the viewer's screen.
 async function expectCatalogSubscribed(viewer: import('@playwright/test').Page, memberName: string): Promise<void> {
-  await expectCatalogStatus(viewer, memberName, 'Subscribed', 60_000)
+  await expectCatalogStatus(viewer, memberName, 'subscribed', 60_000)
 }
 
 // Wait until the viewer has subscribed a remote member's video+audio, which it does
 // on its own while the member's tile is on the stage.
 async function subscribeMedia(viewer: import('@playwright/test').Page, memberName: string): Promise<void> {
-  await expectTrackStatus(viewer, 'video', memberName, 'Subscribed', 60_000)
-  await expectTrackStatus(viewer, 'audio', memberName, 'Subscribed', 60_000)
+  await expectTrackStatus(viewer, 'video', memberName, 'subscribed', 60_000)
+  await expectTrackStatus(viewer, 'audio', memberName, 'subscribed', 60_000)
 }
 
 // Assert a remote member's video is playing and audio is being heard.
@@ -120,8 +120,8 @@ test('cross-relay: two clients on different relays see each other and receive vi
     await enableMedia(client2.page)
     // Assert
     await expect(client2.page.roomName).toHaveText(roomName)
-    await expectCatalogStatus(client1.page.page, 'bob', 'Subscribed', 60_000)
-    await expectCatalogStatus(client2.page.page, 'alice', 'Subscribed', 60_000)
+    await expectCatalogStatus(client1.page.page, 'bob', 'subscribed', 60_000)
+    await expectCatalogStatus(client2.page.page, 'alice', 'subscribed', 60_000)
 
     // Act
     await subscribeMedia(client1.page.page, 'bob')
@@ -154,7 +154,7 @@ test('a viewer who joins long after the last keyframe sees the camera without wa
     await enableMedia(alice.page)
     await alice.page.page.waitForTimeout(12_000)
     await joinRoom(bob.page, roomName, 'bob', 'b')
-    await expectCatalogStatus(bob.page.page, 'alice', 'Subscribed', 60_000)
+    await expectCatalogStatus(bob.page.page, 'alice', 'subscribed', 60_000)
 
     // Act
     await subscribeMedia(bob.page.page, 'alice')
@@ -224,7 +224,7 @@ test('unmuting a member microphone keeps their picture on the viewer page', asyn
     await bob.page.toggleMicrophoneButton.click()
     await expect(alice.page.page.getByTestId('member-chip-bob')).not.toHaveAttribute(
       'data-audio-status',
-      'Subscribed',
+      'subscribed',
       {
         timeout: 15_000
       }
@@ -242,7 +242,7 @@ test('unmuting a member microphone keeps their picture on the viewer page', asyn
 
     // Act
     await bob.page.toggleMicrophoneButton.click()
-    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'Subscribed', 30_000)
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed', 30_000)
     const framesAtUnmute = await bobVideo.evaluate(
       (element) => (element as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames
     )
@@ -424,7 +424,7 @@ test('a viewer switches a member camera between renditions on the same picture',
     // Assert: the same picture element plays the lower rendition, so the pipeline was kept
     await expect.poll(async () => videoWidth(video), { timeout: 30_000 }).toBe(106)
     await expect(video).toHaveAttribute('data-before-switch', 'true')
-    await expectTrackStatus(bob.page.page, 'video', 'alice', 'Subscribed')
+    await expectTrackStatus(bob.page.page, 'video', 'alice', 'subscribed')
     await expectInterFramesDecoded(video)
 
     // Act
@@ -596,7 +596,7 @@ test('closing the filmstrip unsubscribes the video of the members it hid', async
     await enableMedia(carol.page)
     await carol.page.toggleMicrophoneButton.click()
     await subscribeMedia(alice.page.page, 'bob')
-    await expectTrackStatus(alice.page.page, 'video', 'carol', 'Subscribed', 60_000)
+    await expectTrackStatus(alice.page.page, 'video', 'carol', 'subscribed', 60_000)
     // Assert: the beeps of bob's fake microphone carry voice activity in their LOC Audio Level
     await expect(alice.page.page.getByTestId('member-chip-bob')).toHaveClass(/ring-success/, { timeout: 20_000 })
     await alice.page.page.getByTestId('stage-view-button').click()
@@ -605,15 +605,15 @@ test('closing the filmstrip unsubscribes the video of the members it hid', async
     await alice.page.page.getByTestId('filmstrip-button').click()
 
     // Assert: only the focused speaker's video is still received, and his audio with it
-    await expectTrackStatus(alice.page.page, 'video', 'carol', 'Not subscribed')
-    await expectTrackStatus(alice.page.page, 'video', 'bob', 'Subscribed')
-    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'Subscribed')
+    await expectTrackStatus(alice.page.page, 'video', 'carol', 'not-subscribed')
+    await expectTrackStatus(alice.page.page, 'video', 'bob', 'subscribed')
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed')
 
     // Act
     await alice.page.page.getByTestId('filmstrip-button').click()
 
     // Assert
-    await expectTrackStatus(alice.page.page, 'video', 'carol', 'Subscribed', 60_000)
+    await expectTrackStatus(alice.page.page, 'video', 'carol', 'subscribed', 60_000)
   } finally {
     await alice.context.close()
     await bob.context.close()
@@ -637,7 +637,7 @@ test('a viewer decodes a shared tab at the aspect ratio it was captured at', asy
     await startScreenShare(alice.page)
 
     // Assert: bob subscribes to the share without a click and plays it
-    await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'Subscribed', 60_000)
+    await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'subscribed', 60_000)
     const shared = getMemberScreenShareVideo(bob.page.page, 'alice')
     await expectVideoPlaying(shared)
     const captured = getLocalScreenShareVideo(alice.page.page)
@@ -662,7 +662,7 @@ test('a viewer draws a still screen share from the one keyframe it is sent', asy
 
     // Act
     await joinRoom(bob.page, roomName, 'bob', 'a')
-    await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'Subscribed', 60_000)
+    await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'subscribed', 60_000)
 
     // Assert
     const shared = getMemberScreenShareVideo(bob.page.page, 'alice')
@@ -687,7 +687,7 @@ test('a viewer who joins a still screen share later draws it from the relay cach
     await enableMedia(alice.page, { camera: false })
     await startScreenShare(alice.page)
     await joinRoom(bob.page, roomName, 'bob', 'a')
-    await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'Subscribed', 60_000)
+    await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'subscribed', 60_000)
     await expect
       .poll(async () =>
         getMemberScreenShareVideo(bob.page.page, 'alice').evaluate((el) => (el as HTMLVideoElement).readyState)
@@ -696,7 +696,7 @@ test('a viewer who joins a still screen share later draws it from the relay cach
 
     // Act
     await joinRoom(carol.page, roomName, 'carol', 'a')
-    await expectTrackStatus(carol.page.page, 'screenshare', 'alice', 'Subscribed', 60_000)
+    await expectTrackStatus(carol.page.page, 'screenshare', 'alice', 'subscribed', 60_000)
 
     // Assert: the next keyframe of a still screen would never come
     const shared = getMemberScreenShareVideo(carol.page.page, 'alice')
@@ -724,7 +724,7 @@ test('a viewer shows the pub to sub delay of a member who only has the microphon
     await joinRoom(bob.page, roomName, 'bob', 'a')
 
     // Assert: without video, the delay comes from the audio track
-    await expectTrackStatus(bob.page.page, 'audio', 'alice', 'Subscribed', 60_000)
+    await expectTrackStatus(bob.page.page, 'audio', 'alice', 'subscribed', 60_000)
     await expect(getMemberStats(bob.page.page, 'alice')).toHaveText(/pub to sub delay \d+ ms/, { timeout: 30_000 })
   } finally {
     await alice.context.close()
@@ -824,7 +824,7 @@ test('chat message sent by one client is displayed on the receiving client', asy
     await expectCatalogSubscribed(alice.page.page, 'bob')
     await expectCatalogSubscribed(bob.page.page, 'alice')
     // Wait for bob's chat subscription before sending so the message is not missed.
-    await expectTrackStatus(bob.page.page, 'chat', 'alice', 'Subscribed', 60_000)
+    await expectTrackStatus(bob.page.page, 'chat', 'alice', 'subscribed', 60_000)
 
     // Act
     const message = `hello-from-alice-${Date.now()}`

@@ -34,7 +34,7 @@ async function shownMicros(tile: Locator): Promise<number> {
 async function openInPlayer(page: Page, recorderUrl: string, id: string): Promise<void> {
   await page.goto(recordingPlayerPath(recorderUrl, id))
   await page.locator('#load').click()
-  await expect(page.locator('#status')).toHaveText('Ready', { timeout: 30_000 })
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
 }
 
 test('records a room and plays its VOD replay through the relay to the end', async ({ recorderServe, page }) => {
@@ -106,7 +106,7 @@ test('records a room and plays its VOD replay through the relay to the end', asy
   // Assert: frames and sound play
   await expect.poll(() => shownMicros(tile), { timeout: 20_000 }).toBeGreaterThan(0)
   await expect(page.locator('html')).toHaveAttribute('data-audio-played', 'true', { timeout: 15_000 })
-  await expect(page.locator('#status')).toHaveText('Playing')
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'playing')
 
   // Act
   const beforeSeek = await shownMicros(tile)
@@ -119,8 +119,8 @@ test('records a room and plays its VOD replay through the relay to the end', asy
   await seekTo(page, Number(await page.locator('#seek').getAttribute('max')) - 3)
 
   // Assert: playback stops, paused, at the end
-  await expect(page.locator('#status')).toHaveText('Finished', { timeout: 20_000 })
-  await expect(page.locator('#play')).toHaveAttribute('aria-label', 'Play')
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'finished', { timeout: 20_000 })
+  await expect(page.locator('#play')).toHaveAttribute('data-playing', 'false')
   const max = Number(await page.locator('#seek').getAttribute('max'))
   expect(Number(await page.locator('#seek').inputValue())).toBeGreaterThan(max - 1)
 })
@@ -256,7 +256,7 @@ test('records participants, screen share, chat and transcript and replays them i
     }
 
     // Assert: playback stops at the end
-    await expect(page.locator('#status')).toHaveText('Finished', { timeout: 30_000 })
+    await expect(page.locator('#status')).toHaveAttribute('data-state', 'finished', { timeout: 30_000 })
   } finally {
     await alice.context.close()
     await bob.context.close()

@@ -352,8 +352,8 @@ function useElementSize(): [(element: HTMLDivElement | null) => void, { width: n
 /// attributes, which the E2E tests read.
 export function memberStates(member: RemoteMember, view: RemoteMemberView | undefined): Record<string, string> {
   return {
-    'data-catalog-status': formatCatalogStatus(view),
-    ...Object.fromEntries(trackRows(member, view).map((row) => [`data-${row.role}-status`, formatSubscribeStatus(row)]))
+    'data-catalog-status': catalogStatus(view),
+    ...Object.fromEntries(trackRows(member, view).map((row) => [`data-${row.role}-status`, subscribeStatus(row)]))
   }
 }
 
@@ -511,7 +511,7 @@ function RemoteCatalogSubscribePanel({
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-semibold text-fg">Catalogs</span>
         <span data-testid={`catalog-status-${memberName}`} className="text-[11px] text-accent">
-          {formatCatalogStatus(view)}
+          {CATALOG_STATUS_LABELS[catalogStatus(view)]}
         </span>
       </div>
       {visibleTrackRows.map((row) => (
@@ -523,7 +523,7 @@ function RemoteCatalogSubscribePanel({
           selected={row.selected}
           auto={row.auto}
           disabled={!catalogLoaded || row.role === 'chat'}
-          statusText={formatSubscribeStatus(row)}
+          statusText={SUBSCRIBE_STATUS_LABELS[subscribeStatus(row)]}
           statusTestId={`track-status-${row.role}-${memberName}`}
           selectTestId={`track-select-${row.role}-${memberName}`}
           onChange={(trackName) => onSelectTrack(row.role, trackName)}
@@ -598,18 +598,25 @@ function TrackSubscribeRow({
   )
 }
 
-function formatCatalogStatus(view: RemoteMemberView | undefined): string {
-  if (view?.catalog === 'loaded') {
-    return 'Subscribed'
-  }
-  return view?.catalog === 'absent' ? 'Waiting...' : 'Loading...'
+const CATALOG_STATUS_LABELS = { subscribed: 'Subscribed', waiting: 'Waiting...', loading: 'Loading...' }
+const SUBSCRIBE_STATUS_LABELS = {
+  subscribing: 'Subscribing...',
+  subscribed: 'Subscribed',
+  'not-subscribed': 'Not subscribed'
 }
 
-function formatSubscribeStatus({ subscribed, subscribing }: TrackRow): string {
-  if (subscribing) {
-    return 'Subscribing...'
+function catalogStatus(view: RemoteMemberView | undefined): keyof typeof CATALOG_STATUS_LABELS {
+  if (view?.catalog === 'loaded') {
+    return 'subscribed'
   }
-  return subscribed ? 'Subscribed' : 'Not subscribed'
+  return view?.catalog === 'absent' ? 'waiting' : 'loading'
+}
+
+function subscribeStatus({ subscribed, subscribing }: TrackRow): keyof typeof SUBSCRIBE_STATUS_LABELS {
+  if (subscribing) {
+    return 'subscribing'
+  }
+  return subscribed ? 'subscribed' : 'not-subscribed'
 }
 
 function formatCatalogTrackLabel(role: CatalogSubscribeRole, track: MediaCatalogTrack): string {
