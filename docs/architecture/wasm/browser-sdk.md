@@ -243,6 +243,7 @@ await call.hangUp()
 ### bundler 互換
 - ビルド済み JS を配布（実行時依存ゼロ、React は examples のみ）。
 - **wasm / worker**: `new URL('...', import.meta.url)` で解決（Vite app build で出力。CDN 等は `init({ wasmUrl })`）。Safari AudioWorklet は文字列取り込み + Blob URL。
+- **wasm サイズ**: 初回読み込みを短くするため、`npm run wasm` はサイズ優先でビルドする（LTO・`codegen-units = 1`・`opt-level = "s"`・`wasm-opt -Os`）。ワークスペースの `[profile.release]` はサービスと共有なので変えず、`--config` で上書きする。
 - **CSS**: JS からは import せず利用側が `player.css` / `controls.css` を読む。
 
 ### バージョニングと決定事項
