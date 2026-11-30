@@ -248,8 +248,6 @@ impl SessionWorker {
                 SubscribeNameSpace {}
                     .handle(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.control_message_forwarder,
                         &self.downstream_publish(),
                         self.deps.cascading_relay_context(),
                         handler.as_ref(),
@@ -261,8 +259,6 @@ impl SessionWorker {
                 SubscribeNameSpace {}
                     .handle_update(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.control_message_forwarder,
                         &self.downstream_publish(),
                         self.deps.cascading_relay_context(),
                         handler.as_ref(),

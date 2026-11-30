@@ -50,16 +50,16 @@ impl Offer<'_> {
 }
 
 impl SubscribeNameSpace {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle(
         &self,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
         downstream_publish: &DownstreamPublish,
         cascading_relay_context: CascadingRelayContext<'_>,
         handler: &dyn SubscribeNamespaceHandler,
     ) {
+        let DownstreamPublish {
+            table, forwarder, ..
+        } = downstream_publish;
         let track_namespace_prefix = handler.track_namespace_prefix();
         let subscription = NamespaceSubscription {
             interest: handler.interest(),
@@ -136,13 +136,7 @@ impl SubscribeNameSpace {
             already_offered: None,
         };
         let local_namespaces = self
-            .forward_matching_publications(
-                session_id,
-                offer,
-                subscription,
-                forwarder,
-                downstream_publish,
-            )
+            .forward_matching_publications(session_id, offer, subscription, downstream_publish)
             .await;
         self.subscribe_remote_namespaces(
             session_id,
@@ -162,16 +156,16 @@ impl SubscribeNameSpace {
     /// is offered, so no track is PUBLISHed nor namespace announced twice. A
     /// refused update ends the subscription, which moqt reports as
     /// UNSUBSCRIBE_NAMESPACE.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle_update(
         &self,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
         downstream_publish: &DownstreamPublish,
         cascading_relay_context: CascadingRelayContext<'_>,
         handler: &dyn SubscribeNamespaceUpdateHandler,
     ) {
+        let DownstreamPublish {
+            table, forwarder, ..
+        } = downstream_publish;
         let track_namespace_prefix = handler.track_namespace_prefix();
         let new_track_namespace_prefix = handler.new_track_namespace_prefix();
         let interest = handler.interest();
@@ -281,13 +275,7 @@ impl SubscribeNameSpace {
             already_offered: Some(track_namespace_prefix),
         };
         let local_namespaces = self
-            .forward_matching_publications(
-                session_id,
-                offer,
-                subscription,
-                forwarder,
-                downstream_publish,
-            )
+            .forward_matching_publications(session_id, offer, subscription, downstream_publish)
             .await;
         self.subscribe_remote_namespaces(
             session_id,
@@ -353,7 +341,6 @@ impl SubscribeNameSpace {
         session_id: SessionId,
         offer: Offer<'_>,
         subscription: NamespaceSubscription,
-        forwarder: &ControlMessageForwarder,
         downstream_publish: &DownstreamPublish,
     ) -> HashSet<String> {
         let matches = downstream_publish.table.prefix_matches(offer.prefix);
@@ -387,7 +374,8 @@ impl SubscribeNameSpace {
                     let table = &downstream_publish.table;
                     let announced =
                         || table.announces_namespace_to(subscription.peer, &track_namespace);
-                    forwarder
+                    downstream_publish
+                        .forwarder
                         .publish_namespace(session_id, track_namespace.clone(), announced)
                         .await;
                     if announced() {
@@ -842,8 +830,6 @@ mod tests {
         SubscribeNameSpace
             .handle(
                 NAMESPACE_SUBSCRIBER_SESSION,
-                &ctx.table,
-                &ctx.forwarder,
                 &ctx.downstream_publish(),
                 CascadingRelayContext {
                     route_registry: route_registry.as_ref(),
@@ -1569,8 +1555,6 @@ mod tests {
         SubscribeNameSpace
             .handle_update(
                 NAMESPACE_SUBSCRIBER_SESSION,
-                &ctx.table,
-                &ctx.forwarder,
                 &ctx.downstream_publish(),
                 CascadingRelayContext {
                     route_registry: &NoopRelayRouteRegistry,
