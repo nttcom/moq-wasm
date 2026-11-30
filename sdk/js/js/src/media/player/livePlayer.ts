@@ -325,7 +325,7 @@ export class LivePlayer {
       windowStarted: () => this.renderReviewStatus(),
       paused: () => this.paused,
       fastForwardDrained: () => this.playbackRateAdjustable() && this.playbackRate > 1 && this.cmafReview.drained(),
-      observeLiveVideoGroup: (groupId) => this.observeLiveVideoGroup(groupId),
+      observeLiveGroup: (groupId) => this.observeLiveGroup(groupId),
       resumeLiveForward: () => this.resumeLiveForward(),
       goLive: () => this.endReview(),
       seek: (captureMicros) => (this.group ? this.group.placeAgain() : this.seekAlone(captureMicros)),
@@ -1156,7 +1156,7 @@ export class LivePlayer {
       }
       newestGroup = groupId
       try {
-        this.timeline.replaceMediaTimeline(text, this.playedTrack('video')?.name)
+        this.timeline.replaceMediaTimeline(text, this.seekedTrack()?.name)
       } catch (error) {
         this.context.log('error', `media timeline: ${getErrorMessage(error)}`)
         return
@@ -1203,6 +1203,10 @@ export class LivePlayer {
       this.endReview()
     } else {
       this.timeline.audio.reset()
+      if (!this.playedTrack('video')) {
+        this.timeline.groups.reset()
+        this.endReview()
+      }
     }
     await this.subscriptions.unsubscribe(kind)
     this.failedKinds.delete(kind)
@@ -1214,6 +1218,10 @@ export class LivePlayer {
     } catch (error) {
       this.failedKinds.add(kind)
       throw error
+    }
+    if (kind === 'video') {
+      // Audio objects that arrived while the SUBSCRIBE was pending recorded their groups as seek targets.
+      this.timeline.groups.reset()
     }
   }
 
@@ -1306,6 +1314,7 @@ export class LivePlayer {
       this.timeline.audio.record(groupId, object.locHeader)
       this.audioObjectCount += 1
       if (!this.subscriptions.get('video')) {
+        this.timeline.groups.record(groupId, object.locHeader)
         this.notePlaying(trackName)
       }
       const audioLevel = readLocHeader(object.locHeader).audioLevel
@@ -1424,6 +1433,11 @@ export class LivePlayer {
     return this.timeline.live ? this.subscriptions.get(kind) : this.selectedTrack(kind)
   }
 
+  /// The track whose groups are the seek targets.
+  private seekedTrack(): PlayedTrack | undefined {
+    return this.playedTrack('video') ?? this.playedTrack('audio')
+  }
+
   private cmafSourceOf(played: PlayedTrack | undefined): MseTrackSource | undefined {
     const track = this.cmafTracks.find((candidate) => candidate.name === played?.name)
     return track && cmafSource(track)
@@ -1511,8 +1525,8 @@ export class LivePlayer {
   /// of any other track is placed from the arrival lag of the last live
   /// object, which runs late by however long the main thread took to handle the
   /// TRACK_STATUS answer.
-  private observeLiveVideoGroup(groupId: bigint): void {
-    if (!this.timeline.stampedByMediaTimeline(this.subscriptions.get('video')?.name)) {
+  private observeLiveGroup(groupId: bigint): void {
+    if (!this.timeline.stampedByMediaTimeline(this.seekedTrack()?.name)) {
       this.timeline.groups.recordLiveGroup(groupId)
     }
     this.changed()
@@ -1523,7 +1537,7 @@ export class LivePlayer {
       return this.playCmafReviewWindow(window, session)
     }
     const config = this.reviewVideoConfig()
-    if (!config) {
+    if (!config && this.playedTrack('video')) {
       this.setRewindStatus({ key: 'rewindUnavailable', reason: 'noVideoCodec' })
       return false
     }

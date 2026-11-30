@@ -44,13 +44,16 @@ export type ReviewHost = {
   playedTrack(kind: MediaKind): PlayedTrack | undefined
   playWindow(window: ReviewWindow, session: ReviewSession): Promise<boolean>
   /// No group is left to fetch of a broadcast that is not live; `throughMicros`,
-  /// when known, is the capture timestamp of the last frame shown.
+  /// when known, is the capture timestamp of the last frame shown, or of the
+  /// last sound of a window without video.
   reachedEnd(session: ReviewSession, throughMicros: number | undefined): void
   windowStarted(): void
   /// A paused review is stepped rather than played.
   paused(): boolean
   fastForwardDrained(): boolean
-  observeLiveVideoGroup(groupId: bigint): void
+  /// `groupId` is the largest group of the track whose groups are the seek
+  /// targets: the video, or the audio of a broadcast played without video.
+  observeLiveGroup(groupId: bigint): void
   resumeLiveForward(): void
   goLive(): void
   seek(captureMicros: number): void
@@ -116,7 +119,7 @@ export class ReviewSession {
     let previous: ReviewWindow | undefined
     while (pending && this.isCurrent()) {
       if (pending === END_OF_TRACK) {
-        this.host.reachedEnd(this, previous && lastShownMicros(previous.frames))
+        this.host.reachedEnd(this, previous && lastPlayedMicros(previous))
         return
       }
       if (!isReviewWindow(pending)) {
@@ -141,10 +144,11 @@ export class ReviewSession {
   /// the store, so it runs on after this review has ended and serves the next.
   private groupWindow(groupId: bigint): Promise<ReviewWindowResult> {
     const video = this.host.playedTrack('video')
-    if (!video) {
+    const audio = this.host.playedTrack('audio')
+    if (!video && !audio) {
       return Promise.resolve(undefined)
     }
-    const tracks = `${video.name} ${this.host.playedTrack('audio')?.name ?? ''}`
+    const tracks = `${video?.name ?? ''} ${audio?.name ?? ''}`
     return this.groups.fetched(tracks, groupId, (isCurrent) => this.fetchWindow(groupId, 0n, isCurrent))
   }
 
@@ -173,8 +177,9 @@ export class ReviewSession {
         if (!this.isCurrent()) {
           return
         }
-        if (videoGroup !== undefined) {
-          this.host.observeLiveVideoGroup(videoGroup)
+        const seekedGroup = this.subscriptions.get('video') ? videoGroup : audioGroup
+        if (seekedGroup !== undefined) {
+          this.host.observeLiveGroup(seekedGroup)
         }
         if (audioGroup !== undefined) {
           this.timeline.audio.recordLiveGroup(audioGroup)
@@ -230,10 +235,13 @@ export class ReviewSession {
       return end
     }
     const video = this.host.playedTrack('video')
-    if (end === undefined || !video) {
+    const audioName = this.host.playedTrack('audio')?.name
+    if (end === undefined) {
       return undefined
     }
-    const audioName = this.host.playedTrack('audio')?.name
+    if (!video) {
+      return audioName ? this.fetchSoundWindow(audioName, start, end, isCurrent) : undefined
+    }
     const [frames, audio] = await Promise.all([
       fetchFrames(this.context, video.name, start, end, isCurrent),
       audioName ? this.fetchAudio(audioName, start, end, isCurrent) : Promise.resolve([])
@@ -269,6 +277,34 @@ export class ReviewSession {
     }
     this.context.log('info', `fetched ${frames.length} objects from group ${start}`)
     return { ...window, frames: sorted }
+  }
+
+  /// Any audio object decodes on its own, so a window that lost its first
+  /// objects to eviction still plays.
+  private async fetchSoundWindow(
+    trackName: string,
+    start: bigint,
+    end: bigint,
+    isCurrent: () => boolean
+  ): Promise<ReviewWindowResult> {
+    const audio = await fetchFrames(this.context, trackName, start, end, isCurrent)
+    if (!audio) {
+      return undefined
+    }
+    if (isFetchFailure(audio) && !audio.evicted) {
+      return { start, ...audio }
+    }
+    const window = { start, nextGroup: end + 1n, frames: [] }
+    if (isFetchFailure(audio) || audio.length === 0) {
+      const description = isFetchFailure(audio) ? audio.description : 'no cached objects'
+      if (this.timeline.live) {
+        return { start, evicted: true, description }
+      }
+      this.context.log('warn', `no audio in groups ${start}-${end}: ${description}`)
+      return { ...window, audio: [] }
+    }
+    this.context.log('info', `fetched ${audio.length} audio objects from group ${start}`)
+    return { ...window, audio: sortReviewFrames(audio) }
   }
 
   private async fetchAudio(
@@ -363,7 +399,8 @@ export class ReviewSession {
 }
 
 /// With B-frames the last frame in decode order is not the last one shown.
-function lastShownMicros(frames: ReviewFrame[]): number | undefined {
+function lastPlayedMicros(window: ReviewWindow): number | undefined {
+  const frames = window.frames.length > 0 ? window.frames : window.audio
   const captures = frames.flatMap(({ captureMicros }) => (captureMicros === undefined ? [] : [captureMicros]))
   return captures.length > 0 ? Math.max(...captures) : undefined
 }

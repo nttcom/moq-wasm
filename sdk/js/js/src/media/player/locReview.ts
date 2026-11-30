@@ -42,11 +42,12 @@ export class LocReview {
   /// GPU memory until they are shown. The function returns shortly before the
   /// last frame is due so the next window is decoded in time to follow on; a
   /// window without video returns shortly before its last sound is due instead,
-  /// reporting the position of its sound while it waits.
+  /// reporting the position of its sound while it waits. `config` may be
+  /// undefined only for a window without video.
   async play(
     frames: ReviewFrame[],
     audio: ReviewFrame[],
-    config: VideoDecoderConfig,
+    config: VideoDecoderConfig | undefined,
     audioConfig: AudioDecoderConfig | undefined,
     originMicros: number,
     isCurrent: () => boolean
@@ -54,7 +55,7 @@ export class LocReview {
     if (audioConfig) {
       this.playout.decodeAudio(audio, audioConfig)
     }
-    if (frames.length > 0) {
+    if (frames.length > 0 && config) {
       await this.decodeVideo(frames, config, originMicros, isCurrent)
     }
     const last = (frames.length > 0 ? frames : audio).at(-1)?.captureMicros
