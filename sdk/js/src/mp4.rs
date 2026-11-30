@@ -39,14 +39,7 @@ pub struct Mp4SampleTable {
 /// the whole file into wasm memory.
 #[wasm_bindgen]
 pub struct Mp4Index {
-    inner: SampleIndex,
-}
-
-impl Mp4Index {
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn sample_index(&self) -> &SampleIndex {
-        &self.inner
-    }
+    pub(crate) inner: SampleIndex,
 }
 
 #[wasm_bindgen]
