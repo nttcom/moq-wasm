@@ -68,7 +68,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
 - Console web: `npm --prefix services/console/web run format:check && npm --prefix services/console/web run lint && npm --prefix services/console/web run build`
 - Relay: `cargo run --bin relay`
-- Helm chart: `helm lint --strict deploy/helm/moq-wasm --set image.registry=registry.example/moq-wasm,image.tag=ci && helm lint --strict deploy/helm/moq-wasm --values deploy/helm/moq-wasm/ci/all-values.yaml`
+- Helm chart: `helm lint --strict deploy/helm/moq-wasm --set image.registry=registry.example/moq-wasm,image.tag=ci && helm lint --strict deploy/helm/moq-wasm --values deploy/helm/moq-wasm/ci/all-values.yaml`, then pipe `helm template` of each into `kubeconform -strict -` as the `helm` job in `.github/workflows/lint.yml` does
 - Mutation test (branch diff): `git diff origin/master... > /tmp/pr.diff && cargo mutants --in-diff /tmp/pr.diff -p <package_name>`
 - E2E tests: see `tests/README.md` (`./tests/<suite>/run.sh` for relay/service suites, `node tests/browser-e2e/run-*-e2e.mjs` for browser suites)
 
