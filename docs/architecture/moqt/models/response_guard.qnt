@@ -132,6 +132,7 @@ module response_guard {
 }
 
 // expect: ok
+// mbt: modules::moqt::control_plane::handler::response_guard::model_based_tests::the_code_follows_every_trace_of_the_model
 module response_guard_current {
   import response_guard(
     CLONES = Set("g1", "g2"),
