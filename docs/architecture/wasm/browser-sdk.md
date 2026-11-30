@@ -171,6 +171,7 @@ const remotes = await watchBroadcasts(session, ['room'], {
 - **`createBroadcast(session, ns, { offerChat?, eventTimelines?, onError? })`**: 即座に namespace を公開。`close()` は全 source の `PUBLISH_DONE` を送り session は閉じない。
 - **`LocalSource`**: `setVideo`/`setAudio`（`false` で解放）、`setMuted`/`isMuted`（デバイス保持のまま送信停止。相手からは OFF と同一で catalog から抜ける）、`stream`（プレビュー用 `MediaStream`）、`stats()`（映像/rendition の kbps・fps・frameSize・drop/error、音声の直近1秒 `AudioData` 数・sampleRate・ch・RFC 6464 dBov 最小/平均）、`listen({ onTrackEnded, onEnded })`。音声 track の `mute`/`unmute`/`ended` は `readyState` 付きで `INFO` ログ出力。
 - **入力 (`input`)**: `video`/`audio` は `true`/`MediaTrackConstraints`（両方指定時は1回の `getUserMedia`）、`MediaStreamTrack`（`stream` は糖衣）、`display`（`getDisplayMedia`）。SDK が取得した track のみ SDK が stop する。
+- **音声処理 (`audioProcessor`)**: `AudioProcessor = (track) => Promise<{ track, close }>` を `addSource` に渡すと、encoder は処理後の track を読む（`stream` は処理前の track のまま）。`setAudio` で替えた音声にも同じ処理をかけ、`setAudioProcessor(processor | undefined)` で再取得せずに切り替える。旧処理は encoder が新 track へ移った後に `close`。追い越された呼び出しの結果は即 `close`。組み込みは `rnnoise`（`crates/noise-suppressor` が `nnnoiseless` を bindings なしの wasm にし、48 kHz の AudioWorklet が channel ごとに instance を作る。入出力は 1 フレーム 10 ms 遅れ。初回呼び出し時に動的 import と wasm 取得。採用理由は `docs/architecture/noise-suppressor/nnnoiseless.md`）。他のライブラリはページが同じ型で包む。VoxLock（話者抽出）はブラウザの WASM 単一スレッドで実時間に追いつかず（M1 Pro で処理時間/実時間 ≈ 2）、同梱しない。
 - **encode 設定**: `encoding`（全 track: `codec`, `keyframeIntervalSeconds`, `hardwareAcceleration`, `latencyMode` 既定 `'realtime'`、`scalabilityMode: 'L1T1'` 固定）、`main`（`width`, `height`, `bitrate`, `framerate`）、`renditions`（`width`/`height` または `scaleResolutionDownBy`、`bitrate` 必須、`framerate`, `codec`）。`framerate` 指定時は `frameRateLimit.ts` が keyframe 以外を間引き catalog `framerate` を記載。`setVideoEncoding` で再構築。
 
 ### 受ける側: `watchBroadcasts` / `RemoteBroadcast`
@@ -249,7 +250,8 @@ await call.hangUp()
 
 ### bundler 互換
 - ビルド済み JS を配布（実行時依存ゼロ、React は examples のみ）。
-- **wasm / worker**: `new URL('...', import.meta.url)` で解決（Vite app build で出力。CDN 等は `init({ wasmUrl })`）。Safari AudioWorklet は文字列取り込み + Blob URL。
+- **wasm / worker**: `new URL('...', import.meta.url)` で解決（Vite app build で出力。CDN 等は `init({ wasmUrl })`）。Safari AudioWorklet と RNNoise の worklet は文字列取り込み + Blob URL。`noise_suppressor.wasm` は `npm run wasm` が `pkg/` に置き、`new URL` で参照する。
+- **同梱するサードパーティ**: ライセンス文は `sdk/js/js/THIRD_PARTY_NOTICES.md`（tarball に同梱）。
 - **wasm サイズ**: 初回読み込みを短くするため、`npm run wasm` はサイズ優先でビルドする（LTO・`codegen-units = 1`・`opt-level = "s"`・`wasm-opt -Os`）。ワークスペースの `[profile.release]` はサービスと共有なので変えず、`--config` で上書きする。
 - **CSS**: JS からは import せず利用側が `player.css` / `controls.css` を読む。
 

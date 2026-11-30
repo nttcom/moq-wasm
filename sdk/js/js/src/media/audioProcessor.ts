@@ -9,7 +9,13 @@ export type ProcessedAudio = {
 }
 
 /// Processes a source's audio before it is encoded, such as a noise
-/// suppressor; a page wraps a library in this shape. What it rejects with is
-/// what `addSource`, `setAudio` or `setAudioProcessor` rejects with.
+/// suppressor: `rnnoise`, or a library a page wraps in this shape. What it
+/// rejects with is what `addSource`, `setAudio` or `setAudioProcessor`
+/// rejects with.
 export type AudioProcessor = (track: MediaStreamTrack) => Promise<ProcessedAudio>
 
+/// Suppresses the background noise of the audio with RNNoise
+/// (https://github.com/xiph/rnnoise) in an `AudioWorklet` at 48 kHz. It
+/// removes steady noise such as fans and keyboards, not other voices. Its
+/// wasm, about 400 KB (200 KB compressed), is fetched at the first call.
+export const rnnoise: AudioProcessor = async (track) => (await import('./internal/rnnoise')).suppressNoise(track)

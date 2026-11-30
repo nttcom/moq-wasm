@@ -64,7 +64,7 @@ export type SourceInput = Omit<SourceOptions, 'videoLabel' | 'stillFrameRepeat'>
   /// The SDK captures the screen with `getDisplayMedia`: call `addSource` from
   /// a user gesture. Takes the place of `video`, `audio` and `stream`.
   display?: true | DisplayMediaStreamOptions
-  /// Processes the audio before it is encoded, such as a noise suppressor; the audio
+  /// Processes the audio before it is encoded, such as `rnnoise`; the audio
   /// `setAudio` gives later too. `setAudioProcessor` switches it.
   audioProcessor?: AudioProcessor
 }

@@ -760,6 +760,9 @@ export type ReviewFetchWindow = {
 };
 
 // @public (undocumented)
+export const rnnoise: AudioProcessor;
+
+// @public (undocumented)
 export type SeekAxis = {
     liveEdgeSeconds: number;
     replayableStartSeconds: number;

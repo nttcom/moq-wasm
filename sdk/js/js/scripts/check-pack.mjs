@@ -1,5 +1,6 @@
 // Packs the package, installs the tarball in a new Vite project, and checks
-// that tsc passes and the build emits the wasm and the four workers as files.
+// that tsc passes and the build emits the wasm, the four workers and the noise
+// suppressor's wasm as files.
 // Run `npm run wasm` and `npm run build` first.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -48,14 +49,15 @@ writeFileSync(join(projectDir, 'index.html'), '<script type="module" src="./main
 writeFileSync(
   join(projectDir, 'main.ts'),
   `import { MoqSession } from 'moq-wasm'
-import { LivePlayer, createBroadcast } from 'moq-wasm/media'
+import { LivePlayer, createBroadcast, rnnoise } from 'moq-wasm/media'
 import 'moq-wasm/media/player.css'
 import 'moq-wasm/media/controls.css'
 import { openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/element'
 
 const session: MoqSession = await MoqSession.connect('https://relay.example:4433')
-await createBroadcast(session, ['demo'])
+const broadcast = await createBroadcast(session, ['demo'])
+await broadcast.addSource('microphone', { audio: true, audioProcessor: rnnoise })
 console.log(LivePlayer)
 const recording = await openRecording(session, 'https://recorder.example', 'id', { token: async () => 'jwt' })
 await session.watchNamespaces(recording.prefix)
@@ -69,11 +71,11 @@ run('npx', ['tsc'], projectDir)
 run('npx', ['vite', 'build'], projectDir)
 
 const assets = readdirSync(join(projectDir, 'dist', 'assets'))
-const missing = ['.wasm', 'videoEncoder', 'audioEncoder', 'videoDecoder', 'audioDecoder'].filter(
+const missing = ['moqt_bg', 'videoEncoder', 'audioEncoder', 'videoDecoder', 'audioDecoder', 'noise_suppressor'].filter(
   (part) => !assets.some((asset) => asset.includes(part))
 )
 if (missing.length > 0) {
   console.error(`The consumer build lacks ${missing.join(', ')}; it has ${assets.join(', ')}`)
   process.exit(1)
 }
-console.log(`The consumer build in ${projectDir} has the wasm and the workers.`)
+console.log(`The consumer build in ${projectDir} has the wasm, the workers and the noise suppressor's wasm.`)

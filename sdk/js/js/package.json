@@ -29,8 +29,8 @@
     }
   },
   "scripts": {
-    "wasm": "wasm-pack build ../ --target web --out-name moqt --out-dir=js/pkg -- --config profile.release.lto=true --config profile.release.codegen-units=1 --config 'profile.release.opt-level=\"s\"'",
-    "wasm:dev": "wasm-pack build --dev ../ --target web --out-name moqt --out-dir=js/pkg",
+    "wasm": "wasm-pack build ../ --target web --out-name moqt --out-dir=js/pkg -- --config profile.release.lto=true --config profile.release.codegen-units=1 --config 'profile.release.opt-level=\"s\"' && node scripts/build-noise-suppressor.mjs",
+    "wasm:dev": "wasm-pack build --dev ../ --target web --out-name moqt --out-dir=js/pkg && node scripts/build-noise-suppressor.mjs",
     "build": "vite build && tsc -p tsconfig.build.json",
     "lint": "tsc --noEmit",
     "lint:promises": "oxlint --type-aware src",
@@ -44,7 +44,8 @@
     "types",
     "pkg/moqt.d.ts",
     "src/media/player/livePlayer.css",
-    "src/media/controls/playerControls.css"
+    "src/media/controls/playerControls.css",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "devDependencies": {
     "@microsoft/api-extractor": "^7.60.1",
