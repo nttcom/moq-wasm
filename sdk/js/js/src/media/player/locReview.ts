@@ -38,7 +38,8 @@ export class LocReview {
   /// The window's audio is decoded up front. Frames are decoded a little ahead
   /// of their presentation, not the whole window at once: decoded frames hold
   /// GPU memory until they are shown. The function returns shortly before the
-  /// last frame is due so the next window is decoded in time to follow on.
+  /// last frame is due so the next window is decoded in time to follow on; a
+  /// window without video returns shortly before its last sound is due instead.
   async play(
     frames: ReviewFrame[],
     audio: ReviewFrame[],
@@ -50,6 +51,22 @@ export class LocReview {
     if (audioConfig) {
       this.playout.decodeAudio(audio, audioConfig)
     }
+    if (frames.length > 0) {
+      await this.decodeVideo(frames, config, originMicros, isCurrent)
+    }
+    const last = (frames.length > 0 ? frames : audio).at(-1)?.captureMicros
+    if (last !== undefined) {
+      await this.playout.waitUntilDue(last - REVIEW_HANDOVER_MICROS, isCurrent)
+    }
+    return isCurrent()
+  }
+
+  private async decodeVideo(
+    frames: ReviewFrame[],
+    config: VideoDecoderConfig,
+    originMicros: number,
+    isCurrent: () => boolean
+  ): Promise<void> {
     const decoder = new VideoDecoder({
       output: (frame) => {
         if (!isCurrent()) {
@@ -90,11 +107,6 @@ export class LocReview {
       await decoder.flush().catch(() => undefined)
       decoder.close()
     }
-    const last = frames[frames.length - 1]?.captureMicros
-    if (last !== undefined) {
-      await this.playout.waitUntilDue(last - REVIEW_HANDOVER_MICROS, isCurrent)
-    }
-    return isCurrent()
   }
 
   private show(frame: VideoFrame): void {

@@ -25,9 +25,9 @@ export class GroupTimeline {
   /// before the viewer joined are seek targets too: the relay forwards a FETCH
   /// for what it has not cached to the publisher.
   private listed: GroupMark[] = []
-  /// A FETCH found the groups up to this one evicted; the media timeline can
-  /// list them for a while longer.
-  private forgottenThrough: bigint | undefined
+  /// Groups a FETCH found evicted or missing; the media timeline can list them
+  /// for a while longer.
+  private readonly forgotten = new Set<bigint>()
   /// A SUBSCRIBE lands in the middle of the group the publisher is writing, and
   /// the relay starts caching a track only once it has a subscriber, so this
   /// group holds no keyframe for a FETCH replay to start from.
@@ -70,7 +70,7 @@ export class GroupTimeline {
   reset(): void {
     this.marks = []
     this.listed = []
-    this.forgottenThrough = undefined
+    this.forgotten.clear()
     this.joinGroupId = undefined
     this.arrivalLag.reset()
   }
@@ -90,8 +90,8 @@ export class GroupTimeline {
     return this.cached().at(this.live ? -2 : -1)
   }
 
-  forgetThrough(groupId: bigint): void {
-    this.forgottenThrough = groupId
+  forget(groupId: bigint): void {
+    this.forgotten.add(groupId)
   }
 
   get span(): number {
@@ -139,7 +139,7 @@ export class GroupTimeline {
     this.marks = this.marks.filter((mark) => mark.observedAtMicros >= evictedBeforeMicros)
     const observed = new Set(this.marks.map(({ groupId }) => groupId))
     return [...this.marks, ...this.listed.filter(({ groupId }) => !observed.has(groupId))]
-      .filter(({ groupId }) => this.forgottenThrough === undefined || groupId > this.forgottenThrough)
+      .filter(({ groupId }) => !this.forgotten.has(groupId))
       .sort((left, right) => left.captureMicros - right.captureMicros)
   }
 }
