@@ -1817,7 +1817,9 @@ mod rendezvous_tests {
     };
 
     use moqt::{
-        RequestErrorCode, RequestFailure, publish::PublishOption, subscribe::SubscribeOption,
+        RequestErrorCode, RequestFailure,
+        publish::{Origin, PublishOption, Retention},
+        subscribe::SubscribeOption,
     };
 
     use crate::modules::{
@@ -1826,7 +1828,13 @@ mod rendezvous_tests {
             spawn_relay_offering_with_rendezvous,
         },
         cascading::route_registry::NoopRelayRouteRegistry,
-        test_support::relay_clients::{NAMESPACE, TRACK, TrackPublisher},
+        domain::track_key::TrackKey,
+        test_support::{
+            relay_clients::{NAMESPACE, TRACK, TrackPublisher},
+            running_session_workers::RunningSessionWorkers,
+            scripted_session::{ScriptedPeer, Sent},
+            within,
+        },
     };
 
     /// A draft-18 relay that holds a SUBSCRIBE for a publisher at most
@@ -2028,6 +2036,110 @@ mod rendezvous_tests {
             .unwrap();
         assert!(subscribed.is_err());
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_joining_fetch_sent_during_the_hold_reads_the_current_group() {
+        // Arrange: the publisher wrote its only object before it appears
+        let relay = relay_capping(Duration::from_secs(5));
+        let subscriber = connect_draft18_client(&relay).await;
+        let origin = Origin::default();
+        origin
+            .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
+            .await;
+        origin
+            .write_group(NAMESPACE, TRACK, bytes::Bytes::from_static(b"catalog"))
+            .await
+            .unwrap();
+
+        // Act: the Joining FETCH is written right behind the held SUBSCRIBE
+        let subscribed = async {
+            subscriber
+                .subscriber()
+                .subscribe_current_group(
+                    NAMESPACE.to_string(),
+                    TRACK.to_string(),
+                    awaiting_publisher(Duration::from_secs(5)),
+                )
+                .await
+        };
+        let published = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            TrackPublisher::serve(&relay, origin).await
+        };
+        let (subscribed, _publisher) = tokio::join!(subscribed, published);
+        let (_subscription, mut reader) = subscribed.unwrap();
+
+        // Assert: only the FETCH reads the object, as no live one follows
+        let object = within(reader.next_object()).await.unwrap().unwrap();
+        assert_eq!(&object.payload[..], b"catalog");
+    }
+
+    /// A client session of `workers` holding a SUBSCRIBE of a track nobody
+    /// publishes for `rendezvous_timeout`, and the Request IDs of it and of a
+    /// Joining FETCH of it sent before its answer.
+    async fn joining_fetch_of_held_subscribe(
+        workers: &RunningSessionWorkers,
+        rendezvous_timeout: Duration,
+    ) -> (ScriptedPeer, u64, u64) {
+        let (new_session, peer) = ScriptedPeer::new_session(1);
+        workers.repo.lock().await.add(new_session);
+        let subscribe_id =
+            peer.subscribe_awaiting(&TrackKey::new(NAMESPACE, TRACK), rendezvous_timeout);
+        let fetch_id = peer.joining_fetch(subscribe_id);
+        (peer, subscribe_id, fetch_id)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_a_hold_that_times_out_is_refused_after_the_subscribe() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let (peer, subscribe_id, fetch_id) =
+            joining_fetch_of_held_subscribe(&workers, Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(peer.sent(), vec![]);
+
+        // Act
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        // Assert: draft-18 §10.12.2, the FETCH waited for the subscription,
+        // which never became established
+        assert_eq!(
+            peer.sent(),
+            vec![
+                Sent::SubscribeError {
+                    request_id: subscribe_id,
+                    code: RequestErrorCode::Timeout,
+                },
+                Sent::FetchError {
+                    request_id: fetch_id,
+                    code: RequestErrorCode::InvalidJoiningRequestId,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_an_unsubscribed_hold_is_refused() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let (peer, subscribe_id, fetch_id) =
+            joining_fetch_of_held_subscribe(&workers, Duration::from_secs(10)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(peer.sent(), vec![]);
+
+        // Act
+        peer.unsubscribe(subscribe_id);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Assert
+        assert_eq!(
+            peer.sent(),
+            vec![Sent::FetchError {
+                request_id: fetch_id,
+                code: RequestErrorCode::InvalidJoiningRequestId,
+            }]
+        );
     }
 }
 

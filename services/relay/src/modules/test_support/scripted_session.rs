@@ -12,6 +12,7 @@ use std::{
 
 use moqt::{
     RequestErrorCode, TerminationErrorCode, TrackProperties,
+    fetch::{FetchParams, JoinedSubscription, JoiningFetchRefusal},
     namespace::{NamespaceInterest, PublishNamespaceDoneHandler, UnsubscribeNamespaceHandler},
     object::{ContentExists, GroupOrder},
     publish::PublishDoneCode,
@@ -38,8 +39,9 @@ use crate::modules::{
             stream_sender_factory::StreamSenderFactory,
         },
         handler::{
-            publish::PublishHandler, publish_namespace::PublishNamespaceHandler,
-            subscribe::SubscribeHandler, subscribe_namespace::SubscribeNamespaceHandler,
+            fetch::FetchHandler, publish::PublishHandler,
+            publish_namespace::PublishNamespaceHandler, subscribe::SubscribeHandler,
+            subscribe_namespace::SubscribeNamespaceHandler,
         },
         moqt_session_event::MoqtSessionEvent,
         publisher::{PublishNamespaceResponse, Publisher},
@@ -76,6 +78,13 @@ pub(crate) enum Sent {
         request_id: u64,
     },
     SubscribeError {
+        request_id: u64,
+        code: RequestErrorCode,
+    },
+    FetchOk {
+        request_id: u64,
+    },
+    FetchError {
         request_id: u64,
         code: RequestErrorCode,
     },
@@ -300,12 +309,43 @@ impl ScriptedPeer {
 
     /// Returns the Request ID of the SUBSCRIBE.
     pub(crate) fn subscribe(&self, track_key: &TrackKey) -> u64 {
+        self.send_subscribe(track_key, None)
+    }
+
+    /// A SUBSCRIBE asking the relay to wait up to `rendezvous_timeout` for a
+    /// publisher (draft-18 §10.2.6). Returns its Request ID.
+    pub(crate) fn subscribe_awaiting(
+        &self,
+        track_key: &TrackKey,
+        rendezvous_timeout: std::time::Duration,
+    ) -> u64 {
+        self.send_subscribe(track_key, Some(rendezvous_timeout))
+    }
+
+    fn send_subscribe(
+        &self,
+        track_key: &TrackKey,
+        rendezvous_timeout: Option<std::time::Duration>,
+    ) -> u64 {
         let request_id = self.request_id();
         self.send(MoqtSessionEvent::Subscribe(Box::new(ScriptedSubscribe {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
             track_namespace_tuple: parse_namespace_path(&track_key.track_namespace),
+            rendezvous_timeout,
+        })));
+        request_id
+    }
+
+    /// A Relative Joining FETCH of the current group of the subscription
+    /// `joining_request_id`. Returns the FETCH's Request ID.
+    pub(crate) fn joining_fetch(&self, joining_request_id: u64) -> u64 {
+        let request_id = self.request_id();
+        self.send(MoqtSessionEvent::Fetch(Box::new(ScriptedFetch {
+            state: self.state.clone(),
+            request_id,
+            joining_request_id,
         })));
         request_id
     }
@@ -801,6 +841,7 @@ struct ScriptedSubscribe {
     request_id: u64,
     track_key: TrackKey,
     track_namespace_tuple: Vec<String>,
+    rendezvous_timeout: Option<std::time::Duration>,
 }
 
 #[async_trait::async_trait]
@@ -850,7 +891,7 @@ impl SubscribeHandler for ScriptedSubscribe {
     }
 
     fn rendezvous_timeout(&self) -> Option<std::time::Duration> {
-        None
+        self.rendezvous_timeout
     }
 
     fn cancelled(&self) {}
@@ -906,5 +947,73 @@ impl SubscribeHandler for ScriptedSubscribe {
                 end: moqt::SubscriptionEnd::default(),
             },
         ))
+    }
+}
+
+struct ScriptedFetch {
+    state: Arc<PeerState>,
+    request_id: u64,
+    joining_request_id: u64,
+}
+
+#[async_trait::async_trait]
+impl FetchHandler for ScriptedFetch {
+    fn trace_context(&self) -> Option<&moqt::TraceContext> {
+        None
+    }
+
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    fn group_order(&self) -> GroupOrder {
+        GroupOrder::Ascending
+    }
+
+    fn fetch_params(&self) -> FetchParams {
+        FetchParams::RelativeJoining {
+            joining_request_id: self.joining_request_id,
+            joining_start: 0,
+        }
+    }
+
+    fn fill_timeout(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    fn marks_unknown_ranges(&self) -> bool {
+        true
+    }
+
+    fn understands(&self, _track_properties: &TrackProperties) -> bool {
+        true
+    }
+
+    fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
+        Ok(())
+    }
+
+    async fn ok(
+        &self,
+        _end_of_track: bool,
+        _end_location: moqt::object::Location,
+        _track_properties: TrackProperties,
+    ) -> anyhow::Result<()> {
+        self.state.log(Sent::FetchOk {
+            request_id: self.request_id,
+        });
+        Ok(())
+    }
+
+    async fn error(
+        &self,
+        code: RequestErrorCode,
+        _reason: String,
+    ) -> Result<(), moqt::TransportSendError> {
+        self.state.log(Sent::FetchError {
+            request_id: self.request_id,
+            code,
+        });
+        Ok(())
     }
 }

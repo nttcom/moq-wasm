@@ -419,6 +419,11 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
+    pub(crate) fn is_rendezvous_held(&self, session_id: SessionId, request_id: u64) -> bool {
+        self.rendezvous_waiters
+            .contains_key(&(session_id, request_id))
+    }
+
     /// Cancels the SUBSCRIBE's rendezvous hold, if it has one, so that its
     /// holder stops waiting. Returns whether it did.
     pub(crate) fn cancel_rendezvous_waiter(&self, session_id: SessionId, request_id: u64) -> bool {

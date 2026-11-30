@@ -754,6 +754,12 @@ impl Harness {
                     "session {session_id} was told {track_namespace} is withdrawn, which it was not announced"
                 );
             }
+            Sent::FetchOk { request_id } | Sent::FetchError { request_id, .. } => {
+                prop_assert!(
+                    false,
+                    "session {session_id} was answered FETCH {request_id}, which it did not send"
+                );
+            }
             Sent::Close(code) => {
                 prop_assert!(false, "session {session_id} was closed with {code:?}");
             }
