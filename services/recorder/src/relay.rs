@@ -106,15 +106,14 @@ pub(crate) struct Track {
     pub(crate) reader: TrackReader,
 }
 
-/// `LargestObject` continues right after what `fetch_cached` returns.
-pub(crate) async fn subscribe(
-    session: &Session,
-    namespace: &str,
-    name: &str,
-    filter_type: FilterType,
-) -> Result<Track> {
+/// Subscribes from the largest object, which continues right after what
+/// `fetch_cached` returns. An audio object decodes alone, and a meeting
+/// participant who sends the audio as a single stream never starts a new
+/// group, so `NextGroupStart` (draft-ietf-moq-transport-14 §9.7) would deliver
+/// none of it.
+pub(crate) async fn subscribe(session: &Session, namespace: &str, name: &str) -> Result<Track> {
     let option = SubscribeOption {
-        filter_type,
+        filter_type: FilterType::LargestObject,
         ..SubscribeOption::default()
     };
     let mut subscriber = session.subscriber();
@@ -151,18 +150,6 @@ pub(crate) async fn subscribe_group_start(
         reader,
         subscription,
     })
-}
-
-/// An audio object decodes alone, and a meeting participant who sends the
-/// audio as a single stream never starts a new group, so `NextGroupStart`
-/// (draft-ietf-moq-transport-14 §9.7) would deliver none of it. Live or after
-/// `fetch_cached`.
-pub(crate) async fn subscribe_audio(
-    session: &Session,
-    namespace: &str,
-    name: &str,
-) -> Result<Track> {
-    subscribe(session, namespace, name, FilterType::LargestObject).await
 }
 
 /// A standalone FETCH from the track's first location through the largest
@@ -231,7 +218,7 @@ mod tests {
             .unwrap();
 
         // Act
-        let mut track = subscribe_audio(&connection.session, NAMESPACE, AUDIO)
+        let mut track = subscribe(&connection.session, NAMESPACE, AUDIO)
             .await
             .unwrap();
         assert_eq!(publisher.served.recv().await.as_deref(), Some(AUDIO));
