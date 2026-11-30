@@ -15,6 +15,7 @@ mediapack = { path = "../../crates/mediapack", features = ["moqt"] }
 moqt = { path = "../../crates/moqt" }
 robotics = { path = "../../crates/robotics" }
 msf = { path = "../../crates/msf" }
+noise-suppressor = { path = "../../crates/noise-suppressor" }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 serde_json = "1"
 telemetry = { path = "../../crates/telemetry" }

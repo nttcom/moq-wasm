@@ -85,6 +85,16 @@ broadcast.close().await?;
 
 To publish an H.264/H.265 Annex B byte stream (e.g. an encoder's stdout), cut it into access units with `media::AnnexBSplitter` (`push` each chunk read, `finish` at the end).
 
+To suppress background noise in a microphone before your Opus encoder, run each channel of 48 kHz PCM through its own `media::NoiseSuppressor` (RNNoise). `process` replaces the samples, in `-1.0..=1.0`, with the denoised ones 10 ms behind:
+
+```rust
+use moq_wasm::media::NoiseSuppressor;
+
+let mut suppressor = NoiseSuppressor::new();
+let mut samples = vec![0.0_f32; 960]; // 20 ms of one channel at NoiseSuppressor::SAMPLE_RATE
+suppressor.process(&mut samples);
+```
+
 ## Watch and follow broadcasts
 
 `media::watch_broadcasts` spawns a handler for each remote broadcast under a prefix (skipping this session's own) and aborts it on withdrawal. `RemoteBroadcast` reads the MSF catalog, follows tracks across restarts, and reads retained event timelines:
