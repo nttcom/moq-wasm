@@ -68,7 +68,7 @@ test('a window without video plays its sound and returns as its last sound comes
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
-  const review = new LocReview(canvas, { onFrameShown() {}, onLog() {} }, clock)
+  const review = new LocReview(canvas, { onFrameShown() {}, onSoundPlayed() {}, onLog() {} }, clock)
   review.playout.start(clock, CAPTURE_MICROS)
   const audio = audioChunks()
   let played: boolean | undefined
@@ -90,4 +90,37 @@ test('a window without video plays its sound and returns as its last sound comes
   expect(environment.nowMs).toBeLessThan(clock.dueAt(lastMicros))
   expect(videoDecoders).toBe(0)
   expect(decodedAudioMicros).toEqual(audio.map(({ captureMicros }) => captureMicros))
+})
+
+test('a window without video reports the position of its sound as it plays', async () => {
+  // Arrange
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, false)
+  const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
+  const reported: number[] = []
+  const review = new LocReview(
+    canvas,
+    { onFrameShown() {}, onSoundPlayed: (captureMicros) => reported.push(captureMicros), onLog() {} },
+    clock
+  )
+  review.playout.start(clock, CAPTURE_MICROS)
+  const audio = audioChunks()
+  let played: boolean | undefined
+
+  // Act
+  void review
+    .play([], audio, VIDEO_CONFIG, AUDIO_CONFIG, CAPTURE_MICROS, () => true)
+    .then((result) => {
+      played = result
+    })
+  while (played === undefined) {
+    environment.advanceTo(environment.nowMs + 50)
+    await settled()
+  }
+
+  // Assert: the reports follow the clock through the window's sound
+  expect(reported.length).toBeGreaterThan(1)
+  expect(reported).toEqual([...reported].sort((a, b) => a - b))
+  expect(reported.at(-1)).toBeGreaterThan(CAPTURE_MICROS + (CHUNK_COUNT * CHUNK_MICROS) / 2)
+  expect(reported.at(-1)).toBeLessThanOrEqual(clock.positionMicros() ?? 0)
 })

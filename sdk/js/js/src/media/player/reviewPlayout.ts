@@ -150,8 +150,17 @@ export class ReviewPlayout implements ClockFollower {
 
   /// Resolves once the sample captured at `captureMicros` is due, pausing
   /// with playback; `isCurrent` lets a superseded review stop waiting.
-  async waitUntilDue(captureMicros: number, isCurrent: () => boolean): Promise<void> {
+  /// `onWait` is given the clock's position each time the wait polls.
+  async waitUntilDue(
+    captureMicros: number,
+    isCurrent: () => boolean,
+    onWait?: (positionMicros: number) => void
+  ): Promise<void> {
     while (isCurrent()) {
+      const positionMicros = this.clock.positionMicros()
+      if (onWait && positionMicros !== undefined) {
+        onWait(positionMicros)
+      }
       const remainingMs = this.dueAt(captureMicros) - performance.now()
       if (remainingMs <= 0 && !this.clock.paused) {
         return
