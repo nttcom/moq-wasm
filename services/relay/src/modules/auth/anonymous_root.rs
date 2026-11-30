@@ -250,6 +250,18 @@ mod tests {
     }
 
     #[test]
+    fn unrestricted_root_subscription_is_kept() {
+        // Arrange
+        let token = VerifiedToken::unrestricted();
+
+        // Act
+        let event = scope_anonymous_root_subscription(Some(&token), subscribe_namespace_event(""));
+
+        // Assert
+        assert_eq!(requested_prefix(&event), ("", &[][..]));
+    }
+
+    #[test]
     fn anonymous_root_unsubscription_is_scoped_to_the_anon_namespace() {
         // Act / Assert
         assert_eq!(

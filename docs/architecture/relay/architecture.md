@@ -49,7 +49,8 @@ flowchart TB
 | `RELAY_ID`, `RELAY_ADVERTISE_HOST`, `RELAY_PUBLIC_HOST` | `public_host`: `localhost:RELAY_PORT` | Identity, inter-relay address, client-facing address |
 | `RELAY_PORT` / `RELAY_INNER_PORT` | `4433` / `port + 1` | Client (`moqt::NATIVE`: QUIC + WebTransport + WSS) and inner (`moqt::QUIC`) ports |
 | `RELAY_INNER_CA_FILE`, `REDIS_URL` | optional | Trusted CA for dialing relays; Redis route registry |
-| `AUTH_VTS_URL`, `AUTH_RELAY_TOKEN` | **required** | VTS endpoint and relay JWT (no unauthenticated mode; anonymous clients still need VTS to reject bad tokens) |
+| `AUTH_VTS_URL`, `AUTH_RELAY_TOKEN` | **required** unless `RELAY_AUTH_DISABLED` | VTS endpoint and relay JWT (anonymous clients still need VTS to reject bad tokens) |
+| `RELAY_AUTH_DISABLED` | `false` | `true`: no authentication, for a dedicated test relay; refused together with `REDIS_URL` |
 | `AUTH_MAX_TOKEN_TTL_SECONDS`, `AUTH_CLOCK_LEEWAY_SECONDS` | `86400` / `60` | `ClaimPolicy` applied to client tokens |
 | `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Draft preference order on both transports |
 | `RELAY_CACHE_TTL_SECS`, `RELAY_CACHE_EVICT_INTERVAL_SECS`, `RELAY_DISK_CACHE_DIR`, `RELAY_DISK_CACHE_BYTES`, `MOQT_FETCH_FILL_TIMEOUT_SECS` | `60` / `5` / off / — / `20` | Cache retention, eviction cadence, disk spill, FETCH fill cap |
@@ -152,10 +153,11 @@ Handles both draft-14 `SUBSCRIBE_NAMESPACE` and draft-18 `SUBSCRIBE_NAMESPACE` /
 Client `GOAWAY` is logged only. Relay-peer `GOAWAY` re-runs `UpstreamPublisherResolver` for every track that relay feeds (the draining relay is no longer `active` in Redis) and subscribes alternate publishers via `PendingProducerTask` so downstream subscribers survive the close.
 
 ## Authentication & Authorization (`modules/auth`)
-- `VerifiedToken` (`app_id`, split `publish`/`subscribe` paths, `is_relay`, `expires_at`, `relay_id`).
-- `authorize`: Rejects `/` inside tuple elements; checks `tuple[0] == app_id` (unless `is_relay`) and element-wise prefix match.
+- `VerifiedToken` (`app_id`, split `publish`/`subscribe` paths, `is_relay`, `expires_at`, `relay_id`, `unrestricted`).
+- `authorize`: Rejects `/` inside tuple elements; checks `tuple[0] == app_id` (unless `is_relay` or `unrestricted`) and element-wise prefix match.
 - `VtsTokenVerifier`: Calls `auth_token::VtsClient` (`POST {AUTH_VTS_URL}`, 3 s timeout, W3C trace context) under `relay.vts.verify`, then enforces `ClaimPolicy` via `SignedToken::check` (`401` → `Unauthorized`, other/transport → `Unavailable`).
 - `anonymous_root`: Maps anonymous root `SUBSCRIBE_NAMESPACE` to `anon`.
+- **Disabled authentication (`RELAY_AUTH_DISABLED=true`)**: `RelayConfig::auth` is `None` and startup logs one `WARN`; it refuses `REDIS_URL`, so the relay never joins other relays. `SessionAuthenticator` gives every client session `VerifiedToken::unrestricted()` without reading its token. That token is not a relay token (`is_relay` false), so split horizon and inter-relay paths are unchanged; `authorize` skips its `app_id` check, `anonymous_root` leaves its root prefix alone, and token refresh keeps it without verifying the presented token. With no expiry, no `SessionExpiryTask` starts. The verifier rejects every token, so the inner endpoint admits no relay.
 
 ## Data Plane (Ingress, Cache, Egress)
 

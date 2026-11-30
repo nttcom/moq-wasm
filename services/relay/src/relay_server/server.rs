@@ -76,7 +76,7 @@ impl RelayServer {
         } else {
             Arc::new(NoopRelayRouteRegistry)
         };
-        let authenticator = SessionAuthenticator::from_config(&config.auth)?;
+        let authenticator = SessionAuthenticator::from_config(config.auth.as_ref())?;
         if let Some(disk_cache) = &config.disk_cache {
             prepare_directory(&disk_cache.dir).await?;
             tracing::info!(dir = %disk_cache.dir.display(), max_bytes = disk_cache.max_bytes, "disk cache enabled");
@@ -90,7 +90,9 @@ impl RelayServer {
                 route_registry,
                 authenticator,
                 inter_relay_client: InterRelayClientConfig {
-                    relay_token: config.auth.relay_token,
+                    // Without authentication there is no REDIS_URL, so
+                    // the relay dials no other relay.
+                    relay_token: config.auth.map(|auth| auth.relay_token).unwrap_or_default(),
                     certificate_verification: config.inner_certificate_verification,
                     versions: config.moqt_versions.clone(),
                 },
