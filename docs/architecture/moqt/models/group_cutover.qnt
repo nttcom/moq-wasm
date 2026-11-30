@@ -284,6 +284,7 @@ module group_cutover {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::group_cutover::model_based_tests::the_code_follows_every_trace_of_the_model
 module group_cutover_subgroups_current {
   import group_cutover(
     GROUPS = 0.to(3), OBJECTS = 0.to(1), DATAGRAMS = false,
@@ -292,6 +293,7 @@ module group_cutover_subgroups_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::group_cutover::model_based_tests::the_code_follows_every_trace_of_the_model
 module group_cutover_datagrams_current {
   import group_cutover(
     GROUPS = 0.to(3), OBJECTS = 0.to(1), DATAGRAMS = true,
