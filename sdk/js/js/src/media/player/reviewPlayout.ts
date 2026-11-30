@@ -99,7 +99,7 @@ export class ReviewPlayout implements ClockFollower {
       frame.close()
       return
     }
-    this.video.present(frame, this.dueAt(frame.timestamp))
+    this.video.present(frame, this.clock.dueAt(frame.timestamp))
   }
 
   get queuedVideo(): number {
@@ -161,7 +161,7 @@ export class ReviewPlayout implements ClockFollower {
       if (onWait && positionMicros !== undefined) {
         onWait(positionMicros)
       }
-      const remainingMs = this.dueAt(captureMicros) - performance.now()
+      const remainingMs = this.clock.dueAt(captureMicros) - performance.now()
       if (remainingMs <= 0 && !this.clock.paused) {
         return
       }
@@ -174,10 +174,6 @@ export class ReviewPlayout implements ClockFollower {
     return syncOffsetMs(this.video, this.audio)
   }
 
-  private dueAt(captureMicros: number): number {
-    return this.clock.dueAt(captureMicros)
-  }
-
   /// Sound that is due already starts at once and moves the clock by how late
   /// it is. When another review's sound moves the clock, as when this review
   /// joins a playing `PlaybackGroup`, late sound is dropped instead: it would
@@ -186,12 +182,12 @@ export class ReviewPlayout implements ClockFollower {
     if (
       captureMicros === undefined ||
       captureMicros + (audioData.duration ?? 0) <= this.shownFromMicros ||
-      (!this.clock.movedBy(this) && this.dueAt(captureMicros) < performance.now() + this.audio.scheduleAheadMs())
+      (!this.clock.movedBy(this) && this.clock.dueAt(captureMicros) < performance.now() + this.audio.scheduleAheadMs())
     ) {
       audioData.close()
       return
     }
-    this.audio.play(audioData, captureMicros, () => this.dueAt(captureMicros))
+    this.audio.play(audioData, captureMicros, () => this.clock.dueAt(captureMicros))
     audioData.close()
   }
 
