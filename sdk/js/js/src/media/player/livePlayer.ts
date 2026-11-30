@@ -1227,24 +1227,19 @@ export class LivePlayer {
   }
 
   private async subscribePlayed(kind: MediaKind, { name, track }: PlayedTrack): Promise<void> {
-    const groupStart = kind === 'video'
-    if (this.packaging === 'cmaf') {
-      await this.subscriptions.subscribe(
-        kind,
-        name,
-        track,
-        (groupId, object) => this.handleCmafObject(kind, name, groupId, object),
-        groupStart
-      )
-      return
+    const cmaf = this.packaging === 'cmaf'
+    if (!cmaf) {
+      this.locLive.configureTrack(kind, track)
     }
-    this.locLive.configureTrack(kind, track)
     await this.subscriptions.subscribe(
       kind,
       name,
       track,
-      (groupId, object, cached) => this.handleLocObject(kind, track.name, groupId, object, cached),
-      groupStart
+      (groupId, object, cached) =>
+        cmaf
+          ? this.handleCmafObject(kind, name, groupId, object)
+          : this.handleLocObject(kind, name, groupId, object, cached),
+      kind === 'video'
     )
   }
 
