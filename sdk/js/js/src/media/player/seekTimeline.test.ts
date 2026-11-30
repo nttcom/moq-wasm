@@ -69,7 +69,8 @@ test('a group a FETCH found evicted stays forgotten while the timeline still lis
   // Arrange
   const seek = followingVideoTimeline()
   seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
-  seek.groups.forgetThrough(101n)
+  seek.groups.forget(100n)
+  seek.groups.forget(101n)
 
   // Act
   seek.replaceMediaTimeline(timelineObject(100, 121), 'video')

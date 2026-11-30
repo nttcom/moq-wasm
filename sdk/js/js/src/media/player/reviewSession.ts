@@ -204,9 +204,11 @@ export class ReviewSession {
       this.context.log('error', reason)
       return
     }
-    this.timeline.groups.forgetThrough(failure.start)
-    const next = this.timeline.groups.resolveSeekTarget(0)
-    if (next) {
+    const { groups } = this.timeline
+    groups.forget(failure.start)
+    const afterMicros = groups.startAfter(failure.start)
+    const next = afterMicros === undefined ? undefined : groups.resolveSeekTarget(afterMicros)
+    if (next && next.groupId > failure.start) {
       this.context.log('warn', `${reason}; resuming from group ${next.groupId}`)
       this.host.seek(next.captureMicros)
     } else if (this.timeline.live) {
@@ -239,11 +241,24 @@ export class ReviewSession {
     if (!frames || !audio) {
       return undefined
     }
-    if (isFetchFailure(frames)) {
+    if (isFetchFailure(frames) && !frames.evicted) {
       return { start, ...frames }
     }
-    if (frames.length === 0) {
-      return { start, evicted: true, description: 'no cached objects' }
+    if (isFetchFailure(audio)) {
+      this.context.log('error', `fetch ${audioName}: ${audio.description}`)
+    }
+    const audioFrames = isFetchFailure(audio) ? [] : sortReviewFrames(audio)
+    const window = { start, nextGroup: end + 1n, audio: audioFrames }
+    // A window whose camera was off has sound but no video, and a rendition
+    // can lack a group the media timeline lists; neither says the range aged
+    // out. Nothing ages out of a broadcast that is not live.
+    if (isFetchFailure(frames) || frames.length === 0) {
+      const description = isFetchFailure(frames) ? frames.description : 'no cached objects'
+      if (audioFrames.length > 0 || !this.timeline.live) {
+        this.context.log('warn', `no video in groups ${start}-${end}: ${description}`)
+        return { ...window, frames: [] }
+      }
+      return { start, evicted: true, description }
     }
     const sorted = sortReviewFrames(frames)
     const [first] = sorted
@@ -252,12 +267,8 @@ export class ReviewSession {
     if (first.objectId !== 0n) {
       return { start, evicted: true, description: `group ${first.groupId} starts at object ${first.objectId}` }
     }
-    if (isFetchFailure(audio)) {
-      this.context.log('error', `fetch ${audioName}: ${audio.description}`)
-    }
-    const audioFrames = isFetchFailure(audio) ? [] : audio
     this.context.log('info', `fetched ${frames.length} objects from group ${start}`)
-    return { start, nextGroup: end + 1n, frames: sorted, audio: sortReviewFrames(audioFrames) }
+    return { ...window, frames: sorted }
   }
 
   private async fetchAudio(
