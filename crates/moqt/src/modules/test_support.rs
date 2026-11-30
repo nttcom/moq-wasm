@@ -798,6 +798,14 @@ pub(crate) async fn spawn_connected_draft18_sessions(
 /// paused clock to quinn's next timer until the idle timeout closes the
 /// connection. Channels deliver before the runtime idles.
 pub(crate) async fn in_memory_draft18_sessions() -> (Session, Session) {
+    in_memory_draft18_sessions_wrapping(|transport| transport).await
+}
+
+/// `in_memory_draft18_sessions` with the client's transport passed through
+/// `wrap`, so a test can fail the client's streams.
+pub(crate) async fn in_memory_draft18_sessions_wrapping(
+    wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
+) -> (Session, Session) {
     init_test_tracing();
     let versions = [Version::Draft18];
     let alpn = application_protocols(&versions).unwrap().quic_alpns[0];
@@ -818,7 +826,7 @@ pub(crate) async fn in_memory_draft18_sessions() -> (Session, Session) {
             TransportAddresses::default(),
         ),
     );
-    let client_transport: BoxedConnection = Box::new(client_transport.unwrap());
+    let client_transport = wrap(Box::new(client_transport.unwrap()));
     let server_transport: BoxedConnection = Box::new(server_transport.unwrap());
     let target = ConnectTarget::parse("moqt://localhost").unwrap();
     let client = async {

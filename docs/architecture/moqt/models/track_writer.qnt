@@ -32,20 +32,26 @@
 //   fails, `open_group` still moves `next` past the group and drops
 //   the pending gap, which no longer ends right before the next group.
 // - GAP_FROM_NUMBERING (fix): the writer stops deriving the gap from its own
-//   `next`; the outlet puts on a group's first object the gap the
-//   numbering made (`GroupBoundary::At` past the next id), the only groups
-//   the origin knows never exist. In the code, `Placement::prior_group_id_gap`
-//   reaches `TrackWriter::start_numbered_group` / `write_group_at`, and
-//   `GroupNumbering::skip_to` returns the ids it skips instead of storing
+//   `next`; the outlet sets as the pending gap of a group's first object the
+//   gap the numbering made (`GroupBoundary::At` past the next id), the only
+//   groups the origin knows never exist. In the code, `Placement::prior_group_id_gap`
+//   reaches `TrackWriter::start_numbered_group` / `write_group_at` (`set_gap`),
+//   and `GroupNumbering::skip_to` returns the ids it skips instead of storing
 //   them; only the public `start_group_at`, which no outlet calls, still
-//   announces them.
+//   announces them. When the group's stream fails to open, the gap stays
+//   pending and the next object written in the group carries it, which
+//   draft-18 §12.8 allows on any object of the group.
+// - GAP_FOR_ITS_GROUP (fix): only an object of the group the pending gap was
+//   set for carries it (`PendingGap::group_id`). Without it, a gap left by a
+//   group that failed to open is carried by the first object of a later group
+//   the writer joins after Forward State 0, announcing groups that exist.
 //
 // Commands (from docs/architecture/moqt/models, Java 21+ on PATH):
 //   quint typecheck track_writer.qnt
 //   quint run --main track_writer_current --invariant safety --max-samples 5000 --max-steps 30 track_writer.qnt
 //   quint verify --backend tlc --main track_writer_current --invariant safety track_writer.qnt
-//   (likewise for track_writer_always_forward, track_writer_advance_on_open_failure,
-//   track_writer_advance_on_open_failure_with_forward)
+//   (likewise for track_writer_without_gap_for_its_group, track_writer_always_forward,
+//   track_writer_advance_on_open_failure, track_writer_advance_on_open_failure_with_forward)
 module track_writer {
   const MAX_GROUP: int
   const MAX_OBJECT: int
@@ -54,20 +60,23 @@ module track_writer {
   const WRITE_CAN_FAIL: bool
   const ADVANCE_ON_OPEN_FAILURE: bool
   const GAP_FROM_NUMBERING: bool
+  const GAP_FOR_ITS_GROUP: bool
 
   // `GroupSlot` (`NoGroup` / `Open` / `Abandoned`), by its group id.
   // `group` and `abandoned` below are its two non-empty variants.
   type Slot = NoGroup | Group(int)
 
   // `TrackWriter`'s `GroupNumbering` (`first`, `next`, `pending_gap`) and
-  // `GroupSlot`. `pendingGap` 0 is `None` (`set_gap` never stores
-  // `Some(0)`). `next` never reaches u64::MAX here.
+  // `GroupSlot`. `pendingGap` 0 is `None` (`set_gap` never stores a gap of
+  // 0); `gapGroup` is the group it was set for. `next` never reaches
+  // u64::MAX here.
   type Writer = {
     first: int,
     next: int,
     group: Slot,
     abandoned: Slot,
     pendingGap: int,
+    gapGroup: int,
   }
 
   // What the subscriber received on the outlet's streams.
@@ -105,6 +114,7 @@ module track_writer {
       next: g,
       pendingGap:
         if (not(GAP_FROM_NUMBERING) and g > w.next) g - w.next else w.pendingGap,
+      gapGroup: if (not(GAP_FROM_NUMBERING) and g > w.next) g else w.gapGroup,
     }
 
   // `finish_current_group`
@@ -116,10 +126,15 @@ module track_writer {
     else if (fails) w
     else { ...w, group: Group(w.next), next: w.next + 1 }
 
-  // `write_with_extension_headers` on group `g`, carrying `gap` from the
-  // numbering under GAP_FROM_NUMBERING.
-  pure def written(w: Writer, r: Receiver, g: int, gap: int, fails: bool): Sent =
-    val carried = if (GAP_FROM_NUMBERING) gap else w.pendingGap
+  // `set_gap` with the numbering's gap for a group's first object under
+  // GAP_FROM_NUMBERING; `0` clears the pending gap.
+  pure def numberedGap(w: Writer, gap: int): Writer =
+    if (GAP_FROM_NUMBERING) { ...w, pendingGap: gap, gapGroup: w.next } else w
+
+  // `write_with_extension_headers` on group `g`: the object takes the
+  // pending gap, written or not, and carries it if it is for `g`.
+  pure def written(w: Writer, r: Receiver, g: int, fails: bool): Sent =
+    val carried = if (GAP_FOR_ITS_GROUP and w.gapGroup != g) 0 else w.pendingGap
     val w2 = { ...w, pendingGap: 0 }
     if (fails) { w: { ...w2, group: NoGroup }, r: r }
     else {
@@ -134,25 +149,25 @@ module track_writer {
 
   pure def openThenWrite(w: Writer, r: Receiver, p: Placement, openFails: bool, writeFails: bool): Sent =
     if (openFails) { w: opened(w, true), r: r }
-    else written(opened(w, false), r, p.group, if (p.startsGroup) p.gap else 0, writeFails)
+    else written(opened(w, false), r, p.group, writeFails)
 
   // `send_placed`
   pure def sendPlaced(w: Writer, r: Receiver, p: Placement, openFails: bool, writeFails: bool): Sent =
     if (p.startsGroup)
-      openThenWrite(finishCurrent(skipTo(w, p.group)), r, p, openFails, writeFails)
+      openThenWrite(numberedGap(finishCurrent(skipTo(w, p.group)), p.gap), r, p, openFails, writeFails)
     else if (w.abandoned == Group(p.group))
       openThenWrite({ ...w, abandoned: NoGroup, next: p.group }, r, p, openFails, writeFails)
     else if (w.group != Group(p.group))
       if (groups(w) > 0) { w: w, r: r }
       else openThenWrite(skipTo(w, p.group), r, p, openFails, writeFails)
-    else written(w, r, p.group, 0, writeFails)
+    else written(w, r, p.group, writeFails)
 
   // `write_group_at`: one object as a whole group.
   pure def sendGroup(w: Writer, r: Receiver, p: Placement, openFails: bool, writeFails: bool): Sent =
-    val w1 = finishCurrent(skipTo(w, p.group))
+    val w1 = numberedGap(finishCurrent(skipTo(w, p.group)), p.gap)
     if (openFails) { w: opened(w1, true), r: r }
     else {
-      val sent = written(opened(w1, false), r, p.group, p.gap, writeFails)
+      val sent = written(opened(w1, false), r, p.group, writeFails)
       // The group is finished at once, never kept open.
       { w: { ...sent.w, group: NoGroup }, r: sent.r }
     }
@@ -227,7 +242,7 @@ module track_writer {
     numbered' = NoObject,
     placed' = Set(),
     forward' = true,
-    writer' = { first: 0, next: 0, group: NoGroup, abandoned: NoGroup, pendingGap: 0 },
+    writer' = { first: 0, next: 0, group: NoGroup, abandoned: NoGroup, pendingGap: 0, gapGroup: 0 },
     receiver' = { received: Set(), announced: Set(), gaps: Set() },
   }
 
@@ -266,15 +281,32 @@ module track_writer {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::origin::outlet_send_task::model_based_tests::the_code_follows_every_trace_of_the_model
 module track_writer_current {
   import track_writer(
     MAX_GROUP = 3,
-    MAX_OBJECT = 1,
+    MAX_OBJECT = 2,
     FORWARD_TOGGLES = true,
     OPEN_CAN_FAIL = true,
     WRITE_CAN_FAIL = true,
     ADVANCE_ON_OPEN_FAILURE = false,
     GAP_FROM_NUMBERING = true,
+    GAP_FOR_ITS_GROUP = true,
+  ).*
+}
+
+// A later group carries the gap left by a group that failed to open.
+// expect: violation
+module track_writer_without_gap_for_its_group {
+  import track_writer(
+    MAX_GROUP = 3,
+    MAX_OBJECT = 2,
+    FORWARD_TOGGLES = true,
+    OPEN_CAN_FAIL = true,
+    WRITE_CAN_FAIL = true,
+    ADVANCE_ON_OPEN_FAILURE = false,
+    GAP_FROM_NUMBERING = true,
+    GAP_FOR_ITS_GROUP = false,
   ).*
 }
 
@@ -289,6 +321,7 @@ module track_writer_always_forward {
     WRITE_CAN_FAIL = true,
     ADVANCE_ON_OPEN_FAILURE = false,
     GAP_FROM_NUMBERING = false,
+    GAP_FOR_ITS_GROUP = false,
   ).*
 }
 
@@ -302,6 +335,7 @@ module track_writer_advance_on_open_failure {
     WRITE_CAN_FAIL = true,
     ADVANCE_ON_OPEN_FAILURE = true,
     GAP_FROM_NUMBERING = false,
+    GAP_FOR_ITS_GROUP = false,
   ).*
 }
 
@@ -316,5 +350,6 @@ module track_writer_advance_on_open_failure_with_forward {
     WRITE_CAN_FAIL = true,
     ADVANCE_ON_OPEN_FAILURE = true,
     GAP_FROM_NUMBERING = false,
+    GAP_FOR_ITS_GROUP = false,
   ).*
 }
