@@ -313,6 +313,7 @@ export class LivePlayer {
           this.notePresentedFrame(this.locReview.canvas)
           this.noteReviewFrameShown(captureMicros)
         },
+        onSoundPlayed: (captureMicros) => this.advanceReviewPlayhead(captureMicros),
         onLog: this.context.log
       },
       this.reviewClock

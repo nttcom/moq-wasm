@@ -10,6 +10,8 @@ const REVIEW_HANDOVER_MICROS = 500_000
 
 type LocReviewCallbacks = {
   onFrameShown(captureMicros: number, playhead: Playhead | undefined): void
+  /// The capture time of the sound playing now, while a window without video plays.
+  onSoundPlayed(captureMicros: number): void
   onLog(level: LogLevel, message: string): void
 }
 
@@ -39,7 +41,8 @@ export class LocReview {
   /// of their presentation, not the whole window at once: decoded frames hold
   /// GPU memory until they are shown. The function returns shortly before the
   /// last frame is due so the next window is decoded in time to follow on; a
-  /// window without video returns shortly before its last sound is due instead.
+  /// window without video returns shortly before its last sound is due instead,
+  /// reporting the position of its sound while it waits.
   async play(
     frames: ReviewFrame[],
     audio: ReviewFrame[],
@@ -56,7 +59,9 @@ export class LocReview {
     }
     const last = (frames.length > 0 ? frames : audio).at(-1)?.captureMicros
     if (last !== undefined) {
-      await this.playout.waitUntilDue(last - REVIEW_HANDOVER_MICROS, isCurrent)
+      const onWait =
+        frames.length > 0 ? undefined : (captureMicros: number) => this.callbacks.onSoundPlayed(captureMicros)
+      await this.playout.waitUntilDue(last - REVIEW_HANDOVER_MICROS, isCurrent, onWait)
     }
     return isCurrent()
   }
