@@ -26,8 +26,8 @@ use crate::modules::{
         session_id::SessionId,
         session_peer::SessionPeer,
         track_key::{
-            TrackKey, TrackNamespace, TrackNamespacePrefix, namespace_has_prefix,
-            namespace_prefixes_overlap,
+            TrackKey, TrackNamespace, TrackNamespacePrefix, namespace_and_prefixes,
+            namespace_has_prefix, namespace_prefixes_overlap,
         },
     },
     session::subscription::UpstreamSubscription,
@@ -371,14 +371,19 @@ impl InMemoryLocalPubSubDirectory {
         self.draining_since_ms.get().copied()
     }
 
-    /// Wakes the SUBSCRIBEs held for a track of `track_namespace`, or only
-    /// for `track_name` of it when given (a PUBLISH of that track).
+    /// Wakes the SUBSCRIBEs held for a track in `track_namespace` or below it
+    /// (a PUBLISH_NAMESPACE, draft-18 §9.5), or, when `track_name` is given,
+    /// only for that exact track (a PUBLISH).
     fn note_publisher_appeared(&self, track_namespace: &str, track_name: Option<&str>) {
         for entry in self.rendezvous_waiters.iter() {
             let held = &entry.value().track_key;
-            if held.track_namespace == track_namespace
-                && track_name.is_none_or(|track_name| held.track_name == track_name)
-            {
+            let matches = match track_name {
+                None => namespace_has_prefix(&held.track_namespace, track_namespace),
+                Some(track_name) => {
+                    held.track_namespace == track_namespace && held.track_name == track_name
+                }
+            };
+            if matches {
                 // A stored permit wakes a holder that is resolving right now.
                 entry.value().publisher_appeared.notify_one();
             }
@@ -900,13 +905,15 @@ impl InMemoryLocalPubSubDirectory {
         track_name: &str,
     ) -> Vec<SessionId> {
         let mut publishers = BTreeSet::new();
-        if let Some(namespace_publishers) = self.publisher_namespaces.get(track_namespace) {
-            publishers.extend(
-                namespace_publishers
-                    .iter()
-                    .filter(|publication| *publication.value() == SessionPeer::Client)
-                    .map(|publication| publication.key().0),
-            );
+        for published in namespace_and_prefixes(track_namespace) {
+            if let Some(namespace_publishers) = self.publisher_namespaces.get(published) {
+                publishers.extend(
+                    namespace_publishers
+                        .iter()
+                        .filter(|publication| *publication.value() == SessionPeer::Client)
+                        .map(|publication| publication.key().0),
+                );
+            }
         }
         if let Some(track) = self
             .upstream_tracks
@@ -932,7 +939,7 @@ impl InMemoryLocalPubSubDirectory {
             .iter()
             .filter(|entry| {
                 let track = entry.value();
-                entry.key().track_namespace == track_namespace
+                namespace_has_prefix(&entry.key().track_namespace, track_namespace)
                     && track.wants(publisher_peer)
                     && publisher_session_id
                         .is_none_or(|publisher| !track.producers.contains_key(&publisher))
@@ -3091,6 +3098,55 @@ mod tests {
             table.watched_namespaces(),
             HashSet::from(["ns".to_string()])
         );
+    }
+
+    #[test]
+    fn a_publisher_of_a_namespace_prefix_publishes_its_tracks() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        table.register_publish_namespace(1, 0, "room".to_string(), SessionPeer::Client);
+        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Client);
+        table.register_publish_namespace(3, 0, "room/memberX".to_string(), SessionPeer::Client);
+        table.register_publish_namespace(4, 0, "room/member/cam".to_string(), SessionPeer::Client);
+
+        // Act
+        let publishers = table.find_upstream_publishers("room/member", "video");
+
+        // Assert: draft-18 §9.5 matches whole leading fields, not longer namespaces
+        assert_eq!(publishers, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_namespace_announced_wants_the_tracks_under_it() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        for track_namespace in ["room/member", "roomX/member"] {
+            let track_key = TrackKey::new(track_namespace, "video");
+            table.register_upstream_subscription(
+                track_key.clone(),
+                PUBLISHER_SESSION,
+                producer(ProducerOrigin::Subscribe),
+            );
+            register_downstream(
+                &table,
+                2,
+                100 + track_namespace.len() as u64,
+                SessionPeer::Client,
+                downstream_subscription(track_key, None),
+                delivery_control(true),
+            )
+            .unwrap();
+        }
+
+        // Act
+        let wanting: Vec<TrackKey> = table
+            .tracks_wanting_publisher("room", SessionPeer::Client, None)
+            .into_iter()
+            .map(|entry| entry.track_key)
+            .collect();
+
+        // Assert
+        assert_eq!(wanting, vec![TrackKey::new("room/member", "video")]);
     }
 
     #[tokio::test]

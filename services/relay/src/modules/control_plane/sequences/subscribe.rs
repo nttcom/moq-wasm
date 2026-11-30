@@ -2030,3 +2030,51 @@ mod rendezvous_tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
+
+#[cfg(test)]
+mod prefix_matching_tests {
+    use moqt::{
+        publish::{Origin, Retention},
+        subscribe::SubscribeOption,
+    };
+
+    use crate::modules::{
+        auth::test_support::{app_token, connect_client, spawn_relay_and_connect_client},
+        test_support::{
+            relay_clients::{NAMESPACE, TRACK, publish_namespace},
+            within,
+        },
+    };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscribe_reaches_the_publisher_of_a_namespace_prefix() {
+        // Arrange: the publisher announces `NAMESPACE` and serves a track below it
+        let track_namespace = format!("{NAMESPACE}/member");
+        let (relay, subscriber) =
+            spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
+        let publisher = connect_client(&relay).await;
+        let origin = Origin::default();
+        origin
+            .ensure_track(&track_namespace, TRACK, 0, Retention::NewestOnly)
+            .await;
+        publish_namespace(&publisher, NAMESPACE).await;
+        let serving = origin.clone();
+        let _events = tokio::spawn(async move {
+            while let Ok(event) = publisher.receive_event().await {
+                serving.handle(event).await;
+            }
+        });
+
+        // Act
+        let mut subscribing = subscriber.subscriber();
+        let subscribed = within(subscribing.subscribe(
+            track_namespace,
+            TRACK.to_string(),
+            SubscribeOption::default(),
+        ))
+        .await;
+
+        // Assert: draft-18 §9.5 Namespace Prefix Matching
+        assert!(subscribed.is_ok(), "{:?}", subscribed.err());
+    }
+}

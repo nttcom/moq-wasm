@@ -13,6 +13,15 @@ pub(crate) fn namespace_has_prefix(track_namespace: &str, track_namespace_prefix
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// `track_namespace` and each of its leading-field prefixes, longest first:
+/// the published namespaces a SUBSCRIBE of a track in `track_namespace`
+/// matches (Namespace Prefix Matching, draft-18 §9.5, draft-14 §8.4).
+pub(crate) fn namespace_and_prefixes(track_namespace: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(track_namespace), |namespace| {
+        namespace.rfind('/').map(|end| &namespace[..end])
+    })
+}
+
 pub(crate) fn namespace_prefixes_overlap(a: &str, b: &str) -> bool {
     namespace_has_prefix(a, b) || namespace_has_prefix(b, a)
 }
@@ -40,7 +49,29 @@ impl std::fmt::Display for TrackKey {
 
 #[cfg(test)]
 mod tests {
-    use super::{namespace_has_prefix, namespace_prefixes_overlap};
+    use proptest::prelude::*;
+
+    use super::{namespace_and_prefixes, namespace_has_prefix, namespace_prefixes_overlap};
+
+    proptest! {
+        #[test]
+        fn namespace_and_prefixes_are_its_leading_fields_longest_first(
+            fields in prop::collection::vec("[a-c]{0,2}", 1..5),
+        ) {
+            // Arrange
+            let track_namespace = fields.join("/");
+
+            // Act
+            let found: Vec<&str> = namespace_and_prefixes(&track_namespace).collect();
+
+            // Assert
+            let model: Vec<String> = (1..=fields.len())
+                .rev()
+                .map(|count| fields[..count].join("/"))
+                .collect();
+            prop_assert_eq!(found, model);
+        }
+    }
 
     #[test]
     fn prefix_matches_the_namespace_itself_and_longer_namespaces() {

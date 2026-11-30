@@ -34,6 +34,7 @@ fn relays(relay_ids: &[&str]) -> Vec<RelayInfo> {
 pub(crate) struct StubRouteRegistry {
     publisher_lookup: PublisherLookup,
     watched_namespace_calls: Mutex<Vec<String>>,
+    namespace_publisher_lookups: Mutex<Vec<String>>,
     namespace_subscriber_calls: Mutex<Vec<String>>,
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
     migration_target: Option<String>,
@@ -54,6 +55,7 @@ impl StubRouteRegistry {
         Self {
             publisher_lookup,
             watched_namespace_calls: Mutex::new(Vec::new()),
+            namespace_publisher_lookups: Mutex::new(Vec::new()),
             namespace_subscriber_calls: Mutex::new(Vec::new()),
             unregistered_track_publishers: Mutex::new(Vec::new()),
             migration_target: None,
@@ -120,6 +122,10 @@ impl StubRouteRegistry {
         self.namespace_subscriber_calls.lock().unwrap().clone()
     }
 
+    pub(crate) fn namespace_publisher_lookups(&self) -> Vec<String> {
+        self.namespace_publisher_lookups.lock().unwrap().clone()
+    }
+
     pub(crate) fn unregistered_track_publishers(&self) -> Vec<TrackKey> {
         self.unregistered_track_publishers.lock().unwrap().clone()
     }
@@ -147,9 +153,13 @@ impl StubRouteRegistry {
 impl RelayRouteRegistry for StubRouteRegistry {
     async fn find_active_namespace_publishers(
         &self,
-        _track_namespace: &str,
+        track_namespace: &str,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         let (namespace_relay_ids, _) = self.publisher_relay_ids()?;
+        self.namespace_publisher_lookups
+            .lock()
+            .unwrap()
+            .push(track_namespace.to_string());
         Ok(relays(namespace_relay_ids))
     }
 

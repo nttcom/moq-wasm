@@ -239,6 +239,15 @@ async fn run(config: Config) -> anyhow::Result<()> {
         .await?;
     }
 
+    run_prefix_scenario(
+        "dual relay prefix matching: track below a namespace published on relay-a",
+        &config.relay_a_url,
+        &config.relay_b_url,
+        &scenario_namespace(&config.track_namespace, &run_id, "prefix"),
+        &config.track_name,
+    )
+    .await?;
+
     run_namespace_cleanup_scenario(
         &config.redis_url,
         "relay-b",
@@ -292,6 +301,44 @@ fn unknown_track_properties() -> TrackProperties {
             value: VariantType::Even(7),
         },
     ])
+}
+
+/// A SUBSCRIBE on relay-b for a track below a namespace published on
+/// relay-a reaches that publisher (Namespace Prefix Matching, draft-18 §9.5,
+/// draft-14 §8.4).
+async fn run_prefix_scenario(
+    name: &str,
+    publisher_url: &str,
+    subscriber_url: &str,
+    track_namespace: &str,
+    track_name: &str,
+) -> anyhow::Result<()> {
+    tracing::info!(scenario = name, %track_namespace, "running prefix scenario");
+    let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
+    publisher_session
+        .publisher()
+        .publish_namespace(track_namespace.to_string())
+        .await
+        .context("publisher failed to publish namespace")?;
+    let publisher_task = spawn_publisher_event_loop(publisher_session.clone(), TEST_PAYLOAD);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let subscriber_session = connect_with_retry(subscriber_url).await?;
+    let mut subscriber = subscriber_session.subscriber();
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        subscriber.subscribe(
+            format!("{track_namespace}/member"),
+            track_name.to_string(),
+            SubscribeOption::default(),
+        ),
+    )
+    .await
+    .context("timed out waiting for SUBSCRIBE_OK")?
+    .context("the SUBSCRIBE below the published namespace was not accepted")?;
+    publisher_task.abort();
+    tracing::info!(scenario = name, "prefix scenario passed");
+    Ok(())
 }
 
 /// A SUBSCRIBE held on relay-b by its RENDEZVOUS_TIMEOUT (draft-18 §10.2.6)
