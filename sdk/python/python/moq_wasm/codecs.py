@@ -17,7 +17,7 @@ import numpy as np
 from av.error import FFmpegError
 from av.video.frame import PictureType
 
-from moq_wasm._native import Location, Object
+from moq_wasm._native import Location, NoiseSuppressor, Object
 from moq_wasm._once import in_thread, retrieve
 from moq_wasm.media import Following, RemoteBroadcast
 from moq_wasm.media._remote_broadcast import DEFAULT_DELIVERY_TIMEOUT_SECONDS, _Objects
@@ -225,9 +225,11 @@ def _pcm_layout(num_channels: int) -> str:
 
 class OpusEncoder:
     """Turns 16-bit PCM at any rate into 20 ms Opus packets at 48 kHz of `channels` channels, mono
-    or stereo, at `bitrate` bits a second. Raises ValueError for another channel count."""
+    or stereo, at `bitrate` bits a second. Raises ValueError for another channel count. With
+    `noise_suppression`, RNNoise removes steady background noise before encoding, 10 ms behind the
+    input; it keeps voices."""
 
-    def __init__(self, bitrate: int = OPUS_BITRATE, channels: int = 1):
+    def __init__(self, bitrate: int = OPUS_BITRATE, channels: int = 1, *, noise_suppression: bool = False):
         self._layout = _pcm_layout(channels)
         self._channels = channels
         self._encoder = av.CodecContext.create("libopus", "w")
@@ -237,6 +239,9 @@ class OpusEncoder:
         self._encoder.bit_rate = bitrate
         self._encoder.open()
         self._resampler = _PcmResampler(OPUS_SAMPLE_RATE, channels)
+        self._suppressor = NoiseSuppressor(channels) if noise_suppression else None
+        # The samples of each channel the suppressor holds back: its latency, once it took that many.
+        self._suppressor_held = 0
         self._fifo = av.AudioFifo()
         self.frame_samples = self._encoder.frame_size
 
@@ -254,7 +259,11 @@ class OpusEncoder:
         input's duration, the last packet padded with silence. The encoder takes no more PCM after
         it."""
         self._write(self._resampler.flush())
+        if self._suppressor is not None:
+            # Pushes the input's last samples out of the suppressor.
+            self._write(bytes(NoiseSuppressor.LATENCY_SAMPLES * self._channels * 2))
         self._write(bytes(-self._fifo.samples % self.frame_samples * self._channels * 2))
+        self._suppressor_held = 0
         packets = self._encode_fifo()
         packets.extend(bytes(packet) for packet in self._encoder.encode(None))
         return packets
@@ -262,13 +271,18 @@ class OpusEncoder:
     @property
     def held_micros(self) -> float:
         """Microseconds of the PCM taken that no packet returned yet carries: the samples short of
-        a packet and those the resampler holds back."""
-        return (self._fifo.samples + self._resampler.held_samples) * 1_000_000 / OPUS_SAMPLE_RATE
+        a packet and those the resampler and the noise suppressor hold back."""
+        held = self._fifo.samples + self._resampler.held_samples + self._suppressor_held
+        return held * 1_000_000 / OPUS_SAMPLE_RATE
 
     def _write(self, pcm: bytes) -> None:
         """Writes 48 kHz PCM of the encoder's channels into the FIFO."""
         if not pcm:
             return
+        if self._suppressor is not None:
+            pcm = self._suppressor.process(pcm)
+            taken = len(pcm) // (2 * self._channels)
+            self._suppressor_held = min(self._suppressor_held + taken, NoiseSuppressor.LATENCY_SAMPLES)
         frame = av.AudioFrame.from_ndarray(
             np.frombuffer(pcm, np.int16).reshape(1, -1), format="s16", layout=self._layout
         )

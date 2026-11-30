@@ -3255,6 +3255,7 @@ dependencies = [
  "mediapack",
  "moqt",
  "msf",
+ "noise-suppressor",
  "pyo3",
  "pyo3-async-runtimes",
  "pyo3-build-config",

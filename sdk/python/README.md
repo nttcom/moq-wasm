@@ -7,7 +7,7 @@ Async Python SDK for Media over QUIC Transport (MoQT). Connect to a relay over Q
 | Package              | Module              | Use for                                                                                        |
 | -------------------- | ------------------- | ---------------------------------------------------------------------------------------------- |
 | `moq-wasm`           | `moq_wasm`, `.media` | Relay sessions, raw tracks, MSF broadcasts, and event timelines                                |
-| `moq-wasm[codecs]`   | `moq_wasm.codecs`   | PyAV helpers: Opus encode/decode, video decode (H.264/H.265/VP8/VP9/AV1), video encode (H.264/VP8) |
+| `moq-wasm[codecs]`   | `moq_wasm.codecs`   | PyAV helpers: Opus encode (optional RNNoise noise suppression)/decode, video decode (H.264/H.265/VP8/VP9/AV1), video encode (H.264/VP8) |
 | `moq-wasm[pipecat]`  | `moq_wasm.pipecat`  | `MoqWasmTransport` and `MoqWasmParticipantInput` for Pipecat bots                              |
 
 ## Core concepts

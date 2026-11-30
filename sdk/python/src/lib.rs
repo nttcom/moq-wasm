@@ -5,6 +5,7 @@ mod location;
 mod log_sink;
 mod media_broadcast;
 mod namespace_watch;
+mod noise_suppressor;
 mod scope;
 mod session;
 mod subscription;
@@ -46,5 +47,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<media_broadcast::MediaSource>()?;
     module.add_class::<media_broadcast::Rendition>()?;
     module.add_class::<media_broadcast::Demand>()?;
+    module.add_class::<noise_suppressor::NoiseSuppressor>()?;
     Ok(())
 }
