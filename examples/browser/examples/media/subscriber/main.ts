@@ -27,30 +27,30 @@ function renderStats(): void {
   const stats = stage.player?.stats()
   setStatusText(
     'subscriber-receive-status',
-    `Received video objects: ${stats?.videoObjects ?? 0}, audio objects: ${stats?.audioObjects ?? 0}`
+    `受信した映像 Object: ${stats?.videoObjects ?? 0}、音声 Object: ${stats?.audioObjects ?? 0}`
   )
   element('playout-stats').textContent =
     !stats || (stats.bufferMs === undefined && stats.frameSize === undefined)
-      ? 'Waiting for media'
+      ? 'メディアを待っています'
       : formatLiveStats(stats)
 }
 
 function initializeStatuses(): void {
-  setStatusText('subscriber-connection-status', 'Not connected')
-  setStatusText('catalog-track-status', 'Catalog not loaded yet')
-  setStatusText('subscriber-track-status', 'Subscription idle')
-  setStatusText('subscriber-receive-status', 'Waiting for media objects')
-  setStatusText('subscriber-playback-status', 'Playback idle')
+  setStatusText('subscriber-connection-status', '未接続')
+  setStatusText('catalog-track-status', 'catalog は未取得です')
+  setStatusText('subscriber-track-status', 'Subscribe していません')
+  setStatusText('subscriber-receive-status', 'メディアの Object を待っています')
+  setStatusText('subscriber-playback-status', '再生前')
 }
 
 element('sendSubscribeBtn').addEventListener('click', () => {
   const { video, audio } = catalogPicker.pick
   if (!session) {
-    setStatusText('subscriber-track-status', 'Connect first')
+    setStatusText('subscriber-track-status', '先に接続してください')
     return
   }
   if (!video.selected) {
-    setStatusText('catalog-track-status', 'Select a video track from catalog first')
+    setStatusText('catalog-track-status', '先に catalog から映像トラックを選んでください')
     return
   }
   const description = `video=${video.selected.name}, audio=${audio.selected?.name ?? 'none'}`
@@ -58,7 +58,7 @@ element('sendSubscribeBtn').addEventListener('click', () => {
   stage.tracks = { video: [video.selected], audio: audio.selected ? [audio.selected] : [] }
   stage.setAttribute('namespace', parseTrackNamespace(form['subscribe-track-namespace'].value).join('/'))
   stage.session = session
-  setStatusText('subscriber-track-status', `Subscribed ${description}`)
+  setStatusText('subscriber-track-status', `Subscribe しました: ${description}`)
 })
 
 element('closeBtn').addEventListener('click', async () => {
@@ -71,14 +71,14 @@ element('closeBtn').addEventListener('click', async () => {
   initializeStatuses()
   renderStats()
   stage.removeAttribute('data-started')
-  setStatusText('subscriber-connection-status', 'Disconnected')
-  setStatusText('catalog-track-status', 'Disconnected')
+  setStatusText('subscriber-connection-status', '切断しました')
+  setStatusText('catalog-track-status', '切断しました')
 })
 
 element('connectBtn').addEventListener('click', async () => {
   const url = form.url.value
   session = await MoqSession.connect(url, connectOptions())
-  setStatusText('subscriber-connection-status', `Connected: ${url}`)
+  setStatusText('subscriber-connection-status', `接続しました: ${url}`)
 })
 
 initializeMediaExamplePage('subscribe-track-namespace')

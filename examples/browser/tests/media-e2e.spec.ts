@@ -21,31 +21,31 @@ async function startPublisherBroadcast(publisher: PublisherPageModel): Promise<v
   // Act
   await publisher.connectButton.click()
   // Assert: WebTransport by default, WebSocket through the TCP proxy.
-  await expect(publisher.connectionStatus).toContainText('Connected:')
+  await expect(publisher.connectionStatus).toContainText('接続しました:')
   await expect.poll(() => publisher.sessionTransports).toEqual([mediaE2EConfig.expectedTransport])
 
   // Act
   await publisher.getUserMediaButton.click()
   // Assert
-  await expect(publisher.captureStatus).toContainText('Media ready')
+  await expect(publisher.captureStatus).toContainText('メディア準備完了')
 
   // Act
   await publisher.sendButton.click()
   // Assert
-  await expect(publisher.sendStatus).toContainText(`Publishing started: ${mediaE2EConfig.namespace}`)
+  await expect(publisher.sendStatus).toContainText(`Publish を開始しました: ${mediaE2EConfig.namespace}`)
 }
 
 async function subscribeForPlayback(subscriber: SubscriberPageModel): Promise<void> {
   // Act
   await subscriber.connectButton.click()
   // Assert
-  await expect(subscriber.connectionStatus).toContainText('Connected:')
+  await expect(subscriber.connectionStatus).toContainText('接続しました:')
   await expect.poll(() => subscriber.sessionTransports).toEqual([mediaE2EConfig.expectedTransport])
 
   // Act
   await subscriber.catalogSubscribeButton.click()
   // Assert
-  await expect(subscriber.catalogStatus).toContainText('Catalog loaded: video=2')
+  await expect(subscriber.catalogStatus).toContainText('catalog を取得しました: video=2')
 
   // Act
   await subscriber.videoTrackSelect.selectOption('camera_low')
@@ -66,7 +66,7 @@ async function expectVideoMuteToLeaveAndRejoinTheCatalog(
   // Assert: wait 2 s to ensure no send error overwrites the unmuted status.
   await expect(subscriber.catalogStatus).toContainText('video=2')
   await publisher.sendStatus.page().waitForTimeout(2_000)
-  await expect(publisher.sendStatus).toHaveText('Video unmuted')
+  await expect(publisher.sendStatus).toHaveText('映像のミュートを解除しました')
 }
 
 async function expectScreenShareToJoinAndLeaveTheCatalog(
@@ -86,7 +86,7 @@ async function expectScreenShareToJoinAndLeaveTheCatalog(
 
 async function expectSubscriberPlayback(subscriber: SubscriberPageModel): Promise<void> {
   // Assert
-  await expect(subscriber.receiveStatus).toHaveText(/Received video objects: [1-9]/)
+  await expect(subscriber.receiveStatus).toHaveText(/受信した映像 Object: [1-9]/)
   await expect(subscriber.playbackStatus).toContainText('Playing')
   await expect.poll(async () => subscriber.video.evaluate((video) => video.readyState)).toBeGreaterThanOrEqual(2)
   await expect.poll(async () => subscriber.video.evaluate((video) => video.currentTime)).toBeGreaterThan(0)

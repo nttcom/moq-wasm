@@ -55,7 +55,7 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
     await viewer.watchButton.click()
 
     // Assert
-    await expect(viewer.connectionStatus).toContainText('Connected:')
+    await expect(viewer.connectionStatus).toContainText('接続しました:')
     await expect(viewer.catalogStatus).toHaveText('Catalog loaded: 1 video / 1 audio')
     await expect(viewer.playbackStatus).toContainText('Playing video', { timeout: FIRST_VIDEO_TIMEOUT_MS })
     await expectVideoDecoded(viewer.video)
@@ -113,7 +113,7 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
     await viewer.stopPublishButton.click()
 
     // Assert
-    await expect(viewer.publishStatus).toHaveText('Publish stopped')
+    await expect(viewer.publishStatus).toHaveText('Publish を停止しました')
     await expect(viewer.publishStreams).toBeHidden()
     await expect(viewer.publishPreview).toBeHidden()
     // Assert: the catalog's PUBLISH_DONE sets the status, whichever track's PUBLISH_DONE arrives first
@@ -227,12 +227,12 @@ test('a FETCH reaching before the relay cache is answered by the browser MP4 pub
   try {
     await viewer.mp4FileInput.setInputFiles(fixturePath)
     await viewer.publishButton.click()
-    await expect(viewer.publishStatus).toContainText('Publishing')
+    await expect(viewer.publishStatus).toContainText('Publish 中')
     await viewer.watchButton.click()
     await expect(viewer.playbackStatus).toContainText('Playing video')
     fetcher = await openMessagePage(session.context, liveViewerE2EConfig.moqtUrl)
     await fetcher.connectButton.click()
-    await expect(fetcher.sendStatus).toHaveText('Connected')
+    await expect(fetcher.sendStatus).toHaveText('接続しました')
     await fetcher.fetchNamespaceInput.fill(FETCH_NAMESPACE)
     await fetcher.fetchTrackNameInput.fill('video')
     await fetcher.fetchStartGroupInput.fill('0')
@@ -248,7 +248,7 @@ test('a FETCH reaching before the relay cache is answered by the browser MP4 pub
     await expect(fetcher.logPanel).toContainText(/FETCH stream finished after [1-9]\d* objects/, {
       timeout: FIRST_VIDEO_TIMEOUT_MS
     })
-    await expect(fetcher.sendStatus).toHaveText('Sent FETCH')
+    await expect(fetcher.sendStatus).toHaveText('FETCH を送信しました')
     // Assert: the replayed groups match what the relay cached from the subscription
     await expect(viewer.logPanel).not.toContainText(/malformed/i)
   } finally {
@@ -260,7 +260,7 @@ test('a FETCH reaching before the relay cache is answered by the browser MP4 pub
 function publishingStatus(fileName: string, namespace: string, audioCodec: string): RegExp {
   const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
   return new RegExp(
-    `^Publishing ${escape(fileName)} \\(${resolution} avc1\\.[0-9A-F]{6}, ${escape(audioCodec)}\\) to ${escape(namespace)}$`
+    `^${escape(fileName)} \\(${resolution} avc1\\.[0-9A-F]{6}, ${escape(audioCodec)}\\) を ${escape(namespace)} へ Publish 中$`
   )
 }
 
@@ -277,7 +277,7 @@ test('a paused viewer steps through still frames and resumes from the last one',
     await viewer.publishButton.click()
     await expect(viewer.publishStatus).toHaveText(publishingStatus(mp4FixtureFileName('aac'), namespace, 'mp4a.40.2'))
     await viewer.watchButton.click()
-    await expect(viewer.connectionStatus).toContainText('Connected:')
+    await expect(viewer.connectionStatus).toContainText('接続しました:')
     await expect(viewer.playbackStatus).toContainText('Playing video', { timeout: FIRST_VIDEO_TIMEOUT_MS })
     await expect.poll(async () => rewindableSeconds(viewer), { timeout: 30_000 }).toBeGreaterThan(3)
     await viewer.seekbar.hover()

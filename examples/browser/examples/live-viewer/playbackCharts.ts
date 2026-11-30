@@ -53,14 +53,14 @@ type Frame = {
 
 const CHARTS: ChartSpec[] = [
   {
-    title: 'Buffer',
+    title: 'バッファ',
     unit: 'ms',
     headline: 'bufferMs',
     series: [
-      { key: 'outputLatencyMs', label: 'output latency', color: 'var(--series-3)', band: true },
-      { key: 'spreadMs', label: 'audio jitter (p-p)', color: 'var(--series-4)', band: true },
-      { key: 'targetMs', label: 'target', color: 'var(--series-2)' },
-      { key: 'bufferMs', label: 'buffer', color: 'var(--series-1)' }
+      { key: 'outputLatencyMs', label: '出力レイテンシ', color: 'var(--series-3)', band: true },
+      { key: 'spreadMs', label: '音声ジッター (p-p)', color: 'var(--series-4)', band: true },
+      { key: 'targetMs', label: '目標', color: 'var(--series-2)' },
+      { key: 'bufferMs', label: 'バッファ', color: 'var(--series-1)' }
     ],
     wide: true
   },
@@ -71,10 +71,10 @@ const CHARTS: ChartSpec[] = [
     series: [{ key: 'delayMs', label: 'pub to sub delay', color: 'var(--series-1)' }]
   },
   {
-    title: 'Bitrate',
+    title: 'ビットレート',
     unit: 'kbps',
     headline: 'kbps',
-    series: [{ key: 'kbps', label: 'bitrate', color: 'var(--series-1)' }]
+    series: [{ key: 'kbps', label: 'ビットレート', color: 'var(--series-1)' }]
   },
   {
     title: 'A/V',

@@ -18,7 +18,9 @@
                 <h2>再生</h2>
               </div>
               <moq-player id="stage" class="stage" data-placeholder="Subscribe で表示"></moq-player>
-              <p class="playback-stats" id="playout-stats" data-testid="subscriber-playout-stats">Waiting for media</p>
+              <p class="playback-stats" id="playout-stats" data-testid="subscriber-playout-stats">
+                メディアを待っています
+              </p>
             </section>
 
             <section class="card stack">
@@ -52,7 +54,7 @@
                     <h3>Catalog</h3>
                   </div>
                   <label class="stacked"
-                    >Catalog Track <input type="text" name="catalog-track-name" value="catalog"
+                    >catalog トラック <input type="text" name="catalog-track-name" value="catalog"
                   /></label>
                   <div class="button-row action-row">
                     <button
@@ -60,7 +62,7 @@
                       id="sendCatalogSubscribeBtn"
                       data-testid="subscriber-catalog-subscribe-button"
                     >
-                      <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-list" /></svg>Subscribe Catalog
+                      <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-list" /></svg>catalog を Subscribe
                     </button>
                   </div>
                 </section>
@@ -71,7 +73,7 @@
                     <h3>トラック</h3>
                   </div>
                   <label class="stacked"
-                    >Video Track
+                    >映像トラック
                     <select
                       name="selected-video-track"
                       id="selected-video-track"
@@ -79,7 +81,7 @@
                     ></select>
                   </label>
                   <label class="stacked"
-                    >Audio Track
+                    >音声トラック
                     <select
                       name="selected-audio-track"
                       id="selected-audio-track"
@@ -88,8 +90,8 @@
                   </label>
                   <div class="button-row action-row">
                     <button type="button" id="sendSubscribeBtn" data-testid="subscriber-track-subscribe-button">
-                      <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>Subscribe Selected
-                      Tracks
+                      <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg>選択したトラックを
+                      Subscribe
                     </button>
                   </div>
                 </section>
@@ -111,10 +113,10 @@
               <input type="url" name="url" id="url" aria-label="Relay URL" data-testid="subscriber-url-input" />
               <div class="button-row">
                 <button type="button" id="connectBtn" data-testid="subscriber-connect-button">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>Connect
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-plug" /></svg>接続
                 </button>
                 <button type="button" id="closeBtn">
-                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>Close
+                  <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-unplug" /></svg>切断
                 </button>
               </div>
             </section>
@@ -130,7 +132,7 @@
                     id="subscriber-connection-status"
                     class="status-value"
                     data-testid="subscriber-connection-status"
-                    >Not connected</span
+                    >未接続</span
                   >
                 </div>
                 <div class="status-item">
@@ -138,7 +140,7 @@
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-list" /></svg> Catalog</span
                   >
                   <span id="catalog-track-status" class="status-value" data-testid="subscriber-catalog-status"
-                    >Catalog not loaded yet</span
+                    >catalog は未取得です</span
                   >
                 </div>
                 <div class="status-item">
@@ -146,7 +148,7 @@
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-list" /></svg> トラック</span
                   >
                   <span id="subscriber-track-status" class="status-value" data-testid="subscriber-track-status"
-                    >Subscription idle</span
+                    >Subscribe していません</span
                   >
                 </div>
                 <div class="status-item">
@@ -154,7 +156,7 @@
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-download" /></svg> 受信</span
                   >
                   <span id="subscriber-receive-status" class="status-value" data-testid="subscriber-receive-status"
-                    >Waiting for media objects</span
+                    >メディアの Object を待っています</span
                   >
                 </div>
                 <div class="status-item">
@@ -162,7 +164,7 @@
                     ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-play" /></svg> 再生</span
                   >
                   <span id="subscriber-playback-status" class="status-value" data-testid="subscriber-playback-status"
-                    >Playback idle</span
+                    >再生前</span
                   >
                 </div>
               </div>

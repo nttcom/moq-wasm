@@ -342,7 +342,7 @@ export function TopologyView({
             className="pill"
           />
           <text x={CENTER.x} y={CENTER.y - ENVIRONMENT_RADIUS + 4} textAnchor="middle">
-            Relays
+            すべての Relay
           </text>
         </g>
         <g>
@@ -431,7 +431,7 @@ export function TopologyView({
                   {relay.id}
                 </text>
                 <text x={point.x} y={point.y + 24} textAnchor="middle" className="muted">
-                  {clients} {clients === 1 ? 'client' : 'clients'}
+                  クライアント {clients}
                 </text>
               </g>
             )

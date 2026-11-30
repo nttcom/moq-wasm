@@ -139,13 +139,13 @@ export async function arrangeLiveViewerE2ESession(
 /// a lingering session stays a publisher or subscriber of the shared
 /// namespace for the next test.
 export async function closeLiveViewerE2ESession({ context, viewer }: LiveViewerE2ESession): Promise<void> {
-  if ((await viewer.publishStatus.innerText()).startsWith('Publishing')) {
+  if ((await viewer.publishStatus.innerText()).endsWith('Publish 中')) {
     await viewer.stopPublishButton.click()
-    await expect(viewer.publishStatus).toHaveText(/^Publish (stopped|finished)$/)
+    await expect(viewer.publishStatus).toHaveText(/^Publish (を停止|が完了)しました$/)
   }
-  if ((await viewer.connectionStatus.innerText()).startsWith('Connected:')) {
+  if ((await viewer.connectionStatus.innerText()).startsWith('接続しました:')) {
     await viewer.stopButton.click()
-    await expect(viewer.connectionStatus).toHaveText('Not connected')
+    await expect(viewer.connectionStatus).toHaveText('未接続')
   }
   await context.close()
 }

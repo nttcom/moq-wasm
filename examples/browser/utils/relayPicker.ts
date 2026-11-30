@@ -10,7 +10,7 @@ import { moveBetweenTabs, syncTabStops } from './tabs'
 
 type RelayTab = 'cloud' | 'local'
 
-const RELAY_TAB_LABELS: Record<RelayTab, string> = { cloud: 'Cloud', local: 'Local' }
+const RELAY_TAB_LABELS: Record<RelayTab, string> = { cloud: 'クラウド', local: 'ローカル' }
 
 export type RelayPicker = {
   /** Checks the option of `url` and opens its tab. A URL that matches no preset unchecks every option. */
@@ -97,7 +97,7 @@ export function createRelayPicker(
       (candidate) => candidate.value === selectedUrl
     )
     const name = document.createElement('b')
-    name.textContent = preset?.label ?? 'Custom'
+    name.textContent = preset?.label ?? 'カスタム'
     const url = document.createElement('code')
     url.textContent = selectedUrl
     summary.replaceChildren(name, url)
@@ -125,7 +125,7 @@ export function createRelayPicker(
     if (variant === 'default') {
       const badge = document.createElement('span')
       badge.className = 'relay-picker-badge'
-      badge.textContent = 'Default'
+      badge.textContent = '既定'
       name.append(badge)
     }
     const helper = document.createElement('span')

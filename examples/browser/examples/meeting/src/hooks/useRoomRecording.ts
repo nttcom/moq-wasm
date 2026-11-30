@@ -14,18 +14,18 @@ export const RECORDING_CHOICES: {
   label: string
   format?: RecordingFormat
 }[] = [
-  { id: 'moq', layout: 'combined', composite: false, format: 'moq', label: 'Record meeting with chat and transcript' },
-  { id: 'composite', layout: 'combined', composite: true, label: 'All Track in one file' },
-  { id: 'combined', layout: 'combined', composite: false, label: 'User Track in one file' },
-  { id: 'per-track', layout: 'per-track', composite: false, label: 'Per Track in one file' }
+  { id: 'moq', layout: 'combined', composite: false, format: 'moq', label: 'チャットと文字起こしを含めて会議を録画' },
+  { id: 'composite', layout: 'combined', composite: true, label: '全 Track を 1 ファイルに' },
+  { id: 'combined', layout: 'combined', composite: false, label: 'ユーザーごとの Track を 1 ファイルに' },
+  { id: 'per-track', layout: 'per-track', composite: false, label: 'Track ごとに 1 ファイル' }
 ]
 
 export function pendingRecordingLabel(active: ActiveRecording | undefined): string | null {
   switch (active?.state) {
     case 'starting':
-      return 'Starting the recording'
+      return '録画を開始しています'
     case 'stopping':
-      return 'Stopping the recording'
+      return '録画を停止しています'
     default:
       return null
   }

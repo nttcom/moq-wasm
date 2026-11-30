@@ -27,7 +27,7 @@ const breadcrumb = document.createElement('nav')
 breadcrumb.className = 'app-breadcrumb'
 breadcrumb.setAttribute('aria-label', 'パンくずリスト')
 const trail = document.createElement('ol')
-trail.append(crumb('Examples', home))
+trail.append(crumb('サンプル一覧', home))
 const { parentTitle, parentHref } = document.body.dataset
 if (parentTitle && parentHref) {
   trail.append(crumb(parentTitle, withPageQuery(parentHref)))

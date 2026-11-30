@@ -94,13 +94,13 @@ function showPosition(): void {
 }
 
 const STATUS_LABELS = {
-  opening: 'Opening recording',
-  loading: 'Loading',
-  ready: 'Ready',
-  paused: 'Paused',
-  buffering: 'Buffering',
-  playing: 'Playing',
-  finished: 'Finished'
+  opening: '録画を開いています',
+  loading: '読み込み中',
+  ready: '準備完了',
+  paused: '一時停止中',
+  buffering: 'バッファリング中',
+  playing: '再生中',
+  finished: '再生終了'
 }
 
 function showStatus(state: keyof typeof STATUS_LABELS): void {
@@ -109,7 +109,7 @@ function showStatus(state: keyof typeof STATUS_LABELS): void {
 }
 
 function showPlaying(value: boolean): void {
-  play.ariaLabel = play.title = value ? 'Pause' : 'Play'
+  play.ariaLabel = play.title = value ? '一時停止' : '再生'
   play.dataset.playing = String(value)
   element('play-icon').setAttribute(
     'points',
@@ -357,7 +357,7 @@ function render(): void {
   if (errorText) {
     showNotice(errorText, 'error')
   } else if (!span || buffering) {
-    showNotice(span ? 'Buffering…' : 'Loading recording…', 'progress')
+    showNotice(span ? 'バッファリング中…' : '録画を読み込んでいます…', 'progress')
   } else {
     hideNotice()
   }
@@ -421,7 +421,7 @@ function renderTiles(
     visible += tile.element.hidden ? 0 : 1
     const failed = tile.sources.find(({ player }) => player.state.catalogStatus.state === 'error')?.player.state
     tile.state.value =
-      source?.player.state.playbackStatus.text ?? failed?.catalogStatus.text ?? 'Not recorded at this time'
+      source?.player.state.playbackStatus.text ?? failed?.catalogStatus.text ?? 'この時刻の録画はありません'
     const utterance =
       tile.content === 'camera' && at !== undefined ? captionAt(current.events, tile.participant, at) : undefined
     tile.caption.textContent = utterance?.text ?? ''
@@ -481,7 +481,7 @@ function renderEvents(current: OpenedRecording, at: number): void {
 }
 
 function showRoom(prefix: string[]): void {
-  element('room-name').textContent = prefix.at(-3) ?? 'Recording'
+  element('room-name').textContent = prefix.at(-3) ?? '録画'
   element('recorded-at').textContent = ''
   element('participants').textContent = ''
   element('member-chips').replaceChildren()

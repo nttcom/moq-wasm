@@ -29,19 +29,19 @@ function renderStats(): void {
   const stats = stage.player?.stats()
   element('playout-stats').textContent =
     !stats || (stats.bufferMs === undefined && stats.frameSize === undefined)
-      ? 'Waiting for media'
+      ? 'メディアを待っています'
       : formatLiveStats(stats)
 }
 
 function initializeStatuses(): void {
-  setStatusText('subscriber-connection-status', 'Not connected')
-  setStatusText('catalog-track-status', 'Catalog not loaded yet')
-  setStatusText('subscriber-playback-status', 'Playback idle')
+  setStatusText('subscriber-connection-status', '未接続')
+  setStatusText('catalog-track-status', 'catalog は未取得です')
+  setStatusText('subscriber-playback-status', '再生前')
 }
 
 element('sendSubscribeBtn').addEventListener('click', () => {
   if (!session) {
-    setStatusText('subscriber-playback-status', 'Connect first')
+    setStatusText('subscriber-playback-status', '先に接続してください')
     return
   }
   // The audio has no CMAF track, so the player plays the video alone.
@@ -58,13 +58,13 @@ element('closeBtn').addEventListener('click', async () => {
   initializeStatuses()
   renderStats()
   stage.removeAttribute('data-started')
-  setStatusText('subscriber-connection-status', 'Disconnected')
+  setStatusText('subscriber-connection-status', '切断しました')
 })
 
 element('connectBtn').addEventListener('click', async () => {
   const url = form.url.value
   session = await MoqSession.connect(url, connectOptions())
-  setStatusText('subscriber-connection-status', `Connected: ${url}`)
+  setStatusText('subscriber-connection-status', `接続しました: ${url}`)
 })
 
 initializeMediaExamplePage('subscribe-track-namespace')

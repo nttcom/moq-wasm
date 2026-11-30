@@ -60,7 +60,7 @@ export function ParticipantTile({
       {onOpenDetails && (
         <button
           type="button"
-          aria-label={`Details of ${name}`}
+          aria-label={`${name} の詳細`}
           title="詳細"
           data-testid={menuTestId}
           onClick={onOpenDetails}

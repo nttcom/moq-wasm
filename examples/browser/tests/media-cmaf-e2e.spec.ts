@@ -13,15 +13,15 @@ test('a subscriber plays the CMAF video of a broadcast published with cmaf: true
 
   try {
     await publisher.connectButton.click()
-    await expect(publisher.connectionStatus).toContainText('Connected:')
+    await expect(publisher.connectionStatus).toContainText('接続しました:')
     await publisher.getUserMediaButton.click()
-    await expect(publisher.captureStatus).toContainText('Media ready')
+    await expect(publisher.captureStatus).toContainText('メディア準備完了')
     await publisher.sendButton.click()
-    await expect(publisher.sendStatus).toContainText(`Publishing started: ${mediaE2EConfig.namespace}`)
+    await expect(publisher.sendStatus).toContainText(`Publish を開始しました: ${mediaE2EConfig.namespace}`)
 
     // Act: only the CMAF sibling is subscribed, so the video is encoded for it alone
     await subscriber.connectButton.click()
-    await expect(subscriber.connectionStatus).toContainText('Connected:')
+    await expect(subscriber.connectionStatus).toContainText('接続しました:')
     await subscriber.trackSubscribeButton.click()
 
     // Assert: the MSE video on screen advances

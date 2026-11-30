@@ -93,7 +93,7 @@ export function ControlBar(props: ControlBarProps) {
           </BarButton>
         </DeviceToggle>
         <BarButton
-          label={props.screenShareEnabled ? 'Stop screen share' : 'Start screen share'}
+          label={props.screenShareEnabled ? '画面共有を停止' : '画面共有を開始'}
           testId="screen-share-button"
           active={props.screenShareEnabled}
           disabled={props.cameraBusy}
@@ -108,7 +108,7 @@ export function ControlBar(props: ControlBarProps) {
           className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full bg-red-600 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700"
         >
           <PhoneOff className="h-5 w-5" />
-          Leave
+          退出
         </button>
       </div>
       <div className="flex items-center gap-2">
@@ -199,7 +199,7 @@ function DeviceToggle({
             }}
           >
             <Settings2 className="h-4 w-4" />
-            Settings
+            設定
           </MenuItem>
         </MenuPanel>
       )}
@@ -258,7 +258,7 @@ function ReplaySection({ recording, onChoose }: { recording: RoomRecordingContro
             window.open(latest.url, '_blank', 'noopener,noreferrer')
           }}
         >
-          Open latest recording
+          最新の録画を開く
         </MenuItem>
       ) : (
         <MenuNote>録画はまだありません</MenuNote>
@@ -283,7 +283,7 @@ function RecordSection({ recording, onChoose }: { recording: RoomRecordingContro
           }}
         >
           <CircleStop className="h-4 w-4 text-danger" />
-          {pending ?? 'Stop recording'}
+          {pending ?? '録画を停止'}
         </MenuItem>
       ) : (
         RECORDING_CHOICES.map(({ id, layout, composite, label, format }) => (
@@ -323,7 +323,7 @@ function TranscriptionSection({ captions, onChoose }: { captions: CaptionsContro
     : ASR_CHOICES.map(({ asr, label }) => ({ id: asr, label, onClick: () => captions.start(asr) }))
   return (
     <>
-      <MenuHeading>STT</MenuHeading>
+      <MenuHeading>文字起こし</MenuHeading>
       {items.map(({ id, label, checked, onClick }) => (
         <MenuItem
           key={id}

@@ -99,11 +99,11 @@ async function watchStream(): Promise<void> {
     await stopStream()
     const url = element<HTMLInputElement>('url').value.trim()
     session = await MoqSession.connect(url, connectOptions())
-    setStatus('connection-status', `Connected: ${url}`, 'ok')
+    setStatus('connection-status', `接続しました: ${url}`, 'ok')
     appendLog('info', `connected to ${url}`)
     await player.start(session, trackNamespace())
   } catch (error) {
-    setStatus('connection-status', `Failed: ${getErrorMessage(error)}`, 'error')
+    setStatus('connection-status', `接続に失敗しました: ${getErrorMessage(error)}`, 'error')
     appendLog('error', getErrorMessage(error))
   }
 }
@@ -114,16 +114,16 @@ async function stopStream(): Promise<void> {
   await player.stop()
   session?.close()
   session = undefined
-  setStatus('connection-status', 'Not connected', 'idle')
+  setStatus('connection-status', '未接続', 'idle')
 }
 
 async function publishMp4(): Promise<void> {
   const file = element<HTMLInputElement>('mp4-file').files?.[0]
   if (!file) {
-    setStatus('publish-status', 'Choose an MP4 file first', 'error')
+    setStatus('publish-status', 'MP4 ファイルを選択してください', 'error')
     return
   }
-  setStatus('publish-status', `Opening ${file.name}`, 'idle')
+  setStatus('publish-status', `${file.name} を開いています`, 'idle')
   try {
     await mp4Publisher.start({
       file,
@@ -132,7 +132,7 @@ async function publishMp4(): Promise<void> {
       loop: element<HTMLInputElement>('mp4-loop').checked
     })
   } catch (error) {
-    setStatus('publish-status', `Publish failed: ${getErrorMessage(error)}`, 'error')
+    setStatus('publish-status', `Publish に失敗しました: ${getErrorMessage(error)}`, 'error')
     appendLog('error', `publish: ${getErrorMessage(error)}`)
   }
 }
@@ -174,7 +174,7 @@ function renderPublishStreams(state: LivePlayerState): void {
   )
   element<HTMLSpanElement>('publish-stream-stats').textContent = records.length
     ? `${summarizeStreams(records, [], now)} · ${Math.round(streamKbps(records, streamWindowSeconds, now))} kbps`
-    : 'no subscriber yet'
+    : '購読者はまだいません'
 }
 
 function renderStreams(): void {

@@ -169,7 +169,7 @@ async function resolveAccess(): Promise<Access> {
     }
   } catch (error) {
     console.warn('[access] temporary token unavailable', error)
-    return unavailable('一時トークンを取得できません。再読み込みか Public に切替えてください')
+    return unavailable('一時トークンを取得できません。再読み込みか公開モードに切替えてください')
   }
   return joinTemporaryApp(token)
 }

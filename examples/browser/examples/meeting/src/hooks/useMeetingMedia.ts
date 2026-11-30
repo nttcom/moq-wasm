@@ -134,9 +134,9 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       onPublishError: (message) => setNotice(message),
       onMicrophoneSwitched: (track) => {
         setSelectedAudioDeviceId(track.getSettings().deviceId ?? null)
-        setNotice(`Microphone: ${track.label}`)
+        setNotice(`マイク: ${track.label}`)
       },
-      onMicrophoneLost: () => setNotice('Microphone unavailable')
+      onMicrophoneLost: () => setNotice('マイクを使用できません')
     })
     const dominantSpeaker = new DominantSpeaker()
     players.setHandlers({

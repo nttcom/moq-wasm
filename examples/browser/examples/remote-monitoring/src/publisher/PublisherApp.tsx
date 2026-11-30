@@ -76,7 +76,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
       if (videoRef.current) videoRef.current.srcObject = stream
       setStatus('live')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Start failed')
+      setError(e instanceof Error ? e.message : '配信を開始できませんでした')
       session.disconnect()
       sessionRef.current = null
       setStatus('error')
@@ -146,7 +146,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-muted">Location</Label>
+              <Label className="text-xs text-muted">ロケーション</Label>
               <Input
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
@@ -223,7 +223,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
             </span>
           </div>
           <div className="flex gap-3 text-xs text-muted">
-            <span>Source:</span>
+            <span>映像ソース:</span>
             <span className="text-muted">
               {SOURCE_LABELS[sourceType]}
               {sourceType === 'file' ? ` — ${fileUrl}` : ''}

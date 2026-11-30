@@ -23,7 +23,7 @@ function formatTrackLabel(kind: MediaKind, track: MediaCatalogTrack): string {
 }
 
 function placeholderOption(kind: MediaKind): HTMLOptionElement {
-  const option = new Option(`Catalog ${kind} tracks are not loaded yet`, '', true, true)
+  const option = new Option(`catalog の ${kind} トラックは未取得です`, '', true, true)
   option.disabled = true
   return option
 }
@@ -65,8 +65,8 @@ export function setUpCatalogPicker(
     setStatusText(
       STATUS_ID,
       pick.video.tracks.length || pick.audio.tracks.length
-        ? `Catalog loaded: video=${pick.video.tracks.length}, audio=${pick.audio.tracks.length}`
-        : 'Catalog not loaded yet'
+        ? `catalog を取得しました: video=${pick.video.tracks.length}, audio=${pick.audio.tracks.length}`
+        : 'catalog は未取得です'
     )
   }
 
@@ -86,14 +86,14 @@ export function setUpCatalogPicker(
     const catalogTrackName = form['catalog-track-name'].value.trim()
     const connected = session()
     if (!connected) {
-      setStatusText(STATUS_ID, 'Connect first')
+      setStatusText(STATUS_ID, '先に接続してください')
       return
     }
     if (!catalogTrackName) {
-      setStatusText(STATUS_ID, 'Catalog track is required')
+      setStatusText(STATUS_ID, 'catalog トラックを入力してください')
       return
     }
-    setStatusText(STATUS_ID, `Catalog subscribe requested: ${catalogTrackName}`)
+    setStatusText(STATUS_ID, `catalog を Subscribe しました: ${catalogTrackName}`)
     // The publisher sends its catalog when it changes and every 30 s, so a
     // SUBSCRIBE alone would wait for the next one; the joining FETCH brings
     // the current one.
@@ -101,7 +101,7 @@ export function setUpCatalogPicker(
     void catalogs.done.then((done) => {
       if (done) {
         reset()
-        setStatusText(STATUS_ID, 'Publisher ended the catalog track')
+        setStatusText(STATUS_ID, 'Publisher が catalog トラックを終了しました')
       }
     })
     for await (const { objectPayload } of latestObjects(catalogs)) {
@@ -112,7 +112,7 @@ export function setUpCatalogPicker(
         render()
       } catch (error) {
         console.error('[CatalogPicker] failed to parse catalog', error)
-        setStatusText(STATUS_ID, 'Catalog parse failed')
+        setStatusText(STATUS_ID, 'catalog を解析できませんでした')
       }
     }
   })

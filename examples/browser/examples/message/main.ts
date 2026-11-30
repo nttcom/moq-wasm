@@ -61,9 +61,9 @@ function published(): TrackWriter {
 async function send(label: string, request: () => Promise<unknown>): Promise<void> {
   try {
     await request()
-    setSendStatus(`Sent ${label}`)
+    setSendStatus(`${label} を送信しました`)
   } catch (error) {
-    setSendStatus(`Failed ${label}: ${getErrorMessage(error)}`)
+    setSendStatus(`${label} に失敗しました: ${getErrorMessage(error)}`)
   }
 }
 
@@ -113,16 +113,16 @@ onClick('connectBtn', async () => {
         reset()
       }
     })
-    setSendStatus('Connected')
+    setSendStatus('接続しました')
   } catch (error) {
-    setSendStatus(`Failed to connect: ${getErrorMessage(error)}`)
+    setSendStatus(`接続に失敗しました: ${getErrorMessage(error)}`)
   }
 })
 
 onClick('closeBtn', () => {
   session?.close()
   reset()
-  setSendStatus('Closed')
+  setSendStatus('切断しました')
 })
 
 onClick('announceBtn', () =>
@@ -165,9 +165,9 @@ onClick('publishTrackBtn', async () => {
       retentionMs: Number(value('publish-retention')),
       publish: checked('publish-publish')
     })
-    setSendStatus(`Published ${trackNamespace.join('/')}/${track}`)
+    setSendStatus(`publishTrack しました: ${trackNamespace.join('/')}/${track}`)
   } catch (error) {
-    setSendStatus(`Failed publishTrack: ${getErrorMessage(error)}`)
+    setSendStatus(`publishTrack に失敗しました: ${getErrorMessage(error)}`)
   }
 })
 
