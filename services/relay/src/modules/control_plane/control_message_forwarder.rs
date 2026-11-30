@@ -276,6 +276,9 @@ impl ControlMessageForwarder {
             filter_type: FilterType::LargestObject,
             new_group_request,
             delivery_timeout: None,
+            // The relay holds the downstream SUBSCRIBE itself (draft-18
+            // §10.2.6), so its upstream one asks for no hold.
+            rendezvous_timeout: None,
         };
         tracing::debug!("forwarding SUBSCRIBE");
         subscriber

@@ -1247,6 +1247,7 @@ mod tests {
             filter_type: FilterType::LargestObject,
             authorization_tokens: vec![],
             delivery_timeout: None,
+            rendezvous_timeout: None,
             trace_context: None,
             new_group_request: None,
         }

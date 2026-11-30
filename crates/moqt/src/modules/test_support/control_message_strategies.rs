@@ -144,7 +144,8 @@ fn trace_context() -> impl Strategy<Value = Option<TraceContext>> {
 }
 
 prop_compose! {
-    /// Draft-14 has no NEW_GROUP_REQUEST, so `new_group_request` is `None`.
+    /// Draft-14 has no NEW_GROUP_REQUEST or RENDEZVOUS_TIMEOUT, so both are
+    /// `None`.
     pub(crate) fn subscribe()(
         request_id in varint(),
         track_namespace in track_namespace(),
@@ -167,6 +168,7 @@ prop_compose! {
             filter_type,
             authorization_tokens,
             delivery_timeout,
+            rendezvous_timeout: None,
             new_group_request: None,
             trace_context,
         }
@@ -275,6 +277,7 @@ prop_compose! {
         filter_type in draft18_filter_type(),
         authorization_tokens in authorization_tokens(draft18_integer),
         delivery_timeout in option::of(vi64()),
+        rendezvous_timeout in option::of(vi64()),
         new_group_request in option::of(vi64()),
         trace_context in trace_context(),
     ) -> Subscribe {
@@ -288,6 +291,7 @@ prop_compose! {
             filter_type,
             authorization_tokens,
             delivery_timeout,
+            rendezvous_timeout,
             new_group_request,
             trace_context,
         }
@@ -614,6 +618,7 @@ prop_compose! {
         filter_type in cross_draft_filter_type(),
         authorization_tokens in authorization_tokens(cross_draft_integer),
         delivery_timeout in option::of(cross_draft_integer()),
+        rendezvous_timeout in option::of(cross_draft_integer()),
         new_group_request in option::of(cross_draft_integer()),
         trace_context in trace_context(),
     ) -> Subscribe {
@@ -627,6 +632,7 @@ prop_compose! {
             filter_type,
             authorization_tokens,
             delivery_timeout,
+            rendezvous_timeout,
             new_group_request,
             trace_context,
         }

@@ -123,6 +123,7 @@ impl Session {
                     forward: forward.unwrap_or(true),
                     priority: delivery.priority,
                     delivery_timeout: delivery.delivery_timeout,
+                    rendezvous_timeout: None,
                     group_order: delivery.group_order,
                 };
                 let subscription = self

@@ -5,6 +5,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use crate::{
     SubscriberInitiatedSubscription, Subscription, TrackProperties,
@@ -44,6 +45,8 @@ pub struct SubscribeHandler {
     /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2,
     /// draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
     pub delivery_timeout: Option<u64>,
+    /// The SUBSCRIBE's RENDEZVOUS_TIMEOUT in milliseconds (draft-18 §10.2.6).
+    pub(crate) rendezvous_timeout: Option<u64>,
     /// Sent in the SUBSCRIBE_OK.
     pub track_properties: TrackProperties,
     trace_context: Option<TraceContext>,
@@ -83,6 +86,13 @@ impl SubscribeHandler {
     /// The TRACE_CONTEXT the request carried, if the peer sent a valid one.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
+    }
+
+    /// The SUBSCRIBE's RENDEZVOUS_TIMEOUT (draft-18 §10.2.6), which asks a
+    /// relay to hold the subscription for a publisher to appear. `None` when
+    /// the subscriber sent none, always so on draft-14; absent means 0.
+    pub fn rendezvous_timeout(&self) -> Option<Duration> {
+        self.rendezvous_timeout.map(Duration::from_millis)
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
@@ -126,6 +136,7 @@ impl SubscribeHandler {
             filter_type: subscribe_message.filter_type,
             new_group_request: subscribe_message.new_group_request,
             delivery_timeout: subscribe_message.delivery_timeout,
+            rendezvous_timeout: subscribe_message.rendezvous_timeout,
             track_properties: TrackProperties::default(),
             trace_context: subscribe_message.trace_context,
         }
@@ -453,6 +464,43 @@ mod tests {
             // Assert
             assert_eq!(handler.track_namespace_tuple, vec!["a", "b", "c"]);
             assert_eq!(handler.track_namespace, "a/b/c");
+            request.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn exposes_the_rendezvous_timeout_received() {
+        for (version, expected) in [
+            (
+                Version::Draft18,
+                Some(std::time::Duration::from_millis(500)),
+            ),
+            (Version::Draft14, None),
+        ] {
+            // Arrange
+            let (client, server) =
+                connected_sessions("subscribe-handler-rendezvous-timeout", version).await;
+            let request = tokio::spawn(async move {
+                client
+                    .subscriber()
+                    .subscribe(
+                        "ns".to_string(),
+                        "track".to_string(),
+                        SubscribeOption {
+                            rendezvous_timeout: Some(500),
+                            ..SubscribeOption::default()
+                        },
+                    )
+                    .await
+            });
+
+            // Act
+            let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                panic!("expected SUBSCRIBE from the client");
+            };
+
+            // Assert: §10.2.6, absent on draft-14
+            assert_eq!(handler.rendezvous_timeout(), expected);
             request.abort();
         }
     }

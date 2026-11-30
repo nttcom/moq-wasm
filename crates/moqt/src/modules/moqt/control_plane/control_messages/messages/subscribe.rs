@@ -25,6 +25,10 @@ pub struct Subscribe {
     pub filter_type: FilterType,
     pub authorization_tokens: Vec<AuthorizationToken>,
     pub delivery_timeout: Option<u64>,
+    /// RENDEZVOUS_TIMEOUT (draft-18 §10.2.6) in milliseconds: how long the
+    /// subscriber is willing to wait for a publisher to appear. Draft-14 has
+    /// no such parameter and sends none.
+    pub rendezvous_timeout: Option<u64>,
     /// NEW_GROUP_REQUEST (draft-18 §10.2.13): the largest Group ID the
     /// subscriber knows plus 1, 0 when it knows none. Draft-14 has no such
     /// parameter and sends none.
@@ -60,6 +64,7 @@ impl Subscribe {
             filter_type,
             authorization_tokens,
             delivery_timeout,
+            rendezvous_timeout: None,
             new_group_request: None,
             trace_context,
         })
@@ -128,6 +133,7 @@ mod tests {
                 filter_type,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -178,6 +184,7 @@ mod tests {
                 filter_type,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -231,6 +238,7 @@ mod tests {
                 filter_type,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -299,6 +307,7 @@ mod tests {
                 filter_type,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -353,6 +362,7 @@ mod tests {
                 filter_type,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -416,6 +426,7 @@ mod tests {
                 filter_type,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -437,6 +448,7 @@ mod tests {
                     token_value: Bytes::from_static(b"secret"),
                 }],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
             };
@@ -461,6 +473,7 @@ mod tests {
                 filter_type: FilterType::LargestObject,
                 authorization_tokens: vec![],
                 delivery_timeout: None,
+                rendezvous_timeout: None,
                 trace_context: TraceContext::parse(TEST_TRACEPARENT.as_bytes()),
                 new_group_request: None,
             };
