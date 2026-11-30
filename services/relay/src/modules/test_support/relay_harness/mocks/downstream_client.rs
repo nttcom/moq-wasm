@@ -143,7 +143,7 @@ struct MockStreamSenderFactory {
 #[async_trait::async_trait]
 impl StreamSenderFactory for MockStreamSenderFactory {
     async fn next(
-        &mut self,
+        &self,
         priority: moqt::object::StreamPriority,
     ) -> anyhow::Result<Box<dyn DataSender>> {
         self.priorities
