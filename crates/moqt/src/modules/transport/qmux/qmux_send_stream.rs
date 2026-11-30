@@ -214,6 +214,11 @@ impl TransportSendStream for QmuxSendStream {
         }
         polled
     }
+
+    fn is_stopped(&mut self) -> bool {
+        let state = self.quota.state.lock().expect("send quota lock");
+        self.ended || state.stopped.is_some() || state.connection_lost
+    }
 }
 
 /// A stream dropped before `close` or `reset` is reset with code 0, so the

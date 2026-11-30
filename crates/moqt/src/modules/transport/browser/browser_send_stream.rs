@@ -2,7 +2,7 @@ use std::{
     future::Future,
     pin::Pin,
     rc::Rc,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use async_trait::async_trait;
@@ -25,6 +25,10 @@ pub struct BrowserSendStream {
     /// `writer.closed` while `poll_stopped` waits on it; a STOP_SENDING
     /// rejects it with its code.
     closed: Option<JsFuture>,
+    /// A second `writer.closed` for `is_stopped`, kept apart from `closed` so
+    /// a check leaves the waker `poll_stopped` registered; `None` once
+    /// settled.
+    closed_check: Option<JsFuture>,
     stats: Rc<BrowserStats>,
     ended: bool,
 }
@@ -35,10 +39,12 @@ impl BrowserSendStream {
         stats: Rc<BrowserStats>,
     ) -> anyhow::Result<Self> {
         let writer = stream.get_writer().map_err(js_error)?;
+        let closed_check = Some(JsFuture::from(writer.closed()));
         Ok(Self {
             stream,
             writer,
             closed: None,
+            closed_check,
             stats,
             ended: false,
         })
@@ -100,6 +106,19 @@ impl TransportSendStream for BrowserSendStream {
             self.closed = None;
         }
         polled.map(|closed| closed.err().and_then(|error| stream_error_code(&error)))
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        let Some(closed) = self.closed_check.as_mut() else {
+            return true;
+        };
+        let settled = Pin::new(closed)
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready();
+        if settled {
+            self.closed_check = None;
+        }
+        settled
     }
 }
 

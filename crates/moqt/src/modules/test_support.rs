@@ -684,6 +684,10 @@ impl TransportSendStream for StallingSendStream {
     fn poll_stopped(&mut self, _cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<u64>> {
         std::task::Poll::Pending
     }
+
+    fn is_stopped(&mut self) -> bool {
+        false
+    }
 }
 
 pub(crate) async fn within<F: Future>(future: F) -> F::Output {

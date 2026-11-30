@@ -1,4 +1,7 @@
-use std::task::{Context, Poll};
+use std::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
 
 use async_trait::async_trait;
 use bytes::BytesMut;
@@ -64,6 +67,13 @@ impl TransportSendStream for WtSendStream {
             Err(web_transport_quinn::WriteError::InvalidStopped(code)) => Some(code.into_inner()),
             Ok(()) | Err(_) => None,
         })
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        let stopped = std::pin::pin!(self.send_stream.stopped());
+        stopped
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
     }
 }
 
