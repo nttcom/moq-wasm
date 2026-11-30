@@ -24,6 +24,7 @@ pub use moqt::publish::TrackDemand;
 pub use msf::{
     CatalogParseError, KnownPackaging, KnownTrackRole, Packaging, Track as CatalogTrack, TrackRole,
 };
+pub use noise_suppressor::NoiseSuppressor;
 pub use remote_broadcast::{
     Catalogs, EventTimelineOptions, FollowOptions, FollowedTrack, RemoteBroadcast,
     RemoteEventTimeline,

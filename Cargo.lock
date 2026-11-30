@@ -2499,6 +2499,7 @@ dependencies = [
  "mediapack",
  "moqt",
  "msf",
+ "noise-suppressor",
  "reqwest",
  "robotics",
  "serde_json",
