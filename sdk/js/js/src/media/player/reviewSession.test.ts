@@ -9,8 +9,14 @@ import {
   reviewWindowBytes
 } from './reviewSession'
 import { FakeSession, receivedObject } from './testing/fakeSession'
-import { followingVideoTimeline, groupStartMicros, timelineObject, vodTracks } from './testing/mediaTimelineFixtures'
-import type { SeekTimeline } from './seekTimeline'
+import {
+  followingVideoTimeline,
+  groupStartMicros,
+  timeline as mediaTimeline,
+  timelineObject,
+  vodTracks
+} from './testing/mediaTimelineFixtures'
+import { SeekTimeline } from './seekTimeline'
 import { TrackSubscriptions } from './trackSubscriptions'
 
 const FIRST_GROUP = 100
@@ -41,7 +47,7 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
     windowStarted: () => {},
     paused: () => paused,
     fastForwardDrained: () => false,
-    observeLiveVideoGroup: () => {},
+    observeLiveGroup: () => {},
     resumeLiveForward: () => {},
     goLive: () => {},
     seek: (captureMicros) => seeks.push(captureMicros),
@@ -72,6 +78,16 @@ function vodTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
     timeline.applyCatalogTracks(tracks)
   }
   timeline.replaceMediaTimeline(timelineObject(FIRST_GROUP, LAST_GROUP), 'video')
+  return timeline
+}
+
+function audioOnlyTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
+  const timeline = new SeekTimeline()
+  timeline.followMediaTimeline(mediaTimeline('audio_timeline', ['audio']))
+  if (tracks.length > 0) {
+    timeline.applyCatalogTracks(tracks)
+  }
+  timeline.replaceMediaTimeline(timelineObject(FIRST_GROUP, LAST_GROUP), 'audio')
   return timeline
 }
 
@@ -209,4 +225,39 @@ test('a live review of a group it finds nothing of forgets that group alone and 
   await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
   expect(timeline.groups.resolveSeekTarget(0)?.groupId).toBe(BigInt(FIRST_GROUP))
+})
+
+test('a review of a broadcast without video plays its sound window by window to the end', async () => {
+  // Arrange
+  const session = new FakeSession(undefined, [], { audio: vodObjects().audio })
+  const tracks = vodTracks(20_000).filter(({ name }) => name === 'audio')
+  const { host, played, windows, ended } = recordingHost(tracks)
+  const review = reviewOf(FIRST_GROUP, session, audioOnlyTimeline(tracks), host, groupStore())
+
+  // Act
+  review.start()
+  const throughMicros = await ended
+
+  // Assert
+  expect(played).toEqual([100n, 101n, 106n])
+  expect(windows.map(({ frames }) => frames.length)).toEqual([0, 0, 0])
+  expect(windows[1].audio.map(({ groupId }) => groupId)).toEqual([101n, 102n, 103n, 104n, 105n])
+  expect(session.fetches).toEqual(['audio 100-100', 'audio 101-105', 'audio 106-109'])
+  expect(throughMicros).toBe(groupStartMicros(FIRST_GROUP, LAST_GROUP))
+})
+
+test('a live review without video of a group it finds no sound of forgets that group and resumes after it', async () => {
+  // Arrange: group 105 has no sound
+  const session = new FakeSession(undefined, [], { audio: vodObjects([], [105]).audio })
+  const timeline = audioOnlyTimeline()
+  const tracks = vodTracks(undefined).filter(({ name }) => name === 'audio')
+  const { host, seeks } = recordingHost(tracks)
+  const review = reviewOf(105, session, timeline, host, groupStore())
+
+  // Act
+  review.start()
+
+  // Assert
+  await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
+  expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
 })
