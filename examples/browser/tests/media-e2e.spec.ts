@@ -85,6 +85,22 @@ async function expectScreenShareToJoinAndLeaveTheCatalog(
   await expect(subscriber.catalogStatus).toContainText('video=2')
 }
 
+async function expectNoiseSuppressionToSwitchWhilePlaying(
+  publisher: PublisherPageModel,
+  subscriber: SubscriberPageModel
+): Promise<void> {
+  // Act
+  await publisher.noiseSuppressionCheckbox.check()
+  // Assert
+  await expect(publisher.sendStatus).toHaveText('ノイズ抑制（RNNoise）をオンにしました')
+  await expectSubscriberPlayback(subscriber)
+
+  // Act
+  await publisher.noiseSuppressionCheckbox.uncheck()
+  // Assert
+  await expect(publisher.sendStatus).toHaveText('ノイズ抑制をオフにしました')
+}
+
 async function expectSubscriberPlayback(subscriber: SubscriberPageModel): Promise<void> {
   // Assert
   await expect(subscriber.receiveStatus).toHaveText(/受信した映像 Object: [1-9]/)
@@ -120,6 +136,7 @@ test('publisher streams video to subscriber over local MoQT server', async ({ br
     await expect(session.publisher.encodeStatus).toHaveText(/camera 0 kbps \/ low [1-9]\d* kbps/)
 
     // Act / Assert
+    await expectNoiseSuppressionToSwitchWhilePlaying(session.publisher, session.subscriber)
     await expectVideoMuteToLeaveAndRejoinTheCatalog(session.publisher, session.subscriber)
     await expectScreenShareToJoinAndLeaveTheCatalog(session.publisher, session.subscriber)
   } finally {

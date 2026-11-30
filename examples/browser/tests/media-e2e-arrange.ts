@@ -75,6 +75,7 @@ function createPublisherPageModel(page: Page) {
     sendButton: page.getByTestId('publisher-send-button'),
     muteVideoButton: page.getByTestId('publisher-mute-video-button'),
     shareScreenButton: page.getByTestId('publisher-share-screen-button'),
+    noiseSuppressionCheckbox: page.getByTestId('publisher-noise-suppression-checkbox'),
     closeButton: page.getByTestId('publisher-close-button'),
     sendStatus: page.getByTestId('publisher-send-status'),
     encodeStatus: page.getByTestId('publisher-encode-status')
