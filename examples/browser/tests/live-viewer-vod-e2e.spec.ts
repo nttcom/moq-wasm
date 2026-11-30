@@ -7,6 +7,7 @@ import {
   elapsedAtPosition,
   parseClock
 } from './live-viewer-e2e-arrange'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 /// Long enough to span several review windows of 4 groups.
 const RECORDED_SECONDS = 20
@@ -31,9 +32,9 @@ test('live viewer plays a recorder replay as VOD, through FETCH alone, to its en
     await viewer.watchButton.click()
 
     // Assert: playback starts, with its sound, and there is no live edge to return to
-    await expect(viewer.playbackStatus).toContainText('Playing', { timeout: 30_000 })
+    await expectPlayerStatus(viewer.playbackStatus, 'playing', {}, { timeout: 30_000 })
     await expect(viewer.liveButton).toBeHidden()
-    await expect(viewer.rewindStatus).toContainText(/^VOD · A\/V [+-]\d+ ms/, { timeout: 20_000 })
+    await expectPlayerStatus(viewer.rewindStatus, 'vod', { 'sync-offset-ms': /\d/ }, { timeout: 20_000 })
     await expect
       .poll(async () => viewer.reviewCanvas.evaluate((element) => (element as HTMLCanvasElement).width))
       .toBeGreaterThan(0)
@@ -61,7 +62,7 @@ test('live viewer plays a recorder replay as VOD, through FETCH alone, to its en
     await viewer.playPauseButton.click()
 
     // Assert: playing again starts over
-    await expect(viewer.playbackStatus).toContainText('Playing')
+    await expectPlayerStatus(viewer.playbackStatus, 'playing')
     await expect(viewer.playPauseButton).toHaveAttribute('aria-pressed', 'false')
     expect(elapsedAtPosition(await viewer.seekElapsed.innerText())).toBeLessThan(startedAt + 5)
   } finally {

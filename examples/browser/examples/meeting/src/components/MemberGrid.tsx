@@ -15,7 +15,8 @@ import { AUTO_TRACK_SELECTION, type CatalogSubscribeRole } from '../types/catalo
 import type { RemoteStatsSample } from '../types/stats'
 import { MeetingStats, RemoteMemberStatsCharts } from './StatsCharts'
 import type { RemoteMemberView, RemoteSourceView, RemoteVideoSource } from '../media/remotePlayers'
-import { type MediaCatalogTrack, formatLiveStats } from 'moq-wasm/media'
+import type { MediaCatalogTrack } from 'moq-wasm/media'
+import { formatLiveStats, liveStatsData } from '../../../../utils/playerStatus'
 import {
   VIDEO_HARDWARE_ACCELERATION_OPTIONS,
   VIDEO_RESOLUTION_OPTIONS,
@@ -168,7 +169,7 @@ export function MemberGrid({
         speaking={speakingMemberIds.has(member.id)}
         caption={captions?.captions.get(member.name)}
         footer={
-          <span data-testid={`member-stats-${member.name}`}>
+          <span data-testid={`member-stats-${member.name}`} {...liveStatsData(stats)}>
             {stats ? formatLiveStats(stats) : t('メディア待機中', 'Awaiting media')}
           </span>
         }

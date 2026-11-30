@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { LIVE_VIEWER_PATH } from '../playwright.helpers'
+import { expectPlayerStatus } from './player-status-e2e-arrange'
 
 const moqtUrl = process.env.MEDIA_E2E_MOQT_URL ?? 'https://127.0.0.1:4433'
 const namespace = process.env.LIVE_VIEWER_E2E_NAMESPACE ?? 'anon/live/e2e'
@@ -79,7 +80,7 @@ test('every sample the bridge publishes while the viewer watches reaches it', as
   try {
     // Act
     await page.getByTestId('live-viewer-watch-button').click()
-    await expect(page.getByTestId('live-viewer-playback-status')).toContainText('Playing', { timeout: 30_000 })
+    await expectPlayerStatus(page.getByTestId('live-viewer-playback-status'), 'playing', {}, { timeout: 30_000 })
     await page.waitForTimeout(watchSeconds * 1000)
     const received = await page.evaluate(() => (window as any).__delivery as Received[])
     const published = parseBridgeLog(readFileSync(bridgeLog!, 'utf8'))
