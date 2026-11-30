@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 use tracing::{Instrument, Span};
@@ -10,9 +10,9 @@ use crate::logging::{link_span, relay_hostname};
 use crate::modules::{
     data_plane::{
         cache::{cached_object::CacheStamp, track_cache::TrackCache},
-        ingress::track_reader::read_track,
+        ingress::track_reader::{TrackReadExit, read_track},
     },
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey},
     session::{
         session_event::SessionEvent, subscriber::Subscriber, subscription::UpstreamSubscription,
     },
@@ -40,11 +40,22 @@ pub(crate) struct IngestStart {
     pub(crate) publisher_session_span: Span,
 }
 
+/// The PUBLISH_DONE that ended an upstream subscription.
+#[derive(Debug)]
+pub(crate) struct UpstreamEnd {
+    pub(crate) reason: PublishDoneReason,
+    /// Data streams the publisher opened for the subscription; 2^62-1 when
+    /// it cannot tell (draft-18 §10.11).
+    pub(crate) stream_count: u64,
+}
+
 /// The ingest of one publisher's track: waits for the publisher's data
 /// receiver, then reads every subgroup stream or datagram into the track's
 /// cache. Dropping it stops the readers.
 pub(crate) struct IngestTask {
     publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
+    /// `None` once the subscription's PUBLISH_DONE was handed over.
+    end_sender: Option<oneshot::Sender<UpstreamEnd>>,
     _stop_sender: watch::Sender<bool>,
     _join_handle: JoinHandle<()>,
 }
@@ -54,6 +65,7 @@ impl IngestTask {
     /// request span open until the track ends.
     pub(crate) fn run(start: IngestStart, request_span: &Span) -> Self {
         let (stop_sender, stop_receiver) = watch::channel(false);
+        let (end_sender, end_receiver) = oneshot::channel();
         // The ingest outlives the request that starts it, so its span roots
         // its own trace, linked to the request and to the publisher session.
         let span = tracing::info_span!(
@@ -68,11 +80,25 @@ impl IngestTask {
         link_span(&span, request_span);
         link_span(&span, &start.publisher_session_span);
         let publisher_mailbox_sender = start.publisher_mailbox_sender.clone();
-        let join_handle = tokio::spawn(Self::ingest(start, stop_receiver).instrument(span));
+        let join_handle =
+            tokio::spawn(Self::ingest(start, stop_receiver, end_receiver).instrument(span));
         Self {
             publisher_mailbox_sender,
+            end_sender: Some(end_sender),
             _stop_sender: stop_sender,
             _join_handle: join_handle,
+        }
+    }
+
+    /// Hands the subscription's PUBLISH_DONE to the ingest, which reads the
+    /// streams still inbound and then sends `UpstreamSubscriptionDrained` to
+    /// the publisher's mailbox. Returns `end` when the ingest has already
+    /// finished, so nothing is left to read.
+    pub(crate) fn end_upstream(&mut self, end: UpstreamEnd) -> Result<(), UpstreamEnd> {
+        match self.end_sender.take() {
+            Some(end_sender) => end_sender.send(end),
+            // A repeated PUBLISH_DONE: the first one's drain goes on.
+            None => Ok(()),
         }
     }
 
@@ -80,7 +106,11 @@ impl IngestTask {
         let _ = self.publisher_mailbox_sender.send(event);
     }
 
-    async fn ingest(start: IngestStart, mut stop_receiver: watch::Receiver<bool>) {
+    async fn ingest(
+        start: IngestStart,
+        mut stop_receiver: watch::Receiver<bool>,
+        mut end_receiver: oneshot::Receiver<UpstreamEnd>,
+    ) {
         let IngestStart {
             track_key,
             subscriber_session_id,
@@ -98,10 +128,23 @@ impl IngestTask {
             publisher_session_id,
             subscription.as_moqt().track_properties().clone(),
         );
+        let request_id = subscription.request_id();
+        let drained = |end: Option<UpstreamEnd>| {
+            if let Some(end) = end {
+                let _ = publisher_mailbox_sender.send(SessionEvent::UpstreamSubscriptionDrained {
+                    request_id,
+                    reason: end.reason,
+                });
+            }
+        };
         tracing::debug!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "creating upstream data receiver");
         let receiver = tokio::select! {
             _ = stop_receiver.changed() => {
                 tracing::debug!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "upstream ingress stopped before it started");
+                return;
+            }
+            end = &mut end_receiver => {
+                drained(end.ok());
                 return;
             }
             receiver = subscriber.create_data_receiver(&subscription) => receiver,
@@ -110,6 +153,8 @@ impl IngestTask {
             Ok(receiver) => receiver,
             Err(error) => {
                 tracing::warn!(%error, track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, "failed to start upstream ingress");
+                end_receiver.close();
+                drained(end_receiver.try_recv().ok());
                 return;
             }
         };
@@ -117,7 +162,7 @@ impl IngestTask {
         let ingest = TrackIngest {
             track_key: track_key.clone(),
             cache: cache.clone(),
-            publisher_mailbox_sender,
+            publisher_mailbox_sender: publisher_mailbox_sender.clone(),
             stop_receiver,
             stamp,
         };
@@ -131,10 +176,13 @@ impl IngestTask {
             track_name = %track_key.track_name,
         );
         link_span(&track_span, &Span::current());
-        read_track(ingest, receiver, track_span.clone())
+        let exit = read_track(ingest, receiver, track_span.clone(), end_receiver)
             .instrument(track_span)
             .await;
         tracing::info!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, relay_hostname = relay_hostname(), "track ingress stopped");
+        if let TrackReadExit::Finished(end) = exit {
+            drained(end);
+        }
     }
 }
 
@@ -178,6 +226,7 @@ impl IngestTask {
         let (stop_sender, _stop_receiver) = watch::channel(false);
         Self {
             publisher_mailbox_sender,
+            end_sender: Some(oneshot::channel().0),
             _stop_sender: stop_sender,
             _join_handle: tokio::spawn(async {}),
         }

@@ -38,6 +38,7 @@ use crate::modules::{
         upstream_forward::UpstreamForward,
         upstream_publish_done::UpstreamPublishDone,
     },
+    data_plane::ingress::ingest_task::UpstreamEnd,
     domain::session_id::SessionId,
     session::{
         Session, handler::track_status::TrackStatusHandler, moqt_session_event::MoqtSessionEvent,
@@ -215,6 +216,27 @@ impl SessionWorker {
                 .instrument(event_span)
                 .await;
                 self.release_joining_fetches(request_id).await;
+            }
+            SessionEvent::UpstreamSubscriptionDrained { request_id, reason } => {
+                let event_span = tracing::info_span!(
+                    parent: None,
+                    "relay.upstream_subscription_drained",
+                    session_id = %session_id,
+                    relay_hostname = relay_hostname(),
+                    request_id,
+                );
+                link_span(&event_span, &self.session_span);
+                UpstreamPublishDone
+                    .finish(
+                        session_id,
+                        request_id,
+                        reason,
+                        self.deps.local_pub_sub_directory.as_ref(),
+                        &self.deps.cache_store,
+                        self.deps.namespace_routes.as_ref(),
+                    )
+                    .instrument(event_span)
+                    .await;
             }
             SessionEvent::ProtocolViolationDetected { reason } => {
                 self.session_span.in_scope(|| {
@@ -447,13 +469,18 @@ impl SessionWorker {
                 }
             }
             MoqtSessionEvent::PublishDone {
-                request_id, reason, ..
+                request_id,
+                reason,
+                stream_count,
             } => {
                 UpstreamPublishDone
                     .handle(
                         session_id,
                         request_id,
-                        reason,
+                        UpstreamEnd {
+                            reason,
+                            stream_count,
+                        },
                         deps.local_pub_sub_directory.as_ref(),
                         &deps.cache_store,
                         deps.namespace_routes.as_ref(),

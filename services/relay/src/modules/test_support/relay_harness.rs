@@ -17,7 +17,11 @@ use crate::modules::{
             fetch_delivery::{EgressFetchRequest, FetchWait, deliver_fetch},
             runner::{Downstream, EgressRunner},
         },
-        ingress::{ingest_task::TrackIngest, stream_reader::read_stream, track_reader::read_track},
+        ingress::{
+            ingest_task::{TrackIngest, UpstreamEnd},
+            stream_reader::read_stream,
+            track_reader::{TrackReadExit, read_track},
+        },
     },
     domain::{
         delivery_control::DeliveryControl,
@@ -325,8 +329,29 @@ impl RelayHarness {
             self.ingest.clone(),
             receiver,
             tracing::Span::none(),
+            oneshot::channel().1,
         ));
         upstream
+    }
+
+    /// Ingests an upstream subscription whose PUBLISH_DONE goes through the
+    /// returned sender; the handle yields how the ingest ended.
+    pub(crate) fn start_ending_track_ingest(
+        &self,
+    ) -> (
+        UpstreamTrack,
+        oneshot::Sender<UpstreamEnd>,
+        tokio::task::JoinHandle<TrackReadExit>,
+    ) {
+        let (upstream, receiver) = UpstreamTrack::channel();
+        let (end_sender, end_receiver) = oneshot::channel();
+        let ingest = tokio::spawn(read_track(
+            self.ingest.clone(),
+            receiver,
+            tracing::Span::none(),
+            end_receiver,
+        ));
+        (upstream, end_sender, ingest)
     }
 
     pub(crate) async fn run_ingest(&self, upstream: FailingUpstream) {
@@ -336,6 +361,7 @@ impl RelayHarness {
                 self.ingest.clone(),
                 Box::new(upstream),
                 tracing::Span::none(),
+                oneshot::channel().1,
             ),
         )
         .await

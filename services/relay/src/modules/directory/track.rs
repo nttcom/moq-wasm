@@ -62,7 +62,7 @@ pub(crate) struct ProducerState {
 /// ingest; the UNSUBSCRIBE, when one is due, is sent by whoever removed it.
 pub(crate) struct Producer {
     pub(crate) state: ProducerState,
-    ingest: IngestTask,
+    pub(crate) ingest: IngestTask,
 }
 
 impl Producer {
