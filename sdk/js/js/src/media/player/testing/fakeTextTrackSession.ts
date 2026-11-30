@@ -34,13 +34,34 @@ export type FakeNamespaceWatch = {
 }
 
 /// A session whose SUBSCRIBEs stay open until the test ends them; while
-/// `absent`, the relay answers every SUBSCRIBE with TRACK_DOES_NOT_EXIST.
+/// `absent`, the relay answers every SUBSCRIBE with TRACK_DOES_NOT_EXIST, or,
+/// with `holdsForPublisher` and a `rendezvousTimeoutMs`, holds it until
+/// `appear` accepts it or `timeOutHeld` refuses it with TIMEOUT.
 /// Every SUBSCRIBE answers with `largest`.
 export class FakeTextTrackSession {
   readonly subscriptions: FakeTextSubscription[] = []
   readonly watches: FakeNamespaceWatch[] = []
   absent = false
+  holdsForPublisher = false
   largest: MoqLocation | undefined
+  private held: { accept: () => void; refuse: (error: RequestError) => void }[] = []
+
+  get heldCount(): number {
+    return this.held.length
+  }
+
+  appear(): void {
+    this.absent = false
+    for (const { accept } of this.held.splice(0)) {
+      accept()
+    }
+  }
+
+  timeOutHeld(): void {
+    for (const { refuse } of this.held.splice(0)) {
+      refuse(new RequestError('SUBSCRIBE_ERROR', { errorCode: RequestErrorCode.Timeout, reasonPhrase: 'timeout' }))
+    }
+  }
 
   get session(): MoqSession {
     return this as unknown as MoqSession
@@ -55,6 +76,9 @@ export class FakeTextTrackSession {
     track: string,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
+    if (this.absent && this.holdsForPublisher && options.rendezvousTimeoutMs) {
+      await new Promise<void>((accept, refuse) => this.held.push({ accept, refuse }))
+    }
     if (this.absent) {
       throw new RequestError('SUBSCRIBE_ERROR', {
         errorCode: RequestErrorCode.TrackDoesNotExist,
