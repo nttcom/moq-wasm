@@ -7,7 +7,7 @@ use crate::modules::{
     cascading::{
         inter_relay_connection_manager::{InterRelayClientConfig, InterRelayConnectionManager},
         namespace_routes::NamespaceRoutes,
-        route_registry::NoopRelayRouteRegistry,
+        route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
     },
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
@@ -251,8 +251,16 @@ pub(crate) fn inter_relay_connection_manager(
 }
 
 pub(crate) fn local_publisher_resolver() -> UpstreamPublisherResolver {
+    publisher_resolver_on(Arc::new(NoopRelayRouteRegistry))
+}
+
+/// A resolver whose relay routes come from `route_registry`; it dials no
+/// relay.
+pub(crate) fn publisher_resolver_on(
+    route_registry: Arc<dyn RelayRouteRegistry>,
+) -> UpstreamPublisherResolver {
     UpstreamPublisherResolver::new(
-        Arc::new(NoopRelayRouteRegistry),
+        route_registry,
         Arc::new(InterRelayConnectionManager::new(
             Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
             unused_inter_relay_client_config(),

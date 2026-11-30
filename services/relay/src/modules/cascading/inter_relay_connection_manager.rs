@@ -174,6 +174,7 @@ mod tests {
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
+    use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
     use crate::modules::{
         auth::test_support::{
             RunningRelay, TEST_VERSIONS, app_token, relay_server_offering,
@@ -306,6 +307,7 @@ mod tests {
             VerifiedToken::full_access(),
             Arc::new(NoopRelayRouteRegistry),
             &[moqt::Version::Draft18],
+            DEFAULT_RENDEZVOUS_TIMEOUT,
         );
         let inner = other.server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
         let manager = manager_offering(

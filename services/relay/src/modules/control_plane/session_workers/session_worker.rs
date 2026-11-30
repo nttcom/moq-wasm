@@ -183,6 +183,30 @@ impl SessionWorker {
                     .instrument(event_span)
                     .await;
             }
+            SessionEvent::RendezvousEnded(held) => {
+                let event_span = tracing::info_span!(
+                    parent: None,
+                    "relay.rendezvous_ended",
+                    session_id = %session_id,
+                    relay_hostname = relay_hostname(),
+                    request_id = held.request_id(),
+                );
+                link_span(&event_span, &self.session_span);
+                Subscribe {
+                    rendezvous_timeout: self.deps.rendezvous_timeout,
+                }
+                .resume(
+                    session_id,
+                    &self.deps.local_pub_sub_directory,
+                    &self.deps.control_message_forwarder,
+                    &self.deps.upstream_publisher_resolver,
+                    &self.deps.cache_store,
+                    self.deps.namespace_routes.as_ref(),
+                    held,
+                )
+                .instrument(event_span)
+                .await;
+            }
             SessionEvent::ProtocolViolationDetected { reason } => {
                 self.session_span.in_scope(|| {
                     tracing::error!(session_id, %reason, "protocol violation detected; closing session");
@@ -297,18 +321,20 @@ impl SessionWorker {
                     .await;
             }
             MoqtSessionEvent::Subscribe(handler) => {
-                Subscribe {}
-                    .handle(
-                        session_id,
-                        &deps.local_pub_sub_directory,
-                        &deps.control_message_forwarder,
-                        &deps.upstream_publisher_resolver,
-                        &deps.cache_store,
-                        deps.namespace_routes.as_ref(),
-                        handler,
-                    )
-                    .instrument(event_span)
-                    .await;
+                Subscribe {
+                    rendezvous_timeout: deps.rendezvous_timeout,
+                }
+                .handle(
+                    session_id,
+                    &deps.local_pub_sub_directory,
+                    &deps.control_message_forwarder,
+                    &deps.upstream_publisher_resolver,
+                    &deps.cache_store,
+                    deps.namespace_routes.as_ref(),
+                    handler,
+                )
+                .instrument(event_span)
+                .await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
                 Unsubscribe {}

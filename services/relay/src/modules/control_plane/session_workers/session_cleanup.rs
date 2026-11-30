@@ -109,6 +109,7 @@ mod tests {
 
     use moqt::{QUIC, SessionEvent, TerminationErrorCode, Version};
 
+    use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
     use crate::modules::{
         auth::test_support::{
             app_token, client_endpoint, connect, connect_client, relay_server_offering,
@@ -126,8 +127,12 @@ mod tests {
     async fn a_client_is_told_when_the_relay_publishing_its_namespace_disconnects() {
         for version in [Version::Draft14, Version::Draft18] {
             // Arrange
-            let relay =
-                relay_server_offering(relay_token(), Arc::new(NoopRelayRouteRegistry), &[version]);
+            let relay = relay_server_offering(
+                relay_token(),
+                Arc::new(NoopRelayRouteRegistry),
+                &[version],
+                DEFAULT_RENDEZVOUS_TIMEOUT,
+            );
             let outer = relay.server.spawn_client_transport::<QUIC>(0).unwrap();
             let inner = relay.server.spawn_inner_transport::<QUIC>(0).unwrap();
             let watcher = connect(outer.local_port, client_endpoint(None)).await;

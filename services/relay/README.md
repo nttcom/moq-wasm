@@ -35,6 +35,7 @@ Empty values are treated as unset.
 | `RELAY_CACHE_EVICT_INTERVAL_SECS` | `5` | Expired-object eviction interval |
 | `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Accepted drafts in preference order (cross-version relaying supported) |
 | `MOQT_FETCH_FILL_TIMEOUT_SECS` | `20` | Timeout waiting for an upstream `FETCH` |
+| `RELAY_RENDEZVOUS_TIMEOUT_SECS` | `10` | Longest wait for a publisher when a `SUBSCRIBE` asks to rendezvous |
 | `RELAY_STDOUT_FILTER`, `RELAY_OTEL_FILTER`, `RELAY_LOG_FILTER` | `relay=info,moqt=info` | `tracing` filters for stdout, OTLP traces, and OTLP logs |
 | `RELAY_HOSTNAME` | `$HOSTNAME` | Host name in OpenTelemetry resource attributes |
 

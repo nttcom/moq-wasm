@@ -41,6 +41,8 @@ pub(crate) struct WorkerDeps {
     pub(crate) cache_store: Arc<TrackCacheStore>,
     pub(crate) token_verifier: Arc<dyn TokenVerifier>,
     pub(crate) fetch_fill_timeout: Duration,
+    /// The most the relay holds a SUBSCRIBE for a publisher (draft-18 §10.2.6).
+    pub(crate) rendezvous_timeout: Duration,
 }
 
 impl WorkerDeps {

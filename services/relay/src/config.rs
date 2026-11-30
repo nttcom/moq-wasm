@@ -125,6 +125,9 @@ impl CacheConfig {
 }
 
 pub(crate) const DEFAULT_FETCH_FILL_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most the relay holds a SUBSCRIBE whose track has no publisher while
+/// its RENDEZVOUS_TIMEOUT asks it to wait (draft-18 §10.2.6).
+pub(crate) const DEFAULT_RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `RELAY_MOQT_VERSIONS`, most preferred first. The endpoint picks the first draft it shares with the peer,
 /// so with `draft-14` first a peer offering both stays on draft-14.
@@ -181,6 +184,9 @@ pub struct RelayConfig {
     /// serves the downstream FETCH with what arrived, the rest reported as
     /// unknown.
     pub fetch_fill_timeout: Duration,
+    /// The most the relay holds a SUBSCRIBE for a publisher to appear,
+    /// whatever RENDEZVOUS_TIMEOUT its subscriber asks for (draft-18 §10.2.6).
+    pub rendezvous_timeout: Duration,
     /// The drafts the client and inner transports accept, most preferred
     /// first, and those the relay offers when it dials another relay's or
     /// its own inner transport.
@@ -252,6 +258,11 @@ impl RelayConfig {
             "MOQT_FETCH_FILL_TIMEOUT_SECS",
             DEFAULT_FETCH_FILL_TIMEOUT,
         )?;
+        let rendezvous_timeout = seconds(
+            non_empty_env("RELAY_RENDEZVOUS_TIMEOUT_SECS"),
+            "RELAY_RENDEZVOUS_TIMEOUT_SECS",
+            DEFAULT_RENDEZVOUS_TIMEOUT,
+        )?;
         let moqt_versions = moqt_versions(non_empty_env("RELAY_MOQT_VERSIONS"))?;
 
         Ok(Self {
@@ -267,6 +278,7 @@ impl RelayConfig {
             cache,
             disk_cache,
             fetch_fill_timeout,
+            rendezvous_timeout,
             moqt_versions,
         })
     }

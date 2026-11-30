@@ -4,6 +4,7 @@ use moqt::{
     object::{ContentExists, GroupOrder},
     subscribe::FilterType,
 };
+use std::time::Duration;
 
 use crate::logging::mark_current_span_failed;
 use crate::modules::session::subscription::DownstreamSubscription;
@@ -22,6 +23,10 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn new_group_request(&self) -> Option<u64>;
     /// The DELIVERY TIMEOUT parameter in milliseconds.
     fn delivery_timeout(&self) -> Option<u64>;
+    /// The RENDEZVOUS_TIMEOUT parameter (draft-18 §10.2.6).
+    fn rendezvous_timeout(&self) -> Option<Duration>;
+    /// Leaves the SUBSCRIBE unanswered for good: its subscriber cancelled it.
+    fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
     async fn ok_with_track_alias(
@@ -73,6 +78,12 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     }
     fn delivery_timeout(&self) -> Option<u64> {
         self.delivery_timeout
+    }
+    fn rendezvous_timeout(&self) -> Option<Duration> {
+        moqt::subscribe::SubscribeHandler::rendezvous_timeout(self)
+    }
+    fn cancelled(&self) {
+        moqt::subscribe::SubscribeHandler::cancelled(self)
     }
     fn allocate_track_alias(&self) -> u64 {
         moqt::subscribe::SubscribeHandler::allocate_track_alias(self)

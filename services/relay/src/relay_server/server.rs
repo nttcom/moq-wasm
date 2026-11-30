@@ -37,6 +37,8 @@ pub(crate) struct RelayServerDeps {
     /// See `RelayConfig::moqt_versions`; accepted on both transports.
     pub(crate) versions: Vec<moqt::Version>,
     pub(crate) data_plane: DataPlaneConfig,
+    /// See `RelayConfig::rendezvous_timeout`.
+    pub(crate) rendezvous_timeout: Duration,
 }
 
 pub struct RelayServer {
@@ -98,6 +100,7 @@ impl RelayServer {
                     disk_cache: config.disk_cache,
                     fetch_fill_timeout: config.fetch_fill_timeout,
                 },
+                rendezvous_timeout: config.rendezvous_timeout,
             },
         );
         Ok(server)
@@ -112,6 +115,7 @@ impl RelayServer {
             inter_relay_client,
             versions,
             data_plane,
+            rendezvous_timeout,
         } = deps;
         let repo = Arc::new(tokio::sync::Mutex::new(repo));
         let runtime = RelayRuntime::new(
@@ -120,6 +124,7 @@ impl RelayServer {
             inter_relay_client,
             authenticator.verifier.clone(),
             data_plane,
+            rendezvous_timeout,
             session_added_receiver,
         );
 
@@ -213,12 +218,15 @@ mod tests {
 
     use moqt::{SessionEvent, TerminationErrorCode};
 
-    use crate::modules::{
-        auth::{
-            test_support::{relay_server_offering, spawn_relay_and_connect_client},
-            verified_token::VerifiedToken,
+    use crate::{
+        config::DEFAULT_RENDEZVOUS_TIMEOUT,
+        modules::{
+            auth::{
+                test_support::{relay_server_offering, spawn_relay_and_connect_client},
+                verified_token::VerifiedToken,
+            },
+            cascading::route_registry::NoopRelayRouteRegistry,
         },
-        cascading::route_registry::NoopRelayRouteRegistry,
     };
 
     const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -230,6 +238,7 @@ mod tests {
             VerifiedToken::full_access(),
             Arc::new(NoopRelayRouteRegistry),
             &[moqt::Version::Draft18],
+            DEFAULT_RENDEZVOUS_TIMEOUT,
         );
         let inner = relay.server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
         let other_relay = moqt::Endpoint::<moqt::QUIC>::create_client(&moqt::ClientConfig {
