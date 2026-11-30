@@ -175,6 +175,24 @@ pub(crate) async fn connect_transports(
     .unwrap()
 }
 
+/// The (client, server) transport connections of a `version` session over
+/// `scheme` as in [`connect_transports`], before the setup exchange.
+pub(crate) async fn connect_transports_for(
+    name: &str,
+    scheme: &str,
+    version: Version,
+) -> (BoxedConnection, BoxedConnection) {
+    let path = if scheme == "https" { "/moq" } else { "" };
+    connect_transports(
+        name,
+        scheme,
+        path,
+        server_application_protocols(&[version]).unwrap(),
+        application_protocols(&[version]).unwrap(),
+    )
+    .await
+}
+
 /// A unidirectional stream from client to server with [`WRITTEN`] written
 /// on it, over `scheme` as in [`connect_transports`].
 pub(crate) struct WrittenUniStream {

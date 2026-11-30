@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use crate::{Connecting, server::Accepting, server::Handshake};
 
-const CLOSE_REASON_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const CLOSE_REASON_TIMEOUT: Duration = Duration::from_secs(1);
 /// QUIC's idle timeout does not end the handshake of a peer that answers
 /// keep-alives but withholds the WebTransport CONNECT.
 const TRANSPORT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -468,11 +468,11 @@ mod tests {
             },
             test_support::{
                 DRAFTS, HANDSHAKE_TIMEOUT, TEST_VERSIONS, WEB_SOCKET_ONLY, capture_telemetry,
-                client_with_config, connected_sessions, insecure_client_config, native_client,
-                native_client_with_config, self_signed_server_config, slow_udp_path,
-                spawn_connected_native_sessions, spawn_native_server,
-                spawn_native_server_handshake, spawn_native_server_handshake_offering,
-                udp_blocked_server, within,
+                client_with_config, connect_sessions_from, connected_sessions,
+                insecure_client_config, native_client, native_client_with_config,
+                self_signed_server_config, slow_udp_path, spawn_connected_native_sessions,
+                spawn_native_server, spawn_native_server_handshake,
+                spawn_native_server_handshake_offering, spawn_server, udp_blocked_server, within,
             },
             transport::client_crypto::{client_crypto, client_endpoint, quic_client_config},
         },
@@ -643,6 +643,26 @@ mod tests {
             "{:?}",
             logged[0].field("error")
         );
+    }
+
+    #[tokio::test]
+    async fn a_server_accepts_the_authority_and_path_of_a_moqt_url() {
+        for version in DRAFTS {
+            // Arrange
+            let (port, accept) = spawn_server("connect-with-path", version);
+            let client = client_with_config(insecure_client_config(), version);
+
+            // Act
+            let connected = connect_sessions_from(
+                &client,
+                &format!("moqt://localhost:{port}/moq|x?room=1&t={{a}}"),
+                accept,
+            )
+            .await;
+
+            // Assert
+            connected.unwrap();
+        }
     }
 
     #[tokio::test]

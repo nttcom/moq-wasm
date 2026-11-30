@@ -3,6 +3,9 @@ use anyhow::Context;
 #[cfg(not(target_arch = "wasm32"))]
 use url::Url;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::modules::moqt::version::setup_uri::{escape_authority, escape_path_and_query};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientTransport {
     Quic,
@@ -106,14 +109,16 @@ impl ConnectTarget {
     }
 
     /// The authority and the path (with its query) of a raw QUIC target, which
-    /// the client states in its draft-18 SETUP; `None` over WebTransport and
+    /// the client states in its setup; `None` over WebTransport and
     /// WebSocket, whose handshake carries them.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn quic_uri_parts(&self) -> Option<(String, String)> {
         (self.transport == ClientTransport::Quic).then(|| {
             (
-                self.url.authority().to_string(),
-                self.url[url::Position::BeforePath..url::Position::AfterQuery].to_string(),
+                escape_authority(self.url.authority()),
+                escape_path_and_query(
+                    &self.url[url::Position::BeforePath..url::Position::AfterQuery],
+                ),
             )
         })
     }
@@ -270,6 +275,19 @@ mod tests {
         // Assert
         assert_eq!(fallback.resolved, target.resolved);
         assert_eq!(fallback.server_name(), "localhost");
+    }
+
+    #[test]
+    fn quic_uri_parts_percent_encode_what_rfc_3986_does_not_allow() {
+        // Arrange: a WHATWG URL keeps `{`, `|` and a stray `%` as they are
+        let target = ConnectTarget::parse("moqt://relay.example/a|b%?x={y}").unwrap();
+
+        // Act
+        let (authority, path) = target.quic_uri_parts().unwrap();
+
+        // Assert
+        assert_eq!(authority, "relay.example");
+        assert_eq!(path, "/a%7Cb%25?x=%7By%7D");
     }
 
     #[test]

@@ -441,10 +441,12 @@ fn decode_setup(buf: &mut Bytes) -> Result<SetupMessage, DecodeError> {
     // §10.3: unknown Setup Options are ignored.
     for option in get_key_value_pairs(buf)? {
         match (option.key, option.value) {
-            (PATH_OPTION, VariantType::Odd(value)) => setup.path = utf8_option(value)?,
-            (AUTHORITY_OPTION, VariantType::Odd(value)) => setup.authority = utf8_option(value)?,
+            (PATH_OPTION, VariantType::Odd(value)) => setup.path = Some(lossy_utf8(&value)),
+            (AUTHORITY_OPTION, VariantType::Odd(value)) => {
+                setup.authority = Some(lossy_utf8(&value))
+            }
             (MOQT_IMPLEMENTATION_OPTION, VariantType::Odd(value)) => {
-                setup.implementation = Some(String::from_utf8_lossy(&value).into_owned())
+                setup.implementation = Some(lossy_utf8(&value))
             }
             (AUTHORIZATION_TOKEN_OPTION, VariantType::Odd(value)) => {
                 setup.authorization_tokens.push(decode_token(value)?)
@@ -459,10 +461,10 @@ fn decode_setup(buf: &mut Bytes) -> Result<SetupMessage, DecodeError> {
     Ok(setup)
 }
 
-fn utf8_option(value: Bytes) -> Result<Option<String>, DecodeError> {
-    String::from_utf8(value.to_vec())
-        .map(Some)
-        .map_err(|_| DecodeError::protocol_violation("setup option is not UTF-8"))
+/// A PATH or AUTHORITY that is not UTF-8 keeps U+FFFD, which fails its URI
+/// syntax check.
+fn lossy_utf8(value: &[u8]) -> String {
+    String::from_utf8_lossy(value).into_owned()
 }
 
 pub(crate) fn encode_setup(setup: &SetupMessage) -> anyhow::Result<BytesMut> {
