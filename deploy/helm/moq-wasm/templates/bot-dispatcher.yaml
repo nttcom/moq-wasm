@@ -1,0 +1,216 @@
+{{- if include "moq-wasm.botDispatcher.enabled" . }}
+{{- $selector := dict "root" . "name" "bot-dispatcher" }}
+{{- $name := printf "%s-bot-dispatcher" .Release.Name }}
+{{- $types := dict }}
+{{- if .Values.recorder.enabled }}
+{{- $args := concat (list "bot") (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings" "--launcher" "kubernetes" "--composite-job" "/etc/recorder/composite-job.json") }}
+{{- $volumes := concat (list (dict "name" "composite-job" "configMap" (dict "name" (printf "%s-recorder" .Release.Name)))) (include "moq-wasm.recorder.volumes" . | fromYamlArray) }}
+{{- $volumeMounts := concat (list (dict "name" "composite-job" "mountPath" "/etc/recorder" "readOnly" true)) (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) }}
+{{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml }}
+{{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq"))) }}
+{{- end }}
+{{- range $type, $bot := .Values.bots.types }}
+{{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}
+{{- $job := include "moq-wasm.job" (dict "root" $ "type" $type "image" (required (printf "bots.types.%s.image is required" $type) $bot.image) "serviceAccountName" (printf "%s-bot-%s" $.Release.Name $type) "maxSeconds" $maxSeconds "env" $bot.env "envFromSecret" $bot.envFromSecret "resources" $bot.resources) | fromYaml }}
+{{- $entry := dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" ($bot.args | default list) "grace_seconds" (required (printf "bots.types.%s.graceSeconds is required" $type) $bot.graceSeconds) "max_seconds" $maxSeconds "max_running" (required (printf "bots.types.%s.maxRunning is required" $type) $bot.maxRunning) }}
+{{- with $bot.options }}
+{{- $_ := set $entry "options" . }}
+{{- end }}
+{{- $_ := set $types $type $entry }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+  {{- with .Values.botDispatcher.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+# A bot is a Job; its key is a Secret the Job owns. A Job whose Secret
+# cannot be created is deleted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- range $type, $bot := .Values.bots.types }}
+---
+# One account per bot type, so that each type is granted only what it calls.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $.Release.Name }}-bot-{{ $type }}
+  labels:
+    {{- include "moq-wasm.labels" $ | nindent 4 }}
+  {{- with ($bot.serviceAccount | default dict).annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+data:
+  types.json: {{ $types | toJson | quote }}
+{{- if not .Values.botDispatcher.store }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ .Values.botDispatcher.storage }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+spec:
+  replicas: 1
+  {{- if not .Values.botDispatcher.store }}
+  # The volume attaches to one Pod at a time.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" $selector | nindent 8 }}
+      annotations:
+        # The bot types are read once at startup.
+        checksum/types: {{ $types | toJson | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- if not .Values.botDispatcher.store }}
+      # The image runs as uid 65532, which must be able to write the volume.
+      securityContext:
+        fsGroup: 65532
+      {{- end }}
+      containers:
+        - name: bot-dispatcher
+          image: {{ include "moq-wasm.image" (dict "root" . "name" "bot-dispatcher") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: PORT
+              value: "8098"
+            # The bots call back inside the cluster.
+            - name: BOT_DISPATCHER_PUBLIC_URL
+              value: http://{{ $name }}:8098
+            - name: BOT_DISPATCHER_TYPES
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ $name }}
+                  key: types.json
+            - name: BOT_DISPATCHER_STORE_URL
+              value: {{ .Values.botDispatcher.store | default "file:///var/lib/bot-dispatcher/" | quote }}
+            - name: BOT_DISPATCHER_VTS_URL
+              value: {{ include "moq-wasm.vtsUrl" . }}
+            {{- if .Values.registryBucket }}
+            - name: BOT_DISPATCHER_REGISTRY_BUCKET
+              value: {{ .Values.registryBucket | quote }}
+            {{- else }}
+            - name: BOT_DISPATCHER_REGISTRY_FILE
+              value: /etc/bot-dispatcher/apps.json
+            {{- end }}
+            {{- if .Values.temporaryApps.enabled }}
+            - name: BOT_DISPATCHER_TEMPORARY_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-temporary-app
+                  key: secret
+            {{- end }}
+            {{- with include "moq-wasm.otelEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- include "moq-wasm.env" .Values.botDispatcher.env | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8098
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          volumeMounts:
+            {{- if not .Values.registryBucket }}
+            - name: apps
+              mountPath: /etc/bot-dispatcher
+              readOnly: true
+            {{- end }}
+            {{- if not .Values.botDispatcher.store }}
+            - name: store
+              mountPath: /var/lib/bot-dispatcher
+            {{- end }}
+          resources:
+            {{- toYaml .Values.botDispatcher.resources | nindent 12 }}
+      volumes:
+        {{- if not .Values.registryBucket }}
+        - name: apps
+          secret:
+            secretName: {{ .Values.authSecret }}
+            items:
+              - key: apps.json
+                path: apps.json
+        {{- end }}
+        {{- if not .Values.botDispatcher.store }}
+        - name: store
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8098
+      targetPort: http
+{{- end }}

@@ -1,0 +1,93 @@
+{{- $selector := dict "root" . "name" "vts" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-vts
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+  {{- with .Values.vts.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-vts
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "moq-wasm.selector" $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "moq-wasm.selector" $selector | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-vts
+      containers:
+        - name: vts
+          image: {{ include "moq-wasm.image" (dict "root" . "name" "vts") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: VTS_PORT
+              value: "8081"
+            {{- if .Values.registryBucket }}
+            - name: VTS_REGISTRY_BUCKET
+              value: {{ .Values.registryBucket | quote }}
+            {{- else }}
+            - name: VTS_APPS_FILE
+              value: /etc/vts/apps.json
+            {{- end }}
+            {{- if .Values.temporaryApps.enabled }}
+            - name: VTS_TEMPORARY_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-temporary-app
+                  key: secret
+            {{- end }}
+            {{- with include "moq-wasm.otelEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- include "moq-wasm.env" .Values.vts.env | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          {{- if not .Values.registryBucket }}
+          volumeMounts:
+            - name: apps
+              mountPath: /etc/vts
+              readOnly: true
+          {{- end }}
+          resources:
+            {{- toYaml .Values.vts.resources | nindent 12 }}
+      {{- if not .Values.registryBucket }}
+      volumes:
+        - name: apps
+          secret:
+            secretName: {{ .Values.authSecret }}
+            items:
+              - key: apps.json
+                path: apps.json
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-vts
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http

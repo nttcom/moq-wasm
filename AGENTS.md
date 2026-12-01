@@ -15,6 +15,7 @@ This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-
   - `sdk/python`: crate `python` and Python package.
   - `sdk/rust`: crate `moq-wasm` (matches the other SDKs' install name for git dependencies).
   - `sdk/gstreamer`: crate `gst-plugin-moqt` (GStreamer `moqtsink` plugin).
+- `deploy/` — deployment manifests for `services/` (`deploy/helm/moq-wasm`: Helm chart for the relays, the VTS, and the optional services).
 - `moqt` is the central crate; all other crates depend on it, so changes there affect the entire workspace.
 
 ### Crate Naming
@@ -67,6 +68,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
 - Console web: `npm --prefix services/console/web run format:check && npm --prefix services/console/web run lint && npm --prefix services/console/web run build`
 - Relay: `cargo run --bin relay`
+- Helm chart: `helm lint --strict deploy/helm/moq-wasm --set image.registry=registry.example/moq-wasm,image.tag=ci && helm lint --strict deploy/helm/moq-wasm --values deploy/helm/moq-wasm/ci/all-values.yaml`
 - Mutation test (branch diff): `git diff origin/master... > /tmp/pr.diff && cargo mutants --in-diff /tmp/pr.diff -p <package_name>`
 - E2E tests: see `tests/README.md` (`./tests/<suite>/run.sh` for relay/service suites, `node tests/browser-e2e/run-*-e2e.mjs` for browser suites)
 

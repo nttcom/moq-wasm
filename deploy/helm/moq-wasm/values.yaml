@@ -1,0 +1,209 @@
+image:
+  # Where this repository's images are: a service's image is <registry>/<service>:<tag>.
+  registry: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Secret holding `relay-token` (a JWT signed by an `isRelay` app) and, unless
+# `registryBucket` is set, `apps.json` (the app registry, see services/vts/README.md).
+authSecret: moq-wasm-auth
+# Cloud Storage bucket holding the app registry as `registry.json`. The service
+# accounts of the VTS and bot-dispatcher read it instead of `apps.json`.
+registryBucket: ""
+
+# URL the recorder API, the recording Jobs and ingest-gateway reach a relay at.
+# Empty uses the first relay's in-cluster name, which only the self-signed
+# certificate carries, so they then skip certificate verification.
+relayUrl: ""
+
+relay:
+  # Scale with this value, not `kubectl scale`: the chart renders one
+  # LoadBalancer Service per relay. More than one relay adds Redis for cascading.
+  replicas: 1
+  # Client-facing `host[:port]` named in GOAWAY. `$(POD_INDEX)` expands to the
+  # relay's ordinal, e.g. `relay-$(POD_INDEX).example.com:443`. Empty leaves
+  # the relay default (`localhost`).
+  publicHost: ""
+  tls:
+    # `kubernetes.io/tls` Secret with the certificate clients verify. Empty
+    # serves the chart's self-signed certificate: clients must skip
+    # verification and browsers cannot connect.
+    secretName: ""
+  service:
+    # Client port on each LoadBalancer (UDP for QUIC/WebTransport, TCP for WebSocket).
+    port: 443
+    # GKE serves UDP and TCP on one LoadBalancer only with a backend
+    # service-based one; other platforms ignore the annotation.
+    annotations:
+      cloud.google.com/l4-rbs: enabled
+    # Static IPs reserved for the relays' LoadBalancers, by ordinal. Missing
+    # entries get ephemeral IPs.
+    loadBalancerIPs: []
+    # One more LoadBalancer over all relays: the address clients start from
+    # when there are several.
+    shared:
+      enabled: false
+      loadBalancerIP: ""
+  # Extra environment variables (see services/relay/README.md).
+  env: {}
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+
+vts:
+  serviceAccount:
+    annotations: {}
+  env: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+redis:
+  image: redis:8.8.0@sha256:2838d5524559494f6f1cd66e97e76b200d64a633a8614200620755ed395daf32
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+# Starts the bots as Jobs. Deployed when `recorder.enabled` is true or
+# `bots.types` has an entry.
+botDispatcher:
+  # Object store keeping the bot records: gs://<bucket>/<prefix>. Empty keeps
+  # them on a volume of `storage`, which allows one replica only.
+  store: ""
+  storage: 1Gi
+  serviceAccount:
+    annotations: {}
+  env: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+recorder:
+  enabled: false
+  # Object store holding the recordings and their state: gs://<bucket>/<prefix>,
+  # or file:///recordings/store/ together with `existingClaim`.
+  store: ""
+  # PersistentVolumeClaim mounted at /recordings in the API, the recording Jobs
+  # and the composite Jobs. It must allow ReadWriteMany.
+  existingClaim: ""
+  allowedOrigins: []
+  # Rooms recorded at once.
+  maxRunning: 4
+  serviceAccount:
+    annotations: {}
+  service:
+    # A replay's answer stays open for as long as it plays: a load balancer in
+    # front of the API needs a matching timeout, which some platforms set here.
+    annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  # One Job per recorded room. Files wait on the Pod's disk until they are uploaded.
+  bot:
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+        ephemeral-storage: 10Gi
+  # One Job per recording made with `"composite": true`.
+  composite:
+    resources:
+      requests:
+        cpu: "4"
+        memory: 8Gi
+        ephemeral-storage: 10Gi
+
+bots:
+  # More bot types, each a Job of its own image that `bot-dispatcher` starts
+  # (see services/bot-dispatcher/README.md):
+  #   voice-agent:
+  #     image: ghcr.io/example/voice-agent:1.0
+  #     args: ["--relay-url", "https://relay.example.com"]
+  #     graceSeconds: 30
+  #     maxSeconds: 3600
+  #     maxRunning: 4
+  #     env: {}
+  #     envFromSecret: ""   # Secret whose keys become environment variables
+  #     options: {}         # allowed values per option
+  #     resources: {}
+  #     serviceAccount:
+  #       annotations: {}
+  types: {}
+
+# Issues tokens of temporary apps (`temp-…`) to anyone.
+temporaryApps:
+  enabled: false
+  # Bot types a temporary app may start.
+  botTypes: []
+  # Proxies in front of the service that append to X-Forwarded-For.
+  trustedProxyHops: 0
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+# Takes RTMP (TCP 1935) and SRT (UDP 9000) pushes.
+ingestGateway:
+  enabled: false
+  # More arguments of `ingest-gateway listen` (see services/ingest-gateway/README.md).
+  args: []
+  service:
+    annotations:
+      cloud.google.com/l4-rbs: enabled
+    loadBalancerIP: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+
+# Relay statistics for the Observability example and the console, with
+# ClickHouse and an OpenTelemetry collector the services export to.
+observability:
+  enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.10.3.7@sha256:739e099abd1157390960a59e4532d21781d8fde57e6e4151cb920ea02c30b1ce
+    storage: 20Gi
+    # Files for /etc/clickhouse-server/config.d, by name.
+    config: {}
+    resources:
+      requests:
+        cpu: 500m
+        memory: 2Gi
+  collector:
+    image: docker.clickhouse.com/clickhouse/clickstack-otel-collector:2.42.0@sha256:90ca453137798285871190722fcd7c79e7731e9376cf23a922d6f855bf94f3c7
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+  # Searches the logs and traces. It has no Ingress: reach it with
+  # `kubectl port-forward service/<release>-hyperdx 8080`.
+  hyperdx:
+    enabled: true
+    image: docker.hyperdx.io/hyperdx/hyperdx:2.42.0@sha256:409af6d989595376507283c7703b04912a2f66042af434e830ca4b410fc5a716
+    mongoImage: mongo:5.0.32-focal@sha256:3b6c281e1c0825d34b28e503b0bc97174132a283eeb79d402bd3893944cf9fd7
+    storage: 1Gi
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+
+# One Ingress for the HTTP services that have a host.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  tls: []
+  hosts:
+    botDispatcher: ""
+    recorder: ""
+    temporaryApps: ""
+    observability: ""
