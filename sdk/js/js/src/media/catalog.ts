@@ -150,9 +150,7 @@ export function mediaTimelineOf(catalog: unknown, trackNames: string[]): MediaCa
 }
 
 export function extractCatalogTracks(catalog: unknown, role?: CatalogTrackRole): MediaCatalogTrack[] {
-  const tracks = Array.isArray((catalog as { tracks?: unknown[] } | undefined)?.tracks)
-    ? ((catalog as { tracks: unknown[] }).tracks ?? [])
-    : []
+  const tracks: unknown[] = isObject(catalog) && Array.isArray(catalog.tracks) ? catalog.tracks : []
   return tracks.reduce<MediaCatalogTrack[]>((acc, track) => {
     if (!isObject(track)) {
       return acc

@@ -34,19 +34,14 @@ async function initializeAudioEncoder() {
     output: sendAudioChunkMessage,
     error: (e: any) => {
       workerLog('error', TARGET, 'encoder error', { error: e })
-      self.postMessage({ type: 'encoderError', message: e.message })
+      self.postMessage({ type: 'encoderError' })
     }
   }
 
   const encoder = new AudioEncoder(init)
-  try {
-    const supported = await AudioEncoder.isConfigSupported(encoderConfig)
-    if (!supported.supported) {
-      self.postMessage({ type: 'configError', media: 'audio', reason: 'unsupported', config: encoderConfig })
-      return undefined
-    }
-  } catch (e) {
-    self.postMessage({ type: 'configError', media: 'audio', reason: 'unsupported', config: encoderConfig })
+  const support = await AudioEncoder.isConfigSupported(encoderConfig).catch(() => undefined)
+  if (!support?.supported) {
+    self.postMessage({ type: 'configError' })
     return undefined
   }
   configure(encoder)
@@ -108,34 +103,6 @@ async function encoderFor(audio: AudioData): Promise<AudioEncoder | undefined> {
 }
 
 self.onmessage = async (event) => {
-  if (event.data.type === 'config') {
-    const cfg = event.data.config as Partial<AudioEncoderConfig>
-    encoderConfig = {
-      ...encoderConfig,
-      ...cfg
-    }
-    if (audioEncoder && audioEncoder.state !== 'closed') {
-      try {
-        const supported = await AudioEncoder.isConfigSupported(encoderConfig)
-        if (!supported.supported) {
-          self.postMessage({ type: 'configError', media: 'audio', reason: 'unsupported', config: encoderConfig })
-          return
-        }
-        configure(audioEncoder)
-        workerLog('info', TARGET, 'encoder reconfigured', { config: encoderConfig })
-      } catch (e) {
-        self.postMessage({ type: 'configError', media: 'audio', reason: 'unsupported', config: encoderConfig })
-        return
-      }
-    }
-    return
-  }
   // A page without MediaStreamTrackProcessor (Safari) sends the port of `capturePcm` instead.
-  const audioReadableStream: ReadableStream<AudioData> | undefined =
-    event.data.audioStream ?? (event.data.audioPort && pcmFrames(event.data.audioPort))
-  if (!audioReadableStream) {
-    workerLog('error', TARGET, 'no audio stream or port given')
-    return
-  }
-  await startAudioEncode(audioReadableStream)
+  await startAudioEncode(event.data.audioStream ?? pcmFrames(event.data.audioPort))
 }

@@ -337,18 +337,13 @@ async function capture(input: SourceInput): Promise<CapturedTrack[]> {
       throw new Error('display takes the place of video, audio and stream')
     }
     const options = input.display === true ? { video: true } : input.display
-    return owned(await navigator.mediaDevices.getDisplayMedia(options))
+    return firstTracks(await navigator.mediaDevices.getDisplayMedia(options), true)
   }
   if (input.stream !== undefined) {
     if (input.video !== undefined || input.audio !== undefined) {
       throw new Error('stream takes the place of video and audio')
     }
-    const video = input.stream.getVideoTracks()[0]
-    const audio = input.stream.getAudioTracks()[0]
-    return [
-      ...(video ? [{ kind: 'video' as const, track: video, owned: false }] : []),
-      ...(audio ? [{ kind: 'audio' as const, track: audio, owned: false }] : [])
-    ]
+    return firstTracks(input.stream, false)
   }
   return captureInputs({ video: input.video, audio: input.audio })
 }
@@ -362,16 +357,12 @@ function release(tracks: CapturedTrack[]): void {
   }
 }
 
-function owned(stream: MediaStream): CapturedTrack[] {
+function firstTracks(stream: MediaStream, owned: boolean): CapturedTrack[] {
+  const video = stream.getVideoTracks()[0]
+  const audio = stream.getAudioTracks()[0]
   return [
-    ...stream
-      .getVideoTracks()
-      .slice(0, 1)
-      .map((track) => ({ kind: 'video' as const, track, owned: true })),
-    ...stream
-      .getAudioTracks()
-      .slice(0, 1)
-      .map((track) => ({ kind: 'audio' as const, track, owned: true }))
+    ...(video ? [{ kind: 'video' as const, track: video, owned }] : []),
+    ...(audio ? [{ kind: 'audio' as const, track: audio, owned }] : [])
   ]
 }
 
@@ -391,7 +382,7 @@ async function captureInputs(inputs: Partial<Record<MediaKind, TrackInput>>): Pr
   if (constraints.video === undefined && constraints.audio === undefined) {
     return given
   }
-  return [...given, ...owned(await navigator.mediaDevices.getUserMedia(constraints))]
+  return [...given, ...firstTracks(await navigator.mediaDevices.getUserMedia(constraints), true)]
 }
 
 /// Where a source publishes, which its logs and stats are about.

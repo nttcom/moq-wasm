@@ -1,4 +1,3 @@
-import { monotonicUnixMicros } from '../clock'
 import { avcCodecForSize } from './avcLevel'
 import { CaptureTimestamps } from './captureTimestamps'
 import { EncoderWarmUp } from './encoderWarmUp'
@@ -192,14 +191,11 @@ class Rendition {
       })
     }
     const { init, captureTimestampMicros } = this.captureTimestamps.restamp(chunk)
-    const encodeDoneTimestampMicros = monotonicUnixMicros()
     self.postMessage({
       type: 'chunk',
       chunk: new EncodedVideoChunk(init),
       metadata,
       captureTimestampMicros,
-      encodeDoneTimestampMicros,
-      encodeQueueSize: this.encoder?.encodeQueueSize ?? 0,
       rendition: this.index
     })
   }
@@ -372,12 +368,7 @@ self.onmessage = async (event) => {
     const configs: RenditionEncoderConfig[] = event.data.configs
     renditions = [renditions[0], ...configs.map((config, index) => new Rendition(index + 1, config))]
   } else if (event.data.type === 'videoStream') {
-    const videoReadableStream: ReadableStream<VideoFrame> = event.data.videoStream
-    if (!videoReadableStream) {
-      workerLog('error', TARGET, 'no video stream given')
-      return
-    }
-    await startVideoEncode(videoReadableStream)
+    await startVideoEncode(event.data.videoStream)
   } else if (event.data.type === 'videoTrack') {
     // A page without MediaStreamTrackProcessor (Safari) transfers the track to read it here.
     capturedTrack = event.data.track

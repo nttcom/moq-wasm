@@ -239,11 +239,8 @@ export class PlayerControls {
 
   private markPointerActive(): void {
     this.container.classList.remove('pointer-idle')
-    if (this.pointerIdleTimer !== undefined) {
-      clearTimeout(this.pointerIdleTimer)
-    }
+    clearTimeout(this.pointerIdleTimer)
     this.pointerIdleTimer = setTimeout(() => {
-      this.pointerIdleTimer = undefined
       this.container.classList.add('pointer-idle')
     }, POINTER_IDLE_MS)
   }

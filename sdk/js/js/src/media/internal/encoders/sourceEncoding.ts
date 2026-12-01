@@ -330,7 +330,8 @@ function encodeVideo(
     event: MessageEvent<
       (
         | ChunkMessage<EncodedVideoChunk, EncodedVideoChunkMetadata>
-        | { type: 'configError' | 'encoderError'; message: string }
+        | { type: 'configError'; message: string }
+        | { type: 'encoderError'; message: string }
         | { type: 'frameDropped' }
       ) & {
         rendition: number
@@ -347,9 +348,6 @@ function encodeVideo(
     if (event.data.type === 'configError' || event.data.type === 'encoderError') {
       stats.encoderErrors++
       report(new Error(`video encoder ${event.data.rendition}: ${event.data.type}: ${event.data.message}`))
-      return
-    }
-    if (event.data.type !== 'chunk') {
       return
     }
     const { chunk, metadata, rendition, captureTimestampMicros } = event.data
@@ -432,7 +430,8 @@ function encodeAudio(
     event: MessageEvent<
       | (ChunkMessage<EncodedAudioChunk, EncodedAudioChunkMetadata> & { audioLevel?: AudioLevel })
       | { type: 'input'; input: AudioInput }
-      | { type: 'configError' | 'encoderError' }
+      | { type: 'configError' }
+      | { type: 'encoderError' }
     >
   ) => {
     if (receiveWorkerLog(event.data, session)) {
@@ -445,9 +444,6 @@ function encodeAudio(
     if (event.data.type === 'configError' || event.data.type === 'encoderError') {
       stats.encoderErrors++
       report(new Error(`audio encoder: ${event.data.type}`))
-      return
-    }
-    if (event.data.type !== 'chunk') {
       return
     }
     const { chunk, metadata, audioLevel, captureTimestampMicros } = event.data
