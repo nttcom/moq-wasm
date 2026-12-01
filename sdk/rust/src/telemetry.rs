@@ -94,7 +94,10 @@ mod tests {
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
-    use crate::test_support::{FakeTelemetryServer, TestRelay};
+    use crate::{
+        ConnectOptions,
+        test_support::{FakeTelemetryServer, TestRelay},
+    };
 
     /// The report holding the log with `message`.
     fn report_with<'a>(reports: &'a [Value], message: &str) -> &'a Value {
@@ -125,7 +128,12 @@ mod tests {
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let relay = TestRelay::spawn("telemetry-session-token");
-        let session = relay.connect_with_token("session-token").await;
+        let session = relay
+            .connect_with(ConnectOptions {
+                token: Some("session-token".to_string()),
+                ..ConnectOptions::default()
+            })
+            .await;
 
         // Act
         tokio::spawn(session.scoped(async { tracing::info!("inside the session") }))

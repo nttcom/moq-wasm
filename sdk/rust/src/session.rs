@@ -152,7 +152,8 @@ mod tests {
     use super::*;
     use crate::{
         PublishTrackOptions,
-        test_support::{TEST_TIMEOUT, TestRelay},
+        test_support::{TEST_TIMEOUT, TestRelay, signed_token},
+        token::unix_now,
     };
 
     async fn within<F: Future>(future: F) -> F::Output {
@@ -227,5 +228,63 @@ mod tests {
             format!("PUBLISH_DONE {} TrackEnded", ended.request_id())
         );
         assert_eq!([republished, resubscribed], [false, true]);
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_token_is_sent_to_the_relay() {
+        // Arrange: the first token is due for refresh now, the second never expires
+        let mut relay = TestRelay::spawn("token-refresh");
+        let refreshed = signed_token("app", None);
+        let returned = refreshed.clone();
+        let options = ConnectOptions {
+            token: Some(signed_token("app", Some(unix_now() + 60))),
+            refresh_token: Some(RefreshToken::new(move |_| {
+                let returned = returned.clone();
+                async move { Ok(returned) }
+            })),
+            ..Default::default()
+        };
+
+        // Act
+        let _session = relay.connect_with(options).await;
+
+        // Assert: as a TRACK_STATUS of namespace [app_id]
+        assert_eq!(
+            relay.next_request().await,
+            format!("TRACK_STATUS app {refreshed}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_that_expires_while_refreshing_fails_ends_the_session() {
+        // Arrange: the token expires within the retry interval
+        let relay = TestRelay::spawn("token-expired");
+        let options = ConnectOptions {
+            token: Some(signed_token("app", Some(unix_now() + 10))),
+            refresh_token: Some(RefreshToken::new(|_| async {
+                anyhow::bail!("app server down")
+            })),
+            ..Default::default()
+        };
+        let session = relay.connect_with(options).await;
+
+        // Act
+        let ended = within(session.closed()).await;
+
+        // Assert
+        assert_eq!(ended, SessionEnd::TokenExpired);
+    }
+
+    #[tokio::test]
+    async fn a_closed_session_ends_with_closed() {
+        // Arrange
+        let relay = TestRelay::spawn("session-close");
+        let session = relay.connect().await;
+
+        // Act
+        session.close().await;
+
+        // Assert
+        assert_eq!(within(session.closed()).await, SessionEnd::Closed);
     }
 }
