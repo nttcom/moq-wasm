@@ -22,6 +22,21 @@ struct Settings {
 }
 
 impl Settings {
+    fn namespace(&self) -> Result<Vec<String>> {
+        let namespace: Vec<String> = self
+            .namespace
+            .as_deref()
+            .context("the namespace property is required")?
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if namespace.is_empty() {
+            return Err(anyhow!("the namespace property must not be empty"));
+        }
+        Ok(namespace)
+    }
+
     fn moqt_target(&self) -> Result<MoqtTarget> {
         let url = self
             .relay_url
@@ -234,11 +249,21 @@ impl ElementImpl for MoqtSink {
         &self,
         transition: gst::StateChange,
     ) -> Result<gst::StateChangeSuccess, gst::StateChangeError> {
-        if transition == gst::StateChange::ReadyToPaused
-            && let Err(err) = self.start()
-        {
-            gst::element_imp_error!(self, gst::ResourceError::OpenWrite, ["{err:#}"]);
-            return Err(gst::StateChangeError);
+        if transition == gst::StateChange::ReadyToPaused {
+            let config = {
+                let settings = self.settings.lock().expect("settings lock");
+                settings
+                    .moqt_target()
+                    .and_then(|target| Ok((target, settings.namespace()?)))
+            };
+            let (target, namespace) = config.map_err(|err| {
+                gst::element_imp_error!(self, gst::ResourceError::Settings, ["{err:#}"]);
+                gst::StateChangeError
+            })?;
+            self.start(target, namespace).map_err(|err| {
+                gst::element_imp_error!(self, gst::ResourceError::OpenWrite, ["{err:#}"]);
+                gst::StateChangeError
+            })?;
         }
         let success = self.parent_change_state(transition)?;
         match transition {
@@ -255,23 +280,7 @@ impl ElementImpl for MoqtSink {
 }
 
 impl MoqtSink {
-    fn start(&self) -> Result<()> {
-        let (target, namespace) = {
-            let settings = self.settings.lock().expect("settings lock");
-            let namespace = settings
-                .namespace
-                .clone()
-                .context("the namespace property is required")?;
-            (settings.moqt_target()?, namespace)
-        };
-        let namespace: Vec<String> = namespace
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if namespace.is_empty() {
-            return Err(anyhow!("the namespace property must not be empty"));
-        }
+    fn start(&self, target: MoqtTarget, namespace: Vec<String>) -> Result<()> {
         let runtime = Runtime::new().context("start the tokio runtime")?;
         let broadcast = Broadcast::new(RelayConnection::new(Some(target)), namespace);
         runtime
@@ -340,13 +349,13 @@ impl MoqtSink {
     fn sink_event(&self, pad: &gst::Pad, event: gst::Event) -> bool {
         match event.view() {
             gst::EventView::Caps(caps) if pad.name() == AUDIO_PAD => {
-                return match self.publish_audio_config(caps.caps()) {
-                    Ok(()) => true,
-                    Err(err) => {
-                        self.report_stream_error(err);
-                        false
-                    }
-                };
+                let published = audio_caps_config(caps.caps())
+                    .map_err(|err| self.report_error(gst::StreamError::Format, err))
+                    .and_then(|event| {
+                        self.publish(event)
+                            .map_err(|err| self.report_error(gst::StreamError::Failed, err))
+                    });
+                return published.is_ok();
             }
             gst::EventView::Eos(_) => {
                 let all_ended = {
@@ -367,15 +376,7 @@ impl MoqtSink {
         gst::Pad::event_default(pad, Some(&*self.obj()), event)
     }
 
-    fn publish_audio_config(&self, caps: &gst::CapsRef) -> Result<()> {
-        let codec_data = caps
-            .structure(0)
-            .and_then(|structure| structure.get::<gst::Buffer>("codec_data").ok())
-            .context("audio caps carry no codec_data (AudioSpecificConfig)")?;
-        let codec_data = codec_data
-            .map_readable()
-            .map_err(|_| anyhow!("map codec_data"))?;
-        let event = audio_config(codec_data.as_slice())?;
+    fn publish(&self, event: MediaEvent) -> Result<()> {
         let mut started = self.started.lock().expect("started lock");
         let started = started
             .as_mut()
@@ -384,13 +385,24 @@ impl MoqtSink {
     }
 
     fn stream_error(&self, err: anyhow::Error) -> gst::FlowError {
-        self.report_stream_error(err);
+        self.report_error(gst::StreamError::Failed, err);
         gst::FlowError::Error
     }
 
-    fn report_stream_error(&self, err: anyhow::Error) {
-        gst::element_imp_error!(self, gst::StreamError::Failed, ["{err:#}"]);
+    fn report_error(&self, error: gst::StreamError, err: anyhow::Error) {
+        gst::element_imp_error!(self, error, ["{err:#}"]);
     }
+}
+
+fn audio_caps_config(caps: &gst::CapsRef) -> Result<MediaEvent> {
+    let codec_data = caps
+        .structure(0)
+        .and_then(|structure| structure.get::<gst::Buffer>("codec_data").ok())
+        .context("audio caps carry no codec_data (AudioSpecificConfig)")?;
+    let codec_data = codec_data
+        .map_readable()
+        .map_err(|_| anyhow!("map codec_data"))?;
+    audio_config(codec_data.as_slice())
 }
 
 /// Encoders such as x264enc shift their output timestamps and move the segment
@@ -488,8 +500,8 @@ mod tests {
             .build()
     }
 
-    fn is_open_write_error(errors: &[glib::Error]) -> bool {
-        matches!(errors, [error] if error.matches(gst::ResourceError::OpenWrite))
+    fn is_only_error(errors: &[glib::Error], expected: impl glib::error::ErrorDomain) -> bool {
+        matches!(errors, [error] if error.matches(expected))
     }
 
     #[test]
@@ -594,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn starting_without_a_relay_url_fails_with_a_resource_error() {
+    fn starting_without_a_relay_url_fails_with_a_settings_error() {
         // Arrange
         let sink = TestSink::with_properties(&[("namespace", "anon/live/test")]);
 
@@ -603,11 +615,11 @@ mod tests {
 
         // Assert
         assert!(result.is_err());
-        assert!(is_open_write_error(&sink.errors()));
+        assert!(is_only_error(&sink.errors(), gst::ResourceError::Settings));
     }
 
     #[test]
-    fn starting_without_a_namespace_fails_with_a_resource_error() {
+    fn starting_without_a_namespace_fails_with_a_settings_error() {
         // Arrange
         let sink = TestSink::with_properties(&[("relay-url", "https://relay.invalid:4433")]);
 
@@ -616,11 +628,27 @@ mod tests {
 
         // Assert
         assert!(result.is_err());
-        assert!(is_open_write_error(&sink.errors()));
+        assert!(is_only_error(&sink.errors(), gst::ResourceError::Settings));
     }
 
     #[test]
-    fn starting_with_an_unsupported_relay_url_scheme_fails_with_a_resource_error() {
+    fn starting_with_only_slashes_in_the_namespace_fails_with_a_settings_error() {
+        // Arrange
+        let sink = TestSink::with_properties(&[
+            ("relay-url", "https://relay.invalid:4433"),
+            ("namespace", "//"),
+        ]);
+
+        // Act
+        let result = sink.start();
+
+        // Assert
+        assert!(result.is_err());
+        assert!(is_only_error(&sink.errors(), gst::ResourceError::Settings));
+    }
+
+    #[test]
+    fn starting_with_an_unsupported_relay_url_scheme_fails_to_open_the_connection() {
         // Arrange
         let sink = TestSink::with_properties(&[
             ("relay-url", "http://127.0.0.1:4433"),
@@ -632,7 +660,21 @@ mod tests {
 
         // Assert
         assert!(result.is_err());
-        assert!(is_open_write_error(&sink.errors()));
+        assert!(is_only_error(&sink.errors(), gst::ResourceError::OpenWrite));
+    }
+
+    #[test]
+    fn audio_caps_without_codec_data_fail_with_a_format_error() {
+        // Arrange
+        let sink = TestSink::new();
+        let audio = sink.started_pad(AUDIO_PAD);
+
+        // Act
+        let accepted = audio.send_event(gst::event::Caps::new(&aac_caps("raw")));
+
+        // Assert
+        assert!(!accepted);
+        assert!(is_only_error(&sink.errors(), gst::StreamError::Format));
     }
 
     #[test]
