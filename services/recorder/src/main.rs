@@ -218,12 +218,14 @@ pub(crate) struct BotArgs {
     #[command(flatten)]
     pub(crate) room: RoomArgs,
 
-    /// Run the composite job as a child process of this binary or as a Cloud Run Job
+    /// Run the composite job as a child process of this binary, as a Cloud Run
+    /// Job or as a Kubernetes Job
     #[arg(long, value_enum, default_value_t = LauncherKind::Local)]
     pub(crate) launcher: LauncherKind,
 
-    /// Cloud Run Job running `recorder composite`, as
-    /// `projects/<project>/locations/<region>/jobs/<job>`
+    /// The job running `recorder composite`: for `cloud-run` the job as
+    /// `projects/<project>/locations/<region>/jobs/<job>`, for `kubernetes`
+    /// the file holding its Job manifest in JSON
     #[arg(long, env = "RECORDER_COMPOSITE_JOB")]
     pub(crate) composite_job: Option<String>,
 }

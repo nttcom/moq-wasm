@@ -21,8 +21,13 @@ pub(crate) struct BotType {
 }
 
 impl BotType {
-    pub(crate) fn is_local(&self) -> bool {
-        matches!(self.launcher, JobLauncher::Local { .. })
+    /// Whether the launcher can hand the bot a key only the bot reads; a bot
+    /// started without one authenticates with its Google identity instead.
+    pub(crate) fn starts_with_key(&self) -> bool {
+        matches!(
+            self.launcher,
+            JobLauncher::Local { .. } | JobLauncher::Kubernetes { .. }
+        )
     }
 
     /// Whether a launch may pass `options` to the bot: absent options, or an
@@ -59,8 +64,16 @@ struct BotTypeEntry {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum LauncherEntry {
-    Local { program: PathBuf },
-    CloudRun { job: String },
+    Local {
+        program: PathBuf,
+    },
+    CloudRun {
+        job: String,
+    },
+    /// The `batch/v1` Job manifest of the bot.
+    Kubernetes {
+        job: Value,
+    },
 }
 
 impl BotTypes {
@@ -97,6 +110,9 @@ impl BotTypes {
                     client: client.clone(),
                     metadata_token: Arc::clone(metadata_token),
                 },
+                LauncherEntry::Kubernetes { job } => {
+                    JobLauncher::kubernetes(job).with_context(|| format!("bot type {name:?}"))?
+                }
             };
             types.insert(
                 name,
@@ -138,7 +154,11 @@ mod tests {
             "recorder": {"launcher": {"kind": "cloud-run", "job": "projects/p/locations/r/jobs/rec"},
                          "args": ["record"], "grace_seconds": 300, "max_seconds": 7200, "max_running": 5},
             "chat": {"launcher": {"kind": "local", "program": "/bin/chat"},
-                     "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}
+                     "grace_seconds": 30, "max_seconds": 3600, "max_running": 1},
+            "agent": {"launcher": {"kind": "kubernetes", "job": {
+                          "metadata": {"generateName": "agent-"},
+                          "spec": {"template": {"spec": {"containers": [{"image": "agent"}]}}}}},
+                      "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}
         }"#;
 
         // Act
@@ -146,10 +166,21 @@ mod tests {
 
         // Assert
         let recorder = types.get("recorder").unwrap();
-        assert!(!recorder.is_local());
+        assert!(!recorder.starts_with_key());
         assert_eq!(recorder.args, ["record"]);
         assert_eq!(recorder.grace, Duration::from_secs(300));
-        assert!(types.get("chat").unwrap().is_local());
+        assert!(types.get("chat").unwrap().starts_with_key());
+        assert!(types.get("agent").unwrap().starts_with_key());
+    }
+
+    #[test]
+    fn a_kubernetes_job_needs_a_container() {
+        // Arrange
+        let text = r#"{"agent": {"launcher": {"kind": "kubernetes", "job": {"metadata": {}}},
+                       "grace_seconds": 1, "max_seconds": 1, "max_running": 1}}"#;
+
+        // Act / Assert
+        assert!(parse(text).is_err());
     }
 
     #[test]

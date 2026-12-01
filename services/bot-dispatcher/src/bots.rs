@@ -20,7 +20,6 @@ const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
 /// after its image changed imports the image first, which took almost 2 min
 /// for the AI bots' image.
 const STARTUP_TIMEOUT_MS: u64 = 300_000;
-/// The environment variable a locally launched bot finds its key in.
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 
 #[derive(Debug)]
@@ -91,7 +90,7 @@ pub(crate) struct Bots {
     types: BotTypes,
     store: BotStore,
     signer: Option<BotTokenSigner>,
-    /// `None` accepts only locally launched bots, which present their key.
+    /// `None` accepts only the bots launched with a key, which present it.
     id_tokens: Option<IdTokenVerifier>,
     /// The URL a bot calls back, passed to it as `--bot-dispatcher-url`.
     public_url: String,
@@ -167,7 +166,7 @@ impl Bots {
         {
             return Err(StartError::Conflict);
         }
-        let key = kind.is_local().then(random_hex);
+        let key = kind.starts_with_key().then(random_hex);
         let record = BotRecord {
             id: id.clone(),
             bot_type: bot_type.to_string(),
@@ -192,7 +191,7 @@ impl Bots {
         let env = key
             .map(|key| vec![(BOT_KEY_ENV.to_string(), key)])
             .unwrap_or_default();
-        if let Err(error) = kind.launcher.launch(args, env).await {
+        if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
             let failed = BotRecord {
                 state: BotState::Failed,
                 error: Some(format!("cannot launch the bot: {error:#}")),
