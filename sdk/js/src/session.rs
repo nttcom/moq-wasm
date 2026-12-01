@@ -8,7 +8,7 @@ use moqt::{
         self, FetchError, GroupReadError, GroupStartOptions, PublishTrackOptions, ReceivedObject,
         RequestError, SubscribeOptions, SubscriptionEvent,
     },
-    object::{ExtensionHeaders, GroupOrder, Location},
+    object::{GroupOrder, Location},
     publish::Retention,
     subscribe::FilterType,
     wire::request_error_code_to_wire,
@@ -446,13 +446,9 @@ impl TrackWriter {
         new_group: bool,
         loc_header: JsValue,
     ) -> Result<Option<u64>, JsValue> {
-        let extension_headers = if loc_header.is_undefined() || loc_header.is_null() {
-            ExtensionHeaders::default()
-        } else {
-            let extensions: Vec<LocExtension> = serde_wasm_bindgen::from_value(loc_header)
-                .map_err(|err| js_error(format!("invalid loc header: {err}")))?;
-            to_extension_headers(&extensions)
-        };
+        let extensions: Option<Vec<LocExtension>> = serde_wasm_bindgen::from_value(loc_header)
+            .map_err(|err| js_error(format!("invalid loc header: {err}")))?;
+        let extension_headers = to_extension_headers(&extensions.unwrap_or_default());
         self.scope
             .run(
                 self.writer
