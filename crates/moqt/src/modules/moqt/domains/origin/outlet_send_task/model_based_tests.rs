@@ -171,6 +171,10 @@ impl TransportSendStream for FaultyStream {
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
         self.inner.poll_stopped(cx)
     }
+
+    fn is_stopped(&mut self) -> bool {
+        self.inner.is_stopped()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

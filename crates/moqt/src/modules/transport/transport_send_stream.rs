@@ -66,6 +66,10 @@ pub(crate) trait TransportSendStream: MaybeSend + MaybeSync + 'static + Debug {
     /// `Pending` or report the reset's code. A `Pending` poll keeps its wait,
     /// so `cx` is woken later.
     fn poll_stopped<'a>(&mut self, cx: &mut Context<'a>) -> Poll<Option<u64>>;
+    /// Whether `poll_stopped` would be `Ready` now. Unlike a `poll_stopped`
+    /// with a no-op waker, it leaves the waker of a pending `poll_stopped`
+    /// registered.
+    fn is_stopped(&mut self) -> bool;
 }
 
 #[cfg(test)]

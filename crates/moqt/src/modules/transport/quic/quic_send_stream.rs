@@ -2,7 +2,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use async_trait::async_trait;
@@ -87,6 +87,13 @@ impl TransportSendStream for QUICSendStream {
             self.stopped = None;
         }
         polled
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        let stopped = std::pin::pin!(self.send_stream.stopped());
+        stopped
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
     }
 }
 
