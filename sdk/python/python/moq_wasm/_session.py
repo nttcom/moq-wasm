@@ -226,10 +226,6 @@ class TrackWriter:
         if given and self._turns:
             self._turns[0].set_result(None)
 
-    async def _sent_before(self) -> None:
-        if self._sent is not None:
-            await asyncio.wait([self._sent])
-
     async def next_subscriber(self) -> bool:
         """`_native.TrackWriter.next_subscriber`; False once the writer ended, as by `close()`,
         leaving its broadcast or the session ending, and for a track that will not be registered,
@@ -291,7 +287,8 @@ class TrackWriter:
             await self._not_registering.wait()
             # The send under way goes out before the track ends; the writes waiting after it raise,
             # so none starts another.
-            await self._sent_before()
+            if self._sent is not None:
+                await asyncio.wait([self._sent])
             if self._writer is not None and not self._session._done.done():
                 await self._session._native.end_track(list(self._namespace), self._name)
         finally:
@@ -578,7 +575,9 @@ class Session:
             lambda: request(self._connected()),
             lambda _: self._native.unannounce(withdrawn),
         )
-        return self._announced(namespace, owns=owns)
+        announcement = Announcement(self, namespace, owns=owns)
+        self._published[tuple(namespace)] = announcement
+        return announcement
 
     async def _acquire(
         self, key: Hashable, request: Callable[[], Awaitable[T]], release: Callable[[T], Awaitable[None]]
@@ -619,11 +618,6 @@ class Session:
         """Waits until what the cancelled requests of `key` acquired was released."""
         if releasing := self._releasing(key):
             await asyncio.wait(releasing)
-
-    def _unsubscribing(self, namespace: list[str], name: str) -> set[asyncio.Task]:
-        """The tasks unsubscribing what the cancelled subscriptions to the track acquired, once the
-        relay answered them."""
-        return self._releasing(_subscription_key(namespace, name))
 
     def _releasing(self, key: Hashable) -> set[asyncio.Task]:
         """The tasks releasing what the cancelled requests of `key` acquired."""
@@ -745,8 +739,11 @@ class Session:
         native = self._connected()
         key = (writer._namespace, writer.name)
         established = self._registrations.get(key)
-        if established is not None:
-            established.refuse_other_retention(writer)
+        if established is not None and established.retention_seconds != writer.retention_seconds:
+            raise ValueError(
+                f"track {writer.name} of {writer.namespace} keeps its objects for {established.retention_seconds} s: "
+                f"register it again with retention_seconds={established.retention_seconds}"
+            )
         registering = native.publish_track(
             list(writer.namespace),
             writer.name,
@@ -793,11 +790,6 @@ class Session:
                     f"track {name} of {list(namespace)} keeps its objects for {registration.retention_seconds} s, "
                     f"a media broadcast's for {retention_seconds} s: give the media track another name"
                 )
-
-    def _announced(self, namespace: list[str], *, owns: bool) -> Announcement:
-        announcement = Announcement(self, namespace, owns=owns)
-        self._published[tuple(namespace)] = announcement
-        return announcement
 
     async def _unannounce(self, announcement: Announcement) -> None:
         key = announcement._namespace
@@ -962,14 +954,6 @@ class _Registration:
 
     datagram: bool
     retention_seconds: float
-
-    def refuse_other_retention(self, writer: TrackWriter) -> None:
-        """Raises ValueError when `writer` asks for another retention."""
-        if self.retention_seconds != writer.retention_seconds:
-            raise ValueError(
-                f"track {writer.name} of {writer.namespace} keeps its objects for "
-                f"{self.retention_seconds} s: register it again with retention_seconds={self.retention_seconds}"
-            )
 
 
 async def _cancel_work(running: asyncio.Future) -> None:
