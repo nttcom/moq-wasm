@@ -71,7 +71,6 @@ pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Sessi
         .scoped(async move {
             let client = Arc::new(client::Session::connect(url, &config).await?);
             let (end_sender, _) = watch::channel(None);
-            let end_sender = Arc::new(end_sender);
             let token_refresh = keeper.zip(current_token).map(|(keeper, current_token)| {
                 TokenRefreshTask::run(keeper, current_token, client.clone(), end_sender.clone())
             });
@@ -90,7 +89,7 @@ pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Sessi
 /// `GOAWAY` handling, and up to 60 s reconnection restoring namespaces and subscriptions.
 pub struct Session {
     client: Arc<client::Session>,
-    end_sender: Arc<watch::Sender<Option<SessionEnd>>>,
+    end_sender: watch::Sender<Option<SessionEnd>>,
     _connection_watch: ConnectionWatchTask,
     _token_refresh: Option<TokenRefreshTask>,
     scope: SessionScope,

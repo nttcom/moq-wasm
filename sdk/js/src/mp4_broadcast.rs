@@ -43,8 +43,8 @@ impl Mp4Broadcast {
         index: &Mp4Index,
         scope: SessionScope,
     ) -> Result<Self, JsValue> {
-        let sample_index = index.sample_index();
-        let video = sample_index
+        let video = index
+            .inner
             .video
             .clone()
             .ok_or_else(|| js_error("the file has no H.264 video track"))?;
@@ -54,7 +54,7 @@ impl Mp4Broadcast {
             ..SourceTracks::default()
         };
         let mut writer = BroadcastWriter::run(Broadcast::new(connection, namespace), tracks);
-        if let Some(audio) = sample_index.audio.clone() {
+        if let Some(audio) = index.inner.audio.clone() {
             push(&mut writer, MediaEvent::AudioConfig(audio))?;
         }
         push(
@@ -69,10 +69,7 @@ impl Mp4Broadcast {
 impl Mp4Broadcast {
     /// Resolves once the namespace is announced (PUBLISH_NAMESPACE).
     pub async fn announce(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.writer.broadcast().announce())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.writer.broadcast().announce()).await
     }
 
     /// `data` is Annex-B; `pts_micros` and `dts_micros` count from the start

@@ -22,7 +22,7 @@ impl TokenRefreshTask {
         keeper: TokenKeeper,
         current_token: Arc<Mutex<String>>,
         client: Arc<client::Session>,
-        end_sender: Arc<watch::Sender<Option<SessionEnd>>>,
+        end_sender: watch::Sender<Option<SessionEnd>>,
     ) -> Self {
         let join_handle = executor::spawn("moq-wasm-token-refresh", async move {
             let kept = keeper

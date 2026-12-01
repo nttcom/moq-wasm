@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use js_sys::{Function, Promise, Uint8Array};
-use mediapack::loc::from_extension_headers;
+use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers};
 use moqt::{
     AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, TerminationErrorCode, Version,
     client::{
@@ -19,11 +19,7 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use broadcast::RelayConnection;
 
 use crate::{
-    anyhow_error, js_error,
-    loc::{encode_loc_header, parse_loc_header},
-    log_sink::SessionScope,
-    media_broadcast::MediaBroadcast,
-    mp4::Mp4Index,
+    anyhow_error, js_error, log_sink::SessionScope, media_broadcast::MediaBroadcast, mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
 };
 
@@ -54,13 +50,40 @@ impl Session {
         let versions = Version::offered(versions.as_deref()).map_err(anyhow_error)?;
         let scope = SessionScope::new();
         scope
-            .scoped(connect_session(
-                url,
-                token,
-                wasm_load_wait_ms,
-                versions,
-                scope,
-            ))
+            .scoped(async move {
+                let authorization_token = token_source(token, scope)?;
+                tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
+                let endpoint = Endpoint::<BROWSER>::create_client(&ClientConfig {
+                    authorization_token,
+                    versions,
+                    ..ClientConfig::default()
+                })
+                .map_err(anyhow_error)?;
+                let session = endpoint
+                    .connect(&url)
+                    .await
+                    .map_err(anyhow_error)?
+                    .await
+                    .map_err(anyhow_error)?;
+                let session = client::Session::new(session);
+                let closed = future_to_promise(scope.scoped({
+                    let session = session.moqt_session().clone();
+                    async move {
+                        let close = session.closed().await;
+                        Ok(CloseInfo {
+                            code: close.code,
+                            reason: close.reason,
+                        }
+                        .into())
+                    }
+                }));
+                Ok(Session {
+                    session,
+                    scope,
+                    closed,
+                    _endpoint: endpoint,
+                })
+            })
             .await
     }
 
@@ -216,7 +239,6 @@ impl Session {
 
     /// A Standalone FETCH (draft-14 §9.16.1). `end_object` is the End
     /// Location's Object: the last object plus 1, and 0 means the whole group.
-    #[allow(clippy::too_many_arguments)]
     pub async fn fetch(
         &self,
         namespace: Vec<String>,
@@ -402,10 +424,7 @@ pub struct Announcement {
 impl Announcement {
     /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
     pub async fn close(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.announcement.close())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.announcement.close()).await
     }
 }
 
@@ -427,14 +446,14 @@ impl TrackWriter {
         new_group: bool,
         loc_header: JsValue,
     ) -> Result<Option<u64>, JsValue> {
+        let extensions: Option<Vec<LocExtension>> = serde_wasm_bindgen::from_value(loc_header)
+            .map_err(|err| js_error(format!("invalid loc header: {err}")))?;
+        let extension_headers = to_extension_headers(&extensions.unwrap_or_default());
         self.scope
-            .scoped(async {
-                let extension_headers = parse_loc_header(loc_header)?;
+            .run(
                 self.writer
-                    .write(payload.into(), new_group, extension_headers)
-                    .await
-                    .map_err(anyhow_error)
-            })
+                    .write(payload.into(), new_group, extension_headers),
+            )
             .await
     }
 
@@ -444,9 +463,8 @@ impl TrackWriter {
     #[wasm_bindgen(js_name = writeGroup)]
     pub async fn write_group(&self, payload: Vec<u8>) -> Result<Option<u64>, JsValue> {
         self.scope
-            .scoped(self.writer.write_group(payload.into()))
+            .run(self.writer.write_group(payload.into()))
             .await
-            .map_err(anyhow_error)
     }
 
     /// Resolves to `true` once a SUBSCRIBE for the track is answered, and to
@@ -506,10 +524,9 @@ impl Subscription {
     /// Rejects once `nextGroup` read the subscription.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
         self.scope
-            .scoped(self.subscription.next())
+            .run(self.subscription.next())
             .await
             .map(|object| object.map(MoqObject))
-            .map_err(anyhow_error)
     }
 
     /// `next`, with a `StreamReset` for each subgroup stream the publisher
@@ -517,11 +534,7 @@ impl Subscription {
     #[wasm_bindgen(js_name = nextEvent)]
     pub async fn next_event(&self) -> Result<JsValue, JsValue> {
         loop {
-            let event = self
-                .scope
-                .scoped(self.subscription.next_event())
-                .await
-                .map_err(anyhow_error)?;
+            let event = self.scope.run(self.subscription.next_event()).await?;
             return Ok(match event {
                 Some(SubscriptionEvent::Object(object)) => MoqObject(object).into(),
                 Some(SubscriptionEvent::Reset { group_id, code }) => StreamReset {
@@ -541,7 +554,7 @@ impl Subscription {
     #[wasm_bindgen(js_name = nextGroup)]
     pub async fn next_group(&self) -> Result<Option<Group>, JsValue> {
         self.scope
-            .scoped(self.subscription.next_group())
+            .run(self.subscription.next_group())
             .await
             .map(|group| {
                 group.map(|group| Group {
@@ -549,16 +562,12 @@ impl Subscription {
                     scope: self.scope,
                 })
             })
-            .map_err(anyhow_error)
     }
 
     /// SUBSCRIBE_UPDATE with the Forward flag (draft-14 §9.10).
     #[wasm_bindgen(js_name = setForward)]
     pub async fn set_forward(&self, forward: bool) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.subscription.set_forward(forward))
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.subscription.set_forward(forward)).await
     }
 
     /// SUBSCRIBE_UPDATE with the Subscriber Priority (draft-14 §7.1), by
@@ -566,9 +575,8 @@ impl Subscription {
     #[wasm_bindgen(js_name = setPriority)]
     pub async fn set_priority(&self, priority: u8) -> Result<(), JsValue> {
         self.scope
-            .scoped(self.subscription.set_priority(priority))
+            .run(self.subscription.set_priority(priority))
             .await
-            .map_err(anyhow_error)
     }
 
     /// Asks the publisher to start a new group (NEW_GROUP_REQUEST, draft-18
@@ -578,25 +586,20 @@ impl Subscription {
     #[wasm_bindgen(js_name = requestNewGroup)]
     pub async fn request_new_group(&self, largest_group: Option<u64>) -> Result<bool, JsValue> {
         self.scope
-            .scoped(self.subscription.request_new_group(largest_group))
+            .run(self.subscription.request_new_group(largest_group))
             .await
-            .map_err(anyhow_error)
     }
 
     /// SUBSCRIBE_UPDATE (draft-14 §9.10).
     #[wasm_bindgen(js_name = endBeforeGroup)]
     pub async fn end_before_group(&self, group_id: u64) -> Result<(), JsValue> {
         self.scope
-            .scoped(self.subscription.end_before_group(group_id))
+            .run(self.subscription.end_before_group(group_id))
             .await
-            .map_err(anyhow_error)
     }
 
     pub async fn close(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.subscription.close())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.subscription.close()).await
     }
 }
 
@@ -612,10 +615,9 @@ impl FetchStream {
     /// Rejects when the publisher resets the stream.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
         self.scope
-            .scoped(self.fetch.next())
+            .run(self.fetch.next())
             .await
             .map(|object| object.map(MoqObject))
-            .map_err(anyhow_error)
     }
 }
 
@@ -672,10 +674,7 @@ impl NamespaceWatch {
 
     /// UNSUBSCRIBE_NAMESPACE; a `next` that waits resolves to `undefined`.
     pub async fn close(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.watch.close())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.watch.close()).await
     }
 }
 
@@ -724,7 +723,8 @@ impl MoqObject {
     /// (draft-ietf-moq-loc-04).
     #[wasm_bindgen(getter, js_name = locHeader)]
     pub fn loc_header(&self) -> Result<JsValue, JsValue> {
-        encode_loc_header(&from_extension_headers(&self.0.extension_headers))
+        serde_wasm_bindgen::to_value(&from_extension_headers(&self.0.extension_headers))
+            .map_err(|err| js_error(format!("loc header: {err}")))
     }
 }
 
@@ -783,47 +783,6 @@ pub struct TransportStats {
     pub sent_bytes: f64,
     #[wasm_bindgen(readonly, js_name = receivedBytes)]
     pub received_bytes: f64,
-}
-
-async fn connect_session(
-    url: String,
-    token: JsValue,
-    wasm_load_wait_ms: f64,
-    versions: Vec<Version>,
-    scope: SessionScope,
-) -> Result<Session, JsValue> {
-    let authorization_token = token_source(token, scope)?;
-    tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
-    let endpoint = Endpoint::<BROWSER>::create_client(&ClientConfig {
-        authorization_token,
-        versions,
-        ..ClientConfig::default()
-    })
-    .map_err(anyhow_error)?;
-    let session = endpoint
-        .connect(&url)
-        .await
-        .map_err(anyhow_error)?
-        .await
-        .map_err(anyhow_error)?;
-    let session = client::Session::new(session);
-    let closed = future_to_promise(scope.scoped({
-        let session = session.moqt_session().clone();
-        async move {
-            let close = session.closed().await;
-            Ok(CloseInfo {
-                code: close.code,
-                reason: close.reason,
-            }
-            .into())
-        }
-    }));
-    Ok(Session {
-        session,
-        scope,
-        closed,
-        _endpoint: endpoint,
-    })
 }
 
 /// Gives `scope` the token, or each token the provider resolves to.

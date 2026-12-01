@@ -16,7 +16,7 @@ pub(super) struct ConnectionWatchTask {
 impl ConnectionWatchTask {
     pub(super) fn run(
         client: Arc<client::Session>,
-        end_sender: Arc<watch::Sender<Option<SessionEnd>>>,
+        end_sender: watch::Sender<Option<SessionEnd>>,
     ) -> Self {
         let join_handle = executor::spawn("moq-wasm-connection-watch", async move {
             let close = client.closed().await;

@@ -50,10 +50,7 @@ impl MediaBroadcast {
 impl MediaBroadcast {
     /// Resolves once the namespace is announced (PUBLISH_NAMESPACE).
     pub async fn announce(&self) -> Result<(), JsValue> {
-        self.scope
-            .scoped(self.broadcast.announce())
-            .await
-            .map_err(anyhow_error)
+        self.scope.run(self.broadcast.announce()).await
     }
 
     /// Announces the namespace like `announce` and accepts SUBSCRIBEs for
@@ -61,9 +58,8 @@ impl MediaBroadcast {
     #[wasm_bindgen(js_name = declareTracks)]
     pub async fn declare_tracks(&self, track_names: Vec<String>) -> Result<(), JsValue> {
         self.scope
-            .scoped(self.broadcast.declare_tracks(&track_names))
+            .run(self.broadcast.declare_tracks(&track_names))
             .await
-            .map_err(anyhow_error)
     }
 
     /// Lists the chat track in the catalog even while no source publishes the
@@ -155,24 +151,21 @@ impl MediaBroadcast {
             cmaf,
             on_demand: true,
         };
-        let source = self
-            .scope
-            .in_scope(|| broadcast::MediaSource::new(self.broadcast.clone(), config));
-        let demand = source.demand_changes().map(|demand_changes| {
-            self.scope
-                .in_scope(|| DemandTask::run(demand_changes, on_demand_change))
-        });
-        let keyframe_requests = source.keyframe_requests();
-        let keyframe_request_task = self
-            .scope
-            .in_scope(|| KeyframeRequestTask::run(keyframe_requests, on_keyframe_request));
-        MediaSource {
-            source,
-            scope: self.scope,
-            renditions: Vec::new(),
-            _keyframe_requests: keyframe_request_task,
-            _demand: demand,
-        }
+        self.scope.in_scope(|| {
+            let source = broadcast::MediaSource::new(self.broadcast.clone(), config);
+            let demand = source
+                .demand_changes()
+                .map(|demand_changes| DemandTask::run(demand_changes, on_demand_change));
+            let keyframe_request_task =
+                KeyframeRequestTask::run(source.keyframe_requests(), on_keyframe_request);
+            MediaSource {
+                source,
+                scope: self.scope,
+                renditions: Vec::new(),
+                _keyframe_requests: keyframe_request_task,
+                _demand: demand,
+            }
+        })
     }
 }
 
