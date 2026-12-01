@@ -26,4 +26,5 @@ tracing-subscriber = { workspace = true, features = ["registry", "std"] }
 
 [dev-dependencies]
 moqt = { path = "../../crates/moqt", features = ["self-signed-cert"] }
+telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }
 tokio = { version = "1.52.3", features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
