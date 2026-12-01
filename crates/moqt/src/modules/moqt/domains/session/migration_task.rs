@@ -2958,15 +2958,29 @@ mod tests {
         })
         .await;
         published.unwrap();
-        server.subscriber().unsubscribe(&accepted).await.unwrap();
-        let unhandled = origin.handle(next_event(client).await).await;
-        assert!(unhandled.is_none(), "{unhandled:?}");
+        unsubscribe_released(&origin, client, server, &accepted).await;
         origin
     }
 
-    /// Returns the payload of the group `server` reads after `origin.publish`
-    /// on `client`; `None` when `server` gets no PUBLISH.
-    async fn published_group(origin: &Origin, client: &Session, server: &Session) -> Option<Bytes> {
+    async fn unsubscribe_released(
+        origin: &Origin,
+        client: &Session,
+        server: &Session,
+        accepted: &Subscription,
+    ) {
+        server.subscriber().unsubscribe(accepted).await.unwrap();
+        let unhandled = origin.handle(next_event(client).await).await;
+        assert!(unhandled.is_none(), "{unhandled:?}");
+    }
+
+    /// `origin.publish` on `client`; returns the subscription `server` got and
+    /// the payload of the group written after it, `None` when `server` gets no
+    /// PUBLISH.
+    async fn published_group(
+        origin: &Origin,
+        client: &Session,
+        server: &Session,
+    ) -> Option<(Subscription, Bytes)> {
         let (published, accepted) = tokio::join!(
             origin.publish(client, "ns", "track"),
             tokio::time::timeout(NO_EVENT_TIMEOUT, accept_publish(server))
@@ -2977,7 +2991,8 @@ mod tests {
             .write_group("ns", "track", Bytes::from_static(b"again"))
             .await
             .unwrap();
-        Some(next_group_payload(server, &accepted).await)
+        let payload = next_group_payload(server, &accepted).await;
+        Some((accepted, payload))
     }
 
     #[tokio::test]
@@ -2996,13 +3011,14 @@ mod tests {
         let on_second = published_group(&origin, &client, &second).await;
 
         // Assert: the UNSUBSCRIBE stops PUBLISH only on the connection it came on
-        assert_eq!(on_first, None);
+        assert!(on_first.is_none(), "{on_first:?}");
         assert_eq!(moved, Ok(true));
-        assert_eq!(on_second, Some(Bytes::from_static(b"again")));
+        let (_, payload) = on_second.expect("PUBLISH on the new connection");
+        assert_eq!(payload, Bytes::from_static(b"again"));
     }
 
     #[tokio::test]
-    async fn a_track_the_old_server_unsubscribed_from_before_the_move_is_published_on_the_new_server()
+    async fn a_track_the_old_server_unsubscribed_from_is_published_on_the_new_server_until_it_unsubscribes()
      {
         for version in DRAFTS {
             // Arrange
@@ -3017,10 +3033,16 @@ mod tests {
             let server_b = server_b.named_by(&server_a).await;
             let moved = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.moved_past(0)).await;
             let on_b = published_group(&origin, &client, &server_b).await;
+            if let Some((accepted, _)) = &on_b {
+                unsubscribe_released(&origin, &client, &server_b, accepted).await;
+            }
+            let after_b_unsubscribed = published_group(&origin, &client, &server_b).await;
 
             // Assert
             assert_eq!(moved, Ok(true));
-            assert_eq!(on_b, Some(Bytes::from_static(b"again")));
+            let (_, payload) = on_b.expect("PUBLISH on the new server");
+            assert_eq!(payload, Bytes::from_static(b"again"));
+            assert!(after_b_unsubscribed.is_none(), "{after_b_unsubscribed:?}");
         }
     }
 }
