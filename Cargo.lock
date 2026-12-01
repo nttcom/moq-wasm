@@ -2518,6 +2518,7 @@ dependencies = [
  "robotics",
  "serde_json",
  "telemetry",
+ "telemetry-otlp",
  "telemetry-report",
  "tokio",
  "tracing",

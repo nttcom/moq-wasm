@@ -119,7 +119,7 @@ mod tests {
             page: "test-app".to_string(),
         });
         let subscriber = tracing_subscriber::registry().with(layer);
-        (tracing::subscriber::set_default(subscriber), telemetry)
+        (telemetry_otlp::testing::set_default(subscriber), telemetry)
     }
 
     #[tokio::test]
