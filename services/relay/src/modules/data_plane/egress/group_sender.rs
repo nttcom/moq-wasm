@@ -875,7 +875,11 @@ impl GroupSender {
             }
             polled
         });
+        let pending_open = task.delivery_stats.begin_open();
         let opened = within(Some(delivery_deadline.unwrap_or(credit_deadline)), open).await;
+        if opened.is_some() {
+            pending_open.completed();
+        }
         let mut sender = match opened {
             Some(Ok(sender)) => sender,
             Some(Err(e)) => {
@@ -976,7 +980,9 @@ impl GroupSender {
             };
             loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
             let priority = task.stream_priority(loaded.publisher_priority, subgroup_id);
+            let pending_open = task.delivery_stats.begin_open();
             let opened = task.factory.next(priority).await;
+            pending_open.completed();
             let mut sender = match opened {
                 Ok(sender) => sender,
                 Err(error) => {

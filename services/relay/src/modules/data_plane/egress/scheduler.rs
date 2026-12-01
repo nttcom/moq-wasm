@@ -33,6 +33,8 @@ pub(crate) enum SchedulerExit {
     /// Every group of the subscription's range has been scheduled.
     EndGroupReached,
     OpenEventsClosed,
+    /// The upstream ended and every group it opened has been scheduled.
+    UpstreamEnded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +90,9 @@ pub(crate) struct EgressScheduler {
     /// has been delivered yet.
     largest_location: Option<moqt::object::Location>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    /// Turns true once the track's last upstream ended: no group opens after
+    /// the open events already queued.
+    upstream_end_receiver: watch::Receiver<bool>,
 }
 
 impl EgressScheduler {
@@ -97,6 +102,7 @@ impl EgressScheduler {
         sender: mpsc::Sender<GroupSendTask>,
         largest_location: Option<moqt::object::Location>,
         delivery_control_receiver: watch::Receiver<DeliveryControl>,
+        upstream_end_receiver: watch::Receiver<bool>,
     ) -> Self {
         Self {
             cache,
@@ -104,6 +110,7 @@ impl EgressScheduler {
             sender,
             largest_location,
             delivery_control_receiver,
+            upstream_end_receiver,
         }
     }
 
@@ -131,10 +138,22 @@ impl EgressScheduler {
             return SchedulerExit::EndGroupReached;
         }
 
+        let mut upstream_end_receiver = self.upstream_end_receiver.clone();
+        let mut upstream_ended = false;
         let mut delivery_control_open = true;
         let mut last_event_group_id = None;
         loop {
+            // The open events of every group the upstream opened were queued
+            // before it ended.
+            if upstream_ended && receiver.is_empty() {
+                return SchedulerExit::UpstreamEnded;
+            }
             tokio::select! {
+                () = async {
+                    if upstream_end_receiver.wait_for(|ended| *ended).await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }, if !upstream_ended => upstream_ended = true,
                 event = receiver.recv() => match event {
                     Ok(run) => {
                         let control = *delivery_control_receiver.borrow();
@@ -335,6 +354,7 @@ mod tests {
     struct RunningScheduler {
         task_receiver: mpsc::Receiver<GroupSendTask>,
         delivery_control_sender: watch::Sender<DeliveryControl>,
+        upstream_end_sender: watch::Sender<bool>,
         handle: tokio::task::JoinHandle<SchedulerExit>,
     }
 
@@ -377,6 +397,7 @@ mod tests {
     ) -> RunningScheduler {
         let (task_sender, task_receiver) = mpsc::channel(16);
         let (ready_sender, ready_receiver) = oneshot::channel();
+        let upstream_end_sender = watch::Sender::new(false);
         let (delivery_control_sender, delivery_control_receiver) = watch::channel(
             DeliveryControl::new(128, forward, &filter_type, largest_location),
         );
@@ -386,6 +407,7 @@ mod tests {
             task_sender,
             largest_location,
             delivery_control_receiver,
+            upstream_end_sender.subscribe(),
         );
         let handle = tokio::spawn(scheduler.run(ready_sender));
         ready_receiver
@@ -395,6 +417,7 @@ mod tests {
         RunningScheduler {
             task_receiver,
             delivery_control_sender,
+            upstream_end_sender,
             handle,
         }
     }
@@ -653,6 +676,29 @@ mod tests {
             scheduled_groups.push(task.key.group_id());
         }
         assert_eq!(scheduled_groups, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn an_ended_upstream_schedules_the_groups_it_opened_and_then_exits() {
+        // Arrange: the open events of both groups are queued, unread
+        let cache = Arc::new(TrackCache::new());
+        let mut scheduler = start_scheduler(cache.clone(), FilterType::LargestObject, None).await;
+        insert_closed_group(&cache, 0, &[0]);
+        insert_closed_group(&cache, 1, &[0]);
+
+        // Act
+        scheduler.upstream_end_sender.send_replace(true);
+        let exit = scheduler.exit().await;
+
+        // Assert
+        let mut scheduled_groups = Vec::new();
+        while let Ok(task) = scheduler.task_receiver.try_recv() {
+            scheduled_groups.push(task.key.group_id());
+        }
+        assert_eq!(
+            (exit, scheduled_groups),
+            (SchedulerExit::UpstreamEnded, vec![0, 1])
+        );
     }
 
     #[tokio::test]

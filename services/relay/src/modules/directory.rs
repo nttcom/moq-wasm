@@ -12,6 +12,7 @@ use dashmap::{DashMap, Entry, OccupiedEntry, mapref::one::RefMut};
 use moqt::{namespace::NamespaceInterest, object::Location};
 
 use crate::modules::{
+    data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
         Consumer, CreationFailure, CreationState, DownstreamSubscription, NamespaceSubscription,
         PendingProducersOutcome, PrefixMatch, Producer, ProducerOrigin, ProducerState,
@@ -1377,6 +1378,27 @@ impl InMemoryLocalPubSubDirectory {
             .remove(track_key)
             .map(|(_, track)| track.producers.into_iter().collect())
             .unwrap_or_default()
+    }
+
+    /// Hands the PUBLISH_DONE `end` of the upstream subscription to its
+    /// producer's ingest, which reads the streams still inbound before the
+    /// subscription ends (see `IngestTask::end_upstream`). Returns `end` when
+    /// no producer has the subscription or its ingest has finished: then
+    /// `end_upstream_subscription` ends it at once.
+    pub(crate) fn drain_upstream_subscription(
+        &self,
+        publisher_session_id: SessionId,
+        upstream_request_id: u64,
+        end: UpstreamEnd,
+    ) -> Result<(), UpstreamEnd> {
+        for mut track in self.upstream_tracks.iter_mut() {
+            if let Some(producer) = track.producers.get_mut(&publisher_session_id)
+                && producer.state.subscription.request_id() == upstream_request_id
+            {
+                return producer.ingest.end_upstream(end);
+            }
+        }
+        Err(end)
     }
 
     pub(crate) fn end_upstream_subscription(

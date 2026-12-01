@@ -5,9 +5,16 @@ use std::sync::{
 
 use tokio::time::Instant;
 
+/// The PUBLISH_DONE Stream Count of a publisher that cannot tell how many
+/// streams it opened (draft-14 §9.12, draft-18 §10.11).
+pub(crate) const UNKNOWN_STREAM_COUNT: u64 = (1 << 62) - 1;
+
 #[derive(Default)]
 pub(crate) struct DeliveryStats {
     streams_opened: AtomicU64,
+    /// Stream opens that have not returned, including those dropped midway,
+    /// which may have opened a stream without counting it.
+    opens_unfinished: AtomicU64,
     streams_reset: AtomicU64,
     bytes_sent: AtomicU64,
     datagrams_dropped: AtomicU64,
@@ -50,6 +57,24 @@ impl DeliveryStats {
         self.streams_opened.load(Ordering::Acquire)
     }
 
+    /// Guards one stream open; dropping the guard before `completed` makes
+    /// the Stream Count unknown.
+    pub(crate) fn begin_open(&self) -> StreamOpen<'_> {
+        self.opens_unfinished.fetch_add(1, Ordering::AcqRel);
+        StreamOpen { stats: self }
+    }
+
+    /// The Stream Count of the subscription's PUBLISH_DONE: the streams
+    /// opened, or `UNKNOWN_STREAM_COUNT` while an open is in flight or once
+    /// one was abandoned midway.
+    pub(crate) fn stream_count(&self) -> u64 {
+        if self.opens_unfinished.load(Ordering::Acquire) > 0 {
+            UNKNOWN_STREAM_COUNT
+        } else {
+            self.streams_opened()
+        }
+    }
+
     pub(crate) fn counters(&self) -> DeliveryCounters {
         DeliveryCounters {
             streams_reset: self.streams_reset.load(Ordering::Relaxed),
@@ -63,13 +88,24 @@ impl DeliveryStats {
     }
 }
 
+pub(crate) struct StreamOpen<'a> {
+    stats: &'a DeliveryStats,
+}
+
+impl StreamOpen<'_> {
+    /// The open returned, with a stream or without one.
+    pub(crate) fn completed(self) {
+        self.stats.opens_unfinished.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use tokio::time::Instant;
 
-    use super::{DeliveryCounters, DeliveryStats};
+    use super::{DeliveryCounters, DeliveryStats, UNKNOWN_STREAM_COUNT};
 
     #[test]
     fn counters_accumulate_every_record() {
@@ -111,5 +147,44 @@ mod tests {
 
         // Assert
         assert_eq!(stats.counters().last_sent_received_at, Some(newer));
+    }
+
+    #[test]
+    fn the_stream_count_is_the_streams_opened_while_every_open_completed() {
+        // Arrange
+        let stats = DeliveryStats::default();
+        let open = stats.begin_open();
+        stats.record_stream_opened();
+
+        // Act
+        open.completed();
+
+        // Assert
+        assert_eq!(stats.stream_count(), 1);
+    }
+
+    #[test]
+    fn an_open_in_flight_makes_the_stream_count_unknown() {
+        // Arrange
+        let stats = DeliveryStats::default();
+
+        // Act
+        let _open = stats.begin_open();
+
+        // Assert
+        assert_eq!(stats.stream_count(), UNKNOWN_STREAM_COUNT);
+    }
+
+    #[test]
+    fn an_open_dropped_midway_makes_the_stream_count_unknown() {
+        // Arrange
+        let stats = DeliveryStats::default();
+        stats.record_stream_opened();
+
+        // Act
+        let _ = stats.begin_open();
+
+        // Assert
+        assert_eq!(stats.stream_count(), UNKNOWN_STREAM_COUNT);
     }
 }

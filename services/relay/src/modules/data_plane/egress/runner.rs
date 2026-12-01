@@ -4,7 +4,7 @@ use moqt::publish::PublishDoneCode;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::modules::{
-    data_plane::cache::track_cache::TrackCache,
+    data_plane::{PUBLISH_DONE_GRACE_PERIOD, cache::track_cache::TrackCache},
     domain::{
         delivery_control::DeliveryControl, delivery_stats::DeliveryStats,
         publish_done_reason::PublishDoneReason, runner_signals::DownstreamRunnerSignals,
@@ -36,6 +36,16 @@ pub(crate) struct Downstream {
     /// Shared by every subscription of the session.
     pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) subscription: DownstreamSubscription,
+}
+
+/// What ended the runner's wait first.
+enum FirstEnd {
+    /// The consumer's stop signal: the reason to send as PUBLISH_DONE, or
+    /// `None` when the consumer was dropped.
+    Stopped(Option<PublishDoneReason>),
+    /// Like `Stopped`, before the delivery ran.
+    StoppedBeforeStart(Option<PublishDoneReason>),
+    Delivered(Option<PublishDoneReason>),
 }
 
 pub(crate) struct EgressRunner {
@@ -83,30 +93,72 @@ impl EgressRunner {
 
     pub(crate) async fn run(self, subscribe_ok_receiver: oneshot::Receiver<()>) -> RunnerExit {
         let Self {
-            stop_receiver,
+            mut stop_receiver,
             delivery,
         } = self;
         let track_key = delivery.track_key.clone();
         let downstream = delivery.downstream.clone();
         let delivery_stats = delivery.delivery_stats.clone();
 
-        let (reason, exit) = tokio::select! {
-            biased;
-            reason = stop_receiver => {
-                tracing::debug!("downstream subscription removed; egress runner stopped");
-                (reason.ok(), RunnerExit::Stopped)
-            }
-            reason = delivery.run() => {
-                let exit = match reason.as_ref().map(|reason| reason.status_code) {
-                    Some(PublishDoneCode::SubscriptionEnded) => {
-                        tracing::info!("downstream subscription reached its End Group");
-                        RunnerExit::SubscriptionEnded
+        // The delivery ends within the block, closing or resetting every
+        // stream it opened before PUBLISH_DONE counts them.
+        let (reason, exit) = {
+            let upstream_end_sender = watch::Sender::new(false);
+            let mut delivery = std::pin::pin!(delivery.run(upstream_end_sender.subscribe()));
+            let first = match stop_receiver.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => tokio::select! {
+                    biased;
+                    stop = &mut stop_receiver => FirstEnd::Stopped(stop.ok()),
+                    reason = &mut delivery => FirstEnd::Delivered(reason),
+                },
+                stop => FirstEnd::StoppedBeforeStart(stop.ok()),
+            };
+            match first {
+                // Never ready, so the subscription is refused instead.
+                FirstEnd::StoppedBeforeStart(reason) => {
+                    tracing::debug!(
+                        "downstream subscription ended before its egress runner started"
+                    );
+                    (reason, RunnerExit::Stopped)
+                }
+                FirstEnd::Stopped(None) => {
+                    tracing::debug!("downstream subscription removed; egress runner stopped");
+                    (None, RunnerExit::Stopped)
+                }
+                // The relay ends a subscription with UPDATE_FAILED while its
+                // upstream is live; every other reason means the upstream ended.
+                FirstEnd::Stopped(Some(end))
+                    if end.status_code == PublishDoneCode::UpdateFailed =>
+                {
+                    tracing::debug!("downstream subscription ended; egress runner stopped");
+                    (Some(end), RunnerExit::Stopped)
+                }
+                FirstEnd::Stopped(Some(end)) => {
+                    tracing::debug!("upstream ended; delivering the cached objects");
+                    upstream_end_sender.send_replace(true);
+                    let delivered =
+                        tokio::time::timeout(PUBLISH_DONE_GRACE_PERIOD, &mut delivery).await;
+                    if delivered.is_err() {
+                        tracing::debug!("cached objects not delivered within the grace period");
                     }
-                    // Only `Unencodable::refuse` ends a delivery with INTERNAL_ERROR.
-                    Some(PublishDoneCode::InternalError) => RunnerExit::SubscriptionEnded,
-                    _ => RunnerExit::Stopped,
-                };
-                (reason, exit)
+                    // A delivery that ends the subscription itself says why.
+                    (
+                        Some(delivered.ok().flatten().unwrap_or(end)),
+                        RunnerExit::Stopped,
+                    )
+                }
+                FirstEnd::Delivered(reason) => {
+                    let exit = match reason.as_ref().map(|reason| reason.status_code) {
+                        Some(PublishDoneCode::SubscriptionEnded) => {
+                            tracing::info!("downstream subscription reached its End Group");
+                            RunnerExit::SubscriptionEnded
+                        }
+                        // Only `Unencodable::refuse` ends a delivery with INTERNAL_ERROR.
+                        Some(PublishDoneCode::InternalError) => RunnerExit::SubscriptionEnded,
+                        _ => RunnerExit::Stopped,
+                    };
+                    (reason, exit)
+                }
             }
         };
         // PUBLISH_DONE must follow the SUBSCRIBE_OK the subscriber's session worker sends; a
@@ -119,12 +171,13 @@ impl EgressRunner {
                 &track_key,
                 &downstream.subscription,
                 reason,
-                delivery_stats.streams_opened(),
+                delivery_stats.stream_count(),
             )
             .await;
         }
         exit
     }
+
     fn malformed(track_key: &TrackKey) -> PublishDoneReason {
         tracing::warn!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "malformed track detected; terminating downstream subscription");
         PublishDoneReason::malformed_track()
@@ -162,7 +215,9 @@ impl EgressRunner {
 }
 
 impl Delivery {
-    async fn run(self) -> Option<PublishDoneReason> {
+    /// Once `upstream_end_receiver` turns true, ends after delivering every
+    /// cached object of the range.
+    async fn run(self, upstream_end_receiver: watch::Receiver<bool>) -> Option<PublishDoneReason> {
         let Self {
             track_key,
             cache,
@@ -187,6 +242,7 @@ impl Delivery {
             sender,
             largest_location,
             delivery_control_receiver.clone(),
+            upstream_end_receiver,
         );
         let group_sender = GroupSender::new(
             track_key.clone(),
@@ -208,7 +264,7 @@ impl Delivery {
                 // reset (draft-14 §9.12).
                 match exit {
                     SchedulerExit::EndGroupReached => Some(PublishDoneReason::subscription_ended()),
-                    SchedulerExit::OpenEventsClosed => None,
+                    SchedulerExit::OpenEventsClosed | SchedulerExit::UpstreamEnded => None,
                 }
             }
             _ = cache.malformed_track_detected() => Some(EgressRunner::malformed(&track_key)),
