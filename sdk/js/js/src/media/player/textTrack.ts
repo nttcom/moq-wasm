@@ -46,10 +46,12 @@ export class TextTracks {
       : await session.subscribe(namespace, name, subscribe)
     const subscription = { id: streamId(), name, handle }
     this.subscribed.push(subscription)
-    const observed = observedObjectHandler(this.context, subscription.id, name, (groupId, object) =>
-      deliverText(object.objectPayload, groupId, onText)
-    )
-    void handle.done.then((done) => done && this.end(name, subscription, done, options.onEnded))
+    const observed = observedObjectHandler(this.context, subscription.id, name, (groupId, { objectPayload }) => {
+      if (objectPayload.byteLength > 0) {
+        onText(new TextDecoder().decode(objectPayload), groupId)
+      }
+    })
+    void handle.done.then((done) => done && this.end(subscription, done, options.onEnded))
     void (async () => {
       for await (const object of handle) {
         if (this.subscribed.includes(subscription)) {
@@ -64,18 +66,13 @@ export class TextTracks {
     }
   }
 
-  private end(
-    name: string,
-    subscription: TextSubscription,
-    done: PublishDone,
-    onEnded: ((done: PublishDone) => void) | undefined
-  ): void {
+  private end(subscription: TextSubscription, done: PublishDone, onEnded: TextTrackOptions['onEnded']): void {
     const index = this.subscribed.indexOf(subscription)
     if (index < 0) {
       return
     }
     this.subscribed.splice(index, 1)
-    this.context.log('info', `${name} ended by the publisher`)
+    this.context.log('info', `${subscription.name} ended by the publisher`)
     onEnded?.(done)
   }
 
@@ -94,11 +91,5 @@ export class TextTracks {
         })
       }
     }
-  }
-}
-
-function deliverText(payload: Uint8Array, groupId: bigint, onText: TextTrackHandler): void {
-  if (payload.byteLength > 0) {
-    onText(new TextDecoder().decode(payload), groupId)
   }
 }

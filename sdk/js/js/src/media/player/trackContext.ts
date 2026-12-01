@@ -77,7 +77,7 @@ export async function readGroups(
   id: bigint,
   subscription: MoqSubscription,
   handler: ObjectHandler,
-  onReset: ResetHandler = () => {}
+  onReset: ResetHandler
 ): Promise<void> {
   const streams: Promise<void>[] = []
   try {

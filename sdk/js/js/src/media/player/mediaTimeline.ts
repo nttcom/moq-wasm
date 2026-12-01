@@ -49,15 +49,11 @@ export class MediaTimeline {
   /// are numbered independently of the track the records point at.
   elapsedMsAt(captureMicros: number): number | undefined {
     const captureMs = captureMicros / MICROS_PER_MILLI
-    const anchor = this.recordAtOrBefore(captureMs) ?? this.records[0]
+    const anchor = this.records.findLast((record) => record.timestampMs <= captureMs) ?? this.records[0]
     if (!anchor) {
       return undefined
     }
     return Math.max(0, anchor.presentationTimeMs + (captureMs - anchor.timestampMs))
-  }
-
-  private recordAtOrBefore(captureMs: number): MediaTimelineRecord | undefined {
-    return this.records.findLast((record) => record.timestampMs <= captureMs)
   }
 }
 

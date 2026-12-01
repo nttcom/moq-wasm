@@ -227,9 +227,8 @@ export class AdaptiveBitrate {
   }
 
   private measure(nowMs: number): Omit<RenditionChoice, 'name' | 'reason'> {
-    const recentLags = this.lagsSince(nowMs - RECENT_LAG_WINDOW_MS)
     return {
-      recentLagMs: recentLags.length > 0 ? Math.min(...recentLags) : undefined,
+      recentLagMs: this.recentLagMs(nowMs),
       baselineLagMs: this.baselineLagMs,
       throughputBps: this.throughputBps(nowMs)
     }
@@ -261,14 +260,15 @@ export class AdaptiveBitrate {
     if (this.baselineLagMs === undefined) {
       return false
     }
-    const recentLags = this.lagsSince(nowMs - RECENT_LAG_WINDOW_MS)
-    return recentLags.length > 0 && Math.min(...recentLags) - this.baselineLagMs > this.excessLagMs
+    const recentLagMs = this.recentLagMs(nowMs)
+    return recentLagMs !== undefined && recentLagMs - this.baselineLagMs > this.excessLagMs
   }
 
-  private lagsSince(fromMs: number): number[] {
-    return this.samples.flatMap((sample) =>
-      sample.arrivedAtMs >= fromMs && sample.lagMs !== undefined ? [sample.lagMs] : []
+  private recentLagMs(nowMs: number): number | undefined {
+    const lags = this.samples.flatMap((sample) =>
+      sample.arrivedAtMs >= nowMs - RECENT_LAG_WINDOW_MS && sample.lagMs !== undefined ? [sample.lagMs] : []
     )
+    return lags.length > 0 ? Math.min(...lags) : undefined
   }
 
   private stepDown(nowMs: number, ladder: Rung[], index: number): string | undefined {

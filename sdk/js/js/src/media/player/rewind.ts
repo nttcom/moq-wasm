@@ -127,11 +127,11 @@ export class GroupTimeline {
 
   secondsBehindLive(groupId: bigint): number {
     const latest = this.latest
-    const mark = this.cached().find((candidate) => candidate.groupId === groupId)
-    if (!latest || !mark) {
+    const startMicros = this.startOf(groupId)
+    if (!latest || startMicros === undefined) {
       return 0
     }
-    return (latest.captureMicros - mark.captureMicros) / MICROS_PER_SECOND
+    return (latest.captureMicros - startMicros) / MICROS_PER_SECOND
   }
 
   private cached(): GroupMark[] {

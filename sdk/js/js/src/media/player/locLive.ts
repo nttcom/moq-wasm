@@ -155,7 +155,7 @@ export class LocLive {
     groupId: bigint,
     object: SubgroupObjectWithLoc,
     codec: string | undefined,
-    cached = false
+    cached: boolean
   ): void {
     this.addReceivedBytes[kind](object.objectPayloadLength)
     if (cached) {
@@ -175,10 +175,6 @@ export class LocLive {
   setBufferPolicy(policy: BufferPolicy): void {
     this.playout.setBufferPolicy(policy)
     this.applyDecoderConfig()
-  }
-
-  joinAudio(): void {
-    this.playout.joinAudio()
   }
 
   reset(): void {

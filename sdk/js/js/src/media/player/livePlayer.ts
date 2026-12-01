@@ -742,24 +742,22 @@ export class LivePlayer {
   }
 
   setPackaging(packaging: Packaging): Promise<void> {
-    return this.queueTrackChange(() => this.switchPackaging(packaging))
-  }
-
-  private async switchPackaging(packaging: Packaging): Promise<void> {
-    if (packaging === this.packaging) {
-      return
-    }
-    this.packaging = packaging
-    this.changed()
-    await this.resubscribe('video')
-    await this.resubscribe('audio')
-    if (this.packaging === 'cmaf') {
-      await this.openLiveMse()
-    } else {
-      const previous = this.cmafLive.detach()
-      this.stage.replace(this.locLive.picture.element, () => this.packaging === 'loc' && !this.review, previous)
-    }
-    this.context.log('info', `packaging switched to ${this.packaging}`)
+    return this.queueTrackChange(async () => {
+      if (packaging === this.packaging) {
+        return
+      }
+      this.packaging = packaging
+      this.changed()
+      await this.resubscribe('video')
+      await this.resubscribe('audio')
+      if (this.packaging === 'cmaf') {
+        await this.openLiveMse()
+      } else {
+        const previous = this.cmafLive.detach()
+        this.stage.replace(this.locLive.picture.element, () => this.packaging === 'loc' && !this.review, previous)
+      }
+      this.context.log('info', `packaging switched to ${this.packaging}`)
+    })
   }
 
   setBufferPolicy(policy: BufferPolicy): void {
@@ -1181,10 +1179,6 @@ export class LivePlayer {
     }
   }
 
-  private cmafSibling(track: MediaCatalogTrack): MediaCatalogTrack | undefined {
-    return this.cmafTracks.find((candidate) => candidate.name === `${track.name}_cmaf`)
-  }
-
   /// Nothing is subscribed for a broadcast that is not live: review FETCHes the
   /// selected track from its next window on.
   private async resubscribe(kind: MediaKind): Promise<void> {
@@ -1227,30 +1221,27 @@ export class LivePlayer {
   }
 
   private async subscribePlayed(kind: MediaKind, { name, track }: PlayedTrack): Promise<void> {
-    const groupStart = kind === 'video'
-    if (this.packaging === 'cmaf') {
-      await this.subscriptions.subscribe(
-        kind,
-        name,
-        track,
-        (groupId, object) => this.handleCmafObject(kind, name, groupId, object),
-        groupStart
-      )
-      return
+    const cmaf = this.packaging === 'cmaf'
+    if (!cmaf) {
+      this.locLive.configureTrack(kind, track)
     }
-    this.locLive.configureTrack(kind, track)
     await this.subscriptions.subscribe(
       kind,
       name,
       track,
-      (groupId, object, cached) => this.handleLocObject(kind, track.name, groupId, object, cached),
-      groupStart
+      (groupId, object, cached) =>
+        cmaf
+          ? this.handleCmafObject(kind, name, groupId, object)
+          : this.handleLocObject(kind, name, groupId, object, cached),
+      kind === 'video'
     )
   }
 
   private selectedTrack(kind: MediaKind): PlayedTrack | undefined {
     const track = this.tracks[kind].find((candidate) => candidate.name === this.selected[kind])
-    const wire = track && (this.packaging === 'cmaf' ? this.cmafSibling(track) : track)
+    const wire =
+      track &&
+      (this.packaging === 'cmaf' ? this.cmafTracks.find((candidate) => candidate.name === `${track.name}_cmaf`) : track)
     return track && wire && { name: wire.name, track }
   }
 

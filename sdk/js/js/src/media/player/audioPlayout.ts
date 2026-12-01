@@ -8,10 +8,10 @@ import {
   samplesFor,
   trimRepetition
 } from './audioSplice'
+import { positionMicrosFrom } from './playoutClock'
 
 const MILLIS_PER_SECOND = 1_000
 const MICROS_PER_MILLI = 1_000
-const POSITION_STALE_MS = 1_000
 /// Within this distance a chunk continues the previous one sample for sample
 /// and the difference is reported as drift for the clock to absorb. Capture
 /// timestamps are millisecond-precise, `currentTime` advances a render
@@ -159,10 +159,7 @@ export class AudioPlayout {
   }
 
   flush(): void {
-    for (const source of this.sources.keys()) {
-      source.stop()
-    }
-    this.sources.clear()
+    this.stopSources()
     if (this.held) {
       this.held.sources = []
     }
@@ -171,8 +168,6 @@ export class AudioPlayout {
     this.last = undefined
     this.skippedHead = undefined
     this.compressionDebtSamples = 0
-    clearTimeout(this.concealmentTimer)
-    this.concealmentTimer = undefined
     this.lastChunk = undefined
     this.concealment = undefined
   }
@@ -249,21 +244,22 @@ export class AudioPlayout {
   }
 
   positionMicrosAt(nowMs: number): number | undefined {
-    if (!this.last || this.last.captureMicros === undefined || nowMs - this.last.atMs > POSITION_STALE_MS) {
-      return undefined
-    }
-    return this.last.captureMicros + (nowMs - this.last.atMs) * MICROS_PER_MILLI
+    return positionMicrosFrom(this.last, nowMs)
   }
 
   private hold(): void {
     const sources = [...this.sources].map(([source, startAt]) => ({ buffer: source.buffer!, startAt }))
+    this.stopSources()
+    this.held = { sources, contextTime: this.output?.context.currentTime ?? 0, nowMs: performance.now() }
+  }
+
+  private stopSources(): void {
     for (const source of this.sources.keys()) {
       source.stop()
     }
     this.sources.clear()
     clearTimeout(this.concealmentTimer)
     this.concealmentTimer = undefined
-    this.held = { sources, contextTime: this.output?.context.currentTime ?? 0, nowMs: performance.now() }
   }
 
   private release(): void {
