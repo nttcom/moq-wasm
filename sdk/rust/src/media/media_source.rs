@@ -200,3 +200,86 @@ impl Rendition {
             .map(drop)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+
+    use super::*;
+    use crate::{
+        media::{LocalBroadcast, create_broadcast},
+        test_support::TestRelay,
+    };
+
+    fn vp8_keyframe() -> Bytes {
+        Bytes::from_static(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 48, 0])
+    }
+
+    async fn announced(relay: &mut TestRelay, session: &crate::Session) -> LocalBroadcast {
+        let broadcast = create_broadcast(session, &["anon", "camera"])
+            .announce()
+            .await
+            .unwrap();
+        relay.next_request().await;
+        broadcast
+    }
+
+    #[tokio::test]
+    async fn a_pushed_keyframe_publishes_the_video() {
+        // Arrange
+        let mut relay = TestRelay::spawn("media-source-video");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
+        source.configure_video("vp8").unwrap();
+
+        // Act
+        source.push_video(vp8_keyframe(), 0).unwrap();
+
+        // Assert: the catalog and media timeline may be published first
+        while relay.next_request().await != "PUBLISH anon/camera/video" {}
+    }
+
+    #[tokio::test]
+    async fn a_source_published_always_reports_no_demand() {
+        // Arrange
+        let mut relay = TestRelay::spawn("media-source-always");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            on_demand: false,
+            ..MediaSourceOptions::new("camera")
+        });
+
+        // Act
+        let demand = source.demand_change().await;
+
+        // Assert
+        assert!(demand.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_rendition_stops_with_its_broadcast() {
+        // Arrange
+        let mut relay = TestRelay::spawn("media-source-rendition-stop");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
+        let mut rendition = source
+            .add_rendition("low", "camera low", None, None)
+            .unwrap();
+
+        // Act
+        broadcast.close().await.unwrap();
+
+        // Assert
+        assert!(matches!(
+            rendition.configure_video("vp8"),
+            Err(MediaSourceError::Stopped(_))
+        ));
+        assert!(matches!(
+            source.push_video(vp8_keyframe(), 0),
+            Err(MediaSourceError::Stopped(_))
+        ));
+    }
+}

@@ -125,7 +125,7 @@ fn refresh_delay(expires_at: u64, now: u64) -> Duration {
     )
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
@@ -135,23 +135,8 @@ fn unix_now() -> u64 {
 mod tests {
     use std::sync::Mutex;
 
-    use auth_token::sign_token;
-
     use super::*;
-
-    fn token(app_id: &str, exp: Option<u64>) -> String {
-        let claims = Claims {
-            app_id: app_id.to_string(),
-            publish: None,
-            subscribe: None,
-            bots: None,
-            calls: None,
-            iat: None,
-            exp,
-            relay_id: None,
-        };
-        sign_token(&claims, "secret").unwrap()
-    }
+    use crate::test_support::signed_token as token;
 
     #[test]
     fn the_claims_are_read_without_the_secret() {

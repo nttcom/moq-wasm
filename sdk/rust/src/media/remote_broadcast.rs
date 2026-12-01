@@ -313,6 +313,27 @@ mod tests {
         assert!(second.unwrap().unwrap().is_some());
     }
 
+    async fn next_written(
+        relay: &TestRelay,
+        followed: &mut FollowedTrack,
+        payload: &[u8],
+    ) -> ReceivedObject {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            let next = followed.next();
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    object = &mut next => return object,
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                        relay.write("anon/remote", "status", payload, true).await;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn follow_yields_the_objects_written_after_it_subscribed() {
         // Arrange
@@ -321,24 +342,41 @@ mod tests {
         relay.write("anon/remote", "status", b"old", true).await;
         let mut followed = remote(&session).follow("status", FollowOptions::default());
 
-        // Act: write until the subscription receives an object; it starts after the largest object
-        let object = tokio::time::timeout(TEST_TIMEOUT, async {
-            let next = followed.next();
-            tokio::pin!(next);
-            loop {
-                tokio::select! {
-                    object = &mut next => return object,
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                        relay.write("anon/remote", "status", b"new", true).await;
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap();
+        // Act: the subscription starts after the largest object
+        let object = next_written(&relay, &mut followed, b"new").await;
 
         // Assert
         assert_eq!(object.payload.as_ref(), b"new");
+    }
+
+    #[tokio::test]
+    async fn a_followed_track_is_subscribed_again_after_it_ends() {
+        // Arrange
+        let relay = TestRelay::spawn("follow-ended");
+        let session = relay.connect().await;
+        let mut followed = remote(&session).follow("status", FollowOptions::default());
+        next_written(&relay, &mut followed, b"before").await;
+
+        // Act
+        relay.end_track("anon/remote", "status").await;
+        let object = next_written(&relay, &mut followed, b"after").await;
+
+        // Assert
+        assert_eq!(object.payload.as_ref(), b"after");
+    }
+
+    #[tokio::test]
+    async fn a_track_followed_before_it_exists_is_received_once_it_is_published() {
+        // Arrange: the SUBSCRIBE fails, there is no such track yet
+        let relay = TestRelay::spawn("follow-missing");
+        let session = relay.connect().await;
+        let mut followed = remote(&session).follow("status", FollowOptions::default());
+
+        // Act
+        let object = next_written(&relay, &mut followed, b"first").await;
+
+        // Assert
+        assert_eq!(object.payload.as_ref(), b"first");
     }
 
     #[tokio::test]

@@ -407,7 +407,264 @@ fn running_time(pad: &gst::Pad, timestamp: gst::ClockTime) -> Option<Timestamp> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Once;
+
     use super::*;
+
+    /// Standalone `moqtsink` without a pipeline: supplies its own bus and resets
+    /// to `NULL` on drop, as GStreamer requires before disposal.
+    struct TestSink {
+        element: gst::Element,
+        bus: gst::Bus,
+    }
+
+    impl TestSink {
+        fn new() -> Self {
+            static REGISTER: Once = Once::new();
+            REGISTER.call_once(|| {
+                gst::init().expect("initialize GStreamer");
+                crate::plugin_register_static().expect("register the moqt plugin");
+            });
+            let element = gst::ElementFactory::make("moqtsink")
+                .build()
+                .expect("make moqtsink");
+            let bus = gst::Bus::new();
+            element.set_bus(Some(&bus));
+            Self { element, bus }
+        }
+
+        fn with_properties(properties: &[(&str, &str)]) -> Self {
+            let sink = Self::new();
+            for &(name, value) in properties {
+                sink.element.set_property(name, value);
+            }
+            sink
+        }
+
+        /// Triggers `MoqtSink::start` (`READY -> PAUSED`).
+        fn start(&self) -> Result<gst::StateChangeSuccess, gst::StateChangeError> {
+            self.element.set_state(gst::State::Paused)
+        }
+
+        fn started_pad(&self, name: &str) -> gst::Pad {
+            let pad = self.element.request_pad_simple(name).expect("request pad");
+            pad.set_active(true).expect("activate pad");
+            pad.send_event(gst::event::StreamStart::new(name));
+            pad
+        }
+
+        fn errors(&self) -> Vec<glib::Error> {
+            self.bus
+                .iter()
+                .filter_map(|message| match message.view() {
+                    gst::MessageView::Error(error) => Some(error.error()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn eos_posted(&self) -> bool {
+            self.bus.pop_filtered(&[gst::MessageType::Eos]).is_some()
+        }
+    }
+
+    impl Drop for TestSink {
+        fn drop(&mut self) {
+            let _ = self.element.set_state(gst::State::Null);
+        }
+    }
+
+    fn h264_caps(stream_format: &str) -> gst::Caps {
+        gst::Caps::builder("video/x-h264")
+            .field("stream-format", stream_format)
+            .field("alignment", "au")
+            .build()
+    }
+
+    fn aac_caps(stream_format: &str) -> gst::Caps {
+        gst::Caps::builder("audio/mpeg")
+            .field("mpegversion", 4i32)
+            .field("stream-format", stream_format)
+            .build()
+    }
+
+    fn is_open_write_error(errors: &[glib::Error]) -> bool {
+        matches!(errors, [error] if error.matches(gst::ResourceError::OpenWrite))
+    }
+
+    #[test]
+    fn video_and_audio_pads_can_be_requested_together() {
+        // Arrange
+        let sink = TestSink::new();
+
+        // Act
+        let video = sink.element.request_pad_simple(VIDEO_PAD);
+        let audio = sink.element.request_pad_simple(AUDIO_PAD);
+
+        // Assert: exact names let `moqt.video` link
+        assert_eq!(video.map(|pad| pad.name()).as_deref(), Some(VIDEO_PAD));
+        assert_eq!(audio.map(|pad| pad.name()).as_deref(), Some(AUDIO_PAD));
+    }
+
+    #[test]
+    fn a_second_request_for_a_taken_pad_is_refused() {
+        // Arrange
+        let sink = TestSink::new();
+        let _video = sink.element.request_pad_simple(VIDEO_PAD).unwrap();
+        let template = sink.element.pad_template(VIDEO_PAD).unwrap();
+
+        // Act: as linking to `moqt.` without a pad name does
+        let second = sink.element.request_pad(&template, None, None);
+
+        // Assert
+        assert!(second.is_none());
+    }
+
+    #[test]
+    fn a_released_pad_can_be_requested_again() {
+        // Arrange
+        let sink = TestSink::new();
+        let video = sink.element.request_pad_simple(VIDEO_PAD).unwrap();
+        sink.element.release_request_pad(&video);
+
+        // Act
+        let again = sink.element.request_pad_simple(VIDEO_PAD);
+
+        // Assert
+        assert!(again.is_some());
+    }
+
+    #[test]
+    fn the_video_pad_accepts_only_h264_byte_stream() {
+        // Arrange
+        let sink = TestSink::new();
+        let video = sink.element.request_pad_simple(VIDEO_PAD).unwrap();
+
+        // Act / Assert
+        assert!(video.query_accept_caps(&h264_caps("byte-stream")));
+        assert!(!video.query_accept_caps(&h264_caps("avc")));
+    }
+
+    #[test]
+    fn the_audio_pad_accepts_only_raw_aac() {
+        // Arrange
+        let sink = TestSink::new();
+        let audio = sink.element.request_pad_simple(AUDIO_PAD).unwrap();
+
+        // Act / Assert
+        assert!(audio.query_accept_caps(&aac_caps("raw")));
+        assert!(!audio.query_accept_caps(&aac_caps("adts")));
+    }
+
+    #[test]
+    fn properties_default_to_unset_with_tls_verification_on() {
+        // Arrange
+        let sink = TestSink::new();
+
+        // Act / Assert
+        assert_eq!(sink.element.property::<Option<String>>("relay-url"), None);
+        assert_eq!(sink.element.property::<Option<String>>("namespace"), None);
+        assert_eq!(sink.element.property::<Option<String>>("auth-token"), None);
+        assert!(!sink.element.property::<bool>("insecure-skip-tls-verify"));
+    }
+
+    #[test]
+    fn properties_read_back_the_values_set() {
+        // Arrange
+        let sink = TestSink::new();
+        let element = &sink.element;
+
+        // Act
+        element.set_property("relay-url", "https://relay.example.com:443");
+        element.set_property("namespace", "anon/live/test");
+        element.set_property("auth-token", "header.payload.signature");
+        element.set_property("insecure-skip-tls-verify", true);
+
+        // Assert
+        assert_eq!(
+            element.property::<String>("relay-url"),
+            "https://relay.example.com:443"
+        );
+        assert_eq!(element.property::<String>("namespace"), "anon/live/test");
+        assert_eq!(
+            element.property::<String>("auth-token"),
+            "header.payload.signature"
+        );
+        assert!(element.property::<bool>("insecure-skip-tls-verify"));
+    }
+
+    #[test]
+    fn starting_without_a_relay_url_fails_with_a_resource_error() {
+        // Arrange
+        let sink = TestSink::with_properties(&[("namespace", "anon/live/test")]);
+
+        // Act
+        let result = sink.start();
+
+        // Assert
+        assert!(result.is_err());
+        assert!(is_open_write_error(&sink.errors()));
+    }
+
+    #[test]
+    fn starting_without_a_namespace_fails_with_a_resource_error() {
+        // Arrange
+        let sink = TestSink::with_properties(&[("relay-url", "https://relay.invalid:4433")]);
+
+        // Act
+        let result = sink.start();
+
+        // Assert
+        assert!(result.is_err());
+        assert!(is_open_write_error(&sink.errors()));
+    }
+
+    #[test]
+    fn starting_with_an_unsupported_relay_url_scheme_fails_with_a_resource_error() {
+        // Arrange
+        let sink = TestSink::with_properties(&[
+            ("relay-url", "http://127.0.0.1:4433"),
+            ("namespace", "anon/live/test"),
+        ]);
+
+        // Act
+        let result = sink.start();
+
+        // Assert
+        assert!(result.is_err());
+        assert!(is_open_write_error(&sink.errors()));
+    }
+
+    #[test]
+    fn eos_is_posted_when_the_only_requested_pad_ends() {
+        // Arrange
+        let sink = TestSink::new();
+        let video = sink.started_pad(VIDEO_PAD);
+
+        // Act
+        video.send_event(gst::event::Eos::new());
+
+        // Assert
+        assert!(sink.eos_posted());
+    }
+
+    #[test]
+    fn eos_is_posted_only_after_every_requested_pad_ends() {
+        // Arrange
+        let sink = TestSink::new();
+        let video = sink.started_pad(VIDEO_PAD);
+        let audio = sink.started_pad(AUDIO_PAD);
+
+        // Act
+        video.send_event(gst::event::Eos::new());
+        let posted_after_video = sink.eos_posted();
+        audio.send_event(gst::event::Eos::new());
+        let posted_after_audio = sink.eos_posted();
+
+        // Assert
+        assert!(!posted_after_video);
+        assert!(posted_after_audio);
+    }
 
     fn settings_with_relay_url() -> Settings {
         Settings {

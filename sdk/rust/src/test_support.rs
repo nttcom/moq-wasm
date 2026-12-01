@@ -1,8 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
+use auth_token::{Claims, sign_token};
 use bytes::Bytes;
 use moqt::{
-    CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackReader, Version,
+    AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackReader,
+    Version,
     object::ExtensionHeaders,
     publish::{GroupBoundary, Origin, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
@@ -22,8 +24,8 @@ pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// PUBLISH_NAMESPACE and SUBSCRIBE_NAMESPACE, echoes the session's
 /// namespaces back once it subscribed to namespaces, as a relay does
 /// (draft-14 §6.1), accepts every PUBLISH, serves SUBSCRIBEs from `origin`,
-/// and hands the namespace requests, PUBLISHes and PUBLISH_DONEs it
-/// receives to `next_request`.
+/// and hands the namespace requests, PUBLISHes, PUBLISH_DONEs and
+/// TRACK_STATUS tokens it receives to `next_request`.
 pub(crate) struct TestRelay {
     url: String,
     session_receiver: Option<oneshot::Receiver<Arc<moqt::Session>>>,
@@ -92,6 +94,24 @@ impl TestRelay {
                                 .await;
                         });
                     }
+                    SessionEvent::TrackStatus(handler) => {
+                        let tokens: Vec<_> = handler
+                            .authorization_tokens()
+                            .iter()
+                            .filter_map(|token| match token {
+                                AuthorizationToken::UseValue { token_value, .. } => {
+                                    Some(String::from_utf8_lossy(token_value).into_owned())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let _ = request_sender.send(format!(
+                            "TRACK_STATUS {} {}",
+                            handler.track_namespace(),
+                            tokens.join(",")
+                        ));
+                        serving.handle(SessionEvent::TrackStatus(handler)).await;
+                    }
                     SessionEvent::Disconnected() | SessionEvent::ProtocolViolation() => break,
                     event => {
                         serving.handle(event).await;
@@ -109,18 +129,13 @@ impl TestRelay {
     }
 
     pub(crate) async fn connect(&self) -> Session {
-        let options = ConnectOptions {
-            certificate_verification: CertificateVerification::Disabled,
-            ..ConnectOptions::default()
-        };
-        connect(&self.url, options).await.unwrap()
+        self.connect_with(ConnectOptions::default()).await
     }
 
-    pub(crate) async fn connect_with_token(&self, token: &str) -> Session {
+    pub(crate) async fn connect_with(&self, options: ConnectOptions) -> Session {
         let options = ConnectOptions {
             certificate_verification: CertificateVerification::Disabled,
-            token: Some(token.to_string()),
-            ..ConnectOptions::default()
+            ..options
         };
         connect(&self.url, options).await.unwrap()
     }
@@ -177,6 +192,11 @@ impl TestRelay {
             .write(namespace, track_name, object)
             .await
             .unwrap();
+    }
+
+    /// Sends `PUBLISH_DONE` for the track; a later `write` serves it again.
+    pub(crate) async fn end_track(&self, namespace: &str, track_name: &str) {
+        self.origin.end_track(namespace, track_name).await.unwrap();
     }
 
     /// Subscribes to the track the session publishes, as a downstream
@@ -249,6 +269,20 @@ impl TestRelay {
         }
         self.session.clone().unwrap()
     }
+}
+
+pub(crate) fn signed_token(app_id: &str, exp: Option<u64>) -> String {
+    let claims = Claims {
+        app_id: app_id.to_string(),
+        publish: None,
+        subscribe: None,
+        bots: None,
+        calls: None,
+        iat: None,
+        exp,
+        relay_id: None,
+    };
+    sign_token(&claims, "secret").unwrap()
 }
 
 /// A server config with a self-signed certificate under a directory named
