@@ -238,15 +238,22 @@ async def closes_sessions(monkeypatch):
             await asyncio.wait_for(session.close(), CLOSE_TIMEOUT_SECONDS)
 
 
+def running(relay: Relay) -> str:
+    """A relay killed by another process would otherwise make each test wait out its connect deadline."""
+    if relay.process.poll() is not None:
+        pytest.fail(f"the shared relay at {relay.url} exited with code {relay.process.returncode} mid-session")
+    return relay.url
+
+
 @pytest.fixture(scope="session")
-def shared_relay_url(relay_auth) -> str:
+def shared_relay(relay_auth) -> Relay:
     with started_relay(relay_auth, "relay") as relay:
-        yield relay.url
+        yield relay
 
 
 @pytest.fixture
-def relay_url(shared_relay_url, closes_sessions) -> str:
-    return shared_relay_url
+def relay_url(shared_relay, closes_sessions) -> str:
+    return running(shared_relay)
 
 
 def redis_image() -> str:
@@ -283,12 +290,12 @@ def relays_sharing_redis(relay_auth, closes_sessions):
 
 
 @pytest.fixture(scope="session")
-def shared_draft18_relay_url(relay_auth) -> str:
+def shared_draft18_relay(relay_auth) -> Relay:
     """A relay that accepts draft-18 only."""
     with started_relay(relay_auth, "relay-draft18", {"RELAY_MOQT_VERSIONS": "draft-18"}) as relay:
-        yield relay.url
+        yield relay
 
 
 @pytest.fixture
-def draft18_relay_url(shared_draft18_relay_url, closes_sessions) -> str:
-    return shared_draft18_relay_url
+def draft18_relay_url(shared_draft18_relay, closes_sessions) -> str:
+    return running(shared_draft18_relay)
