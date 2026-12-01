@@ -1,5 +1,7 @@
 import { defineConfig } from '@playwright/test'
 import { computeCertificateSpkiBase64, ensureFakeVideoCaptureFile, ensureLinuxEnvironment } from './playwright.helpers'
+// Records the SDK's coverage on every page when `MOQ_COVERAGE_DIR` is set (sdk/js/js/scripts/coverage.mjs).
+import '../../sdk/js/js/scripts/coverage-browser.mjs'
 
 ensureLinuxEnvironment()
 
