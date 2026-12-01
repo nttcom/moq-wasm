@@ -11,6 +11,10 @@ const FAKED_GLOBALS = [
 
 type Timer = { id: number; dueMs: number; callback: () => void }
 
+/// A GainNode: the gain it was made with, then each value
+/// `setTargetAtTime` has moved it towards.
+export type FakeGain = { initial: number; targets: { value: number; timeConstant: number }[] }
+
 export type FakeAudioContext = AudioContext & {
   readonly lifecycleCalls: string[]
   readonly bufferSampleRates: number[]
@@ -22,6 +26,7 @@ export class FakeMediaEnvironment {
   outputStartUpMs = 0
   /// Every `AudioBufferSourceNode.start`, with whether it was stopped since.
   readonly sourceStarts: { when: number; offset: number; stopped: boolean }[] = []
+  readonly gains: FakeGain[] = []
   private timers: Timer[] = []
   private nextTimerId = 1
   private readonly originals = new Map<string, PropertyDescriptor | undefined>()
@@ -113,7 +118,18 @@ export class FakeMediaEnvironment {
         }
       },
       GainNode: class {
-        readonly gain = { setTargetAtTime() {} }
+        readonly gain: { setTargetAtTime(value: number, startTime: number, timeConstant: number): void }
+
+        constructor(_context: unknown, { gain = 1 }: GainOptions = {}) {
+          const made: FakeGain = { initial: gain, targets: [] }
+          environment.gains.push(made)
+          this.gain = {
+            setTargetAtTime: (value, _startTime, timeConstant) => {
+              made.targets.push({ value, timeConstant })
+            }
+          }
+        }
+
         connect() {}
         disconnect() {}
       },

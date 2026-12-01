@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { followNamespaces } from './followNamespaces'
 import type { LogRecord } from '../../core/init'
 import { setSdkLogSink } from '../../core/log'
+import type { MoqNamespaceWatch, NamespaceEvent } from '../../core/session'
 import { noteOwnBroadcast } from '../ownBroadcasts'
 import { FakeTextTrackSession } from '../player/testing/fakeTextTrackSession'
 import { settle } from '../../testing/settle'
@@ -34,15 +35,20 @@ type Following = {
   played: Map<string, FakeBroadcast>
   /// As `BroadcastWatch.close`.
   close(): Promise<void>
+  followed: Promise<void>
 }
 
-async function following(fake: FakeTextTrackSession, behaviour: Behaviour = {}): Promise<Following> {
+async function following(
+  fake: FakeTextTrackSession,
+  behaviour: Behaviour = {},
+  given?: MoqNamespaceWatch
+): Promise<Following> {
   const heard: string[] = []
   const broadcasts: FakeBroadcast[] = []
   const played = new Map<string, FakeBroadcast>()
   let closed = false
-  const watch = await fake.session.watchNamespaces(ROOM)
-  void followNamespaces(
+  const watch = given ?? (await fake.session.watchNamespaces(ROOM))
+  const followed = followNamespaces(
     fake.session,
     ROOM,
     watch,
@@ -87,7 +93,32 @@ async function following(fake: FakeTextTrackSession, behaviour: Behaviour = {}):
     played.clear()
     await Promise.all(all.map((broadcast) => broadcast.dispose()))
   }
-  return { heard, broadcasts, played, close }
+  return { heard, broadcasts, played, close, followed }
+}
+
+/// Mirrors the wasm watch, whose pending read can still yield after `close`.
+function arrivingAfterClose(event: NamespaceEvent): { watch: MoqNamespaceWatch; arrive(): void } {
+  let arrive = () => {}
+  const arrived = new Promise<void>((resolve) => {
+    arrive = resolve
+  })
+  const watch = {
+    async *[Symbol.asyncIterator]() {
+      await arrived
+      yield event
+    },
+    close: async () => {}
+  } as unknown as MoqNamespaceWatch
+  return { watch, arrive }
+}
+
+function failing(error: Error): MoqNamespaceWatch {
+  return {
+    async *[Symbol.asyncIterator]() {
+      throw error
+    },
+    close: async () => {}
+  } as unknown as MoqNamespaceWatch
 }
 
 function throwsForBob(error: Error): (namespace: string[]) => undefined {
@@ -430,4 +461,58 @@ test('a close during the disposal of a namespace announced again plays nothing m
   expect(watching.heard).toEqual(['filter app/room/alice', 'add app/room/alice'])
   expect(watching.played.size).toBe(0)
   expect(watching.broadcasts.map((broadcast) => broadcast.disposed)).toEqual([true])
+})
+
+test('a close from inside the filter plays nothing for that namespace or after it', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const watching: Following = await following(fake, {
+    filter: () => {
+      void watching.close()
+      return true
+    }
+  })
+
+  // Act
+  fake.watches[0].announce(ALICE)
+  fake.watches[0].announce(BOB)
+  await settle()
+
+  // Assert
+  expect(watching.heard).toEqual(['filter app/room/alice'])
+  expect(watching.broadcasts).toEqual([])
+  expect(watching.played.size).toBe(0)
+})
+
+test('a bot announcement read after close is neither reported nor played', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const { watch, arrive } = arrivingAfterClose({ kind: 'announced', namespace: TRANSCRIBER })
+  const watching = await following(fake, {}, watch)
+  await watching.close()
+
+  // Act
+  arrive()
+  await watching.followed
+
+  // Assert
+  expect(watching.heard).toEqual([])
+  expect(watching.broadcasts).toEqual([])
+})
+
+test('a watch that fails is logged and the following ends without rejecting', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const logged: LogRecord[] = []
+  setSdkLogSink((record) => logged.push(record), 'error')
+
+  // Act
+  const watching = await following(fake, {}, failing(new Error('session closed')))
+
+  // Assert
+  await expect(watching.followed).resolves.toBeUndefined()
+  expect(logged.map(({ message, fields }) => [message, fields.error])).toEqual([
+    ['watching broadcasts failed', 'session closed']
+  ])
+  expect(reported).toEqual([])
 })
