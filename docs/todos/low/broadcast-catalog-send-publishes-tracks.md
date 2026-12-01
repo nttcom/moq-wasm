@@ -8,5 +8,5 @@ A catalog refresh writes the catalog only. PUBLISH is sent when a track is added
 
 ## Plan
 
-The repeated call is why `Origin` keeps `OutletState::Released` (`crates/moqt/src/modules/moqt/domains/origin.rs:248`): without it a refresh would PUBLISH a track again within 30 s of the relay's UNSUBSCRIBE. That mark caused `high/moqt-publish-again-on-new-connection.md`.
+The repeated call is why `Origin` keeps `OutletState::Released` (`crates/moqt/src/modules/moqt/domains/origin.rs:248`): without it a refresh would PUBLISH a track again within 30 s of the relay's UNSUBSCRIBE. The mark lasts until the session moves to another connection.
 With the split, `publish` need not remember an UNSUBSCRIBE, and an explicit `publish` is never dropped silently.

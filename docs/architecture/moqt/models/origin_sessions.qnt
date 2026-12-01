@@ -24,6 +24,8 @@
 //   (Released ones too), sets `demand` to None and `lifecycle` to Ended.
 // - `publish_on_demand` (:490-509): reports `wanted()` (:299-304) and keeps it.
 // - `refresh_demand` (:307-316): sends `wanted()` when it changed.
+// A session's move to another connection, after which `publish` drops the
+// session's Released outlet, is not modeled.
 // Session disconnect is not modeled: the Origin is never told of a closed
 // connection, but a client session's migration task turns every request of a
 // connection it retires into an UNSUBSCRIBE the Origin releases

@@ -989,6 +989,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tracks_relay_a_unsubscribed_from_before_its_go_away_are_published_on_relay_b() {
+        // Arrange
+        let mut relay_a = FakeRelay::spawn("goaway-unsubscribed-a");
+        let mut relay_b = FakeRelay::spawn("goaway-unsubscribed-b");
+        let (_connection, broadcast) = connected_broadcast(&relay_a).await;
+        relay_a.received_catalogs().await;
+        let session_a = relay_a.session().await;
+        relay_a.unsubscribe_published(&session_a).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Act
+        session_a.go_away(relay_b.url.clone()).await.unwrap();
+        let catalog = tokio::time::timeout(TEST_TIMEOUT, relay_b.catalog_objects.recv()).await;
+        broadcast
+            .send_object(VIDEO_TRACK_NAME, keyframe_object(1))
+            .await
+            .unwrap();
+
+        // Assert
+        assert!(
+            matches!(catalog, Ok(Some(_))),
+            "relay B must get the catalog, got {catalog:?}"
+        );
+        relay_b.wait_for_video_group(1).await;
+    }
+
+    #[tokio::test]
     async fn announces_made_at_once_send_one_publish_namespace() {
         // Arrange: the relay holds its PUBLISH_NAMESPACE_OK, so the second
         // announce starts while the first awaits its answer
