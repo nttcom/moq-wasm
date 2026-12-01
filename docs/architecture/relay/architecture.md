@@ -48,7 +48,7 @@ flowchart TB
 | --- | --- | --- |
 | `RELAY_ID`, `RELAY_ADVERTISE_HOST`, `RELAY_PUBLIC_HOST` | `public_host`: `localhost:RELAY_PORT` | Identity, inter-relay address, client-facing address |
 | `RELAY_PORT` / `RELAY_INNER_PORT` | `4433` / `port + 1` | Client (`moqt::NATIVE`: QUIC + WebTransport + WSS) and inner (`moqt::QUIC`) ports |
-| `RELAY_INNER_CA_FILE`, `REDIS_URL` | optional | Trusted CA for dialing relays; Redis route registry |
+| `RELAY_INNER_CA_FILE`, `RELAY_INNER_CERT_DIR`, `REDIS_URL` | optional | Trusted CA for dialing relays; inner port certificate when relays reach each other under names the client certificate lacks (read in `main.rs`); Redis route registry |
 | `AUTH_VTS_URL`, `AUTH_RELAY_TOKEN` | **required** unless `RELAY_AUTH_DISABLED` | VTS endpoint and relay JWT (anonymous clients still need VTS to reject bad tokens) |
 | `RELAY_AUTH_DISABLED` | `false` | `true`: no authentication, for a dedicated test relay; refused together with `REDIS_URL` |
 | `AUTH_MAX_TOKEN_TTL_SECONDS`, `AUTH_CLOCK_LEEWAY_SECONDS` | `86400` / `60` | `ClaimPolicy` applied to client tokens |

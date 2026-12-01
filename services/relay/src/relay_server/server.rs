@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use moqt::server::ServerConfig;
+use moqt::server::{CertificateFiles, ServerConfig};
 use tokio::sync::mpsc;
 
 #[cfg(test)]
@@ -48,6 +48,8 @@ pub struct RelayServer {
     runtime: RelayRuntime,
     key_path: String,
     cert_path: String,
+    /// `None` serves the client port's certificate on the inner port.
+    inner_certificate: Option<CertificateFiles>,
     versions: Vec<moqt::Version>,
 }
 
@@ -137,14 +139,25 @@ impl RelayServer {
             runtime,
             key_path: key_path.to_string(),
             cert_path: cert_path.to_string(),
+            inner_certificate: None,
             versions,
         }
+    }
+
+    /// Serves the inner port with `certificate` instead of the client port's,
+    /// for relays that reach each other under names a public certificate
+    /// cannot carry. `certificate` must name this relay's `advertise_host`.
+    pub fn with_inner_certificate(mut self, certificate: CertificateFiles) -> Self {
+        self.inner_certificate = Some(certificate);
+        self
     }
 
     fn spawn_transport<T: moqt::TransportProtocol>(
         &self,
         port: u16,
         accepted_peer: SessionPeer,
+        cert_path: &str,
+        key_path: &str,
     ) -> anyhow::Result<SessionHandler> {
         tracing::debug!(
             port,
@@ -154,8 +167,8 @@ impl RelayServer {
         );
         let server_config = ServerConfig {
             port,
-            cert_path: self.cert_path.clone(),
-            key_path: self.key_path.clone(),
+            cert_path: cert_path.to_string(),
+            key_path: key_path.to_string(),
             keep_alive_interval_sec: 15,
             versions: self.versions.clone(),
         };
@@ -175,7 +188,7 @@ impl RelayServer {
         &self,
         port: u16,
     ) -> anyhow::Result<SessionHandler> {
-        self.spawn_transport::<T>(port, SessionPeer::Client)
+        self.spawn_transport::<T>(port, SessionPeer::Client, &self.cert_path, &self.key_path)
     }
 
     /// Fails when the endpoint cannot bind `port` or load the certificate.
@@ -183,7 +196,11 @@ impl RelayServer {
         &self,
         port: u16,
     ) -> anyhow::Result<SessionHandler> {
-        self.spawn_transport::<T>(port, SessionPeer::Relay)
+        let (cert_path, key_path) = match &self.inner_certificate {
+            Some(certificate) => (&certificate.cert_path, &certificate.key_path),
+            None => (&self.cert_path, &self.key_path),
+        };
+        self.spawn_transport::<T>(port, SessionPeer::Relay, cert_path, key_path)
     }
 
     /// Sends GOAWAY to every client session and resolves once they have all
@@ -216,32 +233,94 @@ impl RelayServer {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{path::PathBuf, sync::Arc, time::Duration};
 
-    use moqt::{SessionEvent, TerminationErrorCode};
+    use moqt::{SessionEvent, TerminationErrorCode, server::write_self_signed_cert};
 
     use crate::{
         config::DEFAULT_RENDEZVOUS_TIMEOUT,
         modules::{
             auth::{
-                test_support::{relay_server_offering, spawn_relay_and_connect_client},
+                test_support::{
+                    OfferingRelay, relay_server_offering, spawn_relay_and_connect_client,
+                },
                 verified_token::VerifiedToken,
             },
             cascading::route_registry::NoopRelayRouteRegistry,
+            test_support::relay_harness::fixtures::disk_cache::TempDir,
         },
     };
 
     const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-    #[tokio::test]
-    async fn the_inner_transport_accepts_the_drafts_relay_moqt_versions_names() {
-        // Arrange
-        let relay = relay_server_offering(
+    fn draft18_relay() -> OfferingRelay {
+        relay_server_offering(
             VerifiedToken::full_access(),
             Arc::new(NoopRelayRouteRegistry),
             &[moqt::Version::Draft18],
             DEFAULT_RENDEZVOUS_TIMEOUT,
-        );
+        )
+    }
+
+    async fn handshake_trusting(port: u16, trusted_cert_path: PathBuf) -> bool {
+        let other_relay = moqt::Endpoint::<moqt::QUIC>::create_client(&moqt::ClientConfig {
+            certificate_verification: moqt::CertificateVerification::TrustedCertificates(
+                trusted_cert_path,
+            ),
+            authorization_token: Some("relay-token".to_string().into()),
+            versions: vec![moqt::Version::Draft18],
+            ..Default::default()
+        })
+        .unwrap();
+        tokio::time::timeout(EVENT_TIMEOUT, async {
+            other_relay
+                .connect(&format!("moqt://127.0.0.1:{port}"))
+                .await?
+                .await
+        })
+        .await
+        .expect("the handshake should end")
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_inner_transport_serves_the_client_certificate_unless_given_its_own() {
+        // Arrange
+        let relay = draft18_relay();
+        let inner = relay.server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
+
+        // Act
+        let trusted = handshake_trusting(inner.local_port, relay.cert_path.clone()).await;
+
+        // Assert
+        assert!(trusted);
+    }
+
+    #[tokio::test]
+    async fn only_the_inner_transport_serves_the_inner_certificate() {
+        // Arrange
+        let relay = draft18_relay();
+        let inner_cert_dir = TempDir::new("inner-certificate");
+        let inner_certificate =
+            write_self_signed_cert(inner_cert_dir.path(), &["localhost", "127.0.0.1"]).unwrap();
+        let inner_cert_path = PathBuf::from(&inner_certificate.cert_path);
+        let server = relay.server.with_inner_certificate(inner_certificate);
+        let inner = server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
+        let client = server.spawn_client_transport::<moqt::QUIC>(0).unwrap();
+
+        // Act
+        let inner_trusted = handshake_trusting(inner.local_port, inner_cert_path.clone()).await;
+        let client_trusted = handshake_trusting(client.local_port, inner_cert_path).await;
+
+        // Assert
+        assert!(inner_trusted);
+        assert!(!client_trusted);
+    }
+
+    #[tokio::test]
+    async fn the_inner_transport_accepts_the_drafts_relay_moqt_versions_names() {
+        // Arrange
+        let relay = draft18_relay();
         let inner = relay.server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
         let other_relay = moqt::Endpoint::<moqt::QUIC>::create_client(&moqt::ClientConfig {
             certificate_verification: moqt::CertificateVerification::Disabled,
