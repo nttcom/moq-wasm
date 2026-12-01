@@ -924,7 +924,7 @@ mod tests {
             ContentExists, ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError,
             Object, ObjectStatus, StreamDataSenderFactory, TrackData,
         },
-        publish::{PublishDoneCode, PublishOption},
+        publish::{Origin, PublishDoneCode, PublishOption, Retention},
         subscribe::{FilterType, SubscribeHandler, SubscribeOption},
     };
 
@@ -2943,5 +2943,84 @@ mod tests {
 
         // Assert
         assert!(matches!(subscribed, Err(RequestFailure::SessionClosed(_))));
+    }
+
+    async fn origin_unsubscribed_by(client: &Session, server: &Session) -> Origin {
+        let origin = Origin::default();
+        origin
+            .ensure_track("ns", "track", 0, Retention::NewestOnly)
+            .await;
+        let (published, accepted) = within(async {
+            tokio::join!(
+                origin.publish(client, "ns", "track"),
+                accept_publish(server)
+            )
+        })
+        .await;
+        published.unwrap();
+        server.subscriber().unsubscribe(&accepted).await.unwrap();
+        let unhandled = origin.handle(next_event(client).await).await;
+        assert!(unhandled.is_none(), "{unhandled:?}");
+        origin
+    }
+
+    /// Returns the payload of the group `server` reads after `origin.publish`
+    /// on `client`; `None` when `server` gets no PUBLISH.
+    async fn published_group(origin: &Origin, client: &Session, server: &Session) -> Option<Bytes> {
+        let (published, accepted) = tokio::join!(
+            origin.publish(client, "ns", "track"),
+            tokio::time::timeout(NO_EVENT_TIMEOUT, accept_publish(server))
+        );
+        published.unwrap();
+        let accepted = accepted.ok()?;
+        origin
+            .write_group("ns", "track", Bytes::from_static(b"again"))
+            .await
+            .unwrap();
+        Some(next_group_payload(server, &accepted).await)
+    }
+
+    #[tokio::test]
+    async fn a_track_the_server_unsubscribed_from_is_published_again_once_the_session_reconnects() {
+        // Arrange
+        let (port, mut sessions, _accept) = spawn_reconnectable_server("republish-reconnect");
+        let client = connect_with(port, numbered_tokens(Arc::new(AtomicU64::new(0)))).await;
+        let (_, first) = next_session(&mut sessions).await;
+        let origin = origin_unsubscribed_by(&client, &first).await;
+
+        // Act
+        let on_first = published_group(&origin, &client, &first).await;
+        first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+        let (_, second) = next_session(&mut sessions).await;
+        let moved = tokio::time::timeout(RECONNECT_LIMIT, client.moved_past(0)).await;
+        let on_second = published_group(&origin, &client, &second).await;
+
+        // Assert: the UNSUBSCRIBE stops PUBLISH only on the connection it came on
+        assert_eq!(on_first, None);
+        assert_eq!(moved, Ok(true));
+        assert_eq!(on_second, Some(Bytes::from_static(b"again")));
+    }
+
+    #[tokio::test]
+    async fn a_track_the_old_server_unsubscribed_from_before_the_move_is_published_on_the_new_server()
+     {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("republish-go-away", Hop::within(version)).await;
+            let origin = origin_unsubscribed_by(&client, &server_a).await;
+
+            // Act
+            let server_b = server_b.named_by(&server_a).await;
+            let moved = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.moved_past(0)).await;
+            let on_b = published_group(&origin, &client, &server_b).await;
+
+            // Assert
+            assert_eq!(moved, Ok(true));
+            assert_eq!(on_b, Some(Bytes::from_static(b"again")));
+        }
     }
 }

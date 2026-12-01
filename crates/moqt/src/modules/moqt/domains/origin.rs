@@ -237,16 +237,22 @@ struct Outlet {
     state: OutletState,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "nearly every outlet is serving; boxing would only add an allocation per outlet"
+// With 32-bit pointers `Serving` is too small for the lint.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::large_enum_variant,
+        reason = "nearly every outlet is serving; boxing would only add an allocation per outlet"
+    )
 )]
 enum OutletState {
     Serving(Serving),
-    /// A PUBLISH the peer unsubscribed from; kept so that `publish` does not
-    /// send it again. Holds the session so that its key is not reused.
+    /// A PUBLISH the peer unsubscribed from while the session's connection had
+    /// `generation`; kept so that `publish` does not send it again on that
+    /// connection. Holds the session so that its key is not reused.
     Released {
         _session: Arc<SessionContext>,
+        generation: u64,
     },
 }
 
@@ -379,9 +385,9 @@ impl Outlet {
         }
     }
 
-    /// Stops sending; returns whether the outlet is kept, as a released
-    /// PUBLISH.
-    fn release(&mut self) -> bool {
+    /// Stops sending; returns whether the outlet is kept, as a PUBLISH
+    /// released while the session's connection had `generation`.
+    fn release(&mut self, generation: u64) -> bool {
         let OutletState::Serving(serving) = &self.state else {
             return true;
         };
@@ -391,6 +397,7 @@ impl Outlet {
             ServedTrack::Published => {
                 self.state = OutletState::Released {
                     _session: serving.publisher.session.clone(),
+                    generation,
                 };
                 true
             }
@@ -517,9 +524,10 @@ impl Origin {
     }
 
     /// Sends PUBLISH on `session`. A no-op while the peer of `session` takes
-    /// the track, and once that peer unsubscribed from a PUBLISH of it. A
-    /// track released after a SUBSCRIBE is published again. A session that
-    /// follows GOAWAY sends the track to every connection it is published on.
+    /// the track. Also a no-op after that peer unsubscribed from a PUBLISH of
+    /// it, until `session` moves to another connection. A track released after
+    /// a SUBSCRIBE is published again. A session that follows GOAWAY sends the
+    /// track to every connection it is published on.
     /// Fails when `withdraw_publish` or `end_track` withdraws the PUBLISH
     /// before its answer.
     pub async fn publish(
@@ -535,6 +543,11 @@ impl Origin {
         let (option, withdrawn) = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key)?;
+            let current_generation = session.connection_generation();
+            track.outlets.retain(|outlet| {
+                !matches!(outlet.state, OutletState::Released { generation, .. }
+                    if outlet.request.0 == key_of_session && generation < current_generation)
+            });
             if track
                 .outlets
                 .iter()
@@ -856,9 +869,9 @@ impl Origin {
         let mut state = self.lock_state_knowing(request).await;
         let key = state.subscriptions.remove(&request)?.track;
         if let Some(track) = state.tracks.get_mut(&key) {
-            track
-                .outlets
-                .retain_mut(|outlet| outlet.request != request || outlet.release());
+            track.outlets.retain_mut(|outlet| {
+                outlet.request != request || outlet.release(handler.connection_generation)
+            });
             track.refresh_demand();
         }
         Some(key)
