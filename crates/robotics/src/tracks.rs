@@ -1,11 +1,16 @@
+use std::time::Duration;
+
 use anyhow::Result;
 use broadcast::Broadcast;
 use bytes::Bytes;
-use moqt::publish::{GroupBoundary, OutgoingObject};
+use moqt::publish::{GroupBoundary, OutgoingObject, Retention};
 use msf::{KnownPackaging, Track, TrackRole};
 use serde::Serialize;
 
 use crate::record::{Record, encode_object};
+
+/// How long a broadcast keeps each record of its tracks for a FETCH.
+pub(crate) const RETENTION: Retention = Retention::For(Duration::from_secs(60));
 
 /// The event timeline tracks of a robot room
 /// (`docs/architecture/robotics/architecture.md`, Tracks). The robot's

@@ -105,7 +105,7 @@ class FakeMediaBroadcast {
   private readonly declared = Promise.withResolvers<void>()
   readonly declareCalled = this.declared.promise
 
-  readonly eventTimelines: [string, string, number | undefined][] = []
+  readonly eventTimelines: [string, string, number | undefined, number | undefined][] = []
 
   async announce(): Promise<void> {}
 
@@ -115,8 +115,8 @@ class FakeMediaBroadcast {
     this.closes += 1
   }
 
-  async offerEventTimeline(name: string, eventType: string, priority?: number): Promise<void> {
-    this.eventTimelines.push([name, eventType, priority])
+  async offerEventTimeline(name: string, eventType: string, priority?: number, retentionMs?: number): Promise<void> {
+    this.eventTimelines.push([name, eventType, priority, retentionMs])
   }
 
   declareTracks(): Promise<void> {

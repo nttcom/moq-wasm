@@ -486,8 +486,16 @@ impl ConnectedRelay {
         &self,
         track: Track,
         publisher_priority: u8,
+        retention: Retention,
     ) -> Result<()> {
-        ensure_origin_track(&self.origin, &self.namespace_path, &track.name).await;
+        self.origin
+            .ensure_track(
+                &self.namespace_path,
+                &track.name,
+                executor::system_time().as_micros() as u64,
+                retention,
+            )
+            .await;
         self.origin
             .set_publisher_priority(&self.namespace_path, &track.name, publisher_priority)
             .await?;

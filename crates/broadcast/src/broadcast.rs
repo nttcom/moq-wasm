@@ -11,7 +11,7 @@ use bytes::Bytes;
 use mediapack::{AudioConfig, VideoConfig, loc::VideoCodec, mp4::Fmp4TrackMuxer};
 use moqt::{
     TransportStats, client, executor,
-    publish::{OutgoingObject, TrackDemand},
+    publish::{OutgoingObject, Retention, TrackDemand},
 };
 use msf::{
     Catalog, Dependency, Track,
@@ -304,15 +304,23 @@ impl Broadcast {
             .await
     }
 
-    /// Lists `track`, an event timeline (draft-ietf-moq-msf-02 §8) whose
-    /// objects the caller writes with `send_object`, in the catalog, and
-    /// sends the catalog. Its subgroups carry `publisher_priority`, which a
-    /// subscription keeps from the moment it begins, so offering the track
-    /// again with another priority reaches only the later subscriptions.
-    /// Offering a track of the same name again replaces its entry. Fails for
-    /// a track whose packaging is not `eventtimeline`, once `close` was
-    /// called, and when the relay session has ended.
-    pub async fn offer_event_timeline(&self, track: Track, publisher_priority: u8) -> Result<()> {
+    /// Lists `track`, an event timeline (draft-ietf-moq-msf-02 §8), in the
+    /// catalog, and sends the catalog. The caller writes its objects with
+    /// `send_object`, or with a `client::Session::publish_track` writer
+    /// registered with the same `retention`, which is how long the track
+    /// keeps each object for a FETCH. Its subgroups carry
+    /// `publisher_priority`, which a subscription keeps from the moment it
+    /// begins, so offering the track again with another priority reaches only
+    /// the later subscriptions. Offering a track of the same name again
+    /// replaces its entry. Fails for a track whose packaging is not
+    /// `eventtimeline`, once `close` was called, and when the relay session
+    /// has ended.
+    pub async fn offer_event_timeline(
+        &self,
+        track: Track,
+        publisher_priority: u8,
+        retention: Retention,
+    ) -> Result<()> {
         self.ensure_open()?;
         ensure!(
             track.packaging == Packaging::Known(KnownPackaging::EventTimeline),
@@ -320,7 +328,7 @@ impl Broadcast {
             track.name
         );
         self.relay
-            .offer_event_timeline(track, publisher_priority)
+            .offer_event_timeline(track, publisher_priority, retention)
             .await
     }
 
@@ -1538,7 +1546,7 @@ mod tests {
 
         // Act
         broadcast
-            .offer_event_timeline(track.clone(), 200)
+            .offer_event_timeline(track.clone(), 200, Retention::NewestOnly)
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
@@ -1553,7 +1561,11 @@ mod tests {
         let mut relay = FakeRelay::spawn("event-timeline-priority");
         let broadcast = relay.broadcast(&["live"]).await;
         broadcast
-            .offer_event_timeline(event_timeline("events", "com.example.events.v1"), 200)
+            .offer_event_timeline(
+                event_timeline("events", "com.example.events.v1"),
+                200,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
 
@@ -1580,14 +1592,18 @@ mod tests {
         let mut relay = FakeRelay::spawn("event-timeline-replace");
         let broadcast = relay.broadcast(&["live"]).await;
         broadcast
-            .offer_event_timeline(event_timeline("events", "com.example.events.v1"), 200)
+            .offer_event_timeline(
+                event_timeline("events", "com.example.events.v1"),
+                200,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         let replacement = event_timeline("events", "com.example.events.v2");
 
         // Act
         broadcast
-            .offer_event_timeline(replacement.clone(), 200)
+            .offer_event_timeline(replacement.clone(), 200, Retention::NewestOnly)
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
@@ -1603,7 +1619,11 @@ mod tests {
         let broadcast = relay.broadcast(&["live"]).await;
         broadcast.offer_chat().await.unwrap();
         broadcast
-            .offer_event_timeline(event_timeline("events", "com.example.events.v1"), 200)
+            .offer_event_timeline(
+                event_timeline("events", "com.example.events.v1"),
+                200,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
 
@@ -1628,7 +1648,9 @@ mod tests {
         let track = Track::new("events", KnownPackaging::Loc, true);
 
         // Act
-        let offered = broadcast.offer_event_timeline(track, 200).await;
+        let offered = broadcast
+            .offer_event_timeline(track, 200, Retention::NewestOnly)
+            .await;
 
         // Assert
         assert!(offered.is_err());

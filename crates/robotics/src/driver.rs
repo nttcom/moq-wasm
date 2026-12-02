@@ -6,7 +6,7 @@ use moqt::publish::GroupBoundary;
 
 use crate::{
     record::Action,
-    tracks::{TrackKind, write_record},
+    tracks::{RETENTION, TrackKind, write_record},
 };
 
 /// The driver side of a robot room
@@ -28,6 +28,7 @@ impl Driver {
             .offer_event_timeline(
                 TrackKind::Action.catalog_track(Some(namespace)),
                 TrackKind::Action.priority(),
+                RETENTION,
             )
             .await
             .context("offer action")?;
