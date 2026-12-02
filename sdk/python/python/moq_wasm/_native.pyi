@@ -274,7 +274,7 @@ class MediaBroadcast:
     def announce(self) -> asyncio.Future[None]:
         """Publish the namespace; raises `RequestError` on `PUBLISH_NAMESPACE` rejection."""
     def close(self) -> asyncio.Future[None]:
-        """End all tracks and catalog with `PUBLISH_DONE` after flushing queued media (idempotent). Unannounce first; subsequent pushes raise `RuntimeError`."""
+        """End all tracks and the catalog with `PUBLISH_DONE` after flushing queued media, then withdraw the namespace with `PUBLISH_NAMESPACE_DONE` if announced (idempotent). Later announces and pushes raise `RuntimeError`."""
     def add_source(
         self,
         video: str,
@@ -290,7 +290,6 @@ class MediaBroadcast:
 
         `on_demand=True` (draft-18 §10.10) sends tracks only while subscribed (reportable via `MediaSource.demand_change`).
         `on_demand=False` sends continuously so the relay cache stays `FETCH`able without subscribers.
-        Raises `RuntimeError` after `close()`.
         """
 
 class MediaSource:
@@ -308,7 +307,7 @@ class MediaSource:
         """Add a video rendition `<video>_<name>` to the video's switching set (`altGroup`, `draft-ietf-moq-cmsf-01` §3.2).
 
         Feed the same pictures and keyframe positions as the primary video (`bitrate` in bits/s, `framerate` go in the catalog).
-        Buffers up to 10 s on relay backpressure before dropping to the next keyframe (triggering `keyframe_request`). Raises `RuntimeError` after broadcast close.
+        Buffers up to 10 s on relay backpressure before dropping to the next keyframe (triggering `keyframe_request`).
         """
     def configure_audio(
         self, codec: str, sample_rate: int, channels: int, *, description: bytes | None = None

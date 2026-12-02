@@ -220,6 +220,7 @@ class FakeMediaBroadcast:
         self._session = session
         self._namespace = namespace
         self.sources: list[FakeMediaSource] = []
+        self.closed = False
 
     def add_source(self, video: str, audio: str, **options) -> FakeMediaSource:
         source = FakeMediaSource(video, audio)
@@ -235,6 +236,11 @@ class FakeMediaBroadcast:
             raise self._session.media_announce_failure
 
     async def close(self) -> None:
+        if self._session.media_close_refusal is not None:
+            raise RuntimeError(self._session.media_close_refusal)
+        if self.closed:
+            return
+        self.closed = True
         self._session.calls.append(("media_close", self._namespace))
 
 
@@ -262,6 +268,7 @@ class FakeNativeSession:
         self.announce_gate: asyncio.Event | None = None
         self.media_announce_gate: asyncio.Event | None = None
         self.media_announce_failure: Exception | None = None
+        self.media_close_refusal: str | None = None
         self.subscribe_gate: asyncio.Event | None = None
         self.refuse_watch = False
         self.unsubscribe_gates: dict[str, asyncio.Event] = {}

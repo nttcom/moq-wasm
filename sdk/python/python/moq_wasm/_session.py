@@ -316,10 +316,13 @@ class TrackWriter:
 class Announcement:
     """A namespace the session publishes until `close()`."""
 
-    def __init__(self, session: "Session", namespace: list[str], *, owns: bool):
+    def __init__(
+        self, session: "Session", namespace: list[str], *, owns: bool, withdraw: Callable[[], Awaitable[None]]
+    ):
         self._namespace = tuple(namespace)
         self._session = session
         self._owns = owns
+        self._withdraw = withdraw
         self._closing: Once[None] = Once()
 
     @property
@@ -510,15 +513,18 @@ class Session:
         self._owned.discard(tuple(namespace))
 
     async def _announce(
-        self, namespace: list[str], request: Callable[[_native.Session], Awaitable[None]], *, owns: bool
+        self,
+        namespace: list[str],
+        request: Callable[[_native.Session], Awaitable[None]],
+        *,
+        owns: bool,
+        withdraw: Callable[[], Awaitable[None]] | None = None,
     ) -> Announcement:
+        """`withdraw` sends PUBLISH_NAMESPACE_DONE, `_native.Session.unannounce` when absent."""
         withdrawn = list(namespace)
-        await self._acquire(
-            _namespace_key(namespace),
-            lambda: request(self._connected()),
-            lambda _: self._native.unannounce(withdrawn),
-        )
-        announcement = Announcement(self, namespace, owns=owns)
+        withdraw = withdraw or (lambda: self._native.unannounce(withdrawn))
+        await self._acquire(_namespace_key(namespace), lambda: request(self._connected()), lambda _: withdraw())
+        announcement = Announcement(self, namespace, owns=owns, withdraw=withdraw)
         self._published[tuple(namespace)] = announcement
         return announcement
 
@@ -703,7 +709,7 @@ class Session:
         del self._published[key]
         try:
             if not self._done.done():
-                await self._native.unannounce(announcement.namespace)
+                await announcement._withdraw()
         finally:
             if announcement._owns:
                 self._disown(announcement.namespace)

@@ -18,10 +18,6 @@ use tokio::sync::Notify;
 
 use crate::{errors::request_error_in, scope::SessionScope};
 
-const CLOSED: &str = "the media broadcast was closed";
-
-type SharedSource = Arc<Mutex<Option<broadcast::MediaSource>>>;
-
 /// An MSF broadcast of media the caller encodes, built by `broadcast` as the
 /// browser SDK's is: it publishes the catalog, the LOC tracks and the media
 /// timeline, keeps objects for FETCH and answers SUBSCRIBE. Its tracks share
@@ -30,7 +26,6 @@ type SharedSource = Arc<Mutex<Option<broadcast::MediaSource>>>;
 #[pyclass(module = "moq_wasm")]
 pub struct MediaBroadcast {
     broadcast: Broadcast,
-    sources: Mutex<Option<Vec<SharedSource>>>,
     session: Arc<client::Session>,
     handler: HandlerId,
     scope: SessionScope,
@@ -45,7 +40,6 @@ impl MediaBroadcast {
     ) -> Self {
         Self {
             broadcast,
-            sources: Mutex::new(Some(Vec::new())),
             session,
             handler,
             scope,
@@ -56,9 +50,6 @@ impl MediaBroadcast {
 #[pymethods]
 impl MediaBroadcast {
     fn announce<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        if self.sources.lock().unwrap().is_none() {
-            return Err(PyRuntimeError::new_err(CLOSED));
-        }
         let broadcast = self.broadcast.clone();
         self.scope.future_into_py(py, async move {
             broadcast
@@ -69,24 +60,15 @@ impl MediaBroadcast {
         })
     }
 
+    /// `Broadcast::close`: ends the sources' tracks, the catalog and the
+    /// namespace. Logs a failing step instead of raising it.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.session.remove_handler(self.handler);
-        let sources = self.sources.lock().unwrap().take();
-        let ends: Vec<_> = sources
-            .iter()
-            .flatten()
-            .filter_map(|source| source.lock().unwrap().take())
-            .map(|source| self.scope.run(|| source.end()))
-            .collect();
-        let broadcast = self.broadcast.clone();
+        let closing = self.broadcast.close();
         self.scope.future_into_py(py, async move {
-            if sources.is_none() {
-                return Ok(());
+            if let Err(error) = closing.await {
+                tracing::debug!(%error, "closing the media broadcast failed");
             }
-            for end in ends {
-                report_teardown(end.await);
-            }
-            report_teardown(broadcast.end_catalog().await);
             Ok(())
         })
     }
@@ -106,10 +88,6 @@ impl MediaBroadcast {
         cmaf: bool,
         on_demand: bool,
     ) -> PyResult<MediaSource> {
-        let mut sources = self.sources.lock().unwrap();
-        let sources = sources
-            .as_mut()
-            .ok_or_else(|| PyRuntimeError::new_err(CLOSED))?;
         let config = MediaSourceConfig {
             video,
             audio,
@@ -124,22 +102,12 @@ impl MediaBroadcast {
         let source = self
             .scope
             .run(|| broadcast::MediaSource::new(self.broadcast.clone(), config));
-        let keyframe_requests = source.keyframe_requests();
-        let demands = source.demand_changes();
-        let source = Arc::new(Mutex::new(Some(source)));
-        sources.push(source.clone());
         Ok(MediaSource {
-            source,
+            keyframe_requests: source.keyframe_requests(),
+            demands: source.demand_changes(),
+            source: Mutex::new(source),
             scope: self.scope,
-            keyframe_requests,
-            demands,
         })
-    }
-}
-
-fn report_teardown(result: anyhow::Result<()>) {
-    if let Err(error) = result {
-        tracing::debug!(%error, "media broadcast teardown step failed");
     }
 }
 
@@ -147,7 +115,7 @@ fn report_teardown(result: anyhow::Result<()>) {
 /// encoded frames.
 #[pyclass(module = "moq_wasm")]
 pub struct MediaSource {
-    source: SharedSource,
+    source: Mutex<broadcast::MediaSource>,
     scope: SessionScope,
     keyframe_requests: Arc<Notify>,
     demands: Option<DemandChanges>,
@@ -158,14 +126,7 @@ impl MediaSource {
         &self,
         call: impl FnOnce(&mut broadcast::MediaSource) -> PyResult<R>,
     ) -> PyResult<R> {
-        self.scope.run(|| {
-            let mut source = self.source.lock().unwrap();
-            call(
-                source
-                    .as_mut()
-                    .ok_or_else(|| PyRuntimeError::new_err(CLOSED))?,
-            )
-        })
+        self.scope.run(|| call(&mut self.source.lock().unwrap()))
     }
 }
 
@@ -192,7 +153,6 @@ impl MediaSource {
             self.with(|source| Ok(source.add_rendition(name, label, bitrate, framerate)))?;
         Ok(Rendition {
             rendition: Mutex::new(rendition),
-            source: self.source.clone(),
             scope: self.scope,
         })
     }
@@ -273,15 +233,11 @@ impl MediaSource {
 #[pyclass(module = "moq_wasm")]
 pub struct Rendition {
     rendition: Mutex<MediaRendition>,
-    source: SharedSource,
     scope: SessionScope,
 }
 
 impl Rendition {
     fn with<R>(&self, call: impl FnOnce(&mut MediaRendition) -> PyResult<R>) -> PyResult<R> {
-        if self.source.lock().unwrap().is_none() {
-            return Err(PyRuntimeError::new_err(CLOSED));
-        }
         self.scope.run(|| call(&mut self.rendition.lock().unwrap()))
     }
 }

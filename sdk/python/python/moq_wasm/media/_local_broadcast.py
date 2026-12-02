@@ -224,7 +224,10 @@ class LocalBroadcast:
             self._batching = False
             if self._media_sources:
                 announcement = await self._session._announce(
-                    self.namespace, lambda native: self._build_media(native).announce(), owns=False
+                    self.namespace,
+                    lambda native: self._build_media(native).announce(),
+                    owns=False,
+                    withdraw=self._close_media,
                 )
                 for source in self._media_sources:
                     source._announced.set()
@@ -263,11 +266,10 @@ class LocalBroadcast:
             await broadcast.close()
         except Exception as error:
             logger.debug("closing the media broadcast of %s failed: %r", self.namespace, error)
-        try:
-            if not self._session._done.done():
-                await self._session._native.unannounce(self.namespace)
-        except Exception as error:
-            logger.debug("withdrawing the namespace %s failed: %r", self.namespace, error)
+
+    async def _close_media(self) -> None:
+        assert self._media_broadcast is not None, "the namespace was announced by the media broadcast"
+        await self._media_broadcast.close()
 
     async def published(self) -> None:
         """Waits until the namespace is published. Raises RuntimeError when the relay refuses it or
@@ -321,6 +323,9 @@ class LocalBroadcast:
         await asyncio.gather(*self._registering, return_exceptions=True)
         while self._pending:
             self._pending.pop()._abandon()
+        for source in self._media_sources:
+            source._detach()
+            self._session._forget_end(source._stop_with_session)
         try:
             await asyncio.wait([self._publishing])
             await self._session._released(_namespace_key(self.namespace))
@@ -333,9 +338,6 @@ class LocalBroadcast:
                 await writer.close()
             except BaseException as error:
                 failures.append(error)
-        for source in self._media_sources:
-            source._detach()
-            self._session._forget_end(source._stop_with_session)
         if self._media_broadcast is not None:
             try:
                 await self._media_broadcast.close()

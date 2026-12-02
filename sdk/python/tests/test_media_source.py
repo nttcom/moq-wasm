@@ -44,9 +44,8 @@ async def test_a_broadcast_with_media_publishes_its_namespace_through_the_media_
     assert native.calls == [
         ("publish_track", "status"),
         ("media_announce", BOT),
-        ("unannounce", BOT),
-        ("end_track", "status"),
         ("media_close", BOT),
+        ("end_track", "status"),
     ]
     assert native.media_broadcasts[0].sources[0].calls == [("configure_audio", "opus", 48000, 1), ("push_audio", b"frame")]
     await session.close()
@@ -677,10 +676,10 @@ async def test_a_media_broadcast_that_fails_to_build_withdraws_its_namespace_and
     # Act
     with pytest.raises(RuntimeError, match="refused the source"):
         await within(bot.published())
-    await within(called(native, ("unannounce", BOT)))
+    await within(called(native, ("media_close", BOT)))
 
-    # Assert: closing first settles what a source built before published
-    assert native.calls[-2:] == [("media_close", BOT), ("unannounce", BOT)]
+    # Assert: the media broadcast's close withdraws what a source built before published
+    assert ("unannounce", BOT) not in native.calls
     await bot.__aexit__(None, None, None)
     await session.close()
 
