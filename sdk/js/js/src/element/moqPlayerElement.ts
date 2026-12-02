@@ -7,12 +7,21 @@ import type { Packaging } from '../media/player/trackContext'
 
 const TARGET = 'moq-wasm::element::moq_player'
 
+/// What the element plays; `source` is the `session` property or the `src` URL.
+type Target = {
+  source: MoqSession | string
+  namespace: string[]
+  token: MoqConnectOptions['token']
+  tracks: LiveTracks | undefined
+}
+
 /// `ownedSession` is the session the element opened from `src`, which it closes.
-type Watch = { player: LivePlayer; ownedSession: MoqSession | undefined }
+type Watch = { target: Target; player: LivePlayer; ownedSession: MoqSession | undefined }
 
 /// Custom element `<moq-player src="..." namespace="..." token="..." controls packaging="loc|cmaf">`
 /// wrapping `LivePlayer`. Plays while connected with `namespace` + (`src` or `session`), restarts when
 /// `src`, `session`, `namespace`, `token`, or `tracks` changes, and emits `statechange`, `liveframe`, and `error` (`ErrorEvent`).
+/// Moving it to another parent within one task keeps it playing.
 export class MoqPlayerElement extends HTMLElement {
   static readonly observedAttributes = ['src', 'namespace', 'token', 'controls', 'packaging']
 
@@ -96,12 +105,15 @@ export class MoqPlayerElement extends HTMLElement {
   }
 
   private async restart(): Promise<void> {
-    await this.stop()
-    const source = this.sessionProperty ?? (this.getAttribute('src') || undefined)
-    const namespace = (this.getAttribute('namespace') ?? '').split('/').filter((part) => part.length > 0)
-    if (!this.isConnected || !source || namespace.length === 0) {
+    const target = this.isConnected ? this.target() : undefined
+    if (target && this.watch && sameTarget(this.watch.target, target)) {
       return
     }
+    await this.stop()
+    if (!target) {
+      return
+    }
+    const { source, namespace, token, tracks } = target
     const player = new LivePlayer({
       container: this,
       callbacks: {
@@ -117,12 +129,11 @@ export class MoqPlayerElement extends HTMLElement {
     })
     let ownedSession: MoqSession | undefined
     try {
-      const session =
-        typeof source === 'string' ? (ownedSession = await MoqSession.connect(source, { token: this.token })) : source
-      this.watch = { player, ownedSession }
+      const session = typeof source === 'string' ? (ownedSession = await MoqSession.connect(source, { token })) : source
+      this.watch = { target, player, ownedSession }
       this.showControls()
       await player.setPackaging(this.packaging())
-      await player.start(session, namespace, this.tracksProperty)
+      await player.start(session, namespace, tracks)
     } catch (error) {
       this.watch = undefined
       this.showControls()
@@ -134,6 +145,16 @@ export class MoqPlayerElement extends HTMLElement {
       })
       this.dispatchEvent(new ErrorEvent('error', { error, message: getErrorMessage(error) }))
     }
+  }
+
+  /// `undefined` without a `namespace`, or with neither `session` nor `src`.
+  private target(): Target | undefined {
+    const source = this.sessionProperty ?? (this.getAttribute('src') || undefined)
+    const namespace = (this.getAttribute('namespace') ?? '').split('/').filter((part) => part.length > 0)
+    if (!source || namespace.length === 0) {
+      return undefined
+    }
+    return { source, namespace, token: this.token, tracks: this.tracksProperty }
   }
 
   private async stop(): Promise<void> {
@@ -165,4 +186,13 @@ export class MoqPlayerElement extends HTMLElement {
       this.controlsPart = undefined
     }
   }
+}
+
+function sameTarget(a: Target, b: Target): boolean {
+  return (
+    a.source === b.source &&
+    a.namespace.join('/') === b.namespace.join('/') &&
+    a.token === b.token &&
+    a.tracks === b.tracks
+  )
 }
