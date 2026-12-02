@@ -117,23 +117,9 @@ impl Publish {
         )
         .await;
 
-        let subscribe_kept = forward.is_none();
-        let forward = forward.unwrap_or(false);
         if handler.ok(&upstream_subscription, forward).await.is_err() {
             tracing::error!("failed to send PUBLISH_OK. close session.");
             return;
-        }
-        if subscribe_kept
-            && let Err(error) = forwarder
-                .unsubscribe(session_id, &upstream_subscription)
-                .await
-        {
-            tracing::warn!(
-                ?error,
-                publisher_session_id = %session_id,
-                request_id = upstream_subscription.request_id(),
-                "failed to unsubscribe the PUBLISH of a subscribed track"
-            );
         }
         tracing::info!(
             session_id = %session_id,
@@ -271,7 +257,7 @@ impl Publish {
         cache_store: &TrackCacheStore,
         handler: &dyn PublishHandler,
         subscription: &UpstreamSubscription,
-    ) -> anyhow::Result<Option<bool>> {
+    ) -> anyhow::Result<bool> {
         let track_key = TrackKey::new(subscription.track_namespace(), subscription.track_name());
         let state = ProducerState {
             subscription: subscription.clone(),

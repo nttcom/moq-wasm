@@ -1315,35 +1315,23 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// Registers the producer of a PUBLISH and returns the Forward State it
-    /// starts in, with the publisher's earlier PUBLISH producer it replaces.
-    /// `None` when this relay's SUBSCRIBE to the same publisher already feeds
-    /// the track: that producer stays and becomes origin `Publish`, and the
-    /// PUBLISH's producer is dropped, stopping its ingest. Switching would cut
-    /// the open group, since the publisher starts a PUBLISH at the next group.
+    /// starts in, with the publisher's earlier producer of the track it
+    /// replaces. moqt admits the PUBLISH only once the publisher's earlier
+    /// subscription of the track has ended (draft-18 §5.1), so that producer
+    /// at most still reads the streams its PUBLISH_DONE counted.
     pub(crate) fn register_published_subscription(
         &self,
         track_key: TrackKey,
         publisher_session_id: SessionId,
         producer: Producer,
-    ) -> Option<(bool, Option<Producer>)> {
-        let mut track = self
+    ) -> (bool, Option<Producer>) {
+        let joined = self
             .upstream_tracks
             .entry(track_key.clone())
-            .or_insert_with(|| self.new_track(CreationState::Created));
-        let Some(subscribed) = track
-            .producers
-            .get_mut(&publisher_session_id)
-            .filter(|kept| kept.state.origin == ProducerOrigin::Subscribe)
-        else {
-            let joined = track.insert_producer(publisher_session_id, producer);
-            drop(track);
-            self.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
-            return Some(joined);
-        };
-        subscribed.state.origin = ProducerOrigin::Publish;
-        subscribed.state.on_demand = producer.state.on_demand;
-        track.report_upstream_forward(&track_key);
-        None
+            .or_insert_with(|| self.new_track(CreationState::Created))
+            .insert_producer(publisher_session_id, producer);
+        self.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
+        joined
     }
 
     /// Inserts a producer of either origin.
