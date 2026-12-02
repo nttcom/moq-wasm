@@ -9,9 +9,9 @@ use super::catalog_track::CatalogTrack;
 /// resends a catalog only when none was sent since the previous tick.
 const CATALOG_REFRESH_TICK: Duration = Duration::from_secs(15);
 
-/// Resends catalogs on a timer, whether or not media flows, and resends every
-/// sent catalog when the session moves to the relay named in a GOAWAY, since
-/// that relay has no catalog until the next group.
+/// Resends the catalog on a timer, whether or not media flows, and when the
+/// session moves to the relay named in a GOAWAY, since that relay has no
+/// catalog until the next group.
 pub(super) struct CatalogRefreshTask {
     _join_handle: AbortOnDrop,
 }
@@ -28,9 +28,9 @@ impl CatalogRefreshTask {
         let mut generation = catalog.session.connection_generation();
         let mut may_move = true;
         loop {
-            let namespaces = tokio::select! {
+            let due = tokio::select! {
                 _ = executor::sleep(CATALOG_REFRESH_TICK) => {
-                    catalog.state.lock().await.take_catalogs_to_refresh()
+                    catalog.state.lock().await.take_refresh_due()
                 }
                 moved = catalog.session.moved_past(generation), if may_move => {
                     if !moved {
@@ -38,19 +38,17 @@ impl CatalogRefreshTask {
                         continue;
                     }
                     generation = catalog.session.connection_generation();
-                    catalog.state.lock().await.sent_catalogs()
+                    catalog.state.lock().await.catalog_sent()
                 }
             };
-            for namespace_path in namespaces {
-                if let Err(error) = catalog.send(&namespace_path).await {
-                    let state = catalog.state.lock().await;
-                    if state.disconnected || state.closed {
-                        tracing::debug!(%error, "catalog refresh ended with the session or the broadcast");
-                    } else {
-                        tracing::warn!(%error, track_namespace = %namespace_path, "catalog refresh stopped");
-                    }
-                    return;
+            if due && let Err(error) = catalog.send().await {
+                let state = catalog.state.lock().await;
+                if state.disconnected || state.closed {
+                    tracing::debug!(%error, "catalog refresh ended with the session or the broadcast");
+                } else {
+                    tracing::warn!(%error, track_namespace = %catalog.namespace_path, "catalog refresh stopped");
                 }
+                return;
             }
         }
     }

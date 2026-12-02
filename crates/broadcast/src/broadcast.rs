@@ -36,7 +36,6 @@ const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
 #[derive(Clone)]
 pub struct Broadcast {
     relay: Arc<ConnectedRelay>,
-    namespace: Vec<String>,
 }
 
 impl Broadcast {
@@ -49,8 +48,7 @@ impl Broadcast {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn new(session: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         Self {
-            relay: Arc::new(ConnectedRelay::new(session)),
-            namespace,
+            relay: Arc::new(ConnectedRelay::new(session, namespace)),
         }
     }
 
@@ -64,7 +62,7 @@ impl Broadcast {
     }
 
     pub fn namespace(&self) -> &[String] {
-        &self.namespace
+        self.relay.namespace()
     }
 
     /// The group streams sent to the relay that are open or finished less
@@ -87,7 +85,7 @@ impl Broadcast {
     /// session ended, does not stop the others; the first failure is
     /// returned. Does nothing the second time.
     pub async fn close(&self) -> Result<()> {
-        self.relay.close(&self.namespace).await
+        self.relay.close().await
     }
 
     pub(crate) async fn is_closed(&self) -> bool {
@@ -95,15 +93,13 @@ impl Broadcast {
     }
 
     pub async fn announce(&self) -> Result<()> {
-        self.relay.announce(&self.namespace).await
+        self.relay.announce().await
     }
 
     /// Announces the namespace and accepts SUBSCRIBEs for `track_names` before
     /// the catalog lists them.
     pub async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
-        self.relay
-            .declare_tracks(&self.namespace, track_names)
-            .await
+        self.relay.declare_tracks(track_names).await
     }
 
     /// Resolves once a SUBSCRIBE for any track of this broadcast, the catalog
@@ -111,24 +107,20 @@ impl Broadcast {
     /// `declare_tracks`, since no SUBSCRIBE is accepted before. Fails when the
     /// relay session ends.
     pub async fn wait_for_subscriber(&self) -> Result<()> {
-        self.relay.wait_for_subscriber(&self.namespace).await
+        self.relay.wait_for_subscriber().await
     }
 
     /// `false` when nothing was sent: the peer stopped the stream, or the
     /// write ended in `WriteOutcome::NotSent`.
     pub async fn send_object(&self, track_name: &str, object: OutgoingObject) -> Result<bool> {
-        self.relay
-            .send_object(&self.namespace, track_name, object)
-            .await
+        self.relay.send_object(track_name, object).await
     }
 
     /// Sends `payload` as a group of its own whose stream ends at once, so
     /// `moqt::Session::close` waits for the peer to acknowledge it. `false`
     /// when nothing was sent, as for `send_object`.
     pub async fn send_group(&self, track_name: &str, payload: Bytes) -> Result<bool> {
-        self.relay
-            .send_group(&self.namespace, track_name, payload)
-            .await
+        self.relay.send_group(track_name, payload).await
     }
 
     /// Registers the keyframe requests and the demand of a video track its
@@ -147,7 +139,7 @@ impl Broadcast {
             // Dynamic groups (draft-18 §12.6).
             if let Some(requested) = keyframe_requests {
                 self.relay
-                    .accept_new_group_requests(&self.namespace, name, requested.clone())
+                    .accept_new_group_requests(name, requested.clone())
                     .await?;
             }
             if let Some(demand_sender) = demand_sender {
@@ -167,21 +159,19 @@ impl Broadcast {
         demand_sender: mpsc::UnboundedSender<TrackDemand>,
     ) -> Result<()> {
         self.relay
-            .publish_on_demand(&self.namespace, track_name, demand_sender)
+            .publish_on_demand(track_name, demand_sender)
             .await
     }
 
     /// Follows whether the relay takes the track, as `OriginalPublisher::subscribed`
     /// says.
     pub(crate) async fn subscribed(&self, track_name: &str) -> watch::Receiver<bool> {
-        self.relay.subscribed(&self.namespace, track_name).await
+        self.relay.subscribed(track_name).await
     }
 
     /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
-        self.relay
-            .withdraw_publishes(&self.namespace, track_names)
-            .await;
+        self.relay.withdraw_publishes(track_names).await;
     }
 
     pub(crate) async fn update_video_catalog(
@@ -190,9 +180,7 @@ impl Broadcast {
         info: VideoTrackInfo,
     ) -> Result<()> {
         self.relay
-            .update_catalog(&self.namespace, track_name, info, |metadata| {
-                &mut metadata.video_tracks
-            })
+            .update_catalog(track_name, info, |metadata| &mut metadata.video_tracks)
             .await
     }
 
@@ -202,9 +190,7 @@ impl Broadcast {
         info: AudioTrackInfo,
     ) -> Result<()> {
         self.relay
-            .update_catalog(&self.namespace, track_name, info, |metadata| {
-                &mut metadata.audio_tracks
-            })
+            .update_catalog(track_name, info, |metadata| &mut metadata.audio_tracks)
             .await
     }
 
@@ -212,11 +198,9 @@ impl Broadcast {
     /// lists it, and sends the catalog. Fails when the relay session has
     /// ended.
     pub async fn offer_chat(&self) -> Result<()> {
-        let chat = chat_track(&Some(self.namespace.join("/")));
+        let chat = chat_track(&Some(self.namespace().join("/")));
         self.relay
-            .update_metadata(&self.namespace, |metadata| {
-                metadata.offer_event_timeline(chat)
-            })
+            .update_metadata(|metadata| metadata.offer_event_timeline(chat))
             .await
     }
 
@@ -235,7 +219,7 @@ impl Broadcast {
             track.name
         );
         self.relay
-            .offer_event_timeline(&self.namespace, track, publisher_priority)
+            .offer_event_timeline(track, publisher_priority)
             .await
     }
 
@@ -248,7 +232,7 @@ impl Broadcast {
     /// first. Updating its catalog again publishes it again. Fails when the
     /// relay session has ended.
     pub async fn remove_track(&self, track_name: &str) -> Result<()> {
-        self.relay.remove_track(&self.namespace, track_name).await
+        self.relay.remove_track(track_name).await
     }
 }
 
