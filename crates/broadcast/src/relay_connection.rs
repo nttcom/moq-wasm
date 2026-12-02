@@ -277,10 +277,6 @@ impl ConnectedRelay {
         result
     }
 
-    pub(crate) async fn is_closed(&self) -> bool {
-        self.state.lock().await.closed
-    }
-
     /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {

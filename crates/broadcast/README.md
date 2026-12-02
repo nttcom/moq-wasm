@@ -45,7 +45,7 @@ let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
 // let outcome = writer.push(event)?;
 ```
 
-When the broadcast ends, `writer.broadcast().close().await?` ends its tracks and the catalog with `PUBLISH_DONE` and withdraws the namespace (MSF draft-02 §11.4); end `MediaSource`s first to send the media they still queue.
+When the broadcast ends, `writer.broadcast().close().await?` ends its tracks and the catalog with `PUBLISH_DONE` and withdraws the namespace (MSF draft-02 §11.4); its `MediaSource`s first send the media they still queue, and their pushes fail from the call on.
 
 The relay closes a session when its token expires, so a publisher that outlives its token keeps it fresh with `session.keep_token_fresh(moqt::RefreshToken)`.
 

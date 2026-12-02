@@ -107,7 +107,7 @@ impl LocalBroadcast {
     /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for its
     /// tracks and then the catalog, then PUBLISH_NAMESPACE_DONE (draft-14
     /// §9.26). The media sources stop: their pushes fail from now on, and
-    /// the media they queued is dropped.
+    /// the media they queued is sent before their tracks end.
     pub async fn close(mut self) -> anyhow::Result<()> {
         self.withdrawn = true;
         self.ended_sender.send_replace(true);

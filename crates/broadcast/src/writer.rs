@@ -3,6 +3,7 @@ use std::future::Future;
 use anyhow::Result;
 use mediapack::{AudioSample, MediaEvent, VideoSample};
 use moqt::executor::{self, JoinHandle};
+use tokio::sync::mpsc;
 
 use crate::{
     broadcast::{Broadcast, SourceTracks},
@@ -69,14 +70,10 @@ impl BroadcastWriter {
         self.queue.remove_track(track_name.to_string())
     }
 
-    /// `remove_track`, or `Broadcast::remove_track` at once when the publish
-    /// task has stopped, as after the relay refused a write.
-    pub(crate) fn end_track(&self, track_name: &str) -> impl Future<Output = Result<()>> + use<> {
-        remove_track_after(
-            self.queue.queue_removal(track_name.to_string()),
-            self.broadcast.clone(),
-            track_name.to_string(),
-        )
+    /// For `queue_removal`, without keeping the publish task running once the
+    /// writer is dropped.
+    pub(crate) fn removal_sender(&self) -> mpsc::WeakSender<Queued> {
+        self.queue.removal_sender()
     }
 
     pub fn source_tracks(&self) -> &SourceTracks {
@@ -114,7 +111,7 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
                     // The oneshot hands the cause to one later push; the pushes after it get a bare
                     // "media publishing stopped", so log the cause here. The media of a
                     // closed broadcast is dropped as `Broadcast::close` says.
-                    if !tracks.broadcast().is_closed().await {
+                    if !tracks.broadcast().is_closed() {
                         tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
                     }
                     let _ = consumer.failure_sender.send(err);

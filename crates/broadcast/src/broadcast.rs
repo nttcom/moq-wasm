@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    future::Future,
+    sync::{Arc, Mutex, Weak},
 };
 
 use anyhow::{Result, ensure};
@@ -18,7 +19,9 @@ use msf::{
 
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::{relay_connection::ConnectedRelay, stream_ledger::StreamRecord};
+use crate::{
+    media_source::SourceEnding, relay_connection::ConnectedRelay, stream_ledger::StreamRecord,
+};
 
 pub const VIDEO_TRACK_NAME: &str = "video";
 const AUDIO_TRACK_NAME: &str = "audio";
@@ -36,6 +39,15 @@ const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
 #[derive(Clone)]
 pub struct Broadcast {
     relay: Arc<ConnectedRelay>,
+    lifecycle: Arc<Lifecycle>,
+}
+
+/// Shared by the clones of one `Broadcast`.
+struct Lifecycle {
+    /// `true` from the `close` call on.
+    closed: watch::Sender<bool>,
+    /// The live `MediaSource`s, which `close` ends first.
+    sources: Mutex<Vec<Weak<SourceEnding>>>,
 }
 
 impl Broadcast {
@@ -49,6 +61,10 @@ impl Broadcast {
     pub fn new(session: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         Self {
             relay: Arc::new(ConnectedRelay::new(session, namespace)),
+            lifecycle: Arc::new(Lifecycle {
+                closed: watch::Sender::new(false),
+                sources: Mutex::default(),
+            }),
         }
     }
 
@@ -75,30 +91,81 @@ impl Broadcast {
         self.relay.transport_stats()
     }
 
-    /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for every
-    /// track it lists, declared or sent PUBLISH for, then for the catalog,
-    /// then PUBLISH_NAMESPACE_DONE unless the session withdrew the namespace
-    /// already. Then it stops answering for its tracks, whose later requests
-    /// reach the session's `OriginalPublisher`. From the start, adding or
-    /// sending fails and media still queued is dropped: end the sources
-    /// first (`MediaSource::end`) to send it. A failed step, as once the
-    /// session ended, does not stop the others; the first failure is
-    /// returned. Does nothing the second time.
-    pub async fn close(&self) -> Result<()> {
-        self.relay.close().await
+    /// Ends the broadcast as MSF draft-02 §11.4 does. First each live
+    /// `MediaSource` on it ends its tracks with PUBLISH_DONE after the media
+    /// it queued before, as `MediaSource::remove_track` does, withdrawing a
+    /// PUBLISH still awaiting the relay's answer first; then PUBLISH_DONE
+    /// follows for every other track the broadcast lists, declared or sent
+    /// PUBLISH for, then for the catalog, then PUBLISH_NAMESPACE_DONE unless
+    /// the session withdrew the namespace already. Then it stops answering
+    /// for its tracks, whose later requests reach the session's
+    /// `OriginalPublisher`. From the call on, `announce`, `declare_tracks`,
+    /// the offers and the sources' configurations and pushes fail, the last
+    /// with `MediaSourceError::Stopped`; once the sources have ended, so does
+    /// adding or sending anything else. A failed step, as once the session
+    /// ended, does not stop the others; the first failure is returned. Does
+    /// nothing the second time.
+    pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
+        let closing = !self.lifecycle.closed.send_replace(true);
+        let sources = if closing {
+            std::mem::take(&mut *self.lifecycle.sources.lock().unwrap())
+        } else {
+            Vec::new()
+        };
+        let ends: Vec<_> = sources
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|source| source.end(self))
+            .collect();
+        let relay = self.relay.clone();
+        async move {
+            if !closing {
+                return Ok(());
+            }
+            let mut result = Ok(());
+            for ended in ends {
+                result = result.and(ended.await);
+            }
+            result.and(relay.close().await)
+        }
     }
 
-    pub(crate) async fn is_closed(&self) -> bool {
-        self.relay.is_closed().await
+    /// Resolves once `close` was called, or every clone of the broadcast
+    /// was dropped. The future does not borrow the broadcast.
+    pub fn closed(&self) -> impl Future<Output = ()> + use<> {
+        let mut closed = self.lifecycle.closed.subscribe();
+        async move {
+            let _ = closed.wait_for(|closed| *closed).await;
+        }
     }
 
+    /// Whether `close` was called.
+    pub fn is_closed(&self) -> bool {
+        *self.lifecycle.closed.borrow()
+    }
+
+    /// Has `close` end `source` while it lives.
+    pub(crate) fn add_source(&self, source: &Arc<SourceEnding>) {
+        let mut sources = self.lifecycle.sources.lock().unwrap();
+        sources.retain(|known| known.strong_count() > 0);
+        sources.push(Arc::downgrade(source));
+    }
+
+    fn ensure_open(&self) -> Result<()> {
+        ensure!(!self.is_closed(), "the broadcast was closed");
+        Ok(())
+    }
+
+    /// Fails once `close` was called.
     pub async fn announce(&self) -> Result<()> {
+        self.ensure_open()?;
         self.relay.announce().await
     }
 
     /// Announces the namespace and accepts SUBSCRIBEs for `track_names` before
-    /// the catalog lists them.
+    /// the catalog lists them. Fails once `close` was called.
     pub async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
+        self.ensure_open()?;
         self.relay.declare_tracks(track_names).await
     }
 
@@ -195,9 +262,10 @@ impl Broadcast {
     }
 
     /// Lists the chat track in the catalog while no default video or audio
-    /// lists it, and sends the catalog. Fails when the relay session has
-    /// ended.
+    /// lists it, and sends the catalog. Fails once `close` was called and
+    /// when the relay session has ended.
     pub async fn offer_chat(&self) -> Result<()> {
+        self.ensure_open()?;
         let chat = chat_track(&Some(self.namespace().join("/")));
         self.relay
             .update_metadata(|metadata| metadata.offer_event_timeline(chat))
@@ -210,9 +278,10 @@ impl Broadcast {
     /// subscription keeps from the moment it begins, so offering the track
     /// again with another priority reaches only the later subscriptions.
     /// Offering a track of the same name again replaces its entry. Fails for
-    /// a track whose packaging is not `eventtimeline`, and when the relay
-    /// session has ended.
+    /// a track whose packaging is not `eventtimeline`, once `close` was
+    /// called, and when the relay session has ended.
     pub async fn offer_event_timeline(&self, track: Track, publisher_priority: u8) -> Result<()> {
+        self.ensure_open()?;
         ensure!(
             track.packaging == Packaging::Known(KnownPackaging::EventTimeline),
             "track {} is not an event timeline",
