@@ -21,7 +21,6 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            downstream_publish::DownstreamPublish,
             drain_release::ReleaseUnwatchedPublishes,
             fetch::Fetch,
             go_away::GoAway,
@@ -119,15 +118,6 @@ impl SessionWorker {
         session_id
     }
 
-    fn downstream_publish(&self) -> DownstreamPublish {
-        DownstreamPublish {
-            table: self.ctx.directory.clone(),
-            forwarder: self.ctx.forwarder.clone(),
-            cache_store: self.ctx.cache_store.clone(),
-            namespace_routes: self.ctx.namespace_routes.clone(),
-        }
-    }
-
     async fn handle_relay_event(&mut self, event: SessionEvent) {
         let session_id = self.session_id;
         match event {
@@ -141,12 +131,7 @@ impl SessionWorker {
                 );
                 link_span(&event_span, &self.session_span);
                 MalformedTrackCleanup {}
-                    .handle(
-                        &track_key,
-                        self.ctx.directory.as_ref(),
-                        &self.ctx.forwarder,
-                        self.ctx.namespace_routes.as_ref(),
-                    )
+                    .handle(&self.ctx, &track_key)
                     .instrument(event_span)
                     .await;
             }
@@ -163,12 +148,7 @@ impl SessionWorker {
             }
             SessionEvent::GoAwaySent => {
                 ReleaseUnwatchedPublishes
-                    .handle(
-                        session_id,
-                        self.ctx.directory.as_ref(),
-                        &self.ctx.forwarder,
-                        self.ctx.namespace_routes.as_ref(),
-                    )
+                    .handle(&self.ctx, session_id)
                     .instrument(self.session_span.clone())
                     .await;
             }
@@ -182,14 +162,7 @@ impl SessionWorker {
                 );
                 link_span(&event_span, &self.session_span);
                 Unsubscribe {}
-                    .handle(
-                        session_id,
-                        self.ctx.directory.as_ref(),
-                        &self.ctx.forwarder,
-                        self.ctx.namespace_routes.as_ref(),
-                        request_id,
-                        None,
-                    )
+                    .handle(&self.ctx, session_id, request_id, None)
                     .instrument(event_span)
                     .await;
             }
@@ -206,15 +179,7 @@ impl SessionWorker {
                 Subscribe {
                     rendezvous_timeout: self.ctx.rendezvous_timeout,
                 }
-                .resume(
-                    session_id,
-                    &self.ctx.directory,
-                    &self.ctx.forwarder,
-                    &self.ctx.upstream_publisher_resolver,
-                    &self.ctx.cache_store,
-                    self.ctx.namespace_routes.as_ref(),
-                    held,
-                )
+                .resume(&self.ctx, session_id, held)
                 .instrument(event_span)
                 .await;
                 self.release_joining_fetches(request_id).await;
@@ -229,14 +194,7 @@ impl SessionWorker {
                 );
                 link_span(&event_span, &self.session_span);
                 UpstreamPublishDone
-                    .finish(
-                        session_id,
-                        request_id,
-                        reason,
-                        self.ctx.directory.as_ref(),
-                        &self.ctx.cache_store,
-                        self.ctx.namespace_routes.as_ref(),
-                    )
+                    .finish(&self.ctx, session_id, request_id, reason)
                     .instrument(event_span)
                     .await;
             }
@@ -283,59 +241,33 @@ impl SessionWorker {
         match event {
             MoqtSessionEvent::PublishNamespace(handler) => {
                 PublishNamespace {}
-                    .handle(
-                        session_id,
-                        &ctx.directory,
-                        &ctx.forwarder,
-                        &ctx.cache_store,
-                        &ctx.upstream_publisher_resolver,
-                        self.ctx.cascading_relay_context(),
-                        handler.as_ref(),
-                    )
+                    .handle(&self.ctx, session_id, handler.as_ref())
                     .instrument(event_span)
                     .await;
             }
             MoqtSessionEvent::PublishNamespaceDone(handler) => {
                 PublishNamespaceDone {}
-                    .handle(
-                        session_id,
-                        ctx.directory.as_ref(),
-                        &ctx.forwarder,
-                        self.ctx.cascading_relay_context(),
-                        &handler,
-                    )
+                    .handle(&self.ctx, session_id, &handler)
                     .instrument(event_span)
                     .await;
             }
             MoqtSessionEvent::SubscribeNamespace(handler) => {
                 SubscribeNameSpace {}
-                    .handle(
-                        session_id,
-                        &self.downstream_publish(),
-                        self.ctx.cascading_relay_context(),
-                        handler.as_ref(),
-                    )
+                    .handle(&self.ctx, session_id, handler.as_ref())
                     .instrument(event_span)
                     .await;
             }
             MoqtSessionEvent::SubscribeNamespaceUpdate(handler) => {
                 SubscribeNameSpace {}
-                    .handle_update(
-                        session_id,
-                        &self.downstream_publish(),
-                        self.ctx.cascading_relay_context(),
-                        handler.as_ref(),
-                    )
+                    .handle_update(&self.ctx, session_id, handler.as_ref())
                     .instrument(event_span)
                     .await;
             }
             MoqtSessionEvent::UnsubscribeNamespace(handler) => {
                 UnsubscribeNamespace {}
                     .handle(
+                        &self.ctx,
                         session_id,
-                        ctx.directory.as_ref(),
-                        &ctx.forwarder,
-                        self.ctx.cascading_relay_context(),
                         scope_anonymous_root_prefix(
                             verified_token,
                             &handler.track_namespace_prefix,
@@ -347,15 +279,7 @@ impl SessionWorker {
             }
             MoqtSessionEvent::Publish(handler) => {
                 Publish {}
-                    .handle(
-                        session_id,
-                        ctx.directory.as_ref(),
-                        &ctx.forwarder,
-                        &ctx.cache_store,
-                        &self.downstream_publish(),
-                        self.ctx.cascading_relay_context(),
-                        handler,
-                    )
+                    .handle(&self.ctx, session_id, handler)
                     .instrument(event_span)
                     .await;
             }
@@ -363,28 +287,13 @@ impl SessionWorker {
                 Subscribe {
                     rendezvous_timeout: ctx.rendezvous_timeout,
                 }
-                .handle(
-                    session_id,
-                    &ctx.directory,
-                    &ctx.forwarder,
-                    &ctx.upstream_publisher_resolver,
-                    &ctx.cache_store,
-                    ctx.namespace_routes.as_ref(),
-                    handler,
-                )
+                .handle(ctx, session_id, handler)
                 .instrument(event_span)
                 .await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
                 Unsubscribe {}
-                    .handle(
-                        session_id,
-                        ctx.directory.as_ref(),
-                        &ctx.forwarder,
-                        ctx.namespace_routes.as_ref(),
-                        request_id,
-                        None,
-                    )
+                    .handle(ctx, session_id, request_id, None)
                     .instrument(event_span)
                     .await;
                 self.release_joining_fetches(request_id).await;
@@ -432,14 +341,7 @@ impl SessionWorker {
                         );
                         if let Some((new_group_request, subscription)) = requested {
                             NewGroupRequest
-                                .handle(
-                                    session_id,
-                                    &subscription.track_key,
-                                    new_group_request,
-                                    ctx.directory.as_ref(),
-                                    &ctx.cache_store,
-                                    &ctx.forwarder,
-                                )
+                                .handle(ctx, session_id, &subscription.track_key, new_group_request)
                                 .instrument(event_span)
                                 .await;
                         }
@@ -447,10 +349,8 @@ impl SessionWorker {
                     UpdateVerdict::EndSubscription(end) => {
                         Unsubscribe {}
                             .handle(
+                                ctx,
                                 session_id,
-                                ctx.directory.as_ref(),
-                                &ctx.forwarder,
-                                ctx.namespace_routes.as_ref(),
                                 handler.subscription_request_id(),
                                 Some(end),
                             )
@@ -480,30 +380,19 @@ impl SessionWorker {
             } => {
                 UpstreamPublishDone
                     .handle(
+                        ctx,
                         session_id,
                         request_id,
                         UpstreamEnd {
                             reason,
                             stream_count,
                         },
-                        ctx.directory.as_ref(),
-                        &ctx.cache_store,
-                        ctx.namespace_routes.as_ref(),
                     )
                     .instrument(event_span)
                     .await;
             }
             MoqtSessionEvent::GoAway(..) => {
-                GoAway
-                    .handle(
-                        session_id,
-                        &ctx.directory,
-                        &ctx.forwarder,
-                        &ctx.cache_store,
-                        &ctx.upstream_publisher_resolver,
-                    )
-                    .instrument(event_span)
-                    .await;
+                GoAway.handle(ctx, session_id).instrument(event_span).await;
             }
             MoqtSessionEvent::PublishBlocked(..) => {
                 // §6.1: a downstream SUBSCRIBE for the track still reaches it
@@ -536,14 +425,7 @@ impl SessionWorker {
         Fetch {
             fill_timeout: self.ctx.fetch_fill_timeout,
         }
-        .handle(
-            self.session_id,
-            &self.ctx.directory,
-            &self.ctx.cache_store,
-            &self.ctx.forwarder,
-            &self.ctx.upstream_publisher_resolver,
-            handler,
-        )
+        .handle(&self.ctx, self.session_id, handler)
         .instrument(span)
         .await;
     }

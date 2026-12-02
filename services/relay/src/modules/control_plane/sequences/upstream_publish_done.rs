@@ -1,7 +1,6 @@
 use crate::modules::{
-    cascading::namespace_routes::NamespaceRoutes,
-    data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::UpstreamEnd},
-    directory::InMemoryLocalPubSubDirectory,
+    control_plane::relay_context::RelayContext,
+    data_plane::ingress::ingest_task::UpstreamEnd,
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
 };
 
@@ -13,41 +12,38 @@ impl UpstreamPublishDone {
     /// them; `finish` ends the subscription once it has.
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         publisher_session_id: SessionId,
         upstream_request_id: u64,
         end: UpstreamEnd,
-        table: &InMemoryLocalPubSubDirectory,
-        cache_store: &TrackCacheStore,
-        namespace_routes: &NamespaceRoutes,
     ) {
-        let Err(end) =
-            table.drain_upstream_subscription(publisher_session_id, upstream_request_id, end)
-        else {
+        let Err(end) = ctx.directory.drain_upstream_subscription(
+            publisher_session_id,
+            upstream_request_id,
+            end,
+        ) else {
             tracing::debug!("PUBLISH_DONE received; reading the streams still inbound");
             return;
         };
-        self.finish(
-            publisher_session_id,
-            upstream_request_id,
-            end.reason,
-            table,
-            cache_store,
-            namespace_routes,
-        )
-        .await;
+        self.finish(ctx, publisher_session_id, upstream_request_id, end.reason)
+            .await;
     }
 
     /// Ends the upstream subscription PUBLISH_DONE ended with `end`, and the
     /// downstream subscriptions of its track when no publisher is left.
     pub(crate) async fn finish(
         &self,
+        ctx: &RelayContext,
         publisher_session_id: SessionId,
         upstream_request_id: u64,
         end: PublishDoneReason,
-        table: &InMemoryLocalPubSubDirectory,
-        cache_store: &TrackCacheStore,
-        namespace_routes: &NamespaceRoutes,
     ) {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            namespace_routes,
+            ..
+        } = ctx;
         let Some(track_key) =
             table.end_upstream_subscription(publisher_session_id, upstream_request_id, end)
         else {
@@ -65,9 +61,14 @@ impl UpstreamPublishDone {
 mod tests {
     use tokio::sync::oneshot::{self, error::TryRecvError};
 
+    use std::sync::Arc;
+
     use super::*;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
+    use crate::modules::{
+        cascading::namespace_routes::NamespaceRoutes, data_plane::cache::store::TrackCacheStore,
+    };
     use crate::modules::{
         directory::track::ProducerOrigin,
         domain::session_peer::SessionPeer,
@@ -87,17 +88,24 @@ mod tests {
     ) {
         UpstreamPublishDone
             .handle(
+                &relay_context(ctx),
                 PUBLISHER_SESSION,
                 upstream_request_id,
                 UpstreamEnd {
                     reason: PublishDoneReason::publisher_session_closed(),
                     stream_count,
                 },
-                &ctx.table,
-                &TrackCacheStore::new(),
-                &NamespaceRoutes::unregistered(),
             )
             .await;
+    }
+
+    /// `ctx` with a cache of its own, so ending the track leaves `ctx`'s
+    /// cache alone.
+    fn relay_context(ctx: &UpstreamReleaseContext) -> RelayContext {
+        RelayContext {
+            cache_store: Arc::new(TrackCacheStore::new()),
+            ..ctx.relay_context(Arc::new(NamespaceRoutes::unregistered()))
+        }
     }
 
     fn register_client_downstream(
@@ -139,12 +147,10 @@ mod tests {
         // Act
         UpstreamPublishDone
             .finish(
+                &relay_context(&ctx),
                 PUBLISHER_SESSION,
                 UPSTREAM_REQUEST_ID,
                 PublishDoneReason::publisher_session_closed(),
-                &ctx.table,
-                &TrackCacheStore::new(),
-                &NamespaceRoutes::unregistered(),
             )
             .await;
 

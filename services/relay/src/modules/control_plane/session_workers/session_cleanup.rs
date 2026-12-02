@@ -73,10 +73,8 @@ async fn cleanup_removed_session(
     if was_client {
         for track_namespace_prefix in removed.subscribe_namespace_prefixes {
             UnsubscribeNamespace::cleanup_empty_namespace_subscription(
+                ctx,
                 &track_namespace_prefix,
-                table,
-                forwarder,
-                ctx.cascading_relay_context(),
             )
             .await;
         }
@@ -92,13 +90,7 @@ async fn cleanup_removed_session(
         )
         .await;
         if was_client {
-            PublishNamespaceDone::withdraw_namespace_publication(
-                &track_namespace,
-                table,
-                forwarder,
-                ctx.cascading_relay_context(),
-            )
-            .await;
+            PublishNamespaceDone::withdraw_namespace_publication(ctx, &track_namespace).await;
         }
     }
 }

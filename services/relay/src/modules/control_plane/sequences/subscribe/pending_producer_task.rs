@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use moqt::{RequestErrorCode, object::ContentExists};
 use tokio::task::JoinHandle;
 use tracing::{Instrument, Span};
@@ -7,15 +5,15 @@ use tracing::{Instrument, Span};
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
+        relay_context::RelayContext,
         sequences::{
             IngestRequest,
             malformed_track::{MalformedTrackCleanup, refused_as_malformed},
             session_peer, start_ingest,
             subscribe::UpstreamSubscriptionError,
         },
-        upstream_publisher_resolver::{UpstreamPublisher, UpstreamPublisherResolver},
+        upstream_publisher_resolver::UpstreamPublisher,
     },
-    data_plane::cache::store::TrackCacheStore,
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry,
         track::{CreationFailure, Producer, ProducerOrigin, ProducerState},
@@ -26,30 +24,22 @@ use crate::modules::{
     session::subscription::UpstreamSubscription,
 };
 
-#[derive(Clone)]
-pub(crate) struct PendingProducerDeps {
-    pub(crate) table: Arc<InMemoryLocalPubSubDirectory>,
-    pub(crate) forwarder: ControlMessageForwarder,
-    pub(crate) cache_store: Arc<TrackCacheStore>,
-    pub(crate) resolver: Arc<UpstreamPublisherResolver>,
-}
-
 /// Sends the track's upstream SUBSCRIBE to every publisher (draft-14 §8.4),
 /// each in its own `PendingProducerTask`, so a relay that cannot be reached
 /// or a session that never answers holds back no other. `new_group_request`
 /// is the NEW_GROUP_REQUEST of the SUBSCRIBE that creates the track, which
 /// the upstream SUBSCRIBEs carry too (draft-18 §10.2.13).
 pub(crate) fn subscribe_publishers(
-    deps: &PendingProducerDeps,
+    ctx: &RelayContext,
     entry: &TrackEntry,
     subscriber_session_id: SessionId,
     publishers: Vec<UpstreamPublisher>,
     new_group_request: Option<u64>,
 ) {
-    deps.table.add_pending_producers(entry, publishers.len());
+    ctx.directory.add_pending_producers(entry, publishers.len());
     for publisher in publishers {
         let _task = PendingProducerTask::run(
-            deps.clone(),
+            ctx.clone(),
             entry.clone(),
             subscriber_session_id,
             publisher,
@@ -86,7 +76,7 @@ pub(crate) struct PendingProducerTask {
 
 impl PendingProducerTask {
     pub(crate) fn run(
-        deps: PendingProducerDeps,
+        ctx: RelayContext,
         entry: TrackEntry,
         subscriber_session_id: SessionId,
         publisher: UpstreamPublisher,
@@ -96,7 +86,7 @@ impl PendingProducerTask {
             async move {
                 let track_key = &entry.track_key;
                 let failure = Self::subscribe_once(
-                    &deps,
+                    &ctx,
                     &entry,
                     subscriber_session_id,
                     &publisher,
@@ -106,18 +96,11 @@ impl PendingProducerTask {
                 let malformed = failure
                     .as_ref()
                     .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack);
-                if deps.table.pending_producer_ended(&entry, failure) {
-                    deps.cache_store.publisher_left(track_key);
+                if ctx.directory.pending_producer_ended(&entry, failure) {
+                    ctx.cache_store.publisher_left(track_key);
                 }
                 if malformed {
-                    MalformedTrackCleanup
-                        .handle(
-                            track_key,
-                            &deps.table,
-                            &deps.forwarder,
-                            &deps.resolver.namespace_routes,
-                        )
-                        .await;
+                    MalformedTrackCleanup.handle(&ctx, track_key).await;
                 }
             }
             .instrument(Span::current()),
@@ -130,21 +113,23 @@ impl PendingProducerTask {
     /// `Some` when no producer came of this SUBSCRIBE because of a failure
     /// a subscriber waiting for the track should hear about.
     async fn subscribe_once(
-        deps: &PendingProducerDeps,
+        ctx: &RelayContext,
         entry: &TrackEntry,
         subscriber_session_id: SessionId,
         publisher: &UpstreamPublisher,
         new_group_request: Option<u64>,
     ) -> Option<CreationFailure> {
         let track_key = &entry.track_key;
-        let Some(publisher_session_id) = deps.resolver.session_of(publisher).await else {
+        let Some(publisher_session_id) =
+            ctx.upstream_publisher_resolver.session_of(publisher).await
+        else {
             return Some(CreationFailure {
                 code: RequestErrorCode::InternalError,
                 reason: "no upstream publisher could be reached".to_string(),
             });
         };
-        if !deps
-            .table
+        if !ctx
+            .directory
             .begin_upstream_subscribe(entry, publisher_session_id)
         {
             tracing::debug!(
@@ -156,28 +141,28 @@ impl PendingProducerTask {
             return None;
         }
         let failure = Self::answer(
-            deps,
+            ctx,
             entry,
             subscriber_session_id,
             publisher_session_id,
             new_group_request,
         )
         .await;
-        deps.table
+        ctx.directory
             .end_upstream_subscribe(entry, publisher_session_id);
         failure
     }
 
     async fn answer(
-        deps: &PendingProducerDeps,
+        ctx: &RelayContext,
         entry: &TrackEntry,
         subscriber_session_id: SessionId,
         publisher_session_id: SessionId,
         new_group_request: Option<u64>,
     ) -> Option<CreationFailure> {
         let track_key = &entry.track_key;
-        let publisher_peer = session_peer(publisher_session_id, &deps.forwarder).await;
-        let subscription = match deps
+        let publisher_peer = session_peer(publisher_session_id, &ctx.forwarder).await;
+        let subscription = match ctx
             .forwarder
             .subscribe(
                 publisher_session_id,
@@ -199,7 +184,7 @@ impl PendingProducerTask {
                     "upstream SUBSCRIBE failed"
                 );
                 if malformed {
-                    deps.cache_store.get_or_create(track_key).mark_malformed();
+                    ctx.cache_store.get_or_create(track_key).mark_malformed();
                 }
                 return Some(UpstreamSubscriptionError::SubscribeFailed(error).failure());
             }
@@ -217,19 +202,19 @@ impl PendingProducerTask {
                 ContentExists::True { location } => Some(location.group_id),
                 ContentExists::False => None,
             };
-            deps.table
+            ctx.directory
                 .new_group_request_subscribe_answered(entry, largest_group);
         }
 
         // The publisher sent PUBLISH for the track while the SUBSCRIBE was
         // pending: unsubscribing that PUBLISH would fail the publisher's writes.
-        if deps
-            .table
+        if ctx
+            .directory
             .published_upstream_subscription(track_key, publisher_session_id)
             .is_some()
         {
             unsubscribe(
-                &deps.forwarder,
+                &ctx.forwarder,
                 publisher_session_id,
                 &subscription,
                 "the SUBSCRIBE a PUBLISH overtook",
@@ -238,37 +223,38 @@ impl PendingProducerTask {
             return None;
         }
         let upstream_request_id = subscription.request_id();
-        let join = if deps
-            .table
-            .track_takes_publisher(entry, publisher_session_id, publisher_peer)
-        {
-            let Some(ingest) = start_ingest(
-                &deps.forwarder,
-                &deps.cache_store,
-                IngestRequest {
-                    subscriber_session_id,
+        let join =
+            if ctx
+                .directory
+                .track_takes_publisher(entry, publisher_session_id, publisher_peer)
+            {
+                let Some(ingest) = start_ingest(
+                    &ctx.forwarder,
+                    &ctx.cache_store,
+                    IngestRequest {
+                        subscriber_session_id,
+                        publisher_session_id,
+                        track_key: track_key.clone(),
+                        subscription: subscription.clone(),
+                    },
+                )
+                .await
+                else {
+                    return Some(UpstreamSubscriptionError::PublisherNotFound.failure());
+                };
+                ctx.directory.add_upstream_subscription_to_track(
+                    entry,
                     publisher_session_id,
-                    track_key: track_key.clone(),
-                    subscription: subscription.clone(),
-                },
-            )
-            .await
-            else {
-                return Some(UpstreamSubscriptionError::PublisherNotFound.failure());
+                    Producer::new(subscribe_initiated(&subscription, publisher_peer), ingest),
+                )
+            } else {
+                ProducerJoin::NotTaken
             };
-            deps.table.add_upstream_subscription_to_track(
-                entry,
-                publisher_session_id,
-                Producer::new(subscribe_initiated(&subscription, publisher_peer), ingest),
-            )
-        } else {
-            ProducerJoin::NotTaken
-        };
         match join {
             ProducerJoin::Added => {}
             ProducerJoin::NotTaken => {
                 unsubscribe(
-                    &deps.forwarder,
+                    &ctx.forwarder,
                     publisher_session_id,
                     &subscription,
                     "a publisher the track does not take",
@@ -286,8 +272,8 @@ impl PendingProducerTask {
             }
         }
         if end_if_publisher_gone(
-            &deps.table,
-            &deps.forwarder,
+            &ctx.directory,
+            &ctx.forwarder,
             publisher_session_id,
             upstream_request_id,
         )
@@ -363,6 +349,8 @@ mod tests {
 
     use moqt::object::ContentExists;
 
+    use std::sync::Arc;
+
     use super::*;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
@@ -370,8 +358,8 @@ mod tests {
         session::{Session, session_repository::SessionRepository},
         test_support::{
             directory_fixtures::{
-                PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, delivery_control, local_publisher_resolver,
-                register_downstream, table_with_upstream, track_key,
+                PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, delivery_control, register_downstream,
+                table_with_upstream, track_key,
             },
             mock_session::{
                 RecordedControlMessages, mock_session_answering_subscribe,
@@ -390,12 +378,10 @@ mod tests {
     fn deps(
         table: Arc<InMemoryLocalPubSubDirectory>,
         repository: Arc<tokio::sync::Mutex<SessionRepository>>,
-    ) -> PendingProducerDeps {
-        PendingProducerDeps {
-            table,
-            forwarder: ControlMessageForwarder { repository },
-            cache_store: Arc::new(TrackCacheStore::new()),
-            resolver: Arc::new(local_publisher_resolver()),
+    ) -> RelayContext {
+        RelayContext {
+            directory: table,
+            ..RelayContext::for_test(repository)
         }
     }
 

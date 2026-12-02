@@ -1,25 +1,22 @@
 use moqt::namespace::NamespaceInterest;
 
-use crate::modules::{
-    control_plane::{
-        control_message_forwarder::ControlMessageForwarder, sequences::CascadingRelayContext,
-    },
-    directory::InMemoryLocalPubSubDirectory,
-    domain::session_id::SessionId,
-};
+use crate::modules::{control_plane::relay_context::RelayContext, domain::session_id::SessionId};
 
 pub(crate) struct UnsubscribeNamespace;
 
 impl UnsubscribeNamespace {
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cascading_relay_context: CascadingRelayContext<'_>,
         track_namespace_prefix: &str,
         interest: NamespaceInterest,
     ) {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
         tracing::info!(
             session_id = %session_id,
             track_namespace_prefix = %track_namespace_prefix,
@@ -41,13 +38,7 @@ impl UnsubscribeNamespace {
             return;
         }
 
-        Self::cleanup_empty_namespace_subscription(
-            track_namespace_prefix,
-            table,
-            forwarder,
-            cascading_relay_context,
-        )
-        .await;
+        Self::cleanup_empty_namespace_subscription(ctx, track_namespace_prefix).await;
     }
 
     #[tracing::instrument(
@@ -57,14 +48,17 @@ impl UnsubscribeNamespace {
         fields(track_namespace_prefix = %track_namespace_prefix)
     )]
     pub(crate) async fn cleanup_empty_namespace_subscription(
+        ctx: &RelayContext,
         track_namespace_prefix: &str,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cascading_relay_context: CascadingRelayContext<'_>,
     ) {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
         table.purge_relay_publish_namespaces(track_namespace_prefix);
 
-        if let Err(err) = cascading_relay_context
+        if let Err(err) = ctx
             .namespace_routes
             .reconcile_subscriber(track_namespace_prefix, table)
             .await
@@ -76,9 +70,7 @@ impl UnsubscribeNamespace {
             );
         }
 
-        let subscriptions = &cascading_relay_context
-            .inter_relay_connection_manager
-            .namespace_subscriptions;
+        let subscriptions = &ctx.inter_relay_connection_manager.namespace_subscriptions;
         for session_id in subscriptions.sessions_under_prefix(track_namespace_prefix) {
             let _serialized = subscriptions.lock_session(session_id).await;
             let released = subscriptions.remove_under_prefix(
@@ -117,7 +109,6 @@ mod tests {
             },
             verified_token::VerifiedToken,
         },
-        cascading::{namespace_routes::NamespaceRoutes, route_registry::NoopRelayRouteRegistry},
         test_support::{
             directory_fixtures::inter_relay_connection_manager,
             mock_session::{add_recorded_relay_session, session_repository_with_sessions},
@@ -167,14 +158,11 @@ mod tests {
 
         // Act
         UnsubscribeNamespace::cleanup_empty_namespace_subscription(
-            "APP/room",
-            &InMemoryLocalPubSubDirectory::new(),
-            &ControlMessageForwarder { repository },
-            CascadingRelayContext {
-                route_registry: &NoopRelayRouteRegistry,
-                namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                inter_relay_connection_manager: &inter_relay_connection_manager,
+            &RelayContext {
+                inter_relay_connection_manager,
+                ..RelayContext::for_test(repository)
             },
+            "APP/room",
         )
         .await;
 

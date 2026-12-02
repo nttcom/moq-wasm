@@ -5,7 +5,7 @@ use moqt::namespace::NamespaceInterest;
 use crate::modules::{
     cascading::inter_relay_connection_manager::InterRelayConnectionManager,
     control_plane::{
-        control_message_forwarder::ControlMessageForwarder, sequences::CascadingRelayContext,
+        control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
     },
     directory::{InMemoryLocalPubSubDirectory, PeerRemoval},
     domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -16,12 +16,15 @@ pub(crate) struct PublishNamespaceDone;
 impl PublishNamespaceDone {
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cascading_relay_context: CascadingRelayContext<'_>,
         handler: &moqt::namespace::PublishNamespaceDoneHandler,
     ) {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
         let track_namespace = handler.track_namespace.as_str();
         let request_id = handler.request_id;
         tracing::info!(
@@ -37,8 +40,7 @@ impl PublishNamespaceDone {
         // (`subscribe_namespace::end_replaced_subscriptions`).
         if !is_origin_client
             && request_id.is_some_and(|request_id| {
-                cascading_relay_context
-                    .inter_relay_connection_manager
+                ctx.inter_relay_connection_manager
                     .namespace_subscriptions
                     .take_superseded(session_id, request_id)
             })
@@ -49,7 +51,7 @@ impl PublishNamespaceDone {
         // Announced on a replaced subscription after it was superseded, so
         // whether clients lose it waits for the wider subscription's answer.
         if !is_origin_client
-            && cascading_relay_context
+            && ctx
                 .inter_relay_connection_manager
                 .namespace_subscriptions
                 .defer_withdrawal(session_id, track_namespace)
@@ -95,19 +97,13 @@ impl PublishNamespaceDone {
                 session_id,
                 track_namespace,
                 forwarder,
-                cascading_relay_context.inter_relay_connection_manager,
+                &ctx.inter_relay_connection_manager,
             )
             .await;
         }
 
         if is_origin_client && removal == PeerRemoval::NoClientsRemain {
-            Self::withdraw_namespace_publication(
-                track_namespace,
-                table,
-                forwarder,
-                cascading_relay_context,
-            )
-            .await;
+            Self::withdraw_namespace_publication(ctx, track_namespace).await;
         }
     }
 
@@ -198,13 +194,13 @@ impl PublishNamespaceDone {
         skip_all,
         fields(track_namespace = %track_namespace)
     )]
-    pub(crate) async fn withdraw_namespace_publication(
-        track_namespace: &str,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cascading_relay_context: CascadingRelayContext<'_>,
-    ) {
-        let _reconciled = match cascading_relay_context
+    pub(crate) async fn withdraw_namespace_publication(ctx: &RelayContext, track_namespace: &str) {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
+        let _reconciled = match ctx
             .namespace_routes
             .reconcile_publisher(track_namespace, table)
             .await
@@ -221,7 +217,7 @@ impl PublishNamespaceDone {
             }
         };
 
-        let relays = match cascading_relay_context
+        let relays = match ctx
             .route_registry
             .find_namespace_subscribers(track_namespace)
             .await
@@ -243,11 +239,8 @@ impl PublishNamespaceDone {
                 continue;
             }
 
-            let Some(session_id) = super::connect_relay(
-                cascading_relay_context.inter_relay_connection_manager,
-                &relay,
-            )
-            .await
+            let Some(session_id) =
+                super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
             else {
                 continue;
             };
@@ -261,7 +254,6 @@ impl PublishNamespaceDone {
 
 #[cfg(test)]
 mod tests {
-    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
     use std::{sync::Arc, time::Duration};
 
     use moqt::{SessionEvent, Version, namespace::PublishNamespaceDoneHandler};
@@ -274,7 +266,6 @@ mod tests {
         },
         cascading::{namespace_routes::NamespaceRoutes, route_registry::NoopRelayRouteRegistry},
         control_plane::sequences::publish_namespace::PublishNamespace,
-        data_plane::cache::store::TrackCacheStore,
         directory::track::NamespaceSubscription,
         session::session_repository::NewSession,
         test_support::{
@@ -285,8 +276,8 @@ mod tests {
             in_memory_route_registry::InMemoryRouteRegistry,
             mock_session::{
                 MockPublishNamespaceHandler, RecordedControlMessages, add_recorded_relay_session,
-                detached_session_repository, mock_session_with_transport_stats,
-                recorded_session_answering_subscribe, session_repository_with_sessions,
+                mock_session_with_transport_stats, recorded_session_answering_subscribe,
+                session_repository_with_sessions,
             },
             relay_clients::{next_event, publish_namespace, subscribe_namespace},
         },
@@ -300,14 +291,14 @@ mod tests {
     const LATER_REQUEST: u64 = 2;
 
     async fn withdraw(
-        table: &InMemoryLocalPubSubDirectory,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         publisher_peer: SessionPeer,
     ) -> RecordedControlMessages {
         withdraw_request(table, publisher_peer, None).await
     }
 
     async fn withdraw_request(
-        table: &InMemoryLocalPubSubDirectory,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         publisher_peer: SessionPeer,
         request_id: Option<u64>,
     ) -> RecordedControlMessages {
@@ -325,24 +316,17 @@ mod tests {
             peer: publisher_peer,
             verified_token: VerifiedToken::full_access(),
         });
-        let inter_relay_connection_manager = InterRelayConnectionManager::new(
-            Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
-            unused_inter_relay_client_config(),
-        );
-        let forwarder = ControlMessageForwarder { repository };
-        forwarder
+        let ctx = RelayContext {
+            directory: table.clone(),
+            ..RelayContext::for_test(repository)
+        };
+        ctx.forwarder
             .publish_namespace(NAMESPACE_SUBSCRIBER, NAMESPACE.to_string(), || true)
             .await;
         PublishNamespaceDone
             .handle(
+                &ctx,
                 LEAVING_PUBLISHER,
-                table,
-                &forwarder,
-                CascadingRelayContext {
-                    route_registry: &NoopRelayRouteRegistry,
-                    namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                    inter_relay_connection_manager: &inter_relay_connection_manager,
-                },
                 &PublishNamespaceDoneHandler {
                     track_namespace: NAMESPACE.to_string(),
                     track_namespace_tuple: NAMESPACE.split('/').map(str::to_string).collect(),
@@ -355,8 +339,8 @@ mod tests {
 
     fn table_with_namespace_publishers(
         publishers: &[(SessionId, SessionPeer)],
-    ) -> InMemoryLocalPubSubDirectory {
-        let table = InMemoryLocalPubSubDirectory::new();
+    ) -> Arc<InMemoryLocalPubSubDirectory> {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         for &(publisher, peer) in publishers {
             table.register_publish_namespace(publisher, 0, NAMESPACE.to_string(), peer);
         }
@@ -370,7 +354,7 @@ mod tests {
 
     /// The leaving publisher published the namespace again before its first
     /// request's end was read.
-    fn table_published_twice_by_one_session() -> InMemoryLocalPubSubDirectory {
+    fn table_published_twice_by_one_session() -> Arc<InMemoryLocalPubSubDirectory> {
         let table = table_with_namespace_publishers(&[]);
         for request_id in [EARLIER_REQUEST, LATER_REQUEST] {
             table.register_publish_namespace(
@@ -475,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn a_relay_subscriber_is_told_done_when_the_last_client_publisher_withdraws() {
         // Arrange: the relay publisher left behind was never announced to a relay subscriber
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         for (publisher, peer) in [
             (LEAVING_PUBLISHER, SessionPeer::Client),
             (REMAINING_PUBLISHER, SessionPeer::Relay),
@@ -505,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn a_relay_subscriber_is_not_told_done_for_another_relays_namespace() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_publish_namespace(
             LEAVING_PUBLISHER,
             0,
@@ -536,7 +520,7 @@ mod tests {
         inter_relay_connection_manager
             .namespace_subscriptions
             .insert(PUBLISHER_RELAY, NAMESPACE);
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_publish_namespace(
             PUBLISHER_RELAY,
             0,
@@ -544,17 +528,17 @@ mod tests {
             SessionPeer::Relay,
         );
 
+        let ctx = RelayContext {
+            directory: table,
+            inter_relay_connection_manager,
+            ..RelayContext::for_test(repository)
+        };
+
         // Act
         PublishNamespaceDone
             .handle(
+                &ctx,
                 PUBLISHER_RELAY,
-                &table,
-                &ControlMessageForwarder { repository },
-                CascadingRelayContext {
-                    route_registry: &NoopRelayRouteRegistry,
-                    namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                    inter_relay_connection_manager: &inter_relay_connection_manager,
-                },
                 &PublishNamespaceDoneHandler {
                     track_namespace: NAMESPACE.to_string(),
                     track_namespace_tuple: NAMESPACE.split('/').map(str::to_string).collect(),
@@ -585,7 +569,7 @@ mod tests {
         let route_registry = Arc::new(InMemoryRouteRegistry::with_namespace_subscriber_relay(
             "relay-2",
         ));
-        let namespace_routes = NamespaceRoutes::new(route_registry.clone());
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         drop(
             namespace_routes
                 .reconcile_publisher(NAMESPACE, &table)
@@ -608,37 +592,28 @@ mod tests {
         let remote_relay = add_recorded_relay_session(&repository, REMOTE_RELAY).await;
         let inter_relay_connection_manager = inter_relay_connection_manager(repository.clone());
         inter_relay_connection_manager.record_dialed("relay-2", REMOTE_RELAY);
-        let forwarder = ControlMessageForwarder { repository };
-        forwarder
+        let ctx = RelayContext {
+            directory: table,
+            namespace_routes,
+            route_registry: route_registry.clone(),
+            inter_relay_connection_manager,
+            upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
+            ..RelayContext::for_test(repository)
+        };
+        ctx.forwarder
             .publish_namespace_to_relay(REMOTE_RELAY, NAMESPACE.to_string())
             .await;
-        let context = || CascadingRelayContext {
-            route_registry: route_registry.as_ref(),
-            namespace_routes: &namespace_routes,
-            inter_relay_connection_manager: &inter_relay_connection_manager,
-        };
         let done = PublishNamespaceDoneHandler {
             track_namespace: NAMESPACE.to_string(),
             track_namespace_tuple: NAMESPACE.split('/').map(str::to_string).collect(),
             request_id: None,
         };
         let publish = MockPublishNamespaceHandler::new(NAMESPACE);
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let resolver = Arc::new(local_publisher_resolver());
         let lookup_released = route_registry.hold_next_subscriber_lookup();
 
         // Act: the next client publishes while the withdrawal looks up the remote relays
-        let withdrawal =
-            PublishNamespaceDone.handle(LEAVING_PUBLISHER, &table, &forwarder, context(), &done);
-        let publication = PublishNamespace.handle(
-            REMAINING_PUBLISHER,
-            &table,
-            &forwarder,
-            &cache_store,
-            &resolver,
-            context(),
-            &publish,
-        );
+        let withdrawal = PublishNamespaceDone.handle(&ctx, LEAVING_PUBLISHER, &done);
+        let publication = PublishNamespace.handle(&ctx, REMAINING_PUBLISHER, &publish);
         let release = async {
             // Paused time advances only once both handlers wait.
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -742,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn a_tracks_subscription_is_not_told_done() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_publish_namespace(
             LEAVING_PUBLISHER,
             0,

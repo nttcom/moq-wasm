@@ -1,8 +1,6 @@
 use super::subscribe::existing_track_largest;
 use crate::modules::{
-    control_plane::control_message_forwarder::ControlMessageForwarder,
-    data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
+    control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, track_key::TrackKey},
 };
 
@@ -16,13 +14,17 @@ impl NewGroupRequest {
     /// `NewGroupRequestGate` does not admit.
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         track_key: &TrackKey,
         new_group_request: u64,
-        table: &InMemoryLocalPubSubDirectory,
-        cache_store: &TrackCacheStore,
-        forwarder: &ControlMessageForwarder,
     ) {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            forwarder,
+            ..
+        } = ctx;
         let Some(track) = table.track_state(track_key) else {
             return;
         };

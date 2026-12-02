@@ -1,7 +1,5 @@
 use crate::modules::{
-    cascading::namespace_routes::NamespaceRoutes,
-    control_plane::control_message_forwarder::ControlMessageForwarder,
-    directory::InMemoryLocalPubSubDirectory,
+    control_plane::relay_context::RelayContext,
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
 };
 
@@ -15,13 +13,12 @@ impl Unsubscribe {
     /// `InMemoryLocalPubSubDirectory::end_downstream_subscription`).
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        namespace_routes: &NamespaceRoutes,
         subscribe_id: u64,
         end: Option<PublishDoneReason>,
     ) {
+        let table = &ctx.directory;
         tracing::debug!(
             session_id = %session_id,
             request_id = %subscribe_id,
@@ -58,9 +55,7 @@ impl Unsubscribe {
         );
 
         super::release_upstream_subscriptions(
-            table,
-            forwarder,
-            namespace_routes,
+            ctx,
             &removed.track_key,
             &removed.released_upstream_subscriptions,
         )
@@ -78,6 +73,7 @@ mod tests {
 
     use super::*;
     use crate::modules::{
+        cascading::namespace_routes::NamespaceRoutes,
         directory::track::ProducerOrigin,
         domain::{publish_done_reason::PublishDoneReason, session_peer::SessionPeer},
         test_support::{
@@ -93,7 +89,7 @@ mod tests {
     struct TestContext {
         upstream: UpstreamReleaseContext,
         route_registry: Arc<StubRouteRegistry>,
-        namespace_routes: NamespaceRoutes,
+        namespace_routes: Arc<NamespaceRoutes>,
         runner_stop_receivers: Vec<oneshot::Receiver<PublishDoneReason>>,
     }
 
@@ -120,7 +116,7 @@ mod tests {
         let route_registry = Arc::new(StubRouteRegistry::new(PublisherLookup::MustNotBeCalled));
         TestContext {
             upstream,
-            namespace_routes: NamespaceRoutes::new(route_registry.clone()),
+            namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
             route_registry,
             runner_stop_receivers,
         }
@@ -138,10 +134,8 @@ mod tests {
     ) {
         Unsubscribe
             .handle(
+                &ctx.upstream.relay_context(ctx.namespace_routes.clone()),
                 session_id,
-                &ctx.upstream.table,
-                &ctx.upstream.forwarder,
-                &ctx.namespace_routes,
                 subscribe_id,
                 end,
             )
