@@ -320,12 +320,9 @@ impl Session {
         py: Python<'py>,
         namespace: Vec<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let session = self.session.moqt_session().clone();
+        let session = self.session.clone();
         self.scope.future_into_py(py, async move {
-            session
-                .publisher()
-                .publish_namespace_done(namespace.join("/"))
-                .await?;
+            session.unannounce(&namespace).await?;
             Ok(())
         })
     }
@@ -427,11 +424,9 @@ impl Session {
 
     /// The way the session's last connection closed, once it has.
     fn closed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let session = self.session.moqt_session().clone();
-        self.scope.future_into_py(
-            py,
-            async move { Ok(CloseInfo::from(session.closed().await)) },
-        )
+        let closed = self.session.closed();
+        self.scope
+            .future_into_py(py, async move { Ok(CloseInfo::from(closed.await)) })
     }
 
     fn transport_stats(&self) -> TransportStats {

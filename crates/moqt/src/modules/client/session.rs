@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     ClientConfig, Endpoint, Session as MoqtSession, Subscription as MoqtSubscription,
-    TransferredBytes, TransportClose,
+    TerminationErrorCode, TransferredBytes, TransportClose,
     fetch::FetchOption,
     modules::{
         client::{
@@ -421,6 +421,25 @@ impl Session {
         Ok(Announcement::new(self.session.clone(), namespace))
     }
 
+    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26) for `namespace`, also one this
+    /// session announced other than with `announce`, as through a
+    /// `broadcast::Broadcast`.
+    pub async fn unannounce(&self, namespace: &[impl AsRef<str>]) -> anyhow::Result<()> {
+        let namespace = join_namespace(namespace)?;
+        self.session
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+    }
+
+    /// Whether this session announced `namespace` and has not withdrawn it;
+    /// see `moqt::Session::publishes_namespace`. A relay echoes such a
+    /// namespace to this session's own `watch_namespaces`.
+    pub fn announces(&self, namespace: &[impl AsRef<str>]) -> bool {
+        join_namespace(namespace)
+            .is_ok_and(|namespace| self.session.publishes_namespace(&namespace))
+    }
+
     /// Registers a track to publish, whose group ids start at the wall-clock
     /// time in µs, so a later run of the same publisher does not reuse a
     /// location the relay still caches. A track registered again keeps its
@@ -473,9 +492,17 @@ impl Session {
         self.session.transferred_bytes()
     }
 
-    /// Resolves once the session's last connection has closed.
-    pub async fn closed(&self) -> TransportClose {
-        self.session.closed().await
+    /// The URL scheme of the session's transport; see
+    /// `moqt::Session::url_scheme`.
+    pub fn url_scheme(&self) -> &'static str {
+        self.session.url_scheme()
+    }
+
+    /// Resolves once the session's last connection has closed. The future
+    /// does not borrow the session.
+    pub fn closed(&self) -> impl Future<Output = TransportClose> + use<> {
+        let session = self.session.clone();
+        async move { session.closed().await }
     }
 
     /// Stops answering the peer, ends every namespace watch, `done` and
@@ -485,6 +512,14 @@ impl Session {
         self.event_loop.stop();
         self.routes.end();
         self.session.close().await;
+    }
+
+    /// `close` without waiting: closes the session at once with `code` and
+    /// `reason` (draft-14 §3.4), dropping what the peer has not acknowledged.
+    pub fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
+        self.event_loop.stop();
+        self.routes.end();
+        self.session.close_with_error(code, reason);
     }
 }
 
@@ -1256,15 +1291,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closing_the_wrapped_session_with_an_error_ends_the_namespace_watches() {
+    async fn closing_with_an_error_ends_the_namespace_watches() {
         // Arrange
         let (client, server) = connected_client_sessions("client-close-with-error").await;
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
 
         // Act
-        client
-            .moqt_session()
-            .close_with_error(TerminationErrorCode::NoError, "closed by the application");
+        client.close_with_error(TerminationErrorCode::NoError, "closed by the application");
         let close = within(server.closed()).await;
 
         // Assert
@@ -1284,5 +1317,38 @@ mod tests {
 
         // Assert
         assert_eq!(within(watch.next()).await, None);
+    }
+
+    #[tokio::test]
+    async fn unannounce_withdraws_a_namespace_announces_reported() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-unannounce").await;
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        within(server.announce(NAMESPACE)).await.unwrap();
+        within(watch.next()).await;
+        let announced = server.announces(NAMESPACE);
+
+        // Act
+        within(server.unannounce(NAMESPACE)).await.unwrap();
+        let withdrawn = within(watch.next()).await;
+
+        // Assert
+        assert!(announced);
+        assert!(!server.announces(NAMESPACE));
+        assert_eq!(withdrawn.map(|event| event.active), Some(false));
+    }
+
+    #[tokio::test]
+    async fn closed_resolves_without_borrowing_the_session() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-closed-owned").await;
+        let closed = tokio::spawn(client.closed());
+
+        // Act
+        within(server.close()).await;
+
+        // Assert
+        assert_eq!(within(closed).await.unwrap().code, Some(0));
+        assert_eq!(client.url_scheme(), "moqt");
     }
 }
