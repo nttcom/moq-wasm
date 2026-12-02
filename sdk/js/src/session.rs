@@ -27,7 +27,7 @@ use crate::{
 /// code.
 #[wasm_bindgen]
 pub struct Session {
-    session: client::Session,
+    session: Arc<client::Session>,
     scope: SessionScope,
     closed: Promise,
     _endpoint: Endpoint<BROWSER>,
@@ -65,11 +65,13 @@ impl Session {
                     .map_err(anyhow_error)?
                     .await
                     .map_err(anyhow_error)?;
-                let session = client::Session::new(session);
+                // The browser session is !Send, but wasm32 runs on one thread.
+                #[allow(clippy::arc_with_non_send_sync)]
+                let session = Arc::new(client::Session::new(session));
                 let closed = future_to_promise(scope.scoped({
-                    let session = session.moqt_session().clone();
+                    let closed = session.closed();
                     async move {
-                        let close = session.closed().await;
+                        let close = closed.await;
                         Ok(CloseInfo {
                             code: close.code,
                             reason: close.reason,
@@ -91,7 +93,7 @@ impl Session {
     /// over WebSocket.
     #[wasm_bindgen(getter)]
     pub fn transport(&self) -> String {
-        match self.session.moqt_session().url_scheme() {
+        match self.session.url_scheme() {
             "wss" => "websocket",
             _ => "webtransport",
         }
@@ -382,7 +384,7 @@ impl Session {
             MediaBroadcast::new(
                 self.relay_connection(),
                 namespace,
-                self.session.moqt_session().clone(),
+                self.session.clone(),
                 self.scope,
             )
         })
@@ -402,7 +404,6 @@ impl Session {
     pub fn close(&self) {
         self.scope.in_scope(|| {
             self.session
-                .moqt_session()
                 .close_with_error(TerminationErrorCode::NoError, "closed by the application")
         });
     }

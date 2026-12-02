@@ -71,9 +71,7 @@ where
 }
 
 fn skips(client: &client::Session, options: &WatchOptions, namespace: &[String]) -> bool {
-    client
-        .moqt_session()
-        .publishes_namespace(&namespace.join("/"))
+    client.announces(namespace)
         || options
             .filter
             .as_ref()

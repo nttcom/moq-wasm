@@ -113,9 +113,7 @@ impl LocalBroadcast {
         self.ended_sender.send_replace(true);
         self.tracks
             .client
-            .moqt_session()
-            .publisher()
-            .publish_namespace_done(self.tracks.broadcast.namespace().join("/"))
+            .unannounce(self.tracks.broadcast.namespace())
             .await
     }
 }
@@ -126,14 +124,11 @@ impl Drop for LocalBroadcast {
         if self.withdrawn {
             return;
         }
-        let session = self.tracks.client.moqt_session().clone();
-        let track_namespace = self.tracks.broadcast.namespace().join("/");
+        let client = self.tracks.client.clone();
+        let namespace = self.tracks.broadcast.namespace().to_vec();
         executor::spawn("moq-wasm-namespace-done", async move {
-            if let Err(error) = session
-                .publisher()
-                .publish_namespace_done(track_namespace.clone())
-                .await
-            {
+            if let Err(error) = client.unannounce(&namespace).await {
+                let track_namespace = namespace.join("/");
                 tracing::warn!(error = %format!("{error:#}"), track_namespace, "PUBLISH_NAMESPACE_DONE failed");
             }
         });

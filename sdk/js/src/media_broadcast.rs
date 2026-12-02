@@ -9,7 +9,7 @@ use broadcast::{
 use bytes::Bytes;
 use js_sys::{Function, Promise};
 use mediapack::AudioLevel;
-use moqt::Session;
+use moqt::client;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -24,7 +24,7 @@ use keyframe_request_task::KeyframeRequestTask;
 #[wasm_bindgen]
 pub struct MediaBroadcast {
     broadcast: Broadcast,
-    session: Arc<Session>,
+    session: Arc<client::Session>,
     scope: SessionScope,
 }
 
@@ -41,7 +41,7 @@ impl MediaBroadcast {
     pub(crate) fn new(
         connection: RelayConnection,
         namespace: Vec<String>,
-        session: Arc<Session>,
+        session: Arc<client::Session>,
         scope: SessionScope,
     ) -> Self {
         Self {
@@ -61,9 +61,8 @@ impl MediaBroadcast {
 
     /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
     pub async fn withdraw(&self) -> Result<(), JsValue> {
-        let namespace = self.broadcast.namespace().join("/");
         self.scope
-            .run(self.session.publisher().publish_namespace_done(namespace))
+            .run(self.session.unannounce(self.broadcast.namespace()))
             .await
     }
 
