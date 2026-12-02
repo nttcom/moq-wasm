@@ -1003,7 +1003,7 @@ async def test_a_handlers_teardown_survives_its_successor_leaving_and_the_watch_
     await session.close()
 
 
-async def test_a_cancelled_watch_returns_once_its_handlers_finished():
+async def test_a_cancelled_watch_returns_once_its_handlers_finished(virtual_clock):
     # Arrange: the handler's teardown takes a while
     relay = FakeRelay()
     session = await open_session(relay)
