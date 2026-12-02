@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use futures::future::join_all;
-use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot};
+use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::join_namespace;
@@ -103,6 +103,9 @@ struct OriginState {
     tracks: HashMap<TrackKey, OriginTrack>,
     subscriptions: HashMap<RequestKey, OriginSubscription>,
     fetches: HashMap<RequestKey, FetchServeTask>,
+    /// Per track, registered or only asked about by `subscribed`, whether a
+    /// peer takes it.
+    subscribed: HashMap<TrackKey, watch::Sender<bool>>,
 }
 
 struct OriginSubscription {
@@ -116,6 +119,12 @@ impl OriginState {
         self.tracks
             .get_mut(key)
             .filter(|track| track.lifecycle == Lifecycle::Live)
+    }
+
+    fn subscribed_sender(&mut self, key: &TrackKey) -> &watch::Sender<bool> {
+        self.subscribed
+            .entry(key.clone())
+            .or_insert_with(|| watch::Sender::new(false))
     }
 
     fn track_mut(&mut self, key: &TrackKey) -> Result<&mut OriginTrack> {
@@ -197,6 +206,8 @@ struct OriginTrack {
     new_group_requests: Option<NewGroupRequests>,
     /// Set for a track published on demand.
     demand: Option<Demand>,
+    /// Shared with `OriginState::subscribed`.
+    subscribed: watch::Sender<bool>,
     delivery: Delivery,
     publisher_priority: u8,
     lifecycle: Lifecycle,
@@ -270,7 +281,7 @@ struct Serving {
 }
 
 impl OriginTrack {
-    fn new(first_group_id: u64, retention: Retention) -> Self {
+    fn new(first_group_id: u64, retention: Retention, subscribed: watch::Sender<bool>) -> Self {
         Self {
             numbering: ObjectNumbering::new(first_group_id),
             cache: ObjectCache::new(retention),
@@ -278,6 +289,7 @@ impl OriginTrack {
             outlets: Vec::new(),
             new_group_requests: None,
             demand: None,
+            subscribed,
             delivery: Delivery::Undecided { datagrams: false },
             publisher_priority: DEFAULT_PRIORITY,
             lifecycle: Lifecycle::Live,
@@ -308,7 +320,10 @@ impl OriginTrack {
     }
 
     /// Call after the outlets or their Forward State changed.
-    fn refresh_demand(&mut self) {
+    fn outlets_changed(&mut self) {
+        let subscribed = self.outlets.iter().any(|outlet| outlet.serving().is_some());
+        self.subscribed
+            .send_if_modified(|reported| std::mem::replace(reported, subscribed) != subscribed);
         let wanted = self.wanted();
         let Some(demand) = &mut self.demand else {
             return;
@@ -415,13 +430,28 @@ impl Origin {
         first_group_id: u64,
         retention: Retention,
     ) {
+        let key = track_key(namespace, track_name);
+        let mut state = self.state.lock().await;
+        let subscribed = state.subscribed_sender(&key).clone();
+        state
+            .tracks
+            .entry(key)
+            .or_insert_with(|| OriginTrack::new(first_group_id, retention, subscribed))
+            .lifecycle = Lifecycle::Live;
+    }
+
+    /// Follows whether a peer takes the track: a SUBSCRIBE served, or a
+    /// PUBLISH it accepted and has not unsubscribed from, in either Forward
+    /// State. A subscription the session carries to a new connection still
+    /// counts; one the new connection refuses stops counting once the session
+    /// ends it. `false` for a track not registered yet and once `end_track`
+    /// ends it.
+    pub async fn subscribed(&self, namespace: &str, track_name: &str) -> watch::Receiver<bool> {
         self.state
             .lock()
             .await
-            .tracks
-            .entry(track_key(namespace, track_name))
-            .or_insert_with(|| OriginTrack::new(first_group_id, retention))
-            .lifecycle = Lifecycle::Live;
+            .subscribed_sender(&track_key(namespace, track_name))
+            .subscribe()
     }
 
     /// Gives the track dynamic groups (draft-18 §12.6): its PUBLISH and
@@ -603,7 +633,7 @@ impl Origin {
                 subscription,
             }),
         });
-        track.refresh_demand();
+        track.outlets_changed();
         if let Some(new_group_request) = new_group_request {
             track.request_new_group(new_group_request);
         }
@@ -760,7 +790,7 @@ impl Origin {
         {
             serving.forward = handler.forward();
         }
-        track.refresh_demand();
+        track.outlets_changed();
         if let Some(new_group_request) = handler.new_group_request() {
             track.request_new_group(new_group_request);
         }
@@ -813,7 +843,7 @@ impl Origin {
                 subscription,
             }),
         });
-        track.refresh_demand();
+        track.outlets_changed();
         state.subscriptions.insert(
             request,
             OriginSubscription {
@@ -872,7 +902,7 @@ impl Origin {
             track.outlets.retain_mut(|outlet| {
                 outlet.request != request || outlet.release(handler.connection_generation)
             });
-            track.refresh_demand();
+            track.outlets_changed();
         }
         Some(key)
     }
@@ -921,6 +951,7 @@ impl Origin {
             // A producer that publishes the track again must produce its first
             // objects whatever a SUBSCRIBE to the ended track asks for.
             track.demand = None;
+            track.outlets_changed();
             track.lifecycle = Lifecycle::Ended;
             for request in requests {
                 state.subscriptions.remove(&request);
@@ -1572,6 +1603,72 @@ mod tests {
             assert_eq!(ended_reports, 0);
             assert_eq!(demand_receiver.try_recv(), Ok(demand(true)));
             assert_eq!(demand_receiver.try_recv(), Ok(demand(false)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_is_subscribed_while_a_peer_takes_its_publish_or_its_subscribe() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-subscribed", RETENTION, version).await;
+            let subscribed = peers.origin.subscribed(NAMESPACE, TRACK).await;
+
+            // Act
+            let before_publish = *subscribed.borrow();
+            let published = publish(&peers).await;
+            let while_published = *subscribed.borrow();
+            unsubscribe(&peers, &published).await;
+            let after_unsubscribe = *subscribed.borrow();
+            subscribe(&peers, FilterType::LargestObject).await;
+            let while_subscribed = *subscribed.borrow();
+            end_track(&peers).await;
+            let after_end = *subscribed.borrow();
+
+            // Assert
+            assert_eq!(
+                [
+                    before_publish,
+                    while_published,
+                    after_unsubscribe,
+                    while_subscribed,
+                    after_end
+                ],
+                [false, true, false, true, false]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_asked_about_before_it_is_registered_counts_a_publish_in_forward_state_0() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("origin-subscribed-early", version).await;
+            let peers = Peers {
+                origin: Origin::default(),
+                client: Arc::new(client),
+                server,
+            };
+            let subscribed = peers.origin.subscribed(NAMESPACE, TRACK).await;
+            peers
+                .origin
+                .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
+                .await;
+            let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
+            peers
+                .origin
+                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .await
+                .unwrap();
+
+            // Act
+            publish_accepted_as_asked(&peers).await;
+
+            // Assert: the peer takes the track but wants none of its objects
+            assert!(*subscribed.borrow());
+            assert_eq!(
+                demand_receiver.try_recv().map(|demand| demand.wanted),
+                Ok(false)
+            );
         }
     }
 
