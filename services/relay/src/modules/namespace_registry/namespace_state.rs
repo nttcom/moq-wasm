@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use moqt::namespace::NamespaceInterest;
 
@@ -14,6 +14,7 @@ use crate::modules::{
     namespace_registry::{
         announcement::{Announcement, AnnouncementKind, Delivery, Skipped},
         relay_subscriptions::RelaySubscriptions,
+        routes::{NamespaceRoute, RouteChange, WatchedRoutes},
     },
 };
 
@@ -90,8 +91,8 @@ pub(crate) struct RemovedNamespaces {
 
 /// The relay's namespace state: the namespaces each session publishes, the
 /// namespace subscriptions each session holds, the namespaces announced to
-/// each session, and this relay's own namespace subscriptions at other
-/// relays. Each method is one transition or query, so a caller that holds
+/// each session, this relay's own namespace subscriptions at other relays,
+/// and the namespace routes it holds in the route registry. Each method is one transition or query, so a caller that holds
 /// `NamespaceRegistry::state` decides on all of it at once and sends after
 /// releasing it.
 #[derive(Default)]
@@ -102,6 +103,8 @@ pub(crate) struct NamespaceState {
     /// has not withdrawn.
     announced: HashMap<SessionId, BTreeSet<TrackNamespace>>,
     relay_subscriptions: RelaySubscriptions,
+    held_routes: HashSet<NamespaceRoute>,
+    watched_routes: WatchedRoutes,
 }
 
 fn has_client(publishers: &NamespacePublishers) -> bool {
@@ -776,12 +779,57 @@ impl NamespaceState {
         self.relay_subscriptions.finish_replacement(session_id)
     }
 
+    /// What brings the route in the route registry to what clients want.
+    /// Call on the route's turn (`NamespaceRegistry::lock_route`), and
+    /// `route_changed` once the route registry took the change.
+    pub(crate) fn route_change(&self, route: &NamespaceRoute) -> Option<RouteChange> {
+        let wanted = match route {
+            NamespaceRoute::Publisher(track_namespace) => {
+                self.has_client_publisher(track_namespace)
+            }
+            NamespaceRoute::Subscriber(track_namespace_prefix) => {
+                self.has_client_subscriber(track_namespace_prefix)
+            }
+        };
+        RouteChange::needed(wanted, self.held_routes.contains(route))
+    }
+
+    pub(crate) fn route_changed(&mut self, route: &NamespaceRoute, change: RouteChange) {
+        match change {
+            RouteChange::Register => self.held_routes.insert(route.clone()),
+            RouteChange::Withdraw => self.held_routes.remove(route),
+        };
+    }
+
+    /// Marks the namespace watched by a client; returns whether its route is
+    /// to be registered, since it was not watched yet.
+    pub(crate) fn watch_route(&mut self, track_namespace: &str) -> bool {
+        self.watched_routes.watch(track_namespace)
+    }
+
+    /// Forgets a watched namespace whose route failed to register.
+    pub(crate) fn forget_watched_route(&mut self, track_namespace: &str) {
+        self.watched_routes.forget(track_namespace);
+    }
+
+    /// One pass over the namespaces clients watch: returns and forgets those
+    /// whose routes no client wanted at this pass or the one before.
+    pub(crate) fn pass_watched_routes(
+        &mut self,
+        watched: &HashSet<TrackNamespace>,
+    ) -> Vec<TrackNamespace> {
+        self.watched_routes.pass(watched)
+    }
+
+    /// Whether no session left anything behind. Watched-namespace routes
+    /// outlive their watchers until two passes find nobody watching them.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.publications.is_empty()
             && self.subscriptions.is_empty()
             && self.announced.is_empty()
             && self.relay_subscriptions.is_empty()
+            && self.held_routes.is_empty()
     }
 }
 

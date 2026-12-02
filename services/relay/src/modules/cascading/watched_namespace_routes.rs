@@ -1,14 +1,13 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use crate::modules::{
     cascading::route_registry::RelayRouteRegistry,
     domain::track_key::{TrackNamespace, namespace_and_prefixes},
+    namespace_registry::NamespaceRegistry,
 };
 
-/// The watched-namespace routes this relay holds in the route registry.
+/// Registers and withdraws the watched-namespace routes in the route
+/// registry; the namespace registry records which ones this relay holds.
 /// `watch` registers them as soon as a client asks for a track: one for the
 /// track's namespace and one for each of its prefixes, since a publisher of
 /// any of them serves the track (draft-18 §9.5). `reconcile` drops a route
@@ -16,31 +15,21 @@ use crate::modules::{
 /// a route registered just before its track exists survives.
 pub(crate) struct WatchedNamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
-    unwatched_at_last_pass: tokio::sync::Mutex<HashMap<TrackNamespace, bool>>,
 }
 
 impl WatchedNamespaceRoutes {
     pub(crate) fn new(route_registry: Arc<dyn RelayRouteRegistry>) -> Self {
-        Self {
-            route_registry,
-            unwatched_at_last_pass: tokio::sync::Mutex::new(HashMap::new()),
-        }
+        Self { route_registry }
     }
 
-    pub(crate) async fn watch(&self, track_namespace: &str) {
+    pub(crate) async fn watch(&self, track_namespace: &str, namespaces: &NamespaceRegistry) {
         for watched in namespace_and_prefixes(track_namespace) {
-            self.watch_one(watched).await;
+            self.watch_one(watched, namespaces).await;
         }
     }
 
-    async fn watch_one(&self, track_namespace: &str) {
-        let newly_watched = self
-            .unwatched_at_last_pass
-            .lock()
-            .await
-            .insert(track_namespace.to_string(), false)
-            .is_none();
-        if !newly_watched {
+    async fn watch_one(&self, track_namespace: &str, namespaces: &NamespaceRegistry) {
+        if !namespaces.state().watch_route(track_namespace) {
             return;
         }
         if let Err(err) = self
@@ -49,42 +38,27 @@ impl WatchedNamespaceRoutes {
             .await
         {
             tracing::warn!(error = ?err, %track_namespace, "failed to register the watched namespace");
-            self.unwatched_at_last_pass
-                .lock()
-                .await
-                .remove(track_namespace);
+            namespaces.state().forget_watched_route(track_namespace);
         }
     }
 
     /// `watched` holds the namespaces of the tracks clients want; their
     /// prefixes stay registered with them.
-    pub(crate) async fn reconcile(&self, watched: &HashSet<TrackNamespace>) {
+    pub(crate) async fn reconcile(
+        &self,
+        watched: &HashSet<TrackNamespace>,
+        namespaces: &NamespaceRegistry,
+    ) {
         let watched: HashSet<TrackNamespace> = watched
             .iter()
             .flat_map(|track_namespace| namespace_and_prefixes(track_namespace))
             .map(str::to_string)
             .collect();
         for track_namespace in &watched {
-            self.watch_one(track_namespace).await;
+            self.watch_one(track_namespace, namespaces).await;
         }
 
-        let released: Vec<TrackNamespace> = {
-            let mut registered = self.unwatched_at_last_pass.lock().await;
-            let mut released = Vec::new();
-            for (track_namespace, unwatched_at_last_pass) in registered.iter_mut() {
-                if watched.contains(track_namespace) {
-                    *unwatched_at_last_pass = false;
-                } else if *unwatched_at_last_pass {
-                    released.push(track_namespace.clone());
-                } else {
-                    *unwatched_at_last_pass = true;
-                }
-            }
-            for track_namespace in &released {
-                registered.remove(track_namespace);
-            }
-            released
-        };
+        let released = namespaces.state().pass_watched_routes(&watched);
         for track_namespace in released {
             if let Err(err) = self
                 .route_registry
@@ -115,12 +89,13 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = WatchedNamespaceRoutes::new(registry.clone());
-        routes.watch("ns").await;
+        let namespaces = NamespaceRegistry::default();
+        routes.watch("ns", &namespaces).await;
 
         // Act
-        routes.reconcile(&watched(&[])).await;
+        routes.reconcile(&watched(&[]), &namespaces).await;
         let after_first_pass = registry.watched_namespace_calls();
-        routes.reconcile(&watched(&[])).await;
+        routes.reconcile(&watched(&[]), &namespaces).await;
 
         // Assert
         assert_eq!(after_first_pass, vec!["register ns"]);
@@ -135,12 +110,13 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = WatchedNamespaceRoutes::new(registry.clone());
-        routes.watch("ns").await;
+        let namespaces = NamespaceRegistry::default();
+        routes.watch("ns", &namespaces).await;
 
         // Act
-        routes.reconcile(&watched(&[])).await;
-        routes.reconcile(&watched(&["ns"])).await;
-        routes.reconcile(&watched(&[])).await;
+        routes.reconcile(&watched(&[]), &namespaces).await;
+        routes.reconcile(&watched(&["ns"]), &namespaces).await;
+        routes.reconcile(&watched(&[]), &namespaces).await;
 
         // Assert
         assert_eq!(registry.watched_namespace_calls(), vec!["register ns"]);
@@ -151,11 +127,12 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = WatchedNamespaceRoutes::new(registry.clone());
+        let namespaces = NamespaceRegistry::default();
 
         // Act
-        routes.watch("a/b").await;
-        routes.reconcile(&watched(&["a/b"])).await;
-        routes.reconcile(&watched(&["a/b"])).await;
+        routes.watch("a/b", &namespaces).await;
+        routes.reconcile(&watched(&["a/b"]), &namespaces).await;
+        routes.reconcile(&watched(&["a/b"]), &namespaces).await;
 
         // Assert: a relay publishing `a` serves tracks of `a/b` (draft-18 §9.5),
         // so `a` stays registered while `a/b` is watched
@@ -170,9 +147,10 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = WatchedNamespaceRoutes::new(registry.clone());
+        let namespaces = NamespaceRegistry::default();
 
         // Act
-        routes.reconcile(&watched(&["ns"])).await;
+        routes.reconcile(&watched(&["ns"]), &namespaces).await;
 
         // Assert
         assert_eq!(registry.watched_namespace_calls(), vec!["register ns"]);

@@ -96,7 +96,7 @@ async fn wait_for_publisher(
     if requester == SessionPeer::Client {
         ctx.upstream_publisher_resolver
             .watched_namespace_routes
-            .watch(&track_key.track_namespace)
+            .watch(&track_key.track_namespace, &ctx.namespaces)
             .await;
     }
     loop {
