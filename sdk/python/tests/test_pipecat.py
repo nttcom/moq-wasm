@@ -3913,7 +3913,7 @@ def fail_media_publishing_soon(relay: FakeRelay) -> None:
     asyncio.get_running_loop().call_later(0.1, fail_publishing)
 
 
-async def test_an_output_whose_last_packet_cannot_be_written_reports_it_and_still_ends_the_pipeline():
+async def test_an_output_whose_last_packet_cannot_be_written_reports_it_and_still_ends_the_pipeline(virtual_room_clock):
     # Arrange: publishing the bot's audio fails while 10 ms of speech waits for the EndFrame
     relay = FakeRelay()
     session = await open_session(relay)
@@ -4112,7 +4112,7 @@ async def test_a_picture_without_a_color_format_is_resized_and_written_as_rgb(co
     await session.close()
 
 
-async def test_media_whose_publishing_failed_is_reported_once_and_dropped_after_it():
+async def test_media_whose_publishing_failed_is_reported_once_and_dropped_after_it(virtual_room_clock):
     # Arrange: publishing the bot's media fails before it speaks and shows pictures; the output
     # writes a data track too
     relay = FakeRelay()
@@ -4184,7 +4184,7 @@ async def test_an_output_whose_media_publishing_failed_with_nothing_else_to_writ
     await session.close()
 
 
-async def test_speech_dropped_after_its_media_source_failed_is_not_passed_on_as_sent():
+async def test_speech_dropped_after_its_media_source_failed_is_not_passed_on_as_sent(virtual_room_clock):
     # Arrange: publishing the bot's audio fails before it speaks
     relay = FakeRelay()
     session = await open_session(relay)
