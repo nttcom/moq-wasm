@@ -168,6 +168,34 @@ test('close withdraws the namespace once, after the sources are removed', async 
   expect([withdrawalsDuringRemoval, environment.broadcast.withdrawals]).toEqual([0, 1])
 })
 
+test('close withdraws the namespace after every source closes, and rejects when one does not close', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  await broadcast.addSource('screen', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  const failure = new Error('the camera would not close')
+  const cameraRemoval = Promise.withResolvers<void>()
+  const screenRemoval = Promise.withResolvers<void>()
+  environment.broadcast.sources[0].removal = cameraRemoval.promise
+  environment.broadcast.sources[1].removal = screenRemoval.promise
+
+  // Act
+  const closing = broadcast.close()
+  await settle()
+  cameraRemoval.reject(failure)
+  await settle()
+  const withdrawalsWhileTheScreenCloses = environment.broadcast.withdrawals
+  screenRemoval.resolve()
+  const closingFailure = await closing.then(
+    () => undefined,
+    (error: unknown) => error
+  )
+
+  // Assert: the failure reaches the caller, after the screen closed and the namespace was withdrawn
+  expect(closingFailure).toBe(failure)
+  expect([withdrawalsWhileTheScreenCloses, environment.broadcast.withdrawals]).toEqual([0, 1])
+})
+
 test('createBroadcast offers each event timeline it is given, in order', async () => {
   // Act
   await createBroadcast(environment.session, ['room'], {

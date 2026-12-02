@@ -131,7 +131,8 @@ export interface LocalBroadcast {
   /// Ends the source's tracks with PUBLISH_DONE and stops the devices the SDK captured.
   removeSource(name: string): Promise<void>
   /// `removeSource` for every source, then withdraws the namespace with
-  /// PUBLISH_NAMESPACE_DONE. The session stays open.
+  /// PUBLISH_NAMESPACE_DONE. The session stays open. Rejects with a source's
+  /// failure once every source closed and the namespace is withdrawn.
   close(): Promise<void>
 }
 
@@ -293,8 +294,17 @@ class Broadcast implements LocalBroadcast {
     this.closed = true
     const sources = [...this.sources.values()]
     this.sources.clear()
-    await Promise.all(sources.map((source) => source.close()))
-    await this.broadcast.withdraw()
+    try {
+      // Every source closes before the namespace is withdrawn, even when one
+      // of them fails.
+      for (const result of await Promise.allSettled(sources.map((source) => source.close()))) {
+        if (result.status === 'rejected') {
+          throw result.reason
+        }
+      }
+    } finally {
+      await this.broadcast.withdraw()
+    }
   }
 
   private checkName(name: string, trackNames: string[]): void {
