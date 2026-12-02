@@ -4,7 +4,8 @@
 //
 // Part A, Request IDs of PUBLISH_NAMESPACE
 // (crates/moqt/src/modules/moqt/version/draft18.rs `send_request`,
-// `advertise_namespace`, `consume`; domains/publisher.rs `announce` and
+// `consume`; draft18/namespace_subscriptions.rs `advertise_namespace`;
+// domains/publisher.rs `announce` and
 // `send_publish_namespace`; domains/session_context.rs
 // `published_namespaces`, keyed by the logical Request ID):
 // - `announceSend(ns, local)`: `send_publish_namespace` under the Request
@@ -18,10 +19,11 @@
 //   in between).
 //
 // Part B, one SUBSCRIBE from `send_request` on (draft18.rs `send_request`,
-// `PendingResponse`, `RequestCancel(CallerState)`, `ReceivedResponse`,
-// `end_outgoing`, `take_outgoing`; draft18/request_streams.rs
-// `OutgoingRequestTask::read`, `FirstMessage`, `abandoned`, `peer_ended`;
-// domains/subscriber.rs `subscribe_ok` / `register_data_receiver` /
+// `take_outgoing`; draft18/sent_requests.rs `PendingResponse`,
+// `RequestCancel(CallerState)`, `ReceivedResponse`, `end_outgoing`;
+// draft18/request_streams/outgoing.rs `OutgoingRequestTask::read`,
+// `FirstMessage`, `abandoned`, `peer_ended`;
+// domains/subscriber/subscribe.rs `subscribe_ok` / `register_data_receiver` /
 // `accept`; domains/connection.rs `ObjectSinks`).
 // The request is written and `outgoing[id]` inserted before the first
 // action. Actions:

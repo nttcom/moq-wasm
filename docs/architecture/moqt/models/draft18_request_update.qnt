@@ -4,7 +4,7 @@
 // REQUEST_ERROR, in order on the stream).
 //
 // Outbound: this side sends REQUEST_UPDATEs and waits for their answers
-// (crates/moqt/src/modules/moqt/version/draft18.rs).
+// (crates/moqt/src/modules/moqt/version/draft18/request_updates.rs).
 // `OQueued` / `OPartial` are a live `QueuedUpdate` and `OWaiting` an
 // `UpdateAnswer` (crates/moqt/src/modules/moqt/version/update_answer.rs).
 // - `outStart`: `send_request_update` with the Request ID reservation held
@@ -38,9 +38,10 @@
 // which update an answer belongs to.
 //
 // Inbound: the peer sends REQUEST_UPDATEs on a stream this side serves
-// (crates/moqt/src/modules/moqt/version/draft18/request_streams.rs
-// `IncomingRequestTask::serve` / `OutgoingRequestTask::read`, `UpdateAnswers`
-// over `FuturesOrdered`; crates/moqt/src/modules/moqt/control_plane/handler/
+// (crates/moqt/src/modules/moqt/version/draft18/request_streams/:
+// `incoming.rs` `IncomingRequestTask::serve` / `outgoing.rs`
+// `OutgoingRequestTask::read`, `updates.rs` `UpdateAnswers` over
+// `FuturesOrdered`; crates/moqt/src/modules/moqt/control_plane/handler/
 // update_answer.rs `AnswerSlot`, `UpdateAnswerReceiver::within`).
 // - `inArrive`: the reader pushes the update's answer future.
 // - `inAppAnswer` / `inAppDrop`: `UpdateAnswerSlot::answer` under the slot
