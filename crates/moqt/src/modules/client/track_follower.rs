@@ -10,7 +10,7 @@ use crate::{
         client::{
             event_handler::{EventHandler, HandlerId},
             routes::Routes,
-            subscription::{Reading, ReceivedObject, Subscription},
+            subscription::{ReceivedObject, Subscription},
         },
         executor::{self, AbortOnDrop},
         moqt::domains::namespace_watchers::NamespaceEventReceiver,
@@ -239,7 +239,7 @@ impl Follow {
     }
 
     fn subscription(&self, subscription: crate::Subscription) -> Subscription {
-        Subscription::new(self.session.clone(), subscription, Reading::Unstarted)
+        Subscription::new(self.session.clone(), subscription, None)
     }
 }
 
