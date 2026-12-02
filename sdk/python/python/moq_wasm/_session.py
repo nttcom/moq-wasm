@@ -416,7 +416,6 @@ class Session:
                 rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
             ),
-            joining=True,
         )
 
     async def fetch(
@@ -454,7 +453,6 @@ class Session:
                 rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
             ),
-            joining=True,
         )
 
     async def _subscription(
@@ -462,15 +460,13 @@ class Session:
         namespace: list[str],
         name: str,
         request: Callable[[_native.Session], Awaitable[_native.Subscription]],
-        *,
-        joining: bool = False,
     ) -> Subscription:
         native = await self._acquire(
             _subscription_key(namespace, name),
             lambda: request(self._connected()),
             lambda subscription: subscription.close(),
         )
-        return Subscription(native, self, read_by="object" if joining else None)
+        return Subscription(native, self)
 
     async def watch_namespaces(self, prefix: list[str]) -> NamespaceWatch:
         """Raises `RequestError` when the relay refuses the SUBSCRIBE_NAMESPACE. Cancelled before
