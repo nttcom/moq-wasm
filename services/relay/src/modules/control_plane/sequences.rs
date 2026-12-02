@@ -68,22 +68,16 @@ pub(crate) async fn record_upstream_relay(
     }
 }
 
-pub(crate) async fn is_client_session(
-    session_id: SessionId,
-    forwarder: &ControlMessageForwarder,
-) -> bool {
-    forwarder
-        .repository
-        .lock()
-        .await
-        .is_client_session(session_id)
-}
-
 pub(crate) async fn session_peer(
     session_id: SessionId,
     forwarder: &ControlMessageForwarder,
 ) -> SessionPeer {
-    if is_client_session(session_id, forwarder).await {
+    if forwarder
+        .repository
+        .lock()
+        .await
+        .is_client_session(session_id)
+    {
         SessionPeer::Client
     } else {
         SessionPeer::Relay
