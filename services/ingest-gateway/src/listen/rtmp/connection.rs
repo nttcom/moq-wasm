@@ -1,10 +1,11 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use anyhow::{Context, Result};
 use rml_rtmp::sessions::{ServerSession, ServerSessionConfig, ServerSessionResult};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    time::timeout,
 };
 
 use super::{
@@ -13,6 +14,10 @@ use super::{
 };
 use crate::listen::ingest_publisher::IngestOptions;
 
+/// A publisher streams media without pause, so a handshake that takes longer
+/// than this, or a session silent this long, belongs to a dead client.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<()> {
     let listener = TcpListener::bind(&addr)
         .await
@@ -20,7 +25,13 @@ pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<(
     tracing::info!(%addr, "RTMP listener started");
 
     loop {
-        let (socket, peer) = listener.accept().await?;
+        let (socket, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                tracing::warn!(%error, "RTMP accept failed");
+                continue;
+            }
+        };
         let label = peer.to_string();
         let options = options.clone();
         tokio::spawn(async move {
@@ -38,7 +49,9 @@ async fn handle_connection(
 ) -> Result<()> {
     tracing::debug!(peer = %label, "RTMP handshake started");
     let mut buf = [0u8; 4096];
-    let leftover = perform_handshake(&mut socket, label).await?;
+    let leftover = timeout(IDLE_TIMEOUT, perform_handshake(&mut socket, label))
+        .await
+        .context("RTMP handshake timed out")??;
 
     let (mut session, initial_results) =
         ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
@@ -59,7 +72,9 @@ async fn handle_connection(
 
     tracing::info!(peer = %label, "RTMP session ready");
     loop {
-        let read = socket.read(&mut buf).await?;
+        let read = timeout(IDLE_TIMEOUT, socket.read(&mut buf))
+            .await
+            .context("RTMP client sent nothing within the idle timeout")??;
         if read == 0 {
             tracing::info!(peer = %label, "RTMP client closed");
             break;
@@ -97,4 +112,99 @@ async fn handle_results(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
+    use tokio::time::Instant;
+
+    use super::*;
+    use crate::token_renewal::TokenRenewal;
+
+    fn options() -> IngestOptions {
+        IngestOptions {
+            moqt: None,
+            token_renewal: TokenRenewal::new(None),
+            transcode: false,
+            stats: None,
+        }
+    }
+
+    async fn connected_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        (client, server)
+    }
+
+    async fn complete_client_handshake(client: &mut TcpStream) {
+        let mut handshake = Handshake::new(PeerType::Client);
+        let p0_and_p1 = handshake.generate_outbound_p0_and_p1().unwrap();
+        client.write_all(&p0_and_p1).await.unwrap();
+        let mut buf = [0u8; 4096];
+        loop {
+            let read = client.read(&mut buf).await.unwrap();
+            match handshake.process_bytes(&buf[..read]).unwrap() {
+                HandshakeProcessResult::InProgress { response_bytes } => {
+                    client.write_all(&response_bytes).await.unwrap();
+                }
+                HandshakeProcessResult::Completed { response_bytes, .. } => {
+                    client.write_all(&response_bytes).await.unwrap();
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Returns on EOF or a reset, whichever the closed server sends.
+    async fn read_until_closed(client: &mut TcpStream) {
+        let mut buf = [0u8; 4096];
+        while matches!(client.read(&mut buf).await, Ok(read) if read > 0) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_silent_before_the_handshake_is_dropped() {
+        // Arrange
+        let (mut client, server) = connected_pair().await;
+        let started = Instant::now();
+
+        // Act
+        let result = timeout(
+            IDLE_TIMEOUT * 2,
+            handle_connection(server, "test", &options()),
+        )
+        .await
+        .expect("the silent client is still connected");
+
+        // Assert
+        assert!(result.is_err());
+        assert!(started.elapsed() >= IDLE_TIMEOUT);
+        read_until_closed(&mut client).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_silent_after_the_handshake_is_dropped() {
+        // Arrange
+        let (mut client, server) = connected_pair().await;
+        let session = tokio::spawn(async move {
+            let started = Instant::now();
+            let result = handle_connection(server, "test", &options()).await;
+            (result, started.elapsed())
+        });
+        complete_client_handshake(&mut client).await;
+
+        // Act
+        let (result, elapsed) = timeout(IDLE_TIMEOUT * 2, session)
+            .await
+            .expect("the silent client is still connected")
+            .unwrap();
+
+        // Assert
+        assert!(result.is_err());
+        assert!(elapsed >= IDLE_TIMEOUT);
+        read_until_closed(&mut client).await;
+    }
 }
