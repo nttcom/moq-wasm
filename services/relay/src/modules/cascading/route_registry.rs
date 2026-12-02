@@ -54,6 +54,8 @@ pub(crate) trait RelayRouteRegistry: Send + Sync {
         &self,
         track_namespace_prefix: &str,
     ) -> anyhow::Result<()>;
+    /// The other relays whose clients subscribe to the namespace or a prefix
+    /// of it, or watch the namespace, each listed once.
     async fn find_namespace_subscribers(
         &self,
         track_namespace: &str,

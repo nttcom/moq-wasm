@@ -11,7 +11,7 @@ use crate::modules::{
         upstream_publisher_resolver::UpstreamPublisher,
     },
     domain::{session_id::SessionId, session_peer::SessionPeer},
-    namespace_registry::announcement::{Announcement, AnnouncementKind},
+    namespace_registry::announcement::AnnouncementKind,
     session::handler::publish_namespace::PublishNamespaceHandler,
 };
 
@@ -70,7 +70,8 @@ impl PublishNamespace {
                 vec![UpstreamPublisher::Session(session_id)],
                 ctx,
             );
-            self.notify_remote_subscribers(ctx, track_namespace).await;
+            super::announce_to_subscriber_relays(ctx, track_namespace, AnnouncementKind::ToRelay)
+                .await;
         } else {
             Self::join_tracks_wanting_publisher_relays(ctx, session_id, track_namespace).await;
         }
@@ -204,46 +205,6 @@ impl PublishNamespace {
             tracing::error!("failed to send `PUBLISH_NAMESPACE_ERROR`");
         }
         None
-    }
-
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.sequence.publish_namespace.notify_remote_subscribers",
-        skip_all,
-        fields(track_namespace = %track_namespace)
-    )]
-    async fn notify_remote_subscribers(&self, ctx: &RelayContext, track_namespace: &str) {
-        let routes = match ctx
-            .route_registry
-            .find_namespace_subscribers(track_namespace)
-            .await
-        {
-            Ok(routes) => routes,
-            Err(err) => {
-                tracing::warn!(
-                    error = ?err,
-                    track_namespace = %track_namespace,
-                    "failed to find remote namespace subscribers"
-                );
-                return;
-            }
-        };
-        for relay in routes {
-            let Some(session_id) =
-                super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
-            else {
-                continue;
-            };
-
-            let announcement = Announcement {
-                session_id,
-                track_namespace: track_namespace.to_string(),
-                kind: AnnouncementKind::ToRelay,
-            };
-            ctx.namespaces
-                .deliver(&ctx.forwarder.repository, announcement)
-                .await;
-        }
     }
 }
 

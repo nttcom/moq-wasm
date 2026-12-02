@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -166,44 +164,12 @@ impl PublishNamespaceDone {
                 return;
             }
         };
-
-        let relays = match ctx
-            .route_registry
-            .find_namespace_subscribers(track_namespace)
-            .await
-        {
-            Ok(relays) => relays,
-            Err(err) => {
-                tracing::warn!(
-                    error = ?err,
-                    track_namespace = %track_namespace,
-                    "failed to find remote namespace subscribers for PUBLISH_NAMESPACE_DONE"
-                );
-                return;
-            }
-        };
-
-        let mut notified_relay_ids = HashSet::new();
-        for relay in relays {
-            if !notified_relay_ids.insert(relay.relay_id.clone()) {
-                continue;
-            }
-
-            let Some(session_id) =
-                super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
-            else {
-                continue;
-            };
-
-            let withdrawal = Announcement {
-                session_id,
-                track_namespace: track_namespace.to_string(),
-                kind: AnnouncementKind::WithdrawnFromRelay,
-            };
-            ctx.namespaces
-                .deliver(&ctx.forwarder.repository, withdrawal)
-                .await;
-        }
+        super::announce_to_subscriber_relays(
+            ctx,
+            track_namespace,
+            AnnouncementKind::WithdrawnFromRelay,
+        )
+        .await;
     }
 }
 
