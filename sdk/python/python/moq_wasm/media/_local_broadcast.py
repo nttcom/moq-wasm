@@ -306,17 +306,8 @@ class LocalBroadcast:
         try:
             await self._leave()
         finally:
-            self._session._record_media_tracks(self._namespace, _media_retentions(self._registered_media_tracks()))
             self._session._release_tracks(self._namespace, {name: self for name in self._media_tracks})
             self._session._disown(self.namespace)
-
-    def _registered_media_tracks(self) -> set[str]:
-        if self._media_broadcast is None:
-            return set()
-        names = {CATALOG_TRACK_NAME}
-        for source in self._media_sources:
-            names.update(source._registered_track_names())
-        return names
 
     async def _leave(self) -> None:
         assert self._publishing is not None

@@ -54,7 +54,6 @@ class MediaSource:
         self._source: _native.MediaSource | None = None
         self._video_codec: str | None = None
         self._audio_config: tuple[str, int, int, bytes | None] | None = None
-        self._replaced_track_names: set[str] = set()
         self._renditions: list[Rendition] = []
         self._built = asyncio.Event()
         self._announced = asyncio.Event()
@@ -135,7 +134,6 @@ class MediaSource:
                 raise ValueError("AAC needs its AudioSpecificConfig")
             _native.check_audio_specific_config(description)
         self._publish(lambda source: source.configure_audio(codec, sample_rate, channels, description=description))
-        self._replaced_track_names.update(self._registered_track_names())
         self._audio_config = (codec, sample_rate, channels, description)
 
     def push_audio(
@@ -252,26 +250,6 @@ class MediaSource:
         if self.video == DEFAULT_VIDEO and self.audio not in (None, DEFAULT_AUDIO):
             implied.append(DEFAULT_AUDIO)
         return implied
-
-    def _registered_track_names(self) -> list[str]:
-        if not self._built.is_set():
-            return []
-        listed = list(self._replaced_track_names)
-        if self._video_codec is not None:
-            listed += self._with_cmaf(self.video)
-            if self.video == DEFAULT_VIDEO:
-                listed += [CHAT] if self.audio is None else [DEFAULT_AUDIO, CHAT]
-        if self._audio_config is not None and self.audio is not None:
-            aac = self._audio_config[0] != "opus"
-            listed += self._with_cmaf(self.audio) if aac else [self.audio]
-            if self.audio == DEFAULT_AUDIO:
-                listed.append(CHAT)
-        for rendition in self._renditions:
-            if rendition._video_codec is not None:
-                listed += self._with_cmaf(f"{self.video}_{rendition.name}")
-        if listed:
-            listed.append(f"{self.video}_timeline")
-        return listed
 
     def _with_cmaf(self, track: str) -> list[str]:
         return [track, f"{track}_cmaf"] if self._cmaf else [track]

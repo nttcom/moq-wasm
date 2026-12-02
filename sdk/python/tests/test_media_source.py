@@ -322,21 +322,22 @@ async def test_entering_a_broadcast_refuses_a_media_track_registered_in_datagram
     await session.close()
 
 
-async def test_the_cmaf_audio_of_an_aac_configuration_an_opus_one_replaced_keeps_its_retention_once_left():
-    # Arrange: a CMAF source whose AAC audio reached the native source, then was configured as Opus,
-    # which has no CMAF sibling, then was left
-    relay = FakeRelay()
-    session = await open_session(relay)
-    async with create_broadcast(session, BOT) as bot:
+async def test_the_cmaf_audio_of_an_aac_configuration_an_opus_one_replaced_keeps_its_retention_once_left(relay_url):
+    # Arrange: a CMAF source whose AAC audio went out, then was configured as Opus, which has no
+    # CMAF sibling, then was left
+    namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
+    publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    async with create_broadcast(publisher, namespace) as bot:
         media = bot.add_media_source(label="bot", cmaf=True)
         media.configure_audio("mp4a.40.2", 48000, 1, description=AAC_LC_48K_MONO)
         await within(bot.published())
+        media.push_audio(b"aac frame", 0)
         media.configure_audio("opus", 48000, 1)
 
     # Act / Assert: the native origin keeps the retention it registered the AAC's CMAF sibling with
-    with pytest.raises(ValueError, match="register it again with retention_seconds=60.0"):
-        await within(session.publish_track(BOT, "audio_cmaf", retention_seconds=0))
-    await session.close()
+    with pytest.raises(ValueError, match="audio_cmaf keeps its objects for 60 s"):
+        await within(publisher.publish_track(namespace, "audio_cmaf", retention_seconds=0))
+    await publisher.close()
 
 
 async def test_a_media_source_is_refused_a_track_the_session_registered_with_another_retention():
@@ -355,18 +356,23 @@ async def test_a_media_source_is_refused_a_track_the_session_registered_with_ano
 
 
 async def test_a_media_catalog_registered_again_with_another_retention_is_refused(relay_url):
-    # Arrange: a media broadcast whose catalog went out, then was left
+    # Arrange: a media broadcast whose catalog reached a subscriber, then was left
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
     async with create_broadcast(publisher, namespace) as bot:
         media = bot.add_media_source(label="bot")
         media.configure_audio("opus", 48000, 1)
         await within(bot.published())
+        catalogs = RemoteBroadcast(subscriber, namespace).catalogs()
+        await within(anext(catalogs))
+        await catalogs.aclose()
 
     # Act / Assert: the native origin keeps the newest catalog only, whatever a later writer asks
-    with pytest.raises(ValueError, match="register it again with retention_seconds=0.0"):
+    with pytest.raises(ValueError, match="catalog keeps its newest object only"):
         await within(publisher.publish_track(namespace, "catalog", retention_seconds=3600))
-    await publisher.close()
+    for session in (subscriber, publisher):
+        await session.close()
 
 
 async def test_a_rendition_declared_before_publishing_is_built_with_its_source():

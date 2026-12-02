@@ -655,12 +655,6 @@ class Session:
     async def _publish_track(self, writer: TrackWriter) -> _native.TrackWriter:
         native = self._connected()
         key = (writer._namespace, writer.name)
-        established = self._registrations.get(key)
-        if established is not None and established.retention_seconds != writer.retention_seconds:
-            raise ValueError(
-                f"track {writer.name} of {writer.namespace} keeps its objects for {established.retention_seconds} s: "
-                f"register it again with retention_seconds={established.retention_seconds}"
-            )
         registering = native.publish_track(
             list(writer.namespace),
             writer.name,
@@ -677,10 +671,6 @@ class Session:
             raise
         self._registrations[key] = registration
         return registered
-
-    def _record_media_tracks(self, namespace: tuple[str, ...], retentions: dict[str, float]) -> None:
-        for name, retention_seconds in retentions.items():
-            self._registrations.setdefault((namespace, name), _Registration(False, retention_seconds))
 
     def _refuse_other_registrations(self, namespace: tuple[str, ...], retentions: dict[str, float]) -> None:
         for name, retention_seconds in retentions.items():
