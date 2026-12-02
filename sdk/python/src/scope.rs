@@ -33,4 +33,11 @@ impl SessionScope {
     pub(crate) fn run<R>(self, f: impl FnOnce() -> R) -> R {
         in_scope(self.0, f)
     }
+
+    /// Runs `f` with the Python async runtime entered, so `f` may build objects
+    /// that spawn tasks, and in this scope, which the spawned tasks keep.
+    pub(crate) fn spawning<R>(self, f: impl FnOnce() -> R) -> R {
+        let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
+        self.run(f)
+    }
 }

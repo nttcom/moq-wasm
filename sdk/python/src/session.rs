@@ -283,9 +283,9 @@ impl Session {
     }
 
     fn media_broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
-        // The broadcast spawns its tasks, which need the runtime the module's futures run on.
-        let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
-        let broadcast = self.scope.run(|| Broadcast::new(&self.session, namespace));
+        let broadcast = self
+            .scope
+            .spawning(|| Broadcast::new(&self.session, namespace));
         MediaBroadcast::new(broadcast, self.scope)
     }
 
