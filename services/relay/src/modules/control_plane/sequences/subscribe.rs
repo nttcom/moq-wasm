@@ -456,8 +456,7 @@ impl Subscribe {
         } = ctx;
         let track_key = &entry.track_key;
         if requester == SessionPeer::Client {
-            upstream_publisher_resolver
-                .watched_namespace_routes
+            ctx.watched_namespace_routes
                 .watch(&track_key.track_namespace, &ctx.namespaces)
                 .await;
         }
