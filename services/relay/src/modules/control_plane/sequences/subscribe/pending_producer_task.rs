@@ -2,6 +2,7 @@ use moqt::{RequestErrorCode, object::ContentExists};
 use tokio::task::JoinHandle;
 use tracing::{Instrument, Span};
 
+use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
@@ -72,6 +73,9 @@ pub(crate) fn subscribe_initiated(
 /// feed and is unsubscribed. A SUBSCRIBE whose place the publisher's PUBLISH
 /// of the track took leaves its pending producer to that PUBLISH, which the
 /// publisher's worker handles (`InMemoryLocalPubSubDirectory::publish_handled`).
+/// The wait lasts at most `DEFAULT_RENDEZVOUS_TIMEOUT`, as only a publisher
+/// that keeps draft-18 §5.1 sends the PUBLISH its DUPLICATE_SUBSCRIPTION
+/// refusal promises.
 pub(crate) struct PendingProducerTask {
     _join_handle: JoinHandle<()>,
 }
@@ -82,8 +86,8 @@ enum Outcome {
     /// waiting for the track should hear about.
     Ended(Option<CreationFailure>),
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
-    /// (draft-18 §5.1), and the pending producer is left to that PUBLISH:
-    /// its handling, or the publisher's cleanup, ends it.
+    /// (draft-18 §5.1), and the pending producer was left to that PUBLISH:
+    /// its handling, or the publisher's cleanup, ended it or will.
     HandedToPublish,
 }
 
@@ -180,6 +184,19 @@ impl PendingProducerTask {
             .has_session(publisher_session_id);
         if publisher_left && ctx.directory.end_publish_wait(entry, publisher_session_id) {
             return Outcome::Ended(None);
+        }
+        tokio::time::sleep(DEFAULT_RENDEZVOUS_TIMEOUT).await;
+        if ctx.directory.end_publish_wait(entry, publisher_session_id) {
+            tracing::warn!(
+                publisher_session_id = %publisher_session_id,
+                track_namespace = %track_key.track_namespace,
+                track_name = %track_key.track_name,
+                "no PUBLISH took the place of the upstream SUBSCRIBE in time"
+            );
+            return Outcome::Ended(Some(
+                UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout.into())
+                    .failure(),
+            ));
         }
         Outcome::HandedToPublish
     }
@@ -322,13 +339,23 @@ impl PendingProducerTask {
     }
 }
 
-/// Whether moqt ended the upstream SUBSCRIBE because the publisher's
-/// PUBLISH of the track crossed it or holds the track on the connection
-/// (draft-18 §5.1). That PUBLISH reaches the publisher's worker.
+/// Whether the upstream SUBSCRIBE ended for the publisher's PUBLISH of the
+/// track (draft-18 §5.1): moqt withdrew it as the PUBLISH crossed it, or
+/// refused it unsent as the PUBLISH holds the track on the connection, or the
+/// publisher refused it with DUPLICATE_SUBSCRIPTION as its PUBLISH is
+/// Pending. That PUBLISH reaches the publisher's worker; after the refusal,
+/// only from a publisher that keeps §5.1.
 fn gives_way_to_publish(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<moqt::RequestFailure>(),
-        Some(moqt::RequestFailure::Withdrawn | moqt::RequestFailure::DuplicateSubscription)
+        Some(
+            moqt::RequestFailure::Withdrawn
+                | moqt::RequestFailure::DuplicateSubscription
+                | moqt::RequestFailure::Rejected {
+                    code: RequestErrorCode::DuplicateSubscription,
+                    ..
+                }
+        )
     )
 }
 
