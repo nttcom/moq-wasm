@@ -46,7 +46,8 @@ class NamespaceEvent:
 
 class NamespaceWatch(AsyncIterator[NamespaceEvent]):
     """The namespaces published and withdrawn under a prefix, until `close()` or the session
-    ends. One read at a time: a read while another waits raises RuntimeError."""
+    ends. A namespace that changed again before it was read is reported once, in its latest
+    state. One read at a time: a read while another waits raises RuntimeError."""
 
     def __init__(self, session: "Session", prefix: list[str], events: _native.NamespaceWatch):
         self.prefix = prefix
