@@ -11,7 +11,7 @@ use crate::{
             event_handler::{EventHandler, HandlerId},
             routes::Routes,
             session::GroupStartOptions,
-            subscription::{Reading, Subscription},
+            subscription::Subscription,
         },
         moqt::domains::track_reader::TrackReader,
     },
@@ -135,11 +135,7 @@ impl PublishRequest {
         self.handler.accept_data_receiver().await;
         let reader =
             TrackReader::fetching_current_group(self.session.subscriber(), subscription.clone());
-        Ok(Subscription::new(
-            self.session,
-            subscription,
-            Reading::Objects(reader),
-        ))
+        Ok(Subscription::new(self.session, subscription, Some(reader)))
     }
 
     /// PUBLISH_ERROR with UNINTERESTED.

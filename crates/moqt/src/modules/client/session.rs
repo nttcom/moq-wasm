@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscription as MoqtSubscription,
-    TerminationErrorCode, TokenKeeper, TransferredBytes, TransportClose,
+    TerminationErrorCode, TokenKeeper, TrackReader, TransferredBytes, TransportClose,
     fetch::FetchOption,
     modules::{
         client::{
@@ -16,7 +16,7 @@ use crate::{
             namespace_watch::NamespaceWatch,
             request_error::{FetchError, RequestError},
             routes::Routes,
-            subscription::{Reading, Subscription},
+            subscription::Subscription,
             track_follower::TrackFollower,
             track_watch::TrackWatch,
             track_writer::TrackWriter,
@@ -227,7 +227,7 @@ impl Session {
             .subscribe(namespace, track.to_string(), option)
             .await
             .map_err(RequestError::of(RequestKind::Subscribe))?;
-        Ok(self.subscription(subscription, Reading::Unstarted))
+        Ok(self.subscription(subscription, None))
     }
 
     /// Subscribes and reads the group the largest object is in from its
@@ -246,7 +246,7 @@ impl Session {
             .subscribe_current_group(namespace, track.to_string(), options.subscribe_option())
             .await
             .map_err(RequestError::of(RequestKind::Subscribe))?;
-        Ok(self.subscription(subscription, Reading::Objects(reader)))
+        Ok(self.subscription(subscription, Some(reader)))
     }
 
     /// Subscribe from group start (draft-18 §5.1.3.1): joins the current group via Joining `FETCH`,
@@ -271,11 +271,15 @@ impl Session {
             )
             .await
             .map_err(RequestError::of(RequestKind::Subscribe))?;
-        Ok(self.subscription(subscription, Reading::Objects(reader)))
+        Ok(self.subscription(subscription, Some(reader)))
     }
 
-    fn subscription(&self, subscription: MoqtSubscription, reading: Reading) -> Subscription {
-        Subscription::new(self.session.clone(), subscription, reading)
+    fn subscription(
+        &self,
+        subscription: MoqtSubscription,
+        reader: Option<TrackReader>,
+    ) -> Subscription {
+        Subscription::new(self.session.clone(), subscription, reader)
     }
 
     /// A Standalone FETCH (draft-14 §9.16.1). `end`'s object is the last
@@ -536,7 +540,10 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
     use bytes::Bytes;
+    use futures::FutureExt;
 
     use super::*;
     use crate::{
@@ -738,7 +745,7 @@ mod tests {
         assert!(missing.is_err());
 
         // Act
-        let subscription = client.subscription(subscription, Reading::Unstarted);
+        let subscription = client.subscription(subscription, None);
         let done = within(subscription.done()).await;
 
         // Assert
@@ -1056,6 +1063,56 @@ mod tests {
         assert_eq!(Some(group.group_id()), group_id);
         assert_eq!(object.payload, Bytes::from_static(b"catalog"));
         assert!(subscription.next().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_read_by_group_fails_at_once_while_a_read_by_object_waits() {
+        // Arrange: nothing is written, so the read by object waits
+        let (client, server) = connected_client_sessions("client-group-while-object-waits").await;
+        let _writer = server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let subscription = within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+            .await
+            .unwrap();
+        let mut waiting = pin!(subscription.next());
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        // Act
+        let by_group = subscription.next_group().now_or_never();
+
+        // Assert
+        assert_eq!(
+            by_group.map(|result| result
+                .map(|group| group.map(|group| group.group_id()))
+                .map_err(|error| error.to_string())),
+            Some(Err("the subscription is read by object".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_by_object_fails_at_once_while_a_read_by_group_waits() {
+        // Arrange: nothing is written, so the read by group waits
+        let (client, server) = connected_client_sessions("client-object-while-group-waits").await;
+        let _writer = server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let subscription = within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+            .await
+            .unwrap();
+        let mut waiting = pin!(subscription.next_group());
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        // Act
+        let by_object = subscription.next().now_or_never();
+
+        // Assert
+        assert_eq!(
+            by_object.map(|result| result.map_err(|error| error.to_string())),
+            Some(Err("the subscription is read by group".to_string()))
+        );
     }
 
     #[tokio::test]

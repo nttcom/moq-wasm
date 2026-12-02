@@ -1,4 +1,7 @@
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{Arc, OnceLock},
+};
 
 use anyhow::bail;
 use bytes::Bytes;
@@ -93,25 +96,33 @@ pub struct PublishDone {
 pub struct Subscription {
     session: Arc<Session>,
     subscription: MoqtSubscription,
-    reading: Mutex<Reading>,
+    /// Set by the first read, before it waits, so a read of the other unit
+    /// fails at once.
+    reading: OnceLock<Reading>,
 }
 
-pub(super) enum Reading {
-    Unstarted,
-    Objects(TrackReader),
-    Groups(DataReceiver),
+enum Reading {
+    Objects(Mutex<TrackReader>),
+    /// `None` until a `next_group` takes the track's data receiver.
+    Groups(Mutex<Option<DataReceiver>>),
 }
 
 impl Subscription {
+    /// A `reader` that yields fetched objects before the live ones makes the
+    /// subscription read by object only.
     pub(super) fn new(
         session: Arc<Session>,
         subscription: MoqtSubscription,
-        reading: Reading,
+        reader: Option<TrackReader>,
     ) -> Self {
+        let reading = match reader {
+            Some(reader) => OnceLock::from(Reading::Objects(Mutex::new(reader))),
+            None => OnceLock::new(),
+        };
         Self {
             session,
             subscription,
-            reading: Mutex::new(reading),
+            reading,
         }
     }
 
@@ -151,13 +162,15 @@ impl Subscription {
     /// Group status objects, each in its place among the objects of its
     /// subgroup.
     pub async fn next_event(&self) -> anyhow::Result<Option<SubscriptionEvent>> {
-        let mut reading = self.reading.lock().await;
-        if let Reading::Unstarted = *reading {
-            *reading = Reading::Objects(self.session.subscriber().track_reader(&self.subscription));
-        }
-        let Reading::Objects(reader) = &mut *reading else {
+        let reading = self.reading.get_or_init(|| {
+            Reading::Objects(Mutex::new(
+                self.session.subscriber().track_reader(&self.subscription),
+            ))
+        });
+        let Reading::Objects(reader) = reading else {
             bail!("the subscription is read by group");
         };
+        let mut reader = reader.lock().await;
         Ok(reader.next_event().await?.map(|event| match event {
             TrackEvent::Object(object) => SubscriptionEvent::Object(object.into()),
             TrackEvent::Reset { group_id, code } => SubscriptionEvent::Reset { group_id, code },
@@ -176,16 +189,22 @@ impl Subscription {
     /// Fails for a track delivered in datagrams, and once `next` read the
     /// subscription.
     pub async fn next_group(&self) -> anyhow::Result<Option<Group>> {
-        let mut reading = self.reading.lock().await;
-        if let Reading::Unstarted = *reading {
-            let mut subscriber = self.session.subscriber();
-            match subscriber.accept_data_receiver(&self.subscription).await {
-                Ok(receiver) => *reading = Reading::Groups(receiver),
-                Err(_) => return Ok(None),
-            }
-        }
-        let Reading::Groups(data) = &mut *reading else {
+        let reading = self
+            .reading
+            .get_or_init(|| Reading::Groups(Mutex::new(None)));
+        let Reading::Groups(data) = reading else {
             bail!("the subscription is read by object");
+        };
+        let mut data = data.lock().await;
+        let data = match &mut *data {
+            Some(data) => data,
+            unstarted => {
+                let mut subscriber = self.session.subscriber();
+                match subscriber.accept_data_receiver(&self.subscription).await {
+                    Ok(receiver) => unstarted.insert(receiver),
+                    Err(_) => return Ok(None),
+                }
+            }
         };
         let mut receiver = match data.next().await {
             Ok(TrackData::Subgroup(receiver)) => receiver,
