@@ -39,15 +39,10 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
     // The stream has keyframes only where the encoder put them, so its
     // tracks are sent and cached at the relay even while nobody subscribes.
     let source = broadcast.add_media_source(MediaSourceOptions {
+        audio: None,
         on_demand: false,
         ..MediaSourceOptions::new("Video")
     });
-    // The catalog lists an `audio` placeholder next to `video` until an audio
-    // configuration arrives; this publisher sends video only.
-    source
-        .remove_track(TrackKind::Audio)
-        .await
-        .context("failed to remove the audio track")?;
     let codec = codec.codec_family();
     source.configure_video(codec)?;
     let mut splitter = AnnexBSplitter::new(codec)?;

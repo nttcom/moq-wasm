@@ -139,6 +139,7 @@ async fn publish(
         .await?;
     let broadcast = builder.announce().await?;
     let camera = broadcast.add_media_source(MediaSourceOptions {
+        audio: None,
         video_framerate: Some(fps),
         ..MediaSourceOptions::new(file.display().to_string())
     });
@@ -164,7 +165,7 @@ async fn publish(
         result = pushing => result?,
         _ = tokio::signal::ctrl_c() => {}
     }
-    // PUBLISH_NAMESPACE_DONE before the session closes.
+    // Ends the tracks, the catalog and the namespace before the session closes.
     broadcast.close().await
 }
 

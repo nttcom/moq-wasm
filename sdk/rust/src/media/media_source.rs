@@ -16,8 +16,9 @@ pub struct MediaSourceOptions {
     /// The video track, `video` by default; its media timeline is
     /// `<video>_timeline`.
     pub video: String,
-    /// The audio track, `audio` by default.
-    pub audio: String,
+    /// The audio track, `audio` by default; `None` for a video-only source,
+    /// whose catalog lists no audio.
+    pub audio: Option<String>,
     /// The catalog's label of the video, and of the audio with ` audio`
     /// after it.
     pub label: String,
@@ -33,7 +34,7 @@ impl MediaSourceOptions {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             video: "video".into(),
-            audio: "audio".into(),
+            audio: Some("audio".into()),
             label: label.into(),
             video_bitrate: None,
             video_framerate: None,
@@ -57,7 +58,7 @@ impl MediaSource {
     pub(super) fn new(broadcast: &Broadcast, options: MediaSourceOptions) -> Self {
         let config = MediaSourceConfig {
             video: options.video,
-            audio: Some(options.audio),
+            audio: options.audio,
             label: options.label,
             video_bitrate: options.video_bitrate,
             video_framerate: options.video_framerate,
@@ -92,7 +93,7 @@ impl MediaSource {
     }
 
     /// `codec` is `opus`, or an AAC `mp4a.40.*` whose `description` is the
-    /// AudioSpecificConfig.
+    /// AudioSpecificConfig. Fails for a video-only source.
     pub fn configure_audio(
         &self,
         codec: &str,
@@ -338,6 +339,24 @@ mod tests {
         assert!(dropped.is_ok_and(|dropped| dropped.is_ok()));
         assert!(pushed.is_ok());
         assert!(taken_again.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_video_only_source_refuses_audio() {
+        // Arrange
+        let mut relay = TestRelay::spawn("media-source-video-only");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            audio: None,
+            ..MediaSourceOptions::new("camera")
+        });
+
+        // Act
+        let configured = source.configure_audio("opus", 48_000, 1, None);
+
+        // Assert
+        assert!(matches!(configured, Err(MediaSourceError::InvalidMedia(_))));
     }
 
     #[tokio::test]
