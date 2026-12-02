@@ -194,8 +194,7 @@ impl PendingProducerTask {
                 "no PUBLISH took the place of the upstream SUBSCRIBE in time"
             );
             return Outcome::Ended(Some(
-                UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout.into())
-                    .failure(),
+                UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout).failure(),
             ));
         }
         Outcome::HandedToPublish
@@ -345,17 +344,15 @@ impl PendingProducerTask {
 /// publisher refused it with DUPLICATE_SUBSCRIPTION as its PUBLISH is
 /// Pending. That PUBLISH reaches the publisher's worker; after the refusal,
 /// only from a publisher that keeps §5.1.
-fn gives_way_to_publish(error: &anyhow::Error) -> bool {
+fn gives_way_to_publish(error: &moqt::RequestFailure) -> bool {
     matches!(
-        error.downcast_ref::<moqt::RequestFailure>(),
-        Some(
-            moqt::RequestFailure::Withdrawn
-                | moqt::RequestFailure::DuplicateSubscription
-                | moqt::RequestFailure::Rejected {
-                    code: RequestErrorCode::DuplicateSubscription,
-                    ..
-                }
-        )
+        error,
+        moqt::RequestFailure::Withdrawn
+            | moqt::RequestFailure::DuplicateSubscription
+            | moqt::RequestFailure::Rejected {
+                code: RequestErrorCode::DuplicateSubscription,
+                ..
+            }
     )
 }
 

@@ -67,16 +67,16 @@ impl DownstreamPublish {
             .await;
         let downstream_subscription = match published {
             Ok(downstream_subscription) => downstream_subscription,
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<moqt::RequestFailure>(),
-                    Some(moqt::RequestFailure::PublishBlocked)
-                ) =>
-            {
+            Err(moqt::RequestFailure::PublishBlocked) => {
                 tracing::debug!("PUBLISH_BLOCKED went to the subscriber instead of the PUBLISH");
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            // moqt logs the PUBLISH_ERROR at INFO.
+            Err(error @ moqt::RequestFailure::Rejected { .. }) => {
+                tracing::debug!(%error, "forwarded PUBLISH rejected");
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
         };
         let request_id = downstream_subscription.request_id();
         let Some(forward) = downstream_subscription.publish_ok_forward() else {
@@ -365,8 +365,30 @@ mod tests {
     #[tokio::test]
     async fn publish_error_registers_nothing() {
         // Arrange
-        let ctx =
-            downstream_publish_context(published_table(), || anyhow::bail!("PUBLISH_ERROR")).await;
+        let ctx = downstream_publish_context(published_table(), || {
+            Err(moqt::RequestFailure::Rejected {
+                request_id: PUBLISH_REQUEST_ID,
+                code: moqt::RequestErrorCode::Unauthorized,
+                reason: "refused".to_string(),
+            })
+        })
+        .await;
+
+        // Act
+        let result = send_publish(&ctx).await;
+
+        // Assert: PUBLISH_ERROR answers the PUBLISH, so the sequence succeeds
+        assert!(result.is_ok(), "{result:?}");
+        assert!(ctx.table.downstream_subscription_states().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_publish_on_a_closed_session_fails_and_registers_nothing() {
+        // Arrange
+        let ctx = downstream_publish_context(published_table(), || {
+            Err(moqt::RequestFailure::SessionClosed(None))
+        })
+        .await;
 
         // Act
         let result = send_publish(&ctx).await;
@@ -376,14 +398,13 @@ mod tests {
         assert!(ctx.table.downstream_subscription_states().is_empty());
     }
 
-    fn blocked() -> anyhow::Result<bool> {
-        Err(anyhow::Error::new(moqt::RequestFailure::PublishBlocked))
-    }
-
     #[tokio::test]
     async fn a_publish_moqt_answers_with_publish_blocked_registers_nothing() {
         // Arrange
-        let ctx = downstream_publish_context(published_table(), blocked).await;
+        let ctx = downstream_publish_context(published_table(), || {
+            Err(moqt::RequestFailure::PublishBlocked)
+        })
+        .await;
 
         // Act
         let result = send_publish(&ctx).await;

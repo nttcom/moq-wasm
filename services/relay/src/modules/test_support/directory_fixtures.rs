@@ -319,7 +319,7 @@ impl DownstreamPublishContext {
 
 pub(crate) async fn downstream_publish_context(
     table: Arc<InMemoryLocalPubSubDirectory>,
-    answer_publish: impl Fn() -> anyhow::Result<bool> + Send + Sync + 'static,
+    answer_publish: impl Fn() -> Result<bool, moqt::RequestFailure> + Send + Sync + 'static,
 ) -> DownstreamPublishContext {
     downstream_publish_context_for(SessionPeer::Client, table, answer_publish).await
 }
@@ -328,7 +328,7 @@ pub(crate) async fn downstream_publish_context(
 pub(crate) async fn downstream_publish_context_for(
     peer: SessionPeer,
     table: Arc<InMemoryLocalPubSubDirectory>,
-    answer_publish: impl Fn() -> anyhow::Result<bool> + Send + Sync + 'static,
+    answer_publish: impl Fn() -> Result<bool, moqt::RequestFailure> + Send + Sync + 'static,
 ) -> DownstreamPublishContext {
     let (session, subscriber) = mock_session_answering_publish(answer_publish);
     downstream_publish_context_with_session(peer, table, session, subscriber)

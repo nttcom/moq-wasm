@@ -465,7 +465,7 @@ impl Publisher for Arc<PeerState> {
         content_exists: ContentExists,
         _track_properties: TrackProperties,
         forward: bool,
-    ) -> anyhow::Result<DownstreamSubscription> {
+    ) -> Result<DownstreamSubscription, moqt::RequestFailure> {
         let request_id = self.relay_request_id();
         let (answer_sender, answer_receiver) = oneshot::channel();
         self.log(Sent::Publish {
@@ -495,11 +495,13 @@ impl Publisher for Arc<PeerState> {
                     end: moqt::SubscriptionEnd::default(),
                 }),
             )),
-            Ok(PublishAnswer::Refuse) => anyhow::bail!("PUBLISH_ERROR"),
-            Ok(PublishAnswer::Blocked) => {
-                Err(anyhow::Error::new(moqt::RequestFailure::PublishBlocked))
-            }
-            Err(_) => anyhow::bail!("session closed"),
+            Ok(PublishAnswer::Refuse) => Err(moqt::RequestFailure::Rejected {
+                request_id,
+                code: RequestErrorCode::InternalError,
+                reason: "refused".to_string(),
+            }),
+            Ok(PublishAnswer::Blocked) => Err(moqt::RequestFailure::PublishBlocked),
+            Err(_) => Err(moqt::RequestFailure::SessionClosed(None)),
         }
     }
 
@@ -546,7 +548,7 @@ impl Subscriber for Arc<PeerState> {
         track_namespace: String,
         track_name: String,
         _option: moqt::subscribe::SubscribeOption,
-    ) -> anyhow::Result<UpstreamSubscription> {
+    ) -> Result<UpstreamSubscription, moqt::RequestFailure> {
         let request_id = self.relay_request_id();
         let (answer_sender, answer_receiver) = oneshot::channel();
         self.log(Sent::Subscribe {
@@ -575,27 +577,19 @@ impl Subscriber for Arc<PeerState> {
                     end: moqt::SubscriptionEnd::default(),
                 }),
             )),
-            Ok(SubscribeAnswer::Refuse) => {
-                Err(anyhow::Error::new(moqt::RequestFailure::Rejected {
-                    request_id,
-                    code: RequestErrorCode::TrackDoesNotExist,
-                    reason: "refused".to_string(),
-                }))
-            }
-            Ok(SubscribeAnswer::Withdrawn) => {
-                Err(anyhow::Error::new(moqt::RequestFailure::Withdrawn))
-            }
-            Ok(SubscribeAnswer::Duplicate) => Err(anyhow::Error::new(
-                moqt::RequestFailure::DuplicateSubscription,
-            )),
-            Ok(SubscribeAnswer::RefusedAsDuplicate) => {
-                Err(anyhow::Error::new(moqt::RequestFailure::Rejected {
-                    request_id,
-                    code: RequestErrorCode::DuplicateSubscription,
-                    reason: "duplicate subscription".to_string(),
-                }))
-            }
-            Err(_) => anyhow::bail!("session closed"),
+            Ok(SubscribeAnswer::Refuse) => Err(moqt::RequestFailure::Rejected {
+                request_id,
+                code: RequestErrorCode::TrackDoesNotExist,
+                reason: "refused".to_string(),
+            }),
+            Ok(SubscribeAnswer::Withdrawn) => Err(moqt::RequestFailure::Withdrawn),
+            Ok(SubscribeAnswer::Duplicate) => Err(moqt::RequestFailure::DuplicateSubscription),
+            Ok(SubscribeAnswer::RefusedAsDuplicate) => Err(moqt::RequestFailure::Rejected {
+                request_id,
+                code: RequestErrorCode::DuplicateSubscription,
+                reason: "duplicate subscription".to_string(),
+            }),
+            Err(_) => Err(moqt::RequestFailure::SessionClosed(None)),
         }
     }
 
@@ -644,7 +638,7 @@ impl Subscriber for Arc<PeerState> {
         _start_location: moqt::object::Location,
         _end_location: moqt::object::Location,
         _option: moqt::fetch::FetchOption,
-    ) -> anyhow::Result<moqt::fetch::FetchHandle> {
+    ) -> Result<moqt::fetch::FetchHandle, moqt::RequestFailure> {
         unimplemented!("a scripted peer sends no FETCH")
     }
 

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use moqt::RequestFailure;
 
 use crate::modules::session::{
     data_receiver::{fetch_receiver::UpstreamFetchReceiver, receiver::DataReceiver},
@@ -12,7 +13,7 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
         track_namespace: String,
         track_name: String,
         option: moqt::subscribe::SubscribeOption,
-    ) -> anyhow::Result<UpstreamSubscription>;
+    ) -> Result<UpstreamSubscription, RequestFailure>;
     async fn send_unsubscribe(&self, subscription: &UpstreamSubscription) -> anyhow::Result<()>;
     /// Sends NEW_GROUP_REQUEST (draft-18 §10.2.13) in a REQUEST_UPDATE of
     /// `subscription`. Returns false when the publisher's session cannot
@@ -48,7 +49,7 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> anyhow::Result<moqt::fetch::FetchHandle>;
+    ) -> Result<moqt::fetch::FetchHandle, RequestFailure>;
     async fn create_fetch_receiver(
         &mut self,
         handle: &moqt::fetch::FetchHandle,
@@ -69,7 +70,7 @@ impl Subscriber for moqt::Subscriber {
         track_namespace: String,
         track_name: String,
         option: moqt::subscribe::SubscribeOption,
-    ) -> anyhow::Result<UpstreamSubscription> {
+    ) -> Result<UpstreamSubscription, RequestFailure> {
         let moqt_sub = self.subscribe(track_namespace, track_name, option).await?;
         Ok(UpstreamSubscription::from(moqt_sub))
     }
@@ -151,16 +152,15 @@ impl Subscriber for moqt::Subscriber {
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> anyhow::Result<moqt::fetch::FetchHandle> {
-        Ok(self
-            .fetch(
-                track_namespace,
-                track_name,
-                start_location,
-                end_location,
-                option,
-            )
-            .await?)
+    ) -> Result<moqt::fetch::FetchHandle, RequestFailure> {
+        self.fetch(
+            track_namespace,
+            track_name,
+            start_location,
+            end_location,
+            option,
+        )
+        .await
     }
 
     #[tracing::instrument(

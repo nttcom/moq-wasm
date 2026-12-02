@@ -1,4 +1,3 @@
-use moqt::RequestFailure;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
@@ -32,22 +31,8 @@ impl DownstreamPublishTask {
                         subscriber_session_id = %subscriber_session_id,
                         track_namespace = %track_key.track_namespace,
                         track_name = %track_key.track_name,
-                        "forwarded PUBLISH accepted"
+                        "forwarded PUBLISH answered"
                     ),
-                    Err(error)
-                        if matches!(
-                            error.downcast_ref::<RequestFailure>(),
-                            Some(RequestFailure::Rejected { .. })
-                        ) =>
-                    {
-                        tracing::debug!(
-                            %error,
-                            subscriber_session_id = %subscriber_session_id,
-                            track_namespace = %track_key.track_namespace,
-                            track_name = %track_key.track_name,
-                            "forwarded PUBLISH rejected"
-                        )
-                    }
                     Err(error) => tracing::warn!(
                         %error,
                         subscriber_session_id = %subscriber_session_id,

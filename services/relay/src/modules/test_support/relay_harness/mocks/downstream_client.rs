@@ -294,7 +294,7 @@ impl Publisher for MockPublisher {
         _content_exists: moqt::object::ContentExists,
         _track_properties: moqt::TrackProperties,
         _forward: bool,
-    ) -> anyhow::Result<DownstreamSubscription> {
+    ) -> Result<DownstreamSubscription, moqt::RequestFailure> {
         unreachable!("not used by the egress path under test")
     }
 
