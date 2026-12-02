@@ -161,7 +161,7 @@ async fn deliver_reporting_unknown(
                     return;
                 }
                 Err(e) => {
-                    tracing::error!(?e, "failed to report an unknown fetch range");
+                    tracing::error!(error = ?e, "failed to report an unknown fetch range");
                     return;
                 }
             },
@@ -228,7 +228,7 @@ async fn load(
                 "cached object cannot be loaded; resetting fetch stream"
             );
             if let Err(e) = sender.reset(DataStreamResetCode::InternalError).await {
-                tracing::error!(?e, "failed to reset fetch stream");
+                tracing::error!(error = ?e, "failed to reset fetch stream");
             }
             None
         }

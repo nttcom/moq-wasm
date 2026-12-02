@@ -72,7 +72,7 @@ pub async fn run_rtp_output(reader: &mut BroadcastReader, output: &RtpOutput) ->
             tokio::fs::write(&output.sdp_path, description.to_string())
                 .await
                 .with_context(|| format!("write SDP {}", output.sdp_path.display()))?;
-            tracing::info!(path = %output.sdp_path.display(), "SDP written; the RTP output is playable");
+            tracing::info!(file_path = %output.sdp_path.display(), "SDP written; the RTP output is playable");
             sdp_written = true;
         }
     }

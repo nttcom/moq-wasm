@@ -224,8 +224,8 @@ impl Calls {
                     ?error,
                     call_id,
                     app_id = app.app_id,
-                    namespace_prefix,
-                    peer,
+                    track_namespace_prefix = namespace_prefix,
+                    track_namespace = peer,
                     "call webhook named no room of the app"
                 );
                 return reject(&dialog, StatusCode::ServerInternalError);

@@ -36,7 +36,7 @@ pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<(
         let options = options.clone();
         tokio::spawn(async move {
             if let Err(err) = handle_connection(socket, &label, &options).await {
-                tracing::warn!(peer = %label, ?err, "RTMP connection failed");
+                tracing::warn!(remote_address = %label, error = ?err, "RTMP connection failed");
             }
         });
     }
@@ -47,7 +47,7 @@ async fn handle_connection(
     label: &str,
     options: &IngestOptions,
 ) -> Result<()> {
-    tracing::debug!(peer = %label, "RTMP handshake started");
+    tracing::debug!(remote_address = %label, "RTMP handshake started");
     let mut buf = [0u8; 4096];
     let leftover = timeout(IDLE_TIMEOUT, perform_handshake(&mut socket, label))
         .await
@@ -70,13 +70,13 @@ async fn handle_connection(
         handle_results(&mut session, &mut socket, results, label, &mut state).await?;
     }
 
-    tracing::info!(peer = %label, "RTMP session ready");
+    tracing::info!(remote_address = %label, "RTMP session ready");
     loop {
         let read = timeout(IDLE_TIMEOUT, socket.read(&mut buf))
             .await
             .context("RTMP client sent nothing within the idle timeout")??;
         if read == 0 {
-            tracing::info!(peer = %label, "RTMP client closed");
+            tracing::info!(remote_address = %label, "RTMP client closed");
             break;
         }
 
@@ -106,7 +106,7 @@ async fn handle_results(
                 handle_event(session, &mut queue, event, label, state)?;
             }
             ServerSessionResult::UnhandleableMessageReceived(payload) => {
-                tracing::warn!(peer = %label, type_id = payload.type_id, size = payload.data.len(), "unhandled RTMP message");
+                tracing::warn!(remote_address = %label, type_id = payload.type_id, size = payload.data.len(), "unhandled RTMP message");
             }
         }
     }

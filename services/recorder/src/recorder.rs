@@ -175,14 +175,14 @@ pub(crate) async fn record_broadcast(
         return Ok(Vec::new());
     };
     tracing::info!(
-        video = selection.video.as_ref().map(|video| video.name.as_str()),
+        video_track_name = selection.video.as_ref().map(|video| video.name.as_str()),
         video_codec = ?selection.video.as_ref().map(|video| video.codec),
-        audio = selection.audio.as_ref().map(|audio| audio.name.as_str()),
+        audio_track_name = selection.audio.as_ref().map(|audio| audio.name.as_str()),
         "catalog resolved"
     );
     if selection.audio.is_none() && options.content == Content::Camera {
         tracing::info!(
-            track = options.audio_track.as_deref(),
+            audio_track_name = options.audio_track.as_deref(),
             "catalog lists no LOC audio track that can be decoded yet; recording video until one is listed"
         );
     }
@@ -244,7 +244,7 @@ pub(crate) async fn record_broadcast(
     let files = recording.finish().await?;
     for file in &files {
         tracing::info!(
-            path = %file.path.display(),
+            file_path = %file.path.display(),
             capture_origin_us = file.capture_origin.map(Timestamp::micros),
             "recorded file closed"
         );
@@ -428,7 +428,7 @@ async fn add_listed_video(
     };
     let track = relay::subscribe_group_start(session, namespace, &video.name).await?;
     recording.add_video(&video).await?;
-    tracing::info!(video = %video.name, "catalog lists the video track now; recording it");
+    tracing::info!(video_track_name = %video.name, "catalog lists the video track now; recording it");
     Ok(Some(track))
 }
 
@@ -444,7 +444,7 @@ async fn add_listed_audio(
     };
     let track = relay::subscribe(session, namespace, &audio.name).await?;
     recording.add_audio(&audio).await?;
-    tracing::info!(audio = %audio.name, "catalog lists the audio track now; recording it");
+    tracing::info!(audio_track_name = %audio.name, "catalog lists the audio track now; recording it");
     Ok(Some(track))
 }
 
@@ -462,7 +462,7 @@ fn fetched_object(
             None
         }
         Err(error) => {
-            tracing::warn!(%error, track, "FETCH of the cached part ended early");
+            tracing::warn!(%error, track_name = track, "FETCH of the cached part ended early");
             *fetch = None;
             None
         }
@@ -474,7 +474,7 @@ async fn open_cached(session: &Session, track: Option<&Track>) -> Option<FetchDa
     relay::fetch_cached(session, track)
         .await
         .inspect_err(|error| {
-            tracing::warn!(track = track.subscription.track_name(), %error, "cannot FETCH the cached part")
+            tracing::warn!(track_name = track.subscription.track_name(), %error, "cannot FETCH the cached part")
         })
         .ok()
         .flatten()

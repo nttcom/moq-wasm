@@ -513,7 +513,7 @@ impl Archive {
     async fn finish(mut self) -> Result<Option<object_store::path::Path>> {
         let key = if let Some(chunks) = self.chunks.take() {
             let key = chunks.finish().await?;
-            tracing::info!(key = %key, "archive manifest written");
+            tracing::info!(object_key = %key, "archive manifest written");
             Some(key)
         } else {
             None

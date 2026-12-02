@@ -105,16 +105,20 @@ Use only field names from this table; add new names here before using them:
 | `publisher_session_id` / `subscriber_session_id` | Both sessions of a track when both are involved |
 | `session_peer` | `client` or `relay` |
 | `app_id` | Application of the session's token |
+| `expires_at` | Unix time a token expires |
 | `client_id` | Browser page load ID sent with telemetry |
 | `request_id` | Draft Request ID (not `subscribe_id`) |
 | `message_type` | Control message type when not named in the message |
 | `track_namespace` / `track_name` | Track identifier (not `track_key` or `namespace`) |
+| `video_track_name` / `audio_track_name` | Video and audio track names of one source when both are logged |
 | `track_namespace_prefix` | `SUBSCRIBE_NAMESPACE` prefix |
 | `media_source` | Broadcast source in a browser, named by video track (`camera`, `screen`, …) |
 | `ready_state` | `MediaStreamTrack.readyState` (`live` or `ended`) |
 | `call_id` / `direction` / `call_end_reason` | SIP gateway call ID, `outbound`/`inbound`, and end reason (`hangup`, `timeout`, `limit`, `gateway`, or SIP status) |
 | `sip_call_id` / `sip_status` | SIP dialog Call-ID and response status |
 | `bot_id` / `bot_type` / `bot_state` | Bot ID, type (`recorder`, …), and reported state (`running`, `finished`, …) |
+| `recording_id` / `stop_reason` | Recorder recording ID and why it stopped (`SIGTERM`, `bot-dispatcher`, a limit) |
+| `file_path` / `object_key` | Local file path and object storage key |
 | `track_alias` | Track alias on the session |
 | `group_id` / `subgroup_id` / `object_id` | Object Group ID, Subgroup ID, and Object ID |
 | `forward` | Forward State set by a message or held by a subscription |
@@ -126,6 +130,11 @@ Use only field names from this table; add new names here before using them:
 | `outcome` | Request result (`ok`, `rejected`, `timeout`, `failed`) or service call result (`relay.vts.verify`: `verified`/`unauthorized`/`unavailable`; `vts.request`: `verified`/`malformed_token`/`unknown_app`/`invalid_signature`) |
 | `relay_hostname` | Relay host on every root span (carried on each stdout line) |
 | `url` / `fallback_url` | Connection URL and `wss://` fallback URL |
+| `retry_delay_ms` | Milliseconds before the next reconnect attempt |
+| `http_status` | HTTP response status from a service the process calls |
+| `encoding` | RTP encoding name of an RTSP or RTP stream (`H264`, `MPEG4-GENERIC`, …) |
+| `profile_token` / `profile_name` | ONVIF media profile token and name |
+| `soap_operation` / `ptz_command` | ONVIF SOAP operation and received PTZ command |
 | `transport` | Opened transport: `QUIC`, `WebTransport`, or `WebSocket` |
 | `remote_address` / `previous_remote_address` | Peer address (or SIP trunk TLS address) and the address replaced on migration |
 | `duration_ms` | Milliseconds from writing a request to receiving its response |

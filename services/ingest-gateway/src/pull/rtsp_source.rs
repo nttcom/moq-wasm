@@ -39,7 +39,7 @@ pub(crate) fn run(url: &str, event_sender: TokioSender<MediaEvent>) -> Result<()
             return;
         };
         if let Err(err) = attach_branch(&pipeline, pad, &event_sender) {
-            tracing::warn!("RTSP stream not attached: {err:#}");
+            tracing::warn!(error = format!("{err:#}"), "RTSP stream not attached");
         }
     });
     pipeline
@@ -71,7 +71,7 @@ fn attach_branch(
             ))
         }
         UNSUPPORTED_BRANCH => {
-            tracing::warn!("RTSP stream with encoding {encoding:?} is not bridged");
+            tracing::warn!(%encoding, "RTSP stream is not bridged");
             None
         }
         _ => {
@@ -98,7 +98,7 @@ fn attach_branch(
             .static_pad("sink")
             .context("RTSP branch has no sink pad")?,
     )?;
-    tracing::info!("RTSP stream bridged: encoding={encoding}");
+    tracing::info!(%encoding, "RTSP stream bridged");
     Ok(())
 }
 
@@ -131,7 +131,7 @@ fn appsink_callbacks(
                             .map_err(|_| gst::FlowError::Eos)?;
                     }
                 }
-                Err(err) => tracing::warn!("RTSP sample dropped: {err:#}"),
+                Err(err) => tracing::warn!(error = format!("{err:#}"), "RTSP sample dropped"),
             }
             Ok(gst::FlowSuccess::Ok)
         })

@@ -136,7 +136,7 @@ fn same_progress(a: &RoomRecord, b: &RoomRecord) -> bool {
 
 fn request_stop(status: &Mutex<RoomStatus>, stop_sender: &watch::Sender<bool>, by: &str) {
     if !*stop_sender.borrow() {
-        tracing::info!(by, "stopping the room recording");
+        tracing::info!(stop_reason = by, "stopping the room recording");
         stopping(status);
         let _ = stop_sender.send(true);
     }

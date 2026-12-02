@@ -311,7 +311,7 @@ impl TrackFile {
         let mut closed = None;
         if let Some(tail) = output.previous_file_tail {
             closed = Some(self.file.rotate(&tail).await?);
-            tracing::info!(path = %self.file.path().display(), "recording into a new file");
+            tracing::info!(file_path = %self.file.path().display(), "recording into a new file");
         }
         self.file.write(&output.data).await?;
         if output.group_complete {

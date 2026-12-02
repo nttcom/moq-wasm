@@ -55,7 +55,7 @@ impl RtmpState {
         };
         *counter += 1;
         if *counter == 1 || counter.is_multiple_of(1000) {
-            tracing::debug!(peer = %label, app = %app_name, tag_type = ?tag.tag_type, packets = *counter, "RTMP media packets received");
+            tracing::debug!(remote_address = %label, app = %app_name, tag_type = ?tag.tag_type, packets = *counter, "RTMP media packets received");
         }
         let request = StreamRequest::parse(app_name, stream_key);
         let namespace_path = request.namespace_path;
@@ -78,16 +78,16 @@ impl RtmpState {
         let events = match stream.demuxer.push_tag(&tag) {
             Ok(events) => events,
             Err(err) => {
-                tracing::warn!(peer = %label, ?err, "failed to parse RTMP media tag");
+                tracing::warn!(remote_address = %label, error = ?err, "failed to parse RTMP media tag");
                 return;
             }
         };
         for event in events {
             if let MediaEvent::VideoConfig(VideoConfig::Avc(record)) = &event {
-                tracing::info!(peer = %label, namespace = %namespace_path, codec = %record.codec_string(), "detected video codec");
+                tracing::info!(remote_address = %label, track_namespace = %namespace_path, codec = %record.codec_string(), "detected video codec");
             }
             if let Err(err) = stream.publisher.push(event) {
-                tracing::warn!(peer = %label, namespace = %namespace_path, ?err, "failed to publish RTMP media");
+                tracing::warn!(remote_address = %label, track_namespace = %namespace_path, error = ?err, "failed to publish RTMP media");
             }
         }
     }
@@ -105,7 +105,7 @@ pub fn handle_event(
             request_id,
             app_name,
         } => {
-            tracing::info!(peer = %label, app = %app_name, "RTMP connect requested");
+            tracing::info!(remote_address = %label, app = %app_name, "RTMP connect requested");
             queue.extend(session.accept_request(request_id)?);
         }
         ServerSessionEvent::PublishStreamRequested {
@@ -116,7 +116,7 @@ pub fn handle_event(
         } => {
             // The stream key may be a token, so only the namespace it names is logged.
             let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
-            tracing::info!(peer = %label, app = %app_name, namespace = %namespace_path, ?mode, "RTMP publish requested");
+            tracing::info!(remote_address = %label, app = %app_name, track_namespace = %namespace_path, ?mode, "RTMP publish requested");
             queue.extend(session.accept_request(request_id)?);
         }
         ServerSessionEvent::PublishStreamFinished {
@@ -124,7 +124,7 @@ pub fn handle_event(
             stream_key,
         } => {
             let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
-            tracing::info!(peer = %label, namespace = %namespace_path, "RTMP publish finished");
+            tracing::info!(remote_address = %label, track_namespace = %namespace_path, "RTMP publish finished");
             state.streams.remove(&namespace_path);
         }
         ServerSessionEvent::StreamMetadataChanged {
@@ -132,7 +132,7 @@ pub fn handle_event(
             stream_key: _,
             metadata: _,
         } => {
-            tracing::debug!(peer = %label, app = %app_name, "RTMP metadata updated");
+            tracing::debug!(remote_address = %label, app = %app_name, "RTMP metadata updated");
         }
         ServerSessionEvent::AudioDataReceived {
             app_name,
@@ -168,7 +168,7 @@ pub fn handle_event(
             )?);
         }
         other => {
-            tracing::debug!(peer = %label, event = ?other, "unhandled RTMP event");
+            tracing::debug!(remote_address = %label, event = ?other, "unhandled RTMP event");
         }
     }
 

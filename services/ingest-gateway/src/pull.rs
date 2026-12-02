@@ -141,8 +141,8 @@ async fn publish_profiles(
         .collect();
     broadcast.declare_tracks(&track_names).await?;
     tracing::info!(
-        "Waiting for the first subscriber of {}",
-        broadcast.namespace().join("/")
+        track_namespace = %broadcast.namespace().join("/"),
+        "waiting for the first subscriber"
     );
     broadcast.wait_for_subscriber().await?;
 
@@ -156,7 +156,7 @@ async fn publish_profiles(
     }
     while let Some(result) = profiles.join_next().await {
         if let Err(err) = result.context("profile task").and_then(|ended| ended) {
-            tracing::warn!("Profile ended: {err:#}");
+            tracing::warn!(error = format!("{err:#}"), "profile ended");
         }
     }
     bail!("every profile has ended")
@@ -172,22 +172,26 @@ async fn publish_profile(
     let mut retry_delay = RTSP_RETRY_MIN_DELAY;
     loop {
         tracing::info!(
-            "Starting RTSP for {}: {}",
-            source.tracks.video,
-            redact_rtsp_url(&source.rtsp_url)
+            track_name = %source.tracks.video,
+            url = %redact_rtsp_url(&source.rtsp_url),
+            "starting RTSP"
         );
         let started = Instant::now();
         match play_rtsp(&broadcast, &source, &mut dump_keyframe).await? {
-            Ok(()) => tracing::warn!("RTSP for {} ended", source.tracks.video),
-            Err(err) => tracing::warn!("RTSP for {} failed: {err:#}", source.tracks.video),
+            Ok(()) => tracing::warn!(track_name = %source.tracks.video, "RTSP ended"),
+            Err(err) => tracing::warn!(
+                track_name = %source.tracks.video,
+                error = format!("{err:#}"),
+                "RTSP failed"
+            ),
         }
         if started.elapsed() >= RTSP_RETRY_MAX_DELAY {
             retry_delay = RTSP_RETRY_MIN_DELAY;
         }
         tracing::info!(
-            "Reconnecting RTSP for {} in {:?}",
-            source.tracks.video,
-            retry_delay
+            track_name = %source.tracks.video,
+            retry_delay_ms = retry_delay.as_millis() as u64,
+            "reconnecting RTSP"
         );
         tokio::time::sleep(retry_delay).await;
         retry_delay = (retry_delay * 2).min(RTSP_RETRY_MAX_DELAY);
@@ -221,8 +225,8 @@ async fn play_rtsp(
             std::fs::write(path, &sample.data)
                 .with_context(|| format!("write keyframe payload to {}", path.display()))?;
             tracing::info!(
-                "RTSP keyframe payload dumped for ffprobe: {}",
-                path.display()
+                file_path = %path.display(),
+                "RTSP keyframe payload dumped for ffprobe"
             );
             *dump_keyframe = None;
         }
@@ -255,12 +259,12 @@ async fn camera_sources(args: &Args, camera: &onvif::Target) -> Result<Vec<Profi
         .map(|(index, profile)| {
             let tracks = profile_tracks(args, index + 1, &profile.label);
             tracing::info!(
-                "MoQ media tracks mapped: video_track={} audio_track={} profile_token={} name={} rtsp={}",
-                tracks.video,
-                tracks.audio,
-                profile.token,
-                profile.label,
-                redact_rtsp_url(&profile.rtsp_url)
+                profile_token = %profile.token,
+                profile_name = %profile.label,
+                video_track_name = %tracks.video,
+                audio_track_name = %tracks.audio,
+                url = %redact_rtsp_url(&profile.rtsp_url),
+                "MoQ media tracks mapped"
             );
             ProfileSource {
                 tracks,

@@ -29,7 +29,7 @@ pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
     let work_dir = args.work_dir.join(&args.id);
     let result = composite(&store, &args.id, &work_dir).await;
     if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await {
-        tracing::warn!(path = %work_dir.display(), %error, "cannot remove the work directory");
+        tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
     }
     let state = match &result {
         Ok(()) => CompositeState::Done,
@@ -64,7 +64,7 @@ async fn composite(store: &RecordingStore, id: &str, work_dir: &LocalPath) -> Re
         });
     }
     let output = work_dir.join(COMPOSITE_FILE_NAME);
-    tracing::info!(id, "compositing the room");
+    tracing::info!(recording_id = id, "compositing the room");
     composite_room(&members, &output).await?;
     let task = UploadTask::run(store.object_store());
     task.queue().upload(Upload {
@@ -75,7 +75,7 @@ async fn composite(store: &RecordingStore, id: &str, work_dir: &LocalPath) -> Re
         task.finish().await.is_empty(),
         "cannot upload the composite"
     );
-    tracing::info!(id, "room composited");
+    tracing::info!(recording_id = id, "room composited");
     Ok(())
 }
 
@@ -97,7 +97,7 @@ async fn download_all(
                 capture_origin: Some(capture_origin),
             }),
             Err(error) => {
-                tracing::warn!(%key, error = format!("{error:#}"), "leaving out a file that cannot be read");
+                tracing::warn!(object_key = %key, error = format!("{error:#}"), "leaving out a file that cannot be read");
             }
         }
     }

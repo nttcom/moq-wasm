@@ -88,7 +88,7 @@ async fn verify(body: Incoming, secrets: &Secrets) -> JsonResponse {
         }
         Err(reason) => {
             span.record("outcome", reason.as_str());
-            tracing::info!(reason = reason.as_str(), "verify rejected");
+            tracing::info!(outcome = reason.as_str(), "verify rejected");
             error_response(StatusCode::UNAUTHORIZED, reason.as_str())
         }
     }

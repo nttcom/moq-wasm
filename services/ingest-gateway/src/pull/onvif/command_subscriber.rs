@@ -39,7 +39,7 @@ impl CommandSubscriber {
                 if let FollowEvent::Object(object) = event
                     && let Err(err) = handle_command_payload(&object.payload, &command_sender)
                 {
-                    tracing::warn!("command payload error: {err}");
+                    tracing::warn!(error = %err, "PTZ command payload rejected");
                 }
             }
             bail!("command session ended")
@@ -61,7 +61,7 @@ impl Drop for CommandSubscriber {
 
 fn handle_command_payload(payload: &[u8], command_sender: &Sender<Command>) -> Result<()> {
     let command: Command = serde_json::from_slice(payload).context("parse command json")?;
-    tracing::info!("PTZ command received: {command:?}");
+    tracing::info!(ptz_command = ?command, "PTZ command received");
     let _ = command_sender.send(command);
     Ok(())
 }

@@ -23,7 +23,7 @@ impl RenditionFanout {
         let namespace_path = broadcast.namespace().join("/");
         let renditions = ladder_for(source.width, source.height);
         if renditions.is_empty() {
-            tracing::info!(namespace = %namespace_path, width = source.width, height = source.height, "source too small for lower renditions");
+            tracing::info!(track_namespace = %namespace_path, width = source.width, height = source.height, "source too small for lower renditions");
             return None;
         }
         let (sample_sender, sample_receiver) = mpsc::channel::<VideoSample>(SAMPLE_QUEUE_CAPACITY);
@@ -56,12 +56,12 @@ impl RenditionFanout {
             {
                 Ok(built) => built,
                 Err(err) => {
-                    tracing::error!(namespace = %namespace_path, ?err, "failed to start the transcoder");
+                    tracing::error!(track_namespace = %namespace_path, error = ?err, "failed to start the transcoder");
                     return;
                 }
             };
             tracing::info!(
-                namespace = %namespace_path,
+                track_namespace = %namespace_path,
                 renditions = ?renditions.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
                 "transcoding renditions started"
             );
@@ -87,12 +87,12 @@ fn feed(input: TranscodeInput, mut sample_receiver: mpsc::Receiver<VideoSample>)
         while let Some(sample) = sample_receiver.blocking_recv() {
             tracing::trace!(pts = sample.pts.micros(), "feeding transcoder");
             if let Err(err) = input.push(&sample) {
-                tracing::warn!(?err, "failed to feed the transcoder");
+                tracing::warn!(error = ?err, "failed to feed the transcoder");
                 break;
             }
         }
         if let Err(err) = input.finish() {
-            tracing::warn!(?err, "failed to finish the transcoder");
+            tracing::warn!(error = ?err, "failed to finish the transcoder");
         }
     })
 }
@@ -107,14 +107,14 @@ async fn publish(
         let output = match output {
             Ok(output) => output,
             Err(err) => {
-                tracing::error!(namespace = %namespace_path, ?err, "transcoder failed");
+                tracing::error!(track_namespace = %namespace_path, error = ?err, "transcoder failed");
                 break;
             }
         };
         let rendition = &renditions[output.rendition];
         let track = &mut tracks[output.rendition];
         if let Err(err) = track.push(output.event).await {
-            tracing::warn!(namespace = %namespace_path, rendition = %rendition.name, ?err, "failed to publish rendition");
+            tracing::warn!(track_namespace = %namespace_path, rendition = %rendition.name, error = ?err, "failed to publish rendition");
         }
     }
 }
