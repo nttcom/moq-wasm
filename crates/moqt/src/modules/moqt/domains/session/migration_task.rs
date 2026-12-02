@@ -25,7 +25,7 @@ use crate::{
                 session_context::{CarriedSubscription, PublishSubscriptionTarget, SessionContext},
                 session_creator::{ClientEndpoint, SetupRejected},
                 session_events::{self, SessionEventReceiver},
-                subscriber::{send_subscribe, send_subscribe_namespace},
+                subscriber::{namespace::send_subscribe_namespace, subscribe::send_subscribe},
             },
             runtime::tasks::connection_tasks::ConnectionTasks,
             version::{ControlReceiver, Notification, OutgoingRequest},
