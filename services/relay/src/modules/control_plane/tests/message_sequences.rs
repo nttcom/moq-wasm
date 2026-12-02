@@ -26,6 +26,7 @@ use moqt::{RequestErrorCode, namespace::NamespaceInterest};
 use proptest::{collection::vec, prelude::*, sample::Index};
 
 use crate::modules::{
+    auth::verified_token::VerifiedToken,
     domain::{
         session_id::SessionId,
         track_key::{TrackKey, namespace_has_prefix, namespace_prefixes_overlap},
@@ -449,6 +450,23 @@ impl Harness {
             Operation::Publish { slot, track } => {
                 if self.slots[slot].idle() && !self.slots[slot].publishes(track) {
                     let slot = &mut self.slots[slot];
+                    // The PUBLISH crosses the relay's unanswered SUBSCRIBEs of
+                    // the track, which moqt withdraws (draft-18 §5.1).
+                    let crossed: Vec<_> = slot
+                        .upstreams
+                        .iter()
+                        .filter(|(request_id, upstream)| {
+                            *request_id % 2 == 1
+                                && upstream.track == track
+                                && upstream.state == State::Pending
+                        })
+                        .map(|(request_id, _)| *request_id)
+                        .collect();
+                    for request_id in crossed {
+                        slot.upstreams.remove(&request_id);
+                        slot.peer
+                            .answer_subscribe(request_id, SubscribeAnswer::Withdrawn);
+                    }
                     let request_id = slot.peer.publish(&track_key(track));
                     slot.upstreams
                         .insert(request_id, Subscription::pending(track));
@@ -1289,6 +1307,20 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_r
     });
 }
 
+/// A relay whose SUBSCRIBE of `room/video` to `publisher` a subscriber's
+/// SUBSCRIBE of it waits for; returns the subscriber's Request ID and the
+/// relay's.
+async fn subscribe_through_publisher(
+    publisher: &ScriptedPeer,
+    subscriber: &ScriptedPeer,
+) -> (u64, u64) {
+    publisher.publish_namespace("room");
+    settle().await.unwrap();
+    let request_id = subscriber.subscribe(&TrackKey::new("room", "video"));
+    settle().await.unwrap();
+    (request_id, publisher.pending_subscribes()[0])
+}
+
 #[test]
 fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_waiting_for_it() {
     for (case, answer) in [
@@ -1296,23 +1328,19 @@ fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_w
         ("refused unsent", SubscribeAnswer::Duplicate),
     ] {
         runtime().block_on(async {
-            // Arrange: the relay asks the namespace's publisher for the track a subscriber wants
+            // Arrange
             let relay = Relay::start();
             let publisher = relay.connect(1).await;
             let subscriber = relay.connect(2).await;
-            let track_key = TrackKey::new("room", "video");
-            publisher.publish_namespace("room");
-            settle().await.unwrap();
-            let request_id = subscriber.subscribe(&track_key);
-            settle().await.unwrap();
-            let upstream_subscribe = publisher.pending_subscribes()[0];
+            let (request_id, upstream_subscribe) =
+                subscribe_through_publisher(&publisher, &subscriber).await;
 
             // Act: moqt ends the SUBSCRIBE for the publisher's PUBLISH of
             // the track (draft-18 §5.1), and the relay handles that end
             // before the PUBLISH
             publisher.answer_subscribe(upstream_subscribe, answer);
             settle().await.unwrap();
-            let publish = publisher.publish(&track_key);
+            let publish = publisher.publish(&TrackKey::new("room", "video"));
             settle().await.unwrap();
 
             // Assert: the PUBLISH serves the subscriber
@@ -1329,6 +1357,124 @@ fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_w
             );
         });
     }
+}
+
+#[test]
+fn a_subscriber_served_by_the_publish_that_took_the_relay_s_subscribe_is_told_when_it_ends() {
+    runtime().block_on(async {
+        // Arrange: the PUBLISH that took the place of the withdrawn SUBSCRIBE serves the subscriber
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        let (request_id, upstream_subscribe) =
+            subscribe_through_publisher(&publisher, &subscriber).await;
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
+        settle().await.unwrap();
+        let publish = publisher.publish(&TrackKey::new("room", "video"));
+        settle().await.unwrap();
+
+        // Act
+        publisher.publish_done(publish);
+        settle().await.unwrap();
+
+        // Assert: nothing else is awaited to serve the track
+        assert_eq!(
+            subscriber.sent(),
+            vec![
+                Sent::SubscribeOk { request_id },
+                Sent::PublishDone { request_id },
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_subscriber_is_refused_once_the_publish_that_took_the_relay_s_subscribe_is_refused() {
+    for withdrawal_first in [true, false] {
+        runtime().block_on(async {
+            // Arrange: the publisher may no longer publish
+            let relay = Relay::start();
+            let publisher = relay.connect(1).await;
+            let subscriber = relay.connect(2).await;
+            let (request_id, upstream_subscribe) =
+                subscribe_through_publisher(&publisher, &subscriber).await;
+            relay.workers.repo.lock().await.replace_verified_token(
+                1,
+                VerifiedToken {
+                    publish: None,
+                    ..VerifiedToken::full_access()
+                },
+            );
+
+            // Act: moqt withdraws the SUBSCRIBE for the publisher's PUBLISH
+            // of the track, and the relay handles the withdrawal before or
+            // after it refuses the PUBLISH
+            if withdrawal_first {
+                publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
+                settle().await.unwrap();
+            }
+            let publish = publisher.publish(&TrackKey::new("room", "video"));
+            settle().await.unwrap();
+            if !withdrawal_first {
+                publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
+                settle().await.unwrap();
+            }
+
+            // Assert: no publisher is left for the subscriber
+            assert_eq!(
+                publisher.sent(),
+                vec![
+                    Sent::PublishNamespaceOk {
+                        request_id: 0,
+                        track_namespace: "room".to_string(),
+                    },
+                    Sent::Subscribe {
+                        request_id: upstream_subscribe,
+                        track_key: TrackKey::new("room", "video"),
+                    },
+                    Sent::PublishError {
+                        request_id: publish
+                    },
+                ],
+                "withdrawal first: {withdrawal_first}"
+            );
+            assert_eq!(
+                subscriber.sent(),
+                vec![Sent::SubscribeError {
+                    request_id,
+                    code: RequestErrorCode::TrackDoesNotExist,
+                }],
+                "withdrawal first: {withdrawal_first}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_subscriber_is_refused_once_the_publisher_whose_publish_took_the_relay_s_subscribe_leaves() {
+    runtime().block_on(async {
+        // Arrange: moqt withdrew the SUBSCRIBE for the publisher's PUBLISH of the track
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        let (request_id, upstream_subscribe) =
+            subscribe_through_publisher(&publisher, &subscriber).await;
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
+        settle().await.unwrap();
+
+        // Act: the session closes before the relay handles the PUBLISH
+        publisher.disconnect();
+        settle().await.unwrap();
+
+        // Assert
+        assert_eq!(
+            subscriber.sent(),
+            vec![Sent::SubscribeError {
+                request_id,
+                code: RequestErrorCode::TrackDoesNotExist,
+            }]
+        );
+    });
 }
 
 #[test]

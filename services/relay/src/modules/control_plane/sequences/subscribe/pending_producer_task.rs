@@ -79,9 +79,22 @@ pub(crate) fn subscribe_initiated(
 /// takes is unsubscribed. A refusal as malformed latches the track
 /// (draft-18 §2.4.2): its creation fails with MALFORMED_TRACK, every
 /// producer is released, and a publisher answering later finds no track to
-/// feed and is unsubscribed.
+/// feed and is unsubscribed. A SUBSCRIBE whose place the publisher's PUBLISH
+/// of the track took leaves its pending producer to that PUBLISH, which the
+/// publisher's worker handles (`InMemoryLocalPubSubDirectory::publish_handled`).
 pub(crate) struct PendingProducerTask {
     _join_handle: JoinHandle<()>,
+}
+
+/// What came of one upstream SUBSCRIBE.
+enum Outcome {
+    /// Its pending producer ends; `Some` carries a failure a subscriber
+    /// waiting for the track should hear about.
+    Ended(Option<CreationFailure>),
+    /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
+    /// (draft-18 §5.1), and the pending producer is left to that PUBLISH:
+    /// its handling, or the publisher's cleanup, ends it.
+    HandedToPublish,
 }
 
 impl PendingProducerTask {
@@ -95,14 +108,17 @@ impl PendingProducerTask {
         let join_handle = tokio::spawn(
             async move {
                 let track_key = &entry.track_key;
-                let failure = Self::subscribe_once(
+                let Outcome::Ended(failure) = Self::subscribe_once(
                     &deps,
                     &entry,
                     subscriber_session_id,
                     &publisher,
                     new_group_request,
                 )
-                .await;
+                .await
+                else {
+                    return;
+                };
                 let malformed = failure
                     .as_ref()
                     .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack);
@@ -127,21 +143,19 @@ impl PendingProducerTask {
         }
     }
 
-    /// `Some` when no producer came of this SUBSCRIBE because of a failure
-    /// a subscriber waiting for the track should hear about.
     async fn subscribe_once(
         deps: &PendingProducerDeps,
         entry: &TrackEntry,
         subscriber_session_id: SessionId,
         publisher: &UpstreamPublisher,
         new_group_request: Option<u64>,
-    ) -> Option<CreationFailure> {
+    ) -> Outcome {
         let track_key = &entry.track_key;
         let Some(publisher_session_id) = deps.resolver.session_of(publisher).await else {
-            return Some(CreationFailure {
+            return Outcome::Ended(Some(CreationFailure {
                 code: RequestErrorCode::InternalError,
                 reason: "no upstream publisher could be reached".to_string(),
-            });
+            }));
         };
         if !deps
             .table
@@ -153,9 +167,9 @@ impl PendingProducerTask {
                 track_name = %track_key.track_name,
                 "upstream SUBSCRIBE skipped: the track is gone or the publisher is already subscribed"
             );
-            return None;
+            return Outcome::Ended(None);
         }
-        let failure = Self::answer(
+        let outcome = Self::answer(
             deps,
             entry,
             subscriber_session_id,
@@ -163,9 +177,26 @@ impl PendingProducerTask {
             new_group_request,
         )
         .await;
-        deps.table
-            .end_upstream_subscribe(entry, publisher_session_id);
-        failure
+        if let Outcome::Ended(_) = outcome {
+            deps.table
+                .end_upstream_subscribe(entry, publisher_session_id);
+            return outcome;
+        }
+        if !deps.table.take_by_publish(entry, publisher_session_id) {
+            return Outcome::Ended(None);
+        }
+        // A session leaves the repository before its cleanup ends the waits
+        // for its PUBLISHes, so either the cleanup or this check ends this one.
+        let publisher_left = !deps
+            .forwarder
+            .repository
+            .lock()
+            .await
+            .has_session(publisher_session_id);
+        if publisher_left && deps.table.end_publish_wait(entry, publisher_session_id) {
+            return Outcome::Ended(None);
+        }
+        Outcome::HandedToPublish
     }
 
     async fn answer(
@@ -174,7 +205,7 @@ impl PendingProducerTask {
         subscriber_session_id: SessionId,
         publisher_session_id: SessionId,
         new_group_request: Option<u64>,
-    ) -> Option<CreationFailure> {
+    ) -> Outcome {
         let track_key = &entry.track_key;
         let publisher_peer = session_peer(publisher_session_id, &deps.forwarder).await;
         let subscription = match deps
@@ -188,6 +219,16 @@ impl PendingProducerTask {
             .await
         {
             Ok(subscription) => subscription,
+            Err(error) if gives_way_to_publish(&error) => {
+                tracing::debug!(
+                    %error,
+                    publisher_session_id = %publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    "upstream SUBSCRIBE gave way to the publisher's PUBLISH of the track"
+                );
+                return Outcome::HandedToPublish;
+            }
             Err(error) => {
                 let malformed = refused_as_malformed(&error);
                 tracing::warn!(
@@ -201,7 +242,9 @@ impl PendingProducerTask {
                 if malformed {
                     deps.cache_store.get_or_create(track_key).mark_malformed();
                 }
-                return Some(UpstreamSubscriptionError::SubscribeFailed(error).failure());
+                return Outcome::Ended(Some(
+                    UpstreamSubscriptionError::SubscribeFailed(error).failure(),
+                ));
             }
         };
         tracing::info!(
@@ -235,7 +278,7 @@ impl PendingProducerTask {
                 "the SUBSCRIBE a PUBLISH overtook",
             )
             .await;
-            return None;
+            return Outcome::Ended(None);
         }
         let upstream_request_id = subscription.request_id();
         let join = if deps
@@ -254,7 +297,9 @@ impl PendingProducerTask {
             )
             .await
             else {
-                return Some(UpstreamSubscriptionError::PublisherNotFound.failure());
+                return Outcome::Ended(Some(
+                    UpstreamSubscriptionError::PublisherNotFound.failure(),
+                ));
             };
             deps.table.add_upstream_subscription_to_track(
                 entry,
@@ -274,7 +319,7 @@ impl PendingProducerTask {
                     "a publisher the track does not take",
                 )
                 .await;
-                return None;
+                return Outcome::Ended(None);
             }
             ProducerJoin::Ended => {
                 tracing::debug!(
@@ -282,7 +327,9 @@ impl PendingProducerTask {
                     request_id = upstream_request_id,
                     "publisher ended the upstream subscription before it joined the track"
                 );
-                return Some(UpstreamSubscriptionError::PublisherNotFound.failure());
+                return Outcome::Ended(Some(
+                    UpstreamSubscriptionError::PublisherNotFound.failure(),
+                ));
             }
         }
         if end_if_publisher_gone(
@@ -293,7 +340,7 @@ impl PendingProducerTask {
         )
         .await
         {
-            return Some(UpstreamSubscriptionError::PublisherNotFound.failure());
+            return Outcome::Ended(Some(UpstreamSubscriptionError::PublisherNotFound.failure()));
         }
         tracing::info!(
             publisher_session_id = %publisher_session_id,
@@ -301,8 +348,18 @@ impl PendingProducerTask {
             track_name = %track_key.track_name,
             "upstream publisher joined the track"
         );
-        None
+        Outcome::Ended(None)
     }
+}
+
+/// Whether moqt ended the upstream SUBSCRIBE because the publisher's
+/// PUBLISH of the track crossed it or holds the track on the connection
+/// (draft-18 §5.1). That PUBLISH reaches the publisher's worker.
+fn gives_way_to_publish(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<moqt::RequestFailure>(),
+        Some(moqt::RequestFailure::Withdrawn | moqt::RequestFailure::DuplicateSubscription)
+    )
 }
 
 async fn unsubscribe(
@@ -375,7 +432,8 @@ mod tests {
             },
             mock_session::{
                 RecordedControlMessages, mock_session_answering_subscribe,
-                recorded_session_answering_subscribe, recorded_session_answering_subscribe_after,
+                mock_session_failing_subscribe, recorded_session_answering_subscribe,
+                recorded_session_answering_subscribe_after,
                 recorded_session_refusing_subscribe_after, session_repository_with_session,
                 wait_until,
             },
@@ -412,6 +470,15 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
+        answer_through(table, repository, publisher_session_id).await;
+    }
+
+    /// `answer_from` the publisher session of `repository`.
+    async fn answer_through(
+        table: Arc<InMemoryLocalPubSubDirectory>,
+        repository: Arc<tokio::sync::Mutex<SessionRepository>>,
+        publisher_session_id: SessionId,
+    ) {
         let entry = table
             .track_entry(&track_key())
             .expect("a track entry to answer for");
@@ -644,6 +711,45 @@ mod tests {
             LATE_PUBLISHER_SESSION,
             LATE_UPSTREAM_REQUEST_ID
         ));
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_withdrawn_for_the_publish_of_a_session_that_left_ends_its_pending_producer()
+     {
+        // Arrange: the session leaves the repository as moqt withdraws the
+        // SUBSCRIBE for its PUBLISH of the track (draft-18 §5.1), so its
+        // cleanup found no wait for that PUBLISH to end
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let TrackLookup::Started(creation, reservation) =
+            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+        else {
+            panic!("the first SUBSCRIBE starts the creation");
+        };
+        let cell = Arc::new(OnceLock::<Arc<tokio::sync::Mutex<SessionRepository>>>::new());
+        let closing_cell = cell.clone();
+        let closing_session = mock_session_failing_subscribe(move || {
+            closing_cell
+                .get()
+                .unwrap()
+                .try_lock()
+                .unwrap()
+                .remove(LATE_PUBLISHER_SESSION);
+            moqt::RequestFailure::Withdrawn
+        });
+        let repository = session_repository_with_session(
+            LATE_PUBLISHER_SESSION,
+            closing_session,
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let _ = cell.set(repository.clone());
+
+        // Act: the SUBSCRIBE that created the track ends its own pending producer
+        answer_through(table.clone(), repository, LATE_PUBLISHER_SESSION).await;
+        table.pending_producer_ended(reservation.entry(), None);
+
+        // Assert: no PUBLISH is coming, so the creation fails
+        assert!(matches!(*creation.borrow(), CreationState::Failed(_)));
     }
 
     #[tokio::test]
