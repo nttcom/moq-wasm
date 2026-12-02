@@ -42,9 +42,11 @@ impl GroupAlignment {
         let group_id = inner.next_group_id;
         inner.next_group_id += 1;
         inner.by_presentation_time.insert(presentation_us, group_id);
-        while inner.by_presentation_time.len() > REMEMBERED_KEYFRAMES {
-            inner.by_presentation_time.pop_first();
-        }
+        // Each keyframe numbered takes the next id, so the newest ids are the
+        // keyframes numbered last, whether or not their times run forward.
+        inner
+            .by_presentation_time
+            .retain(|_, remembered| group_id - *remembered < REMEMBERED_KEYFRAMES as u64);
         group_id
     }
 
@@ -187,6 +189,22 @@ mod tests {
     }
 
     #[test]
+    fn remembers_a_keyframe_numbered_after_the_presentation_time_runs_back() {
+        // Arrange
+        let alignment = GroupAlignment::new(0);
+        for index in 0..REMEMBERED_KEYFRAMES as u64 {
+            alignment.keyframe(10_000_000 + index * 2_000_000);
+        }
+
+        // Act
+        let group_id = alignment.keyframe(1_000_000);
+
+        // Assert
+        assert_eq!(alignment.aligned(1_000_000), Some(group_id));
+        assert_eq!(alignment.group_covering(1_500_000), Some(group_id));
+    }
+
+    #[test]
     fn a_track_starts_each_group_once_and_in_order() {
         // Arrange
         let mut groups = StartedGroups::default();
@@ -205,5 +223,92 @@ mod tests {
                 GroupBoundary::Within,
             ]
         );
+    }
+
+    mod properties {
+        use std::collections::VecDeque;
+
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// The keyframes numbered last, oldest first.
+        #[derive(Default)]
+        struct Model {
+            next_group_id: u64,
+            remembered: VecDeque<(u64, u64)>,
+        }
+
+        impl Model {
+            fn keyframe(&mut self, presentation_us: u64) -> u64 {
+                if let Some(group_id) = self.aligned(presentation_us) {
+                    return group_id;
+                }
+                let group_id = self.next_group_id;
+                self.next_group_id += 1;
+                self.remembered.push_back((presentation_us, group_id));
+                if self.remembered.len() > REMEMBERED_KEYFRAMES {
+                    self.remembered.pop_front();
+                }
+                group_id
+            }
+
+            fn aligned(&self, presentation_us: u64) -> Option<u64> {
+                self.remembered
+                    .iter()
+                    .find(|(pts, _)| *pts == presentation_us)
+                    .map(|(_, group_id)| *group_id)
+            }
+
+            fn group_covering(&self, presentation_us: u64) -> Option<u64> {
+                self.remembered
+                    .iter()
+                    .filter(|(pts, _)| *pts <= presentation_us)
+                    .max_by_key(|(pts, _)| *pts)
+                    .map(|(_, group_id)| *group_id)
+            }
+        }
+
+        /// Mostly forward steps, some repeating the previous time, and jumps
+        /// back past part or all of the remembered window.
+        fn steps() -> impl Strategy<Value = Vec<i64>> {
+            let step = prop_oneof![
+                8 => prop_oneof![Just(0), 1..=3i64],
+                1 => -200..=-1i64,
+            ];
+            prop::collection::vec(step, 0..400)
+        }
+
+        proptest! {
+            #[test]
+            fn remembers_the_keyframes_numbered_last(steps in steps()) {
+                // Arrange
+                let alignment = GroupAlignment::new(0);
+                let mut model = Model::default();
+                let mut presentation_us = 1_000u64;
+                let mut numbered = Vec::new();
+
+                for step in steps {
+                    presentation_us = presentation_us.saturating_add_signed(step);
+                    numbered.push(presentation_us);
+
+                    // Act
+                    let group_id = alignment.keyframe(presentation_us);
+
+                    // Assert
+                    prop_assert_eq!(group_id, model.keyframe(presentation_us));
+                    prop_assert_eq!(alignment.aligned(presentation_us), Some(group_id));
+                }
+
+                // Assert: between and on every time ever numbered
+                for presentation_us in numbered.into_iter().flat_map(|pts| [pts, pts + 1]) {
+                    prop_assert_eq!(alignment.aligned(presentation_us), model.aligned(presentation_us));
+                    prop_assert_eq!(
+                        alignment.group_covering(presentation_us),
+                        model.group_covering(presentation_us)
+                    );
+                }
+            }
+        }
     }
 }
