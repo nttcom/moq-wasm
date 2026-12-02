@@ -43,8 +43,9 @@ impl CatalogRefreshTask {
             };
             for namespace_path in namespaces {
                 if let Err(error) = catalog.send(&namespace_path).await {
-                    if catalog.state.lock().await.disconnected {
-                        tracing::debug!(%error, "catalog refresh ended with the session");
+                    let state = catalog.state.lock().await;
+                    if state.disconnected || state.closed {
+                        tracing::debug!(%error, "catalog refresh ended with the session or the broadcast");
                     } else {
                         tracing::warn!(%error, track_namespace = %namespace_path, "catalog refresh stopped");
                     }

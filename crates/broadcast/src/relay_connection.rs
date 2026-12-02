@@ -2,7 +2,7 @@ mod catalog_refresh_task;
 mod catalog_track;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -52,12 +52,46 @@ struct RelayState {
     /// disconnect, which ends every wait for one.
     subscribed: HashMap<String, watch::Sender<bool>>,
     disconnected: bool,
+    /// Set by `ConnectedRelay::close`; nothing is added or sent after it.
+    closed: bool,
 }
 
 impl RelayState {
     fn disconnect(&mut self) {
         self.disconnected = true;
         self.subscribed.clear();
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.subscribed.clear();
+    }
+
+    /// Fails once the session ended or the broadcast was closed.
+    fn ensure_open(&self) -> Result<()> {
+        if self.disconnected {
+            bail!("MoQ publisher disconnected");
+        }
+        if self.closed {
+            bail!("the broadcast was closed");
+        }
+        Ok(())
+    }
+
+    /// Every track of the namespace a subscriber may hold but the catalog:
+    /// the ones it lists, declares or has sent PUBLISH for.
+    fn tracks(&self, namespace_path: &str) -> Result<Vec<String>> {
+        let mut tracks: BTreeSet<String> = match self.catalogs.get(namespace_path) {
+            Some(metadata) => catalog_track_names(namespace_path, metadata)?,
+            None => HashSet::new(),
+        }
+        .into_iter()
+        .collect();
+        for named in [&self.declared_tracks, &self.published_tracks] {
+            tracks.extend(named.get(namespace_path).into_iter().flatten().cloned());
+        }
+        tracks.remove(CATALOG_TRACK_NAME);
+        Ok(tracks.into_iter().collect())
     }
 
     fn subscribed_sender(&mut self, namespace_path: &str) -> &watch::Sender<bool> {
@@ -187,10 +221,46 @@ impl ConnectedRelay {
         self.session.transport_stats()
     }
 
-    /// Stops answering for the tracks: later requests for them reach the
-    /// session's `OriginalPublisher`. Does nothing the second time.
-    pub(crate) fn stop_answering(&self) {
+    /// Later requests for the tracks reach the session's `OriginalPublisher`.
+    fn stop_answering(&self) {
         self.client.remove_handler(self.handler);
+    }
+
+    /// MSF draft-02 §11.4: PUBLISH_DONE for every track of `namespace` but
+    /// the catalog, then for the catalog, then PUBLISH_NAMESPACE_DONE unless
+    /// the session withdrew the namespace already; then stops answering.
+    /// Nothing is added or sent from the start. A failed step does not stop
+    /// the others; the first failure is returned. Does nothing the second
+    /// time.
+    pub(crate) async fn close(&self, namespace: &[String]) -> Result<()> {
+        let namespace_path = namespace.join("/");
+        let tracks = {
+            let mut state = self.state.lock().await;
+            if state.closed {
+                return Ok(());
+            }
+            state.close();
+            state.tracks(&namespace_path)
+        };
+        let (tracks, mut result) = match tracks {
+            Ok(tracks) => (tracks, Ok(())),
+            Err(error) => (Vec::new(), Err(error)),
+        };
+        for track_name in &tracks {
+            result = result.and(self.origin.end_track(&namespace_path, track_name).await);
+            self.ledger.finish(track_name);
+        }
+        result = result.and(self.catalog.end(&namespace_path).await);
+        if self.client.announces(namespace) {
+            result = result.and(self.client.unannounce(namespace).await);
+        }
+        self.stop_answering();
+        tracing::info!(track_namespace = %namespace_path, "broadcast closed");
+        result
+    }
+
+    pub(crate) async fn is_closed(&self) -> bool {
+        self.state.lock().await.closed
     }
 
     /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
@@ -208,9 +278,7 @@ impl ConnectedRelay {
         let _announcing = self.announcing.lock().await;
         let announce_needed = {
             let mut guard = self.state.lock().await;
-            if guard.disconnected {
-                bail!("MoQ publisher disconnected");
-            }
+            guard.ensure_open()?;
             guard.catalogs.entry(namespace_path.clone()).or_default();
             !guard.announced_namespaces.contains(&namespace_path)
         };
@@ -266,12 +334,11 @@ impl ConnectedRelay {
         Ok(self.ledger.record_group(&key.1, &outcome, bytes))
     }
 
-    /// The track's key, registered with the origin. Fails once disconnected.
+    /// The track's key, registered with the origin. Fails once disconnected
+    /// or closed.
     async fn origin_track(&self, namespace: &[String], track_name: &str) -> Result<TrackKey> {
         let key = (namespace.join("/"), track_name.to_string());
-        if self.state.lock().await.disconnected {
-            bail!("MoQ publisher disconnected");
-        }
+        self.state.lock().await.ensure_open()?;
         ensure_origin_track(&self.origin, &key).await;
         Ok(key)
     }
@@ -381,9 +448,7 @@ impl ConnectedRelay {
     pub(crate) async fn wait_for_subscriber(&self, namespace: &[String]) -> Result<()> {
         let mut subscribed = {
             let mut guard = self.state.lock().await;
-            if guard.disconnected {
-                bail!("MoQ publisher disconnected");
-            }
+            guard.ensure_open()?;
             guard.subscribed_sender(&namespace.join("/")).subscribe()
         };
         subscribed
@@ -438,9 +503,7 @@ impl ConnectedRelay {
         let namespace_path = namespace.join("/");
         {
             let mut guard = self.state.lock().await;
-            if guard.disconnected {
-                bail!("MoQ publisher disconnected");
-            }
+            guard.ensure_open()?;
             if !update(guard.catalogs.entry(namespace_path.clone()).or_default()) {
                 return Ok(());
             }
@@ -448,17 +511,11 @@ impl ConnectedRelay {
         self.catalog.send(&namespace_path).await
     }
 
-    pub(crate) async fn end_catalog(&self, namespace: &[String]) -> Result<()> {
-        self.catalog.end(&namespace.join("/")).await
-    }
-
     pub(crate) async fn remove_track(&self, namespace: &[String], track_name: &str) -> Result<()> {
         let namespace_path = namespace.join("/");
         let dropped = {
             let mut guard = self.state.lock().await;
-            if guard.disconnected {
-                bail!("MoQ publisher disconnected");
-            }
+            guard.ensure_open()?;
             let Some(metadata) = guard.catalogs.get_mut(&namespace_path) else {
                 return Ok(());
             };
@@ -1298,7 +1355,94 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn end_catalog_ends_the_catalog_track_and_stops_resending_it() {
+    async fn close_ends_the_tracks_then_the_catalog_then_the_namespace() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-order");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        relay.received_requests();
+
+        // Act
+        broadcast.close().await.unwrap();
+        let requests = relay
+            .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
+            .await;
+
+        // Assert: §11.4, the catalog after the media tracks and before the namespace
+        let catalog_done = format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}");
+        assert_eq!(
+            requests.iter().rfind(|r| r.starts_with("PUBLISH_DONE")),
+            Some(&catalog_done),
+            "{requests:?}"
+        );
+        assert!(
+            requests.contains(&format!("PUBLISH_DONE live/cam/{VIDEO_TRACK_NAME}")),
+            "{requests:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn after_close_nothing_is_added_and_a_second_close_sends_nothing() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-twice");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        broadcast.close().await.unwrap();
+        relay
+            .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
+            .await;
+
+        // Act
+        let updated = broadcast
+            .update_video_catalog("video_2", video_track_info())
+            .await;
+        let sent = broadcast
+            .send_object(VIDEO_TRACK_NAME, keyframe_object(9))
+            .await;
+        let closed_again = broadcast.close().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Assert
+        assert!(updated.is_err());
+        assert!(sent.is_err());
+        assert!(closed_again.is_ok());
+        assert_eq!(relay.received_requests(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn close_leaves_a_namespace_the_session_withdrew_alone() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-withdrawn");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        broadcast
+            .session()
+            .unannounce(broadcast.namespace())
+            .await
+            .unwrap();
+        relay
+            .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
+            .await;
+
+        // Act
+        let closed = broadcast.close().await;
+        relay
+            .wait_for_request(&format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Assert
+        assert!(closed.is_ok());
+        assert!(
+            !relay
+                .received_requests()
+                .iter()
+                .any(|request| request.starts_with("PUBLISH_NAMESPACE_DONE")),
+        );
+    }
+
+    #[tokio::test]
+    async fn ending_the_catalog_stops_resending_it() {
         // Arrange
         let mut relay = FakeRelay::spawn("end-catalog");
         let broadcast = connected_broadcast(&relay).await;
@@ -1307,7 +1451,7 @@ mod tests {
 
         // Act: end the catalog, then take what a refresh tick and a GOAWAY move would resend,
         // and send the namespace as a refresh that took it before the end
-        broadcast.end_catalog().await.unwrap();
+        connected.catalog.end("live/cam").await.unwrap();
         relay
             .wait_for_request(&format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}"))
             .await;

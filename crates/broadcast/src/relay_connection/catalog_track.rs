@@ -56,9 +56,7 @@ impl CatalogTrack {
         let _sending = self.sending.lock().await;
         let catalog = {
             let guard = self.state.lock().await;
-            if guard.disconnected {
-                bail!("MoQ publisher disconnected");
-            }
+            guard.ensure_open()?;
             let Some(metadata) = guard.catalogs.get(namespace_path) else {
                 return Ok(());
             };

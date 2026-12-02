@@ -54,15 +54,12 @@ impl MediaBroadcast {
         self.scope.run(self.broadcast.announce()).await
     }
 
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
-    pub async fn withdraw(&self) -> Result<(), JsValue> {
-        self.scope
-            .run(
-                self.broadcast
-                    .session()
-                    .unannounce(self.broadcast.namespace()),
-            )
-            .await
+    /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for its
+    /// tracks and then the catalog, then PUBLISH_NAMESPACE_DONE. Media its
+    /// sources still queue is dropped: close them first to send it. Does
+    /// nothing the second time.
+    pub async fn close(&self) -> Result<(), JsValue> {
+        self.scope.run(self.broadcast.close()).await
     }
 
     /// Announces the namespace like `announce` and accepts SUBSCRIBEs for

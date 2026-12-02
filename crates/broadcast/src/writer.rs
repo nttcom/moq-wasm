@@ -112,8 +112,11 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
             Queued::Event(event) => {
                 if let Err(err) = tracks.push(&event).await {
                     // The oneshot hands the cause to one later push; the pushes after it get a bare
-                    // "media publishing stopped", so log the cause here.
-                    tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
+                    // "media publishing stopped", so log the cause here. The media of a
+                    // closed broadcast is dropped as `Broadcast::close` says.
+                    if !tracks.broadcast().is_closed().await {
+                        tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
+                    }
                     let _ = consumer.failure_sender.send(err);
                     return;
                 }

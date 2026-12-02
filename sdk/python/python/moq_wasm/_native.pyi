@@ -274,7 +274,7 @@ class MediaBroadcast:
     def announce(self) -> asyncio.Future[None]:
         """Publish the namespace; raises `RequestError` on `PUBLISH_NAMESPACE` rejection."""
     def close(self) -> asyncio.Future[None]:
-        """End all tracks and catalog with `PUBLISH_DONE` after flushing queued media (idempotent). Unannounce first; subsequent pushes raise `RuntimeError`."""
+        """End all tracks and catalog with `PUBLISH_DONE` after flushing queued media, then `PUBLISH_NAMESPACE_DONE` unless `unannounce` withdrew the namespace already (idempotent); subsequent pushes raise `RuntimeError`."""
     def add_source(
         self,
         video: str,

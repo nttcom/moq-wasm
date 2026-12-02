@@ -70,7 +70,8 @@ impl BroadcastBuilder {
 }
 
 /// Published namespace with MSF media sources. `add_media_source` and dropping without `close`
-/// spawn tasks (the latter withdraws the namespace), so call both inside the tokio runtime.
+/// spawn tasks (the latter closes the broadcast as `close` does), so call both inside the tokio
+/// runtime.
 pub struct LocalBroadcast {
     tracks: BroadcastTracks,
     ended_sender: watch::Sender<bool>,
@@ -103,12 +104,14 @@ impl LocalBroadcast {
         )
     }
 
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26). The media sources stop:
-    /// their pushes fail from now on.
+    /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for its
+    /// tracks and then the catalog, then PUBLISH_NAMESPACE_DONE (draft-14
+    /// §9.26). The media sources stop: their pushes fail from now on, and
+    /// the media they queued is dropped.
     pub async fn close(mut self) -> anyhow::Result<()> {
         self.withdrawn = true;
         self.ended_sender.send_replace(true);
-        self.tracks.withdraw().await
+        self.tracks.broadcast.close().await
     }
 }
 
@@ -118,18 +121,17 @@ impl Drop for LocalBroadcast {
         if self.withdrawn {
             return;
         }
-        let tracks = self.tracks.clone();
-        executor::spawn("moq-wasm-namespace-done", async move {
-            if let Err(error) = tracks.withdraw().await {
-                let track_namespace = tracks.broadcast.namespace().join("/");
-                tracing::warn!(error = %format!("{error:#}"), track_namespace, "PUBLISH_NAMESPACE_DONE failed");
+        let broadcast = self.tracks.broadcast.clone();
+        executor::spawn("moq-wasm-broadcast-close", async move {
+            if let Err(error) = broadcast.close().await {
+                let track_namespace = broadcast.namespace().join("/");
+                tracing::warn!(error = %format!("{error:#}"), track_namespace, "broadcast close failed");
             }
         });
     }
 }
 
 /// What the builder and the broadcast share.
-#[derive(Clone)]
 struct BroadcastTracks {
     client: Arc<client::Session>,
     broadcast: Broadcast,
@@ -142,14 +144,6 @@ impl LocalBroadcast {
 }
 
 impl BroadcastTracks {
-    /// PUBLISH_NAMESPACE_DONE, then stops answering for the broadcast's
-    /// tracks, which media sources outliving the broadcast still hold.
-    async fn withdraw(&self) -> anyhow::Result<()> {
-        let unannounced = self.client.unannounce(self.broadcast.namespace()).await;
-        self.broadcast.close().await?;
-        unannounced
-    }
-
     async fn publish_track(
         &self,
         name: &str,
@@ -233,6 +227,38 @@ mod tests {
         assert_eq!(
             relay.next_request().await,
             "PUBLISH_NAMESPACE_DONE anon/robot"
+        );
+    }
+
+    #[tokio::test]
+    async fn close_ends_the_tracks_before_withdrawing_the_namespace() {
+        // Arrange
+        let mut relay = TestRelay::spawn("close-tracks");
+        let session = relay.connect().await;
+        let broadcast = create_broadcast(&session, &["anon", "robot"])
+            .announce()
+            .await
+            .unwrap();
+        let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        relay.published("catalog").await;
+
+        // Act
+        broadcast.close().await.unwrap();
+        let mut requests = Vec::new();
+        while requests
+            .last()
+            .is_none_or(|request: &String| !request.starts_with("PUBLISH_NAMESPACE_DONE"))
+        {
+            requests.push(relay.next_request().await);
+        }
+
+        // Assert: MSF §11.4
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.starts_with("PUBLISH_DONE")),
+            "{requests:?}"
         );
     }
 
