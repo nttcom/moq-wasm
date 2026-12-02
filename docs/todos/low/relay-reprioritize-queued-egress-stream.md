@@ -1,6 +1,6 @@
-# [M] Rank stream writes per connection so a raised Subscriber Priority overtakes data queued in quinn
+# [M] Make a raised Subscriber Priority overtake data queued in quinn once quinn supports it
 
-Next: propose (lower layer) a ranked write turn beside `StreamOpenQueue` (`crates/moqt/src/modules/moqt/domains/connection.rs:98`), taken per chunk in `StreamSender::send` (`crates/moqt/src/modules/moqt/data_plane/stream/stream_sender.rs:55`).
+Next: frozen until quinn moves a stream's send-queue entry on `set_priority` (quinn-rs/quinn#3003); when a release does, upgrade quinn-proto and rerun the throttled loopback test below.
 
 ## Goal
 
@@ -10,6 +10,6 @@ No upgrade fixes it (checked 2026-12-02): quinn-proto 0.11.19 is the newest rele
 
 ## Plan
 
-`moqt`: a `StreamWriteQueue` modeled on `StreamOpenQueue` lets one write per connection run at a time, highest current rank first (`set_priority` re-ranks a waiting writer without the send lock); `send` writes chunks of a few packets; each quinn connection keeps `set_send_window` near 2 × `stats().path.cwnd`, so quinn holds about one window and the rest stays in the relay cache.
+Decided 2026-12-02: wait for quinn instead of working around it in `moqt`. Not pursued, kept for reference: a `StreamWriteQueue` modeled on `StreamOpenQueue` lets one write per connection run at a time, highest current rank first (`set_priority` re-ranks a waiting writer without the send lock); `send` writes chunks of a few packets; each quinn connection keeps `set_send_window` near 2 × `stats().path.cwnd`, so quinn holds about one window and the rest stays in the relay cache.
 The window cap alone does not fix it: quinn wakes every blocked writer and the first poll takes the freed space, so a still-higher stream refills it and the raised stream's old entry is never picked; the queue hands freed space out by rank.
 About 400 lines, nearly all in `moqt` (queue with proptest, `stream_sender.rs`, `connection.rs`, `quic_connection.rs`, `wt_session.rs`); egress keeps `GroupSender::reprioritize` and only gains a `data_plane/tests` case; open: throughput cost of the capped window, measured on moq-test.
