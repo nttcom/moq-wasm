@@ -228,7 +228,7 @@ await call.hangUp()
 <moq-player src="https://relay.example/moq" namespace="room/alice" token="…" controls></moq-player>
 ```
 
-- **属性/プロパティ**: `src`（または既存 `session` プロパティ。渡した session は閉じない）、`namespace`（`/` 区切り）、`token`（属性は文字列、プロパティは関数可）、`controls`（着脱しても接続維持）、`packaging`（`setPackaging` で動的変更）、`tracks`。接続属性変更時は再生成（開始中の変更は集約）、DOM 離脱で `dispose` と自前 session の close。
+- **属性/プロパティ**: `src`（または既存 `session` プロパティ。渡した session は閉じない）、`namespace`（`/` 区切り）、`token`（属性は文字列、プロパティは関数可）、`controls`（着脱しても接続維持）、`packaging`（`setPackaging` で動的変更）、`tracks`。接続属性変更時は再生成（開始中の変更は集約）、DOM 離脱で `dispose` と自前 session の close（同一タスク内の DOM 移動では再生を続ける）。
 - **操作/イベント**: `player` プロパティで `LivePlayer` を取得。`statechange` / `liveframe` / `error` (`ErrorEvent`) を発火。`deliveryObserver` 等が必要な場合は `LivePlayer` を直接使用。
 
 ## core API
