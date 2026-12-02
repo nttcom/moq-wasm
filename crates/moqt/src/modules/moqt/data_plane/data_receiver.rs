@@ -56,23 +56,22 @@ impl DataReceiver {
         self.version.compares_duplicate_status()
     }
 
-    /// Waits for the next subgroup stream or datagram. Fails with a
-    /// `MalformedTrackError` when a draft-14 track mixes the two (§2.5) or a
-    /// datagram conflicts with an earlier copy of its object, and with another
-    /// error once the subscription has ended. A subgroup stream's objects are
-    /// checked as they are read from it.
-    pub async fn next(&mut self) -> anyhow::Result<TrackData> {
+    /// Waits for the next subgroup stream or datagram; `None` once the
+    /// subscription has ended. Fails when a draft-14 track mixes the two
+    /// (§2.5) or a datagram conflicts with an earlier copy of its object. A
+    /// subgroup stream's objects are checked as they are read from it.
+    pub async fn next(&mut self) -> Result<Option<TrackData>, MalformedTrackError> {
         let Some(incoming) = self.receiver.recv().await else {
-            anyhow::bail!("the subscription ended");
+            return Ok(None);
         };
         let version = incoming.version();
         let is_datagram = matches!(incoming, IncomingObject::Datagram(_));
         if !version.mixes_forwarding_preferences()
             && *self.first_is_datagram.get_or_insert(is_datagram) != is_datagram
         {
-            return Err(MalformedTrackError::MixedForwardingPreference.into());
+            return Err(MalformedTrackError::MixedForwardingPreference);
         }
-        Ok(match incoming {
+        Ok(Some(match incoming {
             IncomingObject::Subgroup(mut receiver) => {
                 receiver.check_with(self.ledger.clone());
                 TrackData::Subgroup(receiver)
@@ -83,7 +82,7 @@ impl DataReceiver {
                     .check(&datagram.object, CopySource::Subscription(version))?;
                 TrackData::Datagram(datagram.object)
             }
-        })
+        }))
     }
 }
 
@@ -136,8 +135,9 @@ mod tests {
 
     async fn next_group(receiver: &mut DataReceiver) -> (bool, u64) {
         match within(receiver.next()).await.unwrap() {
-            super::TrackData::Subgroup(stream) => (false, stream.group_id()),
-            super::TrackData::Datagram(object) => (true, object.location.group_id),
+            Some(super::TrackData::Subgroup(stream)) => (false, stream.group_id()),
+            Some(super::TrackData::Datagram(object)) => (true, object.location.group_id),
+            None => panic!("the subscription ended"),
         }
     }
 
@@ -238,8 +238,8 @@ mod tests {
 
         // Assert
         assert_eq!(
-            result.unwrap_err().downcast_ref::<MalformedTrackError>(),
-            Some(&MalformedTrackError::MixedForwardingPreference)
+            result.unwrap_err(),
+            MalformedTrackError::MixedForwardingPreference
         );
     }
 
@@ -267,8 +267,8 @@ mod tests {
 
         // Assert
         assert_eq!(
-            result.unwrap_err().downcast_ref::<MalformedTrackError>(),
-            Some(&MalformedTrackError::MixedForwardingPreference)
+            result.unwrap_err(),
+            MalformedTrackError::MixedForwardingPreference
         );
     }
 

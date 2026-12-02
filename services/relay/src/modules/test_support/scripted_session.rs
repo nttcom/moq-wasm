@@ -632,7 +632,7 @@ struct NoData;
 
 #[async_trait::async_trait]
 impl DataReceiver for NoData {
-    async fn next(&mut self) -> anyhow::Result<UpstreamData> {
+    async fn next(&mut self) -> Result<Option<UpstreamData>, moqt::object::MalformedTrackError> {
         std::future::pending().await
     }
 

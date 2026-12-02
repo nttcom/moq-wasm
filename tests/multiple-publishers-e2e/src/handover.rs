@@ -147,7 +147,7 @@ impl ClockSubscriber {
         let (group_sender, group_receiver) = mpsc::unbounded_channel();
         let receiver_task = tokio::spawn(async move {
             loop {
-                let TrackData::Subgroup(mut stream) = receiver.next().await? else {
+                let Some(TrackData::Subgroup(mut stream)) = receiver.next().await? else {
                     bail!("expected a subgroup stream, got a datagram");
                 };
                 let group_sender = group_sender.clone();

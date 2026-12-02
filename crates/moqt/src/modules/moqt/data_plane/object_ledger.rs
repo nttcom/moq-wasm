@@ -823,14 +823,14 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(delivered, Ok(TrackData::Datagram(_))),
+            matches!(delivered, Ok(Some(TrackData::Datagram(_)))),
             "{delivered:?}"
         );
         assert_eq!(
-            repeated.unwrap_err().downcast_ref::<MalformedTrackError>(),
-            Some(&MalformedTrackError::ConflictingDuplicate {
+            repeated.unwrap_err(),
+            MalformedTrackError::ConflictingDuplicate {
                 location: first.location
-            })
+            }
         );
     }
 
@@ -873,11 +873,11 @@ mod tests {
         .await;
 
         // Assert
-        assert_eq!(
-            fetched.unwrap_err().downcast_ref::<MalformedTrackError>(),
-            Some(&MalformedTrackError::ConflictingDuplicate {
-                location: delivered.location
-            })
+        assert!(
+            matches!(&fetched, Err(StreamReceiveError::MalformedTrack(
+                MalformedTrackError::ConflictingDuplicate { location }
+            )) if *location == delivered.location),
+            "{fetched:?}"
         );
     }
 
@@ -948,13 +948,11 @@ mod tests {
                 if object.forwarding == ForwardingPreference::Datagram),
             "{as_datagram:?}"
         );
-        assert_eq!(
-            in_subgroup
-                .unwrap_err()
-                .downcast_ref::<MalformedTrackError>(),
-            Some(&MalformedTrackError::ConflictingDuplicate {
-                location: live.location
-            })
+        assert!(
+            matches!(&in_subgroup, Err(StreamReceiveError::MalformedTrack(
+                MalformedTrackError::ConflictingDuplicate { location }
+            )) if *location == live.location),
+            "{in_subgroup:?}"
         );
     }
 

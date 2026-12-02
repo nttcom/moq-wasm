@@ -1,4 +1,4 @@
-use moqt::object::DataStreamResetCode;
+use moqt::object::{DataStreamResetCode, StreamReceiveError};
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use tokio::{task::JoinHandle, time::Instant};
@@ -277,7 +277,7 @@ impl FetchIngest {
         loop {
             let received = tokio::select! {
                 received = receiver.receive() => received.inspect_err(|error| {
-                    if error.is::<moqt::object::MalformedTrackError>() {
+                    if matches!(error, StreamReceiveError::MalformedTrack(_)) {
                         cache.mark_malformed();
                     }
                 })?,

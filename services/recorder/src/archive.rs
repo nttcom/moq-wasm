@@ -364,22 +364,17 @@ async fn subscribe_event_timelines<'a>(
             .await
         {
             Ok(track) => timelines.push(track),
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<moqt::RequestFailure>(),
-                    Some(moqt::RequestFailure::Rejected {
-                        code: moqt::RequestErrorCode::TrackDoesNotExist,
-                        ..
-                    })
-                ) =>
-            {
+            Err(moqt::RequestFailure::Rejected {
+                code: moqt::RequestErrorCode::TrackDoesNotExist,
+                ..
+            }) => {
                 tracing::debug!(
                     track_namespace = namespace,
                     track_name = name,
                     "timeline track does not exist yet"
                 );
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())

@@ -12,8 +12,8 @@ use crate::{
     Session, Subscription as MoqtSubscription, TrackEvent, TrackObject, TrackReader,
     object::{
         DataReceiver, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
-        MalformedTrackError, Object, ObjectStatus, ReadError, StreamDataReceiver,
-        StreamReceiveError, Subgroup, TrackData,
+        Object, ObjectStatus, ReadError, StreamDataReceiver, StreamReceiveError, Subgroup,
+        TrackData,
     },
     publish::PublishDoneCode,
 };
@@ -206,11 +206,10 @@ impl Subscription {
                 }
             }
         };
-        let mut receiver = match data.next().await {
-            Ok(TrackData::Subgroup(receiver)) => receiver,
-            Ok(TrackData::Datagram(_)) => bail!("a datagram arrived on a track read by group"),
-            Err(error) if error.is::<MalformedTrackError>() => return Err(error),
-            Err(_) => return Ok(None),
+        let mut receiver = match data.next().await? {
+            Some(TrackData::Subgroup(receiver)) => receiver,
+            Some(TrackData::Datagram(_)) => bail!("a datagram arrived on a track read by group"),
+            None => return Ok(None),
         };
         match receiver.receive().await? {
             Some(Subgroup::Header(start)) => Ok(Some(Group {

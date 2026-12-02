@@ -1238,7 +1238,7 @@ async fn subscribe_and_receive_ordered_objects(
         .context("subscriber failed to accept data receiver")?;
 
     let mut payloads = Vec::with_capacity(count);
-    let TrackData::Subgroup(mut stream) = receiver.next().await? else {
+    let Some(TrackData::Subgroup(mut stream)) = receiver.next().await? else {
         bail!("expected a subgroup stream for ordered objects");
     };
     while payloads.len() < count {
@@ -1425,7 +1425,8 @@ where
 
         loop {
             match receiver.next().await? {
-                TrackData::Subgroup(mut stream) => loop {
+                None => anyhow::bail!("the subscription ended before an object arrived"),
+                Some(TrackData::Subgroup(mut stream)) => loop {
                     let Some(subgroup) = stream.receive().await? else {
                         anyhow::bail!("stream ended before receiving an object");
                     };
@@ -1439,14 +1440,14 @@ where
                         return Ok(object.payload.to_vec());
                     }
                 },
-                TrackData::Datagram(object) if !object.payload.is_empty() => {
+                Some(TrackData::Datagram(object)) if !object.payload.is_empty() => {
                     tracing::info!(
                         payload_len = object.payload.len(),
                         "subscriber received datagram object"
                     );
                     return Ok(object.payload.to_vec());
                 }
-                TrackData::Datagram(_) => {}
+                Some(TrackData::Datagram(_)) => {}
             }
         }
     };

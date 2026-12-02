@@ -338,7 +338,7 @@ enum PayloadKind {
 }
 
 async fn collect(mut receiver: DataReceiver, arrivals: Arrivals) {
-    while let Ok(data) = receiver.next().await {
+    while let Ok(Some(data)) = receiver.next().await {
         let TrackData::Subgroup(stream) = data else {
             panic!("the writer sends no datagram");
         };

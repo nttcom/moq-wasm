@@ -329,7 +329,7 @@ async fn bob(
     // by relay unit tests (resolve + delivery wait).
     let mut closed_groups = std::collections::HashSet::new();
     while closed_groups.len() < GROUPS as usize {
-        let TrackData::Subgroup(mut stream) = receiver.next().await? else {
+        let Some(TrackData::Subgroup(mut stream)) = receiver.next().await? else {
             anyhow::bail!("[bob] unexpected datagram");
         };
         let mut group_id = None;
@@ -488,7 +488,7 @@ async fn drain_until_group_complete(
 ) -> anyhow::Result<()> {
     let mut receiver = subscriber.accept_data_receiver(subscription).await?;
     loop {
-        let TrackData::Subgroup(mut stream) = receiver.next().await? else {
+        let Some(TrackData::Subgroup(mut stream)) = receiver.next().await? else {
             anyhow::bail!("[{}] unexpected datagram", label);
         };
         let mut current_group = None;

@@ -41,12 +41,12 @@ impl Fetch {
     }
 }
 
-fn read_error(receiver: &FetchDataReceiver, error: anyhow::Error) -> FetchReadError {
-    match error.downcast_ref::<StreamReceiveError>() {
-        Some(StreamReceiveError::Closed(ReadError::Reset(code))) => {
-            FetchReadError::Reset(receiver.version().data_stream_reset_code_from_wire(*code))
+fn read_error(receiver: &FetchDataReceiver, error: StreamReceiveError) -> FetchReadError {
+    match error {
+        StreamReceiveError::Closed(ReadError::Reset(code)) => {
+            FetchReadError::Reset(receiver.version().data_stream_reset_code_from_wire(code))
         }
-        _ => FetchReadError::Receive(error),
+        error => FetchReadError::Receive(error.into()),
     }
 }
 

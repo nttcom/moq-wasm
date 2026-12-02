@@ -173,18 +173,22 @@ impl FetchDataReceiver {
     }
 
     /// The next object or range of the response. An object that repeats one
-    /// the session received before with other properties fails with a
-    /// `MalformedTrackError` and is not returned; a stream that cannot be
-    /// read on, a reset one included, fails with its `StreamReceiveError`.
-    pub async fn receive(&mut self) -> anyhow::Result<Fetch> {
+    /// the session received before with other properties fails with
+    /// `StreamReceiveError::MalformedTrack` and is not returned; a stream
+    /// that cannot be read on, a reset one included, fails with its
+    /// `StreamReceiveError`.
+    pub async fn receive(&mut self) -> Result<Fetch, StreamReceiveError> {
         loop {
             let error = match self.reader.next().await {
                 Ok(fetched) => {
                     if let Fetch::Object(object) = &fetched {
                         let version = self.reader.version();
-                        immutable_properties::check(version, object)?;
+                        immutable_properties::check(version, object)
+                            .map_err(StreamReceiveError::MalformedTrack)?;
                         if let Some(ledger) = &self.ledger {
-                            ledger.check(object, CopySource::Fetch(version))?;
+                            ledger
+                                .check(object, CopySource::Fetch(version))
+                                .map_err(StreamReceiveError::MalformedTrack)?;
                         }
                     }
                     match (&fetched, &mut self.carry) {
@@ -228,7 +232,7 @@ impl FetchDataReceiver {
                 }
             }
             self.ledger = None;
-            return Err(error.into());
+            return Err(error);
         }
     }
 
@@ -326,12 +330,7 @@ mod tests {
 
         // Assert: the reset stays typed so `client::Fetch` can name its code
         assert!(
-            matches!(
-                result
-                    .as_ref()
-                    .map_err(|error| error.downcast_ref::<StreamReceiveError>()),
-                Err(Some(StreamReceiveError::Closed(ReadError::Reset(0))))
-            ),
+            matches!(result, Err(StreamReceiveError::Closed(ReadError::Reset(0)))),
             "{result:?}"
         );
     }

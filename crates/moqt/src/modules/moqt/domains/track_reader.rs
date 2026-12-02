@@ -13,8 +13,8 @@ use crate::{
     },
     object::{
         ContentExists, DataReceiver, DataStreamResetCode, ExtensionHeaders, ForwardingPreference,
-        Location, MalformedTrackError, Object, ObjectStatus, ReadError, StreamDataReceiver,
-        StreamReceiveError, Subgroup, TrackData,
+        Location, Object, ObjectStatus, ReadError, StreamDataReceiver, StreamReceiveError,
+        Subgroup, TrackData,
     },
 };
 
@@ -304,11 +304,7 @@ impl TrackReadTask {
             let mut receiver = match receiver.await {
                 Ok(receiver) => receiver,
                 Err(error) => {
-                    if error.is::<MalformedTrackError>() {
-                        let _ = object_sender.send(Err(error)).await;
-                    } else {
-                        tracing::debug!(%error, "track has no data receiver");
-                    }
+                    tracing::debug!(%error, "track has no data receiver");
                     return;
                 }
             };
@@ -316,22 +312,22 @@ impl TrackReadTask {
             loop {
                 tokio::select! {
                     data = receiver.next() => match data {
-                        Ok(TrackData::Subgroup(stream)) => {
+                        Ok(Some(TrackData::Subgroup(stream))) => {
                             subgroup_readers.push(read_subgroup(stream, object_sender.clone()));
                         }
-                        Ok(TrackData::Datagram(object)) => {
+                        Ok(Some(TrackData::Datagram(object))) => {
                             if let Some(object) = TrackEvent::from_object(object)
                                 && object_sender.send(Ok(object)).await.is_err()
                             {
                                 return;
                             }
                         }
-                        Err(error) if error.is::<MalformedTrackError>() => {
-                            let _ = object_sender.send(Err(error)).await;
+                        Ok(None) => {
+                            tracing::debug!("track ended");
                             break;
                         }
                         Err(error) => {
-                            tracing::debug!(%error, "track ended");
+                            let _ = object_sender.send(Err(error.into())).await;
                             break;
                         }
                     },

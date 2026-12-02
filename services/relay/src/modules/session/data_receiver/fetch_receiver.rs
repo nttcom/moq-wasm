@@ -1,6 +1,8 @@
+use moqt::object::StreamReceiveError;
+
 #[async_trait::async_trait]
 pub(crate) trait UpstreamFetchReceiver: Send + 'static {
-    async fn receive(&mut self) -> anyhow::Result<moqt::fetch::Fetch>;
+    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, StreamReceiveError>;
 
     /// `false` for a draft-14 response, whose datagram objects arrive in
     /// the subgroup of their Object ID.
@@ -13,7 +15,7 @@ pub(crate) trait UpstreamFetchReceiver: Send + 'static {
 
 #[async_trait::async_trait]
 impl UpstreamFetchReceiver for moqt::fetch::FetchDataReceiver {
-    async fn receive(&mut self) -> anyhow::Result<moqt::fetch::Fetch> {
+    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, StreamReceiveError> {
         self.receive().await
     }
 

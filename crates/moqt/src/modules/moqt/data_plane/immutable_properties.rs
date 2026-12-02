@@ -161,12 +161,7 @@ mod tests {
 
         // Assert: draft-14 §11.2, draft-18 §12.7
         let error = received.unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<MalformedTrackError>()
-                .is_some_and(|error| is_malformed_immutable(error, &object)),
-            "{error:#}"
-        );
+        assert!(is_malformed_immutable(&error, &object), "{error}");
     }
 
     #[tokio::test]
@@ -190,12 +185,10 @@ mod tests {
         let received = fetch_answered_with(&track, &object).await;
 
         // Assert: draft-14 §11.2, draft-18 §12.7
-        let error = received.unwrap_err();
         assert!(
-            error
-                .downcast_ref::<MalformedTrackError>()
-                .is_some_and(|error| is_malformed_immutable(error, &object)),
-            "{error:#}"
+            matches!(&received, Err(StreamReceiveError::MalformedTrack(error))
+                if is_malformed_immutable(error, &object)),
+            "{received:?}"
         );
     }
 
