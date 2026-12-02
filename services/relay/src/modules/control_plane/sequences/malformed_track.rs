@@ -46,7 +46,7 @@ mod tests {
     use super::*;
     use crate::modules::cascading::namespace_routes::NamespaceRoutes;
     use crate::modules::{
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::session_id::SessionId,
         test_support::{
             directory_fixtures::{
@@ -72,7 +72,7 @@ mod tests {
     #[tokio::test]
     async fn detection_unsubscribes_upstream_and_stops_ingress() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
 
         // Act
         run_cleanup(&ctx).await;
@@ -89,7 +89,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_detection_reports_are_idempotent() {
         // Arrange: the first report already ran the cleanup.
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
         run_cleanup(&ctx).await;
         ctx.recorded.wait_ingest_stopped(UPSTREAM_REQUEST_ID).await;
 
@@ -109,7 +109,7 @@ mod tests {
         // Arrange
         const OTHER_PUBLISHER_SESSION: SessionId = 3;
         const OTHER_UPSTREAM_REQUEST_ID: u64 = 43;
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
         let other = ctx
             .add_publisher(OTHER_PUBLISHER_SESSION, OTHER_UPSTREAM_REQUEST_ID)
             .await;
@@ -134,7 +134,7 @@ mod tests {
     #[tokio::test]
     async fn detection_of_a_published_track_withdraws_its_route() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Publish).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         let route_registry = Arc::new(StubRouteRegistry::new(PublisherLookup::MustNotBeCalled));
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         namespace_routes

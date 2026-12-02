@@ -22,8 +22,8 @@ use crate::modules::{
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
         track::{
-            CreationFailure, CreationState, ProducerOrigin, ProducerState,
-            RemovedDownstreamSubscription,
+            CreationFailure, CreationState, ProducerState, RemovedDownstreamSubscription,
+            SubscriptionInitiator,
         },
     },
     domain::{
@@ -243,7 +243,7 @@ struct Harness {
     /// (session, prefix, interest) with the subscription's peer.
     namespace_subscriptions: BTreeMap<(SessionId, usize, usize), SessionPeer>,
     /// The upstream subscriptions, by track and publisher session.
-    producers: BTreeMap<(usize, SessionId), (u64, ProducerOrigin)>,
+    producers: BTreeMap<(usize, SessionId), (u64, SubscriptionInitiator)>,
     consumers: Vec<ModelConsumer>,
     upstream_subscribes: Vec<UpstreamSubscribe>,
     malformed_tracks: BTreeSet<usize>,
@@ -299,13 +299,13 @@ impl Harness {
         track: usize,
         publisher_session_id: SessionId,
         request_id: u64,
-        origin: ProducerOrigin,
+        initiator: SubscriptionInitiator,
     ) -> Result<(), TestCaseError> {
-        // The origin decides whether the caller withdraws the track's route.
+        // The initiator decides whether the caller withdraws the track's route.
         let removed = self.producers.remove(&(track, publisher_session_id));
         prop_assert_eq!(
             removed,
-            Some((request_id, origin)),
+            Some((request_id, initiator)),
             "the directory released upstream subscription {} of session {} on track {}, which the model does not hold",
             request_id,
             publisher_session_id,
@@ -324,7 +324,7 @@ impl Harness {
                     track_of(&removed.track_key),
                     released.publisher_session_id,
                     released.subscription.request_id(),
-                    released.origin,
+                    released.initiator,
                 )?;
             }
         }
@@ -521,7 +521,7 @@ impl Harness {
                     subscription: upstream_subscription(request_id),
                     peer,
                     on_demand,
-                    ..active_upstream(ProducerOrigin::Publish)
+                    ..active_upstream(SubscriptionInitiator::Publisher)
                 });
                 let registration = self.directory.register_published_subscription(
                     track_key(track),
@@ -531,22 +531,26 @@ impl Harness {
                 let model = self.producers.entry((track, session_id));
                 match (registration, model) {
                     (None, Entry::Occupied(mut kept))
-                        if kept.get().1 == ProducerOrigin::Subscribe =>
+                        if kept.get().1 == SubscriptionInitiator::Subscriber =>
                     {
-                        kept.get_mut().1 = ProducerOrigin::Publish;
+                        kept.get_mut().1 = SubscriptionInitiator::Publisher;
                     }
                     (Some((_, replaced)), model) => {
                         let expected = match model {
                             Entry::Occupied(mut earlier) => {
                                 prop_assert_eq!(
                                     earlier.get().1,
-                                    ProducerOrigin::Publish,
+                                    SubscriptionInitiator::Publisher,
                                     "PUBLISH replaced this relay's SUBSCRIBE"
                                 );
-                                Some(earlier.insert((request_id, ProducerOrigin::Publish)).0)
+                                Some(
+                                    earlier
+                                        .insert((request_id, SubscriptionInitiator::Publisher))
+                                        .0,
+                                )
                             }
                             Entry::Vacant(vacant) => {
-                                vacant.insert((request_id, ProducerOrigin::Publish));
+                                vacant.insert((request_id, SubscriptionInitiator::Publisher));
                                 None
                             }
                         };
@@ -685,7 +689,7 @@ impl Harness {
                         track_of(&track_key),
                         session_id,
                         released.subscription.request_id(),
-                        released.origin,
+                        released.initiator,
                     )?;
                 }
             }
@@ -704,7 +708,7 @@ impl Harness {
                         track,
                         publisher_session_id,
                         producer.state.subscription.request_id(),
-                        producer.state.origin,
+                        producer.state.initiator,
                     )?;
                 }
                 self.malformed_tracks.insert(track);
@@ -827,7 +831,7 @@ impl Harness {
                 let producer = producer_with(ProducerState {
                     subscription: upstream_subscription(request_id),
                     peer: upstream.publisher_peer,
-                    ..active_upstream(ProducerOrigin::Subscribe)
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
                 });
                 if self.directory.add_upstream_subscription_to_track(
                     &upstream.entry,
@@ -837,7 +841,7 @@ impl Harness {
                 {
                     self.producers.insert(
                         (upstream.track, publisher_session_id),
-                        (request_id, ProducerOrigin::Subscribe),
+                        (request_id, SubscriptionInitiator::Subscriber),
                     );
                 }
             }
@@ -984,7 +988,7 @@ impl Harness {
                             (track, *publisher),
                             (
                                 producer.state.subscription.request_id(),
-                                producer.state.origin,
+                                producer.state.initiator,
                             ),
                         )
                     })
@@ -1006,9 +1010,9 @@ impl Harness {
                 .chain(
                     self.producers
                         .iter()
-                        .filter(|((produced, publisher), (_, origin))| {
+                        .filter(|((produced, publisher), (_, initiator))| {
                             *produced == track
-                                && *origin == ProducerOrigin::Publish
+                                && *initiator == SubscriptionInitiator::Publisher
                                 && self.peer_of(*publisher) == Some(SessionPeer::Client)
                         })
                         .map(|((_, publisher), _)| *publisher),
@@ -1118,7 +1122,7 @@ impl Harness {
             // An upstream SUBSCRIBE lasts only while someone it serves receives
             // the track or is about to.
             for (publisher, producer) in &entry.producers {
-                if producer.state.origin != ProducerOrigin::Subscribe {
+                if producer.state.initiator != SubscriptionInitiator::Subscriber {
                     continue;
                 }
                 let served = match producer.state.peer {

@@ -24,7 +24,7 @@
 //   ones; then it sends PUBLISH_NAMESPACE_DONE on every live connection.
 // - An incoming PUBLISH_NAMESPACE_CANCEL (version/draft14/
 //   control_message_receive_task.rs, draft-18 `peer_ended` in
-//   version/draft18/request_streams.rs, unless it follows a GOAWAY) raises
+//   version/draft18/request_streams/outgoing.rs, unless it follows a GOAWAY) raises
 //   `SessionEvent::PublishNamespaceCancel` to the application and
 //   `SessionContext::forget_cancelled_namespace` removes every
 //   `published_namespaces` entry of the namespace, then spawns the carried

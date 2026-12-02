@@ -718,7 +718,7 @@ mod tests {
     use crate::modules::test_support::relay_harness::fixtures::subscription::unknown_track_properties;
     use crate::modules::test_support::within;
     use crate::modules::{
-        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
+        directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::session_peer::SessionPeer,
         namespace_registry::NamespaceRegistry,
     };
@@ -1075,7 +1075,7 @@ mod tests {
                 .register_upstream_subscription(
                     track_key(),
                     PUBLISHER_SESSION,
-                    producer(ProducerOrigin::Publish),
+                    producer(SubscriptionInitiator::Publisher),
                 );
             moqt::object::ContentExists::False
         });
@@ -1280,7 +1280,7 @@ mod tests {
                 2,
                 SessionPeer::Client,
                 entry,
-                upstream_track(ProducerOrigin::Subscribe),
+                upstream_track(SubscriptionInitiator::Subscriber),
                 None,
                 handler,
             )
@@ -1294,7 +1294,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let cache_store = Arc::new(TrackCacheStore::new());
         cache_store.get_or_create(&track_key()).mark_malformed();
@@ -1319,7 +1319,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let handler = MockSubscribeHandler {
             subscribe_ok_unencodable: true,
@@ -1444,7 +1444,7 @@ mod tests {
     #[tokio::test]
     async fn upstream_removed_before_registration_leaves_the_subscribe_unanswered() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
         table.remove_upstream_track(&track_key);
@@ -1508,7 +1508,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let handler = MockSubscribeHandler {
             understands_track_properties: false,
@@ -1538,7 +1538,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
 
         // Act
@@ -1552,7 +1552,7 @@ mod tests {
                 2,
                 SessionPeer::Client,
                 &table.track_entry(&track_key()).unwrap(),
-                upstream_track(ProducerOrigin::Subscribe),
+                upstream_track(SubscriptionInitiator::Subscriber),
                 None,
                 &MockSubscribeHandler::default(),
             )
@@ -1569,7 +1569,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let handler = MockSubscribeHandler {
             forward: false,
@@ -1596,7 +1596,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let repository = session_repository_with_sessions(
             vec![

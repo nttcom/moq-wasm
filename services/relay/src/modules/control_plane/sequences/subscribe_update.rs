@@ -105,7 +105,7 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::{
             delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
             session_peer::SessionPeer,
@@ -150,7 +150,7 @@ mod tests {
     /// A subscription with `control` on a track whose cache holds group 3
     /// with objects 0 and 1.
     fn subscription_with(control: DeliveryControl) -> Updated {
-        let (table, upstream_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let cache_store = TrackCacheStore::new();
         insert_closed_group(&cache_store.get_or_create(&upstream_key), 3, &[0, 1]);
         let signals = register_downstream(

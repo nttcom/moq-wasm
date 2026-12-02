@@ -538,7 +538,7 @@ mod tests {
         control_plane::sequences::{
             publish_namespace::PublishNamespace, publish_namespace_done::PublishNamespaceDone,
         },
-        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
+        directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::{session_peer::SessionPeer, track_key::TrackKey},
         test_support::{
             directory_fixtures::{
@@ -607,7 +607,7 @@ mod tests {
     }
 
     async fn context_with_published_track(sent: SentMessages) -> DownstreamPublishContext {
-        let table = Arc::new(table_with_upstream(ProducerOrigin::Publish).0);
+        let table = Arc::new(table_with_upstream(SubscriptionInitiator::Publisher).0);
         downstream_publish_context(table, move || {
             sent.lock().unwrap().push("PUBLISH");
             Ok(true)
@@ -1341,7 +1341,7 @@ mod tests {
         ctx.table.register_upstream_subscription(
             track_key(),
             NAMESPACE_SUBSCRIBER_SESSION,
-            producer(ProducerOrigin::Publish),
+            producer(SubscriptionInitiator::Publisher),
         );
         let handler = MockSubscribeNamespaceHandler {
             interest: NamespaceInterest::Tracks,
@@ -1363,7 +1363,7 @@ mod tests {
         ctx.table.register_upstream_subscription(
             track_key(),
             NAMESPACE_SUBSCRIBER_SESSION,
-            producer(ProducerOrigin::Publish),
+            producer(SubscriptionInitiator::Publisher),
         );
         let handler = MockSubscribeNamespaceHandler::new("ns");
 
@@ -1378,7 +1378,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_tracks_subscription_is_sent_only_tracks_that_arrived_by_publish() {
         // Arrange: the track is known from an upstream SUBSCRIBE to a PUBLISH_NAMESPACE publisher
-        let table = Arc::new(table_with_upstream(ProducerOrigin::Subscribe).0);
+        let table = Arc::new(table_with_upstream(SubscriptionInitiator::Subscriber).0);
         let ctx = downstream_publish_context(table, || Ok(true)).await;
         ctx.namespaces
             .state()
@@ -1635,7 +1635,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key,
             PUBLISHER_SESSION,
-            producer_with(active_upstream(ProducerOrigin::Publish)),
+            producer_with(active_upstream(SubscriptionInitiator::Publisher)),
         );
         let ctx = downstream_publish_context(table, || anyhow::bail!("PUBLISH refused")).await;
         ctx.namespaces

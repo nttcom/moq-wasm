@@ -142,7 +142,7 @@ mod tests {
         producer, unused_inter_relay_client_config,
     };
     use crate::modules::{
-        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
+        directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::{session_id::SessionId, session_peer::SessionPeer},
         test_support::{
             mock_session::detached_session_repository,
@@ -318,7 +318,7 @@ mod tests {
             table.register_published_subscription(
                 TrackKey::new("room/member", "video"),
                 session_id,
-                producer(ProducerOrigin::Publish),
+                producer(SubscriptionInitiator::Publisher),
             );
         }
         let resolver = make_resolver(PublisherLookup::MustNotBeCalled);

@@ -1,9 +1,11 @@
 //! draft-14 carries every control message on one bidirectional control
 //! stream and pairs a response with its request by Request ID (§9.1).
 
+pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
 pub(crate) mod error_codes;
 pub(crate) mod objects;
+pub(crate) mod received_message;
 pub(crate) mod setup;
 
 use std::{

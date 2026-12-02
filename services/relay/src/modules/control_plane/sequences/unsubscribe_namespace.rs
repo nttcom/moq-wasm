@@ -27,7 +27,7 @@ impl UnsubscribeNamespace {
             }
             no_clients_remain
         };
-        if !super::is_origin_client(session_id, &ctx.forwarder).await {
+        if !super::is_client_session(session_id, &ctx.forwarder).await {
             return;
         }
         if !no_clients_remain {

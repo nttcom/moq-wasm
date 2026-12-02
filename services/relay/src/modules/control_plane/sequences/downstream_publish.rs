@@ -150,7 +150,7 @@ mod tests {
     use super::*;
 
     use crate::modules::{
-        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
+        directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         session::session_repository::SessionRepository,
         test_support::{
             directory_fixtures::{
@@ -168,7 +168,7 @@ mod tests {
     use moqt::TrackProperties;
 
     fn published_table() -> Arc<InMemoryLocalPubSubDirectory> {
-        Arc::new(table_with_upstream(ProducerOrigin::Publish).0)
+        Arc::new(table_with_upstream(SubscriptionInitiator::Publisher).0)
     }
 
     async fn context_accepting_publish() -> DownstreamPublishContext {

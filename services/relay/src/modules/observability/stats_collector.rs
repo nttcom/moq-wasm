@@ -222,7 +222,7 @@ mod tests {
         data_plane::cache::store::TrackCacheStore,
         directory::{
             InMemoryLocalPubSubDirectory,
-            track::{ProducerOrigin, ProducerState},
+            track::{ProducerState, SubscriptionInitiator},
         },
         domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
         session::session_repository::{NewSession, SessionRepository},
@@ -294,7 +294,7 @@ mod tests {
                     subscription: upstream_subscription(0),
                     expires: None,
                     content_exists: ContentExists::False,
-                    origin: ProducerOrigin::Publish,
+                    initiator: SubscriptionInitiator::Publisher,
                     peer: SessionPeer::Client,
                     forward: true,
                     on_demand: false,
