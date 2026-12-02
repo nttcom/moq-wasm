@@ -33,9 +33,11 @@
 // rule of a publisher's connection that its PUBLISH and the relay's SUBSCRIBE
 // of one track never both hold it (draft-18 §5.1, moqt `TrackSubscriptions`).
 // The model lets them meet in any order, so it covers every order moqt
-// allows. A SUBSCRIBE that moqt withdraws for the PUBLISH, which ends once
-// the relay handled the PUBLISH (`UpstreamSubscribe::TakenByPublish`), is
-// the model's SUBSCRIBE left unanswered until then.
+// allows. A SUBSCRIBE that moqt withdraws for the PUBLISH, or that the
+// publisher refuses with DUPLICATE_SUBSCRIPTION as its PUBLISH is Pending,
+// ends once the relay handled the PUBLISH, or at the latest after
+// `DEFAULT_RENDEZVOUS_TIMEOUT` (`UpstreamSubscribe::TakenByPublish`): it is
+// the model's SUBSCRIBE left unanswered until then and then refused.
 //
 // Simulate: npx @informalsystems/quint run --main relay_track --invariant safety track.qnt
 // Check every run up to N steps (Apalache, Java 21+):
