@@ -15,7 +15,7 @@ Temporary apps have no registry entry and no accounts:
 
 | Module | Key types | Responsibility |
 | --- | --- | --- |
-| `issuer.rs` | `TemporaryApps`, `RefreshError` | `issue` mints a 1-hour token (`publish`/`subscribe` = `""`); `refresh` validates via `verify` (signature, temporary `appId`, unexpired `exp`) and mints another hour; `sign_launch` mints a 1-minute `bot-dispatcher` launch token (`bots` = `""`, no `publish`/`subscribe`). |
+| `issuer.rs` | `TemporaryApps`, `RefreshError` | `issue` mints a 1-hour token (`publish`/`subscribe` = `""`); `refresh` validates via `verify` (signature, temporary `appId`, unexpired `exp`) and mints another hour with the same `appId` and scope claims; `sign_launch` mints a 1-minute `bot-dispatcher` launch token (`bots` = `""`, no `publish`/`subscribe`). |
 | `bot_proxy.rs` | `BotProxy` | Enforces allowed bot types and per-IP launch limits, then forwards requests to `bot-dispatcher` with a launch token. |
 | `rate_limit.rs` | `RateLimit` | In-process fixed-window counters per client IP. |
 | `server.rs` | `TemporaryAppsServer` | HTTP/1 server via `http_server::HttpServer` with wildcard CORS (`*`). |
@@ -26,7 +26,7 @@ Temporary apps have no registry entry and no accounts:
 | Route | Auth / Rate limit | Purpose |
 | --- | --- | --- |
 | `POST /tokens` | Rate limited per IP | Mint a new temporary app token |
-| `POST /tokens/refresh` | Valid unexpired temp token | Extend an existing temporary app by 1 hour |
+| `POST /tokens/refresh` | Valid unexpired temp token | Extend a token by 1 hour, keeping its app and scope |
 | `POST`/`GET /bots/{type}`, `GET`/`DELETE /bots/{type}/{id}` | Valid temp token (`POST` limited to 10/IP/hour) | Proxy to `bot-dispatcher` as the app server |
 | `GET /healthz`, `OPTIONS` | None | Health check and CORS preflight |
 

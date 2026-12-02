@@ -2,10 +2,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 use auth_token::{
-    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, sign_token, temporary_app_id,
-    verify_signature,
+    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, decode_unverified_payload, sign_token,
+    temporary_app_id, verify_signature,
 };
 use serde::Serialize;
+use serde_json::Value;
 
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// A launch token is signed for one call to `bot-dispatcher`.
@@ -41,12 +42,23 @@ impl TemporaryApps {
     /// A token for a new temporary app, allowed to publish and subscribe
     /// anywhere under the app's root. `now` is Unix seconds.
     pub(crate) fn issue(&self, now: u64) -> anyhow::Result<IssuedToken> {
-        self.sign(random_app_id()?, now)
+        let claims = Claims::issued(
+            random_app_id()?,
+            Some(String::new()),
+            Some(String::new()),
+            now,
+            TOKEN_LIFETIME,
+        );
+        self.sign(claims, now)
     }
 
+    /// Another hour for `token`, which keeps its app and every scope claim.
     pub(crate) fn refresh(&self, token: &str, now: u64) -> Result<IssuedToken, RefreshError> {
-        let app_id = self.verify(token, now)?;
-        self.sign(app_id, now).map_err(RefreshError::Internal)
+        self.verify(token, now)?;
+        let claims = decode_unverified_payload(token)
+            .and_then(|payload| serde_json::from_value(Value::Object(payload)).ok())
+            .ok_or(RefreshError::NotIssuedHere)?;
+        self.sign(claims, now).map_err(RefreshError::Internal)
     }
 
     /// The app of a temporary app token this issuer signed that has not
@@ -70,18 +82,18 @@ impl TemporaryApps {
         sign_token(&claims, &self.secret)
     }
 
-    fn sign(&self, app_id: String, now: u64) -> anyhow::Result<IssuedToken> {
-        let claims = Claims::issued(
-            app_id.clone(),
-            Some(String::new()),
-            Some(String::new()),
-            now,
-            TOKEN_LIFETIME,
-        );
+    /// Signs `claims` with `iat` = `now` and `exp` an hour later.
+    fn sign(&self, claims: Claims, now: u64) -> anyhow::Result<IssuedToken> {
+        let expires_at = now + TOKEN_LIFETIME.as_secs();
+        let claims = Claims {
+            iat: Some(now),
+            exp: Some(expires_at),
+            ..claims
+        };
         Ok(IssuedToken {
             token: sign_token(&claims, &self.secret)?,
-            app_id,
-            expires_at: now + TOKEN_LIFETIME.as_secs(),
+            app_id: claims.app_id,
+            expires_at,
         })
     }
 }
@@ -171,6 +183,47 @@ mod tests {
         // Assert
         assert_eq!(refreshed.app_id, issued.app_id);
         assert_eq!(refreshed.expires_at, NOW + 3000 + 3600);
+    }
+
+    #[test]
+    fn refresh_keeps_the_scope_of_a_room_scoped_token() {
+        // Arrange
+        let token = sign_token(
+            &json!({ "appId": "temp-1", "publish": "room/bots/recorder", "subscribe": "room", "iat": NOW, "exp": NOW + 3600 }),
+            SECRET,
+        )
+        .unwrap();
+
+        // Act
+        let refreshed = issuer().refresh(&token, NOW + 3000).unwrap();
+
+        // Assert
+        assert_eq!(
+            claims_of(&refreshed.token),
+            json!({
+                "appId": "temp-1",
+                "publish": "room/bots/recorder",
+                "subscribe": "room",
+                "iat": NOW + 3000,
+                "exp": NOW + 3000 + 3600,
+            })
+        );
+    }
+
+    #[test]
+    fn refresh_of_a_launch_token_grants_nothing_on_the_relay() {
+        // Arrange
+        let issuer = issuer();
+        let token = issuer.sign_launch("temp-1", NOW).unwrap();
+
+        // Act
+        let refreshed = issuer.refresh(&token, NOW + 30).unwrap();
+
+        // Assert
+        assert_eq!(
+            claims_of(&refreshed.token),
+            json!({ "appId": "temp-1", "bots": "", "iat": NOW + 30, "exp": NOW + 30 + 3600 })
+        );
     }
 
     #[test]
