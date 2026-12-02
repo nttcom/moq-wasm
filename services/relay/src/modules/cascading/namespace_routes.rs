@@ -1,50 +1,30 @@
-use std::sync::Arc;
-
-use dashmap::DashMap;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::modules::{
-    cascading::route_registry::RelayRouteRegistry, directory::InMemoryLocalPubSubDirectory,
-    domain::track_key::TrackKey, namespace_registry::NamespaceRegistry,
+    cascading::route_registry::RelayRouteRegistry,
+    directory::InMemoryLocalPubSubDirectory,
+    domain::track_key::TrackKey,
+    namespace_registry::{
+        NamespaceRegistry,
+        keyed_locks::{KeyedGuard, KeyedLocks},
+        routes::{NamespaceRoute, RouteChange},
+    },
 };
 
-/// One lock per route key, held across the route registry call; the value is
-/// whether this relay holds the route.
-#[derive(Default)]
-struct HeldRoutes(DashMap<Route, Arc<tokio::sync::Mutex<bool>>>);
-
-impl HeldRoutes {
-    async fn lock(&self, route: &Route) -> tokio::sync::OwnedMutexGuard<bool> {
-        let route = self.0.entry(route.clone()).or_default().clone();
-        route.lock_owned().await
-    }
-
-    /// Drops the lock of a route this relay does not hold once no caller
-    /// waits for it. A caller clones the lock only under the map's shard
-    /// lock, which `remove_if` holds, so no caller is left with a lock the
-    /// map forgot.
-    fn forget_unheld(&self, route: &Route) {
-        self.0.remove_if(route, |_, route| {
-            Arc::strong_count(route) == 1 && route.try_lock().is_ok_and(|held| !*held)
-        });
-    }
+enum Route<'a> {
+    Namespace(&'a NamespaceRoute),
+    Track(&'a TrackKey),
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Route {
-    Publisher(String),
-    Subscriber(String),
-    Track(TrackKey),
-}
-
-impl Route {
+impl Route<'_> {
     async fn register(&self, route_registry: &dyn RelayRouteRegistry) -> anyhow::Result<()> {
         match self {
-            Self::Publisher(track_namespace) => {
+            Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
                 route_registry
                     .register_namespace_publisher(track_namespace)
                     .await
             }
-            Self::Subscriber(track_namespace_prefix) => {
+            Self::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
                 route_registry
                     .register_namespace_subscriber(track_namespace_prefix)
                     .await
@@ -57,7 +37,7 @@ impl Route {
     /// refreshes it.
     async fn unregister(&self, route_registry: &dyn RelayRouteRegistry) {
         match self {
-            Self::Publisher(track_namespace) => {
+            Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
                 if let Err(error) = route_registry
                     .unregister_namespace_publisher(track_namespace)
                     .await
@@ -65,7 +45,7 @@ impl Route {
                     tracing::warn!(?error, %track_namespace, "failed to unregister namespace publisher route");
                 }
             }
-            Self::Subscriber(track_namespace_prefix) => {
+            Self::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
                 if let Err(error) = route_registry
                     .unregister_namespace_subscriber(track_namespace_prefix)
                     .await
@@ -85,23 +65,41 @@ impl Route {
             }
         }
     }
+
+    /// Fails only when the route could not be registered.
+    async fn change(
+        &self,
+        route_registry: &dyn RelayRouteRegistry,
+        change: RouteChange,
+    ) -> anyhow::Result<()> {
+        match change {
+            RouteChange::Register => self.register(route_registry).await,
+            RouteChange::Withdraw => {
+                self.unregister(route_registry).await;
+                Ok(())
+            }
+        }
+    }
 }
 
-/// The namespace and track routes this relay holds in the route registry.
-/// A reconcile follows each directory change to a route's clients: it
-/// rereads them under the route's lock and registers or withdraws the route
-/// to match. Two crossing changes therefore leave the route the directory
-/// asks for.
+/// Keeps the namespace and track routes this relay holds in the route
+/// registry to what its clients want. A reconcile follows each change to a
+/// route's clients: on the route's turn it rereads them and registers or
+/// withdraws the route to match, so two crossing changes leave the route
+/// clients want. The namespace registry holds the namespace routes; this
+/// holds the track routes.
 pub(crate) struct NamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
-    held: HeldRoutes,
+    held_tracks: std::sync::Mutex<HashSet<TrackKey>>,
+    track_turns: KeyedLocks<TrackKey>,
 }
 
 impl NamespaceRoutes {
     pub(crate) fn new(route_registry: Arc<dyn RelayRouteRegistry>) -> Self {
         Self {
             route_registry,
-            held: HeldRoutes::default(),
+            held_tracks: std::sync::Mutex::default(),
+            track_turns: KeyedLocks::default(),
         }
     }
 
@@ -115,16 +113,17 @@ impl NamespaceRoutes {
     /// Registers the namespace's publisher route while a client publishes the
     /// namespace and withdraws it once none does. Fails only when the route
     /// could not be registered; a failed withdrawal is logged. The returned
-    /// lock keeps the namespace's next reconcile waiting, so the caller tells
+    /// turn keeps the namespace's next reconcile waiting, so the caller tells
     /// remote subscriber relays of this route change before that one.
-    pub(crate) async fn reconcile_publisher(
+    pub(crate) async fn reconcile_publisher<'a>(
         &self,
         track_namespace: &str,
-        namespaces: &NamespaceRegistry,
-    ) -> anyhow::Result<ReconciledRoute<'_>> {
-        self.reconcile(Route::Publisher(track_namespace.to_string()), || {
-            namespaces.state().has_client_publisher(track_namespace)
-        })
+        namespaces: &'a NamespaceRegistry,
+    ) -> anyhow::Result<ReconciledRoute<'a>> {
+        self.reconcile_namespace(
+            NamespaceRoute::Publisher(track_namespace.to_string()),
+            namespaces,
+        )
         .await
     }
 
@@ -135,16 +134,31 @@ impl NamespaceRoutes {
         track_namespace_prefix: &str,
         namespaces: &NamespaceRegistry,
     ) -> anyhow::Result<bool> {
-        self.reconcile(
-            Route::Subscriber(track_namespace_prefix.to_string()),
-            || {
-                namespaces
-                    .state()
-                    .has_client_subscriber(track_namespace_prefix)
-            },
+        self.reconcile_namespace(
+            NamespaceRoute::Subscriber(track_namespace_prefix.to_string()),
+            namespaces,
         )
         .await
         .map(|reconciled| reconciled.withdrawn)
+    }
+
+    async fn reconcile_namespace<'a>(
+        &self,
+        route: NamespaceRoute,
+        namespaces: &'a NamespaceRegistry,
+    ) -> anyhow::Result<ReconciledRoute<'a>> {
+        let turn = namespaces.lock_route(route.clone()).await;
+        let change = namespaces.state().route_change(&route);
+        if let Some(change) = change {
+            Route::Namespace(&route)
+                .change(self.route_registry.as_ref(), change)
+                .await?;
+            namespaces.state().route_changed(&route, change);
+        }
+        Ok(ReconciledRoute {
+            withdrawn: change == Some(RouteChange::Withdraw),
+            _turn: turn,
+        })
     }
 
     /// `reconcile_publisher` for the track's publisher route, held while a
@@ -154,11 +168,20 @@ impl NamespaceRoutes {
         track_key: &TrackKey,
         table: &InMemoryLocalPubSubDirectory,
     ) -> anyhow::Result<bool> {
-        self.reconcile(Route::Track(track_key.clone()), || {
-            table.has_client_published_track(track_key)
-        })
-        .await
-        .map(|reconciled| reconciled.withdrawn)
+        let _turn = self.track_turns.lock(track_key.clone()).await;
+        let held = self.held_tracks().contains(track_key);
+        let Some(change) = RouteChange::needed(table.has_client_published_track(track_key), held)
+        else {
+            return Ok(false);
+        };
+        Route::Track(track_key)
+            .change(self.route_registry.as_ref(), change)
+            .await?;
+        match change {
+            RouteChange::Register => self.held_tracks().insert(track_key.clone()),
+            RouteChange::Withdraw => self.held_tracks().remove(track_key),
+        };
+        Ok(change == RouteChange::Withdraw)
     }
 
     /// `reconcile_track` for a caller that removed a client's PUBLISH from the
@@ -180,53 +203,17 @@ impl NamespaceRoutes {
         }
     }
 
-    /// `is_wanted` reads whether a client still needs the route, under the
-    /// route's lock.
-    async fn reconcile(
-        &self,
-        route: Route,
-        is_wanted: impl FnOnce() -> bool,
-    ) -> anyhow::Result<ReconciledRoute<'_>> {
-        let mut held = self.held.lock(&route).await;
-        let wanted = is_wanted();
-        let withdrawn = match (wanted, *held) {
-            (true, false) => route
-                .register(self.route_registry.as_ref())
-                .await
-                .map(|()| false),
-            (false, true) => {
-                route.unregister(self.route_registry.as_ref()).await;
-                Ok(true)
-            }
-            _ => Ok(false),
-        };
-        if withdrawn.is_ok() {
-            *held = wanted;
-        }
-        let mut reconciled = ReconciledRoute {
-            withdrawn: false,
-            held: Some(held),
-            held_routes: &self.held,
-            route,
-        };
-        reconciled.withdrawn = withdrawn?;
-        Ok(reconciled)
+    fn held_tracks(&self) -> std::sync::MutexGuard<'_, HashSet<TrackKey>> {
+        self.held_tracks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-/// Holds the route's lock until dropped.
+/// Holds the route's turn until dropped.
 pub(crate) struct ReconciledRoute<'a> {
     pub(crate) withdrawn: bool,
-    held: Option<tokio::sync::OwnedMutexGuard<bool>>,
-    held_routes: &'a HeldRoutes,
-    route: Route,
-}
-
-impl Drop for ReconciledRoute<'_> {
-    fn drop(&mut self) {
-        drop(self.held.take());
-        self.held_routes.forget_unheld(&self.route);
-    }
+    _turn: KeyedGuard<'a, NamespaceRoute>,
 }
 
 #[cfg(test)]
@@ -266,7 +253,7 @@ mod tests {
         assert!(registered.contains("ns"));
         assert_eq!([one_left, none_left], [false, true]);
         assert!(registry.routes().namespace_publishers.is_empty());
-        assert!(routes.held.0.is_empty());
+        assert!(namespaces.state().is_empty());
     }
 
     #[tokio::test]
