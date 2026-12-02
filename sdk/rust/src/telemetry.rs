@@ -11,8 +11,8 @@ mod session_scope;
 use std::sync::Arc;
 
 use telemetry_report::{
-    ClientSpan, SpanRecordLayer, continue_trace_from_traceparent, current_scope,
-    current_traceparent, log_record, now_ms, random_u64,
+    ClientSpan, SpanRecordLayer, carry_scope, continue_trace_from_traceparent, current_scope,
+    current_traceparent, log_record, now_ms, random_u64, token_of,
 };
 use tracing::{Event, Subscriber, level_filters::LevelFilter};
 use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
@@ -21,7 +21,6 @@ use flush_task::FlushTask;
 use report_batches::ReportBatches;
 use reporter::Reporter;
 pub(crate) use session_scope::SessionScope;
-use session_scope::{carry_scope, token_of};
 
 #[derive(Debug, Clone)]
 pub struct TelemetryOptions {
