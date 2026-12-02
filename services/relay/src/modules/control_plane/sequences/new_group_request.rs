@@ -117,7 +117,8 @@ mod tests {
             let origin = OriginalPublisher::default();
             origin
                 .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
-                .await;
+                .await
+                .unwrap();
             let requested = Arc::new(Notify::new());
             origin
                 .accept_new_group_requests(NAMESPACE, TRACK, requested.clone())

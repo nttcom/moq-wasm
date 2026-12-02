@@ -232,7 +232,8 @@ mod tests {
         for track in [msf::CATALOG_TRACK_NAME, "video", "audio"] {
             origin
                 .ensure_track(NAMESPACE, track, 0, Retention::NewestOnly)
-                .await;
+                .await
+                .unwrap();
         }
         let write = |track, group, object: LocObject| {
             origin.write(

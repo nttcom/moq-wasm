@@ -2,7 +2,7 @@ mod catalog_refresh_task;
 mod catalog_track;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -51,6 +51,11 @@ struct NamespaceState {
     /// Whether a SUBSCRIBE has been accepted. Dropped on disconnect and on
     /// close, which ends every wait for one.
     subscribed: Option<watch::Sender<bool>>,
+    /// The retention each offered event timeline was offered with, which the
+    /// origin keeps it for instead of `FETCH_CACHE_RETENTION`.
+    offered_retentions: HashMap<String, Retention>,
+    /// The tracks `send_object` and `send_group` set to subgroup delivery.
+    subgroup_tracks: HashSet<String>,
     disconnected: bool,
     /// Set by `ConnectedRelay::close`; nothing is added or sent after it.
     closed: bool,
@@ -119,6 +124,20 @@ impl NamespaceState {
             .as_ref()
             .and_then(|metadata| catalog_track_names(&self.namespace_path, metadata).ok())
             .is_some_and(|track_names| track_names.contains(track_name))
+    }
+
+    /// The retention the origin keeps the track's objects for. The catalog
+    /// is kept for as long as the publisher runs, because a viewer that
+    /// joins a subscription the relay already holds can only obtain it by
+    /// FETCH, however long ago it was published.
+    fn retention(&self, track_name: &str) -> Retention {
+        if track_name == CATALOG_TRACK_NAME {
+            return Retention::NewestOnly;
+        }
+        self.offered_retentions
+            .get(track_name)
+            .copied()
+            .unwrap_or(Retention::For(FETCH_CACHE_RETENTION))
     }
 
     /// Takes `track_name` out of the catalog and returns the tracks the
@@ -355,12 +374,39 @@ impl ConnectedRelay {
         Ok(self.ledger.record_group(track_name, &outcome, bytes))
     }
 
-    /// Registers the track with the origin. Fails once disconnected or
-    /// closed.
+    /// Registers the track with the origin to send the objects this writes
+    /// on subgroup streams. Fails once disconnected or closed, and for a
+    /// track a `client::Session` registered under the same name with another
+    /// retention or sent datagrams on, as `ensure_origin_track` and
+    /// `OriginalPublisher::set_delivery` do.
     async fn origin_track(&self, track_name: &str) -> Result<()> {
-        self.state.lock().await.ensure_open()?;
-        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
+        let (retention, on_subgroups) = {
+            let state = self.state.lock().await;
+            state.ensure_open()?;
+            (
+                state.retention(track_name),
+                state.subgroup_tracks.contains(track_name),
+            )
+        };
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name, retention).await?;
+        if !on_subgroups {
+            self.origin
+                .set_delivery(&self.namespace_path, track_name, false)
+                .await?;
+            self.state
+                .lock()
+                .await
+                .subgroup_tracks
+                .insert(track_name.to_string());
+        }
         Ok(())
+    }
+
+    /// `ensure_origin_track` with the retention the broadcast keeps the
+    /// track for.
+    async fn register_track(&self, track_name: &str) -> Result<()> {
+        let retention = self.state.lock().await.retention(track_name);
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name, retention).await
     }
 
     pub(crate) async fn accept_new_group_requests(
@@ -368,7 +414,7 @@ impl ConnectedRelay {
         track_name: &str,
         requested: Arc<Notify>,
     ) -> Result<()> {
-        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
+        self.register_track(track_name).await?;
         self.origin
             .accept_new_group_requests(&self.namespace_path, track_name, requested)
             .await
@@ -385,7 +431,7 @@ impl ConnectedRelay {
         track_name: &str,
         demand_sender: mpsc::UnboundedSender<TrackDemand>,
     ) -> Result<()> {
-        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
+        self.register_track(track_name).await?;
         self.origin
             .publish_on_demand(&self.namespace_path, track_name, demand_sender)
             .await
@@ -401,7 +447,7 @@ impl ConnectedRelay {
     ) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
         let track_name = handler.track_name.clone();
-        let (subscribable, published) = {
+        let (subscribable, published, retention) = {
             let state = state.lock().await;
             if namespace != state.namespace_path {
                 return Some(handler);
@@ -409,6 +455,7 @@ impl ConnectedRelay {
             (
                 state.subscribable(&track_name),
                 state.published_tracks.contains(&track_name),
+                state.retention(&track_name),
             )
         };
         if !(subscribable || published) {
@@ -426,7 +473,15 @@ impl ConnectedRelay {
             }
             return None;
         }
-        ensure_origin_track(origin, &namespace, &track_name).await;
+        if let Err(error) = ensure_origin_track(origin, &namespace, &track_name, retention).await {
+            if let Err(err) = handler
+                .error(RequestErrorCode::InternalError, error.to_string())
+                .await
+            {
+                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
+            }
+            return None;
+        }
         match origin.accept_subscribe(handler).await {
             Ok(None) => {}
             Ok(Some(handler)) => return Some(handler),
@@ -488,14 +543,12 @@ impl ConnectedRelay {
         publisher_priority: u8,
         retention: Retention,
     ) -> Result<()> {
-        self.origin
-            .ensure_track(
-                &self.namespace_path,
-                &track.name,
-                executor::system_time().as_micros() as u64,
-                retention,
-            )
-            .await;
+        ensure_origin_track(&self.origin, &self.namespace_path, &track.name, retention).await?;
+        self.state
+            .lock()
+            .await
+            .offered_retentions
+            .insert(track.name.clone(), retention);
         self.origin
             .set_publisher_priority(&self.namespace_path, &track.name, publisher_priority)
             .await?;
@@ -587,12 +640,14 @@ fn catalog_track_names(
 /// The catalog is kept for as long as the publisher runs, because a viewer
 /// that joins a subscription the relay already holds can only obtain it by
 /// FETCH, however long ago it was published.
-async fn ensure_origin_track(origin: &OriginalPublisher, namespace_path: &str, track_name: &str) {
-    let retention = if track_name == CATALOG_TRACK_NAME {
-        Retention::NewestOnly
-    } else {
-        Retention::For(FETCH_CACHE_RETENTION)
-    };
+/// Fails with `PublishTrackError::OtherRetention` for a track a
+/// `client::Session` registered under the same name with another retention.
+async fn ensure_origin_track(
+    origin: &OriginalPublisher,
+    namespace_path: &str,
+    track_name: &str,
+    retention: Retention,
+) -> Result<()> {
     origin
         .ensure_track(
             namespace_path,
@@ -600,7 +655,8 @@ async fn ensure_origin_track(origin: &OriginalPublisher, namespace_path: &str, t
             executor::system_time().as_micros() as u64,
             retention,
         )
-        .await;
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -614,7 +670,7 @@ mod tests {
     };
     use std::collections::{BTreeSet, HashMap};
 
-    use msf::Catalog;
+    use msf::{Catalog, KnownPackaging};
     use tokio::sync::{mpsc, oneshot};
 
     use super::*;
@@ -1240,6 +1296,111 @@ mod tests {
             Some("live/cam/video_cmaf")
         );
         drop(session);
+    }
+
+    fn events_object() -> OutgoingObject {
+        OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"[]"))
+    }
+
+    #[tokio::test]
+    async fn sending_on_a_track_the_session_registered_with_another_retention_is_refused() {
+        // Arrange
+        let relay = FakeRelay::spawn("other-retention");
+        let session = relay.connect().await;
+        let broadcast = Broadcast::new(&session, vec!["live".to_string(), "cam".to_string()]);
+        let newest_only = client::PublishTrackOptions {
+            retention: Retention::NewestOnly,
+            ..client::PublishTrackOptions::default()
+        };
+        let _writer = session
+            .publish_track(&["live", "cam"], "events", newest_only)
+            .await
+            .unwrap();
+
+        // Act
+        let sent = broadcast.send_object("events", events_object()).await;
+
+        // Assert
+        let error = sent.expect_err("the track keeps the session's retention");
+        assert!(
+            matches!(
+                error.downcast_ref::<client::PublishTrackError>(),
+                Some(client::PublishTrackError::OtherRetention {
+                    retention: Retention::NewestOnly,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_timeline_keeps_the_retention_it_was_offered_with() {
+        // Arrange
+        let relay = FakeRelay::spawn("offered-retention");
+        let session = relay.connect().await;
+        let broadcast = Broadcast::new(&session, vec!["live".to_string(), "cam".to_string()]);
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                128,
+                Retention::NewestOnly,
+            )
+            .await
+            .unwrap();
+        let newest_only = client::PublishTrackOptions {
+            retention: Retention::NewestOnly,
+            ..client::PublishTrackOptions::default()
+        };
+
+        // Act: offering the chat sends the catalog again, registering every track it lists
+        let published = session
+            .publish_track(&["live", "cam"], "events", newest_only)
+            .await;
+        let resent = broadcast.offer_chat().await;
+        let sent = broadcast.send_object("events", events_object()).await;
+
+        // Assert
+        assert!(published.is_ok(), "{:?}", published.err());
+        assert!(resent.is_ok(), "{resent:?}");
+        assert!(sent.is_ok(), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn sending_on_a_track_the_session_sent_datagrams_on_is_refused() {
+        // Arrange
+        let relay = FakeRelay::spawn("other-delivery");
+        let session = relay.connect().await;
+        let broadcast = Broadcast::new(&session, vec!["live".to_string(), "cam".to_string()]);
+        let datagram = client::PublishTrackOptions {
+            datagram: true,
+            ..client::PublishTrackOptions::default()
+        };
+        let writer = session
+            .publish_track(&["live", "cam"], "events", datagram)
+            .await
+            .unwrap();
+        writer
+            .write(
+                Bytes::from_static(b"d"),
+                true,
+                moqt::object::ExtensionHeaders::default(),
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let sent = broadcast.send_object("events", events_object()).await;
+
+        // Assert: the broadcast sends on subgroup streams only
+        let error = sent.expect_err("the track keeps its datagrams");
+        assert!(
+            matches!(
+                error.downcast_ref::<client::PublishTrackError>(),
+                Some(client::PublishTrackError::OtherDelivery { datagram: true, .. })
+            ),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

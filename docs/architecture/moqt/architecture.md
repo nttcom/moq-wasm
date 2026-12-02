@@ -126,7 +126,7 @@ All 5 tasks abort when `ConnectionTasks` drops (`ControlReceiver` and `PublishDo
 Opt-in original-publisher state (`Arc<tokio::sync::Mutex<_>>`, not used by relays).
 
 **Track state & writes**
-- **Per track (`ensure_track`)**: `ObjectNumbering` (fails at `u64::MAX`, never wraps), `ObjectCache` (`Retention::For(duration)` expired asynchronously by `CacheExpiryTask`, or `Retention::NewestOnly`), and per-subscription `OutletSendTask`s (keyed by `(SessionContext, logical_request_id)`).
+- **Per track (`ensure_track`)**: `ObjectNumbering` (fails at `u64::MAX`, never wraps), `ObjectCache` (`Retention::For(duration)` expired asynchronously by `CacheExpiryTask`, or `Retention::NewestOnly`; a track keeps the retention it was first registered with, and `ensure_track` with another fails with `PublishTrackError::OtherRetention`), and per-subscription `OutletSendTask`s (keyed by `(SessionContext, logical_request_id)`).
 - **Writes (`write`, `write_group`)**: Numbers and caches first, queues onto all outlets in numbering order while holding state lock, awaits replies after unlocking. `set_delivery(datagrams)` locks subgroup vs. datagram once an object exists (`PublishTrackError::OtherDelivery`).
 - **Dynamic groups (`accept_new_group_requests`)**: Announces `DYNAMIC_GROUPS` and throttles `NEW_GROUP_REQUEST` notifications via `NewGroupDelayTask` to `MIN_GROUP_DURATION` (2 s) / `MIN_GROUP_OBJECTS` (60) (§10.2.13).
 

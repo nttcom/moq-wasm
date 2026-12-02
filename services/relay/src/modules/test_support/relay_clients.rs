@@ -80,7 +80,8 @@ impl TrackPublisher {
         let session = connect_client(relay).await;
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         publish_namespace(&session, NAMESPACE).await;
         let (unsubscribe_sender, unsubscribe_receiver) = mpsc::unbounded_channel();
         let serving = origin.clone();

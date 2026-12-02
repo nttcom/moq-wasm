@@ -3124,7 +3124,8 @@ mod tests {
         let origin = OriginalPublisher::default();
         origin
             .ensure_track("ns", "track", 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let (published, accepted) = within(async {
             tokio::join!(
                 origin.publish(client, "ns", "track"),

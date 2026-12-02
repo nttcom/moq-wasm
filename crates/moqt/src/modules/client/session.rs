@@ -457,9 +457,11 @@ impl Session {
     /// Registers a track to publish, whose group ids start at the wall-clock
     /// time in µs, so a later run of the same publisher does not reuse a
     /// location the relay still caches. A track registered again keeps its
-    /// objects, so once it has one, registering it with the other `datagram`
-    /// fails with `PublishTrackError::OtherDelivery` and changes nothing.
-    /// Also fails when the PUBLISH fails, with `PublishTrackError::Request`.
+    /// objects and its retention, so registering it with another `retention`,
+    /// or with the other `datagram` once it has an object, fails with
+    /// `PublishTrackError::OtherRetention` or `OtherDelivery` and changes
+    /// nothing. Also fails when the PUBLISH fails, with
+    /// `PublishTrackError::Request`.
     pub async fn publish_track(
         &self,
         namespace: &[impl AsRef<str>],
@@ -480,7 +482,7 @@ impl Session {
                 executor::system_time().as_micros() as u64,
                 options.retention,
             )
-            .await;
+            .await?;
         origin
             .set_delivery(&namespace, track, options.datagram)
             .await?;
@@ -906,6 +908,42 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_track_registered_again_with_another_retention_is_refused() {
+        // Arrange
+        let (_client, server) = connected_client_sessions("client-other-retention").await;
+        let _writer = server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let newest_only = PublishTrackOptions {
+            retention: Retention::NewestOnly,
+            ..PublishTrackOptions::default()
+        };
+
+        // Act
+        let refused = server.publish_track(NAMESPACE, "chat", newest_only).await;
+        let again = server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await;
+
+        // Assert: the track keeps the retention it was registered with
+        let Err(error) = refused else {
+            panic!("expected the registration to be refused");
+        };
+        assert!(
+            matches!(
+                error,
+                PublishTrackError::OtherRetention {
+                    retention: Retention::For(DEFAULT_RETENTION),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(again.is_ok(), "{:?}", again.err());
     }
 
     #[tokio::test]

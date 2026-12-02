@@ -120,7 +120,8 @@ impl CatalogTrack {
     }
 
     async fn publish_track(&self, track_name: &str) -> Result<()> {
-        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
+        let retention = self.state.lock().await.retention(track_name);
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name, retention).await?;
         self.state
             .lock()
             .await

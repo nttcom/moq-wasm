@@ -188,7 +188,8 @@ mod tests {
         let origin = publisher.origin.clone();
         origin
             .ensure_track(NAMESPACE, AUDIO, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let write = |group, payload| {
             origin.write(
                 NAMESPACE,

@@ -1498,7 +1498,8 @@ mod tests {
         let origin = moqt::publish::OriginalPublisher::default();
         origin
             .ensure_track("APP/ns", "track", 0, moqt::publish::Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         origin
             .write(
                 "APP/ns",

@@ -705,16 +705,20 @@ mod tests {
         let origin = publisher.origin.clone();
         origin
             .ensure_track(namespace, "catalog", 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         origin
             .ensure_track(namespace, "video", 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         origin
             .ensure_track(namespace, "chat", 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         origin
             .ensure_track(namespace, "video_timeline", 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let mut video = msf::Track::new("video", KnownPackaging::Loc, true);
         video.role = Some(KnownTrackRole::Video.into());
         video.codec = Some("avc1.42C01E".into());
@@ -952,7 +956,8 @@ mod tests {
                 publisher
                     .origin
                     .ensure_track(SWITCH_NAMESPACE, name, 0, Retention::NewestOnly)
-                    .await;
+                    .await
+                    .unwrap();
             }
             let switch_args = Args::parse_from([
                 "recorder",
@@ -1122,7 +1127,8 @@ mod tests {
         let origin = publisher.origin.clone();
         origin
             .ensure_track(namespace, "transcript", 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         origin
             .write(
                 namespace,

@@ -33,7 +33,8 @@ pub(crate) fn announce_error(error: AnnounceError) -> PyErr {
 
 pub(crate) fn publish_track_error(error: PublishTrackError) -> PyErr {
     match error {
-        error @ PublishTrackError::OtherDelivery { .. } => PyValueError::new_err(error.to_string()),
+        error @ (PublishTrackError::OtherDelivery { .. }
+        | PublishTrackError::OtherRetention { .. }) => PyValueError::new_err(error.to_string()),
         PublishTrackError::Request { failure, .. } => {
             failed_request(RequestKind::Publish, &failure)
         }

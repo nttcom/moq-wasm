@@ -78,6 +78,7 @@ export type MoqConnectOptions = {
 
 export type PublishTrackOptions = {
   /// Object retention for `FETCH` in ms (default 60000 = 60 s; `0` keeps only the newest object).
+  /// Rejects if the track was registered with another retention.
   retentionMs?: number
   /// Also send `PUBLISH` so the relay takes the track before anyone subscribes (announce the namespace first).
   publish?: boolean
