@@ -1401,7 +1401,10 @@ pub(crate) fn rejection<T, E: Into<anyhow::Error>>(result: Result<T, E>) -> Reje
         panic!("expected the request to fail");
     };
     let error: anyhow::Error = error.into();
-    match error.downcast_ref::<RequestFailure>() {
+    match error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RequestFailure>())
+    {
         Some(RequestFailure::Rejected { code, reason, .. }) => Rejection {
             code: *code,
             reason: reason.clone(),

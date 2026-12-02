@@ -51,7 +51,9 @@ impl MediaBroadcast {
 impl MediaBroadcast {
     /// Resolves once the namespace is announced (PUBLISH_NAMESPACE).
     pub async fn announce(&self) -> Result<(), JsValue> {
-        self.scope.run(self.broadcast.announce()).await
+        self.scope
+            .run(async { Ok(self.broadcast.announce().await?) })
+            .await
     }
 
     /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for its

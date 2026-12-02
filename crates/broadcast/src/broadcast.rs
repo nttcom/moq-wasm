@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     sync::Arc,
 };
 
@@ -31,6 +32,37 @@ const NOMINAL_FRAMERATE: u32 = 30;
 /// Upper estimates of the bitrate an encoder spends on one channel.
 const AAC_BITRATE_PER_CHANNEL: u64 = 128_000;
 const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
+
+/// Why `Broadcast::announce` failed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AnnounceError {
+    /// The PUBLISH_NAMESPACE failed.
+    Request {
+        namespace: String,
+        failure: moqt::RequestFailure,
+    },
+    /// The session ended or the broadcast was closed.
+    Other(anyhow::Error),
+}
+
+impl fmt::Display for AnnounceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Request { namespace, .. } => write!(formatter, "publish_namespace {namespace}"),
+            Self::Other(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for AnnounceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Request { failure, .. } => Some(failure),
+            Self::Other(error) => error.source(),
+        }
+    }
+}
 
 /// One MSF broadcast in a namespace of a client session. Clones share it.
 #[derive(Clone)]
@@ -92,7 +124,7 @@ impl Broadcast {
         self.relay.is_closed().await
     }
 
-    pub async fn announce(&self) -> Result<()> {
+    pub async fn announce(&self) -> Result<(), AnnounceError> {
         self.relay.announce().await
     }
 

@@ -6,14 +6,13 @@ use broadcast::{
 };
 use bytes::Bytes;
 use mediapack::{AudioLevel, aac::AudioSpecificConfig};
-use moqt::wire::RequestKind;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
 };
 use tokio::sync::Notify;
 
-use crate::{errors::request_error_in, scope::SessionScope};
+use crate::{errors::announce_error, scope::SessionScope};
 
 const CLOSED: &str = "the media broadcast was closed";
 
@@ -49,10 +48,7 @@ impl MediaBroadcast {
         }
         let broadcast = self.broadcast.clone();
         self.scope.future_into_py(py, async move {
-            broadcast
-                .announce()
-                .await
-                .map_err(|error| request_error_in(error, RequestKind::PublishNamespace))?;
+            broadcast.announce().await.map_err(announce_error)?;
             Ok(())
         })
     }

@@ -22,7 +22,9 @@ use crate::{
             track_writer::TrackWriter,
         },
         executor,
-        moqt::domains::track_writer::DEFAULT_PRIORITY,
+        moqt::domains::{
+            self as domains, original_publisher::PublishTrackError, track_writer::DEFAULT_PRIORITY,
+        },
     },
     namespace::NamespaceInterest,
     object::{GroupOrder, Location},
@@ -449,14 +451,19 @@ impl Session {
     /// location the relay still caches. A track registered again keeps its
     /// objects, so once it has one, registering it with the other `datagram`
     /// fails with `PublishTrackError::OtherDelivery` and changes nothing.
-    /// Also fails when the PUBLISH fails.
+    /// Also fails when the PUBLISH fails, with `PublishTrackError::Request`.
     pub async fn publish_track(
         &self,
         namespace: &[impl AsRef<str>],
         track: &str,
         options: PublishTrackOptions,
-    ) -> anyhow::Result<TrackWriter> {
-        let namespace = join_namespace(namespace)?;
+    ) -> Result<TrackWriter, PublishTrackError> {
+        let namespace =
+            join_namespace(namespace).map_err(|failure| PublishTrackError::Request {
+                namespace: domains::join_namespace(namespace),
+                track: track.to_string(),
+                failure,
+            })?;
         let origin = &self.routes.origin;
         origin
             .ensure_track(
@@ -471,12 +478,14 @@ impl Session {
             .await?;
         origin
             .set_publisher_priority(&namespace, track, options.priority)
-            .await?;
+            .await
+            .map_err(PublishTrackError::Other)?;
         let demand_receiver = if options.on_demand {
             let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
             origin
                 .publish_on_demand(&namespace, track, demand_sender)
-                .await?;
+                .await
+                .map_err(PublishTrackError::Other)?;
             Some(demand_receiver)
         } else {
             None
@@ -882,8 +891,8 @@ mod tests {
         };
         assert!(
             matches!(
-                error.downcast_ref::<PublishTrackError>(),
-                Some(PublishTrackError::OtherDelivery { datagram: true, .. })
+                error,
+                PublishTrackError::OtherDelivery { datagram: true, .. }
             ),
             "{error:?}"
         );

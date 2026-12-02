@@ -126,8 +126,9 @@ impl CatalogTrack {
             .await
             .published_tracks
             .insert(track_name.to_string());
-        self.origin
+        Ok(self
+            .origin
             .publish(&self.session, &self.namespace_path, track_name)
-            .await
+            .await?)
     }
 }
