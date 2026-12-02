@@ -9,9 +9,10 @@
 // concurrently. Each action is one step between two awaits: a change of the
 // directory (`NamespaceState`, under the `NamespaceRegistry` lock) or one
 // reconcile. A reconcile (`NamespaceRoutes::reconcile_publisher` /
-// `reconcile_subscriber`) reads the directory under the route's lock and
-// registers or withdraws the route to match; the lock is held across the
-// route registry call, so one reconcile is one step. The heartbeat restores
+// `reconcile_subscriber`) reads the directory on the route's turn
+// (`NamespaceRegistry::lock_route`) and registers or withdraws the route to
+// match; the turn is held across the route registry call, so one reconcile
+// is one step. The heartbeat restores
 // only the routes still in `owned_routes`, which register and unregister
 // change together with Redis, so a route is one boolean here. Relay
 // sessions, which own no route, and other relays are left out.

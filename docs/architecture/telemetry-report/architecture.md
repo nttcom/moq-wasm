@@ -11,6 +11,7 @@ Converts `tracing` events and closed spans into `telemetry::client_report` (`Cli
 | Item | Role |
 | --- | --- |
 | `scope` | Tags spans/events with a numeric scope ID (e.g., per session in wasm) via `scoped` (future), `in_scope` (closure), and `current_scope`. |
+| `new_token_scope` / `token_of` / `carry_scope` | Opens a scope bound to a session's token cell, reads the cell's current value for a scope (`None` once the cell is dropped), and wraps `moqt::executor::spawn` tasks so they keep the spawning scope. Used by Python and the Rust SDK; wasm keeps its own single-threaded map. |
 | `SpanRecordLayer` | `tracing_subscriber::Layer` that assigns trace/span IDs and emits each closed span as a scoped `ClientSpan`. |
 | `log_record` | Builds a `ClientLog` from an event using the innermost entered span's trace/span IDs. |
 | `current_traceparent` | Formats the thread's innermost entered span as a W3C `traceparent` (passed to `moqt::set_trace_context_provider`). |
@@ -22,7 +23,7 @@ Converts `tracing` events and closed spans into `telemetry::client_report` (`Cli
 
 - **Trace inheritance**: Child spans inherit their parent's trace ID. Root spans start a new trace unless `continue_trace_from_traceparent` attaches a remote parent before entry (no-op without a `Registry` subscriber).
 - **Scope inheritance**: Spans inherit their parent span's scope, falling back to the active `scoped`/`in_scope` call. Active scope resolves innermost entered span first, then `scoped`/`in_scope`, so nested tasks inherit the span's scope; outside both, scope is absent.
-- **Opaque scope IDs**: Scopes are bare integers; their meaning (e.g., session token) stays client-side and never enters records.
+- **Opaque scope IDs**: Scopes are bare integers. A client reads a scope's token with `token_of` to group records per token; the token never enters the records.
 - **Injectable clock/RNG**: `SpanRecordLayer` takes clock and random closures because `wasm32` lacks `SystemTime` and an OS RNG (only `report_layer` reads `std`). IDs need uniqueness, not cryptographic unpredictability.
 - **Wire contract**: Timestamps are integer Unix milliseconds. JSON matches `telemetry::client_report` so client and server cannot drift.
 

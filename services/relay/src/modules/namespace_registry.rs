@@ -1,8 +1,9 @@
 pub(crate) mod announcement;
-mod keyed_locks;
+pub(crate) mod keyed_locks;
 pub(crate) mod namespace_state;
 mod publish_namespace_response_task;
 mod relay_subscriptions;
+pub(crate) mod routes;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ use crate::modules::{
         keyed_locks::{KeyedGuard, KeyedLocks},
         namespace_state::NamespaceState,
         publish_namespace_response_task::PublishNamespaceResponseTask,
+        routes::NamespaceRoute,
     },
     session::session_repository::SessionRepository,
 };
@@ -37,6 +39,10 @@ pub(crate) struct NamespaceRegistry {
     /// is answered or sent, so the publisher relay never gets one overlapping
     /// a subscription it holds (draft-18 §10.18).
     subscribing: KeyedLocks<SessionId>,
+    /// Held from reading whether clients want a namespace route until the
+    /// route registry took the change, so crossing reconciles leave the route
+    /// clients want.
+    routes: KeyedLocks<NamespaceRoute>,
 }
 
 impl NamespaceRegistry {
@@ -55,6 +61,12 @@ impl NamespaceRegistry {
         session_id: SessionId,
     ) -> KeyedGuard<'_, SessionId> {
         self.subscribing.lock(session_id).await
+    }
+
+    /// The route's turn: hold it across `NamespaceState::route_change`, the
+    /// route registry call and `NamespaceState::route_changed`.
+    pub(crate) async fn lock_route(&self, route: NamespaceRoute) -> KeyedGuard<'_, NamespaceRoute> {
+        self.routes.lock(route).await
     }
 
     /// Sends the announcement if `NamespaceState::decide` calls for it on the

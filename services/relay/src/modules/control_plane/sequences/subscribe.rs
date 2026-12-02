@@ -470,7 +470,7 @@ impl Subscribe {
         if requester == SessionPeer::Client {
             upstream_publisher_resolver
                 .watched_namespace_routes
-                .watch(&track_key.track_namespace)
+                .watch(&track_key.track_namespace, &ctx.namespaces)
                 .await;
         }
         let publishers = upstream_publisher_resolver
