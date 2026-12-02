@@ -110,6 +110,13 @@ pub(crate) enum Sent {
 pub(crate) enum SubscribeAnswer {
     Accept,
     Refuse,
+    /// The peer's PUBLISH of the track crossed the SUBSCRIBE, so moqt
+    /// withdrew the SUBSCRIBE; the PUBLISH reaches the relay next
+    /// (draft-18 §5.1).
+    Withdrawn,
+    /// The peer's PUBLISH of the track holds it on the connection, so moqt
+    /// refused the SUBSCRIBE unsent (draft-18 §5.1).
+    Duplicate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -563,6 +570,12 @@ impl Subscriber for Arc<PeerState> {
                     reason: "refused".to_string(),
                 }))
             }
+            Ok(SubscribeAnswer::Withdrawn) => {
+                Err(anyhow::Error::new(moqt::RequestFailure::Withdrawn))
+            }
+            Ok(SubscribeAnswer::Duplicate) => Err(anyhow::Error::new(
+                moqt::RequestFailure::DuplicateSubscription,
+            )),
             Err(_) => anyhow::bail!("session closed"),
         }
     }

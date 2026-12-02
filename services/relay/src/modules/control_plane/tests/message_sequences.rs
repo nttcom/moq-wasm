@@ -1290,6 +1290,48 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_r
 }
 
 #[test]
+fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_waiting_for_it() {
+    for (case, answer) in [
+        ("withdrawn", SubscribeAnswer::Withdrawn),
+        ("refused unsent", SubscribeAnswer::Duplicate),
+    ] {
+        runtime().block_on(async {
+            // Arrange: the relay asks the namespace's publisher for the track a subscriber wants
+            let relay = Relay::start();
+            let publisher = relay.connect(1).await;
+            let subscriber = relay.connect(2).await;
+            let track_key = TrackKey::new("room", "video");
+            publisher.publish_namespace("room");
+            settle().await.unwrap();
+            let request_id = subscriber.subscribe(&track_key);
+            settle().await.unwrap();
+            let upstream_subscribe = publisher.pending_subscribes()[0];
+
+            // Act: moqt ends the SUBSCRIBE for the publisher's PUBLISH of
+            // the track (draft-18 §5.1), and the relay handles that end
+            // before the PUBLISH
+            publisher.answer_subscribe(upstream_subscribe, answer);
+            settle().await.unwrap();
+            let publish = publisher.publish(&track_key);
+            settle().await.unwrap();
+
+            // Assert: the PUBLISH serves the subscriber
+            assert_eq!(
+                subscriber.sent(),
+                vec![Sent::SubscribeOk { request_id }],
+                "{case}"
+            );
+            assert!(
+                publisher.sent().contains(&Sent::PublishOk {
+                    request_id: publish
+                }),
+                "{case}"
+            );
+        });
+    }
+}
+
+#[test]
 fn an_unsubscribe_leaves_the_other_subscribers_waiting_for_the_publisher_still_asked() {
     runtime().block_on(async {
         // Arrange: the track's only publisher sends PUBLISH_DONE while the relay's SUBSCRIBE to a second publisher is unanswered
