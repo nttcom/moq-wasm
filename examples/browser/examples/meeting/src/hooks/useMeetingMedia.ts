@@ -29,7 +29,6 @@ interface UseMeetingMediaResult {
   microphoneBusy: boolean
   localVideoStream: MediaStream | null
   localScreenShareStream: MediaStream | null
-  localAudioStream: MediaStream | null
   /// Changes whenever a remote member's view on the session's `RemotePlayers` does.
   remoteViewVersion: number
   toggleCamera: () => Promise<boolean>
@@ -62,7 +61,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   const [microphoneBusy, setMicrophoneBusy] = useState(false)
   const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(null)
   const [localScreenShareStream, setLocalScreenShareStream] = useState<MediaStream | null>(null)
-  const [localAudioStream, setLocalAudioStream] = useState<MediaStream | null>(null)
   const [remoteViewVersion, setRemoteViewVersion] = useState(0)
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | undefined>(undefined)
   const [speakingMemberIds, setSpeakingMemberIds] = useState<Set<string>>(new Set())
@@ -111,7 +109,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     if (!session) {
       setLocalVideoStream(null)
       setLocalScreenShareStream(null)
-      setLocalAudioStream(null)
       setCameraEnabled(false)
       setMicrophoneEnabled(false)
       setScreenShareEnabled(false)
@@ -129,10 +126,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
         setLocalScreenShareStream(stream)
         setScreenShareEnabled(Boolean(stream))
       },
-      onLocalAudioStream: (stream) => {
-        setLocalAudioStream(stream)
-        setMicrophoneEnabled(!!stream)
-      },
+      onLocalAudioStream: (stream) => setMicrophoneEnabled(!!stream),
       onPublishError: (message) => setNotice(message),
       onMicrophoneSwitched: (track) => {
         setSelectedAudioDeviceId(track.getSettings().deviceId ?? null)
@@ -159,7 +153,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       players.setHandlers({})
       setLocalVideoStream(null)
       setLocalScreenShareStream(null)
-      setLocalAudioStream(null)
       setCameraEnabled(false)
       setScreenShareEnabled(false)
       setMicrophoneEnabled(false)
@@ -389,7 +382,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     microphoneBusy,
     localVideoStream,
     localScreenShareStream,
-    localAudioStream,
     remoteViewVersion,
     toggleCamera,
     toggleScreenShare,
