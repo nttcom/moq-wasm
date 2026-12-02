@@ -17,6 +17,14 @@ const STILL_STALL_MIN_MS = 2_000
 /// namespaces of a session that went silent.
 const WITHDRAW_TIMEOUT_MS = 5_000
 
+/// A namespace beside the media E2E's, not under it. The relay sends a SUBSCRIBE to every session
+/// that published a prefix of its namespace (draft-18 §9.5), and a session of an earlier test can
+/// stay until the QUIC idle timeout without answering: a SUBSCRIBE sent after the publisher left
+/// would wait 10 s for it instead of failing at once.
+function namespaceBeside(name: string): string[] {
+  return `${mediaE2EConfig.namespace}-${name}`.split('/')
+}
+
 /// Publishes under `namespace`, or the namespace the media E2E opens the publisher with.
 async function startPublishing(publisher: PublisherPageModel, namespace?: string[]): Promise<void> {
   if (namespace) {
@@ -113,11 +121,10 @@ test('a remote broadcast shows each source the catalog lists, in a view the page
 
 test('watchBroadcasts plays the broadcasts under a prefix but its own and the filtered ones', async ({ browser }) => {
   // Arrange: the page publishes its own broadcast and a bot's next to the media publisher's, under a prefix of their own
-  // as a session of an earlier test may still hold its namespace
   const session = await arrangeMediaE2ESession(browser)
   const page = await session.context.newPage()
   await page.goto(PAGE_PATH)
-  const prefix = [...mediaE2EConfig.namespace.split('/'), 'watch']
+  const prefix = namespaceBeside('watch')
   const publisher = [...prefix, 'publisher']
   const own = [...prefix, 'own']
   const bot = [...prefix, 'bot']
@@ -154,7 +161,7 @@ test('a page that closes withdraws its broadcast at once', async ({ browser }) =
   const session = await arrangeMediaE2ESession(browser)
   const page = await session.context.newPage()
   await page.goto(PAGE_PATH)
-  const prefix = [...mediaE2EConfig.namespace.split('/'), 'close']
+  const prefix = namespaceBeside('close')
   const publisher = [...prefix, 'publisher']
 
   try {
