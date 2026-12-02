@@ -6,7 +6,7 @@
 //! other sessions' calls interleave with them.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -523,47 +523,26 @@ impl Harness {
                     on_demand,
                     ..active_upstream(SubscriptionInitiator::Publisher)
                 });
-                let registration = self.directory.register_published_subscription(
+                // moqt admits the PUBLISH only once the session's earlier
+                // subscription of the track has ended (draft-18 §5.1), so it
+                // replaces that one, whichever request started it.
+                let (_, replaced) = self.directory.register_published_subscription(
                     track_key(track),
                     session_id,
                     producer,
                 );
-                let model = self.producers.entry((track, session_id));
-                match (registration, model) {
-                    (None, Entry::Occupied(mut kept))
-                        if kept.get().1 == SubscriptionInitiator::Subscriber =>
-                    {
-                        kept.get_mut().1 = SubscriptionInitiator::Publisher;
-                    }
-                    (Some((_, replaced)), model) => {
-                        let expected = match model {
-                            Entry::Occupied(mut earlier) => {
-                                prop_assert_eq!(
-                                    earlier.get().1,
-                                    SubscriptionInitiator::Publisher,
-                                    "PUBLISH replaced this relay's SUBSCRIBE"
-                                );
-                                Some(
-                                    earlier
-                                        .insert((request_id, SubscriptionInitiator::Publisher))
-                                        .0,
-                                )
-                            }
-                            Entry::Vacant(vacant) => {
-                                vacant.insert((request_id, SubscriptionInitiator::Publisher));
-                                None
-                            }
-                        };
-                        prop_assert_eq!(
-                            replaced.map(|replaced| replaced.state.subscription.request_id()),
-                            expected,
-                            "PUBLISH replaced another upstream subscription than the session's earlier one"
-                        );
-                    }
-                    (None, _) => {
-                        prop_assert!(false, "PUBLISH kept a SUBSCRIBE the session does not feed");
-                    }
-                }
+                let expected = self
+                    .producers
+                    .insert(
+                        (track, session_id),
+                        (request_id, SubscriptionInitiator::Publisher),
+                    )
+                    .map(|(earlier, _)| earlier);
+                prop_assert_eq!(
+                    replaced.map(|replaced| replaced.state.subscription.request_id()),
+                    expected,
+                    "PUBLISH replaced another upstream subscription than the session's earlier one"
+                );
                 self.slots[slot].publishing = true;
             }
             Operation::Subscribe {
