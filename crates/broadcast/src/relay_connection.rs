@@ -631,6 +631,7 @@ mod tests {
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
+            source_has_audio: true,
         }
     }
 

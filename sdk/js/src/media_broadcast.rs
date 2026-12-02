@@ -154,7 +154,7 @@ impl MediaBroadcast {
     ) -> MediaSource {
         let config = MediaSourceConfig {
             video,
-            audio,
+            audio: Some(audio),
             label: video_label,
             video_bitrate: video_bitrate.map(|bitrate| bitrate as u64),
             video_framerate: video_framerate.map(|framerate| framerate as u32),
