@@ -522,6 +522,56 @@ async def test_a_source_naming_its_video_as_its_audio_is_refused_while_an_audio_
     await session.close()
 
 
+async def test_a_video_only_source_claims_no_audio_and_refuses_audio():
+    # Arrange
+    relay = FakeRelay()
+    session = await open_session(relay)
+    bot = create_broadcast(session, BOT)
+
+    # Act
+    media = bot.add_media_source(audio=None, label="camera")
+
+    # Assert: the default video still brings the chat, but no audio placeholder
+    with pytest.raises(ValueError, match="no audio track"):
+        media.configure_audio("opus", 48000, 1)
+    assert bot.publish_track("audio").name == "audio"
+    with pytest.raises(RuntimeError, match="already publishes track chat "):
+        bot.publish_track("chat")
+    await session.close()
+
+
+async def test_the_native_catalog_of_a_video_only_source_lists_no_audio(relay_url):
+    # Arrange
+    namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
+    publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
+    remote = RemoteBroadcast(subscriber, namespace)
+    encoder = VideoEncoder("VP8", *SIZE, FRAMERATE)
+
+    async with create_broadcast(publisher, namespace) as bot:
+        camera = bot.add_media_source(audio=None, label="camera")
+        camera.configure_video(encoder.codec_string)
+        await bot.published()
+        frames = 0
+
+        def push_frame() -> None:
+            nonlocal frames
+            for packet in encoder.encode(picture(frames), SIZE, "RGB"):
+                camera.push_video(packet, frames * 1_000_000 // FRAMERATE)
+            frames += 1
+
+        # Act
+        push_frame()
+        catalogs = remote.catalogs()
+        catalog = await within(catalog_listing(catalogs, "video", push_frame))
+        await catalogs.aclose()
+
+    # Assert
+    assert "audio" not in {track.name for track in catalog.tracks}
+    for session in (subscriber, publisher):
+        await session.close()
+
+
 async def test_every_track_of_a_native_catalog_is_one_the_broadcast_claimed(relay_url):
     # Arrange: a source with the default video next to a source with other names
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]

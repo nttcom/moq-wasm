@@ -65,7 +65,7 @@ impl MediaBroadcast {
     fn add_source(
         &self,
         video: String,
-        audio: String,
+        audio: Option<String>,
         label: String,
         video_bitrate: Option<u64>,
         video_framerate: Option<u32>,
@@ -74,7 +74,7 @@ impl MediaBroadcast {
     ) -> PyResult<MediaSource> {
         let config = MediaSourceConfig {
             video,
-            audio: Some(audio),
+            audio,
             label,
             video_bitrate,
             video_framerate,

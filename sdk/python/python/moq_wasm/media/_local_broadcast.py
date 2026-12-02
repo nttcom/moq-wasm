@@ -111,7 +111,7 @@ class LocalBroadcast:
     def add_media_source(
         self,
         video: str = "video",
-        audio: str = "audio",
+        audio: str | None = "audio",
         *,
         label: str,
         video_bitrate: int | None = None,
@@ -122,6 +122,7 @@ class LocalBroadcast:
         """Add an encoded video/audio source listed in `catalog` with `<video>_timeline` (and `_cmaf` siblings when `cmaf=True`).
 
         Must be called before the first `await` inside `async with` (default `"video"`/`"audio"` also claim `chat` and an `audio` placeholder).
+        `audio=None` adds a video-only source, which lists no audio and refuses `configure_audio`.
         Raises `RuntimeError` if called too late, after exit, or on track-name collision;
         `ValueError` for invalid bitrate/framerate or conflicting prior session registrations; `TypeError` for wrong option types.
         """

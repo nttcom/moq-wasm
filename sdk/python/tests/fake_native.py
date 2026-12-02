@@ -155,7 +155,7 @@ class FakeRendition:
 
 
 class FakeMediaSource:
-    def __init__(self, video: str, audio: str):
+    def __init__(self, video: str, audio: str | None):
         self.video = video
         self.audio = audio
         self.failure: Exception | None = None
@@ -222,7 +222,7 @@ class FakeMediaBroadcast:
         self.sources: list[FakeMediaSource] = []
         self.closed = False
 
-    def add_source(self, video: str, audio: str, **options) -> FakeMediaSource:
+    def add_source(self, video: str, audio: str | None, **options) -> FakeMediaSource:
         source = FakeMediaSource(video, audio)
         source.options = options
         self.sources.append(source)
