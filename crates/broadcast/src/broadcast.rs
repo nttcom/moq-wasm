@@ -267,15 +267,6 @@ impl Broadcast {
         relay.remove_track(&self.namespace, track_name).await
     }
 
-    /// Ends the catalog track with PUBLISH_DONE and stops resending it
-    /// (draft-ietf-moq-msf-02 §11.4); never connects. Call after ending the
-    /// sources (`MediaSource::end`, `remove_track`): a source that updates the
-    /// catalog afterwards publishes it again. Fails when the relay session has
-    /// ended.
-    pub async fn end_catalog(&self) -> Result<()> {
-        self.connection.end_catalog(&self.namespace).await
-    }
-
     /// Ends the broadcast (draft-ietf-moq-msf-02 §11.4): the tracks of every
     /// `MediaSource` on it with PUBLISH_DONE after the media queued before,
     /// then the catalog track, then the namespace with PUBLISH_NAMESPACE_DONE
@@ -309,12 +300,14 @@ impl Broadcast {
                 result = result.and(ended.await);
             }
             broadcast.lifecycle.phase.send_replace(Phase::SourcesEnded);
-            result.and(broadcast.end_catalog().await).and(
-                broadcast
-                    .connection
-                    .withdraw_namespace(&broadcast.namespace)
-                    .await,
-            )
+            result
+                .and(broadcast.connection.end_catalog(&broadcast.namespace).await)
+                .and(
+                    broadcast
+                        .connection
+                        .withdraw_namespace(&broadcast.namespace)
+                        .await,
+                )
         }
     }
 

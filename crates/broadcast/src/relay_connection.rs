@@ -1533,7 +1533,7 @@ mod tests {
 
         // Act: end the catalog, then take what a refresh tick and a GOAWAY move would resend,
         // and send the namespace as a refresh that took it before the end
-        broadcast.end_catalog().await.unwrap();
+        connected.end_catalog(broadcast.namespace()).await.unwrap();
         relay
             .wait_for_request(&format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}"))
             .await;

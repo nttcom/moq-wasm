@@ -289,19 +289,6 @@ impl MediaSource {
         }
     }
 
-    /// Ends the video, its renditions and the audio with PUBLISH_DONE after
-    /// the media queued before, as `remove_track` does; later pushes to its
-    /// renditions fail with `MediaSourceError::Stopped`. A PUBLISH of these
-    /// tracks or the media timeline still waiting for the relay's answer is
-    /// withdrawn first, which stops the task waiting on it and drops the
-    /// media queued behind. A track whose publish task stopped is removed
-    /// from the broadcast directly. A step that fails, as once the relay
-    /// session ended, does not stop the others; the first failure is
-    /// returned.
-    pub fn end(self) -> impl Future<Output = anyhow::Result<()>> + use<> {
-        self.ending.end(self.writer.broadcast())
-    }
-
     /// Notified when a subscriber asks for a new group (NEW_GROUP_REQUEST)
     /// or the broadcast needs one: encode the next frame of the video and of
     /// every rendition as a keyframe then.
@@ -754,8 +741,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ending_a_source_ends_its_tracks_after_the_media_queued_before() {
-        // Arrange: nothing is sent before the end, since the publish task is still connecting
+    async fn closing_ends_a_source_s_tracks_after_the_media_queued_before() {
+        // Arrange: nothing is sent before the close, since the publish task is still connecting
         let mut relay = FakeRelay::spawn("media-source-end");
         let mut source = source_on(relay.connection(), false);
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
@@ -771,7 +758,7 @@ mod tests {
         }
 
         // Act
-        let ended = source.end().await;
+        let ended = source.writer.broadcast().close().await;
         let before_done = relay
             .wait_for_publish_done("live", &["video", "video_low", "audio"])
             .await;
@@ -797,7 +784,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ending_a_source_withdraws_a_publish_the_relay_has_not_answered() {
+    async fn closing_withdraws_a_publish_the_relay_has_not_answered() {
         for version in [Version::Draft14, Version::Draft18] {
             // Arrange: the relay holds the audio PUBLISH unanswered
             let (answer_publish, publish_gate) = oneshot::channel();
@@ -817,7 +804,7 @@ mod tests {
             relay.wait_for_request("PUBLISH live/audio").await;
 
             // Act
-            let ended = tokio::time::timeout(TEST_TIMEOUT, source.end()).await;
+            let ended = tokio::time::timeout(TEST_TIMEOUT, source.writer.broadcast().close()).await;
             let _ = answer_publish.send(());
 
             // Assert: the PUBLISH answered late is ended
@@ -827,22 +814,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rendition_frame_after_its_source_ended_is_refused_as_stopped() {
-        // Arrange
-        let mut source = source();
-        let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
-        rendition.configure_video("vp8").unwrap();
-        source.end().await.unwrap();
-
-        // Act
-        let result = rendition.push_video(vp8_keyframe(), 0);
-
-        // Assert
-        assert!(matches!(result, Err(MediaSourceError::Stopped(_))));
-    }
-
-    #[tokio::test]
-    async fn ending_a_source_ends_a_rendition_whose_task_stopped() {
+    async fn closing_ends_a_rendition_whose_task_stopped() {
         // Arrange: dropping the rendition once its frame arrived stops its task between frames,
         // so it takes no end
         let mut relay = FakeRelay::spawn("media-source-end-stopped-rendition");
@@ -854,7 +826,7 @@ mod tests {
         drop(rendition);
 
         // Act
-        let ended = source.end().await;
+        let ended = source.writer.broadcast().close().await;
 
         // Assert
         assert!(ended.is_ok(), "{ended:?}");
