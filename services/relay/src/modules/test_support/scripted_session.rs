@@ -107,6 +107,7 @@ pub(crate) enum Sent {
     Close(TerminationErrorCode),
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SubscribeAnswer {
     Accept,
     Refuse,
@@ -117,6 +118,10 @@ pub(crate) enum SubscribeAnswer {
     /// The peer's PUBLISH of the track holds it on the connection, so moqt
     /// refused the SUBSCRIBE unsent (draft-18 §5.1).
     Duplicate,
+    /// The peer refused the SUBSCRIBE with DUPLICATE_SUBSCRIPTION, as it does
+    /// while its PUBLISH of the track is Pending (draft-18 §5.1); that
+    /// PUBLISH travels on another stream and may reach the relay later.
+    RefusedAsDuplicate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -583,6 +588,13 @@ impl Subscriber for Arc<PeerState> {
             Ok(SubscribeAnswer::Duplicate) => Err(anyhow::Error::new(
                 moqt::RequestFailure::DuplicateSubscription,
             )),
+            Ok(SubscribeAnswer::RefusedAsDuplicate) => {
+                Err(anyhow::Error::new(moqt::RequestFailure::Rejected {
+                    request_id,
+                    code: RequestErrorCode::DuplicateSubscription,
+                    reason: "duplicate subscription".to_string(),
+                }))
+            }
             Err(_) => anyhow::bail!("session closed"),
         }
     }
