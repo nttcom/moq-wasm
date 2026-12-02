@@ -587,7 +587,7 @@ mod tests {
             test_support::{app_token, connect_client, spawn_relay_and_connect_client},
             verified_token::VerifiedToken,
         },
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::session_peer::SessionPeer,
         test_support::{
             directory_fixtures::{
@@ -657,7 +657,7 @@ mod tests {
             table.register_upstream_subscription(
                 track_key.clone(),
                 publisher_session_id,
-                producer(ProducerOrigin::Subscribe),
+                producer(SubscriptionInitiator::Subscriber),
             );
         }
         let target = FETCH
@@ -695,7 +695,7 @@ mod tests {
         table.register_upstream_subscription(
             TrackKey::new("ns", "track"),
             SUBSCRIBED_PUBLISHER,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let repository = session_repository_with_sessions(
             vec![
@@ -1219,7 +1219,7 @@ mod tests {
                 content_exists: moqt::object::ContentExists::True {
                     location: location(1, 3),
                 },
-                ..active_upstream(ProducerOrigin::Subscribe)
+                ..active_upstream(SubscriptionInitiator::Subscriber)
             }),
         );
         let cache_store = Arc::new(TrackCacheStore::new());
@@ -1411,7 +1411,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_joining_target_no_objects_published() {
         // Arrange
-        let (table, key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             2,
@@ -1469,7 +1469,7 @@ mod tests {
     #[tokio::test]
     async fn a_joining_fetch_of_a_subscription_at_forward_0_gets_invalid_range() {
         // Arrange
-        let (table, key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_joined(
             &table,
             downstream_subscription(key, Some(location(3, 0))),
@@ -1493,7 +1493,7 @@ mod tests {
     #[tokio::test]
     async fn a_joining_fetch_the_draft_permits_joins_a_next_group_start_subscription() {
         // Arrange
-        let (table, key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let subscription = DownstreamSubscription {
             filter_type: FilterType::NextGroupStart,
             ..downstream_subscription(key, Some(location(3, 0)))
@@ -1512,7 +1512,7 @@ mod tests {
     #[tokio::test]
     async fn the_refusal_of_the_draft_comes_before_a_track_without_objects() {
         // Arrange
-        let (table, key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_joined(&table, downstream_subscription(key, None), false);
 
         // Act
@@ -1593,7 +1593,7 @@ mod tests {
     async fn resolve_joining_target_ends_after_stored_largest() {
         // Arrange
         let largest = location(10, 5);
-        let (table, key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             2,
@@ -1625,7 +1625,7 @@ mod tests {
         let cache_store = Arc::new(TrackCacheStore::new());
         let track_key = TrackKey::new("ns", "track");
         let cache = cache_store.get_or_create(&track_key);
-        let (table, upstream_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             2,
@@ -1667,7 +1667,7 @@ mod tests {
     async fn absolute_joining_forwards_resolved_range_upstream() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let (table, upstream_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             2,
@@ -1704,7 +1704,7 @@ mod tests {
     async fn relative_joining_start_saturates_at_group_zero() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let (table, upstream_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             2,
@@ -1741,7 +1741,7 @@ mod tests {
     async fn fetch_source_rejects_absolute_joining_start_after_largest_without_cache() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let (table, upstream_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             2,

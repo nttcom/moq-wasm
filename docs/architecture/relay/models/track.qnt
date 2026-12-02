@@ -45,12 +45,12 @@ module track {
   // The track's `CreationState`, a watch channel per track entry.
   type Creation = Creating | Created | Failed
 
-  type Origin = BySubscribe | ByPublish
+  type Initiator = BySubscriber | ByPublisher
 
   // An upstream subscription: the publisher and the relay's Request ID.
   type Upstream = { pub: str, request: int }
 
-  type Producer = { pub: str, request: int, origin: Origin }
+  type Producer = { pub: str, request: int, initiator: Initiator }
 
   // `Reservations`.
   type Reservations = { client: int, relay: int }
@@ -275,7 +275,7 @@ module track {
     val t = { ...state.track, consumers: state.track.consumers.exclude(Set(x)) }
     val released =
       if (clientRemains(t)) Set()
-      else t.producers.filter(p => p.origin == BySubscribe and (not(downstreamRemains(t)) or isRelay(p.pub)))
+      else t.producers.filter(p => p.initiator == BySubscriber and (not(downstreamRemains(t)) or isRelay(p.pub)))
     val left = { ...t, producers: t.producers.exclude(released) }
     val removed = { ...state, track: left, alive: state.alive.exclude(released.map(upstreamOf)) }
     val hadProducers = t.producers != Set()
@@ -309,7 +309,7 @@ module track {
     st.subs.get(x).phase == Resolving,
     val local = st.announced.filter(p => not(isRelay(p))).union(
       if (st.track.live)
-        st.track.producers.filter(p => p.origin == ByPublish and not(isRelay(p.pub))).map(p => p.pub)
+        st.track.producers.filter(p => p.initiator == ByPublisher and not(isRelay(p.pub))).map(p => p.pub)
       else Set())
     val found = if (isRelay(x)) local else local.union(st.announced.filter(p => isRelay(p)))
     st' = { ...st, subs: st.subs.set(x, { ...st.subs.get(x), phase: Dispatching, found: found }) },
@@ -443,7 +443,7 @@ module track {
   // `track_takes_publisher`.
   action taskAdmit(t: Task): bool = all {
     t.phase == Answered,
-    val published = st.track.live and st.track.producers.exists(p => p.pub == t.pub and p.origin == ByPublish)
+    val published = st.track.live and st.track.producers.exists(p => p.pub == t.pub and p.initiator == ByPublisher)
     st' =
       if (published or not(isLive(st.track, t.gen) and takes(st, t.pub)))
         finish(unsubscribeUpstream(st, t), t, true)
@@ -461,7 +461,7 @@ module track {
       else if (isLive(st.track, t.gen) and takes(st, t.pub))
         val added = {
           ...st,
-          track: { ...st.track, producers: st.track.producers.union(Set({ pub: t.pub, request: t.id, origin: BySubscribe })) },
+          track: { ...st.track, producers: st.track.producers.union(Set({ pub: t.pub, request: t.id, initiator: BySubscriber })) },
         }
         withTask(markCreated(added), t, Joined)
       else finish(unsubscribeUpstream(st, t), t, true),
@@ -524,28 +524,28 @@ module track {
     not(isRelay(p)),
     st.connected.contains(p),
     not(st.publishing.contains(p)),
-    not(st.track.producers.exists(pr => pr.pub == p and pr.origin == ByPublish)),
+    not(st.track.producers.exists(pr => pr.pub == p and pr.initiator == ByPublisher)),
     st' = { ...st, publishing: st.publishing.union(Set(p)) },
   }
 
   // `start_ingest`, then `register_published_subscription`. A live
   // SUBSCRIBE-initiated producer of the publisher stays and becomes
-  // ByPublish; the PUBLISH never feeds the track and is unsubscribed once
+  // ByPublisher; the PUBLISH never feeds the track and is unsubscribed once
   // answered. Otherwise the PUBLISH's producer replaces the publisher's
   // earlier one, which is unsubscribed.
   action publishRegister(p: str): bool = all {
     st.publishing.contains(p),
     val done = { ...st, publishing: st.publishing.exclude(Set(p)) }
-    val subscribed = done.track.producers.filter(pr => pr.pub == p and pr.origin == BySubscribe)
+    val subscribed = done.track.producers.filter(pr => pr.pub == p and pr.initiator == BySubscriber)
     st' =
       if (not(st.connected.contains(p))) done
       else if (done.track.live and subscribed != Set())
-        val promoted = subscribed.map(pr => { ...pr, origin: ByPublish })
+        val promoted = subscribed.map(pr => { ...pr, initiator: ByPublisher })
         { ...done, track: { ...done.track, producers: done.track.producers.exclude(subscribed).union(promoted) } }
       else
         val t = if (done.track.live) done.track else { ...noTrack, live: true, gen: done.nextGen }
         val replaced = t.producers.filter(pr => pr.pub == p)
-        val producer = { pub: p, request: done.nextId, origin: ByPublish }
+        val producer = { pub: p, request: done.nextId, initiator: ByPublisher }
         val registered = {
           ...done,
           track: { ...t, producers: t.producers.exclude(replaced).union(Set(producer)) },
@@ -652,7 +652,7 @@ module track {
   val quiescentUpstreamsAreNeeded: bool =
     quiescent implies and {
       st.alive.forall(u => st.track.live and st.track.producers.exists(p => upstreamOf(p) == u)),
-      st.track.producers.forall(p => p.origin == BySubscribe implies st.track.consumers != Set()),
+      st.track.producers.forall(p => p.initiator == BySubscriber implies st.track.consumers != Set()),
     }
 
   // Each peer's reservation count is the number of its SUBSCRIBEs holding one.
@@ -691,7 +691,7 @@ module track {
   // a client receives it.
   val quiescentRelayUpstreamsServeClients: bool =
     quiescent implies st.track.producers.forall(p =>
-      (p.origin == BySubscribe and isRelay(p.pub)) implies st.track.consumers.exists(x => not(isRelay(x))))
+      (p.initiator == BySubscriber and isRelay(p.pub)) implies st.track.consumers.exists(x => not(isRelay(x))))
 
   val safety: bool = and {
     subscribedIsConsumer,

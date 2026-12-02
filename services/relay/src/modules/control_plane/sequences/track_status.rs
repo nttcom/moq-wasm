@@ -69,7 +69,7 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::track_key::TrackKey,
         test_support::{
             directory_fixtures::{producer_with, table_with_upstream, upstream_carrying},
@@ -150,7 +150,7 @@ mod tests {
     #[tokio::test]
     async fn subscribed_track_reports_the_largest_cached_location() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let cache_store = TrackCacheStore::new();
         let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
         insert_closed_group(&cache, 4, &[0, 1]);
@@ -176,7 +176,7 @@ mod tests {
     #[tokio::test]
     async fn subscribed_track_without_cached_objects_reports_the_upstream_status() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let handler = MockTrackStatusHandler::default();
 
         // Act

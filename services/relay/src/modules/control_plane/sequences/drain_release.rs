@@ -27,7 +27,7 @@ mod tests {
     use crate::modules::cascading::namespace_routes::NamespaceRoutes;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::{
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::session_peer::SessionPeer,
         test_support::{
             directory_fixtures::{
@@ -51,7 +51,7 @@ mod tests {
     #[tokio::test]
     async fn a_published_track_nobody_watches_is_unsubscribed() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Publish).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
 
         // Act
         release(&ctx).await;
@@ -68,7 +68,7 @@ mod tests {
     #[tokio::test]
     async fn an_unwatched_published_track_has_its_route_withdrawn() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Publish).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         let route_registry = Arc::new(StubRouteRegistry::new(PublisherLookup::MustNotBeCalled));
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         namespace_routes
@@ -90,7 +90,7 @@ mod tests {
     #[tokio::test]
     async fn a_watched_published_track_stays_until_its_last_subscriber_leaves() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Publish).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         let _registered = register_downstream(
             &ctx.table,
             100,
@@ -112,7 +112,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_the_relay_subscribed_to_is_left_to_its_subscribers() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
 
         // Act
         release(&ctx).await;
