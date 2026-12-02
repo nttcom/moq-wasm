@@ -244,7 +244,15 @@ impl SubgroupSource {
             () = moved => SubgroupNext::Reprioritized,
             next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
                 match next {
-                    Ok(next) => SubgroupNext::Cache(next),
+                    // `interrupted` read the control before this branch found the
+                    // object, so an update made in between still applies to it.
+                    Ok(next) => interruption(
+                        &self.delivery_control_receiver.borrow(),
+                        group_id,
+                        resumes,
+                        stream_priority,
+                    )
+                    .unwrap_or(SubgroupNext::Cache(next)),
                     Err(TrackMalformed) => SubgroupNext::Malformed,
                 }
             }
@@ -254,13 +262,16 @@ impl SubgroupSource {
     /// Waits until an update releases the subgroup and returns where to
     /// continue: `unsent`, or past the Largest Object at that update if
     /// later (`DeliveryControl::resume_object_id`). `None` when nothing is
-    /// left to send: the subgroup ended, `unsent` is past the group, its
-    /// group lies past the End Group or
-    /// at or before that Largest Object, the registration is gone, or the
-    /// scheduler has returned (no update can release it then, and the runner
-    /// sends PUBLISH_DONE only after every task ends).
+    /// left to send: the subgroup ended while held, `unsent` is past the
+    /// group, its group lies past the End Group or at or before that Largest
+    /// Object, the registration is gone, or the scheduler has returned (no
+    /// update can release it then, and the runner sends PUBLISH_DONE only
+    /// after every task ends).
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
         let group_id = self.key.group_id();
+        let releases = |control: &DeliveryControl| {
+            control.is_past_end(group_id) || (control.forward && control.contains_group(group_id))
+        };
         let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
         let subgroup_ended = async move {
             let mut cursor = unsent;
@@ -277,18 +288,17 @@ impl SubgroupSource {
             }
         };
         let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
-        let control = {
-            let released = self.delivery_control_receiver.wait_for(|control| {
-                control.is_past_end(group_id)
-                    || (control.forward && control.contains_group(group_id))
-            });
-            tokio::select! {
-                biased;
-                released = released => *released.ok()?,
-                () = subgroup_ended => return None,
-                _ = schedule_over => return None,
-            }
+        let released = self.delivery_control_receiver.wait_for(releases);
+        let released = tokio::select! {
+            biased;
+            released = released => Some(*released.ok()?),
+            () = subgroup_ended => None,
+            _ = schedule_over => None,
         };
+        // `released` read the control before the branch that ended the wait, so
+        // an update made in between still releases the subgroup.
+        let control =
+            released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
         if control.is_past_end(group_id) {
             return None;
         }
