@@ -790,6 +790,10 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         # given, which numbers each in the order it was given, and the number of the still shown.
         self._given_stills = 0
         self._shown_still = 0
+        # Held while a picture is written and made the still, and while a sender that is not live
+        # draws its still: its video task takes the still before it waits for that write, and
+        # draws it only if the write did not replace it meanwhile.
+        self._drawing = asyncio.Lock()
         # The synchronized pictures given and not yet written, oldest first: those pipecat's audio
         # task has not reached, and those it released, being written each after the one before it.
         self._synced: list[_SyncedPicture] = []
@@ -897,12 +901,14 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         try:
             if previous is not None:
                 await asyncio.wait([previous])
-            written = await self._output._write_picture(synced.picture, timestamp_micros)
+            async with self._drawing:
+                written = await self._output._write_picture(synced.picture, timestamp_micros)
+                if written:
+                    self._still_written = False
+                    await self._show_still(synced.picture, synced.sequence)
         finally:
             self._synced = [other for other in self._synced if other is not synced]
         if written:
-            self._still_written = False
-            await self._show_still(synced.picture, synced.sequence)
             await self._transport.push_frame(synced.picture)
 
     async def cleanup(self):
@@ -957,7 +963,13 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         self._still_written = True
 
     async def _draw_image(self, frame: OutputImageRawFrame):
-        await self._draw(frame)
+        if self._params.video_out_is_live:
+            await self._draw(frame)
+            return
+        # A still replaced while the video task waited is not drawn: the one replacing it is next.
+        async with self._drawing:
+            if self._still is not None and any(frame is picture for picture in self._still):
+                await self._draw(frame)
 
     async def _handle_frame(self, frame: Frame):
         # pipecat's audio task reached an assistant image, the audio queued before it written.
@@ -979,9 +991,10 @@ class _MediaSender(BaseOutputTransport.MediaSender):
             previous = self._released_write()
             if previous is not None:
                 await asyncio.wait([previous])
-            if not await self._draw(image):
-                return
-            await self._show_still(image, queued.sequence)
+            async with self._drawing:
+                if not await self._draw(image):
+                    return
+                await self._show_still(image, queued.sequence)
         await self._transport.push_frame(image)
 
     async def _draw(self, frame: OutputImageRawFrame) -> bool:
