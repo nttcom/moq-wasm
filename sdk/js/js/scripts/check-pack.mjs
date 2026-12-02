@@ -1,11 +1,13 @@
 // Packs the package, installs the tarball in a new Vite project, and checks
-// that tsc passes and the build emits the wasm, the four workers and the noise
-// suppressor's wasm as files.
+// that tsc passes, the build emits the wasm, the four workers and the noise
+// suppressor's wasm as files, and the packed THIRD_PARTY_NOTICES.md lists every
+// bundled crate and npm package.
 // Run `npm run wasm` and `npm run build` first.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { bundledCrates, bundledPackages } from './third-party-notices.mjs'
 
 const packageDir = resolve(import.meta.dirname, '..')
 const workspaceModules = resolve(packageDir, '../../../node_modules')
@@ -78,4 +80,15 @@ if (missing.length > 0) {
   console.error(`The consumer build lacks ${missing.join(', ')}; it has ${assets.join(', ')}`)
   process.exit(1)
 }
-console.log(`The consumer build in ${projectDir} has the wasm, the workers and the noise suppressor's wasm.`)
+
+const notices = readFileSync(join(projectDir, 'node_modules', 'moq-wasm', 'THIRD_PARTY_NOTICES.md'), 'utf8')
+const unlisted = [...bundledCrates(), ...(await bundledPackages())]
+  .map(({ name, version }) => `${name} ${version}`)
+  .filter((dependency) => !notices.includes(`\n## ${dependency}\n`))
+if (unlisted.length > 0) {
+  console.error(`The packed THIRD_PARTY_NOTICES.md lacks ${unlisted.join(', ')}; run npm run build`)
+  process.exit(1)
+}
+console.log(
+  `The consumer build in ${projectDir} has the wasm, the workers and the noise suppressor's wasm, and the notices list every bundled crate and npm package.`
+)
