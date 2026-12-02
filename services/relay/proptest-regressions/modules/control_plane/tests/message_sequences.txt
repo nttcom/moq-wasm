@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6609017c93c17bc7035a5f8c2fd317ad4bb3353e1fcc24d424da7008a6031c25 # shrinks to operations = [PublishNamespace { slot: 0, namespace: 1 }, Subscribe { slot: 1, track: 2 }, Publish { slot: 0, track: 2 }]
