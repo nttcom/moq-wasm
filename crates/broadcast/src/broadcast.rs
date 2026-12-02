@@ -419,13 +419,6 @@ pub(crate) fn is_cmaf(track: &Track) -> bool {
     track.packaging == Packaging::Known(KnownPackaging::Cmaf)
 }
 
-pub(crate) fn awaits_subscribe(catalog: &Catalog, track_name: &str) -> bool {
-    catalog
-        .tracks
-        .iter()
-        .any(|track| track.name == track_name && is_cmaf(track))
-}
-
 pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) -> Result<Catalog> {
     let namespace = Some(namespace_path.to_string());
     let video_role = TrackRole::Known(KnownTrackRole::Video);
@@ -763,19 +756,6 @@ mod tests {
             .iter()
             .find(|track| track.name == name)
             .unwrap_or_else(|| panic!("missing track {name}"))
-    }
-
-    #[test]
-    fn only_the_cmaf_tracks_of_the_catalog_await_subscribe() {
-        // Arrange
-        let catalog = build_catalog("live/test", &metadata_with_video_and_audio()).unwrap();
-
-        // Act / Assert
-        assert!(awaits_subscribe(&catalog, "video_cmaf"));
-        assert!(awaits_subscribe(&catalog, "audio_cmaf"));
-        assert!(!awaits_subscribe(&catalog, "video"));
-        assert!(!awaits_subscribe(&catalog, "video_timeline"));
-        assert!(!awaits_subscribe(&catalog, "video_720p_cmaf"));
     }
 
     #[test]
