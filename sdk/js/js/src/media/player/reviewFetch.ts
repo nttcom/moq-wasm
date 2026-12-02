@@ -1,4 +1,5 @@
 import { RequestError, RequestErrorCode } from '../../core/requestError'
+import { StreamResetError, type StreamResetCode } from '../../core/session'
 import { type ReviewFrame, toReviewFrame } from './rewind'
 import { type TrackContext, sessionOf, streamId } from './trackContext'
 import { getErrorMessage } from '../internal/status'
@@ -13,12 +14,16 @@ const EVICTED_RANGE_CODES: bigint[] = [
   RequestErrorCode.UnknownStatusInRange
 ]
 
+// The relay resets a FETCH stream with INTERNAL_ERROR when objects of the
+// range expired or were evicted from its cache while it served them.
+const EVICTED_RANGE_RESET: StreamResetCode = 'INTERNAL_ERROR'
+
 export type FetchFailure = {
   evicted: boolean
   description: string
 }
 
-type FetchStreamEnd = { kind: 'fin' } | { kind: 'reset'; description: string } | { kind: 'deadline' }
+type FetchStreamEnd = { kind: 'fin' } | { kind: 'failed'; error: unknown } | { kind: 'deadline' }
 
 export function isFetchFailure(result: ReviewFrame[] | FetchFailure): result is FetchFailure {
   return !Array.isArray(result)
@@ -70,7 +75,7 @@ export async function fetchFrames(
       }
       return { kind: 'fin' }
     } catch (error) {
-      return { kind: 'reset', description: getErrorMessage(error) }
+      return { kind: 'failed', error }
     }
   })()
   const outcome = await waitForFetchStreamEnd(streamEnd)
@@ -78,8 +83,12 @@ export async function fetchFrames(
   if (!isCurrent()) {
     return undefined
   }
-  if (outcome.kind === 'reset') {
-    return { evicted: true, description: `fetch stream reset: ${outcome.description}` }
+  if (outcome.kind === 'failed') {
+    const { error } = outcome
+    return {
+      evicted: error instanceof StreamResetError && error.code === EVICTED_RANGE_RESET,
+      description: getErrorMessage(error)
+    }
   }
   if (outcome.kind === 'deadline') {
     context.log(
