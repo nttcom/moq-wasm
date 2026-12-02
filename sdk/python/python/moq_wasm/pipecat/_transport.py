@@ -42,6 +42,8 @@ from moq_wasm.codecs import _checked_picture, _PcmResampler
 from moq_wasm.media import Catalog, CatalogTrack, RemoteBroadcast
 from moq_wasm.pipecat._participant import (
     CAMERA_SOURCE,
+    EVERY_PICTURE,
+    ON_REQUEST_ONLY,
     MoqWasmTrackMessage,
     ParticipantReceiver,
     ReceivedPicture,
@@ -113,11 +115,19 @@ def _snapshot(params: ParamsT) -> ParamsT:
     return copied
 
 
+def _capture_rate(framerate: float | None, *, on_request_only: bool) -> float:
+    """The internal capture rate for a public `framerate`, where `None` is every picture."""
+    if on_request_only:
+        return ON_REQUEST_ONLY
+    return EVERY_PICTURE if framerate is None else framerate
+
+
 def _receive_options(params: MoqWasmInputParams) -> ReceiveOptions:
     if params.audio_in_channels not in (1, 2):
         raise ValueError("moq-wasm's pipecat inputs take mono or stereo input audio")
-    sources: dict[str, float | None] = {
-        name: None if source.on_request_only else source.framerate for name, source in params.video_in_sources.items()
+    sources: dict[str, float] = {
+        name: _capture_rate(source.framerate, on_request_only=source.on_request_only)
+        for name, source in params.video_in_sources.items()
     }
     return ReceiveOptions(
         audio_in=params.audio_in_enabled,
@@ -1215,11 +1225,7 @@ class MoqWasmTransport(BaseTransport):
                 "will be removed in 2.0.0. Use `on_request_only=True` instead.",
                 stacklevel=2,
             )
-        if on_request_only or framerate == 0:
-            rate = None
-        else:
-            rate = float("inf") if framerate is None else framerate
-        await self._room.capture(participant_id, video_source, rate)
+        await self._room.capture(participant_id, video_source, _capture_rate(framerate, on_request_only=on_request_only))
 
     async def release_participant_video(self, participant_id: str, video_source: str = CAMERA_SOURCE):
         """Stops receiving a video source of a participant, for a publisher that serves one profile to

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from contextvars import ContextVar
@@ -22,6 +23,9 @@ RETRY_DELAY_SECONDS = 1.0
 MAX_RETRY_DELAY_SECONDS = 30.0
 IMAGE_REQUEST_TIMEOUT_SECONDS = 5.0
 JITTER_TOLERANCE_SECONDS = 0.05
+
+ON_REQUEST_ONLY = 0.0
+EVERY_PICTURE = math.inf
 
 _IN_ANSWER: ContextVar[bool] = ContextVar("_IN_ANSWER", default=False)
 
@@ -48,7 +52,7 @@ class MoqWasmTrackMessage:
 @dataclass(frozen=True)
 class ReceiveOptions:
     audio_in: bool
-    video_sources: dict[str, float | None]
+    video_sources: dict[str, float]
     video_in_track: Callable[[Catalog], CatalogTrack | None] | None
     data_tracks: list[str] = field(default_factory=list)
     video_in: bool = False
@@ -152,7 +156,7 @@ class ParticipantReceiver:
             self._activate(source)
 
     def _activate(self, source: str) -> None:
-        self._sources[source] = None
+        self._sources[source] = ON_REQUEST_ONLY
         activation = asyncio.create_task(self._pick_tracks(source))
         self._activations.add(activation)
         activation.add_done_callback(self._activations.discard)
@@ -163,7 +167,7 @@ class ParticipantReceiver:
         self._stream_audio = True
         await self._pick_tracks()
 
-    async def capture(self, source: str, framerate: float | None) -> None:
+    async def capture(self, source: str, framerate: float) -> None:
         async with self._picking:
             self._sources[source] = framerate
             self._sampler(source).set_framerate(framerate)
@@ -179,7 +183,7 @@ class ParticipantReceiver:
             self._stop(key)
             active = self._samplers.get(source)
             if active is not None:
-                active.set_framerate(None)
+                active.set_framerate(ON_REQUEST_ONLY)
                 if any(all(request is not old for old in released) for request in active.requests()):
                     self._activate(source)
             retiring = self._retiring_tasks(key)
@@ -471,7 +475,7 @@ class ParticipantReceiver:
 
     def _sampler(self, source: str) -> "_Sampler":
         if source not in self._samplers:
-            self._samplers[source] = _Sampler(self._sources.get(source))
+            self._samplers[source] = _Sampler(self._sources.get(source, ON_REQUEST_ONLY))
         return self._samplers[source]
 
 
@@ -487,15 +491,15 @@ class _Waiting:
 
 
 class _Sampler:
-    def __init__(self, framerate: float | None):
+    def __init__(self, framerate: float):
         self.set_framerate(framerate)
         self._next_at = 0.0
         self._requests: list[_Waiting] = []
         self._delivering: list[tuple[_Waiting, asyncio.Event]] = []
         self._newest: tuple[int, int] | None = None
 
-    def set_framerate(self, framerate: float | None) -> None:
-        self._interval = None if framerate is None else 1 / framerate
+    def set_framerate(self, framerate: float) -> None:
+        self._interval = math.inf if framerate == ON_REQUEST_ONLY else 1 / framerate
 
     def new_subscription(self) -> None:
         self._newest = None
@@ -549,7 +553,7 @@ class _Sampler:
         self._newest = location if self._newest is None else max(self._newest, location)
         waiting = self._requests.pop(0) if answers else None
         interval = self._interval
-        if interval is None:
+        if math.isinf(interval):
             if waiting is None:
                 return False, None
         else:

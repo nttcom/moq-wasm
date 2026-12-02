@@ -312,7 +312,7 @@ class Room:
             return True
         return False
 
-    async def capture(self, participant_id: str, source: str, framerate: float | None) -> None:
+    async def capture(self, participant_id: str, source: str, framerate: float) -> None:
         receiver = self._receivers.get(participant_id)
         if receiver is None:
             logger.warning("cannot capture %s of %s: not in the room", source, participant_id)
