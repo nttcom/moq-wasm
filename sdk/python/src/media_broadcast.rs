@@ -115,10 +115,9 @@ impl MediaBroadcast {
             cmaf,
             on_demand,
         };
-        let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
         let source = self
             .scope
-            .run(|| broadcast::MediaSource::new(self.broadcast.clone(), config));
+            .spawning(|| broadcast::MediaSource::new(self.broadcast.clone(), config));
         let keyframe_requests = source.keyframe_requests();
         let demands = source.demand_changes();
         let source = Arc::new(Mutex::new(Some(source)));
@@ -182,9 +181,9 @@ impl MediaSource {
         bitrate: Option<u64>,
         framerate: Option<u32>,
     ) -> PyResult<Rendition> {
-        let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
-        let rendition =
-            self.with(|source| Ok(source.add_rendition(name, label, bitrate, framerate)))?;
+        let rendition = self.scope.spawning(|| {
+            self.with(|source| Ok(source.add_rendition(name, label, bitrate, framerate)))
+        })?;
         Ok(Rendition {
             rendition: Mutex::new(rendition),
             source: self.source.clone(),
