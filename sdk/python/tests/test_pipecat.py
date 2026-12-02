@@ -7214,6 +7214,32 @@ async def test_an_assistant_image_drawn_before_the_next_one_queued_is_shown_unti
     await session.close()
 
 
+@pytest.mark.parametrize("synchronized", [False, True])
+async def test_a_still_its_video_task_takes_while_a_picture_replacing_it_is_encoded_is_not_written_after_it(
+    monkeypatch, virtual_room_clock, synchronized
+):
+    # Arrange: an output that is not live showing a still, whose encodes take as long as three of
+    # its frames, given 100 ms of speech and an assistant image behind it, synchronized with the
+    # audio or not
+    relay = FakeRelay()
+    session = await open_session(relay)
+    output = MoqWasmTransport(session, speaking_params(video_out_is_live=False)).output()
+    slow_encodes(monkeypatch, 0.1)
+    values = record_encoded_values(monkeypatch)
+    slide = OutputImageRawFrame(image=picture(5), size=SIZE, format="RGB")
+    speech = OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)
+    image = assistant_image(10)
+    image.sync_with_audio = synchronized
+
+    # Act
+    await within(run_test(output, frames_to_send=[slide, speech, image, SleepFrame(0.5)]))
+
+    # Assert: the image was the still from its write on
+    assert 10 in values
+    assert set(values[values.index(10) :]) == {10}
+    await session.close()
+
+
 async def test_synchronized_pictures_slow_to_encode_do_not_hold_up_the_speech(monkeypatch, virtual_room_clock):
     # Arrange: a live output whose encodes take 100 ms, given 600 ms of speech in frames of 30 ms,
     # each followed by a synchronized picture, with no drain deadline but the test's
