@@ -9,7 +9,7 @@ use mediapack::{
     aac::AudioSpecificConfig,
     loc::{Demuxer as LocDemuxer, LocExtension, LocObject, TIMESTAMP_ID, VideoCodec},
 };
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::{
     broadcast::{Broadcast, SourceTracks, timeline_track_name},
@@ -42,6 +42,15 @@ pub struct MediaSourceConfig {
 pub enum TrackKind {
     Video,
     Audio,
+}
+
+impl TrackKind {
+    fn track_name(self, tracks: &SourceTracks) -> &str {
+        match self {
+            Self::Video => &tracks.video,
+            Self::Audio => &tracks.audio,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -221,12 +230,9 @@ impl MediaSource {
         &self,
         kind: TrackKind,
     ) -> impl Future<Output = anyhow::Result<()>> + use<> {
-        let tracks = self.writer.source_tracks();
-        let track_name = match kind {
-            TrackKind::Video => &tracks.video,
-            TrackKind::Audio => &tracks.audio,
-        };
-        let removal = self.writer.remove_track(track_name);
+        let removal = self
+            .writer
+            .remove_track(kind.track_name(self.writer.source_tracks()));
         let renditions: Vec<_> = match kind {
             TrackKind::Video => self
                 .renditions
@@ -291,6 +297,19 @@ impl MediaSource {
     /// every rendition as a keyframe then.
     pub fn keyframe_requests(&self) -> Arc<Notify> {
         self.keyframe_requests.clone()
+    }
+
+    /// Follows whether the relay takes the video (not its renditions) or the
+    /// audio, in either Forward State: unlike `demand_changes`, a track the
+    /// relay takes without wanting its objects counts, and one it dropped
+    /// does not.
+    pub fn subscribed(
+        &self,
+        kind: TrackKind,
+    ) -> impl Future<Output = anyhow::Result<watch::Receiver<bool>>> + use<> {
+        let broadcast = self.writer.broadcast().clone();
+        let track_name = kind.track_name(self.writer.source_tracks()).to_string();
+        async move { broadcast.subscribed(&track_name).await }
     }
 
     /// The changes of whether a subscriber takes one of the source's tracks,

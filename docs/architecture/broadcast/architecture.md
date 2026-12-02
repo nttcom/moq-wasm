@@ -69,6 +69,7 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 - Runs frames through `loc::Demuxer` so H.264/H.265 keyframes auto-configure parameter sets; returns `PushOutcome::NoPicture` for non-picture access units.
 - Each `MediaRendition` runs its own task behind a **300-command** bounded channel (~10 s @ 30 fps), reserving **4 slots** for configs (never dropped; if even reserved slots fill, latest config replaces pending and queues before the next accepted keyframe).
 - Excess frames return `PushOutcome::Dropped` and drop until a keyframe fits, triggering `keyframe_requests` at drop start and on each dropped keyframe.
+- `MediaSource::subscribed(kind)` returns `Origin::subscribed` for the video or audio: whether the relay takes it in either Forward State, which `demand_changes` cannot tell from a dropped track.
 - `MediaSourceError` separates invalid caller media (`InvalidMedia`) from a stopped source.
 
 ## Relay Switchover, Group Alignment & Media Timeline

@@ -16,7 +16,7 @@ use msf::{
     types::{KnownPackaging, KnownTrackRole, Packaging, TrackRole},
 };
 
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::relay_connection::RelayConnection;
 
@@ -143,6 +143,15 @@ impl Broadcast {
         relay
             .publish_on_demand(&self.namespace, track_name, demand_sender)
             .await
+    }
+
+    /// Follows whether the relay takes the track, as `Origin::subscribed`
+    /// says. Without a target it never does.
+    pub(crate) async fn subscribed(&self, track_name: &str) -> Result<watch::Receiver<bool>> {
+        let Some(relay) = self.connection.connected().await? else {
+            return Ok(watch::channel(false).1);
+        };
+        Ok(relay.subscribed(&self.namespace, track_name).await)
     }
 
     pub(crate) async fn update_video_catalog(
