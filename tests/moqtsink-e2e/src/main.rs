@@ -170,7 +170,7 @@ async fn expect_groups(
         let mut streams = subscriber.accept_data_receiver(subscription).await?;
         let mut received = BTreeSet::new();
         while received.len() < groups {
-            let TrackData::Subgroup(mut stream) = streams.next().await? else {
+            let Some(TrackData::Subgroup(mut stream)) = streams.next().await? else {
                 bail!("{track} arrived as datagrams");
             };
             let mut group_id = None;

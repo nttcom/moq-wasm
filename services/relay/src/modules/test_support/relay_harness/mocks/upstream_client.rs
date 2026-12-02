@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use moqt::object::{Object, SubgroupPart};
+use moqt::object::{MalformedTrackError, Object, SubgroupPart};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::modules::{
@@ -146,11 +146,8 @@ struct ChannelDataReceiver {
 
 #[async_trait::async_trait]
 impl DataReceiver for ChannelDataReceiver {
-    async fn next(&mut self) -> anyhow::Result<UpstreamData> {
-        self.receiver
-            .recv()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("the subscription ended"))
+    async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
+        Ok(self.receiver.recv().await)
     }
 
     fn compares_duplicate_status(&self) -> bool {
@@ -200,12 +197,14 @@ impl UpstreamTrack {
     }
 }
 
-pub(crate) struct FailingUpstream(pub(crate) fn() -> anyhow::Error);
+/// An upstream subscription that ends at once: with the malformed track
+/// error it holds, or plainly with `None`.
+pub(crate) struct FailingUpstream(pub(crate) Option<MalformedTrackError>);
 
 #[async_trait::async_trait]
 impl DataReceiver for FailingUpstream {
-    async fn next(&mut self) -> anyhow::Result<UpstreamData> {
-        Err(self.0())
+    async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
+        self.0.clone().map_or(Ok(None), Err)
     }
 
     fn compares_duplicate_status(&self) -> bool {

@@ -2,11 +2,11 @@ use std::task::{Context, Poll};
 
 use anyhow::Result;
 use moqt::{
-    Session, Subscription,
+    RequestFailure, Session, Subscription,
     executor::{self, AbortOnDrop},
     fetch::{Fetch, FetchOption},
     object::ContentExists,
-    object::{MalformedTrackError, Object, Subgroup, SubgroupStart, TrackData},
+    object::{Object, Subgroup, SubgroupStart, TrackData},
     subscribe::{FilterType, SubscribeOption},
 };
 use tokio::{sync::mpsc, task::JoinSet};
@@ -31,7 +31,7 @@ impl ArchiveTrack {
         name: &str,
         filter_type: FilterType,
         current_group: bool,
-    ) -> Result<Self> {
+    ) -> Result<Self, RequestFailure> {
         let mut subscriber = session.subscriber();
         let subscription = subscriber
             .subscribe(
@@ -80,12 +80,12 @@ impl ArchiveTrack {
             loop {
                 tokio::select! {
                     received = data.next() => match received {
-                        Ok(TrackData::Datagram(object)) => {
+                        Ok(Some(TrackData::Datagram(object))) => {
                             if sender.send(Ok(Event::Object(object))).await.is_err() {
                                 break;
                             }
                         }
-                        Ok(TrackData::Subgroup(mut stream)) => {
+                        Ok(Some(TrackData::Subgroup(mut stream))) => {
                             let sender = sender.clone();
                             streams.spawn(async move {
                                 let mut started = None;
@@ -108,7 +108,8 @@ impl ArchiveTrack {
                                 }
                             });
                         }
-                        Err(error) => { if error.is::<MalformedTrackError>() { let _ = sender.send(Err(error)).await; } break; }
+                        Ok(None) => break,
+                        Err(error) => { let _ = sender.send(Err(error.into())).await; break; }
                     },
                     Some(result) = streams.join_next(), if !streams.is_empty() => if let Err(error) = result { let _ = sender.send(Err(error.into())).await; break; },
                 }

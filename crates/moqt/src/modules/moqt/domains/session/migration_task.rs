@@ -911,7 +911,7 @@ mod tests {
         namespace::NamespaceInterest,
         object::{
             ContentExists, ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError,
-            Object, ObjectStatus, StreamDataSenderFactory, TrackData,
+            Object, ObjectStatus, StreamDataSenderFactory, StreamReceiveError, TrackData,
         },
         publish::{OriginalPublisher, PublishDoneCode, PublishOption, Retention},
         server::ServerConfig,
@@ -1278,7 +1278,7 @@ mod tests {
 
         // Assert: draft-18 §11 lets a track mix subgroup streams and datagrams, which draft-14 §10 forbids
         assert!(
-            matches!(&received, Ok(TrackData::Datagram(datagram)) if datagram.location.group_id == 2),
+            matches!(&received, Ok(Some(TrackData::Datagram(datagram))) if datagram.location.group_id == 2),
             "got {received:?}"
         );
     }
@@ -1312,7 +1312,7 @@ mod tests {
 
         // Assert: draft-14 §10 forbids the mix only within a draft-14 connection
         assert!(
-            matches!(&received, Ok(TrackData::Subgroup(stream)) if stream.group_id() == 2),
+            matches!(&received, Ok(Some(TrackData::Subgroup(stream))) if stream.group_id() == 2),
             "got {received:?}"
         );
     }
@@ -2440,11 +2440,11 @@ mod tests {
             let fetched = within(receiver.receive()).await;
 
             // Assert
-            assert_eq!(
-                fetched.unwrap_err().downcast_ref::<MalformedTrackError>(),
-                Some(&MalformedTrackError::ConflictingDuplicate {
-                    location: location(1, 0)
-                })
+            assert!(
+                matches!(&fetched, Err(StreamReceiveError::MalformedTrack(
+                    MalformedTrackError::ConflictingDuplicate { location: conflicting }
+                )) if *conflicting == location(1, 0)),
+                "{fetched:?}"
             );
         }
     }

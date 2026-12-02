@@ -46,6 +46,7 @@ use crate::modules::transport::{
     websocket::websocket_listener::WebSocketListener,
 };
 use crate::namespace::NamespaceInterest;
+use crate::object::StreamReceiveError;
 
 use crate::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestFailure, Session, SessionEvent,
@@ -1272,15 +1273,15 @@ pub(crate) async fn data_receiver(server: &Session, subscription: &Subscription)
 
 pub(crate) async fn next_subgroup(receiver: &mut DataReceiver) -> StreamDataReceiver {
     match receiver.next().await.unwrap() {
-        TrackData::Subgroup(stream) => stream,
-        TrackData::Datagram(object) => panic!("expected a subgroup stream, got {object:?}"),
+        Some(TrackData::Subgroup(stream)) => stream,
+        other => panic!("expected a subgroup stream, got {other:?}"),
     }
 }
 
 pub(crate) async fn next_datagram(receiver: &mut DataReceiver) -> Object {
     match receiver.next().await.unwrap() {
-        TrackData::Datagram(object) => object,
-        TrackData::Subgroup(stream) => panic!("expected a datagram, got {stream:?}"),
+        Some(TrackData::Datagram(object)) => object,
+        other => panic!("expected a datagram, got {other:?}"),
     }
 }
 
@@ -1296,7 +1297,7 @@ pub(crate) async fn subscribed_track_reader(
 pub(crate) async fn fetch_answered_with(
     track: &PublishedTrack,
     answer: &Object,
-) -> anyhow::Result<Fetch> {
+) -> Result<Fetch, StreamReceiveError> {
     let mut subscriber = track.server.subscriber();
     let end = location(answer.location.group_id + 1, 0);
     let (handle, sender) = within(async {

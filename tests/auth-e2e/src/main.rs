@@ -418,7 +418,7 @@ where
         .accept_data_receiver(&subscription)
         .await
         .context("subscriber failed to accept data receiver")?;
-    let TrackData::Subgroup(mut stream) = receiver.next().await? else {
+    let Some(TrackData::Subgroup(mut stream)) = receiver.next().await? else {
         bail!("expected a subgroup stream, got a datagram");
     };
     loop {

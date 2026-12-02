@@ -188,7 +188,7 @@ async fn bob(
 
     let collect = async {
         loop {
-            let Ok(TrackData::Subgroup(mut stream)) = receiver.next().await else {
+            let Ok(Some(TrackData::Subgroup(mut stream))) = receiver.next().await else {
                 break;
             };
             loop {

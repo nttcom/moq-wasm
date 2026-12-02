@@ -482,7 +482,7 @@ async fn open_cached(session: &Session, track: Option<&Track>) -> Option<FetchDa
 
 async fn next_fetched(receiver: Option<&mut FetchDataReceiver>) -> Result<Fetch> {
     match receiver {
-        Some(receiver) => receiver.receive().await,
+        Some(receiver) => Ok(receiver.receive().await?),
         None => std::future::pending().await,
     }
 }

@@ -431,7 +431,7 @@ impl FakeRelay {
     pub(crate) async fn first_subgroup_header(&mut self, track_name: &str) -> SubgroupStart {
         tokio::time::timeout(TEST_TIMEOUT, async {
             let mut receiver = self.track_receiver(track_name).await;
-            let TrackData::Subgroup(mut stream) = receiver.next().await.unwrap() else {
+            let Some(TrackData::Subgroup(mut stream)) = receiver.next().await.unwrap() else {
                 panic!("{track_name} must be sent on subgroup streams");
             };
             let Some(Subgroup::Header(header)) = stream.receive().await.unwrap() else {

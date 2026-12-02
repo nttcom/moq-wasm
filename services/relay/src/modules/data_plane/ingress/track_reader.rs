@@ -78,12 +78,12 @@ pub(crate) async fn read_track(
                 break false;
             }
             data = receiver.next(), if receiving => {
-                if data.is_ok() && !live {
+                if matches!(data, Ok(Some(_))) && !live {
                     live = true;
                     cache.begin_live_ingest();
                 }
                 match data {
-                Ok(UpstreamData::Subgroup(stream)) => {
+                Ok(Some(UpstreamData::Subgroup(stream))) => {
                     accepted_streams += 1;
                     let span = tracing::debug_span!(
                         parent: &track_span,
@@ -101,7 +101,7 @@ pub(crate) async fn read_track(
                             .instrument(track_span.clone()),
                     );
                 }
-                Ok(UpstreamData::Datagram(object)) => {
+                Ok(Some(UpstreamData::Datagram(object))) => {
                     let object = ingest.stamp.apply(CachedObject::from_object(object));
                     if datagram_group.insert(object).is_err() {
                         report_malformed_track(
@@ -112,18 +112,18 @@ pub(crate) async fn read_track(
                         break false;
                     }
                 }
-                Err(error) => {
-                    if error.is::<moqt::object::MalformedTrackError>() {
-                        cache.mark_malformed();
-                        report_malformed_track(
-                            &Span::current(),
-                            &ingest.publisher_mailbox_sender,
-                            &ingest.track_key,
-                        );
-                        break false;
-                    }
+                Err(_) => {
+                    cache.mark_malformed();
+                    report_malformed_track(
+                        &Span::current(),
+                        &ingest.publisher_mailbox_sender,
+                        &ingest.track_key,
+                    );
+                    break false;
+                }
+                Ok(None) => {
                     // The accepted streams are still read.
-                    tracing::debug!(track_namespace = %ingest.track_key.track_namespace, track_name = %ingest.track_key.track_name, %error, "upstream subscription ended");
+                    tracing::debug!(track_namespace = %ingest.track_key.track_namespace, track_name = %ingest.track_key.track_name, "upstream subscription ended");
                     receiving = false;
                 }
                 }
@@ -264,9 +264,9 @@ mod tests {
         let mut harness = RelayHarness::new();
         // Act
         harness
-            .run_ingest(FailingUpstream(|| {
-                moqt::object::MalformedTrackError::MixedForwardingPreference.into()
-            }))
+            .run_ingest(FailingUpstream(Some(
+                moqt::object::MalformedTrackError::MixedForwardingPreference,
+            )))
             .await;
         // Assert
         harness.wait_track_malformed().await;
@@ -279,11 +279,7 @@ mod tests {
         // Arrange
         let harness = RelayHarness::new();
         // Act
-        harness
-            .run_ingest(FailingUpstream(|| {
-                anyhow::anyhow!("the subscription ended")
-            }))
-            .await;
+        harness.run_ingest(FailingUpstream(None)).await;
         // Assert
         assert!(!harness.is_track_malformed());
     }

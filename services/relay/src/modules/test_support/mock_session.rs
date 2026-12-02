@@ -617,13 +617,9 @@ struct RecordingStreamFactory {
 
 #[async_trait::async_trait]
 impl DataReceiver for RecordingStreamFactory {
-    async fn next(&mut self) -> anyhow::Result<UpstreamData> {
+    async fn next(&mut self) -> Result<Option<UpstreamData>, moqt::object::MalformedTrackError> {
         match &mut self.source {
-            Some(source) => source
-                .recv()
-                .await
-                .map(UpstreamData::Subgroup)
-                .ok_or_else(|| anyhow::anyhow!("upstream subscription ended")),
+            Some(source) => Ok(source.recv().await.map(UpstreamData::Subgroup)),
             None => std::future::pending().await,
         }
     }
@@ -1047,8 +1043,10 @@ struct MalformedFetchReceiver(moqt::object::MalformedTrackError);
 
 #[async_trait::async_trait]
 impl UpstreamFetchReceiver for MalformedFetchReceiver {
-    async fn receive(&mut self) -> anyhow::Result<moqt::fetch::Fetch> {
-        Err(self.0.clone().into())
+    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
+        Err(moqt::object::StreamReceiveError::MalformedTrack(
+            self.0.clone(),
+        ))
     }
 
     fn carries_forwarding_preference(&self) -> bool {
@@ -1067,7 +1065,7 @@ struct ScriptedFetchReceiver {
 
 #[async_trait::async_trait]
 impl UpstreamFetchReceiver for ScriptedFetchReceiver {
-    async fn receive(&mut self) -> anyhow::Result<moqt::fetch::Fetch> {
+    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
         match self.response.pop_front() {
             Some(fetched) => Ok(fetched),
             None => std::future::pending().await,
@@ -1086,7 +1084,7 @@ impl UpstreamFetchReceiver for ScriptedFetchReceiver {
 
 #[async_trait::async_trait]
 impl UpstreamFetchReceiver for PendingFetchReceiver {
-    async fn receive(&mut self) -> anyhow::Result<moqt::fetch::Fetch> {
+    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
         std::future::pending().await
     }
 
