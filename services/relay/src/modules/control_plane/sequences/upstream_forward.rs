@@ -71,7 +71,10 @@ mod tests {
 
     use moqt::{
         Session, SessionEvent, Subscription,
-        publish::{GroupBoundary, Origin, OutgoingObject, PublishOption, Retention, WriteOutcome},
+        publish::{
+            GroupBoundary, OriginalPublisher, OutgoingObject, PublishOption, Retention,
+            WriteOutcome,
+        },
         subscribe::SubscribeOption,
     };
 
@@ -236,7 +239,7 @@ mod tests {
         // Arrange
         let relay = spawn_draft18_relay(app_token(Some(""), Some("")));
         let publisher = Arc::new(connect_draft18_client(&relay).await);
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
             .await;

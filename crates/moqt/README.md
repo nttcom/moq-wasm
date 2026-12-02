@@ -8,8 +8,8 @@ Core **Media over QUIC Transport (MoQT)** library in Rust supporting `draft-ietf
 
 - **Dual-draft negotiation**: Clients offer draft-18 first, then fall back to draft-14 (`DEFAULT_VERSIONS`).
 - **Multi-transport**: Native (`moqt::NATIVE`) supports QUIC (`moqt://`), WebTransport (`https://`), and a Happy Eyeballs-style QMux over WebSocket (`wss://`) fallback (200 ms head start native, 500 ms browser); `moqt::QUIC` restricts to raw QUIC. Browser (`wasm32`, `moqt::BROWSER`) supports WebTransport and WebSocket clients.
-- **Managed client (`moqt::client`)**: Owns the event loop and routes subscriptions via `Origin` (`Session::connect`, `publish_track`, `subscribe`, `fetch`, `announce`, `watch_namespaces`).
-- **Low-level primitives (`moqt::*`, `moqt::server`)**: `Endpoint`, `Handshake`, `Session`, `Publisher`, `Subscriber`, and `Origin` for relays and custom event loops.
+- **Managed client (`moqt::client`)**: Owns the event loop and routes subscriptions via `OriginalPublisher` (`Session::connect`, `publish_track`, `subscribe`, `fetch`, `announce`, `watch_namespaces`).
+- **Low-level primitives (`moqt::*`, `moqt::server`)**: `Endpoint`, `Handshake`, `Session`, `Publisher`, `Subscriber`, and `OriginalPublisher` for relays and custom event loops.
 
 ## Install
 
@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Module | Use for |
 | --- | --- |
-| `moqt::publish` | `PUBLISH`, `PUBLISH_DONE`, and `Origin` (fan-out, group numbering, and object retention) |
+| `moqt::publish` | `PUBLISH`, `PUBLISH_DONE`, and `OriginalPublisher` (fan-out, group numbering, and object retention) |
 | `moqt::subscribe` | `SUBSCRIBE`, `SUBSCRIBE_UPDATE`, `UNSUBSCRIBE`, `TRACK_STATUS` |
 | `moqt::fetch` | `FETCH`, `FETCH_CANCEL`, and fetched object streams |
 | `moqt::namespace` | `PUBLISH_NAMESPACE`, `SUBSCRIBE_NAMESPACE` |

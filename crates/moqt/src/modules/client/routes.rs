@@ -17,7 +17,7 @@ use crate::{
         client::event_handler::{EventHandler, HandlerId},
         telemetry::join_trace,
     },
-    publish::Origin,
+    publish::OriginalPublisher,
 };
 
 type TrackKey = (String, String);
@@ -31,7 +31,7 @@ type TrackKey = (String, String);
 /// The tables are `std::sync::Mutex`es, never held across an `.await`.
 #[derive(Default)]
 pub(super) struct Routes {
-    pub(super) origin: Origin,
+    pub(super) origin: OriginalPublisher,
     handlers: Mutex<Vec<(HandlerId, Arc<dyn EventHandler>)>>,
     next_handler_id: AtomicU64,
     pub(super) watchers: NamespaceWatchers,

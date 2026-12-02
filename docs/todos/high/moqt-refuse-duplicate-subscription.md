@@ -4,7 +4,7 @@ Next: make `services/relay` keep a viewer's SUBSCRIBE when the publisher refuses
 
 ## Goal
 
-`Origin::accept_subscribe` (`crates/moqt/src/modules/moqt/domains/origin.rs:802`) refuses a SUBSCRIBE for a track the peer already takes on that connection; today it adds a second outlet and sends every object twice.
+`OriginalPublisher::accept_subscribe` (`crates/moqt/src/modules/moqt/domains/original_publisher.rs:802`) refuses a SUBSCRIBE for a track the peer already takes on that connection; today it adds a second outlet and sends every object twice.
 draft-18 §5.1: at most one subscription per Track and role; a request for a second MUST fail with DUPLICATE_SUBSCRIPTION, also while a PUBLISH awaits PUBLISH_OK.
 
 ## Plan

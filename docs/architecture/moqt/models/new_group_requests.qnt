@@ -1,8 +1,8 @@
-// A model of the NEW_GROUP_REQUEST throttle of one Origin track
+// A model of the NEW_GROUP_REQUEST throttle of one OriginalPublisher track
 // (draft-18 §10.2.13): `NewGroupRequests`
 // (crates/moqt/src/modules/moqt/domains/origin/new_group_requests.rs :16-105),
-// its `NewGroupDelayTask` (origin/new_group_delay_task.rs), and the Origin
-// calls that drive it (origin.rs): `accept_new_group_requests` →
+// its `NewGroupDelayTask` (original_publisher/new_group_delay_task.rs), and the OriginalPublisher
+// calls that drive it (original_publisher.rs): `accept_new_group_requests` →
 // `NewGroupRequests::accept` creates the track's `NewGroupRequests` or swaps
 // its Notify;
 // `OriginTrack::request_new_group` (:321-331), reached from
@@ -10,7 +10,7 @@
 // `OriginTrack::store` (:342-370), reached from every write, calls
 // `object_placed`.
 //
-// Each action is one critical section under the Origin's `state` lock, or
+// Each action is one critical section under the OriginalPublisher's `state` lock, or
 // one run of the delay task, or a tick of the clock. Time counts in units
 // of MIN_GROUP_DURATION / MIN_DURATION; MIN_OBJECTS stands for
 // `MIN_GROUP_OBJECTS`. The application is an actor: it starts groups on its
@@ -282,7 +282,7 @@ module new_group_requests {
 }
 
 // expect: ok
-// mbt: modules::moqt::domains::origin::new_group_requests::model_based_tests::the_code_follows_every_trace_of_the_model
+// mbt: modules::moqt::domains::original_publisher::new_group_requests::model_based_tests::the_code_follows_every_trace_of_the_model
 module new_group_requests_current {
   import new_group_requests(
     MIN_DURATION = 2, MIN_OBJECTS = 2, MAX_TIME = 4,

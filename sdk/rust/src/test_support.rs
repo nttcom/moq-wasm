@@ -6,7 +6,7 @@ use moqt::{
     AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackReader,
     Version,
     object::ExtensionHeaders,
-    publish::{GroupBoundary, Origin, OutgoingObject, Retention},
+    publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::{FilterType, SubscribeOption},
 };
@@ -33,7 +33,7 @@ pub(crate) struct TestRelay {
     request_receiver: mpsc::UnboundedReceiver<String>,
     /// The PUBLISHes the relay accepted, in order.
     published_receiver: mpsc::UnboundedReceiver<moqt::Subscription>,
-    origin: Origin,
+    origin: OriginalPublisher,
 }
 
 impl TestRelay {
@@ -43,7 +43,7 @@ impl TestRelay {
         let (session_sender, session_receiver) = oneshot::channel();
         let (request_sender, request_receiver) = mpsc::unbounded_channel();
         let (published_sender, published_receiver) = mpsc::unbounded_channel();
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         let serving = origin.clone();
         tokio::spawn(async move {
             let handshake = endpoint.accept().await.unwrap().await.unwrap();

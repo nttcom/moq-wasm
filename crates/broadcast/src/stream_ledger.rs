@@ -79,7 +79,7 @@ impl StreamLedger {
         }
     }
 
-    /// Records a group `Origin::write_group` wrote: opened and finished at
+    /// Records a group `OriginalPublisher::write_group` wrote: opened and finished at
     /// once. `true` only for `WriteOutcome::Sent`.
     pub(crate) fn record_group(
         &self,

@@ -1,10 +1,10 @@
-// A model of one track of `Origin` (crates/moqt/src/modules/moqt/domains/origin.rs)
+// A model of one track of `OriginalPublisher` (crates/moqt/src/modules/moqt/domains/original_publisher.rs)
 // served to sessions that may both SUBSCRIBE to it and be sent a PUBLISH of
 // it, with the Forward State of each outlet and the demand reported to a
 // producer that publishes on demand. `origin.qnt` keeps subscribers and
 // PUBLISH peers apart; here one session is both.
 //
-// Code mapping (origin.rs):
+// Code mapping (original_publisher.rs):
 // - `OutletState` is the code's `OutletState`, whose `Serving` holds the
 //   Forward State; `Demand` is `OriginTrack::demand`.
 // - `publish` (:515-591) is two actions: `publish` checks that the session
@@ -26,11 +26,11 @@
 // - `refresh_demand` (:307-316): sends `wanted()` when it changed.
 // A session's move to another connection, after which `publish` drops the
 // session's Released outlet, is not modeled.
-// Session disconnect is not modeled: the Origin is never told of a closed
+// Session disconnect is not modeled: the OriginalPublisher is never told of a closed
 // connection, but a client session's migration task turns every request of a
-// connection it retires into an UNSUBSCRIBE the Origin releases
+// connection it retires into an UNSUBSCRIBE the OriginalPublisher releases
 // (session/migration_task.rs `retire`, :320-335), and the final Disconnected
-// ends the client session that owns the Origin (client/routes.rs :209).
+// ends the client session that owns the OriginalPublisher (client/routes.rs :209).
 //
 // Switches:
 // - PEER_SUBSCRIBES_WHILE_PUBLISHED: the peer may SUBSCRIBE to a track it
@@ -48,7 +48,7 @@
 // Both halves of the fix are off in the code: the relay ends one of the two
 // subscriptions itself, keeping whichever completed first
 // (services/relay/src/modules/directory.rs `register_published_subscription`),
-// and an `Origin` that ends one too can end both.
+// and an `OriginalPublisher` that ends one too can end both.
 //
 // Commands (from docs/architecture/moqt/models, Java 21+ on PATH):
 //   quint typecheck origin_sessions.qnt

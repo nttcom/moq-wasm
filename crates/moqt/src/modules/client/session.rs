@@ -26,7 +26,7 @@ use crate::{
     },
     namespace::NamespaceInterest,
     object::{GroupOrder, Location},
-    publish::{Origin, Retention},
+    publish::{OriginalPublisher, Retention},
     subscribe::{FilterType, SubscribeOption},
     wire::RequestKind,
 };
@@ -187,11 +187,11 @@ impl Session {
 
     /// The tracks `publish_track` registered, which a handler may write into
     /// as well.
-    pub fn origin(&self) -> &Origin {
+    pub fn original_publisher(&self) -> &OriginalPublisher {
         &self.routes.origin
     }
 
-    /// Hands the session's events to `handler` before the `Origin`, after
+    /// Hands the session's events to `handler` before the `OriginalPublisher`, after
     /// the handlers added earlier, until the session ends.
     pub fn add_handler(&self, handler: Arc<dyn EventHandler>) -> HandlerId {
         self.routes.add_handler(handler)
@@ -583,7 +583,7 @@ mod tests {
         // Act
         within(
             server
-                .origin()
+                .original_publisher()
                 .end_track(&join_namespace(NAMESPACE).unwrap(), "chat"),
         )
         .await
@@ -680,7 +680,7 @@ mod tests {
         .unwrap();
         within(
             server
-                .origin()
+                .original_publisher()
                 .end_track(&join_namespace(NAMESPACE).unwrap(), "chat"),
         )
         .await
@@ -781,7 +781,7 @@ mod tests {
         write_new_group(&writer, b"a").await;
         within(
             server
-                .origin()
+                .original_publisher()
                 .end_track(&join_namespace(NAMESPACE).unwrap(), "cursor"),
         )
         .await
@@ -812,7 +812,7 @@ mod tests {
         write_new_group(&writer, b"a").await;
         within(
             server
-                .origin()
+                .original_publisher()
                 .end_track(&join_namespace(NAMESPACE).unwrap(), "cursor"),
         )
         .await

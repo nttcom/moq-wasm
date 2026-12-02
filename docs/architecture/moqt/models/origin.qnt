@@ -1,4 +1,4 @@
-// A model of one track of `Origin` (crates/moqt/src/modules/moqt/domains/origin.rs).
+// A model of one track of `OriginalPublisher` (crates/moqt/src/modules/moqt/domains/original_publisher.rs).
 //
 // Each action is one critical section of the implementation: what runs while
 // `state` (and, where noted, `publishing`) is locked. A lock released between
@@ -17,7 +17,7 @@
 module origin {
   // Subscribers, each with at most one SUBSCRIBE in flight.
   const SUBSCRIBERS: Set[str]
-  // Sessions `Origin::publish` sends PUBLISH on, one PUBLISH at a time each.
+  // Sessions `OriginalPublisher::publish` sends PUBLISH on, one PUBLISH at a time each.
   const PUBLISH_PEERS: Set[str]
   const CHECK_ENDED: bool
   const ATOMIC_HANDLE: bool

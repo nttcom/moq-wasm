@@ -364,7 +364,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use moqt::{
-        publish::{GroupBoundary, Origin, OutgoingObject, PublishOption, Retention},
+        publish::{GroupBoundary, OriginalPublisher, OutgoingObject, PublishOption, Retention},
         subscribe::SubscribeOption,
     };
 
@@ -381,7 +381,7 @@ mod tests {
         // Arrange: the relay's SUBSCRIBE carries group 0 to the subscriber
         let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
         let publisher = Arc::new(connect_client(&relay).await);
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
             .await;

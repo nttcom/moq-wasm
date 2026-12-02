@@ -15,8 +15,8 @@ flowchart LR
     Events["mediapack::MediaEvent"] --> Writer["BroadcastWriter (non-blocking queue)"]
     Rend["RenditionTrack (transcoded renditions)"] --> B["Broadcast (1 namespace + catalog)"]
     Writer --> B
-    B --> Origin["moqt::Origin (60 s FETCH cache + numbering)"]
-    Origin --> Conn["RelayConnection (1 shared moqt::Session)"]
+    B --> OriginalPublisher["moqt::OriginalPublisher (60 s FETCH cache + numbering)"]
+    OriginalPublisher --> Conn["RelayConnection (1 shared moqt::Session)"]
     Conn --> Relay["MoQT Relay"]
 ```
 
@@ -30,8 +30,8 @@ flowchart LR
 
 - **Eager `PUBLISH` vs. on-demand CMAF**: Every cataloged track **except** CMAF is published via `PUBLISH` (draft-14 §9.13) before the catalog naming it is sent, so the relay caches it from object 0. CMAF tracks transmit only while subscribed so uplinks do not carry duplicate packagings when nobody watches CMAF. A `SUBSCRIBE` for any cataloged track is served, so a relay that unsubscribed from a `PUBLISH` gets the track again by subscribing.
 - **Lazy startup (`PUBLISH_NAMESPACE`)**: Sent so relays can route cascaded `SUBSCRIBE`s and accept catalog `SUBSCRIBE`s immediately. `Broadcast::wait_for_subscriber` resolves on the first accepted `SUBSCRIBE` (e.g., lazy ONVIF camera pull); `Broadcast::declare_tracks` allows pre-catalog direct `SUBSCRIBE`s (e.g., tracking bots). Removed/known-absent tracks answer `TRACK_DOES_NOT_EXIST`.
-- **Track removal (`remove_track`)**: Sends the updated catalog *first*, then ends removed tracks (including CMAF siblings, orphaned timelines, and—on the last default track—audio placeholder and unoffered chat) with `PUBLISH_DONE` via `Origin::end_track`. `Origin` retains group numbering so re-added tracks never reuse locations. `BroadcastWriter::remove_track` queues after prior media so pending configs cannot resurrect the track.
-- **Broadcast teardown (§11.4)**: Ends sources first (`MediaSource::end` first withdraws its tracks' `PUBLISH`es still awaiting the relay's answer via `Origin::withdraw_publish`, so a task blocked on one fails instead of hanging, then removes video, renditions, audio in queue order and stops rendition tasks so further pushes return `Stopped`; stopped tasks remove directly from `Broadcast`), then `Broadcast::end_catalog` clears the catalog from `CatalogRefreshTask` and ends the catalog track with `PUBLISH_DONE`. (`isComplete` catalog update is not sent.)
+- **Track removal (`remove_track`)**: Sends the updated catalog *first*, then ends removed tracks (including CMAF siblings, orphaned timelines, and—on the last default track—audio placeholder and unoffered chat) with `PUBLISH_DONE` via `OriginalPublisher::end_track`. `OriginalPublisher` retains group numbering so re-added tracks never reuse locations. `BroadcastWriter::remove_track` queues after prior media so pending configs cannot resurrect the track.
+- **Broadcast teardown (§11.4)**: Ends sources first (`MediaSource::end` first withdraws its tracks' `PUBLISH`es still awaiting the relay's answer via `OriginalPublisher::withdraw_publish`, so a task blocked on one fails instead of hanging, then removes video, renditions, audio in queue order and stops rendition tasks so further pushes return `Stopped`; stopped tasks remove directly from `Broadcast`), then `Broadcast::end_catalog` clears the catalog from `CatalogRefreshTask` and ends the catalog track with `PUBLISH_DONE`. (`isComplete` catalog update is not sent.)
 
 ## Track Formats (LOC & CMAF)
 
@@ -54,28 +54,28 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 
 ## FETCH Cache & Session Sharing
 
-### FETCH Cache (`moqt::Origin`)
+### FETCH Cache (`moqt::OriginalPublisher`)
 - All produced objects are numbered and retained for **60 s** regardless of subscribers, answering standalone `FETCH` (draft-14 §9.16) so viewers can rewind CMAF before the relay's first subscriber. Tracks joining mid-group start live delivery at the next group so live and cached IDs match.
-- `Origin::handle` serves `FETCH`, `FETCH_CANCEL`, and `TRACK_STATUS`; `broadcast` handles `SUBSCRIBE`/`UNSUBSCRIBE` itself to drive subscriber signals and the stream ledger.
+- `OriginalPublisher::handle` serves `FETCH`, `FETCH_CANCEL`, and `TRACK_STATUS`; `broadcast` handles `SUBSCRIBE`/`UNSUBSCRIBE` itself to drive subscriber signals and the stream ledger.
 - **Catalog exception**: Newest catalog object stays cached for publisher lifetime and is refreshed by `CatalogRefreshTask` at least every **30 s** (half default relay cache TTL, msf-02 §5), even when no media flows.
 
 ### Sharing a Session
 - **`RelayConnection::new`**: Owns its session, reads events, rejects unknown `SUBSCRIBE`s with `TRACK_DOES_NOT_EXIST`, and closes session on `close`. `refresh_auth_token` replaces the target's token before it expires: an open session sends it to the relay ([relay "Token refresh"](../relay/architecture.md); the request's namespace is the token's `appId` claim, read without verifying the token), and every later `CLIENT_SETUP` (first connect, GOAWAY, reconnect) carries it. `TokenRefreshTask` does this on a timer: every 10 s it calls the caller's `renew` with the token in force and refreshes with whatever other token it returns, trying again at the next poll after a failure. `renew` decides where the next token comes from and when one is due (a re-read file, or an issuer asked shortly before `exp`). `TokenRefreshTask::run_for_session` runs the same loop for a session no `RelayConnection` owns (one shared with the caller's own subscriptions): it sends the token on that session and stores it in the shared token its `AuthorizationTokenSource::shared` presents.
-- **`RelayConnection::with_session`**: Publishes onto a caller-owned session and `Origin` (e.g., browser sharing publish + play). Caller forwards events to `RelayConnection::handle`, which handles broadcast tracks and returns unhandled events (`Disconnected` after stopping sends; foreign `SUBSCRIBE`s/unknown `UNSUBSCRIBE`s). `close` leaves the session open.
-- **`RelayConnection::with_client_session`**: Implements `moqt::client::EventHandler` so callers register it via `Session::add_handler` ahead of `Origin` and remove it via `HandlerId` when broadcasts end.
+- **`RelayConnection::with_session`**: Publishes onto a caller-owned session and `OriginalPublisher` (e.g., browser sharing publish + play). Caller forwards events to `RelayConnection::handle`, which handles broadcast tracks and returns unhandled events (`Disconnected` after stopping sends; foreign `SUBSCRIBE`s/unknown `UNSUBSCRIBE`s). `close` leaves the session open.
+- **`RelayConnection::with_client_session`**: Implements `moqt::client::EventHandler` so callers register it via `Session::add_handler` ahead of `OriginalPublisher` and remove it via `HandlerId` when broadcasts end.
 
 ## Media Sources of the SDKs
 `MediaSource` wraps `BroadcastWriter` (`configure_video`, `push_video`, `configure_audio`, `push_audio`, renditions, `remove_track`) for the browser, Python, and Rust SDKs:
 - Runs frames through `loc::Demuxer` so H.264/H.265 keyframes auto-configure parameter sets; returns `PushOutcome::NoPicture` for non-picture access units.
 - Each `MediaRendition` runs its own task behind a **300-command** bounded channel (~10 s @ 30 fps), reserving **4 slots** for configs (never dropped; if even reserved slots fill, latest config replaces pending and queues before the next accepted keyframe).
 - Excess frames return `PushOutcome::Dropped` and drop until a keyframe fits, triggering `keyframe_requests` at drop start and on each dropped keyframe.
-- `MediaSource::subscribed(kind)` returns `Origin::subscribed` for the video or audio: whether the relay takes it in either Forward State, which `demand_changes` cannot tell from a dropped track.
+- `MediaSource::subscribed(kind)` returns `OriginalPublisher::subscribed` for the video or audio: whether the relay takes it in either Forward State, which `demand_changes` cannot tell from a dropped track.
 - `MediaSourceError` separates invalid caller media (`InvalidMedia`) from a stopped source.
 
 ## Relay Switchover, Group Alignment & Media Timeline
 
 ### Relay Switchover
-`RelayConnection` enables `ClientConfig::follow_go_away` (draft-14 §3.5 / §8.4.2, draft-22 §7.6.1): announces/publishes on the new relay while fanning objects out to both relays (new relay starts at next group; old relay continues until `UNSUBSCRIBE` or close), preserving `Origin` numbering and cache. Re-sends the catalog immediately on `Session::moved_past`. While the target relay is unreachable, keeps publishing on the old session and retries the target while that session lasts ([`moqt/session-migration.md`](../moqt/session-migration.md)).
+`RelayConnection` enables `ClientConfig::follow_go_away` (draft-14 §3.5 / §8.4.2, draft-22 §7.6.1): announces/publishes on the new relay while fanning objects out to both relays (new relay starts at next group; old relay continues until `UNSUBSCRIBE` or close), preserving `OriginalPublisher` numbering and cache. Re-sends the catalog immediately on `Session::moved_past`. While the target relay is unreachable, keeps publishing on the old session and retries the target while that session lasts ([`moqt/session-migration.md`](../moqt/session-migration.md)).
 
 ### Group Alignment
 - **Switching-set alignment (cmsf-01 §3.2)**: `BroadcastWriter::push` assigns a source keyframe's group ID *before* queueing (so callers push source before transcoding, ensuring renditions find the ID). Missed source keyframes keep writing to the current group and emit Prior Group ID Gap on catch-up. Browser simultaneous encoding uses `RenditionKeyframes::SameFrames` (whichever rendition arrives first assigns the PTS's group ID).

@@ -66,7 +66,7 @@ while let Some(event) = reader.next_event().await {
 
 | Type / Module | Role |
 | --- | --- |
-| `RelayConnection`, `MoqtTarget` | Owns or borrows a `moqt` session and manages the shared `Origin` and catalog refresh |
+| `RelayConnection`, `MoqtTarget` | Owns or borrows a `moqt` session and manages the shared `OriginalPublisher` and catalog refresh |
 | `TokenRefreshTask` | Polls the caller's `renew` and refreshes a `RelayConnection::new` connection's token before it expires |
 | `Broadcast` | Namespace-scoped handle to announce, declare tracks, offer event timelines (`offer_chat`, `offer_event_timeline`), and send objects |
 | `BroadcastWriter`, `RenditionTrack` | Non-blocking `push(MediaEvent)` publisher for LOC/CMAF tracks, media timelines, and catalog updates; `RenditionTrack` adds ABR renditions |

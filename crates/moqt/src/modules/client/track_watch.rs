@@ -248,7 +248,7 @@ mod tests {
         track: &str,
     ) -> anyhow::Result<()> {
         publisher
-            .origin()
+            .original_publisher()
             .publish(publisher.moqt_session(), &namespace.join("/"), track)
             .await
     }

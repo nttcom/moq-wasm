@@ -20,4 +20,4 @@ pub use crate::modules::client::subscription::{
 pub use crate::modules::client::track_follower::{FollowEvent, TrackFollower};
 pub use crate::modules::client::track_watch::{PublishRequest, TrackWatch, WatchEvent};
 pub use crate::modules::client::track_writer::TrackWriter;
-pub use crate::modules::moqt::domains::origin::PublishTrackError;
+pub use crate::modules::moqt::domains::original_publisher::PublishTrackError;

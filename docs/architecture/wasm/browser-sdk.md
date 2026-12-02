@@ -78,11 +78,11 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 
 ```mermaid
 flowchart LR
-    JS["JS (Main / Worker)<br/>MediaStreamTrack → VideoEncoder / AudioEncoder<br/>capture・bitrate・keyframe 制御"] -->|"pushVideo / pushAudio (Uint8Array, µs)"| Wasm["wasm (sdk/js → crates/broadcast)<br/>BroadcastWriter → catalog・LOC・timeline・Origin<br/>PUBLISH・FETCH・SUBSCRIBE 応答"]
+    JS["JS (Main / Worker)<br/>MediaStreamTrack → VideoEncoder / AudioEncoder<br/>capture・bitrate・keyframe 制御"] -->|"pushVideo / pushAudio (Uint8Array, µs)"| Wasm["wasm (sdk/js → crates/broadcast)<br/>BroadcastWriter → catalog・LOC・timeline・OriginalPublisher<br/>PUBLISH・FETCH・SUBSCRIBE 応答"]
     Wasm --> Relay["MoQT Relay"]
 ```
 
-JS にはブラウザ固有処理（capture・encoder 設定・keyframe 要求・bitrate 制御）のみ残し、MSF・プロトコル処理（catalog 組み立て `build_catalog`・LOC/CMAF・media timeline・壁時計起算の group id・`moqt::Origin` 60秒キャッシュ・GOAWAY 移行・30秒周期 catalog 再送）はすべて wasm (`crates/broadcast`) に集約する。
+JS にはブラウザ固有処理（capture・encoder 設定・keyframe 要求・bitrate 制御）のみ残し、MSF・プロトコル処理（catalog 組み立て `build_catalog`・LOC/CMAF・media timeline・壁時計起算の group id・`moqt::OriginalPublisher` 60秒キャッシュ・GOAWAY 移行・30秒周期 catalog 再送）はすべて wasm (`crates/broadcast`) に集約する。
 
 ### 下層 (`broadcast` / wasm) の拡張点
 
@@ -104,7 +104,7 @@ macOS Chrome (Chrome 156 確認) では最初の `VideoEncoder` 起動に数秒�
 ### 静止映像の再送 (`StillFrameResend`)
 Chrome は静止した画面共有や canvas の capture を変化時しか出さないが、player の `stalled`（`buffering` 表示）は「500 ms フレームが来ない」を経路の詰まりとみなす。
 - **対象**: `addSource` 時の映像 track が `getDisplayMedia`（`getSettings().displaySurface` がある）か canvas の `captureStream`（`CanvasCaptureMediaStreamTrack` の `canvas` がある）の source だけ。camera などは再送せず、止まれば `buffering` を出す。判定は source 単位で、後から `setVideo` で替えた track も最初の判定に従う（catalog に一度だけ載せるため）。
-- **再送**: 映像 worker は最後に受け取ったフレーム（warm-up や encode 待ちで捨てたものも含む）の clone を保持し、`RESEND_AFTER_MS` = 1 s フレームが来なければ同じ絵を時刻を進めて encode し直す。同じ絵の再 encode は小さな delta frame（静止 1080p canvas で約 1 kbps）で、keyframe と group の規則（timestamp 基準の keyframe 間隔、`Origin` の最短 group 2 s / 60 object）は通常フレームと同じに働く。
+- **再送**: 映像 worker は最後に受け取ったフレーム（warm-up や encode 待ちで捨てたものも含む）の clone を保持し、`RESEND_AFTER_MS` = 1 s フレームが来なければ同じ絵を時刻を進めて encode し直す。同じ絵の再 encode は小さな delta frame（静止 1080p canvas で約 1 kbps）で、keyframe と group の規則（timestamp 基準の keyframe 間隔、`OriginalPublisher` の最短 group 2 s / 60 object）は通常フレームと同じに働く。
 - **catalog**: 対象 source の映像・rendition・CMAF sibling に独自 field `io.skyway.research.moqt.stillFrameRepeat`（ms、値 1000）を載せる。MSF-02 §5 は producer の field 追加を認め parser に未知 field の無視を求める。draft の field 名は dot を含まないので dot 区切りの名前は衝突しない（`io.skyway.research.moqt` は chat の `eventType` と同じ接頭辞）。
 - **player**: `stallTimeoutMs` は 500 ms・catalog `framerate` の 2 フレーム間隔・`stillFrameRepeat` の 3 倍（= 3 s、ジッターや再送 1〜2 回の欠落を許す）の最大を使う。field を知らない旧 player は 500 ms のままなので、静止画面では 1 s ごとに `buffering` が点滅する。
 
@@ -115,7 +115,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 - **encoder / 再生 / テスト**: H.264 Annex-B・Opus encode はそのまま使用。再生は `MediaStreamTrackGenerator` 不在のため canvas sink。Playwright WebKit は WebTransport 非対応のため実機確認。
 
 ### `MediaBroadcast` とデータ専用 track
-`MediaBroadcast` は `addSource` ごとに `broadcast::MediaSource`（Python SDK と共有）を作り、track を `<name>` / `<name>_audio` として単一 catalog に載せる。チャット等の非メディア配信は `session.publishTrack` で直接 `Origin` に書く（catalog 掲載には `createBroadcast(..., { offerChat: true })`）。
+`MediaBroadcast` は `addSource` ごとに `broadcast::MediaSource`（Python SDK と共有）を作り、track を `<name>` / `<name>_audio` として単一 catalog に載せる。チャット等の非メディア配信は `session.publishTrack` で直接 `OriginalPublisher` に書く（catalog 掲載には `createBroadcast(..., { offerChat: true })`）。
 
 ## 会議の再生を `LivePlayer` に載せる
 
@@ -133,7 +133,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 | `Group Order` | `groupOrder`: `'ascending'`（既定） / `'descending'`（`SUBSCRIBE` 後の変更不可） | 遅延増大よりフレーム飛びを許容するライブ視聴 |
 
 ### keyframe の間隔と NEW_GROUP_REQUEST
-- **配信側**: 既定 keyframe 間隔 30 s（`encoding.keyframeIntervalSeconds`、timestamp 基準で全 rendition 同期）。`onKeyframeRequest` で `DYNAMIC_GROUPS` (§12.6) を付け、`NEW_GROUP_REQUEST` (§10.2.13) で `forceKeyframe` を発行。`Origin` は現 group が 2 s または 60 object に達するまで要求を保留し最短長を保証する。
+- **配信側**: 既定 keyframe 間隔 30 s（`encoding.keyframeIntervalSeconds`、timestamp 基準で全 rendition 同期）。`onKeyframeRequest` で `DYNAMIC_GROUPS` (§12.6) を付け、`NEW_GROUP_REQUEST` (§10.2.13) で `forceKeyframe` を発行。`OriginalPublisher` は現 group が 2 s または 60 object に達するまで要求を保留し最短長を保証する。
 - **オンデマンド encode (`onDemandChange`)**: 映像・rendition・音声を Forward State 0 で `PUBLISH` (§10.10)。視聴者ゼロの rendition はフレームを捨て、再視聴時に全 rendition で keyframe 化（音声は encoder 再生成）。静止画面共有・canvas でも次の再送フレーム（1 s 以内）が keyframe になる。catalog と media timeline は常時 Forward State 1。
 - **初回購読**: `subscribeGroupStart(ns, track, 60)` — Largest Object < 60 なら joining FETCH、≥ 60 なら `NEW_GROUP_REQUEST`（1 s 来なければ FETCH; draft-14 や非 dynamic は常に FETCH）。
 - **切り替え・`goLive`・decode 異常**: rendition 切替・`goLive`・decoder の delta 破棄開始時（`keyFrameNeeded`、後続 group 未着時のみ）に `requestNewGroup` を1回送る。relay は新 group 開始まで重複転送を抑止する。
@@ -237,7 +237,7 @@ await call.hangUp()
 
 - **エラーとデータ**: 失敗リクエストは draft-14 コード付き `RequestError`。受信は `AsyncIterable<ReceivedObject>` / `groups(): AsyncIterable<MoqGroup>` で背圧管理。境界型は `Uint8Array` と `bigint`。`close()` は `"closed by the application"` で即座に返る。
 - **認証トークン**: 関数指定時は初回接続・GOAWAY 移行・再接続の `CLIENT_SETUP` 直前に呼ぶ（relay は transport 確立後 10 秒でタイムアウト）。仕組みは `moqt` の `ClientConfig::authorization_token` 側にある。
-- **再接続**: GOAWAY なし切断でも `Session` が同一 URL へ再接続（[`moqt/session-migration.md`](../moqt/session-migration.md)）。0.5 s → 最大 10 s の指数バックオフで最大 60 s 試行（SETUP 認証エラーはトークン再取得して1回のみ再試行）。handle・`Origin` キャッシュは維持され、諦めたときのみ `session.closed` が解決する。
+- **再接続**: GOAWAY なし切断でも `Session` が同一 URL へ再接続（[`moqt/session-migration.md`](../moqt/session-migration.md)）。0.5 s → 最大 10 s の指数バックオフで最大 60 s 試行（SETUP 認証エラーはトークン再取得して1回のみ再試行）。handle・`OriginalPublisher` キャッシュは維持され、諦めたときのみ `session.closed` が解決する。
 
 ### ログ・スパン・Client Telemetry (`init`)
 - `init({ wasmUrl?, onLog?, logLevel?, onSpan?, telemetry? })`: 初回呼び出しの option のみ有効（single-flight）。`onLog` は `logLevel`（既定 `'warn'`）以上、`onSpan` は閉じた `INFO` 以上の span（`crates/telemetry-report`）を第2引数に session トークン付きで渡す（`SessionScope` + `set_spawn_wrapper` でタスクへ伝播）。peer リクエスト応答 span は `continue_trace_from_traceparent` で親トレースへ接続。

@@ -1526,7 +1526,7 @@ mod tests {
         // Arrange: a publisher serves one object through the relay
         let (relay, publisher) =
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
-        let origin = moqt::publish::Origin::default();
+        let origin = moqt::publish::OriginalPublisher::default();
         origin
             .ensure_track("APP/ns", "track", 0, moqt::publish::Retention::NewestOnly)
             .await;
