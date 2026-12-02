@@ -15,8 +15,14 @@ type Target = {
   tracks: LiveTracks | undefined
 }
 
-/// `ownedSession` is the session the element opened from `src`, which it closes.
-type Watch = { target: Target; player: LivePlayer; ownedSession: MoqSession | undefined }
+/// `ownedSession` is the session the element opened from `src`, which it closes;
+/// `sessionEnded` records that it ended, so the next restart opens a new one.
+type Watch = {
+  target: Target
+  player: LivePlayer
+  ownedSession: MoqSession | undefined
+  sessionEnded?: boolean
+}
 
 /// Custom element `<moq-player src="..." namespace="..." token="..." controls packaging="loc|cmaf">`
 /// wrapping `LivePlayer`. Plays while connected with `namespace` + (`src` or `session`), restarts when
@@ -106,7 +112,7 @@ export class MoqPlayerElement extends HTMLElement {
 
   private async restart(): Promise<void> {
     const target = this.isConnected ? this.target() : undefined
-    if (target && this.watch && sameTarget(this.watch.target, target)) {
+    if (target && this.watch && !this.watch.sessionEnded && sameTarget(this.watch.target, target)) {
       return
     }
     await this.stop()
@@ -130,6 +136,14 @@ export class MoqPlayerElement extends HTMLElement {
     let ownedSession: MoqSession | undefined
     try {
       const session = typeof source === 'string' ? (ownedSession = await MoqSession.connect(source, { token })) : source
+      const owned = ownedSession
+      if (owned) {
+        void owned.closed.then(() => {
+          if (this.watch?.ownedSession === owned) {
+            this.watch.sessionEnded = true
+          }
+        })
+      }
       this.watch = { target, player, ownedSession }
       this.showControls()
       await player.setPackaging(this.packaging())
