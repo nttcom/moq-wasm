@@ -26,7 +26,7 @@ flowchart TB
 
 | Public module | Exports |
 | --- | --- |
-| `moqt::` | `Endpoint`, `Session`, `SessionEvent`, `Publisher`, `Subscriber`, `Subscription`, `TrackWriter`, `TrackReader`, transport markers, GOAWAY/session handlers, general errors |
+| `moqt::` | `Endpoint`, `Session`, `SessionEvent`, `Publisher`, `Subscriber`, `Subscription`, `TrackWriter`, `TrackReader`, `TokenKeeper`, `RefreshToken`, transport markers, GOAWAY/session handlers, general errors |
 | `moqt::subscribe` | `SUBSCRIBE`, `SUBSCRIBE_UPDATE`, `UNSUBSCRIBE`, `TRACK_STATUS` options, `FilterType`, handlers |
 | `moqt::publish` | `PUBLISH`, `PUBLISH_DONE` (`PublishOption`, handlers) |
 | `moqt::fetch` | `FETCH`, `FETCH_CANCEL` (`FetchParams`, options, handlers, fetch stream sender/receiver) |
@@ -85,7 +85,8 @@ Everything above `version` operates on draft-independent intents; `version/<draf
 
 ## Session Establishment & Runtime (`modules/moqt/domains`)
 
-- **Client**: `Endpoint::connect(url)` → `Connecting` → `version::connect` (30 s `SERVER_SETUP_TIMEOUT`, or 10 s `MIGRATION_TIMEOUT` on GOAWAY) → `Session`. `ClientConfig.authorization_token` (`AuthorizationTokenSource`: fixed, async provider called before every `CLIENT_SETUP`, or `shared` `Mutex<String>`) sends `USE_VALUE` token type `0`.
+- **Client**: `Endpoint::connect(url)` → `Connecting` → `version::connect` (30 s `SERVER_SETUP_TIMEOUT`, or 10 s `MIGRATION_TIMEOUT` on GOAWAY) → `Session`. `ClientConfig.authorization_token` (`AuthorizationTokenSource`: a token, an async provider called before every `CLIENT_SETUP`, or a `shared` `std::sync::Mutex<String>` the caller also reads) sends `USE_VALUE` token type `0`.
+- **Token refresh**: `Session::refresh_token(token)` stores the token in the session's `AuthorizationTokenSource` (refused or not, so later connections present it) and sends it in a `TRACK_STATUS` on `[appId]/update_auth_token` (relay "Token refresh" convention). `TokenKeeper` (`domains/token_keeper.rs`, entered through `client::Session::keep_token_fresh`) is the one refresh policy: `exp − min(5 min, lifetime/2)`, one 30 s deadline (capped at `exp`) over the `RefreshToken` call plus the relay's answer, same `appId` and later `exp`, retries every `min(30 s, left/2)` (at least 1 s) until `exp`, then `expired()` resolves. It reads claims with `auth-token` without its `hmac` feature and sleeps on `moqt::executor`, so it builds for `wasm32`.
 - **Server**: `Endpoint::accept()` returns non-blocking `Accepting` (`AcceptError::EndpointClosing` when closed; `refuse_new_connections()` fails new dials at transport level without touching existing sessions). `Accepting` runs transport handshake (10 s `TRANSPORT_HANDSHAKE_TIMEOUT`) + `version::accept` (10 s `CLIENT_SETUP_TIMEOUT`) → `Handshake` (exposes `authorization_tokens()`, `trace_context()`, `accept(session_span)`, `reject(code, reason)`).
 - **PATH / AUTHORITY (`version::setup_uri`)**: A `moqt://` client sends the URI's authority and path-abempty + query in its setup, percent-encoding what RFC 3986 disallows (draft-14 §9.3.2.1–2, draft-18 §10.3.1.1–2). The server serves every authority and path (the token picks the app), so it checks only their use: over WebTransport → `INVALID_AUTHORITY` / `INVALID_PATH`; over native QUIC or QMux, bad syntax → `MALFORMED_AUTHORITY` / `MALFORMED_PATH`; absent is accepted. A client closes on either in the server's setup with `INVALID_*`.
 
@@ -142,7 +143,7 @@ Language-independent client entry point (`modules/client/`, API mapping in [`sdk
 
 | File | Role |
 | --- | --- |
-| `session.rs` | `Session::new` / `Session::connect` + all client operations (namespaces passed as `&[&str]`, joined with `/`) |
+| `session.rs` | `Session::new` / `Session::connect` + all client operations (namespaces passed as `&[&str]`, joined with `/`), `refresh_token` / `keep_token_fresh` |
 | `routes.rs`, `event_loop_task.rs`, `event_handler.rs` | `Routes`, `EventLoopTask`, `EventHandler` (`handle(event) -> Option<event>`) + `HandlerId` |
 | `subscription.rs`, `fetch.rs`, `namespace_watch.rs`, `announcement.rs`, `track_writer.rs` | Request handles |
 | `track_follower.rs` | `TrackFollower` (`follow_track`): follows sequential publishers of one track, emitting `FollowEvent::PublisherLeft` |

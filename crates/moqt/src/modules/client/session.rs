@@ -3,8 +3,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 use crate::{
-    ClientConfig, Endpoint, Session as MoqtSession, Subscription as MoqtSubscription,
-    TerminationErrorCode, TransferredBytes, TransportClose,
+    ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscription as MoqtSubscription,
+    TerminationErrorCode, TokenKeeper, TransferredBytes, TransportClose,
     fetch::FetchOption,
     modules::{
         client::{
@@ -486,6 +486,17 @@ impl Session {
             track.to_string(),
             demand_receiver,
         ))
+    }
+
+    /// See `moqt::Session::refresh_token`.
+    pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
+        self.session.refresh_token(token).await
+    }
+
+    /// Refreshes the session's token before it expires, until the returned
+    /// keeper is dropped; see `TokenKeeper`.
+    pub fn keep_token_fresh(&self, refresh: RefreshToken) -> anyhow::Result<TokenKeeper> {
+        TokenKeeper::run(self.session.clone(), refresh)
     }
 
     pub fn transferred_bytes(&self) -> TransferredBytes {

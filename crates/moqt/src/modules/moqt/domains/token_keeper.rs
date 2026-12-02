@@ -1,0 +1,518 @@
+use std::{fmt, future::Future, sync::Arc, time::Duration};
+
+use anyhow::{Context, anyhow};
+use auth_token::decode_unverified_claims;
+use tokio::sync::watch;
+
+use crate::{
+    Session,
+    modules::executor::{self, AbortOnDrop, BoxFuture, MaybeSend, MaybeSync},
+};
+
+/// A token is refreshed this long before it expires, or halfway through a
+/// shorter lifetime.
+const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
+/// How long one refresh may take: the `RefreshToken` call and the relay's
+/// answer to the new token together.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+/// A failed refresh is tried again after this long, or after half the time
+/// the token has left when that is shorter, but no sooner than
+/// `MIN_RETRY_INTERVAL`.
+const RETRY_INTERVAL: Duration = Duration::from_secs(30);
+const MIN_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+#[cfg(not(target_arch = "wasm32"))]
+type RefreshFn = dyn Fn(String) -> BoxFuture<anyhow::Result<String>> + Send + Sync;
+#[cfg(target_arch = "wasm32")]
+type RefreshFn = dyn Fn(String) -> BoxFuture<anyhow::Result<String>>;
+
+/// Gets a later token of the same app, given the current one, typically from
+/// the application's app server.
+#[derive(Clone)]
+pub struct RefreshToken(Arc<RefreshFn>);
+
+impl RefreshToken {
+    pub fn new<F, Fut>(refresh: F) -> Self
+    where
+        F: Fn(String) -> Fut + MaybeSend + MaybeSync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + MaybeSend + 'static,
+    {
+        Self(Arc::new(
+            move |token| -> BoxFuture<anyhow::Result<String>> { Box::pin(refresh(token)) },
+        ))
+    }
+}
+
+impl fmt::Debug for RefreshToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RefreshToken")
+    }
+}
+
+/// Keeps a client session's token fresh until dropped. Each refresh calls
+/// `RefreshToken` with the current token and hands what it returns to
+/// `Session::refresh_token`, `REFRESH_MARGIN` before the token expires or
+/// halfway through a shorter lifetime. A refresh fails when `RefreshToken`
+/// fails, returns a token of another app or one that does not expire later,
+/// when the relay refuses the new token, or when all that takes longer than
+/// `REFRESH_TIMEOUT` or the token has left. A failed refresh is tried again
+/// with the same token until the token expires.
+pub struct TokenKeeper {
+    expired: watch::Receiver<bool>,
+    _task: AbortOnDrop,
+}
+
+impl TokenKeeper {
+    /// Fails, starting nothing, when `session` was connected without a token
+    /// or with `AuthorizationTokenSource::provider`, or when its token is not
+    /// a JWT with an `appId` claim.
+    pub fn run(session: Arc<Session>, refresh: RefreshToken) -> anyhow::Result<Self> {
+        let token = session.current_token()?;
+        let claims = TokenClaims::read(&token)?;
+        let (expired_sender, expired) = watch::channel(false);
+        let task = executor::spawn("moqt-token-keeper", async move {
+            if keep_fresh(&session, &refresh, token, claims).await.is_err() {
+                expired_sender.send_replace(true);
+            }
+        })
+        .abort_on_drop();
+        Ok(Self {
+            expired,
+            _task: task,
+        })
+    }
+
+    /// Resolves once the token expired while its refreshes kept failing; the
+    /// keeper has stopped then. Stays pending for a token that does not
+    /// expire.
+    pub async fn expired(&self) {
+        let mut expired = self.expired.clone();
+        if expired.wait_for(|expired| *expired).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// The token expired before a refresh succeeded.
+struct TokenExpired;
+
+async fn keep_fresh(
+    session: &Session,
+    refresh: &RefreshToken,
+    mut token: String,
+    mut claims: TokenClaims,
+) -> Result<(), TokenExpired> {
+    while let Some(expires_at) = claims.expires_at {
+        let now = executor::system_time();
+        executor::sleep(refresh_at(expires_at, now).saturating_sub(now)).await;
+        (token, claims) = renew(session, refresh, &token, &claims, expires_at).await?;
+    }
+    Ok(())
+}
+
+async fn renew(
+    session: &Session,
+    refresh: &RefreshToken,
+    token: &str,
+    claims: &TokenClaims,
+    expires_at: Duration,
+) -> Result<(String, TokenClaims), TokenExpired> {
+    let app_id = claims.app_id.as_str();
+    loop {
+        let left = expires_at.saturating_sub(executor::system_time());
+        if left.is_zero() {
+            tracing::error!(app_id, "the token expired");
+            return Err(TokenExpired);
+        }
+        let attempt = async {
+            let next = (refresh.0)(token.to_string()).await?;
+            let next_claims = claims.later(TokenClaims::read(&next)?)?;
+            session.refresh_token(next.clone()).await?;
+            anyhow::Ok((next, next_claims))
+        };
+        let error = match executor::timeout(REFRESH_TIMEOUT.min(left), attempt).await {
+            Ok(Ok((next, next_claims))) => {
+                let expires_at = next_claims
+                    .expires_at
+                    .map(|expires_at| expires_at.as_secs());
+                tracing::info!(app_id, expires_at, "token refreshed");
+                return Ok((next, next_claims));
+            }
+            Ok(Err(error)) => error,
+            Err(()) => anyhow!("the refresh did not finish within its deadline"),
+        };
+        let left = expires_at.saturating_sub(executor::system_time());
+        if left.is_zero() {
+            tracing::error!(error = %format!("{error:#}"), app_id, "the token expired");
+            return Err(TokenExpired);
+        }
+        tracing::warn!(error = %format!("{error:#}"), app_id, "cannot refresh the token yet");
+        executor::sleep(retry_delay(left)).await;
+    }
+}
+
+/// The claims the keeper reads from a token, without verifying it: the relay
+/// verifies the token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TokenClaims {
+    app_id: String,
+    /// Since the Unix epoch; `None` for a token that does not expire.
+    expires_at: Option<Duration>,
+}
+
+impl TokenClaims {
+    fn read(token: &str) -> anyhow::Result<Self> {
+        let claims = decode_unverified_claims(token)
+            .context("the token is not a JWT with an appId claim")?;
+        Ok(Self {
+            app_id: claims.app_id,
+            expires_at: claims.exp.map(Duration::from_secs),
+        })
+    }
+
+    /// `next`, the claims of a refreshed token, unless it is of another app
+    /// or does not expire later, as a cached token handed back again does
+    /// not.
+    fn later(&self, next: Self) -> anyhow::Result<Self> {
+        if next.app_id != self.app_id {
+            anyhow::bail!("the refreshed token is of app {}", next.app_id);
+        }
+        if let (Some(next_expiry), Some(expiry)) = (next.expires_at, self.expires_at)
+            && next_expiry <= expiry
+        {
+            anyhow::bail!("the refreshed token does not expire later than the current one");
+        }
+        Ok(next)
+    }
+}
+
+/// When a token that `now` has until `expires_at` is refreshed.
+fn refresh_at(expires_at: Duration, now: Duration) -> Duration {
+    let lifetime = expires_at.saturating_sub(now);
+    expires_at - REFRESH_MARGIN.min(lifetime / 2)
+}
+
+/// How long after a failed refresh the next starts, when the token has
+/// `left` until it expires.
+fn retry_delay(left: Duration) -> Duration {
+    (left / 2)
+        .min(RETRY_INTERVAL)
+        .max(MIN_RETRY_INTERVAL)
+        .min(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use auth_token::{sign_token, unix_now};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::{
+        AuthorizationToken, AuthorizationTokenSource, ClientConfig, RequestErrorCode, SessionEvent,
+        TrackProperties,
+        modules::test_support::{
+            connect_sessions_from, insecure_client_config, native_client_with_config,
+            spawn_native_server, within,
+        },
+        object::ContentExists,
+    };
+
+    const REFUSED: &str = "refused";
+
+    /// A JWT of `app_id` expiring `expires_in` seconds from now, or never;
+    /// `name` tells tokens apart and is the one `answer_refreshes` refuses
+    /// when it is `REFUSED`.
+    fn token(app_id: &str, expires_in: Option<u64>, name: &str) -> String {
+        let mut claims = json!({ "appId": app_id, "name": name });
+        if let Some(expires_in) = expires_in {
+            claims["exp"] = json!(unix_now() + expires_in);
+        }
+        sign_token(&claims, "secret").unwrap()
+    }
+
+    fn name_of(token: &str) -> String {
+        auth_token::decode_unverified_payload(token)
+            .and_then(|claims| claims.get("name")?.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    /// A client session connected with `token`, and the namespace and token
+    /// of each TRACK_STATUS it sends, which the server answers.
+    async fn session_with(
+        name: &str,
+        token: Option<AuthorizationTokenSource>,
+    ) -> (Arc<Session>, mpsc::UnboundedReceiver<(String, String)>) {
+        let (port, accept) = spawn_native_server(name);
+        let client = native_client_with_config(ClientConfig {
+            authorization_token: token,
+            ..insecure_client_config()
+        });
+        let (client, server) =
+            connect_sessions_from(&client, &format!("moqt://127.0.0.1:{port}"), accept)
+                .await
+                .unwrap();
+        (Arc::new(client), answer_refreshes(server))
+    }
+
+    fn answer_refreshes(server: Session) -> mpsc::UnboundedReceiver<(String, String)> {
+        let (refresh_sender, refresh_receiver) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok(event) = server.receive_event().await {
+                let SessionEvent::TrackStatus(handler) = event else {
+                    continue;
+                };
+                let token = match handler.authorization_tokens() {
+                    [AuthorizationToken::UseValue { token_value, .. }] => {
+                        String::from_utf8_lossy(token_value).into_owned()
+                    }
+                    _ => String::new(),
+                };
+                if name_of(&token) == REFUSED {
+                    let _ = handler
+                        .error(RequestErrorCode::Unauthorized, "refused".to_string())
+                        .await;
+                } else {
+                    let _ = handler
+                        .ok(0, ContentExists::False, TrackProperties::default())
+                        .await;
+                }
+                let namespace = format!("{}/{}", handler.track_namespace(), handler.track_name());
+                let _ = refresh_sender.send((namespace, name_of(&token)));
+            }
+        });
+        refresh_receiver
+    }
+
+    fn returning(tokens: Vec<String>) -> RefreshToken {
+        let tokens = Arc::new(std::sync::Mutex::new(tokens));
+        RefreshToken::new(move |_| {
+            let tokens = tokens.clone();
+            async move {
+                let mut tokens = tokens.lock().unwrap();
+                anyhow::ensure!(!tokens.is_empty(), "no token left");
+                Ok(tokens.remove(0))
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_token_goes_to_the_relay_on_its_app_s_namespace_and_to_later_connections() {
+        // Arrange
+        let first = token("app", None, "first");
+        let (session, mut refreshes) = session_with("refresh-token-sent", Some(first.into())).await;
+        let renewed = token("app", None, "renewed");
+
+        // Act
+        let refreshed = within(session.refresh_token(renewed.clone())).await;
+
+        // Assert
+        refreshed.unwrap();
+        assert_eq!(
+            within(refreshes.recv()).await,
+            Some(("app/update_auth_token".to_string(), "renewed".to_string()))
+        );
+        assert_eq!(session.current_token().unwrap(), renewed);
+    }
+
+    #[tokio::test]
+    async fn a_token_the_relay_refuses_fails_and_is_still_presented_on_later_connections() {
+        // Arrange
+        let first = token("app", None, "first");
+        let (session, _refreshes) = session_with("refresh-token-refused", Some(first.into())).await;
+        let refused = token("app", None, REFUSED);
+
+        // Act
+        let refreshed = within(session.refresh_token(refused.clone())).await;
+
+        // Assert
+        assert!(refreshed.is_err());
+        assert_eq!(session.current_token().unwrap(), refused);
+    }
+
+    #[tokio::test]
+    async fn refreshing_fails_without_sending_for_an_opaque_token_a_provider_or_no_token() {
+        // Arrange
+        let first = token("app", None, "first");
+        let (with_token, mut refreshes) =
+            session_with("refresh-token-opaque", Some(first.clone().into())).await;
+        let provider = AuthorizationTokenSource::provider(move || {
+            let first = first.clone();
+            async move { Ok(first) }
+        });
+        let (with_provider, _) = session_with("refresh-token-provider", Some(provider)).await;
+        let (without_token, _) = session_with("refresh-token-none", None).await;
+        let renewed = token("app", None, "renewed");
+
+        // Act
+        let opaque = with_token.refresh_token("opaque".to_string()).await;
+        let from_provider = with_provider.refresh_token(renewed.clone()).await;
+        let tokenless = without_token.refresh_token(renewed).await;
+
+        // Assert
+        assert!(opaque.is_err() && from_provider.is_err() && tokenless.is_err());
+        assert!(refreshes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_keeper_hands_the_relay_a_token_halfway_through_a_short_lifetime() {
+        // Arrange
+        let first = token("app", Some(2), "first");
+        let (session, mut refreshes) = session_with("keeper-refreshes", Some(first.into())).await;
+        let refresh = returning(vec![token("app", None, "renewed")]);
+
+        // Act
+        let keeper = TokenKeeper::run(session.clone(), refresh).unwrap();
+        let refreshed = within(refreshes.recv()).await;
+
+        // Assert
+        assert_eq!(refreshed.map(|(_, name)| name).as_deref(), Some("renewed"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), keeper.expired())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_the_relay_refused_is_refreshed_again_from_the_one_in_force() {
+        // Arrange
+        let first = token("app", Some(5), "first");
+        let (session, mut refreshes) =
+            session_with("keeper-retries", Some(first.clone().into())).await;
+        let asked_with = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answers = Arc::new(std::sync::Mutex::new(vec![
+            token("app", None, REFUSED),
+            token("app", None, "renewed"),
+        ]));
+        let refresh = RefreshToken::new({
+            let asked_with = asked_with.clone();
+            move |current| {
+                asked_with.lock().unwrap().push(current);
+                let next = answers.lock().unwrap().remove(0);
+                async move { Ok(next) }
+            }
+        });
+
+        // Act
+        let _keeper = TokenKeeper::run(session, refresh).unwrap();
+        let refused = within(refreshes.recv()).await;
+        let renewed = within(refreshes.recv()).await;
+
+        // Assert
+        assert_eq!(refused.map(|(_, name)| name).as_deref(), Some(REFUSED));
+        assert_eq!(renewed.map(|(_, name)| name).as_deref(), Some("renewed"));
+        assert_eq!(*asked_with.lock().unwrap(), [first.clone(), first]);
+    }
+
+    #[tokio::test]
+    async fn the_keeper_reports_a_token_that_expired_while_refreshing_failed() {
+        // Arrange
+        let first = token("app", Some(2), "first");
+        let (session, _refreshes) = session_with("keeper-expires", Some(first.into())).await;
+        let refresh = RefreshToken::new(|_| async { anyhow::bail!("app server down") });
+
+        // Act
+        let keeper = TokenKeeper::run(session, refresh).unwrap();
+
+        // Assert
+        within(keeper.expired()).await;
+    }
+
+    #[tokio::test]
+    async fn the_keeper_does_not_start_for_a_token_it_cannot_read() {
+        // Arrange
+        let (session, _) = session_with("keeper-opaque", Some("opaque".to_string().into())).await;
+
+        // Act
+        let keeper = TokenKeeper::run(session, returning(Vec::new()));
+
+        // Assert
+        assert!(keeper.is_err());
+    }
+
+    fn claims(app_id: &str, expires_at: Option<u64>) -> TokenClaims {
+        TokenClaims {
+            app_id: app_id.to_string(),
+            expires_at: expires_at.map(Duration::from_secs),
+        }
+    }
+
+    #[test]
+    fn a_refreshed_token_must_be_of_the_same_app_and_expire_later() {
+        // Arrange
+        let current = claims("app", Some(100));
+
+        // Act / Assert
+        assert!(current.later(claims("other", Some(200))).is_err());
+        assert!(current.later(claims("app", Some(100))).is_err());
+        assert!(current.later(claims("app", Some(50))).is_err());
+        assert_eq!(
+            current.later(claims("app", Some(200))).unwrap(),
+            claims("app", Some(200))
+        );
+        assert_eq!(
+            current.later(claims("app", None)).unwrap(),
+            claims("app", None)
+        );
+    }
+
+    #[test]
+    fn a_token_is_refreshed_five_minutes_before_it_expires_or_halfway_through_a_shorter_lifetime() {
+        // Act / Assert
+        let secs = Duration::from_secs;
+        assert_eq!(refresh_at(secs(3_600), secs(0)), secs(3_300));
+        assert_eq!(refresh_at(secs(240), secs(0)), secs(120));
+        assert_eq!(refresh_at(secs(100), secs(200)), secs(100));
+    }
+
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn seconds() -> impl Strategy<Value = Duration> {
+            prop_oneof![
+                (0u64..1_000).prop_map(Duration::from_millis),
+                (0u64..1_200).prop_map(Duration::from_secs),
+                Just(REFRESH_MARGIN * 2),
+                Just(REFRESH_MARGIN * 2 + Duration::from_nanos(1)),
+                (0u64..u64::MAX / 2).prop_map(Duration::from_secs),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn a_token_is_refreshed_in_the_second_half_of_its_lifetime_at_most_the_margin_early(
+                now in seconds(),
+                lifetime in seconds(),
+            ) {
+                // Arrange
+                let expires_at = now + lifetime;
+
+                // Act
+                let at = refresh_at(expires_at, now);
+
+                // Assert: never sooner than halfway, nor earlier than the margin; a long lifetime uses the whole margin
+                prop_assert!(at <= expires_at);
+                prop_assert!(at - now >= lifetime / 2);
+                prop_assert!(expires_at - at <= REFRESH_MARGIN);
+                if lifetime >= REFRESH_MARGIN * 2 {
+                    prop_assert_eq!(expires_at - at, REFRESH_MARGIN);
+                }
+            }
+
+            #[test]
+            fn a_retry_waits_up_to_half_the_time_left_and_never_past_the_expiry(left in seconds()) {
+                // Act
+                let delay = retry_delay(left);
+
+                // Assert
+                prop_assert!(delay <= left);
+                prop_assert!(delay <= RETRY_INTERVAL);
+                prop_assert!(delay >= MIN_RETRY_INTERVAL.min(left));
+                prop_assert!(delay >= (left / 2).min(RETRY_INTERVAL));
+            }
+        }
+    }
+}
