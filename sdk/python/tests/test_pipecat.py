@@ -30,7 +30,7 @@ from moq_wasm.media import RemoteBroadcast, create_broadcast
 from moq_wasm.pipecat import MoqWasmInputParams, MoqWasmParams, MoqWasmParticipantInput, MoqWasmTrack, MoqWasmTransport
 from moq_wasm.pipecat import MoqWasmEventRecord, MoqWasmTrackMessage, MoqWasmTrackObject
 from moq_wasm.pipecat import _participant, _room, _transport
-from moq_wasm.pipecat._participant import ParticipantReceiver, ReceiveOptions
+from moq_wasm.pipecat._participant import EVERY_PICTURE, ON_REQUEST_ONLY, ParticipantReceiver, ReceiveOptions
 from moq_wasm.pipecat._transport import LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS
 from moq_wasm.pipecat._room import MAX_AUDIO_AHEAD_MICROS, OPUS_FRAME_MICROS, Room, RoomOptions, _now_micros
 from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
@@ -1122,7 +1122,7 @@ async def test_a_source_captured_while_the_participant_leaves_is_not_subscribed_
     await asyncio.sleep(0.05)
 
     # Act: her camera is captured while she leaves
-    await within(receiver.capture("camera", None))
+    await within(receiver.capture("camera", ON_REQUEST_ONLY))
     await asyncio.sleep(0.05)
     unsubscribing.set()
     await within(asyncio.gather(running, return_exceptions=True))
@@ -1153,7 +1153,7 @@ async def test_a_video_in_track_selector_that_fails_on_a_later_catalog_is_report
         return catalog.select(role="video")
 
     sink = RecordingSink()
-    options = receive_options(audio_in=True, video_sources={"camera": None}, video_in_track=select)
+    options = receive_options(audio_in=True, video_sources={"camera": ON_REQUEST_ONLY}, video_in_track=select)
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
     running = asyncio.create_task(receiver.run())
     await until(lambda: len(native.subscriptions) == 3)
@@ -1192,11 +1192,11 @@ async def test_an_on_error_handler_capturing_a_fallback_source_after_the_selecto
             await super().event(name, *args)
             if name == "on_error" and self.captures < 3:
                 self.captures += 1
-                await receiver.capture("screen", None)
+                await receiver.capture("screen", ON_REQUEST_ONLY)
                 self.captured.set()
 
     sink = CapturingSink()
-    options = receive_options(video_sources={"camera": None}, video_in_track=select)
+    options = receive_options(video_sources={"camera": ON_REQUEST_ONLY}, video_in_track=select)
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
     # Act
@@ -1295,7 +1295,7 @@ async def test_a_track_that_keeps_failing_is_received_again_less_and_less_often(
     catalog = catalog_payload({"name": "video", "role": "video", "packaging": "loc", "codec": "xyz1", "bitrate": 1000000, "framerate": 30, "isLive": True})
     native.tracks["catalog"] = [[catalog, STAY_OPEN]]
     sink = RecordingSink()
-    options = receive_options(video_sources={"camera": None}, video_in_track=lambda catalog: catalog.tracks[0])
+    options = receive_options(video_sources={"camera": ON_REQUEST_ONLY}, video_in_track=lambda catalog: catalog.tracks[0])
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
     # Act
@@ -2839,7 +2839,7 @@ async def test_an_image_request_is_answered_by_the_next_picture_of_a_source_rece
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [video_frames(3)]
     sink = RecordingSink()
-    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": None}), sink)
+    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice", text="what is there?")
 
     # Act
@@ -2866,7 +2866,7 @@ async def test_an_image_request_is_answered_by_the_newest_picture_and_not_by_the
     native.current_groups["video"] = [video_object(0, index, frames[index]) for index in range(3)]
     native.tracks["video"] = [[video_object(0, 3, frames[3]), STAY_OPEN]]
     sink = RecordingSink()
-    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": None}), sink)
+    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice", text="what is there?")
 
     # Act
@@ -2965,7 +2965,7 @@ async def test_a_request_whose_picture_is_being_delivered_when_the_participant_l
         return True
 
     sink.push_picture = push_picture
-    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": None}), sink)
+    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice")
     await receiver.request_image(request)
     running = asyncio.create_task(receiver.run())
@@ -3032,7 +3032,7 @@ async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_re
         return True
 
     sink.push_picture = push_picture
-    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": None}), sink)
+    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice")
     await receiver.request_image(request)
     running = asyncio.create_task(receiver.run())
@@ -3200,7 +3200,7 @@ async def test_requests_waiting_on_a_failed_track_or_made_after_the_participant_
     native.tracks["catalog"] = [[catalog_payload({"name": "video", "role": "video", "packaging": "loc", "codec": "xyz1", "bitrate": 1000000, "framerate": 30, "isLive": True}), STAY_OPEN]]
     native.tracks["video"] = [[b"frame"]]
     sink = RecordingSink()
-    options = receive_options(video_sources={"camera": None}, video_in_track=lambda catalog: catalog.tracks[0])
+    options = receive_options(video_sources={"camera": ON_REQUEST_ONLY}, video_in_track=lambda catalog: catalog.tracks[0])
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
     waiting = UserImageRequestFrame(user_id="alice")
     await receiver.request_image(waiting)
@@ -3249,7 +3249,7 @@ async def test_a_captured_source_passes_pictures_until_it_is_released():
 
 @pytest.mark.parametrize(
     ("framerate", "on_request_only", "rate"),
-    [(15, False, 15), (None, False, float("inf")), (30, True, None), (0, False, None)],
+    [(15, False, 15), (None, False, EVERY_PICTURE), (30, True, ON_REQUEST_ONLY), (0, False, ON_REQUEST_ONLY)],
 )
 async def test_capturing_a_participants_video_receives_it_at_the_framerate_pipecat_means(
     monkeypatch, framerate, on_request_only, rate
@@ -5165,7 +5165,7 @@ async def test_a_request_waiting_on_a_track_that_does_not_decode_gets_its_failur
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*undecodable_group(5), STAY_OPEN]]
     sink = RecordingSink()
-    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": None}), sink)
+    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice")
     await receiver.request_image(request)
 
