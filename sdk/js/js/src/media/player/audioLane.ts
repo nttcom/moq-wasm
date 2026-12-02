@@ -72,6 +72,7 @@ export class AudioLane {
       return
     }
     this.newestCaptureMicros = captureMicros
+    this.audio.prepare(audioData.sampleRate)
     if (dueMs < performance.now() + this.audio.outputLatencyMs()) {
       audioData.close()
       if (this.cachedUpToMicros === undefined || captureMicros > this.cachedUpToMicros) {
