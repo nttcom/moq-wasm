@@ -13,17 +13,13 @@ import moq_wasm
 from moq_wasm import codecs
 from moq_wasm.media import Catalog, CatalogTrack, EventTimeline, RemoteBroadcast, create_broadcast, watch_broadcasts
 
-from tests.fake_native import STAY_OPEN, TIMEOUT_SECONDS, FakeRelay, FakeWriter, called, open_session, until, within
+from tests.fake_native import STAY_OPEN, TIMEOUT_SECONDS, FakeRelay, FakeWriter, called, catalog_payload, open_session, until, within
 from tests.relay_sessions import TRACK, close_all, connect, publisher_with_track, room
 
 pytestmark = pytest.mark.usefixtures("no_resubscribe_delay")
 
 ROOM = ["anon", "room"]
 BOT = [*ROOM, "bot"]
-
-
-def catalog_payload(*tracks: dict) -> bytes:
-    return json.dumps({"version": "draft-02", "tracks": list(tracks)}).encode()
 
 
 def test_select_picks_the_lowest_bitrate_track_whose_codec_starts_with_the_one_given():

@@ -85,6 +85,7 @@ from tests.fake_native import (
     FakeRelay,
     FakeSubscription,
     FakeWriter,
+    catalog_payload,
     open_session,
     until,
     within,
@@ -140,10 +141,6 @@ def link_recorders(processor: FrameProcessor) -> tuple[FrameRecorder, FrameRecor
     upstream.link(processor)
     processor.link(downstream)
     return upstream, downstream
-
-
-def catalog_payload(*tracks: dict) -> bytes:
-    return json.dumps({"version": "draft-02", "tracks": list(tracks)}).encode()
 
 
 class RecordingSink:

@@ -19,6 +19,10 @@ def unsigned_token(app_id: str, expires_at: float | None) -> str:
     return f"{encode({'alg': 'none'})}.{encode(claims)}.signature"
 
 
+def catalog_payload(*tracks: dict) -> bytes:
+    return json.dumps({"version": "draft-02", "tracks": list(tracks)}).encode()
+
+
 def native_future(awaitable) -> asyncio.Future:
     future = asyncio.get_running_loop().create_future()
     task = asyncio.ensure_future(awaitable)
