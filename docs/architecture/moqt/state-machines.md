@@ -12,6 +12,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- |
 | `ObjectSink {Buffer, Receiver, Cancelled}` | `moqt/domains/connection.rs` |
 | `Entry {Waiting, Abandoned}` (draft-14 inflight request), `LateResponseAction` | `moqt/version/draft14.rs` |
+| `Holders {request, standings}` per role and track (absent = free), `Standing {AwaitingSubscribeOk, Held}` per Request ID, `Admission {Admitted, Duplicate, Replaces}` | `moqt/version/track_subscriptions.rs` (`TrackSubscriptions`, in draft-14 `ControlChannel.subscriptions` and draft-18 `Requests.subscriptions`) |
 | `AnswerSlot {Waiting, Answered, TimedOut}` | `moqt/control_plane/handler/update_answer.rs` |
 | `Outstanding {PassedOn, Delayed}` | `moqt/domains/origin/new_group_requests.rs` |
 | `Carried {Moved, Ends, Stays, Gone}` (outcome, not stored) | `moqt/domains/session/migration_task.rs` |
@@ -99,6 +100,6 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 
 Every `*_current` instance except `origin_sessions_current` holds `safety`: TLC found no counterexample in today's code. Each model's fix switches are on in its `*_current`, and each `*_without_<switch>` instance turns one off and shows the defect it fixes. `check.sh` reproduces this.
 
-`origin_sessions_current` shows a session that is both a subscriber and a PUBLISH peer of one track getting two serving outlets. The relay keeps whichever completed first and ends the other with UNSUBSCRIBE (`register_published_subscription` in `services/relay/src/modules/directory.rs`), so the fix belongs to the relay, not to `OriginalPublisher`; `origin_sessions_fixed` is the `OriginalPublisher`-side fix it rules out.
+`origin_sessions_current` shows a session that is both a subscriber and a PUBLISH peer of one track getting two serving outlets. The connection now keeps a SUBSCRIBE and a PUBLISH of one track out of one role (draft-18 §5.1, `TrackSubscriptions`): it refuses a SUBSCRIBE that meets its own PUBLISH of the track and withdraws its SUBSCRIBE for the peer's PUBLISH, so the two outlets cannot form. The model does not include that rule, so `origin_sessions_current` still fails `safety`; `origin_sessions_fixed` is an `OriginalPublisher`-side fix the version layer makes unnecessary.
 
 Refuted by the models: OriginalPublisher outlets surviving a disconnect (one `OriginalPublisher` per client session; `retire` releases them), Forward State demand drift, `group` and `abandoned` both set in `TrackWriter`, `ended` before a failing `close()` leaking a FETCH entry (quinn's `finish` does not fail there), and PUBLISH_NAMESPACE_DONE racing an in-flight PUBLISH_NAMESPACE (the peer sees them in order).

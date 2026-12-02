@@ -193,6 +193,13 @@ impl OutgoingRequestTask {
             )),
             _ => None,
         };
+        if subscribed && !context.channel().subscribe_answered(request_id) {
+            // The peer's PUBLISH of the track replaced this SUBSCRIBE, whose
+            // stream `withdraw_replaced_subscribe` reset (§5.1).
+            let _ = response.send(None);
+            Self::abandoned(&context, first_response).await;
+            return;
+        }
         if let Err(Some(abandoned)) = response.send(Some(first_response)) {
             Self::abandoned(&context, abandoned).await;
             return;

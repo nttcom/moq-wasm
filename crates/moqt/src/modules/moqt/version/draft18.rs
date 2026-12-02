@@ -44,6 +44,7 @@ use crate::{
             domains::{connection::Connection, session_context::SessionContext},
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
+                track_subscriptions::{self, FullTrackName, TrackSubscriptions},
                 update_answer::UpdateWaiters,
             },
         },
@@ -185,6 +186,9 @@ struct Requests {
     /// Subscriptions this side publishes that the subscriber ended before
     /// PUBLISH_DONE: the PUBLISH_DONE that later ends one has nothing to end.
     withdrawn: HashSet<RequestId>,
+    /// Taking a SUBSCRIBE or PUBLISH stream out of `outgoing` or `incoming`
+    /// ends its subscription here.
+    subscriptions: TrackSubscriptions,
 }
 
 /// Request IDs this side makes up for events that need no response (a
@@ -397,11 +401,17 @@ impl ControlChannel {
     }
 
     fn take_incoming(&self, request_id: RequestId) -> Option<RequestStream> {
-        self.requests().incoming.remove(&request_id)
+        let mut requests = self.requests();
+        let stream = requests.incoming.remove(&request_id)?;
+        requests.subscriptions.ended(request_id);
+        Some(stream)
     }
 
     fn take_outgoing(&self, request_id: RequestId) -> Option<RequestStream> {
-        self.requests().outgoing.remove(&request_id)
+        let mut requests = self.requests();
+        let stream = requests.outgoing.remove(&request_id)?;
+        requests.subscriptions.ended(request_id);
+        Some(stream)
     }
 
     /// Takes the stream of the peer's request `request_id`, which the peer
@@ -409,6 +419,7 @@ impl ControlChannel {
     fn take_ended_incoming(&self, request_id: RequestId) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.incoming.remove(&request_id)?;
+        requests.subscriptions.ended(request_id);
         if stream.kind == RequestStreamKind::Subscribe {
             requests.withdrawn.insert(request_id);
         }
@@ -420,10 +431,35 @@ impl ControlChannel {
     fn take_ended_outgoing(&self, request_id: RequestId) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.outgoing.remove(&request_id)?;
+        requests.subscriptions.ended(request_id);
         if stream.kind == RequestStreamKind::Publish {
             requests.withdrawn.insert(request_id);
         }
         Some(stream)
+    }
+
+    /// Whether this side's SUBSCRIBE `request_id` still counts on its
+    /// SUBSCRIBE_OK; `false` once the peer's PUBLISH of its track replaced it.
+    fn subscribe_answered(&self, request_id: RequestId) -> bool {
+        self.requests()
+            .subscriptions
+            .subscribe_ok_received(request_id)
+    }
+
+    /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
+    /// PUBLISH of it (§5.1) by resetting its stream, which fails the caller
+    /// with `Withdrawn`. A SUBSCRIBE still being written withdraws itself
+    /// once written (`send_request`).
+    async fn withdraw_replaced_subscribe(&self, request_id: RequestId, track: &FullTrackName) {
+        track_subscriptions::log_withdrawn(request_id, track);
+        if let Err(error) = cancel(self.take_outgoing(request_id)).await {
+            tracing::debug!(request_id, %error, "could not reset a withdrawn SUBSCRIBE");
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn forget_track_subscriptions(&self) {
+        self.requests().subscriptions.clear();
     }
 
     fn take_by_kind(
@@ -458,6 +494,7 @@ impl ControlChannel {
             tracing::error!(%error, "a request could not be encoded for draft-18");
             RequestFailure::ProtocolViolation("request could not be encoded")
         };
+        let subscription = request.subscription();
         let published_track = match &request {
             OutgoingRequest::Publish(publish) => Some((
                 publish.track_namespace_tuple.clone(),
@@ -521,6 +558,20 @@ impl ControlChannel {
                 None,
             ),
         };
+        let mut claim = None;
+        if let Some((subscription, track)) = subscription {
+            if !self
+                .requests()
+                .subscriptions
+                .sent(subscription, request_id, track)
+            {
+                return Err(RequestFailure::DuplicateSubscription);
+            }
+            claim = Some(TrackClaim {
+                channel: self,
+                request_id: Some(request_id),
+            });
+        }
         if let RequestStreamKind::PublishNamespace(track_namespace) = &kind {
             match self
                 .advertise_namespace(request_id, track_namespace)
@@ -551,7 +602,23 @@ impl ControlChannel {
         sender.send(&message).await?;
         self.consume(reservation);
         let stream = RequestStream::new(kind, sender);
-        self.requests().outgoing.insert(request_id, stream.clone());
+        let replaced = {
+            let mut requests = self.requests();
+            let replaced = claim.is_some() && !requests.subscriptions.holds(request_id);
+            if !replaced {
+                requests.outgoing.insert(request_id, stream.clone());
+            }
+            replaced
+        };
+        if replaced {
+            // The peer's PUBLISH of the track replaced this SUBSCRIBE while
+            // it was written.
+            cancel(Some(stream)).await?;
+            return Err(RequestFailure::Withdrawn);
+        }
+        if let Some(claim) = &mut claim {
+            claim.request_id = None;
+        }
         let (response_sender, receiver) = tokio::sync::oneshot::channel();
         let (handed_over, released) = tokio::sync::oneshot::channel();
         request_streams::outgoing::OutgoingRequestTask {
@@ -801,6 +868,22 @@ impl ControlChannel {
             }
             // draft-18 bounds requests with the QUIC stream limit instead.
             Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
+        }
+    }
+}
+
+/// This side's hold on a track for a SUBSCRIBE or PUBLISH being written,
+/// released on drop until `request_id` is cleared once the request's stream
+/// is registered; taking that stream then releases it.
+struct TrackClaim<'a> {
+    channel: &'a ControlChannel,
+    request_id: Option<RequestId>,
+}
+
+impl Drop for TrackClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(request_id) = self.request_id {
+            self.channel.requests().subscriptions.ended(request_id);
         }
     }
 }
