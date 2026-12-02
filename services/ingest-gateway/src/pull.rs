@@ -120,8 +120,12 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     result
 }
 
+/// The handler stays on `session` until it ends, so the connection takes
+/// the SUBSCRIBEs for the broadcast's tracks before the session's `Origin`
+/// rejects them.
 fn session_broadcast(session: &Session, namespace: Vec<String>) -> (RelayConnection, Broadcast) {
     let connection = RelayConnection::with_client_session(session);
+    session.add_handler(Arc::new(connection.clone()));
     let broadcast = Broadcast::new(connection.clone(), namespace);
     (connection, broadcast)
 }
