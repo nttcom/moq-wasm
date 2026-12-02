@@ -2,13 +2,15 @@
 // (this side) serves it (docs/spec/draft-ietf-moq-transport-18.txt §5.2).
 //
 // Code (crates/moqt/src/modules/moqt/):
-// - version/draft18.rs: the `Requests::incoming` entry with `fetch`
-//   (`ServedFetch`: `Open`, `ResponseAttached`, `OkSent`, `ResponseEnded`;
-//   the entry's removal is `Done`); `advance_fetch`,
-//   `fetch_response_ended`, `attach_fetch_response`, `reset_cancelled_fetch`,
-//   `send_on_incoming`, `respond(FetchOk)` and `respond(Error)`.
-// - version/draft18/request_streams.rs: `IncomingRequestTask::serve` watching
-//   `sender.stopped()` and `peer_ended`, both ending in `fetch_cancelled`.
+// - version/draft18/served_fetch.rs: the `Requests::incoming` entry with
+//   `fetch` (`ServedFetch`: `Open`, `ResponseAttached`, `OkSent`,
+//   `ResponseEnded`; the entry's removal is `Done`); `advance_fetch`,
+//   `fetch_response_ended`, `attach_fetch_response`, `reset_cancelled_fetch`.
+// - version/draft18.rs: `send_on_incoming`, `respond(FetchOk)` and
+//   `respond(Error)`.
+// - version/draft18/request_streams/incoming.rs: `IncomingRequestTask::serve`
+//   watching `sender.stopped()` and `peer_ended`, both ending in
+//   `fetch_cancelled`.
 // - data_plane/stream/fetch_data_sender.rs: `FetchDataSender::new`, `close`,
 //   `reset`, `send_object`'s `stopped_by_peer`, and its `Drop`.
 // - control_plane/handler/fetch_handler.rs + response_guard.rs: the

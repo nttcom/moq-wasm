@@ -28,7 +28,7 @@ impl PublishNamespaceDone {
         );
 
         let peer = super::session_peer(session_id, &ctx.forwarder).await;
-        let is_origin_client = peer == SessionPeer::Client;
+        let is_client_session = peer == SessionPeer::Client;
         let removal = match ctx.namespaces.state().withdraw_publication(
             session_id,
             peer,
@@ -56,7 +56,7 @@ impl PublishNamespaceDone {
         };
 
         let withdrawn_from =
-            Self::notify_local_subscribers(ctx, session_id, is_origin_client, track_namespace)
+            Self::notify_local_subscribers(ctx, session_id, is_client_session, track_namespace)
                 .await;
         // The end of an earlier request read after the session's later
         // PUBLISH_NAMESPACE of the namespace: the subscribers see the
@@ -74,11 +74,11 @@ impl PublishNamespaceDone {
                 .await;
         }
 
-        if !is_origin_client {
+        if !is_client_session {
             Self::end_relay_namespace_subscription(ctx, session_id, track_namespace).await;
         }
 
-        if is_origin_client && removal == PeerRemoval::NoClientsRemain {
+        if is_client_session && removal == PeerRemoval::NoClientsRemain {
             Self::withdraw_namespace_publication(ctx, track_namespace).await;
         }
     }
