@@ -6512,7 +6512,7 @@ def record_encoded_values(monkeypatch) -> list[int]:
 
 @pytest.mark.parametrize("live", [True, False])
 @pytest.mark.parametrize("chunks", [4, 1], ids=["partial chunk", "encoder tail"])
-async def test_a_synchronized_picture_is_timestamped_where_the_speech_before_it_ends(chunks, live):
+async def test_a_synchronized_picture_is_timestamped_where_the_speech_before_it_ends(chunks, live, virtual_room_clock):
     # Arrange: 250 ms of speech, whose last 10 ms pipecat's chunk of 40 ms or, in chunks of 10 ms,
     # the Opus encoder holds as the picture comes, then a synchronized picture and 250 ms more
     relay = FakeRelay()
@@ -6557,7 +6557,9 @@ async def test_a_synchronized_picture_after_speech_that_pauses_is_written_at_onc
     await session.close()
 
 
-async def test_a_synchronized_picture_carries_its_own_timestamp_past_the_live_pictures_queued(monkeypatch):
+async def test_a_synchronized_picture_carries_its_own_timestamp_past_the_live_pictures_queued(
+    monkeypatch, virtual_room_clock
+):
     # Arrange: a live output at 5 pictures a second given three pictures, which take it 400 ms to
     # write, then 200 ms of speech and a synchronized picture
     relay = FakeRelay()
@@ -6580,7 +6582,9 @@ async def test_a_synchronized_picture_carries_its_own_timestamp_past_the_live_pi
     await session.close()
 
 
-async def test_synchronized_pictures_kept_through_an_interruption_keep_their_order_and_timestamps(monkeypatch):
+async def test_synchronized_pictures_kept_through_an_interruption_keep_their_order_and_timestamps(
+    monkeypatch, virtual_room_clock
+):
     # Arrange: uninterruptible speech and picture, interruptible speech and picture, the
     # interruption, then uninterruptible speech and picture again
     relay = FakeRelay()
