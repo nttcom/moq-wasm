@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
 
 use broadcast::{
     Broadcast, DemandChanges, MediaRendition, MediaSourceConfig, MediaSourceError, TrackKind,
@@ -7,8 +10,6 @@ use bytes::Bytes;
 use mediapack::AudioLevel;
 use moqt::publish::TrackDemand;
 use tokio::sync::Notify;
-
-use super::broadcast_end::BroadcastEnd;
 
 #[derive(Debug, Clone)]
 pub struct MediaSourceOptions {
@@ -47,17 +48,13 @@ impl MediaSourceOptions {
 /// end with an error.
 pub struct MediaSource {
     source: Mutex<broadcast::MediaSource>,
-    end: BroadcastEnd,
+    broadcast: Broadcast,
     keyframe_requests: Arc<Notify>,
     demand_changes: Option<DemandChanges>,
 }
 
 impl MediaSource {
-    pub(super) fn new(
-        broadcast: &Broadcast,
-        options: MediaSourceOptions,
-        end: BroadcastEnd,
-    ) -> Self {
+    pub(super) fn new(broadcast: &Broadcast, options: MediaSourceOptions) -> Self {
         let config = MediaSourceConfig {
             video: options.video,
             audio: options.audio,
@@ -73,7 +70,7 @@ impl MediaSource {
             keyframe_requests: source.keyframe_requests(),
             demand_changes: source.demand_changes(),
             source: Mutex::new(source),
-            end,
+            broadcast: broadcast.clone(),
         }
     }
 
@@ -132,10 +129,7 @@ impl MediaSource {
     ) -> Result<Rendition, MediaSourceError> {
         let rendition =
             self.with(|source| Ok(source.add_rendition(name, label.into(), bitrate, framerate)))?;
-        Ok(Rendition {
-            rendition,
-            end: self.end.clone(),
-        })
+        Ok(Rendition { rendition })
     }
 
     /// End video (plus renditions) or audio with `PUBLISH_DONE` and update the catalog.
@@ -148,7 +142,7 @@ impl MediaSource {
     /// Resolves when a subscriber sends `NEW_GROUP_REQUEST` or the broadcast needs a keyframe
     /// (encode the next video and rendition frames as keyframes). Does not resolve on session end; select against `Session::closed()`.
     pub async fn keyframe_request(&self) -> anyhow::Result<()> {
-        self.end.until(self.keyframe_requests.notified()).await
+        until_closed(&self.broadcast, self.keyframe_requests.notified()).await
     }
 
     /// Resolves with the latest subscriber demand change per track (coalesced). Fails if `on_demand` is `false`.
@@ -157,8 +151,7 @@ impl MediaSource {
             .demand_changes
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("the source was added without on_demand"))?;
-        self.end
-            .until(demand_changes.next())
+        until_closed(&self.broadcast, demand_changes.next())
             .await?
             .ok_or_else(|| anyhow::anyhow!("the media source stopped publishing"))
     }
@@ -182,9 +175,11 @@ impl MediaSource {
 
     async fn until_subscription(&self, kind: TrackKind, subscribed: bool) -> anyhow::Result<()> {
         let mut receiver = self.with(|source| Ok(source.subscribed(kind)))?.await?;
-        self.end
-            .until(receiver.wait_for(|state| *state == subscribed))
-            .await??;
+        until_closed(
+            &self.broadcast,
+            receiver.wait_for(|state| *state == subscribed),
+        )
+        .await??;
         Ok(())
     }
 
@@ -192,22 +187,26 @@ impl MediaSource {
         &self,
         call: impl FnOnce(&mut broadcast::MediaSource) -> Result<R, MediaSourceError>,
     ) -> Result<R, MediaSourceError> {
-        self.end.check()?;
         call(&mut self.source.lock().unwrap())
+    }
+}
+
+async fn until_closed<F: Future>(broadcast: &Broadcast, future: F) -> anyhow::Result<F::Output> {
+    tokio::select! {
+        output = future => Ok(output),
+        () = broadcast.closed() => anyhow::bail!("the broadcast was closed"),
     }
 }
 
 /// Another encoding of a `MediaSource`'s video.
 pub struct Rendition {
     rendition: MediaRendition,
-    end: BroadcastEnd,
 }
 
 impl Rendition {
     /// As `MediaSource::configure_video`; it may differ from the video's
     /// codec.
     pub fn configure_video(&mut self, codec: &str) -> Result<(), MediaSourceError> {
-        self.end.check()?;
         self.rendition.configure_video(codec)
     }
 
@@ -218,7 +217,6 @@ impl Rendition {
         data: impl Into<Bytes>,
         timestamp_micros: u64,
     ) -> Result<(), MediaSourceError> {
-        self.end.check()?;
         self.rendition
             .push_video(data.into(), timestamp_micros)
             .map(drop)

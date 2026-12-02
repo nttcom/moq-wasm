@@ -6,10 +6,8 @@ use moqt::{
     executor,
     publish::Retention,
 };
-use tokio::sync::watch;
 
 use super::{
-    broadcast_end::BroadcastEnd,
     event_timeline::EventTimeline,
     media_source::{MediaSource, MediaSourceOptions},
 };
@@ -66,18 +64,14 @@ impl BroadcastBuilder {
         self.tracks.broadcast.announce().await?;
         Ok(LocalBroadcast {
             tracks: self.tracks,
-            ended_sender: watch::Sender::new(false),
-            withdrawn: false,
         })
     }
 }
 
 /// Published namespace with MSF media sources. `add_media_source` and dropping without `close`
-/// spawn tasks (the latter withdraws the namespace), so call both inside the tokio runtime.
+/// spawn tasks (the latter closes the broadcast), so call both inside the tokio runtime.
 pub struct LocalBroadcast {
     tracks: BroadcastTracks,
-    ended_sender: watch::Sender<bool>,
-    withdrawn: bool,
 }
 
 impl LocalBroadcast {
@@ -99,37 +93,29 @@ impl LocalBroadcast {
     }
 
     pub fn add_media_source(&self, options: MediaSourceOptions) -> MediaSource {
-        MediaSource::new(
-            &self.tracks.broadcast,
-            options,
-            BroadcastEnd::new(&self.ended_sender),
-        )
+        MediaSource::new(&self.tracks.broadcast, options)
     }
 
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26). The media sources stop:
-    /// their pushes fail from now on.
-    pub async fn close(mut self) -> anyhow::Result<()> {
-        self.withdrawn = true;
-        self.ended_sender.send_replace(true);
-        self.tracks
-            .client
-            .unannounce(self.tracks.broadcast.namespace())
-            .await
+    /// Ends the media sources' tracks with PUBLISH_DONE, then the catalog
+    /// (draft-ietf-moq-msf-02 §11.4), then withdraws the namespace with
+    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26). The media sources stop: their
+    /// pushes fail from now on. Every step runs even when one fails, as once
+    /// the session ended; the first failure is returned.
+    pub async fn close(self) -> anyhow::Result<()> {
+        self.tracks.broadcast.close().await
     }
 }
 
 impl Drop for LocalBroadcast {
     fn drop(&mut self) {
-        self.ended_sender.send_replace(true);
-        if self.withdrawn {
+        if self.tracks.broadcast.is_closed() {
             return;
         }
-        let client = self.tracks.client.clone();
-        let namespace = self.tracks.broadcast.namespace().to_vec();
-        executor::spawn("moq-wasm-namespace-done", async move {
-            if let Err(error) = client.unannounce(&namespace).await {
-                let track_namespace = namespace.join("/");
-                tracing::warn!(error = %format!("{error:#}"), track_namespace, "PUBLISH_NAMESPACE_DONE failed");
+        let closing = self.tracks.broadcast.close();
+        let track_namespace = self.tracks.broadcast.namespace().join("/");
+        executor::spawn("moq-wasm-broadcast-close", async move {
+            if let Err(error) = closing.await {
+                tracing::warn!(error = %format!("{error:#}"), track_namespace, "closing the broadcast failed");
             }
         });
     }
@@ -238,6 +224,44 @@ mod tests {
             relay.next_request().await,
             "PUBLISH_NAMESPACE_DONE anon/robot"
         );
+    }
+
+    #[tokio::test]
+    async fn close_ends_the_media_tracks_before_withdrawing_the_namespace() {
+        // Arrange: a media source whose video the relay took
+        let mut relay = TestRelay::spawn("close-media");
+        let session = relay.connect().await;
+        let broadcast = create_broadcast(&session, &["anon", "robot"])
+            .announce()
+            .await
+            .unwrap();
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            on_demand: false,
+            ..MediaSourceOptions::new("camera")
+        });
+        source.configure_video("vp8").unwrap();
+        source
+            .push_video(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 48, 0][..], 0)
+            .unwrap();
+        while relay.next_request().await != "PUBLISH anon/robot/video" {}
+
+        // Act
+        broadcast.close().await.unwrap();
+        let mut requests = Vec::new();
+        loop {
+            let request = relay.next_request().await;
+            if request == "PUBLISH_NAMESPACE_DONE anon/robot" {
+                break;
+            }
+            requests.push(request);
+        }
+
+        // Assert: the video and the catalog, whether or not the relay answered their PUBLISH yet
+        let ended = requests
+            .iter()
+            .filter(|request| request.starts_with("PUBLISH_DONE "))
+            .count();
+        assert!(ended >= 2, "{requests:?}");
     }
 
     #[tokio::test]

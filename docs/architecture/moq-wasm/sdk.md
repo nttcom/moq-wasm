@@ -144,7 +144,7 @@ broadcast.close().await?;
 | Type / Function | Behavior |
 | --- | --- |
 | `create_broadcast` → `BroadcastBuilder` | Registers tracks (`publish_track`, `event_timeline`; rejects `publish: true`) **before** `announce()` returns `LocalBroadcast`, guaranteeing immediate `SUBSCRIBE`s find them. |
-| `LocalBroadcast` | Adds later tracks and `MediaSource`s (`add_media_source`). `close()` (or `Drop` via spawned task) withdraws namespace (`PUBLISH_NAMESPACE_DONE`) and stops sources/renditions. |
+| `LocalBroadcast` | Adds later tracks and `MediaSource`s (`add_media_source`). `close()` (or `Drop` via spawned task) is `broadcast::Broadcast::close`: stops sources/renditions, ends their tracks and the catalog (`PUBLISH_DONE`), then withdraws the namespace (`PUBLISH_NAMESPACE_DONE`). |
 | `EventTimeline` | Single-group MSF §8 incremental timeline backed by `Retention` (1-record-per-group robot tracks live in `robotics`). |
 | `MediaSource` | Shared `broadcast::MediaSource` wrapper (H.264/H.265/VP8/VP9/AV1, AAC/Opus, µs capture timestamps, renditions, `keyframe_request()`, `demand_change()`, `on_demand`, required `label` via `MediaSourceOptions::new`). `subscribed(kind)` / `unsubscribed(kind)` resolve once the relay holds a subscription to the video or audio, in either Forward State, or holds none, so an app can tell a track the relay dropped from one nobody wants. |
 | `watch_broadcasts` | Spawns a Tokio task per matching broadcast under `prefix`, aborts on withdraw, restarts on re-announce, logs `Err`, optional `empty_timeout`. Skips self-published namespaces via `client::Session::announces`. |
