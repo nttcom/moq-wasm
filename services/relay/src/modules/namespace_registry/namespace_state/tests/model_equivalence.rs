@@ -1,0 +1,929 @@
+//! Checks every transition and query of `NamespaceState` against a model
+//! over flat sets, over random sequences of them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use moqt::namespace::NamespaceInterest;
+use proptest::{collection::vec, prelude::*};
+
+use super::super::*;
+
+const NAMESPACES: [&str; 5] = ["a", "a/b", "a/b/c", "a/c", "ab"];
+/// The empty prefix covers every namespace; "ab" shares a leading string, not
+/// a leading field, with "a".
+const PREFIXES: [&str; 6] = ["", "a", "a/b", "a/b/c", "a/c", "ab"];
+const INTERESTS: [NamespaceInterest; 3] = [
+    NamespaceInterest::Namespaces,
+    NamespaceInterest::Tracks,
+    NamespaceInterest::NamespacesAndTracks,
+];
+/// Sessions 1 and 2 are clients, 3 and 4 relays.
+const SESSIONS: [SessionId; 4] = [1, 2, 3, 4];
+const REQUEST_IDS: u64 = 3;
+
+fn peer_of(session_id: SessionId) -> SessionPeer {
+    if session_id <= 2 {
+        SessionPeer::Client
+    } else {
+        SessionPeer::Relay
+    }
+}
+
+fn fields(track_namespace: &str) -> Vec<&str> {
+    if track_namespace.is_empty() {
+        Vec::new()
+    } else {
+        track_namespace.split('/').collect()
+    }
+}
+
+fn has_prefix(track_namespace: &str, prefix: &str) -> bool {
+    fields(track_namespace).starts_with(&fields(prefix))
+}
+
+fn asks_for(interest: NamespaceInterest) -> (bool, bool) {
+    match interest {
+        NamespaceInterest::Namespaces => (true, false),
+        NamespaceInterest::Tracks => (false, true),
+        NamespaceInterest::NamespacesAndTracks => (true, true),
+    }
+}
+
+fn shares(held: NamespaceInterest, wanted: NamespaceInterest) -> bool {
+    let (held_namespaces, held_tracks) = asks_for(held);
+    let (wanted_namespaces, wanted_tracks) = asks_for(wanted);
+    (held_namespaces && wanted_namespaces) || (held_tracks && wanted_tracks)
+}
+
+#[derive(Clone, Debug)]
+enum Operation {
+    Publish {
+        session: SessionId,
+        request_id: u64,
+        namespace: usize,
+    },
+    WithdrawPublication {
+        session: SessionId,
+        request_id: Option<u64>,
+        namespace: usize,
+    },
+    Subscribe {
+        session: SessionId,
+        prefix: usize,
+        interest: usize,
+        forward: bool,
+    },
+    MovePrefix {
+        session: SessionId,
+        prefix: usize,
+        new_prefix: usize,
+        interest: usize,
+    },
+    Unsubscribe {
+        session: SessionId,
+        prefix: usize,
+        interest: usize,
+    },
+    Decide {
+        session: SessionId,
+        namespace: usize,
+        kind: Kind,
+    },
+    NotCovered {
+        session: SessionId,
+        namespace: usize,
+    },
+    ForgetAnnounced {
+        session: SessionId,
+        prefix: usize,
+        kept: Option<usize>,
+    },
+    Purge {
+        prefix: usize,
+    },
+    RemoveSession {
+        session: SessionId,
+    },
+    SubscribeAtRelay {
+        session: SessionId,
+        namespace: usize,
+    },
+    UnsubscribeAtRelay {
+        session: SessionId,
+        namespace: usize,
+    },
+    ReleaseRelaySubscriptions {
+        session: SessionId,
+        prefix: usize,
+    },
+    SupersedeUnder {
+        session: SessionId,
+        prefix: usize,
+    },
+    Supersede {
+        session: SessionId,
+        request_ids: Vec<u64>,
+    },
+    FinishReplacement {
+        session: SessionId,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Published,
+    StillPublishedBy(SessionId),
+    ToRelay,
+    PublisherWithdrew(SessionId),
+    Unpublished,
+    WithdrawnFromRelay,
+}
+
+fn kind() -> impl Strategy<Value = Kind> {
+    let session = || prop::sample::select(SESSIONS.to_vec());
+    prop_oneof![
+        Just(Kind::Published),
+        session().prop_map(Kind::StillPublishedBy),
+        Just(Kind::ToRelay),
+        session().prop_map(Kind::PublisherWithdrew),
+        Just(Kind::Unpublished),
+        Just(Kind::WithdrawnFromRelay),
+    ]
+}
+
+fn operation() -> impl Strategy<Value = Operation> {
+    let session = || prop::sample::select(SESSIONS.to_vec());
+    let namespace = || 0..NAMESPACES.len();
+    let prefix = || 0..PREFIXES.len();
+    let interest = || 0..INTERESTS.len();
+    prop_oneof![
+        4 => (session(), 0..REQUEST_IDS, namespace()).prop_map(|(session, request_id, namespace)| {
+            Operation::Publish { session, request_id, namespace }
+        }),
+        2 => (session(), prop::option::of(0..REQUEST_IDS), namespace()).prop_map(
+            |(session, request_id, namespace)| Operation::WithdrawPublication { session, request_id, namespace }
+        ),
+        4 => (session(), prefix(), interest(), any::<bool>()).prop_map(
+            |(session, prefix, interest, forward)| Operation::Subscribe { session, prefix, interest, forward }
+        ),
+        1 => (session(), prefix(), prefix(), interest()).prop_map(
+            |(session, prefix, new_prefix, interest)| Operation::MovePrefix { session, prefix, new_prefix, interest }
+        ),
+        2 => (session(), prefix(), interest()).prop_map(|(session, prefix, interest)| {
+            Operation::Unsubscribe { session, prefix, interest }
+        }),
+        6 => (session(), namespace(), kind()).prop_map(|(session, namespace, kind)| {
+            Operation::Decide { session, namespace, kind }
+        }),
+        1 => (session(), namespace()).prop_map(|(session, namespace)| Operation::NotCovered { session, namespace }),
+        1 => (session(), prefix(), prop::option::of(prefix())).prop_map(|(session, prefix, kept)| {
+            Operation::ForgetAnnounced { session, prefix, kept }
+        }),
+        1 => prefix().prop_map(|prefix| Operation::Purge { prefix }),
+        1 => session().prop_map(|session| Operation::RemoveSession { session }),
+        2 => (session(), namespace()).prop_map(|(session, namespace)| Operation::SubscribeAtRelay { session, namespace }),
+        1 => (session(), namespace()).prop_map(|(session, namespace)| Operation::UnsubscribeAtRelay { session, namespace }),
+        1 => (session(), prefix()).prop_map(|(session, prefix)| Operation::ReleaseRelaySubscriptions { session, prefix }),
+        1 => (session(), prefix()).prop_map(|(session, prefix)| Operation::SupersedeUnder { session, prefix }),
+        1 => (session(), vec(0..REQUEST_IDS, 0..3)).prop_map(|(session, request_ids)| Operation::Supersede { session, request_ids }),
+        1 => session().prop_map(|session| Operation::FinishReplacement { session }),
+    ]
+}
+
+/// What each transition returns, so the model's and the state's compare.
+#[derive(Debug, PartialEq, Eq)]
+enum Output {
+    None,
+    Bool(bool),
+    Withdrawal(Withdrawal),
+    PrefixMove(PrefixMove),
+    Decision(Result<Delivery, Skipped>),
+    Namespaces(Vec<TrackNamespace>),
+    Replaced(Option<Vec<TrackNamespace>>),
+    Removed(RemovedNamespaces),
+}
+
+#[derive(Default)]
+struct Model {
+    /// (namespace, session, Request ID)
+    publications: BTreeSet<(TrackNamespace, SessionId, u64)>,
+    /// (prefix, session, interest index) → forward
+    subscriptions: BTreeMap<(TrackNamespacePrefix, SessionId, usize), bool>,
+    announced: BTreeSet<(SessionId, TrackNamespace)>,
+    relay_subscribed: BTreeSet<(SessionId, TrackNamespace)>,
+    superseded: BTreeSet<(SessionId, u64)>,
+    /// session → (replaced prefixes, withdrawals deferred under them)
+    replacing: BTreeMap<SessionId, (Vec<TrackNamespace>, Vec<TrackNamespace>)>,
+}
+
+impl Model {
+    fn publishers<'a>(
+        &'a self,
+        track_namespace: &'a str,
+    ) -> impl Iterator<Item = (SessionId, u64)> + 'a {
+        self.publications
+            .iter()
+            .filter(move |(namespace, _, _)| namespace == track_namespace)
+            .map(|(_, session, request_id)| (*session, *request_id))
+    }
+
+    fn has_client_publisher(&self, track_namespace: &str) -> bool {
+        self.publishers(track_namespace)
+            .any(|(session, _)| peer_of(session) == SessionPeer::Client)
+    }
+
+    fn announces_to(&self, peer: SessionPeer, track_namespace: &str) -> bool {
+        match peer {
+            SessionPeer::Client => self.publishers(track_namespace).next().is_some(),
+            SessionPeer::Relay => self.has_client_publisher(track_namespace),
+        }
+    }
+
+    fn client_publishers_of(&self, track_namespace: &str) -> BTreeSet<SessionId> {
+        self.publications
+            .iter()
+            .filter(|(namespace, session, _)| {
+                (namespace == track_namespace
+                    || (!namespace.is_empty() && has_prefix(track_namespace, namespace)))
+                    && peer_of(*session) == SessionPeer::Client
+            })
+            .map(|(_, session, _)| *session)
+            .collect()
+    }
+
+    fn published_under(&self, prefix: &str) -> Vec<TrackNamespace> {
+        let namespaces: BTreeSet<TrackNamespace> = self
+            .publications
+            .iter()
+            .filter(|(namespace, _, _)| has_prefix(namespace, prefix))
+            .map(|(namespace, _, _)| namespace.clone())
+            .collect();
+        namespaces.into_iter().collect()
+    }
+
+    fn is_watched_by_client(&self, track_namespace: &str) -> bool {
+        self.subscriptions.keys().any(|(prefix, session, _)| {
+            has_prefix(track_namespace, prefix) && peer_of(*session) == SessionPeer::Client
+        })
+    }
+
+    fn has_client_subscriber(&self, prefix: &str) -> bool {
+        self.subscriptions
+            .keys()
+            .any(|(held, session, _)| held == prefix && peer_of(*session) == SessionPeer::Client)
+    }
+
+    fn subscription(
+        &self,
+        session: SessionId,
+        prefix: &str,
+        interest: usize,
+    ) -> Option<NamespaceSubscription> {
+        self.subscriptions
+            .get(&(prefix.to_string(), session, interest))
+            .map(|forward| NamespaceSubscription {
+                interest: INTERESTS[interest],
+                peer: peer_of(session),
+                forward: *forward,
+            })
+    }
+
+    fn subscribers(
+        &self,
+        track_namespace: &str,
+        wanted: NamespaceInterest,
+    ) -> BTreeMap<SessionId, NamespaceSubscription> {
+        self.subscriptions
+            .keys()
+            .filter(|(prefix, _, interest)| {
+                has_prefix(track_namespace, prefix) && shares(INTERESTS[*interest], wanted)
+            })
+            .map(|(prefix, session, interest)| {
+                (
+                    *session,
+                    self.subscription(*session, prefix, *interest).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn overlaps(
+        &self,
+        session: SessionId,
+        prefix: &str,
+        interest: usize,
+        moving: Option<&str>,
+    ) -> bool {
+        self.subscriptions
+            .keys()
+            .any(|(held_prefix, held_session, held)| {
+                *held_session == session
+                    && (has_prefix(held_prefix, prefix) || has_prefix(prefix, held_prefix))
+                    && shares(INTERESTS[*held], INTERESTS[interest])
+                    && !(moving == Some(held_prefix.as_str()) && *held == interest)
+            })
+    }
+
+    fn unpublish(
+        &mut self,
+        session: SessionId,
+        request_id: Option<u64>,
+        track_namespace: &str,
+    ) -> PeerRemoval {
+        let removed: Vec<_> = self
+            .publishers(track_namespace)
+            .filter(|(publisher, held)| {
+                *publisher == session && request_id.is_none_or(|id| id == *held)
+            })
+            .collect();
+        for (publisher, held) in &removed {
+            self.publications
+                .remove(&(track_namespace.to_string(), *publisher, *held));
+        }
+        match (
+            removed.is_empty(),
+            self.has_client_publisher(track_namespace),
+        ) {
+            (true, _) => PeerRemoval::NotRegistered,
+            (false, true) => PeerRemoval::ClientsRemain,
+            (false, false) => PeerRemoval::NoClientsRemain,
+        }
+    }
+
+    fn withdraw(
+        &mut self,
+        session: SessionId,
+        track_namespace: &str,
+        subscriber: SessionPeer,
+    ) -> Result<Delivery, Skipped> {
+        let announced = self
+            .announced
+            .remove(&(session, track_namespace.to_string()));
+        if !announced && subscriber == SessionPeer::Client {
+            return Err(Skipped::NotAnnounced);
+        }
+        Ok(Delivery::PublishNamespaceDone)
+    }
+
+    fn announce(
+        &mut self,
+        session: SessionId,
+        track_namespace: &str,
+        wanted: bool,
+        delivery: Delivery,
+    ) -> Result<Delivery, Skipped> {
+        if !wanted {
+            return Err(Skipped::NotWanted);
+        }
+        if !self
+            .announced
+            .insert((session, track_namespace.to_string()))
+        {
+            return Err(Skipped::AlreadyAnnounced);
+        }
+        Ok(delivery)
+    }
+
+    fn decide(
+        &mut self,
+        session: SessionId,
+        track_namespace: &str,
+        kind: Kind,
+    ) -> Result<Delivery, Skipped> {
+        let subscriber = peer_of(session);
+        match kind {
+            Kind::Published => {
+                let wanted = self.announces_to(subscriber, track_namespace);
+                self.announce(
+                    session,
+                    track_namespace,
+                    wanted,
+                    Delivery::SubscribedNamespace,
+                )
+            }
+            Kind::StillPublishedBy(publisher) => {
+                let wanted = self
+                    .publishers(track_namespace)
+                    .any(|(held, _)| held == publisher);
+                self.announce(
+                    session,
+                    track_namespace,
+                    wanted,
+                    Delivery::SubscribedNamespace,
+                )
+            }
+            Kind::ToRelay => {
+                self.announce(session, track_namespace, true, Delivery::PublishNamespace)
+            }
+            Kind::PublisherWithdrew(publisher) => {
+                let others: Vec<SessionPeer> = self
+                    .publishers(track_namespace)
+                    .filter(|(held, _)| *held != publisher)
+                    .map(|(held, _)| peer_of(held))
+                    .collect();
+                let wanted = match subscriber {
+                    SessionPeer::Client => others.is_empty(),
+                    SessionPeer::Relay => {
+                        peer_of(publisher) == SessionPeer::Client
+                            && !others.contains(&SessionPeer::Client)
+                    }
+                };
+                if !wanted {
+                    return Err(Skipped::NotWanted);
+                }
+                self.withdraw(session, track_namespace, subscriber)
+            }
+            Kind::Unpublished => {
+                if self.announces_to(SessionPeer::Client, track_namespace) {
+                    return Err(Skipped::NotWanted);
+                }
+                self.withdraw(session, track_namespace, SessionPeer::Client)
+            }
+            Kind::WithdrawnFromRelay => self.withdraw(session, track_namespace, SessionPeer::Relay),
+        }
+    }
+
+    fn apply(&mut self, operation: &Operation) -> Output {
+        match operation {
+            Operation::Publish {
+                session,
+                request_id,
+                namespace,
+            } => {
+                let superseded = peer_of(*session) == SessionPeer::Relay
+                    && self.superseded.contains(&(*session, *request_id));
+                if !superseded {
+                    self.publications.insert((
+                        NAMESPACES[*namespace].to_string(),
+                        *session,
+                        *request_id,
+                    ));
+                }
+                Output::Bool(!superseded)
+            }
+            Operation::WithdrawPublication {
+                session,
+                request_id,
+                namespace,
+            } => {
+                let track_namespace = NAMESPACES[*namespace];
+                let is_client = peer_of(*session) == SessionPeer::Client;
+                if !is_client
+                    && request_id.is_some_and(|id| self.superseded.remove(&(*session, id)))
+                {
+                    return Output::Withdrawal(Withdrawal::Ignored);
+                }
+                if !is_client
+                    && let Some((prefixes, withdrawn)) = self.replacing.get_mut(session)
+                    && prefixes
+                        .iter()
+                        .any(|prefix| has_prefix(track_namespace, prefix))
+                {
+                    withdrawn.push(track_namespace.to_string());
+                    self.unpublish(*session, *request_id, track_namespace);
+                    return Output::Withdrawal(Withdrawal::Deferred);
+                }
+                Output::Withdrawal(
+                    match self.unpublish(*session, *request_id, track_namespace) {
+                        PeerRemoval::NotRegistered if is_client => Withdrawal::NotPublished,
+                        removal => Withdrawal::Withdrawn(removal),
+                    },
+                )
+            }
+            Operation::Subscribe {
+                session,
+                prefix,
+                interest,
+                forward,
+            } => {
+                let prefix = PREFIXES[*prefix];
+                if self.overlaps(*session, prefix, *interest, None) {
+                    return Output::Bool(false);
+                }
+                self.subscriptions
+                    .insert((prefix.to_string(), *session, *interest), *forward);
+                Output::Bool(true)
+            }
+            Operation::MovePrefix {
+                session,
+                prefix,
+                new_prefix,
+                interest,
+            } => {
+                let (prefix, new_prefix) = (PREFIXES[*prefix], PREFIXES[*new_prefix]);
+                let Some(subscription) = self.subscription(*session, prefix, *interest) else {
+                    return Output::PrefixMove(PrefixMove::NotHeld);
+                };
+                if prefix == new_prefix {
+                    return Output::PrefixMove(PrefixMove::Unchanged);
+                }
+                if self.overlaps(*session, new_prefix, *interest, Some(prefix)) {
+                    return Output::PrefixMove(PrefixMove::Overlaps);
+                }
+                self.subscriptions.insert(
+                    (new_prefix.to_string(), *session, *interest),
+                    subscription.forward,
+                );
+                Output::PrefixMove(PrefixMove::Added(subscription))
+            }
+            Operation::Unsubscribe {
+                session,
+                prefix,
+                interest,
+            } => {
+                let prefix = PREFIXES[*prefix];
+                self.subscriptions
+                    .remove(&(prefix.to_string(), *session, *interest));
+                Output::Bool(!self.has_client_subscriber(prefix))
+            }
+            Operation::Decide {
+                session,
+                namespace,
+                kind,
+            } => Output::Decision(self.decide(*session, NAMESPACES[*namespace], *kind)),
+            Operation::NotCovered { session, namespace } => {
+                self.announced
+                    .remove(&(*session, NAMESPACES[*namespace].to_string()));
+                Output::None
+            }
+            Operation::ForgetAnnounced {
+                session,
+                prefix,
+                kept,
+            } => {
+                let prefix = PREFIXES[*prefix];
+                let kept = kept.map(|kept| PREFIXES[kept]);
+                self.announced.retain(|(held, track_namespace)| {
+                    *held != *session
+                        || !has_prefix(track_namespace, prefix)
+                        || kept.is_some_and(|kept| has_prefix(track_namespace, kept))
+                });
+                Output::None
+            }
+            Operation::Purge { prefix } => {
+                let prefix = PREFIXES[*prefix];
+                let purged: Vec<_> = self
+                    .publications
+                    .iter()
+                    .filter(|(track_namespace, session, _)| {
+                        has_prefix(track_namespace, prefix)
+                            && !self.is_watched_by_client(track_namespace)
+                            && peer_of(*session) == SessionPeer::Relay
+                    })
+                    .cloned()
+                    .collect();
+                for publication in purged {
+                    self.publications.remove(&publication);
+                }
+                Output::None
+            }
+            Operation::RemoveSession { session } => {
+                let peer = peer_of(*session);
+                let published: BTreeSet<TrackNamespace> = self
+                    .publications
+                    .iter()
+                    .filter(|(_, publisher, _)| publisher == session)
+                    .map(|(track_namespace, _, _)| track_namespace.clone())
+                    .collect();
+                self.publications
+                    .retain(|(_, publisher, _)| publisher != session);
+                let publications = published
+                    .into_iter()
+                    .filter(|track_namespace| match peer {
+                        SessionPeer::Client => !self.has_client_publisher(track_namespace),
+                        SessionPeer::Relay => self.publishers(track_namespace).next().is_none(),
+                    })
+                    .collect();
+                let prefixes: BTreeSet<TrackNamespacePrefix> = self
+                    .subscriptions
+                    .keys()
+                    .map(|(prefix, _, _)| prefix.clone())
+                    .collect();
+                let had_client: Vec<_> = prefixes
+                    .into_iter()
+                    .filter(|prefix| self.has_client_subscriber(prefix))
+                    .collect();
+                self.subscriptions
+                    .retain(|(_, subscriber, _), _| subscriber != session);
+                let client_prefixes = had_client
+                    .into_iter()
+                    .filter(|prefix| !self.has_client_subscriber(prefix))
+                    .collect();
+                self.announced.retain(|(held, _)| held != session);
+                self.relay_subscribed.retain(|(held, _)| held != session);
+                self.superseded.retain(|(held, _)| held != session);
+                self.replacing.remove(session);
+                Output::Removed(RemovedNamespaces {
+                    publications,
+                    client_prefixes,
+                })
+            }
+            Operation::SubscribeAtRelay { session, namespace } => {
+                let track_namespace = NAMESPACES[*namespace];
+                let held: Vec<TrackNamespace> = self
+                    .relay_subscribed
+                    .iter()
+                    .filter(|(held, _)| held == session)
+                    .map(|(_, held)| held.clone())
+                    .collect();
+                if held.iter().any(|held| has_prefix(track_namespace, held)) {
+                    return Output::Replaced(None);
+                }
+                let replaced: Vec<TrackNamespace> = held
+                    .into_iter()
+                    .filter(|held| has_prefix(held, track_namespace))
+                    .collect();
+                for held in &replaced {
+                    self.relay_subscribed.remove(&(*session, held.clone()));
+                }
+                self.relay_subscribed
+                    .insert((*session, track_namespace.to_string()));
+                if !replaced.is_empty() {
+                    self.replacing
+                        .insert(*session, (replaced.clone(), Vec::new()));
+                }
+                Output::Replaced(Some(replaced))
+            }
+            Operation::UnsubscribeAtRelay { session, namespace } => Output::Bool(
+                self.relay_subscribed
+                    .remove(&(*session, NAMESPACES[*namespace].to_string())),
+            ),
+            Operation::ReleaseRelaySubscriptions { session, prefix } => {
+                let prefix = PREFIXES[*prefix];
+                let released: Vec<TrackNamespace> = self
+                    .relay_subscribed
+                    .iter()
+                    .filter(|(held, track_namespace)| {
+                        held == session
+                            && has_prefix(track_namespace, prefix)
+                            && !self.is_watched_by_client(track_namespace)
+                    })
+                    .map(|(_, track_namespace)| track_namespace.clone())
+                    .collect();
+                for track_namespace in &released {
+                    self.relay_subscribed
+                        .remove(&(*session, track_namespace.clone()));
+                }
+                Output::Namespaces(released)
+            }
+            Operation::SupersedeUnder { session, prefix } => {
+                let prefix = PREFIXES[*prefix];
+                let superseded: Vec<_> = self
+                    .publications
+                    .iter()
+                    .filter(|(track_namespace, publisher, _)| {
+                        publisher == session && has_prefix(track_namespace, prefix)
+                    })
+                    .cloned()
+                    .collect();
+                for publication in &superseded {
+                    self.publications.remove(publication);
+                    self.superseded.insert((*session, publication.2));
+                }
+                Output::Namespaces(
+                    superseded
+                        .into_iter()
+                        .map(|(track_namespace, _, _)| track_namespace)
+                        .collect(),
+                )
+            }
+            Operation::Supersede {
+                session,
+                request_ids,
+            } => {
+                self.superseded
+                    .extend(request_ids.iter().map(|request_id| (*session, *request_id)));
+                Output::None
+            }
+            Operation::FinishReplacement { session } => Output::Namespaces(
+                self.replacing
+                    .remove(session)
+                    .map(|(_, withdrawn)| withdrawn)
+                    .unwrap_or_default(),
+            ),
+        }
+    }
+}
+
+fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
+    match operation {
+        Operation::Publish {
+            session,
+            request_id,
+            namespace,
+        } => Output::Bool(state.publish(
+            *session,
+            peer_of(*session),
+            *request_id,
+            NAMESPACES[*namespace],
+        )),
+        Operation::WithdrawPublication {
+            session,
+            request_id,
+            namespace,
+        } => Output::Withdrawal(state.withdraw_publication(
+            *session,
+            peer_of(*session),
+            *request_id,
+            NAMESPACES[*namespace],
+        )),
+        Operation::Subscribe {
+            session,
+            prefix,
+            interest,
+            forward,
+        } => Output::Bool(state.subscribe(
+            *session,
+            PREFIXES[*prefix],
+            NamespaceSubscription {
+                interest: INTERESTS[*interest],
+                peer: peer_of(*session),
+                forward: *forward,
+            },
+        )),
+        Operation::MovePrefix {
+            session,
+            prefix,
+            new_prefix,
+            interest,
+        } => Output::PrefixMove(state.add_moved_prefix(
+            *session,
+            PREFIXES[*prefix],
+            PREFIXES[*new_prefix],
+            INTERESTS[*interest],
+        )),
+        Operation::Unsubscribe {
+            session,
+            prefix,
+            interest,
+        } => Output::Bool(state.unsubscribe(*session, PREFIXES[*prefix], INTERESTS[*interest])),
+        Operation::Decide {
+            session,
+            namespace,
+            kind,
+        } => {
+            let subscriber_peer = peer_of(*session);
+            let kind = match *kind {
+                Kind::Published => AnnouncementKind::Published { subscriber_peer },
+                Kind::StillPublishedBy(publisher) => {
+                    AnnouncementKind::StillPublishedBy { publisher }
+                }
+                Kind::ToRelay => AnnouncementKind::ToRelay,
+                Kind::PublisherWithdrew(publisher) => AnnouncementKind::PublisherWithdrew {
+                    subscriber_peer,
+                    publisher,
+                    publisher_is_client: peer_of(publisher) == SessionPeer::Client,
+                },
+                Kind::Unpublished => AnnouncementKind::Unpublished,
+                Kind::WithdrawnFromRelay => AnnouncementKind::WithdrawnFromRelay,
+            };
+            Output::Decision(state.decide(&Announcement {
+                session_id: *session,
+                track_namespace: NAMESPACES[*namespace].to_string(),
+                kind,
+            }))
+        }
+        Operation::NotCovered { session, namespace } => {
+            state.not_covered(*session, NAMESPACES[*namespace]);
+            Output::None
+        }
+        Operation::ForgetAnnounced {
+            session,
+            prefix,
+            kept,
+        } => {
+            state.forget_announced(*session, PREFIXES[*prefix], kept.map(|kept| PREFIXES[kept]));
+            Output::None
+        }
+        Operation::Purge { prefix } => {
+            state.purge_relay_publications(PREFIXES[*prefix]);
+            Output::None
+        }
+        Operation::RemoveSession { session } => Output::Removed(state.remove_session(*session)),
+        Operation::SubscribeAtRelay { session, namespace } => {
+            Output::Replaced(state.subscribe_at_relay(*session, NAMESPACES[*namespace]))
+        }
+        Operation::UnsubscribeAtRelay { session, namespace } => {
+            Output::Bool(state.unsubscribe_at_relay(*session, NAMESPACES[*namespace]))
+        }
+        Operation::ReleaseRelaySubscriptions { session, prefix } => {
+            Output::Namespaces(state.release_relay_subscriptions_under(*session, PREFIXES[*prefix]))
+        }
+        Operation::SupersedeUnder { session, prefix } => {
+            Output::Namespaces(state.supersede_publications_under(*session, PREFIXES[*prefix]))
+        }
+        Operation::Supersede {
+            session,
+            request_ids,
+        } => {
+            state.supersede(*session, request_ids.iter().copied());
+            Output::None
+        }
+        Operation::FinishReplacement { session } => {
+            Output::Namespaces(state.finish_replacement(*session))
+        }
+    }
+}
+
+fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
+    let announced: BTreeSet<(SessionId, TrackNamespace)> = state
+        .announced
+        .iter()
+        .flat_map(|(session, namespaces)| {
+            namespaces
+                .iter()
+                .map(|namespace| (*session, namespace.clone()))
+        })
+        .collect();
+    prop_assert_eq!(&announced, &model.announced);
+    for track_namespace in NAMESPACES {
+        prop_assert_eq!(
+            state.has_client_publisher(track_namespace),
+            model.has_client_publisher(track_namespace)
+        );
+        for peer in [SessionPeer::Client, SessionPeer::Relay] {
+            prop_assert_eq!(
+                state.announces_to(peer, track_namespace),
+                model.announces_to(peer, track_namespace)
+            );
+        }
+        prop_assert_eq!(
+            state.client_publishers_of(track_namespace),
+            model.client_publishers_of(track_namespace)
+        );
+        prop_assert_eq!(
+            state.is_watched_by_client(track_namespace),
+            model.is_watched_by_client(track_namespace)
+        );
+        for wanted in [NamespaceInterest::Namespaces, NamespaceInterest::Tracks] {
+            prop_assert_eq!(
+                state.subscribers(track_namespace, wanted),
+                model.subscribers(track_namespace, wanted)
+            );
+        }
+        let wanted = NamespaceInterest::NamespacesAndTracks;
+        prop_assert_eq!(
+            state
+                .subscribers(track_namespace, wanted)
+                .into_keys()
+                .collect::<Vec<_>>(),
+            model
+                .subscribers(track_namespace, wanted)
+                .into_keys()
+                .collect::<Vec<_>>()
+        );
+    }
+    for prefix in PREFIXES {
+        prop_assert_eq!(state.published_under(prefix), model.published_under(prefix));
+        prop_assert_eq!(
+            state.has_client_subscriber(prefix),
+            model.has_client_subscriber(prefix)
+        );
+        let relays: BTreeSet<SessionId> = model
+            .relay_subscribed
+            .iter()
+            .filter(|(_, track_namespace)| has_prefix(track_namespace, prefix))
+            .map(|(session, _)| *session)
+            .collect();
+        prop_assert_eq!(state.relays_subscribed_under(prefix), relays);
+        for session in SESSIONS {
+            for (index, &interest) in INTERESTS.iter().enumerate() {
+                prop_assert_eq!(
+                    state.subscription(session, prefix, interest),
+                    model.subscription(session, prefix, index)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn the_namespace_state_matches_a_model_over_any_transition_sequence(
+        operations in vec(operation(), 1..80)
+    ) {
+        // Arrange
+        let mut state = NamespaceState::default();
+        let mut model = Model::default();
+
+        for operation in &operations {
+            // Act
+            let output = apply(&mut state, operation);
+
+            // Assert
+            prop_assert_eq!(output, model.apply(operation), "after {:?}", operation);
+            check(&state, &model)?;
+        }
+
+        // Act
+        for session in SESSIONS {
+            apply(&mut state, &Operation::RemoveSession { session });
+        }
+
+        // Assert: every entry belongs to a session
+        prop_assert!(state.is_empty());
+    }
+}

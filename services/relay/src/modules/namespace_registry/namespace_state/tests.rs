@@ -5,6 +5,8 @@ use crate::modules::test_support::directory_fixtures::{
     client_subscription, namespaces_and_tracks,
 };
 
+mod model_equivalence;
+
 fn subscribe(
     state: &mut NamespaceState,
     session_id: SessionId,
