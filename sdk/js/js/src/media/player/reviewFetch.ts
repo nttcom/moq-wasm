@@ -1,6 +1,6 @@
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { type ReviewFrame, toReviewFrame } from './rewind'
-import { type TrackContext, sessionOf, streamId } from './trackContext'
+import { type TrackContext, nextDeliveryId, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
 
 const FETCH_DEADLINE_MS = 8_000
@@ -32,7 +32,7 @@ export async function fetchFrames(
   isCurrent: () => boolean
 ): Promise<ReviewFrame[] | FetchFailure | undefined> {
   const frames: ReviewFrame[] = []
-  const requestId = streamId()
+  const deliveryId = nextDeliveryId()
   let response
   try {
     response = await sessionOf(context).fetch(
@@ -56,7 +56,7 @@ export async function fetchFrames(
       for await (const object of response) {
         const frame = toReviewFrame(object)
         context.observer.fetchObject(
-          requestId,
+          deliveryId,
           trackName,
           object.groupId,
           object.objectId,
@@ -64,7 +64,7 @@ export async function fetchFrames(
           frame?.captureMicros
         )
         if (frame && isCurrent()) {
-          frame.requestId = requestId
+          frame.deliveryId = deliveryId
           frames.push(frame)
         }
       }
@@ -74,7 +74,7 @@ export async function fetchFrames(
     }
   })()
   const outcome = await waitForFetchStreamEnd(streamEnd)
-  context.observer.fetchFinished(requestId)
+  context.observer.fetchFinished(deliveryId)
   if (!isCurrent()) {
     return undefined
   }

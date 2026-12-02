@@ -1,4 +1,4 @@
-import type { DeliveryObserver, Playhead, StreamKind } from 'moq-wasm/media'
+import type { DeliveryObserver, Playhead, DeliveryKind } from 'moq-wasm/media'
 
 const DEFAULT_KEPT_GROUPS = 5
 export const DEFAULT_WINDOW_SECONDS = 10
@@ -17,8 +17,8 @@ const TOP_MARGIN = 14
 const PALETTE = ['#0f766e', '#e07a5f', '#3d5a80', '#b08968', '#6a4c93', '#2a9d8f']
 
 export type StreamRecord = {
-  kind: StreamKind
-  trackAlias: bigint
+  kind: DeliveryKind
+  deliveryId: bigint
   track: string
   groupId: bigint
   lastGroupId: bigint
@@ -34,15 +34,15 @@ export type StreamRecord = {
 }
 
 function newStreamRecord(
-  kind: StreamKind,
-  trackAlias: bigint,
+  kind: DeliveryKind,
+  deliveryId: bigint,
   track: string,
   groupId: bigint,
   openedAt: number
 ): StreamRecord {
   return {
     kind,
-    trackAlias,
+    deliveryId,
     track,
     groupId,
     lastGroupId: groupId,
@@ -56,7 +56,7 @@ function newStreamRecord(
   }
 }
 
-/// Subgroup streams the viewer has received, keyed by track alias and group;
+/// Subgroup streams the viewer has received, keyed by delivery id and group;
 /// a stream counts as finished when its end-of-group status object arrives,
 /// and the transport closing it without one is not observable from JS. Only
 /// the newest `keptGroups` groups of each track are kept.
@@ -64,13 +64,13 @@ export class StreamMonitor implements DeliveryObserver {
   private readonly records = new Map<string, StreamRecord>()
   private readonly labels = new Map<bigint, string>()
   private keptGroups = DEFAULT_KEPT_GROUPS
-  private readonly playheads = new Map<StreamKind, Playhead>()
+  private readonly playheads = new Map<DeliveryKind, Playhead>()
 
   setPlayhead(playhead: Playhead): void {
     this.playheads.set(playhead.kind, playhead)
   }
 
-  clearPlayhead(kind: StreamKind): void {
+  clearPlayhead(kind: DeliveryKind): void {
     this.playheads.delete(kind)
   }
 
@@ -86,18 +86,18 @@ export class StreamMonitor implements DeliveryObserver {
     return this.keptGroups
   }
 
-  label(trackAlias: bigint, track: string): void {
-    this.labels.set(trackAlias, track)
+  label(deliveryId: bigint, track: string): void {
+    this.labels.set(deliveryId, track)
   }
 
-  opened(trackAlias: bigint, groupId: bigint, now = Date.now()): StreamRecord {
-    const key = `${trackAlias}:${groupId}`
+  opened(deliveryId: bigint, groupId: bigint, now = Date.now()): StreamRecord {
+    const key = `${deliveryId}:${groupId}`
     let record = this.records.get(key)
     if (!record) {
       record = newStreamRecord(
         'subscribe',
-        trackAlias,
-        this.labels.get(trackAlias) ?? `alias ${trackAlias}`,
+        deliveryId,
+        this.labels.get(deliveryId) ?? `delivery ${deliveryId}`,
         groupId,
         now
       )
@@ -107,7 +107,7 @@ export class StreamMonitor implements DeliveryObserver {
   }
 
   object(
-    trackAlias: bigint,
+    deliveryId: bigint,
     groupId: bigint,
     objectId: bigint,
     payloadLength: number,
@@ -115,7 +115,7 @@ export class StreamMonitor implements DeliveryObserver {
     now = Date.now(),
     captureMicros?: number
   ): void {
-    const record = this.opened(trackAlias, groupId, now)
+    const record = this.opened(deliveryId, groupId, now)
     if (endsGroup) {
       record.finishedAt = now
       return
@@ -129,7 +129,7 @@ export class StreamMonitor implements DeliveryObserver {
   }
 
   fetchObject(
-    requestId: bigint,
+    deliveryId: bigint,
     track: string,
     groupId: bigint,
     objectId: bigint,
@@ -137,10 +137,10 @@ export class StreamMonitor implements DeliveryObserver {
     captureMicros?: number,
     now = Date.now()
   ): void {
-    const key = `fetch:${requestId}`
+    const key = `fetch:${deliveryId}`
     let record = this.records.get(key)
     if (!record) {
-      record = newStreamRecord('fetch', requestId, `fetch ${track}`, groupId, now)
+      record = newStreamRecord('fetch', deliveryId, `fetch ${track}`, groupId, now)
       this.records.set(key, record)
     }
     record.lastGroupId = groupId
@@ -154,16 +154,16 @@ export class StreamMonitor implements DeliveryObserver {
     }
   }
 
-  fetchFinished(requestId: bigint, now = Date.now()): void {
-    const record = this.records.get(`fetch:${requestId}`)
+  fetchFinished(deliveryId: bigint, now = Date.now()): void {
+    const record = this.records.get(`fetch:${deliveryId}`)
     if (record && record.finishedAt === undefined) {
       record.finishedAt = now
     }
   }
 
-  forget(trackAlias: bigint): void {
+  forget(deliveryId: bigint): void {
     for (const [key, record] of this.records) {
-      if (record.kind === 'subscribe' && record.trackAlias === trackAlias) {
+      if (record.kind === 'subscribe' && record.deliveryId === deliveryId) {
         this.records.delete(key)
       }
     }
@@ -173,7 +173,7 @@ export class StreamMonitor implements DeliveryObserver {
   replace(records: StreamRecord[]): void {
     this.records.clear()
     for (const record of records) {
-      this.records.set(`${record.trackAlias}:${record.groupId}`, record)
+      this.records.set(`${record.deliveryId}:${record.groupId}`, record)
     }
   }
 
@@ -233,7 +233,7 @@ function compareRecords(a: StreamRecord, b: StreamRecord): number {
 }
 
 function slotKey(record: StreamRecord): bigint {
-  return record.kind === 'fetch' ? record.trackAlias : record.groupId
+  return record.kind === 'fetch' ? record.deliveryId : record.groupId
 }
 
 type Slot = { track: string; record?: StreamRecord }
@@ -256,8 +256,8 @@ export function layoutSlots(records: StreamRecord[], slotsPerTrack: number): Slo
   return slots
 }
 
-/// A subscribe stream is one group; a FETCH stream (alias = request id) covers
-/// every group of its range.
+/// A subscribe stream is one group; a FETCH stream covers every group of its
+/// range.
 export function playheadRecord(records: StreamRecord[], playhead?: Playhead): StreamRecord | undefined {
   if (!playhead) {
     return undefined
@@ -265,7 +265,7 @@ export function playheadRecord(records: StreamRecord[], playhead?: Playhead): St
   return records.find(
     (record) =>
       record.kind === playhead.kind &&
-      record.trackAlias === playhead.trackAlias &&
+      record.deliveryId === playhead.deliveryId &&
       (record.kind === 'fetch'
         ? record.groupId <= playhead.groupId && playhead.groupId <= record.lastGroupId
         : record.groupId === playhead.groupId)
@@ -390,11 +390,10 @@ function escapeXml(text: string): string {
   return text.replace(/[<>&"]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[char] ?? char)
 }
 
-/// Subscribe track aliases and FETCH request ids are separate number spaces
-/// that can collide, so a row names its kind. `cadenceAlias` names the live
+/// `kind` picks the playhead the row follows. `cadenceDeliveryId` names the live
 /// subscription whose object spacing gives the interval; a FETCH row needs it
 /// because a FETCH arrives in a burst.
-export type DeliveryRow = { label: string; kind: StreamKind; trackAlias?: bigint; cadenceAlias?: bigint }
+export type DeliveryRow = { label: string; kind: DeliveryKind; deliveryId?: bigint; cadenceDeliveryId?: bigint }
 
 /// Cells from the playing object rightwards, sized so that `GOPS_ACROSS`
 /// groups of the track's usual length fill the width: filled once the object
@@ -421,7 +420,7 @@ export function renderDeliveryGrid(
   const parts: string[] = []
   rows.forEach((row, index) => {
     const y = CELL_GAP + index * CELL_ROW_HEIGHT
-    const ofTrack = gridGroups(records, row.kind, row.trackAlias)
+    const ofTrack = gridGroups(records, row.kind, row.deliveryId)
     const groupLength = expectedGroupLength(ofTrack) || DEFAULT_GROUP_LENGTH
     const cellSize = Math.max(
       2,
@@ -429,7 +428,8 @@ export function renderDeliveryGrid(
     )
     const start = rowStart(ofTrack, row, from)
     const shown = ofTrack.filter((group) => start === undefined || group.groupId >= start.groupId).slice(-groupsToShow)
-    const cadence = row.cadenceAlias === undefined ? ofTrack : gridGroups(records, 'subscribe', row.cadenceAlias)
+    const cadence =
+      row.cadenceDeliveryId === undefined ? ofTrack : gridGroups(records, 'subscribe', row.cadenceDeliveryId)
     const intervalMs = objectIntervalMs(cadence)
     parts.push(
       `<text x="${GRID_LABEL_WIDTH - 6}" y="${y + CELL_ROW_HEIGHT / 2 + 4}" text-anchor="end" class="stream-label"><title>${escapeXml(`${row.label}: ${ofTrack.length} groups, ${groupLength} objects per group, ${intervalMs.toFixed(1)} ms per object, cell ${cellSize} px`)}</title>${escapeXml(row.label)}</text>`
@@ -476,13 +476,13 @@ type GridGroup = {
   finished: boolean
 }
 
-/// One grid group per subscribe stream of the alias, or per group inside the
-/// FETCH stream whose request id is the alias; a fetched group is complete
-/// once a later group of the same FETCH has started.
-function gridGroups(records: StreamRecord[], kind: StreamKind, trackAlias?: bigint): GridGroup[] {
+/// One grid group per subscribe stream of the delivery id, or per group inside a
+/// FETCH stream; a fetched group is complete once a later group of the same
+/// FETCH starts.
+function gridGroups(records: StreamRecord[], kind: DeliveryKind, deliveryId?: bigint): GridGroup[] {
   const groups: GridGroup[] = []
   for (const record of records) {
-    if (record.kind !== kind || record.trackAlias !== trackAlias) {
+    if (record.kind !== kind || record.deliveryId !== deliveryId) {
       continue
     }
     if (record.kind === 'subscribe') {
@@ -515,7 +515,7 @@ function rowStart(
   if (from === undefined) {
     return undefined
   }
-  if (row.trackAlias === from.trackAlias) {
+  if (row.deliveryId === from.deliveryId) {
     return { groupId: from.groupId, objectId: Number(from.objectId) }
   }
   for (const group of groups) {

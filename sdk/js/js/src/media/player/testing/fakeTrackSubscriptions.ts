@@ -80,7 +80,7 @@ export class FakeTrackSubscriptions implements VideoSwitchSubscriptions {
     const done = new Promise<PublishDone>((resolve) => this.publishDones.set(name, resolve))
     const largest = largestGroup === undefined ? undefined : { groupId: largestGroup, objectId: 0n }
     return {
-      id: 0n,
+      deliveryId: 0n,
       handle: { largest, done } as unknown as MoqSubscription,
       priority: 128,
       forward: true,

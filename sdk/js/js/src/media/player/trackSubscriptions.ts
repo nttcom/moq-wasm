@@ -7,8 +7,8 @@ import {
   observedObjectHandler,
   readGroups,
   readJoinedObjects,
-  sessionOf,
-  streamId
+  nextDeliveryId,
+  sessionOf
 } from './trackContext'
 import { getErrorMessage } from '../internal/status'
 import { type MediaCatalogTrack, catalogTrackNamespace } from '../catalog'
@@ -25,7 +25,7 @@ function checkDeliveryTimeout(timeout: number | undefined): void {
 }
 
 export type TrackSubscription = PlayedTrack & {
-  id: bigint
+  deliveryId: bigint
   handle: MoqSubscription
   priority: number
   forward: boolean
@@ -105,7 +105,7 @@ export class TrackSubscriptions {
           ...this.sent
         })
     const subscription: TrackSubscription = {
-      id: streamId(),
+      deliveryId: nextDeliveryId(),
       handle,
       priority,
       forward,
@@ -113,11 +113,11 @@ export class TrackSubscriptions {
       track,
       forgotten: false
     }
-    const observed = observedObjectHandler(this.context, subscription.id, wireName, handler)
+    const observed = observedObjectHandler(this.context, subscription.deliveryId, wireName, handler)
     const read = joining ? readJoinedObjects : readGroups
     void read(
       this.context,
-      subscription.id,
+      subscription.deliveryId,
       handle,
       (groupId, object, cached) => {
         if (!subscription.forgotten) {
@@ -207,14 +207,14 @@ export class TrackSubscriptions {
       return
     }
     this.subscriptions.delete(kind)
-    this.context.observer.forget(subscription.id)
+    this.context.observer.forget(subscription.deliveryId)
     this.context.log('info', `${subscription.name} ended by the publisher (status ${done.code})`)
     this.onPublishDone(kind, done, !this.subscriptions.has('video'))
   }
 
   private forget(subscription: TrackSubscription): void {
     subscription.forgotten = true
-    this.context.observer.forget(subscription.id)
+    this.context.observer.forget(subscription.deliveryId)
   }
 
   setVideoPriority(priority: number): void {
