@@ -132,21 +132,24 @@ export type CatchUp = 'speed-up' | 'skip' | 'off';
 export function createBroadcast(session: MoqSession, namespace: string[], options?: LocalBroadcastOptions): Promise<LocalBroadcast>;
 
 // @public (undocumented)
+export type DeliveryKind = 'subscribe' | 'fetch';
+
+// @public (undocumented)
 export interface DeliveryObserver {
     // (undocumented)
-    clearPlayhead(kind: StreamKind): void;
+    clearPlayhead(kind: DeliveryKind): void;
     // (undocumented)
-    fetchFinished(requestId: bigint): void;
+    fetchFinished(deliveryId: bigint): void;
     // (undocumented)
-    fetchObject(requestId: bigint, track: string, groupId: bigint, objectId: bigint, payloadLength: number, captureMicros?: number): void;
+    fetchObject(deliveryId: bigint, track: string, groupId: bigint, objectId: bigint, payloadLength: number, captureMicros?: number): void;
     // (undocumented)
-    forget(trackAlias: bigint): void;
+    forget(deliveryId: bigint): void;
     // (undocumented)
-    label(trackAlias: bigint, track: string): void;
+    label(deliveryId: bigint, track: string): void;
     // (undocumented)
-    object(trackAlias: bigint, groupId: bigint, objectId: bigint, payloadLength: number, endsGroup: boolean, now?: number, captureMicros?: number): void;
+    object(deliveryId: bigint, groupId: bigint, objectId: bigint, payloadLength: number, endsGroup: boolean, now?: number, captureMicros?: number): void;
     // (undocumented)
-    opened(trackAlias: bigint, groupId: bigint): void;
+    opened(deliveryId: bigint, groupId: bigint): void;
     // (undocumented)
     setPlayhead(playhead: Playhead): void;
 }
@@ -293,8 +296,8 @@ export type LivePlayerState = {
         shownSeconds: number | undefined;
     };
     delivery: {
-        liveVideoAlias: bigint | undefined;
-        liveAudioAlias: bigint | undefined;
+        liveVideoDeliveryId: bigint | undefined;
+        liveAudioDeliveryId: bigint | undefined;
         mediaTimelineTrackName: string | undefined;
         reviewFetchWindows: ReviewFetchWindow[];
     };
@@ -686,8 +689,8 @@ export type PlayerStatusDetail = {
 
 // @public (undocumented)
 export type Playhead = {
-    kind: StreamKind;
-    trackAlias: bigint;
+    kind: DeliveryKind;
+    deliveryId: bigint;
     groupId: bigint;
     objectId: bigint;
     captureMicros: number;
@@ -837,9 +840,6 @@ export type SourceViewState = {
 
 // @public (undocumented)
 export type StatusState = 'idle' | 'ok' | 'review' | 'error';
-
-// @public (undocumented)
-export type StreamKind = 'subscribe' | 'fetch';
 
 // @public (undocumented)
 export function subscribeTranscript(session: MoqSession, room: string[], onRecords: (records: TranscriptRecord[]) => void): Promise<TranscriptSubscription>;

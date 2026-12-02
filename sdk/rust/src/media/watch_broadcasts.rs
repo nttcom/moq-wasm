@@ -1,7 +1,7 @@
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use moqt::{
-    client::{self, NamespaceWatch},
+    client,
     executor::{self, AbortOnDrop},
 };
 use tokio::time::Instant;
@@ -36,7 +36,7 @@ where
     F: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let client = session.client().clone();
-    let watch = ClosingWatch(Some(client.watch_namespaces(prefix).await?));
+    let watch = client.watch_namespaces(prefix).await?;
     let mut running: HashMap<Vec<String>, HandlerTask> = HashMap::new();
     let empty_deadline = || {
         options
@@ -96,27 +96,6 @@ impl HandlerTask {
         Self {
             _join_handle: join_handle,
         }
-    }
-}
-
-struct ClosingWatch(Option<NamespaceWatch>);
-
-impl ClosingWatch {
-    async fn next(&self) -> Option<moqt::namespace::NamespaceEvent> {
-        self.0.as_ref()?.next().await
-    }
-}
-
-impl Drop for ClosingWatch {
-    fn drop(&mut self) {
-        let Some(watch) = self.0.take() else {
-            return;
-        };
-        executor::spawn("moq-wasm-unsubscribe-namespace", async move {
-            if let Err(error) = watch.close().await {
-                tracing::debug!(error = %format!("{error:#}"), "UNSUBSCRIBE_NAMESPACE failed");
-            }
-        });
     }
 }
 

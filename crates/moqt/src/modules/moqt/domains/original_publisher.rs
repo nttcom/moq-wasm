@@ -12,7 +12,7 @@ use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::join_namespace;
 
 use crate::{
-    Publisher, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
+    Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
@@ -555,7 +555,9 @@ impl OriginalPublisher {
     }
 
     /// Sends PUBLISH on `session`. A no-op while the peer of `session` takes
-    /// the track. Also a no-op after that peer unsubscribed from a PUBLISH of
+    /// the track, including by a SUBSCRIBE not yet handled here, which the
+    /// connection admits instead of the PUBLISH (draft-18 §5.1). Also a no-op
+    /// after that peer unsubscribed from a PUBLISH of
     /// it, until `session` moves to another connection. A track released after
     /// a SUBSCRIBE is published again. A session that follows GOAWAY sends the
     /// track to every connection it is published on.
@@ -604,8 +606,10 @@ impl OriginalPublisher {
             published = publisher.publish(namespace.to_string(), track_name.to_string(), option) => published,
             Ok(()) = withdrawn => bail!("PUBLISH of {namespace}/{track_name} withdrawn before its answer"),
         };
-        let subscription =
-            published.with_context(|| format!("publish {namespace}/{track_name}"))?;
+        let subscription = match published {
+            Err(RequestFailure::DuplicateSubscription) => return Ok(()),
+            published => published.with_context(|| format!("publish {namespace}/{track_name}"))?,
+        };
         let request = (key_of_session, subscription.request_id());
         let track_alias = subscription.track_alias();
         let (forward, new_group_request) = match &subscription {
@@ -1245,14 +1249,17 @@ mod tests {
     use super::new_group_requests::MIN_GROUP_DURATION;
     use super::*;
     use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
+    use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
+    use crate::modules::moqt::version::draft18::messages::{Message, RequestErrorMessage};
     use crate::modules::test_support::location;
     use crate::{
         RequestFailure, SessionEvent, Subscription, TrackObject, TrackReader, Version,
         fetch::{FetchHandle, FetchOption},
         modules::test_support::{
             DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, next_datagram,
-            next_event, next_subgroup, read_fetch_objects, receive_disconnected, rejection,
-            subscribed_track_reader, within,
+            next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
+            receive_disconnected, rejection, subscribed_track_reader, unread_events_at_the_limit,
+            within,
         },
         object::{DataReceiver, GroupOrder, Object, ObjectStatus, StreamDataReceiver, Subgroup},
         subscribe::{FilterType, SubscribeOption},
@@ -3439,6 +3446,133 @@ mod tests {
             assert!(origin.is_serving(&second.client).await);
             assert_eq!(one, sent(FIRST_GROUP_ID + 1, 0, true));
         }
+    }
+
+    /// Hands every event of the origin's session to the origin, as the
+    /// application serving that session does.
+    fn serve(peers: &Peers) -> executor::AbortOnDrop {
+        let origin = peers.origin.clone();
+        let session = peers.client.clone();
+        executor::spawn("origin test events", async move {
+            while let Ok(event) = session.receive_event().await {
+                origin.handle(event).await;
+            }
+        })
+        .abort_on_drop()
+    }
+
+    #[tokio::test]
+    async fn a_draft14_subscribe_crossing_the_publish_of_its_track_is_withdrawn_for_the_publish() {
+        // Arrange: the origin's session reads no control message while its
+        // events wait unread, so the peer's SUBSCRIBE goes out unseen
+        const SUBSCRIBE_REQUEST_ID: u64 = 1; // the server's first (draft-14 §9.1)
+        let peers = origin_with_track("origin-crossing-draft14", RETENTION, Version::Draft14).await;
+        let peer_publisher = peers.server.publisher();
+        for _ in 0..=MAX_UNREAD_EVENTS {
+            peer_publisher
+                .publish_namespace_done("other".into())
+                .await
+                .unwrap();
+        }
+        unread_events_at_the_limit(&peers.client).await;
+        let mut subscriber = peers.server.subscriber();
+        let subscribed = tokio::spawn(async move {
+            let option = SubscribeOption::default();
+            subscriber
+                .subscribe(NAMESPACE.to_string(), TRACK.to_string(), option)
+                .await
+        });
+        let peer_control = &peers.server.context().connection().control;
+        within(async {
+            while !peer_control.wrote_request_id(SUBSCRIBE_REQUEST_ID) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+
+        // Act: the peer accepts the PUBLISH before the origin reads the
+        // SUBSCRIBE
+        let mut published = pin!(peers.origin.publish(&peers.client, NAMESPACE, TRACK));
+        let accepted = within(async {
+            tokio::select! {
+                _ = &mut published => panic!("publish returned before PUBLISH_OK was read"),
+                accepted = accept_publish(&peers.server) => accepted,
+            }
+        })
+        .await;
+        let _serving = serve(&peers);
+        let published = within(published).await;
+        let subscribed = within(subscribed).await.unwrap();
+        peers
+            .origin
+            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .await
+            .unwrap();
+        let received = next_object(&peers, &accepted).await;
+
+        // Assert: draft-18 §5.1, the PUBLISH carries the track and the
+        // SUBSCRIBE, ended before PUBLISH_OK, takes none of it
+        published.unwrap();
+        assert!(
+            matches!(subscribed, Err(RequestFailure::Withdrawn)),
+            "{subscribed:?}"
+        );
+        assert_eq!(received.payload, Bytes::from_static(b"a"));
+    }
+
+    #[tokio::test]
+    async fn a_draft18_subscribe_arriving_while_the_publish_of_its_track_awaits_publish_ok_is_refused()
+     {
+        // Arrange: the peer holds the PUBLISH unanswered
+        let peers = origin_with_track("origin-crossing-draft18", RETENTION, Version::Draft18).await;
+        let _serving = serve(&peers);
+        let mut published = pin!(peers.origin.publish(&peers.client, NAMESPACE, TRACK));
+        let handler = tokio::select! {
+            _ = &mut published => panic!("publish returned before PUBLISH_OK"),
+            event = next_event(&peers.server) => {
+                let SessionEvent::Publish(handler) = event else {
+                    panic!("expected PUBLISH from the client");
+                };
+                handler
+            }
+        };
+
+        // Act: a peer that keeps no account of its subscriptions subscribes
+        // to the track all the same, then accepts the PUBLISH
+        let (_subscribe_stream, mut answers) =
+            raw_draft18_subscribe(&peers.server, NAMESPACE, TRACK).await;
+        let answer = within(answers.receive()).await;
+        let (published, accepted) = within(async {
+            tokio::join!(&mut published, async {
+                let accepted = handler
+                    .ok(128, FilterType::LargestObject, true)
+                    .await
+                    .unwrap();
+                handler.accept_data_receiver().await;
+                accepted
+            })
+        })
+        .await;
+        peers
+            .origin
+            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .await
+            .unwrap();
+        let received = next_object(&peers, &accepted).await;
+
+        // Assert: draft-18 §5.1
+        assert!(
+            matches!(
+                answer,
+                Ok(Some(Message::RequestError(RequestErrorMessage {
+                    code: RequestErrorCode::DuplicateSubscription,
+                    ..
+                })))
+            ),
+            "{answer:?}"
+        );
+        published.unwrap();
+        assert_eq!(received.payload, Bytes::from_static(b"a"));
     }
 
     #[test]

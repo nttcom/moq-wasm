@@ -76,13 +76,12 @@ class Subscription(AsyncIterator[_native.Object]):
     and those of its groups, raise what ended the session once it ended, such as
     `SessionClosed`, a waiting one included."""
 
-    def __init__(self, native: _native.Subscription, session: "Session", *, read_by: str | None = None):
+    def __init__(self, native: _native.Subscription, session: "Session"):
         self._native = native
         self._session = session
         self._objects = _Reads(native, "the subscription", session)
         self._groups: Groups | None = None
         self._with_end_of_group: ObjectsWithEndOfGroup | None = None
-        self._read_by = read_by
         self._reads_end_of_group: bool | None = None
         self._closing: Once[None] = Once()
 
@@ -92,21 +91,21 @@ class Subscription(AsyncIterator[_native.Object]):
     async def __anext__(self) -> _native.Object:
         """Raises StopAsyncIteration once the publisher ends the track. A group whose stream fails
         (reset by a publisher that left, or cut by a GOAWAY's cutover) ends early."""
-        self._read_objects(with_end_of_group=False)
-        return await self._objects.next()
+        return await self._read_objects(self._objects, with_end_of_group=False)
 
-    def _read_objects(self, *, with_end_of_group: bool) -> None:
-        self._read_as("object")
-        if self._reads_end_of_group is None:
+    async def _read_objects(self, objects: _Reads[_native.Object], *, with_end_of_group: bool) -> _native.Object:
+        first = self._reads_end_of_group is None
+        if first:
             self._reads_end_of_group = with_end_of_group
         elif self._reads_end_of_group != with_end_of_group:
             raise RuntimeError("the subscription is read " + ("with" if self._reads_end_of_group else "without") + " End of Group")
-
-    def _read_as(self, unit: str) -> None:
-        if self._read_by is None:
-            self._read_by = unit
-        elif self._read_by != unit:
-            raise RuntimeError(f"the subscription is read by {self._read_by}")
+        try:
+            return await objects.next()
+        except RuntimeError:
+            # Only a read the native accepts fixes the unit; it refuses one of a subscription read by group.
+            if first:
+                self._reads_end_of_group = None
+            raise
 
     @property
     def largest(self) -> _native.Location | None:
@@ -168,8 +167,7 @@ class ObjectsWithEndOfGroup(AsyncIterator[_native.Object]):
 
     async def __anext__(self) -> _native.Object:
         """Raises StopAsyncIteration once the publisher ends the track."""
-        self._subscription._read_objects(with_end_of_group=True)
-        return await self._objects.next()
+        return await self._subscription._read_objects(self._objects, with_end_of_group=True)
 
 
 class Groups(AsyncIterator["Group"]):
@@ -184,7 +182,6 @@ class Groups(AsyncIterator["Group"]):
 
     async def __anext__(self) -> "Group":
         """Raises StopAsyncIteration once the track has no more streams."""
-        self._subscription._read_as("group")
         return Group(await self._groups.next(), self._subscription._session)
 
 

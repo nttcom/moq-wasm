@@ -264,7 +264,7 @@ function memberView({ catalogState, broadcast }: MemberPlayers): RemoteMemberVie
     screenshare: sourceView(viewOf(broadcast, 'screenshare')),
     audioTracks: camera?.audioTracks ?? [],
     selectedAudioTrack: camera?.selectedAudioTrack ?? '',
-    audioSubscribed: camera?.delivery.liveAudioAlias !== undefined
+    audioSubscribed: camera?.delivery.liveAudioDeliveryId !== undefined
   }
 }
 
@@ -273,7 +273,7 @@ function sourceView(view: SourceView | undefined): RemoteSourceView {
     return EMPTY_SOURCE_VIEW
   }
   const { videoTracks, selectedVideoTrack, adaptiveVideo, delivery } = view.player.state
-  const videoSubscribed = delivery.liveVideoAlias !== undefined
+  const videoSubscribed = delivery.liveVideoDeliveryId !== undefined
   return {
     videoTracks,
     selectedVideoTrack,

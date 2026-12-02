@@ -1049,8 +1049,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_publish_overtaking_the_subscribe_keeps_feeding_the_track() {
-        // Arrange: the publisher sends PUBLISH for the track as it answers the SUBSCRIBE
+    async fn a_subscribe_answered_while_a_publish_of_its_publisher_feeds_the_track_is_unsubscribed()
+    {
+        // Arrange: the publisher's PUBLISH of the track, ended but still read, feeds it when the SUBSCRIBE is answered
         let table_cell = Arc::new(OnceLock::<Arc<InMemoryLocalPubSubDirectory>>::new());
         let publishing_cell = table_cell.clone();
         let (session, recorded) = recorded_session_answering_subscribe(move || {

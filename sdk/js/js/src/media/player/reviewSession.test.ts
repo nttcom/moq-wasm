@@ -8,6 +8,7 @@ import {
   type ReviewWindowResult,
   reviewWindowBytes
 } from './reviewSession'
+import { StreamResetError } from '../../core/session'
 import { FakeSession, receivedObject } from './testing/fakeSession'
 import {
   followingVideoTimeline,
@@ -26,6 +27,7 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
   const played: bigint[] = []
   const windows: ReviewWindow[] = []
   const seeks: number[] = []
+  const failures: string[] = []
   const calls = { windowsEnded: 0 }
   let resolveEnded: (throughMicros: number | undefined) => void = () => {}
   const ended = new Promise<number | undefined>((resolve) => {
@@ -52,9 +54,9 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
     resumeLiveForward: () => {},
     goLive: () => {},
     seek: (captureMicros) => seeks.push(captureMicros),
-    failed: () => {}
+    failed: (description) => failures.push(description)
   }
-  return { host, played, windows, seeks, ended, calls }
+  return { host, played, windows, seeks, failures, ended, calls }
 }
 
 function vodObjects(withoutVideo: number[] = [], withoutAudio: number[] = []) {
@@ -241,6 +243,47 @@ test('a live review of a group it finds nothing of forgets that group alone and 
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
   expect(timeline.groups.resolveSeekTarget(0)?.groupId).toBe(BigInt(FIRST_GROUP))
 })
+
+for (const code of ['INTERNAL_ERROR', 'UNKNOWN_OBJECT_STATUS'] as const) {
+  test(`a live review whose fetch the relay reset with ${code} because its range was evicted forgets the group and resumes after it`, async () => {
+    // Arrange: the relay resets the fetch of group 105, and no sound of it is cached
+    const session = new FakeSession(undefined, [], vodObjects([], [105]))
+    session.fetchFailures.set('video 105-105', new StreamResetError(code, `fetch stream reset with ${code}`))
+    const timeline = vodTimeline()
+    timeline.audio.recordLiveGroup(BigInt(LAST_GROUP))
+    const { host, seeks, failures } = recordingHost(vodTracks(undefined))
+    const review = reviewOf(105, session, timeline, host, groupStore())
+
+    // Act
+    review.start()
+
+    // Assert
+    await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
+    expect(failures).toEqual([])
+  })
+}
+
+for (const [failure, error] of [
+  ['a reset other than eviction', new StreamResetError('MALFORMED_TRACK', 'fetch stream reset with MALFORMED_TRACK')],
+  ['a read failure', new Error('stream closed: connection lost')]
+] as const) {
+  test(`a live review whose fetch ends with ${failure} fails with it instead of skipping the group`, async () => {
+    // Arrange: no sound of group 105 is cached, as in the eviction case
+    const session = new FakeSession(undefined, [], vodObjects([], [105]))
+    session.fetchFailures.set('video 105-105', error)
+    const timeline = vodTimeline()
+    timeline.audio.recordLiveGroup(BigInt(LAST_GROUP))
+    const { host, seeks, failures } = recordingHost(vodTracks(undefined))
+    const review = reviewOf(105, session, timeline, host, groupStore())
+
+    // Act
+    review.start()
+
+    // Assert
+    await expect.poll(() => failures).toEqual([error.message])
+    expect(seeks).toEqual([])
+  })
+}
 
 test('a review of a broadcast without video plays its sound window by window to the end', async () => {
   // Arrange
