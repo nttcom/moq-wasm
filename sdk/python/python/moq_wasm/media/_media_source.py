@@ -28,7 +28,7 @@ class MediaSource:
     def __init__(
         self,
         video: str,
-        audio: str,
+        audio: str | None,
         *,
         label: str,
         video_bitrate: int | None = None,
@@ -37,7 +37,8 @@ class MediaSource:
         on_demand: bool = True,
     ):
         _check_type("video", video, str)
-        _check_type("audio", audio, str)
+        if audio is not None:
+            _check_type("audio", audio, str)
         _check_type("label", label, str)
         _check_optional_unsigned("video_bitrate", video_bitrate, 64)
         _check_optional_unsigned("video_framerate", video_framerate, 32)
@@ -70,8 +71,8 @@ class MediaSource:
         return self._video
 
     @property
-    def audio(self) -> str:
-        """The audio track's name; read-only, as `video` is."""
+    def audio(self) -> str | None:
+        """The audio track's name, None for a video-only source; read-only, as `video` is."""
         return self._audio
 
     def configure_video(self, codec: str) -> None:
@@ -121,7 +122,10 @@ class MediaSource:
         """`"opus"`, or an AAC `"mp4a.40.*"` whose `description` is the AudioSpecificConfig;
         raises ValueError for another codec, an AAC without it, and a negative `sample_rate` or
         `channels`, or one too large, TypeError for one that is no integer, as None, and
-        RuntimeError once publishing the source failed. A refused configuration changes nothing."""
+        RuntimeError once publishing the source failed. Raises ValueError for a video-only source.
+        A refused configuration changes nothing."""
+        if self._audio is None:
+            raise ValueError("the source has no audio track")
         _check_unsigned("sample_rate", sample_rate, 32)
         _check_unsigned("channels", channels, 8)
         if codec != "opus" and not codec.startswith("mp4a.40."):
@@ -240,11 +244,12 @@ class MediaSource:
         return answered.result()
 
     def _track_names(self) -> list[str]:
-        return [*self._with_cmaf(self.video), *self._with_cmaf(self.audio), f"{self.video}_timeline"]
+        audio = self._with_cmaf(self.audio) if self.audio is not None else []
+        return [*self._with_cmaf(self.video), *audio, f"{self.video}_timeline"]
 
     def _implied_track_names(self) -> list[str]:
         implied = [CHAT] if self.video == DEFAULT_VIDEO or self.audio == DEFAULT_AUDIO else []
-        if self.video == DEFAULT_VIDEO and self.audio != DEFAULT_AUDIO:
+        if self.video == DEFAULT_VIDEO and self.audio not in (None, DEFAULT_AUDIO):
             implied.append(DEFAULT_AUDIO)
         return implied
 
@@ -255,8 +260,8 @@ class MediaSource:
         if self._video_codec is not None:
             listed += self._with_cmaf(self.video)
             if self.video == DEFAULT_VIDEO:
-                listed += [DEFAULT_AUDIO, CHAT]
-        if self._audio_config is not None:
+                listed += [CHAT] if self.audio is None else [DEFAULT_AUDIO, CHAT]
+        if self._audio_config is not None and self.audio is not None:
             aac = self._audio_config[0] != "opus"
             listed += self._with_cmaf(self.audio) if aac else [self.audio]
             if self.audio == DEFAULT_AUDIO:

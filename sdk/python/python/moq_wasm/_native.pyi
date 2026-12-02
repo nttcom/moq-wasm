@@ -278,7 +278,7 @@ class MediaBroadcast:
     def add_source(
         self,
         video: str,
-        audio: str,
+        audio: str | None,
         *,
         label: str,
         video_bitrate: int | None = None,
@@ -287,6 +287,8 @@ class MediaBroadcast:
         on_demand: bool = True,
     ) -> MediaSource:
         """Add a source on `video`, `audio`, and `<video>_timeline` (plus `<track>_cmaf` for video/AAC when `cmaf=True`; Opus stays LOC-only).
+
+        `audio=None` adds a video-only source: no audio placeholder in the catalog, and `configure_audio`/`push_audio` raise `ValueError`.
 
         `on_demand=True` (draft-18 §10.10) sends tracks only while subscribed (reportable via `MediaSource.demand_change`).
         `on_demand=False` sends continuously so the relay cache stays `FETCH`able without subscribers.
