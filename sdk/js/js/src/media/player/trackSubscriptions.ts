@@ -1,4 +1,9 @@
-import type { MoqSubscribeOptions, MoqSubscription, PublishDone } from '../../core/session'
+import {
+  type MoqSubscribeOptions,
+  type MoqSubscription,
+  type PublishDone,
+  checkDeliveryTimeout
+} from '../../core/session'
 import {
   type MediaKind,
   type ObjectHandler,
@@ -17,12 +22,6 @@ import { AUDIO_PRIORITY, DEFAULT_VIDEO_PRIORITY } from './trackPriority'
 const FETCHED_GROUP_OBJECTS = 60
 
 type Delivery = Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
-
-function checkDeliveryTimeout(timeout: number | undefined): void {
-  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1 || timeout > 0xffff_ffff)) {
-    throw new RangeError(`delivery timeout ${timeout} is not an integer from 1 to 4294967295`)
-  }
-}
 
 export type TrackSubscription = PlayedTrack & {
   id: bigint
