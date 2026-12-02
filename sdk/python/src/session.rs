@@ -21,7 +21,6 @@ use crate::{
     errors::{CloseInfo, TransportStats, publish_track_error, request_error},
     fetch::Fetch,
     location::Location,
-    log_sink,
     media_broadcast::MediaBroadcast,
     namespace_watch::NamespaceWatch,
     scope::SessionScope,
@@ -47,7 +46,7 @@ pub fn connect(
     let versions = Version::offered(versions.as_deref())
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let token = token.map(|token| Arc::new(Mutex::new(token)));
-    let scope = log_sink::session_scope(token.as_ref());
+    let scope = SessionScope::new(token.as_ref());
     scope.future_into_py(py, async move {
         let authorization_token = token.clone().map(AuthorizationTokenSource::shared);
         // quinn binds the endpoint's socket through the ambient runtime, which this future runs on.
