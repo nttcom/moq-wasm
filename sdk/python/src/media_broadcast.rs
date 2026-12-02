@@ -6,10 +6,7 @@ use broadcast::{
 };
 use bytes::Bytes;
 use mediapack::{AudioLevel, aac::AudioSpecificConfig};
-use moqt::{
-    client::{self, HandlerId},
-    wire::RequestKind,
-};
+use moqt::wire::RequestKind;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -33,23 +30,14 @@ pub struct MediaBroadcast {
     broadcast: Broadcast,
     /// The sources `close` ends; `None` once closed.
     sources: Mutex<Option<Vec<SharedSource>>>,
-    session: Arc<client::Session>,
-    handler: HandlerId,
     scope: SessionScope,
 }
 
 impl MediaBroadcast {
-    pub(crate) fn new(
-        broadcast: Broadcast,
-        session: Arc<client::Session>,
-        handler: HandlerId,
-        scope: SessionScope,
-    ) -> Self {
+    pub(crate) fn new(broadcast: Broadcast, scope: SessionScope) -> Self {
         Self {
             broadcast,
             sources: Mutex::new(Some(Vec::new())),
-            session,
-            handler,
             scope,
         }
     }
@@ -77,7 +65,6 @@ impl MediaBroadcast {
     /// `Session.unannounce` first. A failed step, as once the session ended,
     /// does not stop the others. Does nothing the second time.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.session.remove_handler(self.handler);
         let sources = self.sources.lock().unwrap().take();
         let ends: Vec<_> = sources
             .iter()
@@ -87,6 +74,7 @@ impl MediaBroadcast {
             .collect();
         let broadcast = self.broadcast.clone();
         self.scope.future_into_py(py, async move {
+            report_teardown(broadcast.close().await);
             if sources.is_none() {
                 return Ok(());
             }

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use broadcast::{RelayConnection, StreamRecord};
+use broadcast::{Broadcast, StreamRecord};
 use moqt::{TransportStats, executor};
 use tokio::task::JoinHandle;
 
@@ -22,8 +22,9 @@ const CURSOR_HOME: &str = "\x1b[H";
 const CLEAR_BELOW_CURSOR: &str = "\x1b[J";
 const CLEAR_TO_LINE_END: &str = "\x1b[K";
 
-/// Relay connections whose QUIC path statistics the panel shows; each
-/// connection stays registered for as long as its `Registration` lives.
+/// Relay connections whose QUIC path statistics the panel shows, one per
+/// stream's broadcast; each stays registered for as long as its
+/// `Registration` lives.
 #[derive(Clone, Default)]
 pub struct ConnectionRegistry {
     connections: Arc<Mutex<Vec<RegisteredConnection>>>,
@@ -33,7 +34,7 @@ pub struct ConnectionRegistry {
 struct RegisteredConnection {
     id: u64,
     label: String,
-    connection: RelayConnection,
+    broadcast: Broadcast,
 }
 
 pub struct Registration {
@@ -42,12 +43,12 @@ pub struct Registration {
 }
 
 impl ConnectionRegistry {
-    pub fn register(&self, label: String, connection: &RelayConnection) -> Registration {
+    pub fn register(&self, label: String, broadcast: &Broadcast) -> Registration {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.connections.lock().unwrap().push(RegisteredConnection {
             id,
             label,
-            connection: connection.clone(),
+            broadcast: broadcast.clone(),
         });
         Registration {
             registry: self.clone(),
@@ -63,9 +64,9 @@ impl ConnectionRegistry {
             .map(|c| {
                 let row = StatsRow {
                     label: c.label.clone(),
-                    stats: c.connection.transport_stats(),
+                    stats: c.broadcast.transport_stats(),
                     previous: None,
-                    streams: c.connection.streams(),
+                    streams: c.broadcast.streams(),
                 };
                 (c.id, row)
             })
@@ -106,11 +107,10 @@ impl StatsPanel {
                             let now = Instant::now();
                             let checkpoint = checkpoints.get(&id).copied();
                             row.previous = checkpoint.map(|(_, stats)| stats);
-                            if let Some(stats) = row.stats
-                                && checkpoint
-                                    .is_none_or(|(at, _)| now.duration_since(at) >= DELTA_INTERVAL)
+                            if checkpoint
+                                .is_none_or(|(at, _)| now.duration_since(at) >= DELTA_INTERVAL)
                             {
-                                checkpoints.insert(id, (now, stats));
+                                checkpoints.insert(id, (now, row.stats));
                             }
                             row
                         })
@@ -127,7 +127,7 @@ impl StatsPanel {
 
 struct StatsRow {
     label: String,
-    stats: Option<TransportStats>,
+    stats: TransportStats,
     previous: Option<TransportStats>,
     streams: Vec<StreamRecord>,
 }
@@ -198,12 +198,7 @@ fn render_streams(streams: &[StreamRecord]) -> Vec<String> {
 }
 
 fn render_row(row: &StatsRow) -> String {
-    let Some(stats) = row.stats else {
-        return format!(
-            "{:<LABEL_WIDTH$}  connecting to the relay",
-            truncate(&row.label, LABEL_WIDTH)
-        );
-    };
+    let stats = row.stats;
     let previous = row.previous.unwrap_or(stats);
     format!(
         "{:<LABEL_WIDTH$}  {:>5.1}ms  {:>5}K  {:>8}  {:>4}  {:>7}  {:>14}  {:>12}  {:>15}",
@@ -246,6 +241,7 @@ fn truncate(label: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestRelay;
 
     fn stats(lost_packets: u64, sent_stream_data_blocked: u64) -> TransportStats {
         TransportStats {
@@ -266,7 +262,7 @@ mod tests {
         // Arrange
         let row = StatsRow {
             label: "srt 10.0.0.1:5000 live/test".to_string(),
-            stats: Some(stats(5, 3)),
+            stats: stats(5, 3),
             previous: Some(stats(2, 3)),
             streams: Vec::new(),
         };
@@ -279,20 +275,6 @@ mod tests {
         assert!(line.contains(" 2048K"), "{line}");
         assert!(line.contains("5(+3)"), "{line}");
         assert!(line.contains("  3  "), "{line}");
-    }
-
-    #[test]
-    fn row_without_a_session_says_it_is_connecting() {
-        // Arrange
-        let row = StatsRow {
-            label: "rtmp 10.0.0.2:1935".to_string(),
-            stats: None,
-            previous: None,
-            streams: Vec::new(),
-        };
-
-        // Act / Assert
-        assert!(render_row(&row).ends_with("connecting to the relay"));
     }
 
     #[test]
@@ -336,13 +318,13 @@ mod tests {
         let rows = vec![
             StatsRow {
                 label: "a".to_string(),
-                stats: Some(stats(0, 0)),
+                stats: stats(0, 0),
                 previous: None,
                 streams: Vec::new(),
             },
             StatsRow {
                 label: "b".to_string(),
-                stats: None,
+                stats: stats(0, 0),
                 previous: None,
                 streams: Vec::new(),
             },
@@ -355,12 +337,14 @@ mod tests {
         assert_eq!(table.lines().count(), 6);
     }
 
-    #[test]
-    fn dropping_the_registration_removes_the_connection() {
+    #[tokio::test]
+    async fn dropping_the_registration_removes_the_connection() {
         // Arrange
+        let relay = TestRelay::spawn("stats-registration").target();
+        let session = relay.connect(None).await.unwrap();
+        let broadcast = Broadcast::new(&session.session, vec!["live".to_string()]);
         let registry = ConnectionRegistry::default();
-        let connection = RelayConnection::new(None);
-        let registration = registry.register("a".to_string(), &connection);
+        let registration = registry.register("a".to_string(), &broadcast);
 
         // Act
         let while_registered = registry.snapshot().len();

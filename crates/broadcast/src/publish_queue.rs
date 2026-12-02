@@ -8,7 +8,7 @@ use tokio::sync::{
     oneshot,
 };
 
-use crate::relay_connection::RelayConnection;
+use crate::broadcast::Broadcast;
 
 /// 30 fps video with 48 kHz AAC audio (1024 samples per frame) is about 77
 /// samples per second.
@@ -51,7 +51,8 @@ pub enum PushOutcome {
 /// start. A source that sets `SourceTracks::keyframe_requests` is asked for a
 /// keyframe when the dropping starts and again each time a keyframe is dropped.
 pub(crate) struct PublishQueue {
-    connection: RelayConnection,
+    /// Only for the transport statistics the logs carry.
+    broadcast: Broadcast,
     keyframe_requests: Option<Arc<Notify>>,
     event_sender: mpsc::Sender<Queued>,
     failure_receiver: oneshot::Receiver<anyhow::Error>,
@@ -89,14 +90,14 @@ impl DroppedSamples {
 
 impl PublishQueue {
     pub(crate) fn open(
-        connection: RelayConnection,
+        broadcast: Broadcast,
         keyframe_requests: Option<Arc<Notify>>,
     ) -> (Self, QueueConsumer) {
         let (event_sender, event_receiver) = mpsc::channel(CAPACITY);
         let (failure_sender, failure_receiver) = oneshot::channel();
         (
             Self {
-                connection,
+                broadcast,
                 keyframe_requests,
                 event_sender,
                 failure_receiver,
@@ -186,7 +187,7 @@ impl PublishQueue {
             tracing::warn!(
                 queued,
                 capacity = CAPACITY,
-                transport = ?self.connection.transport_stats(),
+                transport = ?self.broadcast.transport_stats(),
                 "publish queue backlog: the relay is not keeping up, media is delivered late"
             );
         } else if self.backlog_reported && queued <= BACKLOG_CLEARED_DEPTH {
@@ -204,7 +205,7 @@ impl PublishQueue {
         if !self.awaiting_keyframe {
             tracing::warn!(
                 capacity = CAPACITY,
-                transport = ?self.connection.transport_stats(),
+                transport = ?self.broadcast.transport_stats(),
                 "publish queue full: the relay is not keeping up, dropping media until a keyframe fits"
             );
         }
@@ -213,7 +214,7 @@ impl PublishQueue {
             tracing::warn!(
                 dropped_video = self.dropped.video,
                 dropped_audio = self.dropped.audio,
-                transport = ?self.connection.transport_stats(),
+                transport = ?self.broadcast.transport_stats(),
                 "still dropping media: the publish queue is full"
             );
         }
@@ -223,7 +224,7 @@ impl PublishQueue {
         tracing::warn!(
             dropped_video = self.dropped.video,
             dropped_audio = self.dropped.audio,
-            transport = ?self.connection.transport_stats(),
+            transport = ?self.broadcast.transport_stats(),
             "publishing resumed at a keyframe"
         );
         self.awaiting_keyframe = false;
@@ -248,6 +249,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::unwatched_broadcast;
 
     const SAMPLE_SLOTS: usize = CAPACITY - CONFIG_HEADROOM;
 
@@ -279,15 +281,23 @@ mod tests {
         MediaEvent::AudioConfig(AudioConfig::Aac(AudioSpecificConfig::new(2, 48_000, 1)))
     }
 
-    fn stalled_queue() -> (PublishQueue, QueueConsumer) {
-        stalled_queue_requesting_keyframes(None)
-    }
-
-    fn stalled_queue_requesting_keyframes(
+    /// `name` keeps the relay's certificate apart from other tests'.
+    async fn open_queue(
+        name: &str,
         keyframe_requests: Option<Arc<Notify>>,
     ) -> (PublishQueue, QueueConsumer) {
-        let (mut queue, consumer) =
-            PublishQueue::open(RelayConnection::new(None), keyframe_requests);
+        PublishQueue::open(unwatched_broadcast(name, &["ns"]).await, keyframe_requests)
+    }
+
+    async fn stalled_queue(name: &str) -> (PublishQueue, QueueConsumer) {
+        stalled_queue_requesting_keyframes(name, None).await
+    }
+
+    async fn stalled_queue_requesting_keyframes(
+        name: &str,
+        keyframe_requests: Option<Arc<Notify>>,
+    ) -> (PublishQueue, QueueConsumer) {
+        let (mut queue, consumer) = open_queue(name, keyframe_requests).await;
         for _ in 0..SAMPLE_SLOTS {
             queue.push(video(false)).unwrap();
         }
@@ -317,7 +327,8 @@ mod tests {
     #[tokio::test]
     async fn a_removal_is_taken_after_the_events_queued_before_it() {
         // Arrange
-        let (mut queue, mut consumer) = PublishQueue::open(RelayConnection::new(None), None);
+        let (mut queue, mut consumer) =
+            open_queue("a-removal-is-taken-after-the-events-queu", None).await;
         queue.push(audio_config()).unwrap();
 
         // Act
@@ -341,10 +352,11 @@ mod tests {
         removal.await.unwrap().unwrap();
     }
 
-    #[test]
-    fn reports_a_backlog_once_it_reaches_the_warn_depth() {
+    #[tokio::test]
+    async fn reports_a_backlog_once_it_reaches_the_warn_depth() {
         // Arrange
-        let (mut queue, _consumer) = PublishQueue::open(RelayConnection::new(None), None);
+        let (mut queue, _consumer) =
+            open_queue("reports-a-backlog-once-it-reaches-the-wa", None).await;
         for _ in 0..BACKLOG_WARN_DEPTH {
             queue.push(audio()).unwrap();
         }
@@ -357,10 +369,11 @@ mod tests {
         assert!(queue.backlog_reported);
     }
 
-    #[test]
-    fn clears_the_backlog_report_only_after_the_queue_drains_below_half_the_warn_depth() {
+    #[tokio::test]
+    async fn clears_the_backlog_report_only_after_the_queue_drains_below_half_the_warn_depth() {
         // Arrange
-        let (mut queue, mut consumer) = PublishQueue::open(RelayConnection::new(None), None);
+        let (mut queue, mut consumer) =
+            open_queue("clears-the-backlog-report-only-after-the", None).await;
         for _ in 0..=BACKLOG_WARN_DEPTH {
             queue.push(audio()).unwrap();
         }
@@ -377,10 +390,11 @@ mod tests {
         assert!(!queue.backlog_reported);
     }
 
-    #[test]
-    fn reports_media_the_queue_takes_as_queued() {
+    #[tokio::test]
+    async fn reports_media_the_queue_takes_as_queued() {
         // Arrange
-        let (mut queue, mut consumer) = PublishQueue::open(RelayConnection::new(None), None);
+        let (mut queue, mut consumer) =
+            open_queue("reports-media-the-queue-takes-as-queued", None).await;
 
         // Act
         let outcomes =
@@ -391,10 +405,11 @@ mod tests {
         assert_eq!(queued(&mut consumer).len(), 3);
     }
 
-    #[test]
-    fn drops_samples_instead_of_waiting_while_the_queue_is_full() {
+    #[tokio::test]
+    async fn drops_samples_instead_of_waiting_while_the_queue_is_full() {
         // Arrange
-        let (mut queue, mut consumer) = stalled_queue();
+        let (mut queue, mut consumer) =
+            stalled_queue("drops-samples-instead-of-waiting-while-t").await;
 
         // Act
         let delta = queue.push(video(false)).unwrap();
@@ -413,10 +428,11 @@ mod tests {
         assert_eq!(queued(&mut consumer).len(), SAMPLE_SLOTS);
     }
 
-    #[test]
-    fn keeps_dropping_video_until_a_keyframe_after_a_drop() {
+    #[tokio::test]
+    async fn keeps_dropping_video_until_a_keyframe_after_a_drop() {
         // Arrange
-        let (mut queue, mut consumer) = stalled_queue();
+        let (mut queue, mut consumer) =
+            stalled_queue("keeps-dropping-video-until-a-keyframe-af").await;
         queue.push(video(false)).unwrap();
         free_slots(&mut consumer, 4);
 
@@ -443,7 +459,11 @@ mod tests {
     async fn asks_the_source_for_a_keyframe_once_when_it_starts_dropping_video() {
         // Arrange
         let requested = Arc::new(Notify::new());
-        let (mut queue, _consumer) = stalled_queue_requesting_keyframes(Some(requested.clone()));
+        let (mut queue, _consumer) = stalled_queue_requesting_keyframes(
+            "asks-the-source-for-a-keyframe-once-when",
+            Some(requested.clone()),
+        )
+        .await;
 
         // Act
         queue.push(video(false)).unwrap();
@@ -460,7 +480,11 @@ mod tests {
     async fn asks_again_when_the_requested_keyframe_is_dropped_too() {
         // Arrange
         let requested = Arc::new(Notify::new());
-        let (mut queue, _consumer) = stalled_queue_requesting_keyframes(Some(requested.clone()));
+        let (mut queue, _consumer) = stalled_queue_requesting_keyframes(
+            "asks-again-when-the-requested-keyframe-i",
+            Some(requested.clone()),
+        )
+        .await;
         queue.push(audio()).unwrap();
         assert!(keyframe_requested(&requested).await);
 
@@ -471,10 +495,11 @@ mod tests {
         assert!(keyframe_requested(&requested).await);
     }
 
-    #[test]
-    fn lets_audio_through_as_soon_as_there_is_room_while_video_waits_for_a_keyframe() {
+    #[tokio::test]
+    async fn lets_audio_through_as_soon_as_there_is_room_while_video_waits_for_a_keyframe() {
         // Arrange
-        let (mut queue, mut consumer) = stalled_queue();
+        let (mut queue, mut consumer) =
+            stalled_queue("lets-audio-through-as-soon-as-there-is-r").await;
         queue.push(audio()).unwrap();
         free_slots(&mut consumer, 4);
 
@@ -488,11 +513,13 @@ mod tests {
         assert_eq!(events[events.len() - 1], audio());
     }
 
-    #[test]
-    fn queues_the_stream_set_only_while_there_is_room_for_samples() {
+    #[tokio::test]
+    async fn queues_the_stream_set_only_while_there_is_room_for_samples() {
         // Arrange
-        let (mut open, mut open_consumer) = PublishQueue::open(RelayConnection::new(None), None);
-        let (mut stalled, mut stalled_consumer) = stalled_queue();
+        let (mut open, mut open_consumer) =
+            open_queue("queues-the-stream-set-only-while-there-i", None).await;
+        let (mut stalled, mut stalled_consumer) =
+            stalled_queue("queues-the-stream-set-stalled").await;
 
         // Act
         let open_outcome = open.push(streams()).unwrap();
@@ -505,10 +532,11 @@ mod tests {
         assert_eq!(queued(&mut stalled_consumer).len(), SAMPLE_SLOTS);
     }
 
-    #[test]
-    fn reserves_headroom_for_codec_configurations() {
+    #[tokio::test]
+    async fn reserves_headroom_for_codec_configurations() {
         // Arrange
-        let (mut queue, mut consumer) = stalled_queue();
+        let (mut queue, mut consumer) =
+            stalled_queue("reserves-headroom-for-codec-configuratio").await;
 
         // Act
         queue.push(audio_config()).unwrap();
@@ -520,10 +548,11 @@ mod tests {
         assert_eq!(events[events.len() - 1], audio_config());
     }
 
-    #[test]
-    fn fails_when_even_the_configuration_headroom_is_exhausted() {
+    #[tokio::test]
+    async fn fails_when_even_the_configuration_headroom_is_exhausted() {
         // Arrange
-        let (mut queue, _consumer) = stalled_queue();
+        let (mut queue, _consumer) =
+            stalled_queue("fails-when-even-the-configuration-headro").await;
         for _ in 0..CONFIG_HEADROOM {
             queue.push(audio_config()).unwrap();
         }
@@ -536,10 +565,10 @@ mod tests {
         assert!(err.to_string().contains("publish queue full"), "{err:#}");
     }
 
-    #[test]
-    fn reports_why_publishing_stopped() {
+    #[tokio::test]
+    async fn reports_why_publishing_stopped() {
         // Arrange
-        let (mut queue, consumer) = PublishQueue::open(RelayConnection::new(None), None);
+        let (mut queue, consumer) = open_queue("reports-why-publishing-stopped", None).await;
         let QueueConsumer {
             event_receiver,
             failure_sender,

@@ -11,10 +11,9 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, RefreshToken, RequestErrorCode, Session,
-    SessionEvent, TokenKeeper, TransportStats,
-    client::{self, EventHandler},
-    executor::{self, AbortOnDrop, JoinHandle},
+    RequestErrorCode, Session, SessionEvent, TransportStats,
+    client::{self, EventHandler, HandlerId},
+    executor,
     publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
     subscribe::SubscribeHandler,
 };
@@ -32,30 +31,6 @@ use catalog_track::CatalogTrack;
 /// forwards for a range it never cached can still be answered here.
 const FETCH_CACHE_RETENTION: Duration = Duration::from_secs(60);
 
-#[cfg(not(target_arch = "wasm32"))]
-type RelayTransport = moqt::NATIVE;
-#[cfg(target_arch = "wasm32")]
-type RelayTransport = moqt::BROWSER;
-
-#[derive(Debug, Clone)]
-pub struct MoqtTarget {
-    pub url: String,
-    pub auth_token: Option<String>,
-    /// Refreshes `auth_token` before it expires once the session is open; see
-    /// `moqt::TokenKeeper`. The relay closes a session whose token expired.
-    pub refresh_token: Option<RefreshToken>,
-    pub verify_certificate: bool,
-}
-
-/// Connects on first use, or publishes on a session it is given; without
-/// either nothing is ever sent.
-#[derive(Clone)]
-pub struct RelayConnection {
-    target: Option<MoqtTarget>,
-    connected: Arc<Mutex<Option<Arc<ConnectedRelay>>>>,
-    ledger: StreamLedger,
-}
-
 type TrackKey = (String, String);
 
 #[derive(Default)]
@@ -70,8 +45,8 @@ struct RelayState {
     declared_tracks: HashMap<String, HashSet<String>>,
     /// Per namespace path, the tracks PUBLISH has been sent for. The origin
     /// keeps them after `remove_track`, so `serve_subscribe` rejects a
-    /// SUBSCRIBE for one that is not subscribable; the owner would hand it to
-    /// the origin.
+    /// SUBSCRIBE for one that is not subscribable, which the origin would
+    /// serve.
     published_tracks: HashMap<String, HashSet<String>>,
     /// Whether a SUBSCRIBE in the namespace has been accepted. Dropped on
     /// disconnect, which ends every wait for one.
@@ -133,8 +108,11 @@ impl RelayState {
     }
 }
 
+/// What a `Broadcast` publishes on its client session: the requests it
+/// answers there through its handler, and the catalog it keeps fresh.
 pub(crate) struct ConnectedRelay {
-    owned: Option<OwnedSession>,
+    client: Arc<client::Session>,
+    handler: HandlerId,
     session: Arc<Session>,
     origin: OriginalPublisher,
     state: Arc<Mutex<RelayState>>,
@@ -144,183 +122,40 @@ pub(crate) struct ConnectedRelay {
     catalog: Arc<CatalogTrack>,
     _catalog_refresh: CatalogRefreshTask,
     ledger: StreamLedger,
-    events: RelayEvents,
-    /// Set on a session this relay opened with `MoqtTarget::refresh_token`.
-    _token_keeper: Option<TokenKeeper>,
 }
 
-struct OwnedSession {
-    _event_task: AbortOnDrop,
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl EventHandler for RelayConnection {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        RelayConnection::handle(self, event).await
-    }
-}
-
-#[derive(Clone)]
+/// Answers the requests for the tracks of a `ConnectedRelay` before the
+/// session's `OriginalPublisher` does.
 struct RelayEvents {
     origin: OriginalPublisher,
     state: Arc<Mutex<RelayState>>,
     ledger: StreamLedger,
 }
 
-impl RelayConnection {
-    // The browser session is !Send, but wasm32 runs on one thread; natively
-    // the Arc is shared across tokio worker threads.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn new(target: Option<MoqtTarget>) -> Self {
-        Self {
-            target,
-            connected: Arc::new(Mutex::new(None)),
-            ledger: StreamLedger::default(),
-        }
-    }
-
-    /// Publishes on `session`, whose owner keeps reading its events and passes
-    /// each to `handle` first. The broadcasts write into `origin`, which the
-    /// owner may share with tracks of its own. `close` leaves the session open.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn with_session(session: Arc<Session>, origin: OriginalPublisher) -> Self {
-        let ledger = StreamLedger::default();
-        let relay = ConnectedRelay::new(false, session, origin, ledger.clone());
-        Self {
-            target: None,
-            connected: Arc::new(Mutex::new(Some(Arc::new(relay)))),
-            ledger,
-        }
-    }
-
-    /// `with_session` on `session`'s connection and `OriginalPublisher`. Add it to
-    /// `session` with `add_handler` before a broadcast on it announces, so it
-    /// takes the broadcasts' requests before the `OriginalPublisher` does.
-    pub fn with_client_session(session: &client::Session) -> Self {
-        Self::with_session(
-            session.moqt_session().clone(),
-            session.original_publisher().clone(),
-        )
-    }
-
-    /// Answers SUBSCRIBE, UNSUBSCRIBE, FETCH, FETCH_CANCEL and TRACK_STATUS
-    /// for the broadcasts on a session given to `with_session`, and returns
-    /// every other event. That includes a SUBSCRIBE in a namespace no
-    /// broadcast here publishes, a SUBSCRIBE for a track no broadcast here
-    /// has published (the owner may publish it with the `origin` given to
-    /// `with_session`), and an UNSUBSCRIBE that this `origin` does not know.
-    /// `Disconnected` and `ProtocolViolation` are returned too, after they
-    /// ended the broadcasts' sends.
-    pub async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        let connected = self.connected.lock().await.clone();
-        match connected {
-            Some(relay) => relay.events.handle(event).await,
-            None => Some(event),
-        }
-    }
-
-    pub fn streams(&self) -> Vec<StreamRecord> {
-        self.ledger.snapshot()
-    }
-
-    /// Returns once the CONNECTION_CLOSE has been sent; exiting before that
-    /// leaves the relay to end the session only after its idle timeout.
-    pub async fn close(&self) {
-        let connected = self.connected.lock().await.clone();
-        if let Some(connected) = connected
-            && connected.owned.is_some()
-        {
-            connected.session.close().await;
-        }
-    }
-
-    /// `None` until the relay session exists; the lock is also held for the
-    /// whole connect, so a caller during it sees `None` as well.
-    pub fn transport_stats(&self) -> Option<TransportStats> {
-        let connected = self.connected.try_lock().ok()?.clone()?;
-        Some(connected.session.transport_stats())
-    }
-
-    /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`; never
-    /// connects.
-    pub(crate) async fn withdraw_publishes(&self, namespace: &[String], track_names: &[String]) {
-        let Some(relay) = self.connected.lock().await.clone() else {
-            return;
-        };
-        let namespace_path = namespace.join("/");
-        for track_name in track_names {
-            relay
-                .origin
-                .withdraw_publish(&namespace_path, track_name)
-                .await;
-        }
-    }
-
-    /// The relay session to send on, connected on first use; it follows the
-    /// relay's GOAWAY (`ClientConfig::follow_go_away`).
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(crate) async fn connected(&self) -> Result<Option<Arc<ConnectedRelay>>> {
-        let mut connected = self.connected.lock().await;
-        if let Some(relay) = connected.as_ref() {
-            return Ok(Some(relay.clone()));
-        }
-        let Some(target) = &self.target else {
-            return Ok(None);
-        };
-        let relay = Arc::new(ConnectedRelay::connect(target, self.ledger.clone()).await?);
-        *connected = Some(relay.clone());
-        Ok(Some(relay))
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl EventHandler for RelayEvents {
+    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
+        RelayEvents::handle(self, event).await
     }
 }
 
 impl ConnectedRelay {
+    /// Adds its handler to `client`, after the handlers added before, and
+    /// writes into `client`'s `OriginalPublisher`. Natively, call inside a
+    /// tokio runtime: it spawns the catalog refresh.
+    // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    async fn connect(target: &MoqtTarget, ledger: StreamLedger) -> Result<Self> {
-        let endpoint = Endpoint::<RelayTransport>::create_client(&ClientConfig {
-            certificate_verification: CertificateVerification::native_roots_or_disabled(
-                target.verify_certificate,
-            ),
-            authorization_token: target.auth_token.clone().map(Into::into),
-            ..ClientConfig::default()
-        })?;
-        let connecting = endpoint
-            .connect(&target.url)
-            .await
-            .context("connect moqt transport")?;
-        let session = Arc::new(connecting.await.context("establish moqt session")?);
-        let token_keeper = match target.refresh_token.clone() {
-            Some(refresh) => match TokenKeeper::run(session.clone(), refresh) {
-                Ok(keeper) => Some(keeper),
-                Err(error) => {
-                    session.close().await;
-                    return Err(error.context("refresh the authorization token"));
-                }
-            },
-            None => None,
-        };
-        Ok(Self {
-            _token_keeper: token_keeper,
-            ..Self::new(true, session, OriginalPublisher::default(), ledger)
-        })
-    }
-
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    fn new(
-        owns_session: bool,
-        session: Arc<Session>,
-        origin: OriginalPublisher,
-        ledger: StreamLedger,
-    ) -> Self {
+    pub(crate) fn new(client: &Arc<client::Session>) -> Self {
+        let session = client.moqt_session().clone();
+        let origin = client.original_publisher().clone();
+        let ledger = StreamLedger::default();
         let state = Arc::new(Mutex::new(RelayState::default()));
-        let events = RelayEvents {
+        let handler = client.add_handler(Arc::new(RelayEvents {
             origin: origin.clone(),
             state: state.clone(),
             ledger: ledger.clone(),
-        };
-        let owned = owns_session.then(|| OwnedSession {
-            _event_task: Self::spawn_event_loop(session.clone(), events.clone()).abort_on_drop(),
-        });
+        }));
         let catalog = Arc::new(CatalogTrack::new(
             session.clone(),
             origin.clone(),
@@ -328,7 +163,8 @@ impl ConnectedRelay {
             ledger.clone(),
         ));
         Self {
-            owned,
+            client: client.clone(),
+            handler,
             session,
             origin,
             state,
@@ -336,70 +172,35 @@ impl ConnectedRelay {
             _catalog_refresh: CatalogRefreshTask::run(catalog.clone()),
             catalog,
             ledger,
-            events,
-            _token_keeper: None,
         }
     }
 
-    fn spawn_event_loop(session: Arc<Session>, events: RelayEvents) -> JoinHandle {
-        executor::spawn("broadcast-relay-events", async move {
-            loop {
-                let event = match session.receive_event().await {
-                    Ok(event) => event,
-                    Err(err) => {
-                        tracing::warn!(?err, "MoQT event loop ended");
-                        events.state.lock().await.disconnect();
-                        break;
-                    }
-                };
-                let Some(event) = events.handle(event).await else {
-                    continue;
-                };
-                match event {
-                    SessionEvent::PublishNamespace(handler) => {
-                        if let Err(err) = handler.ok().await {
-                            tracing::warn!(track_namespace = %handler.track_namespace, ?err, "failed to ack PUBLISH_NAMESPACE");
-                        }
-                    }
-                    SessionEvent::PublishNamespaceDone(handler) => {
-                        tracing::info!(track_namespace = %handler.track_namespace, "PUBLISH_NAMESPACE_DONE received");
-                    }
-                    SessionEvent::SubscribeNameSpace(handler) => {
-                        if let Err(err) = handler.ok().await {
-                            tracing::warn!(track_namespace_prefix = %handler.track_namespace_prefix, ?err, "failed to ack SUBSCRIBE_NAMESPACE");
-                        }
-                    }
-                    SessionEvent::UnsubscribeNamespace(handler) => {
-                        tracing::info!(track_namespace_prefix = %handler.track_namespace_prefix, "UNSUBSCRIBE_NAMESPACE received");
-                    }
-                    SessionEvent::Disconnected() | SessionEvent::ProtocolViolation() => break,
-                    SessionEvent::Subscribe(handler) => {
-                        let reason = format!(
-                            "{}/{} is not published here",
-                            handler.track_namespace, handler.track_name
-                        );
-                        if let Err(err) = handler
-                            .error(RequestErrorCode::TrackDoesNotExist, reason)
-                            .await
-                        {
-                            tracing::warn!(?err, "failed to reject SUBSCRIBE");
-                        }
-                    }
-                    SessionEvent::Unsubscribe(handler) => {
-                        tracing::warn!(
-                            request_id = handler.subscribe_id(),
-                            "UNSUBSCRIBE for unknown request"
-                        );
-                    }
-                    SessionEvent::Publish(handler) => {
-                        tracing::warn!(track_namespace = %handler.track_namespace, track_name = %handler.track_name, "unexpected PUBLISH received");
-                    }
-                    event => {
-                        tracing::debug!(?event, "unhandled control message");
-                    }
-                }
-            }
-        })
+    pub(crate) fn client(&self) -> &Arc<client::Session> {
+        &self.client
+    }
+
+    pub(crate) fn streams(&self) -> Vec<StreamRecord> {
+        self.ledger.snapshot()
+    }
+
+    pub(crate) fn transport_stats(&self) -> TransportStats {
+        self.session.transport_stats()
+    }
+
+    /// Stops answering for the tracks: later requests for them reach the
+    /// session's `OriginalPublisher`. Does nothing the second time.
+    pub(crate) fn stop_answering(&self) {
+        self.client.remove_handler(self.handler);
+    }
+
+    /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
+    pub(crate) async fn withdraw_publishes(&self, namespace: &[String], track_names: &[String]) {
+        let namespace_path = namespace.join("/");
+        for track_name in track_names {
+            self.origin
+                .withdraw_publish(&namespace_path, track_name)
+                .await;
+        }
     }
 
     pub(crate) async fn announce(&self, namespace: &[String]) -> Result<()> {
@@ -707,6 +508,12 @@ impl RelayEvents {
     }
 }
 
+impl Drop for ConnectedRelay {
+    fn drop(&mut self) {
+        self.stop_answering();
+    }
+}
+
 fn catalog_track_names(
     namespace_path: &str,
     metadata: &CatalogMetadata,
@@ -741,10 +548,10 @@ async fn ensure_origin_track(origin: &OriginalPublisher, key: &TrackKey) {
 mod tests {
     use bytes::Bytes;
     use moqt::{
-        AuthorizationToken, ClientConfig, NATIVE, Subscription,
+        Subscription,
         fetch::{Fetch, FetchOption},
         object::Location,
-        publish::GroupBoundary,
+        publish::{GroupBoundary, PublishOption},
     };
     use std::collections::BTreeSet;
 
@@ -755,7 +562,7 @@ mod tests {
     use mediapack::{AudioConfig, VideoConfig, vp8::Vp8Config};
 
     use crate::broadcast::{AudioTrackInfo, Broadcast, VIDEO_TRACK_NAME, VideoTrackInfo};
-    use crate::test_support::{FakeRelay, TEST_TIMEOUT, expiring_token, token};
+    use crate::test_support::{FakeRelay, TEST_TIMEOUT};
 
     fn video_track_info() -> VideoTrackInfo {
         VideoTrackInfo {
@@ -784,18 +591,17 @@ mod tests {
         OutgoingObject::plain(GroupBoundary::Within, Bytes::from_static(b"delta"))
     }
 
-    fn live_cam(connection: RelayConnection) -> Broadcast {
-        Broadcast::new(connection, vec!["live".to_string(), "cam".to_string()])
+    async fn live_cam(relay: &FakeRelay) -> Broadcast {
+        relay.broadcast(&["live", "cam"]).await
     }
 
-    async fn connected_broadcast(relay: &FakeRelay) -> (RelayConnection, Broadcast) {
-        let connection = relay.connection();
-        let broadcast = live_cam(connection.clone());
+    async fn connected_broadcast(relay: &FakeRelay) -> Broadcast {
+        let broadcast = live_cam(relay).await;
         broadcast
             .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
             .await
             .unwrap();
-        (connection, broadcast)
+        broadcast
     }
 
     /// The sleep gives the relay's answer to the PUBLISH time to arrive.
@@ -810,7 +616,7 @@ mod tests {
     async fn a_track_published_on_demand_asks_for_forward_state_0_and_its_catalog_for_1() {
         // Arrange
         let mut relay = FakeRelay::spawn("on-demand");
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
 
         // Act
@@ -845,7 +651,7 @@ mod tests {
     async fn a_subscribe_for_the_cmaf_sibling_of_an_encoded_video_reports_its_demand() {
         // Arrange
         let mut relay = FakeRelay::spawn("cmaf-demand");
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
         broadcast
             .prepare_encoded_video(VIDEO_TRACK_NAME, true, None, Some(&demand_sender))
@@ -881,7 +687,7 @@ mod tests {
         // Arrange: the broadcast announces and publishes its catalog on relay A
         let mut relay_a = FakeRelay::spawn("goaway-a");
         let mut relay_b = FakeRelay::spawn("goaway-b");
-        let broadcast = live_cam(relay_a.connection());
+        let broadcast = live_cam(&relay_a).await;
         broadcast
             .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
             .await
@@ -943,7 +749,7 @@ mod tests {
         // Arrange: the broadcast has sent its catalog to relay A and sends no media
         let mut relay_a = FakeRelay::spawn("goaway-catalog-a");
         let mut relay_b = FakeRelay::spawn("goaway-catalog-b");
-        let (_connection, _broadcast) = connected_broadcast(&relay_a).await;
+        let _broadcast = connected_broadcast(&relay_a).await;
         let session_a = relay_a.session().await;
 
         // Act
@@ -969,7 +775,7 @@ mod tests {
         // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-unsubscribed-a");
         let mut relay_b = FakeRelay::spawn("goaway-unsubscribed-b");
-        let (_connection, broadcast) = connected_broadcast(&relay_a).await;
+        let broadcast = connected_broadcast(&relay_a).await;
         relay_a.received_catalogs().await;
         let session_a = relay_a.session().await;
         relay_a.unsubscribe_published(&session_a).await;
@@ -997,7 +803,7 @@ mod tests {
         // announce starts while the first awaits its answer
         let (accept_namespace, namespace_gate) = oneshot::channel();
         let mut relay = FakeRelay::spawn_gated("announce-once", Some(namespace_gate), None);
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         let first = tokio::spawn({
             let broadcast = broadcast.clone();
             async move { broadcast.announce().await }
@@ -1031,7 +837,7 @@ mod tests {
         let (accept_namespace, namespace_gate) = oneshot::channel();
         let mut relay =
             FakeRelay::spawn_gated("namespace-before-publish", Some(namespace_gate), None);
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         let catalog_update = tokio::spawn(async move {
             broadcast
                 .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
@@ -1060,7 +866,7 @@ mod tests {
     async fn a_group_sent_whole_reaches_the_relay_with_its_stream_finished() {
         // Arrange
         let mut relay = FakeRelay::spawn("send-group");
-        let (connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         wait_until_moved(&mut relay).await;
 
         // Act
@@ -1076,7 +882,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&object.payload[..], b"state");
-        let streams = connection.streams();
+        let streams = broadcast.streams();
         let video = streams
             .iter()
             .find(|record| record.track_name == VIDEO_TRACK_NAME)
@@ -1089,7 +895,7 @@ mod tests {
     async fn go_away_with_an_unreachable_relay_keeps_the_current_session() {
         // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-unreachable");
-        let broadcast = Broadcast::new(relay_a.connection(), vec!["live".to_string()]);
+        let broadcast = relay_a.broadcast(&["live"]).await;
         broadcast.announce().await.unwrap();
         let session_a = relay_a.session().await;
 
@@ -1110,15 +916,6 @@ mod tests {
                 .await
                 .is_err()
         );
-    }
-
-    #[test]
-    fn transport_stats_is_none_before_the_relay_session_exists() {
-        // Arrange
-        let connection = RelayConnection::new(None);
-
-        // Act / Assert
-        assert_eq!(connection.transport_stats(), None);
     }
 
     #[test]
@@ -1204,59 +1001,40 @@ mod tests {
         );
     }
 
-    /// A broadcast on a session whose owner reads the events: every SUBSCRIBE
-    /// the connection returns is sent to `returned` as `namespace/track` and
-    /// rejected.
-    struct OwnedSessionBroadcast {
-        session: Arc<Session>,
-        connection: RelayConnection,
-        broadcast: Broadcast,
-        returned: mpsc::UnboundedReceiver<String>,
-        owner_loop: tokio::task::JoinHandle<()>,
+    /// Takes every SUBSCRIBE that reaches it, after the broadcast's handler,
+    /// sends it to `passed_on` as `namespace/track` and rejects it.
+    struct NextHandler {
+        passed_on: mpsc::UnboundedSender<String>,
     }
 
-    async fn owned_session_broadcast(relay: &FakeRelay) -> OwnedSessionBroadcast {
-        let endpoint = Endpoint::<NATIVE>::create_client(&ClientConfig {
-            certificate_verification: CertificateVerification::Disabled,
-            ..ClientConfig::default()
-        })
-        .unwrap();
-        let session = Arc::new(endpoint.connect(&relay.url).await.unwrap().await.unwrap());
-        let connection =
-            RelayConnection::with_session(session.clone(), OriginalPublisher::default());
-        let (returned_sender, returned) = mpsc::unbounded_channel();
-        let owner_loop = tokio::spawn({
-            let session = session.clone();
-            let connection = connection.clone();
-            async move {
-                while let Ok(event) = session.receive_event().await {
-                    if let Some(SessionEvent::Subscribe(handler)) = connection.handle(event).await {
-                        let _ = returned_sender.send(format!(
-                            "{}/{}",
-                            handler.track_namespace, handler.track_name
-                        ));
-                        let _ = handler
-                            .error(RequestErrorCode::TrackDoesNotExist, String::new())
-                            .await;
-                    }
-                }
-            }
-        });
-        let broadcast = Broadcast::new(
-            connection.clone(),
-            vec!["live".to_string(), "cam".to_string()],
-        );
-        broadcast
-            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
-            .await
-            .unwrap();
-        OwnedSessionBroadcast {
-            session,
-            connection,
-            broadcast,
-            returned,
-            owner_loop,
+    #[async_trait]
+    impl EventHandler for NextHandler {
+        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
+            let SessionEvent::Subscribe(handler) = event else {
+                return Some(event);
+            };
+            let _ = self.passed_on.send(format!(
+                "{}/{}",
+                handler.track_namespace, handler.track_name
+            ));
+            let _ = handler
+                .error(RequestErrorCode::TrackDoesNotExist, String::new())
+                .await;
+            None
         }
+    }
+
+    /// A broadcast that lists its video, with a handler after its own on the
+    /// session: what the broadcast passes on reaches `passed_on`.
+    async fn broadcast_with_next_handler(
+        relay: &FakeRelay,
+    ) -> (Broadcast, mpsc::UnboundedReceiver<String>) {
+        let broadcast = connected_broadcast(relay).await;
+        let (passed_on_sender, passed_on) = mpsc::unbounded_channel();
+        broadcast.session().add_handler(Arc::new(NextHandler {
+            passed_on: passed_on_sender,
+        }));
+        (broadcast, passed_on)
     }
 
     async fn relay_subscribe(relay_session: &Session, namespace: &str, track: &str) -> bool {
@@ -1276,50 +1054,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_broadcast_publishes_on_a_session_its_owner_reads_and_close_leaves_it_open() {
+    async fn a_subscribe_in_a_namespace_the_broadcast_does_not_publish_is_passed_on() {
         // Arrange
-        let mut relay = FakeRelay::spawn("shared-session");
-        let mut owned = owned_session_broadcast(&relay).await;
+        let mut relay = FakeRelay::spawn("other-namespace");
+        let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
 
         // Act
-        let catalogs = relay.received_catalogs().await;
-        let relay_session = relay.session().await;
         let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
         relay_subscribe(&relay_session, "other/ns", "track").await;
-        let returned = owned.returned.try_recv();
-        owned.connection.close().await;
-        let still_open =
-            tokio::time::timeout(Duration::from_millis(300), owned.session.closed()).await;
 
         // Assert
-        assert_eq!(
-            relay.received_requests()[..2],
-            [
-                "PUBLISH_NAMESPACE live/cam".to_string(),
-                format!("PUBLISH live/cam/{VIDEO_TRACK_NAME}"),
-            ]
-        );
-        assert!(!catalogs.is_empty(), "the catalog must arrive");
-        assert!(subscribed, "the SUBSCRIBE must be answered through handle");
-        assert_eq!(
-            returned.ok().as_deref(),
-            Some("other/ns/track"),
-            "a SUBSCRIBE in a namespace no broadcast publishes goes back to the owner"
-        );
-        assert!(
-            still_open.is_err(),
-            "close must leave the owner's session open"
-        );
-        owned.owner_loop.abort();
+        assert!(subscribed, "the broadcast answers its own SUBSCRIBE");
+        assert_eq!(passed_on.try_recv().ok().as_deref(), Some("other/ns/track"));
     }
 
     #[tokio::test]
-    async fn a_subscribe_for_a_track_the_broadcast_never_listed_goes_back_to_the_owner() {
+    async fn a_subscribe_for_a_track_the_broadcast_never_listed_is_passed_on() {
         // Arrange
         let mut relay = FakeRelay::spawn("unlisted-track");
-        let mut owned = owned_session_broadcast(&relay).await;
+        let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
-
         let relay_session = relay.session().await;
 
         // Act
@@ -1327,34 +1083,18 @@ mod tests {
 
         // Assert
         assert_eq!(
-            owned.returned.try_recv().ok().as_deref(),
+            passed_on.try_recv().ok().as_deref(),
             Some("live/cam/prompt")
         );
-        owned.owner_loop.abort();
     }
 
     #[tokio::test]
-    async fn a_connection_added_to_a_client_session_takes_its_broadcast_s_subscribe_before_the_origin()
-     {
+    async fn the_broadcast_takes_its_subscribes_before_the_origin_answers_the_session_s_tracks() {
         // Arrange
         let mut relay = FakeRelay::spawn("client-session");
-        let session = client::Session::connect(
-            &relay.url,
-            &ClientConfig {
-                certificate_verification: CertificateVerification::Disabled,
-                ..ClientConfig::default()
-            },
-        )
-        .await
-        .unwrap();
-        let connection = RelayConnection::with_client_session(&session);
-        session.add_handler(Arc::new(connection.clone()));
-        let broadcast = live_cam(connection);
+        let broadcast = connected_broadcast(&relay).await;
         broadcast
-            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
-            .await
-            .unwrap();
-        session
+            .session()
             .publish_track(
                 &["live", "cam"],
                 "prompt",
@@ -1370,8 +1110,8 @@ mod tests {
             relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
         let prompt_subscribed = relay_subscribe(&relay_session, "live/cam", "prompt").await;
 
-        // Assert: only the connection raises the broadcast's subscriber signal;
-        // the session's own track is answered by the OriginalPublisher
+        // Assert: only the broadcast raises its subscriber signal; the
+        // session's own track is answered by the OriginalPublisher
         assert!(catalog_subscribed);
         assert!(
             tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber())
@@ -1382,17 +1122,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_subscribe_for_a_removed_track_is_rejected_without_reaching_the_owner() {
+    async fn a_subscribe_for_a_removed_track_is_rejected_without_being_passed_on() {
         // Arrange
         let mut relay = FakeRelay::spawn("removed-track");
-        let mut owned = owned_session_broadcast(&relay).await;
+        let (broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
-        owned
-            .broadcast
-            .remove_track(VIDEO_TRACK_NAME)
-            .await
-            .unwrap();
-
+        broadcast.remove_track(VIDEO_TRACK_NAME).await.unwrap();
         let relay_session = relay.session().await;
 
         // Act
@@ -1400,8 +1135,82 @@ mod tests {
 
         // Assert
         assert!(!subscribed);
-        assert!(owned.returned.try_recv().is_err());
-        owned.owner_loop.abort();
+        assert!(passed_on.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn after_close_the_broadcast_s_subscribes_are_passed_on_and_the_session_stays_open() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-passes-on");
+        let (broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+
+        // Act
+        broadcast.close().await.unwrap();
+        relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        let still_open =
+            tokio::time::timeout(Duration::from_millis(300), relay_session.closed()).await;
+
+        // Assert
+        assert_eq!(
+            passed_on.try_recv().ok().as_deref(),
+            Some(format!("live/cam/{CATALOG_TRACK_NAME}").as_str())
+        );
+        assert!(still_open.is_err(), "close must leave the session open");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_clone_passes_the_broadcast_s_subscribes_on() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("drop-passes-on");
+        let (broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let session = broadcast.session().clone();
+        let relay_session = relay.session().await;
+
+        // Act
+        drop(broadcast);
+        relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+
+        // Assert
+        assert_eq!(
+            passed_on.try_recv().ok().as_deref(),
+            Some(format!("live/cam/{CATALOG_TRACK_NAME}").as_str())
+        );
+        drop(session);
+    }
+
+    #[tokio::test]
+    async fn a_publish_to_the_broadcast_s_session_is_refused_as_uninterested() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("publish-refused");
+        let _broadcast = connected_broadcast(&relay).await;
+        let relay_session = relay.session().await;
+
+        // Act
+        let published = tokio::time::timeout(
+            TEST_TIMEOUT,
+            relay_session.publisher().publish(
+                "live/cam".to_string(),
+                "prompt".to_string(),
+                PublishOption::default(),
+            ),
+        )
+        .await
+        .expect("the PUBLISH must be answered");
+
+        // Assert
+        assert!(
+            matches!(
+                published,
+                Err(moqt::RequestFailure::Rejected {
+                    code: RequestErrorCode::Uninterested,
+                    ..
+                })
+            ),
+            "{published:?}"
+        );
     }
 
     #[tokio::test]
@@ -1409,7 +1218,7 @@ mod tests {
         // Arrange: the relay no longer takes `video` from its PUBLISH, so it
         // forwards a viewer's SUBSCRIBE for it
         let mut relay = FakeRelay::spawn("resubscribe-published");
-        let (_connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
         relay.unsubscribe_published(&relay_session).await;
@@ -1432,7 +1241,7 @@ mod tests {
         // Arrange: the audio placeholder and the chat are listed only because of `video`, and
         // the rendition keeps the source's timeline
         let mut relay = FakeRelay::spawn("remove-track");
-        let (_connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         broadcast
             .update_video_catalog("video_480p", video_track_info())
             .await
@@ -1492,9 +1301,9 @@ mod tests {
     async fn end_catalog_ends_the_catalog_track_and_stops_resending_it() {
         // Arrange
         let mut relay = FakeRelay::spawn("end-catalog");
-        let (connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
-        let connected = connection.connected().await.unwrap().unwrap();
+        let connected = broadcast.relay().clone();
 
         // Act: end the catalog, then take what a refresh tick and a GOAWAY move would resend,
         // and send the namespace as a refresh that took it before the end
@@ -1524,7 +1333,7 @@ mod tests {
     async fn removing_the_default_audio_ends_it_without_a_placeholder_while_video_stays() {
         // Arrange
         let mut relay = FakeRelay::spawn("remove-default-audio");
-        let (_connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         broadcast
             .update_audio_catalog(
                 "audio",
@@ -1571,7 +1380,7 @@ mod tests {
         // waits until the relay reads the catalog track
         let (release_catalog, catalog_gate) = oneshot::channel();
         let mut relay = FakeRelay::spawn_gated("catalog-concurrent", None, Some(catalog_gate));
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         let large_video = VideoTrackInfo {
             label: "A".repeat(2 * 1024 * 1024),
             ..video_track_info()
@@ -1615,7 +1424,7 @@ mod tests {
         let mut relay_a = FakeRelay::spawn("goaway-slow-a");
         let (release_b, gate) = oneshot::channel();
         let mut relay_b = FakeRelay::spawn_gated("goaway-slow-b", Some(gate), None);
-        let (_connection, broadcast) = connected_broadcast(&relay_a).await;
+        let broadcast = connected_broadcast(&relay_a).await;
         broadcast
             .send_object(VIDEO_TRACK_NAME, keyframe_object(1))
             .await
@@ -1646,7 +1455,7 @@ mod tests {
         // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-both-a");
         let mut relay_b = FakeRelay::spawn("goaway-both-b");
-        let (_connection, broadcast) = connected_broadcast(&relay_a).await;
+        let broadcast = connected_broadcast(&relay_a).await;
         broadcast
             .send_object(VIDEO_TRACK_NAME, keyframe_object(1))
             .await
@@ -1720,7 +1529,7 @@ mod tests {
     async fn a_fetch_reaches_media_groups_older_than_the_newest() {
         // Arrange
         let mut relay = FakeRelay::spawn("fetch-media");
-        let (_connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         for object in [keyframe_object(1), delta_object(), keyframe_object(2)] {
             broadcast
                 .send_object(VIDEO_TRACK_NAME, object)
@@ -1749,81 +1558,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_relay_session_carries_the_target_s_authorization_token() {
-        // Arrange
-        let mut relay = FakeRelay::spawn("authorization-token");
-        let broadcast = live_cam(RelayConnection::new(Some(MoqtTarget {
-            url: relay.url.clone(),
-            auth_token: Some("secret".to_string()),
-            refresh_token: None,
-            verify_certificate: false,
-        })));
-
-        // Act
-        broadcast.announce().await.unwrap();
-        let tokens = tokio::time::timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
-            .await
-            .expect("the publisher must connect")
-            .unwrap();
-
-        // Assert
-        assert!(
-            tokens.iter().any(|token| matches!(
-                token,
-                AuthorizationToken::UseValue { token_value, .. }
-                    if token_value.as_ref() == b"secret"
-            )),
-            "{tokens:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_opened_session_refreshes_its_token_before_it_expires() {
-        // Arrange: a token refreshed halfway through its 2 s
-        let mut relay = FakeRelay::spawn("refresh-token");
-        let connection = RelayConnection::new(Some(MoqtTarget {
-            url: relay.url.clone(),
-            auth_token: Some(expiring_token(
-                "first",
-                executor::system_time().as_secs() + 2,
-            )),
-            refresh_token: Some(RefreshToken::new(|_| async { Ok(token("renewed")) })),
-            verify_certificate: false,
-        }));
-        let broadcast = live_cam(connection);
-
-        // Act
-        broadcast.announce().await.unwrap();
-
-        // Assert
-        relay
-            .wait_for_request("TRACK_STATUS app/update_auth_token renewed")
-            .await;
-    }
-
-    #[tokio::test]
-    async fn a_session_whose_token_cannot_be_refreshed_is_not_opened() {
-        // Arrange
-        let relay = FakeRelay::spawn("refresh-opaque-token");
-        let connection = RelayConnection::new(Some(MoqtTarget {
-            url: relay.url.clone(),
-            auth_token: Some("opaque".to_string()),
-            refresh_token: Some(RefreshToken::new(|_| async { Ok(token("renewed")) })),
-            verify_certificate: false,
-        }));
-
-        // Act
-        let announced = live_cam(connection).announce().await;
-
-        // Assert
-        assert!(announced.is_err());
-    }
-
-    #[tokio::test]
     async fn streams_lists_the_groups_sent_to_the_relay() {
         // Arrange
         let relay = FakeRelay::spawn("streams");
-        let (connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
 
         // Act
         broadcast
@@ -1833,7 +1571,7 @@ mod tests {
 
         // Assert
         assert!(
-            connection
+            broadcast
                 .streams()
                 .iter()
                 .any(|record| record.track_name == VIDEO_TRACK_NAME && record.group_id == 1)
@@ -1841,28 +1579,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_ends_the_session_the_connection_opened() {
-        // Arrange
-        let mut relay = FakeRelay::spawn("close-owned");
-        let (connection, _broadcast) = connected_broadcast(&relay).await;
-        let relay_session = relay.session().await;
-
-        // Act
-        connection.close().await;
-
-        // Assert
-        assert!(
-            tokio::time::timeout(TEST_TIMEOUT, relay_session.closed())
-                .await
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
     async fn a_declared_track_takes_a_subscribe_before_any_catalog() {
         // Arrange
         let mut relay = FakeRelay::spawn("declared-track");
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         broadcast
             .declare_tracks(&["video/profile_1".to_string()])
             .await
@@ -1880,7 +1600,7 @@ mod tests {
     async fn a_wait_for_a_subscriber_stays_pending_until_a_subscribe_arrives() {
         // Arrange
         let mut relay = FakeRelay::spawn("wait-for-subscriber");
-        let (_connection, broadcast) = connected_broadcast(&relay).await;
+        let broadcast = connected_broadcast(&relay).await;
         let relay_session = relay.session().await;
 
         // Act
@@ -1895,22 +1615,10 @@ mod tests {
         assert!(after_subscribe.is_ok_and(|waited| waited.is_ok()));
     }
     #[tokio::test]
-    async fn transport_stats_is_some_once_the_relay_session_exists() {
-        // Arrange
-        let relay = FakeRelay::spawn("transport-stats");
-
-        // Act
-        let (connection, _broadcast) = connected_broadcast(&relay).await;
-
-        // Assert
-        assert!(connection.transport_stats().is_some());
-    }
-
-    #[tokio::test]
     async fn a_new_group_request_for_an_encoded_video_reaches_its_source() {
         // Arrange
         let mut relay = FakeRelay::spawn_draft18("new-group-request");
-        let broadcast = live_cam(relay.connection());
+        let broadcast = live_cam(&relay).await;
         let requested = Arc::new(Notify::new());
         broadcast
             .prepare_encoded_video(VIDEO_TRACK_NAME, false, Some(&requested), None)

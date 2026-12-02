@@ -24,7 +24,7 @@ No Cargo features are required (`broadcast` enables `mediapack/moqt` internally)
 
 ```rust
 use std::sync::Arc;
-use broadcast::{Broadcast, BroadcastWriter, RelayConnection, SourceTracks};
+use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use moqt::{CertificateVerification, ClientConfig, client::Session};
 
 let config = ClientConfig {
@@ -35,10 +35,9 @@ let config = ClientConfig {
     ..Default::default()
 };
 let session = Arc::new(Session::connect("moqt://127.0.0.1:4433", &config).await?);
-let conn = RelayConnection::with_client_session(&session);
-let _handler = session.add_handler(Arc::new(conn.clone()));
 
-let broadcast = Broadcast::new(conn, vec!["anon".into(), "live".into()]);
+// Answers the SUBSCRIBEs for its tracks on `session` until closed or dropped.
+let broadcast = Broadcast::new(&session, vec!["anon".into(), "live".into()]);
 // Spawns background tasks and announces the namespace automatically.
 let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
 
@@ -46,7 +45,7 @@ let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
 // let outcome = writer.push(event)?;
 ```
 
-To let `RelayConnection` dial its own session lazily instead of sharing an existing `Session`, pass `RelayConnection::new(Some(MoqtTarget { url, auth_token, refresh_token, verify_certificate }))` (set `verify_certificate: false` only for local self-signed relays). The relay closes a session when its token expires, so a publisher that outlives its token sets `refresh_token` to a `moqt::RefreshToken`: the opened session runs a `moqt::TokenKeeper` with it.
+The relay closes a session when its token expires, so a publisher that outlives its token keeps it fresh with `session.keep_token_fresh(moqt::RefreshToken)`.
 
 ## Quickstart: Read a broadcast
 
@@ -66,8 +65,7 @@ while let Some(event) = reader.next_event().await {
 
 | Type / Module | Role |
 | --- | --- |
-| `RelayConnection`, `MoqtTarget` | Owns or borrows a `moqt` session and manages the shared `OriginalPublisher` and catalog refresh |
-| `Broadcast` | Namespace-scoped handle to announce, declare tracks, offer event timelines (`offer_chat`, `offer_event_timeline`), and send objects |
+| `Broadcast` | One namespace on a `moqt::client::Session`: answers its tracks' requests, refreshes its catalog, announces, declares tracks, offers event timelines (`offer_chat`, `offer_event_timeline`), and sends objects |
 | `BroadcastWriter`, `RenditionTrack` | Non-blocking `push(MediaEvent)` publisher for LOC/CMAF tracks, media timelines, and catalog updates; `RenditionTrack` adds ABR renditions |
 | `MediaSource`, `MediaRendition` | Pre-encoded frame publisher with `on_demand` media publishing and keyframe request notifications (used by the SDKs) |
 | `BroadcastReader`, `CatalogReader`, `selection` | Subscribes to `catalog` and selected LOC tracks (`TrackChoice`), yielding aligned `MediaEvent`s |

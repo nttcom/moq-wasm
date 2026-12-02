@@ -60,8 +60,7 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     });
 
     let options = IngestOptions {
-        moqt: args.relay.moqt_target(),
-        token_renewal: args.relay.token_renewal(),
+        relay: args.relay.relay_target(),
         transcode: args.transcode,
         stats: stats.as_ref().map(|(_, registry)| registry.clone()),
     };

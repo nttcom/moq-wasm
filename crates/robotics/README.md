@@ -34,7 +34,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
 ```rust
 use std::{sync::Arc, time::Duration};
-use broadcast::{Broadcast, RelayConnection};
+use broadcast::Broadcast;
 use moqt::{CertificateVerification, ClientConfig, client::Session};
 use robotics::{ArbiterConfig, Command, Robot};
 use serde_json::json;
@@ -47,11 +47,9 @@ let config = ClientConfig {
     ..Default::default()
 };
 let session = Arc::new(Session::connect("moqt://127.0.0.1:4433", &config).await?);
-let conn = RelayConnection::with_client_session(&session);
-let _handler = session.add_handler(Arc::new(conn.clone()));
 
 let room = vec!["anon".into(), "lab".into()];
-let broadcast = Broadcast::new(conn, vec!["anon".into(), "lab".into(), "robot".into()]);
+let broadcast = Broadcast::new(&session, vec!["anon".into(), "lab".into(), "robot".into()]);
 broadcast.announce().await?;
 
 let mut robot = Robot::run(session, &broadcast, room, ArbiterConfig::default()).await?;

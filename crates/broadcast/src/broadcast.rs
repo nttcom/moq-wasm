@@ -8,7 +8,7 @@ use base64::{Engine, engine::general_purpose};
 use bytes::Bytes;
 use mediapack::{AudioConfig, VideoConfig, loc::VideoCodec, mp4::Fmp4TrackMuxer};
 use moqt::{
-    executor,
+    TransportStats, client, executor,
     publish::{OutgoingObject, TrackDemand},
 };
 use msf::{
@@ -18,7 +18,7 @@ use msf::{
 
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::relay_connection::RelayConnection;
+use crate::{relay_connection::ConnectedRelay, stream_ledger::StreamRecord};
 
 pub const VIDEO_TRACK_NAME: &str = "video";
 const AUDIO_TRACK_NAME: &str = "audio";
@@ -32,72 +32,93 @@ const NOMINAL_FRAMERATE: u32 = 30;
 const AAC_BITRATE_PER_CHANNEL: u64 = 128_000;
 const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
 
+/// One MSF broadcast in a namespace of a client session. Clones share it.
 #[derive(Clone)]
 pub struct Broadcast {
-    connection: RelayConnection,
+    relay: Arc<ConnectedRelay>,
     namespace: Vec<String>,
 }
 
 impl Broadcast {
-    pub fn new(connection: RelayConnection, namespace: Vec<String>) -> Self {
+    /// Adds to `session` a handler that answers SUBSCRIBE, UNSUBSCRIBE, FETCH,
+    /// FETCH_CANCEL and TRACK_STATUS for the broadcast's tracks ahead of the
+    /// session's `OriginalPublisher`; `close` or dropping the last clone
+    /// removes it. Natively, call inside a tokio runtime: it spawns the
+    /// catalog refresh.
+    // The browser session is !Send, but wasm32 runs on one thread.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new(session: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         Self {
-            connection,
+            relay: Arc::new(ConnectedRelay::new(session)),
             namespace,
         }
     }
 
-    pub fn connection(&self) -> &RelayConnection {
-        &self.connection
+    #[cfg(test)]
+    pub(crate) fn relay(&self) -> &Arc<ConnectedRelay> {
+        &self.relay
+    }
+
+    pub fn session(&self) -> &Arc<client::Session> {
+        self.relay.client()
     }
 
     pub fn namespace(&self) -> &[String] {
         &self.namespace
     }
 
+    /// The group streams sent to the relay that are open or finished less
+    /// than 5 s ago.
+    pub fn streams(&self) -> Vec<StreamRecord> {
+        self.relay.streams()
+    }
+
+    pub fn transport_stats(&self) -> TransportStats {
+        self.relay.transport_stats()
+    }
+
+    /// Stops answering for the broadcast's tracks: later requests for them
+    /// reach the session's `OriginalPublisher`. Does nothing the second time.
+    pub async fn close(&self) -> Result<()> {
+        self.relay.stop_answering();
+        Ok(())
+    }
+
     pub async fn announce(&self) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay.announce(&self.namespace).await
+        self.relay.announce(&self.namespace).await
     }
 
     /// Announces the namespace and accepts SUBSCRIBEs for `track_names` before
     /// the catalog lists them.
     pub async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay.declare_tracks(&self.namespace, track_names).await
+        self.relay
+            .declare_tracks(&self.namespace, track_names)
+            .await
     }
 
     /// Resolves once a SUBSCRIBE for any track of this broadcast, the catalog
-    /// included, has been accepted, and at once without a target. Call after
-    /// `announce` or `declare_tracks`, since no SUBSCRIBE is accepted before.
-    /// Fails when the relay session ends.
+    /// included, has been accepted. Call after `announce` or
+    /// `declare_tracks`, since no SUBSCRIBE is accepted before. Fails when the
+    /// relay session ends.
     pub async fn wait_for_subscriber(&self) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay.wait_for_subscriber(&self.namespace).await
+        self.relay.wait_for_subscriber(&self.namespace).await
     }
 
-    /// `false` when nothing was sent: there is no target, the peer stopped the
-    /// stream, or the write ended in `WriteOutcome::NotSent`.
+    /// `false` when nothing was sent: the peer stopped the stream, or the
+    /// write ended in `WriteOutcome::NotSent`.
     pub async fn send_object(&self, track_name: &str, object: OutgoingObject) -> Result<bool> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(false);
-        };
-        relay.send_object(&self.namespace, track_name, object).await
+        self.relay
+            .send_object(&self.namespace, track_name, object)
+            .await
     }
 
     /// Sends `payload` as a group of its own whose stream ends at once, so
     /// `moqt::Session::close` waits for the peer to acknowledge it. `false`
     /// when nothing was sent, as for `send_object`.
     pub async fn send_group(&self, track_name: &str, payload: Bytes) -> Result<bool> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(false);
-        };
-        relay.send_group(&self.namespace, track_name, payload).await
+        self.relay
+            .send_group(&self.namespace, track_name, payload)
+            .await
     }
 
     /// Registers the keyframe requests and the demand of a video track its
@@ -114,10 +135,8 @@ impl Broadcast {
         let cmaf_name = cmaf.then(|| cmaf_track_name(track_name));
         for name in std::iter::once(track_name).chain(cmaf_name.as_deref()) {
             // Dynamic groups (draft-18 §12.6).
-            if let Some(requested) = keyframe_requests
-                && let Some(relay) = self.connection.connected().await?
-            {
-                relay
+            if let Some(requested) = keyframe_requests {
+                self.relay
                     .accept_new_group_requests(&self.namespace, name, requested.clone())
                     .await?;
             }
@@ -137,21 +156,22 @@ impl Broadcast {
         track_name: &str,
         demand_sender: mpsc::UnboundedSender<TrackDemand>,
     ) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay
+        self.relay
             .publish_on_demand(&self.namespace, track_name, demand_sender)
             .await
     }
 
     /// Follows whether the relay takes the track, as `OriginalPublisher::subscribed`
-    /// says. Without a target it never does.
-    pub(crate) async fn subscribed(&self, track_name: &str) -> Result<watch::Receiver<bool>> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(watch::channel(false).1);
-        };
-        Ok(relay.subscribed(&self.namespace, track_name).await)
+    /// says.
+    pub(crate) async fn subscribed(&self, track_name: &str) -> watch::Receiver<bool> {
+        self.relay.subscribed(&self.namespace, track_name).await
+    }
+
+    /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
+    pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
+        self.relay
+            .withdraw_publishes(&self.namespace, track_names)
+            .await;
     }
 
     pub(crate) async fn update_video_catalog(
@@ -159,10 +179,7 @@ impl Broadcast {
         track_name: &str,
         info: VideoTrackInfo,
     ) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay
+        self.relay
             .update_catalog(&self.namespace, track_name, info, |metadata| {
                 &mut metadata.video_tracks
             })
@@ -174,10 +191,7 @@ impl Broadcast {
         track_name: &str,
         info: AudioTrackInfo,
     ) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay
+        self.relay
             .update_catalog(&self.namespace, track_name, info, |metadata| {
                 &mut metadata.audio_tracks
             })
@@ -188,11 +202,8 @@ impl Broadcast {
     /// lists it, and sends the catalog. Fails when the relay session has
     /// ended.
     pub async fn offer_chat(&self) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
         let chat = chat_track(&Some(self.namespace.join("/")));
-        relay
+        self.relay
             .update_metadata(&self.namespace, |metadata| {
                 metadata.offer_event_timeline(chat)
             })
@@ -213,10 +224,7 @@ impl Broadcast {
             "track {} is not an event timeline",
             track.name
         );
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay
+        self.relay
             .offer_event_timeline(&self.namespace, track, publisher_priority)
             .await
     }
@@ -230,10 +238,7 @@ impl Broadcast {
     /// first. Updating its catalog again publishes it again. Fails when the
     /// relay session has ended.
     pub async fn remove_track(&self, track_name: &str) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay.remove_track(&self.namespace, track_name).await
+        self.relay.remove_track(&self.namespace, track_name).await
     }
 
     /// Ends the catalog track with PUBLISH_DONE and stops resending it
@@ -241,10 +246,7 @@ impl Broadcast {
     /// (`MediaSource::end`, `remove_track`): a source that updates the catalog
     /// afterwards publishes it again. Fails when the relay session has ended.
     pub async fn end_catalog(&self) -> Result<()> {
-        let Some(relay) = self.connection.connected().await? else {
-            return Ok(());
-        };
-        relay.end_catalog(&self.namespace).await
+        self.relay.end_catalog(&self.namespace).await
     }
 }
 
@@ -715,7 +717,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::FakeRelay;
+    use crate::test_support::{FakeRelay, unwatched_broadcast};
 
     const FIXTURE_SPS: [u8; 24] = [
         0x67, 0x42, 0xd0, 0x0b, 0xda, 0x0a, 0x37, 0xe4, 0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04,
@@ -1393,23 +1395,20 @@ mod tests {
             ]
         );
     }
-    #[test]
-    fn namespace_is_the_one_the_broadcast_was_made_with() {
-        // Arrange
-        let namespace = vec!["live".to_string(), "cam".to_string()];
-
+    #[tokio::test]
+    async fn namespace_is_the_one_the_broadcast_was_made_with() {
         // Act
-        let broadcast = Broadcast::new(RelayConnection::new(None), namespace.clone());
+        let broadcast = unwatched_broadcast("namespace", &["live", "cam"]).await;
 
         // Assert
-        assert_eq!(broadcast.namespace(), namespace);
+        assert_eq!(broadcast.namespace(), ["live", "cam"]);
     }
 
     #[tokio::test]
     async fn an_offered_chat_is_sent_in_a_catalog() {
         // Arrange
         let mut relay = FakeRelay::spawn("offer-chat");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
 
         // Act
         broadcast.offer_chat().await.unwrap();
@@ -1437,7 +1436,7 @@ mod tests {
     async fn an_offered_event_timeline_is_sent_in_a_catalog_with_the_fields_given() {
         // Arrange
         let mut relay = FakeRelay::spawn("offer-event-timeline");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         let track = event_timeline("events", "com.example.events.v1");
 
         // Act
@@ -1455,7 +1454,7 @@ mod tests {
     async fn an_offered_event_timeline_carries_its_publisher_priority_on_its_subgroups() {
         // Arrange
         let mut relay = FakeRelay::spawn("event-timeline-priority");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         broadcast
             .offer_event_timeline(event_timeline("events", "com.example.events.v1"), 200)
             .await
@@ -1482,7 +1481,7 @@ mod tests {
     async fn an_event_timeline_offered_again_replaces_its_entry() {
         // Arrange
         let mut relay = FakeRelay::spawn("event-timeline-replace");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         broadcast
             .offer_event_timeline(event_timeline("events", "com.example.events.v1"), 200)
             .await
@@ -1504,7 +1503,7 @@ mod tests {
     async fn remove_track_takes_an_offered_event_timeline_out_of_the_catalog_and_ends_it() {
         // Arrange
         let mut relay = FakeRelay::spawn("event-timeline-remove");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         broadcast.offer_chat().await.unwrap();
         broadcast
             .offer_event_timeline(event_timeline("events", "com.example.events.v1"), 200)
@@ -1528,7 +1527,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_that_is_not_an_event_timeline_is_not_offered() {
         // Arrange
-        let broadcast = Broadcast::new(RelayConnection::new(None), vec!["live".to_string()]);
+        let broadcast = unwatched_broadcast("not-event-timeline", &["live"]).await;
         let track = Track::new("events", KnownPackaging::Loc, true);
 
         // Act
@@ -1542,7 +1541,7 @@ mod tests {
     async fn an_updated_audio_track_is_sent_in_a_catalog() {
         // Arrange
         let mut relay = FakeRelay::spawn("audio-catalog");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
 
         // Act
         broadcast

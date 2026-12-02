@@ -87,7 +87,7 @@ JS にはブラウザ固有処理（capture・encoder 設定・keyframe 要求�
 ### 下層 (`broadcast` / wasm) の拡張点
 
 **セッション・トラック管理**
-- **session 共有**: `RelayConnection::with_client_session` により既存 `moqt::Session` 上で配信と再生を共有（`Mp4Broadcast` も 2 本目の接続を開かない）。
+- **session 共有**: `Broadcast::new` が既存の `moqt::client::Session` にハンドラを追加し、配信と再生を共有（`Mp4Broadcast` も 2 本目の接続を開かない）。
 - **rendition (CMSF switching set)**: 全 rendition へ同一 `VideoFrame` を渡し同フレームで keyframe 化。`RenditionTrack` + `RenditionKeyframes::SameFrames` により順不同出力でも同一時刻の group id を揃える。
 - **track ライフサイクル**: `Broadcast::remove_track` が catalog 更新と `PUBLISH_DONE` を出し、ミュート・ソース差し替え・画面共有終了に対応。
 - **catalog 独自フィールド見送り**: parser は MSF §5 に従い未知フィールドを無視。producer 側は用途が出るまで独自フィールドを追加せず、MSF の `label` / `role` を使う。

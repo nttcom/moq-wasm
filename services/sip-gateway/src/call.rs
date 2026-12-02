@@ -6,7 +6,7 @@ mod state_track;
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use broadcast::{Broadcast, BroadcastWriter, RelayConnection, SourceTracks};
+use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use moqt::{CertificateVerification, ClientConfig, client};
 use rsipstack::{
     dialog::{
@@ -184,9 +184,7 @@ impl Call {
             .await
             .context("connect to the relay")?,
         );
-        let connection = RelayConnection::with_client_session(&session);
-        session.add_handler(Arc::new(connection.clone()));
-        let broadcast = Broadcast::new(connection, plan.namespace.clone());
+        let broadcast = Broadcast::new(&session, plan.namespace.clone());
         let state_track = StateTrack::open(broadcast.clone()).await?;
         let (peer_watch, peer_audio, peer_commands) =
             PeerWatchTask::run(session.clone(), plan.peer.clone());
@@ -509,7 +507,6 @@ impl Call {
             () = tokio::time::sleep(ENDED_LINGER) => {}
             () = hang_up.cancelled() => {}
         }
-        self.broadcast.connection().close().await;
         self.session.close().await;
     }
 

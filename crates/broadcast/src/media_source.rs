@@ -280,10 +280,7 @@ impl MediaSource {
             .collect();
         let audio = self.writer.end_track(&tracks.audio);
         async move {
-            broadcast
-                .connection()
-                .withdraw_publishes(broadcast.namespace(), &withdrawn)
-                .await;
+            broadcast.withdraw_publishes(&withdrawn).await;
             let mut result = video.await;
             for ended in renditions {
                 result = result.and(ended.await);
@@ -309,7 +306,7 @@ impl MediaSource {
     ) -> impl Future<Output = anyhow::Result<watch::Receiver<bool>>> + use<> {
         let broadcast = self.writer.broadcast().clone();
         let track_name = kind.track_name(self.writer.source_tracks()).to_string();
-        async move { broadcast.subscribed(&track_name).await }
+        async move { Ok(broadcast.subscribed(&track_name).await) }
     }
 
     /// The changes of whether a subscriber takes one of the source's tracks,
@@ -436,12 +433,10 @@ mod tests {
     use super::*;
     use crate::{
         broadcast::VIDEO_TRACK_NAME,
-        relay_connection::RelayConnection,
-        test_support::{FakeRelay, TEST_TIMEOUT},
+        test_support::{FakeRelay, TEST_TIMEOUT, unwatched_broadcast},
     };
 
-    fn source_on(connection: RelayConnection, on_demand: bool) -> MediaSource {
-        let broadcast = Broadcast::new(connection, vec!["live".to_string()]);
+    fn source_on(broadcast: Broadcast, on_demand: bool) -> MediaSource {
         MediaSource::new(
             broadcast,
             MediaSourceConfig {
@@ -457,8 +452,10 @@ mod tests {
         )
     }
 
-    fn source() -> MediaSource {
-        source_on(RelayConnection::new(None), true)
+    /// A source on demand whose relay the test does not look at; `name`
+    /// keeps the relay's certificate apart from other tests'.
+    async fn source(name: &str) -> MediaSource {
+        source_on(unwatched_broadcast(name, &["live"]).await, true)
     }
 
     fn vp8_keyframe() -> Bytes {
@@ -468,7 +465,7 @@ mod tests {
     #[tokio::test]
     async fn a_frame_before_the_video_configuration_is_refused() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-frame-before-the-video-configuration-i").await;
 
         // Act
         let result = source.push_video(Bytes::from_static(b"frame"), 0);
@@ -480,7 +477,7 @@ mod tests {
     #[tokio::test]
     async fn a_codec_the_broadcast_does_not_publish_is_invalid_media() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-codec-the-broadcast-does-not-publish-i").await;
 
         // Act
         let video = source.configure_video("h264");
@@ -494,7 +491,7 @@ mod tests {
     #[tokio::test]
     async fn aac_needs_an_audio_specific_config_that_parses() {
         // Arrange
-        let mut source = source();
+        let mut source = source("aac-needs-an-audio-specific-config-that-").await;
 
         // Act
         let missing = source.configure_audio("mp4a.40.2", 48_000, 1, None);
@@ -508,8 +505,8 @@ mod tests {
     #[tokio::test]
     async fn only_a_source_on_demand_has_demand_changes() {
         // Arrange
-        let on_demand = source_on(RelayConnection::new(None), true);
-        let always_sent = source_on(RelayConnection::new(None), false);
+        let on_demand = source("on-demand-changes").await;
+        let always_sent = source_on(unwatched_broadcast("always-sent", &["live"]).await, false);
 
         // Act
         let on_demand_changes = on_demand.demand_changes();
@@ -523,7 +520,7 @@ mod tests {
     #[tokio::test]
     async fn a_rendition_frame_before_its_configuration_is_refused() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-rendition-frame-before-its-configurati").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
 
         // Act
@@ -536,20 +533,21 @@ mod tests {
     #[tokio::test]
     async fn a_removal_outlives_the_borrow_of_its_source() {
         // Arrange
-        let source = std::sync::Mutex::new(source());
+        let source =
+            std::sync::Mutex::new(source("a-removal-outlives-the-borrow-of-its-sou").await);
 
         // Act: the future leaves the lock, as an SDK holding the source behind one awaits it
         let removal = source.lock().unwrap().remove_track(TrackKind::Audio);
         let removed = removal.await;
 
-        // Assert: without a relay connection nothing is sent
+        // Assert: no catalog listed the audio, so nothing is sent
         assert!(removed.is_ok(), "{removed:?}");
     }
 
     #[tokio::test]
     async fn aac_accepts_mp4a_40_with_a_valid_audio_specific_config() {
         // Arrange
-        let mut source = source();
+        let mut source = source("aac-accepts-mp4a-40-with-a-valid-audio-s").await;
         let description = AudioSpecificConfig::new(2, 48_000, 1).to_bytes();
 
         // Act
@@ -562,7 +560,7 @@ mod tests {
     #[tokio::test]
     async fn an_unsupported_audio_codec_with_an_audio_specific_config_is_invalid_media() {
         // Arrange
-        let mut source = source();
+        let mut source = source("an-unsupported-audio-codec-with-an-audio").await;
         let description = AudioSpecificConfig::new(2, 48_000, 1).to_bytes();
 
         // Act
@@ -576,7 +574,7 @@ mod tests {
     async fn push_audio_sends_the_audio_object_to_the_relay() {
         // Arrange
         let mut relay = FakeRelay::spawn("media-source-audio");
-        let mut source = source_on(relay.connection(), false);
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
         source.configure_audio("opus", 48_000, 1, None).unwrap();
 
         // Act
@@ -593,7 +591,7 @@ mod tests {
     #[tokio::test]
     async fn push_video_reports_the_frames_the_full_publish_queue_drops() {
         // Arrange: without an await the publish task never takes a frame, as while the relay stalls
-        let mut source = source();
+        let mut source = source("push-video-reports-the-frames-the-full-p").await;
         source.configure_video("vp8").unwrap();
 
         // Act
@@ -617,7 +615,7 @@ mod tests {
     #[tokio::test]
     async fn a_frame_without_a_slice_has_no_picture() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-frame-without-a-slice-has-no-picture").await;
         source.configure_video("avc1.42001f").unwrap();
         let access_unit_delimiter = Bytes::from_static(&[0, 0, 0, 1, 0x09, 0xf0]);
 
@@ -632,7 +630,7 @@ mod tests {
     async fn a_new_group_request_notifies_the_source_s_keyframe_requests() {
         // Arrange
         let mut relay = FakeRelay::spawn_draft18("media-source-new-group-request");
-        let mut source = source_on(relay.connection(), false);
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
         let keyframe_requests = source.keyframe_requests();
         source.configure_video("vp8").unwrap();
         source.push_video(vp8_keyframe(), 0).unwrap();
@@ -669,7 +667,7 @@ mod tests {
     async fn ending_a_source_ends_its_tracks_after_the_media_queued_before() {
         // Arrange: nothing is sent before the end, since the publish task is still connecting
         let mut relay = FakeRelay::spawn("media-source-end");
-        let mut source = source_on(relay.connection(), false);
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         source.configure_video("vp8").unwrap();
         source.push_video(vp8_keyframe(), 0).unwrap();
@@ -720,8 +718,8 @@ mod tests {
                 publish_gate,
             );
             // Kept, so the session outlives the source and takes the late answer.
-            let connection = relay.connection();
-            let mut source = source_on(connection.clone(), false);
+            let session = relay.connect().await;
+            let mut source = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
             source.configure_audio("opus", 48_000, 1, None).unwrap();
             source
                 .push_audio(Bytes::from_static(b"a"), 0, None)
@@ -741,7 +739,7 @@ mod tests {
     #[tokio::test]
     async fn a_rendition_frame_after_its_source_ended_is_refused_as_stopped() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-rendition-frame-after-its-source-ended").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         rendition.configure_video("vp8").unwrap();
         source.end().await.unwrap();
@@ -758,7 +756,7 @@ mod tests {
         // Arrange: dropping the rendition once its frame arrived stops its task between frames,
         // so it takes no end
         let mut relay = FakeRelay::spawn("media-source-end-stopped-rendition");
-        let mut source = source_on(relay.connection(), false);
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         rendition.configure_video("vp8").unwrap();
         rendition.push_video(vp8_keyframe(), 0).unwrap();
@@ -776,7 +774,7 @@ mod tests {
     #[tokio::test]
     async fn a_rendition_codec_the_broadcast_does_not_publish_is_invalid_media() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-rendition-codec-the-broadcast-does-not").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
 
         // Act
@@ -790,7 +788,7 @@ mod tests {
     async fn a_rendition_sends_its_configured_video_to_the_relay() {
         // Arrange
         let mut relay = FakeRelay::spawn("media-source-rendition");
-        let mut source = source_on(relay.connection(), false);
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         let frame = vp8_keyframe();
 
@@ -807,7 +805,7 @@ mod tests {
     #[tokio::test]
     async fn a_rendition_frame_without_a_slice_has_no_picture() {
         // Arrange
-        let mut source = source();
+        let mut source = source("a-rendition-frame-without-a-slice-has-no").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         rendition.configure_video("avc1.42001f").unwrap();
         let access_unit_delimiter = Bytes::from_static(&[0, 0, 0, 1, 0x09, 0xf0]);

@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use broadcast::{Broadcast, BroadcastWriter, RelayConnection, SourceTracks};
+use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use bytes::Bytes;
 use mediapack::{AudioSample, MediaEvent, Timestamp, VideoConfig, VideoSample};
-use moqt::executor;
+use moqt::{client, executor};
 use wasm_bindgen::prelude::*;
 
 use crate::{anyhow_error, js_error, log_sink::SessionScope, mp4::Mp4Index};
@@ -38,7 +38,7 @@ pub struct PublishedStream {
 impl Mp4Broadcast {
     /// Queues the codec configurations of `index`.
     pub(crate) fn new(
-        connection: RelayConnection,
+        session: &Arc<client::Session>,
         namespace: Vec<String>,
         index: &Mp4Index,
         scope: SessionScope,
@@ -53,7 +53,7 @@ impl Mp4Broadcast {
             video_label: format!("{height}p"),
             ..SourceTracks::default()
         };
-        let mut writer = BroadcastWriter::run(Broadcast::new(connection, namespace), tracks);
+        let mut writer = BroadcastWriter::run(Broadcast::new(session, namespace), tracks);
         if let Some(audio) = index.inner.audio.clone() {
             push(&mut writer, MediaEvent::AudioConfig(audio))?;
         }
@@ -113,7 +113,6 @@ impl Mp4Broadcast {
         let epoch_ms = |at: Duration| (epoch_origin + at).as_secs_f64() * 1_000.0;
         self.writer
             .broadcast()
-            .connection()
             .streams()
             .into_iter()
             .map(|stream| PublishedStream {

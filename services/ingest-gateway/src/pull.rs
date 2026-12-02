@@ -5,12 +5,10 @@ mod rtsp_source;
 use self::arrival_clamp::ArrivalClamp;
 use crate::RelayArgs;
 use anyhow::{Context, Result, anyhow, bail};
-use broadcast::{Broadcast, BroadcastWriter, RelayConnection, SourceTracks};
+use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use clap::ArgGroup;
 use mediapack::MediaEvent;
-use moqt::{CertificateVerification, ClientConfig, client::Session};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -67,8 +65,10 @@ struct ProfileSource {
 }
 
 pub(crate) async fn run(args: Args) -> Result<()> {
-    let relay = args.relay.moqt_target().context("--moqt-url is required")?;
-    let token_renewal = args.relay.token_renewal();
+    let target = args
+        .relay
+        .relay_target()
+        .context("--moqt-url is required")?;
     let publish_namespace = parse_namespace(&args.publish_namespace);
     if publish_namespace.is_empty() {
         bail!("publish namespace is required");
@@ -83,44 +83,18 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         (None, None) => unreachable!("clap requires --rtsp-url or --onvif-ip"),
     };
 
-    let client_config = ClientConfig {
-        certificate_verification: CertificateVerification::native_roots_or_disabled(
-            relay.verify_certificate,
-        ),
-        authorization_token: relay.auth_token.clone().map(Into::into),
-        ..ClientConfig::default()
-    };
-    let session = Session::connect(&relay.url, &client_config)
-        .await
-        .context("connect to relay")?;
-    let _token_keeper = relay
-        .auth_token
-        .as_deref()
-        .and_then(|token| token_renewal.refresh_for(token))
-        .map(|refresh| session.keep_token_fresh(refresh))
-        .transpose()?;
+    let relay = target.connect(None).await?;
+    let session = &relay.session;
     let mut commands = match camera {
-        Some(camera) => Some(onvif::follow_commands(&session, &args.onvif, camera).await?),
+        Some(camera) => Some(onvif::follow_commands(session, &args.onvif, camera).await?),
         None => None,
     };
-    let (connection, broadcast) = session_broadcast(&session, publish_namespace);
+    let broadcast = Broadcast::new(session, publish_namespace);
 
-    let result = tokio::select! {
+    tokio::select! {
         result = publish_profiles(broadcast, sources, args.dump_keyframe) => result,
         result = commands_finished(&mut commands) => result,
-    };
-    connection.close().await;
-    result
-}
-
-/// The handler stays on `session` until it ends, so the connection takes
-/// the SUBSCRIBEs for the broadcast's tracks before the session's `Origin`
-/// rejects them.
-fn session_broadcast(session: &Session, namespace: Vec<String>) -> (RelayConnection, Broadcast) {
-    let connection = RelayConnection::with_client_session(session);
-    session.add_handler(Arc::new(connection.clone()));
-    let broadcast = Broadcast::new(connection.clone(), namespace);
-    (connection, broadcast)
+    }
 }
 
 async fn commands_finished(commands: &mut Option<onvif::CommandSubscriber>) -> Result<()> {
@@ -302,75 +276,20 @@ fn parse_namespace(value: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moqt::{
-        Endpoint, NATIVE, SessionEvent,
-        server::{CertificateFiles, ServerConfig, write_self_signed_cert},
-        subscribe::{FilterType, SubscribeOption},
-    };
-
-    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-    /// A relay that accepts one session, answers its PUBLISH_NAMESPACE and
-    /// PUBLISH, and hands the session back.
-    fn spawn_relay(name: &str) -> (String, oneshot::Receiver<Arc<moqt::Session>>) {
-        let dir =
-            std::env::temp_dir().join(format!("ingest-gateway-test-{name}-{}", std::process::id()));
-        let CertificateFiles {
-            cert_path,
-            key_path,
-        } = write_self_signed_cert(&dir, &["localhost", "127.0.0.1"]).unwrap();
-        let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
-            port: 0,
-            cert_path,
-            key_path,
-            keep_alive_interval_sec: 5,
-            versions: moqt::DEFAULT_VERSIONS.to_vec(),
-        })
-        .unwrap();
-        let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
-        let (session_sender, session_receiver) = oneshot::channel();
-        tokio::spawn(async move {
-            let handshake = endpoint.accept().await.unwrap().await.unwrap();
-            let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
-            let _ = session_sender.send(session.clone());
-            while let Ok(event) = session.receive_event().await {
-                match event {
-                    SessionEvent::PublishNamespace(handler) => {
-                        tokio::spawn(async move { handler.ok().await });
-                    }
-                    SessionEvent::Publish(handler) => {
-                        tokio::spawn(async move {
-                            handler
-                                .ok(0, FilterType::LargestObject, handler.forward)
-                                .await
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        });
-        (url, session_receiver)
-    }
+    use crate::test_support::{TEST_TIMEOUT, TestRelay};
+    use moqt::subscribe::SubscribeOption;
 
     #[tokio::test]
     async fn a_subscribe_for_a_declared_profile_track_wakes_the_waiting_broadcast() {
         // Arrange
-        let (url, relay_session) = spawn_relay("declared-profile");
-        let session = Session::connect(
-            &url,
-            &ClientConfig {
-                certificate_verification: CertificateVerification::Disabled,
-                ..ClientConfig::default()
-            },
-        )
-        .await
-        .unwrap();
-        let (_connection, broadcast) = session_broadcast(&session, vec!["cam".to_string()]);
+        let relay = TestRelay::spawn("declared-profile");
+        let session = relay.target().connect(None).await.unwrap();
+        let broadcast = Broadcast::new(&session.session, vec!["cam".to_string()]);
         broadcast
             .declare_tracks(&["video/profile_1".to_string()])
             .await
             .unwrap();
-        let relay_session = relay_session.await.unwrap();
+        let relay_session = relay.session.await.unwrap();
 
         // Act
         let subscribe = tokio::spawn(async move {

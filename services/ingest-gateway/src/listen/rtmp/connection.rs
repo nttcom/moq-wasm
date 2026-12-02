@@ -103,7 +103,7 @@ async fn handle_results(
                 .await
                 .context("send RTMP packet")?,
             ServerSessionResult::RaisedEvent(event) => {
-                handle_event(session, &mut queue, event, label, state)?;
+                handle_event(session, &mut queue, event, label, state).await?;
             }
             ServerSessionResult::UnhandleableMessageReceived(payload) => {
                 tracing::warn!(remote_address = %label, type_id = payload.type_id, size = payload.data.len(), "unhandled RTMP message");
@@ -120,15 +120,10 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::token_renewal::TokenRenewal;
+    use crate::listen::rtmp::test_options;
 
     fn options() -> IngestOptions {
-        IngestOptions {
-            moqt: None,
-            token_renewal: TokenRenewal::new(None),
-            transcode: false,
-            stats: None,
-        }
+        test_options(None)
     }
 
     async fn connected_pair() -> (TcpStream, TcpStream) {

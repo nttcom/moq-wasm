@@ -163,8 +163,8 @@ async with create_broadcast(session, [*room, "bot"]) as bot:
     await media.keyframe_request()
 ```
 
-- Shares `crates/broadcast` (`RelayConnection::with_client_session` + shared `OriginalPublisher`, registered ahead of `OriginalPublisher` in the event loop). Raw `publish_track`/`event_timeline` tracks remain unlisted in the catalog; all broadcast tracks (catalog, video, audio, `<video>_timeline`, renditions, `_cmaf` siblings, default `chat`/`audio` placeholder) participate in single-owner enforcement (read-only names).
-- Uses `MediaBroadcast.announce` (single namespace announcement). Leaving removes tracks after queued media (`PUBLISH_DONE`), ends catalog, and drops `RelayConnection` so `CatalogRefreshTask` stops. Invalid options raise `ValueError`/`TypeError` upfront before native construction.
+- Shares `crates/broadcast` (`Broadcast::new` on the session, whose handler runs ahead of the shared `OriginalPublisher` in the event loop). Raw `publish_track`/`event_timeline` tracks remain unlisted in the catalog; all broadcast tracks (catalog, video, audio, `<video>_timeline`, renditions, `_cmaf` siblings, default `chat`/`audio` placeholder) participate in single-owner enforcement (read-only names).
+- Uses `MediaBroadcast.announce` (single namespace announcement). Leaving removes tracks after queued media (`PUBLISH_DONE`), ends catalog, and removes the broadcast's handler; dropping the last `Broadcast` clone stops `CatalogRefreshTask`. Invalid options raise `ValueError`/`TypeError` upfront before native construction.
 - `push_video` / `push_audio` return `bool` (`False` if dropped pre-publish, post-close, non-picture AU, or bounded-queue overflow; raises `RuntimeError` permanently on live native publish failure).
 - `add_rendition(name, label, bitrate)` returns a `Rendition` object (supports multi-codec `altGroup` e.g. VP8 alongside H.264). `cmaf=True` enables `_cmaf` siblings; `on_demand=True` (default) exposes `await media.demand_change() -> Demand(track_name, wanted)` (coalesced to 1 unread per track); `await media.remove_track("video" | "audio")` runs to completion even if cancelled.
 

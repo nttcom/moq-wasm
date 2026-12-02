@@ -199,7 +199,7 @@ mod tests {
         async fn start(name: &str) -> Self {
             let (accept_namespace, namespace_gate) = oneshot::channel();
             let mut relay = FakeRelay::spawn_gated(name, Some(namespace_gate), None);
-            let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+            let broadcast = relay.broadcast(&["live"]).await;
             let writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
             let track = RenditionTrack::new(
                 &writer,
