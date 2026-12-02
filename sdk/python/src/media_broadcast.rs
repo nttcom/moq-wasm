@@ -59,11 +59,13 @@ impl MediaBroadcast {
         })
     }
 
-    /// Stops answering for the broadcast's tracks, ends them and the catalog
-    /// with PUBLISH_DONE after the media pushed before, and stops the
-    /// catalog refresh; later frames raise. Withdraw the namespace with
-    /// `Session.unannounce` first. A failed step, as once the session ended,
-    /// does not stop the others. Does nothing the second time.
+    /// Ends the sources' tracks with PUBLISH_DONE after the media pushed
+    /// before, then closes the broadcast (`broadcast::Broadcast::close`): its
+    /// other tracks and the catalog end, PUBLISH_NAMESPACE_DONE follows
+    /// unless `Session.unannounce` withdrew the namespace already, and the
+    /// session stops answering for its tracks; later frames raise. A failed
+    /// step, as once the session ended, does not stop the others. Does
+    /// nothing the second time.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let sources = self.sources.lock().unwrap().take();
         let ends: Vec<_> = sources
@@ -74,14 +76,13 @@ impl MediaBroadcast {
             .collect();
         let broadcast = self.broadcast.clone();
         self.scope.future_into_py(py, async move {
-            report_teardown(broadcast.close().await);
             if sources.is_none() {
                 return Ok(());
             }
             for end in ends {
                 report_teardown(end.await);
             }
-            report_teardown(broadcast.end_catalog().await);
+            report_teardown(broadcast.close().await);
             Ok(())
         })
     }

@@ -82,6 +82,10 @@ pub(crate) struct TrackPublisher {
 }
 
 impl TrackPublisher {
+    pub(crate) fn broadcast(&self) -> &Broadcast {
+        &self.broadcast
+    }
+
     pub(crate) fn new(broadcast: Broadcast, tracks: SourceTracks) -> Self {
         Self {
             broadcast,

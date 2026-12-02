@@ -77,11 +77,21 @@ impl Broadcast {
         self.relay.transport_stats()
     }
 
-    /// Stops answering for the broadcast's tracks: later requests for them
-    /// reach the session's `OriginalPublisher`. Does nothing the second time.
+    /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for every
+    /// track it lists, declared or sent PUBLISH for, then for the catalog,
+    /// then PUBLISH_NAMESPACE_DONE unless the session withdrew the namespace
+    /// already. Then it stops answering for its tracks, whose later requests
+    /// reach the session's `OriginalPublisher`. From the start, adding or
+    /// sending fails and media still queued is dropped: end the sources
+    /// first (`MediaSource::end`) to send it. A failed step, as once the
+    /// session ended, does not stop the others; the first failure is
+    /// returned. Does nothing the second time.
     pub async fn close(&self) -> Result<()> {
-        self.relay.stop_answering();
-        Ok(())
+        self.relay.close(&self.namespace).await
+    }
+
+    pub(crate) async fn is_closed(&self) -> bool {
+        self.relay.is_closed().await
     }
 
     pub async fn announce(&self) -> Result<()> {
@@ -239,14 +249,6 @@ impl Broadcast {
     /// relay session has ended.
     pub async fn remove_track(&self, track_name: &str) -> Result<()> {
         self.relay.remove_track(&self.namespace, track_name).await
-    }
-
-    /// Ends the catalog track with PUBLISH_DONE and stops resending it
-    /// (draft-ietf-moq-msf-02 §11.4). Call after ending the sources
-    /// (`MediaSource::end`, `remove_track`): a source that updates the catalog
-    /// afterwards publishes it again. Fails when the relay session has ended.
-    pub async fn end_catalog(&self) -> Result<()> {
-        self.relay.end_catalog(&self.namespace).await
     }
 }
 
