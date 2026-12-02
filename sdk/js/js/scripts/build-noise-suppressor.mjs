@@ -1,5 +1,8 @@
 // Builds crates/noise-suppressor for wasm32 and copies the module to
 // pkg/noise_suppressor.wasm, where src/media/internal/rnnoise.ts loads it.
+// `npm run wasm` deletes it before wasm-pack, which runs wasm-opt on every .wasm
+// in pkg/: this stripped module has no target_features section, so wasm-opt
+// would reject its bulk memory instructions.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync } from 'node:fs'
 import { resolve } from 'node:path'
