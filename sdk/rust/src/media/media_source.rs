@@ -57,7 +57,7 @@ impl MediaSource {
     pub(super) fn new(broadcast: &Broadcast, options: MediaSourceOptions) -> Self {
         let config = MediaSourceConfig {
             video: options.video,
-            audio: options.audio,
+            audio: Some(options.audio),
             label: options.label,
             video_bitrate: options.video_bitrate,
             video_framerate: options.video_framerate,

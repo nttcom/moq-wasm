@@ -27,7 +27,9 @@ use rendition_task::{RenditionCommand, RenditionTask};
 /// What a media source publishes its video and audio as.
 pub struct MediaSourceConfig {
     pub video: String,
-    pub audio: String,
+    /// `None` for a video-only source, which refuses audio and whose `video`
+    /// lists no `audio` placeholder in the catalog.
+    pub audio: Option<String>,
     /// The video's label; the audio is labelled `<label> audio`.
     pub label: String,
     /// The video encoder's target in bits per second.
@@ -49,10 +51,10 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
-    fn track_name(self, tracks: &SourceTracks) -> &str {
+    fn track_name(self, tracks: &SourceTracks) -> Option<&str> {
         match self {
-            Self::Video => &tracks.video,
-            Self::Audio => &tracks.audio,
+            Self::Video => Some(&tracks.video),
+            Self::Audio => tracks.audio.as_deref(),
         }
     }
 }
@@ -95,7 +97,7 @@ pub struct MediaSource {
 /// source lives, for `Broadcast::close`.
 pub(crate) struct SourceEnding {
     video: String,
-    audio: String,
+    audio: Option<String>,
     /// Weak, so the publish task of a dropped source still stops.
     removals: mpsc::WeakSender<Queued>,
     renditions: Mutex<Vec<RenditionCommands>>,
@@ -170,7 +172,7 @@ impl MediaSource {
     }
 
     /// `codec` is `opus`, or an AAC `mp4a.40.*` whose `description` is the
-    /// AudioSpecificConfig.
+    /// AudioSpecificConfig. Fails with `InvalidMedia` for a video-only source.
     pub fn configure_audio(
         &mut self,
         codec: &str,
@@ -179,6 +181,7 @@ impl MediaSource {
         description: Option<&[u8]>,
     ) -> Result<(), MediaSourceError> {
         ensure_open(self.writer.broadcast())?;
+        self.ensure_audio()?;
         let config = match codec {
             "opus" => AudioConfig::Opus {
                 sample_rate,
@@ -212,6 +215,7 @@ impl MediaSource {
         timestamp_micros: u64,
         level: Option<AudioLevel>,
     ) -> Result<PushOutcome, MediaSourceError> {
+        self.ensure_audio()?;
         self.push(MediaEvent::Audio(AudioSample {
             data,
             pts: Timestamp::from_micros(timestamp_micros),
@@ -261,14 +265,15 @@ impl MediaSource {
     }
 
     /// End video (plus renditions) or audio with `PUBLISH_DONE` and update the catalog.
-    /// Stop pushing first; re-configure and push to resume.
+    /// Stop pushing first; re-configure and push to resume. Removing the
+    /// audio of a video-only source does nothing.
     pub fn remove_track(
         &self,
         kind: TrackKind,
     ) -> impl Future<Output = anyhow::Result<()>> + use<> {
-        let removal = self
-            .writer
-            .remove_track(kind.track_name(self.writer.source_tracks()));
+        let removal = kind
+            .track_name(self.writer.source_tracks())
+            .map(|track_name| self.writer.remove_track(track_name));
         let renditions: Vec<_> = match kind {
             TrackKind::Video => self
                 .ending
@@ -281,7 +286,10 @@ impl MediaSource {
             TrackKind::Audio => Vec::new(),
         };
         async move {
-            let mut result = removal.await;
+            let mut result = match removal {
+                Some(removal) => removal.await,
+                None => Ok(()),
+            };
             for removed in renditions {
                 result = result.and(removed.await);
             }
@@ -305,8 +313,14 @@ impl MediaSource {
         kind: TrackKind,
     ) -> impl Future<Output = anyhow::Result<watch::Receiver<bool>>> + use<> {
         let broadcast = self.writer.broadcast().clone();
-        let track_name = kind.track_name(self.writer.source_tracks()).to_string();
-        async move { Ok(broadcast.subscribed(&track_name).await) }
+        let track_name = kind
+            .track_name(self.writer.source_tracks())
+            .map(str::to_string);
+        async move {
+            let track_name =
+                track_name.ok_or_else(|| anyhow::anyhow!("the source has no audio track"))?;
+            Ok(broadcast.subscribed(&track_name).await)
+        }
     }
 
     /// The changes of whether a subscriber takes one of the source's tracks,
@@ -318,6 +332,15 @@ impl MediaSource {
     fn push(&mut self, event: MediaEvent) -> Result<PushOutcome, MediaSourceError> {
         ensure_open(self.writer.broadcast())?;
         self.writer.push(event).map_err(MediaSourceError::Stopped)
+    }
+
+    fn ensure_audio(&self) -> Result<(), MediaSourceError> {
+        if self.writer.source_tracks().audio.is_none() {
+            return Err(MediaSourceError::InvalidMedia(anyhow::anyhow!(
+                "the source has no audio track"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -335,11 +358,8 @@ impl SourceEnding {
         broadcast: &Broadcast,
     ) -> impl Future<Output = anyhow::Result<()>> + use<> {
         let renditions = self.renditions.lock().unwrap();
-        let mut withdrawn = vec![
-            self.video.clone(),
-            timeline_track_name(&self.video),
-            self.audio.clone(),
-        ];
+        let mut withdrawn = vec![self.video.clone(), timeline_track_name(&self.video)];
+        withdrawn.extend(self.audio.clone());
         withdrawn.extend(
             renditions
                 .iter()
@@ -350,7 +370,10 @@ impl SourceEnding {
             .iter()
             .map(|rendition| end_rendition(rendition, broadcast.clone()))
             .collect();
-        let audio = self.end_track(broadcast, &self.audio);
+        let audio = self
+            .audio
+            .as_deref()
+            .map(|audio| self.end_track(broadcast, audio));
         let broadcast = broadcast.clone();
         async move {
             broadcast.withdraw_publishes(&withdrawn).await;
@@ -358,7 +381,10 @@ impl SourceEnding {
             for ended in ended_renditions {
                 result = result.and(ended.await);
             }
-            result.and(audio.await)
+            match audio {
+                Some(audio) => result.and(audio.await),
+                None => result,
+            }
         }
     }
 
@@ -510,20 +536,21 @@ mod tests {
         test_support::{FakeRelay, TEST_TIMEOUT, unwatched_broadcast},
     };
 
+    fn config(on_demand: bool) -> MediaSourceConfig {
+        MediaSourceConfig {
+            video: "video".to_string(),
+            audio: Some("audio".to_string()),
+            label: "camera".to_string(),
+            video_bitrate: None,
+            video_framerate: None,
+            video_still_frame_repeat: None,
+            cmaf: false,
+            on_demand,
+        }
+    }
+
     fn source_on(broadcast: Broadcast, on_demand: bool) -> MediaSource {
-        MediaSource::new(
-            broadcast,
-            MediaSourceConfig {
-                video: "video".to_string(),
-                audio: "audio".to_string(),
-                label: "camera".to_string(),
-                video_bitrate: None,
-                video_framerate: None,
-                video_still_frame_repeat: None,
-                cmaf: false,
-                on_demand,
-            },
-        )
+        MediaSource::new(broadcast, config(on_demand))
     }
 
     /// A source on demand whose relay the test does not look at; `name`
@@ -534,6 +561,54 @@ mod tests {
 
     fn vp8_keyframe() -> Bytes {
         Bytes::from_static(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 48, 0])
+    }
+
+    fn video_only(broadcast: Broadcast) -> MediaSource {
+        MediaSource::new(
+            broadcast,
+            MediaSourceConfig {
+                audio: None,
+                ..config(false)
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn the_video_of_a_video_only_source_lists_no_audio_in_the_catalog() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("media-source-video-only-catalog");
+        let mut source = video_only(relay.broadcast(&["live"]).await);
+        source.configure_video("vp8").unwrap();
+
+        // Act
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        let catalog = relay.newest_catalog().await;
+
+        // Assert
+        let names: Vec<&str> = catalog
+            .tracks
+            .iter()
+            .map(|track| track.name.as_str())
+            .collect();
+        assert!(names.contains(&VIDEO_TRACK_NAME), "{names:?}");
+        assert!(!names.contains(&"audio"), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn a_video_only_source_refuses_audio_and_has_none_to_remove() {
+        // Arrange
+        let mut source =
+            video_only(unwatched_broadcast("a-video-only-source-refuses-audio", &["live"]).await);
+
+        // Act
+        let configured = source.configure_audio("opus", 48_000, 1, None);
+        let pushed = source.push_audio(Bytes::from_static(b"opus"), 0, None);
+        let removed = source.remove_track(TrackKind::Audio).await;
+
+        // Assert
+        assert!(matches!(configured, Err(MediaSourceError::InvalidMedia(_))));
+        assert!(matches!(pushed, Err(MediaSourceError::InvalidMedia(_))));
+        assert!(removed.is_ok(), "{removed:?}");
     }
 
     #[tokio::test]
@@ -840,7 +915,7 @@ mod tests {
             broadcast.clone(),
             MediaSourceConfig {
                 video: "screen".to_string(),
-                audio: "screen_audio".to_string(),
+                audio: Some("screen_audio".to_string()),
                 label: "screen".to_string(),
                 video_bitrate: None,
                 video_framerate: None,

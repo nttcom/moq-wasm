@@ -74,7 +74,7 @@ impl MediaBroadcast {
     ) -> PyResult<MediaSource> {
         let config = MediaSourceConfig {
             video,
-            audio,
+            audio: Some(audio),
             label,
             video_bitrate,
             video_framerate,

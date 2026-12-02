@@ -48,9 +48,11 @@ impl Mp4Broadcast {
             .clone()
             .ok_or_else(|| js_error("the file has no H.264 video track"))?;
         let height = video.sequence_parameter_set().map_err(anyhow_error)?.height;
+        let defaults = SourceTracks::default();
         let tracks = SourceTracks {
             video_label: format!("{height}p"),
-            ..SourceTracks::default()
+            audio: defaults.audio.filter(|_| index.inner.audio.is_some()),
+            ..defaults
         };
         let mut writer = BroadcastWriter::run(Broadcast::new(session, namespace), tracks);
         if let Some(audio) = index.inner.audio.clone() {

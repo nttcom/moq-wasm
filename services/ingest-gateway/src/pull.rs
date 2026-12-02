@@ -113,7 +113,9 @@ async fn publish_profiles(
 ) -> Result<()> {
     let track_names: Vec<String> = sources
         .iter()
-        .flat_map(|source| [source.tracks.video.clone(), source.tracks.audio.clone()])
+        .flat_map(|source| {
+            std::iter::once(source.tracks.video.clone()).chain(source.tracks.audio.clone())
+        })
         .collect();
     broadcast.declare_tracks(&track_names).await?;
     tracing::info!(
@@ -221,7 +223,7 @@ fn profile_tracks(args: &Args, profile_index: usize, label: &str) -> SourceTrack
     SourceTracks {
         video: format!("{}/profile_{profile_index}", args.video_track),
         video_label: label.to_string(),
-        audio: format!("{}/profile_{profile_index}", args.audio_track),
+        audio: Some(format!("{}/profile_{profile_index}", args.audio_track)),
         audio_label: format!("{label} audio"),
         ..SourceTracks::default()
     }
@@ -238,7 +240,7 @@ async fn camera_sources(args: &Args, camera: &onvif::Target) -> Result<Vec<Profi
                 profile_token = %profile.token,
                 profile_name = %profile.label,
                 video_track_name = %tracks.video,
-                audio_track_name = %tracks.audio,
+                audio_track_name = tracks.audio.as_deref().unwrap_or_default(),
                 url = %redact_rtsp_url(&profile.rtsp_url),
                 "MoQ media tracks mapped"
             );

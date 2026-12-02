@@ -1,6 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
@@ -109,7 +109,7 @@ impl TrackPublisher {
         }
         // Audio published again starts a group at once instead of writing into
         // the group the removal ended.
-        if track_name == self.tracks.audio {
+        if self.tracks.audio.as_deref() == Some(track_name) {
             self.audio_only_group_start_us = None;
         }
         self.broadcast.remove_track(track_name).await
@@ -133,6 +133,7 @@ impl TrackPublisher {
                     bitrate: self.tracks.video_bitrate,
                     framerate: self.tracks.video_framerate,
                     still_frame_repeat: self.tracks.video_still_frame_repeat,
+                    source_has_audio: self.tracks.audio.is_some(),
                     ..VideoTrackInfo::from_config(config, self.tracks.video_label.clone())?
                 };
                 self.broadcast
@@ -148,6 +149,11 @@ impl TrackPublisher {
                     .await
             }
             MediaEvent::AudioConfig(config) => {
+                let audio = self
+                    .tracks
+                    .audio
+                    .clone()
+                    .context("the source has no audio track")?;
                 self.audio_cmaf = match config {
                     AudioConfig::Aac(_) if self.tracks.cmaf => {
                         Some(Fmp4TrackMuxer::audio(config.clone()))
@@ -162,19 +168,14 @@ impl TrackPublisher {
                     source: self.tracks.video.clone(),
                 };
                 if let Some(demand_sender) = &self.tracks.demand_sender {
-                    let cmaf_name = self
-                        .audio_cmaf
-                        .is_some()
-                        .then(|| cmaf_track_name(&self.tracks.audio));
-                    for name in std::iter::once(&self.tracks.audio).chain(cmaf_name.as_ref()) {
+                    let cmaf_name = self.audio_cmaf.is_some().then(|| cmaf_track_name(&audio));
+                    for name in std::iter::once(&audio).chain(cmaf_name.as_ref()) {
                         self.broadcast
                             .publish_on_demand(name, demand_sender.clone())
                             .await?;
                     }
                 }
-                self.broadcast
-                    .update_audio_catalog(&self.tracks.audio, info)
-                    .await?;
+                self.broadcast.update_audio_catalog(&audio, info).await?;
                 self.audio_config = Some(config.clone());
                 // A track published while a group is open is sent from its
                 // next group, which the audio starts at the next video
@@ -288,14 +289,14 @@ impl TrackPublisher {
     /// its first keyframe is. Without video the audio starts the source's
     /// groups, so it writes their media timeline records.
     async fn publish_audio(&mut self, sample: &AudioSample) -> Result<()> {
-        self.audio_config
-            .as_ref()
-            .context("audio sample received before its AudioConfig")?;
+        let (Some(_), Some(audio)) = (&self.audio_config, self.tracks.audio.clone()) else {
+            bail!("audio sample received before its AudioConfig");
+        };
         tracing::debug!(
             target: DELIVERY_LOG_TARGET,
             stage = "ingest",
             namespace = %self.broadcast.namespace().join("/"),
-            track = %self.tracks.audio,
+            track = %audio,
             pts_us = sample.pts.micros(),
             bytes = sample.data.len()
         );
@@ -313,7 +314,7 @@ impl TrackPublisher {
         let written = self
             .broadcast
             .send_object(
-                &self.tracks.audio,
+                &audio,
                 OutgoingObject {
                     group,
                     extension_headers: to_extension_headers(&object.extensions),
@@ -326,14 +327,14 @@ impl TrackPublisher {
                 target: DELIVERY_LOG_TARGET,
                 stage = "publish",
                 namespace = %self.broadcast.namespace().join("/"),
-                track = %self.tracks.audio,
+                track = %audio,
                 group_id = self.audio_group_id.unwrap_or_default(),
                 capture_us = captured_at.map_or(0, |at| at.micros()),
                 pts_us = sample.pts.micros(),
                 bytes
             );
         }
-        self.publish_cmaf_audio(sample, group, capture_origin)
+        self.publish_cmaf_audio(&audio, sample, group, capture_origin)
             .await?;
         let (GroupBoundary::At(group_id), false, Some(captured_at)) =
             (group, follows_video, captured_at)
@@ -345,6 +346,7 @@ impl TrackPublisher {
 
     async fn publish_cmaf_audio(
         &mut self,
+        audio: &str,
         sample: &AudioSample,
         group: GroupBoundary,
         capture_origin: Timestamp,
@@ -361,7 +363,7 @@ impl TrackPublisher {
         };
         self.broadcast
             .send_object(
-                &cmaf_track_name(&self.tracks.audio),
+                &cmaf_track_name(audio),
                 OutgoingObject::plain(group, fragment.data),
             )
             .await?;
@@ -562,7 +564,7 @@ mod tests {
         // Arrange
         let mut publisher = publisher("audio-published-again-after-its-removal-").await;
         let first = publisher.audio_group(0);
-        let audio = publisher.tracks.audio.clone();
+        let audio = publisher.tracks.audio.clone().unwrap();
 
         // Act
         publisher.remove_track(&audio).await.unwrap();

@@ -346,7 +346,9 @@ pub struct SourceTracks {
     /// source without video publishes as well.
     pub video: String,
     pub video_label: String,
-    pub audio: String,
+    /// `None` for a source without audio, whose `video` then lists no
+    /// `audio` placeholder.
+    pub audio: Option<String>,
     pub audio_label: String,
     /// Lists a CMAF sibling next to each LOC track and sends it while a
     /// subscriber takes it.
@@ -379,7 +381,7 @@ impl Default for SourceTracks {
         Self {
             video: VIDEO_TRACK_NAME.to_string(),
             video_label: "Video".to_string(),
-            audio: AUDIO_TRACK_NAME.to_string(),
+            audio: Some(AUDIO_TRACK_NAME.to_string()),
             audio_label: "Audio".to_string(),
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
@@ -427,6 +429,8 @@ pub struct VideoTrackInfo {
     pub switching_set: String,
     /// `SourceTracks::video` of the track's source.
     pub source: String,
+    /// Whether the track's source has an audio track (`SourceTracks::audio`).
+    pub source_has_audio: bool,
 }
 
 impl VideoTrackInfo {
@@ -456,6 +460,7 @@ impl VideoTrackInfo {
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
+            source_has_audio: true,
         })
     }
 }
@@ -608,14 +613,18 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
     Ok(catalog)
 }
 
-/// Listed with the default `video` before the `audio` config arrives, so the
-/// two are published together.
+/// Listed with the default `video` of a source with audio before the `audio`
+/// config arrives, so the two are published together.
 fn audio_placeholder(
     namespace: &Option<String>,
     metadata: &CatalogMetadata,
     render_group: Option<u64>,
 ) -> Option<Track> {
-    if !metadata.has_default_tracks()
+    let video_has_audio = metadata
+        .video_tracks
+        .get(VIDEO_TRACK_NAME)
+        .is_some_and(|video| video.source_has_audio);
+    if !video_has_audio
         || metadata.audio_tracks.contains_key(AUDIO_TRACK_NAME)
         || metadata.default_audio_removed
     {
@@ -882,6 +891,7 @@ mod tests {
             cmaf: true,
             switching_set: switching_set.to_string(),
             source: switching_set.to_string(),
+            source_has_audio: true,
         }
     }
 
