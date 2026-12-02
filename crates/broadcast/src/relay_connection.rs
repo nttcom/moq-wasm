@@ -1428,6 +1428,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_relay_that_unsubscribed_from_a_published_track_gets_it_by_subscribe() {
+        // Arrange: the relay no longer takes `video` from its PUBLISH, so it
+        // forwards a viewer's SUBSCRIBE for it
+        let mut relay = FakeRelay::spawn("resubscribe-published");
+        let (_connection, broadcast) = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+        relay.unsubscribe_published(&relay_session).await;
+
+        // Act
+        let subscription = relay.subscribe("live/cam", VIDEO_TRACK_NAME).await;
+        broadcast
+            .send_object(VIDEO_TRACK_NAME, keyframe_object(1))
+            .await
+            .unwrap();
+
+        // Assert
+        let object = relay.first_object(&subscription).await;
+        assert_eq!(object.payload, Bytes::from_static(b"keyframe"));
+    }
+
+    #[tokio::test]
     async fn remove_track_ends_it_with_the_tracks_listed_only_with_it_and_an_update_publishes_it_again()
      {
         // Arrange: the audio placeholder and the chat are listed only because of `video`, and
