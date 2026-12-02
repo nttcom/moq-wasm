@@ -367,7 +367,7 @@ impl Session {
                     .session
                     .publish_track(&namespace, &track, options)
                     .await
-                    .map_err(anyhow_error)?;
+                    .map_err(|error| anyhow_error(error.into()))?;
                 Ok(TrackWriter {
                     writer,
                     scope: self.scope,

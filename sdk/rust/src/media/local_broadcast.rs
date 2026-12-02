@@ -138,9 +138,10 @@ impl BroadcastTracks {
         name: &str,
         options: PublishTrackOptions,
     ) -> anyhow::Result<TrackWriter> {
-        self.client
+        Ok(self
+            .client
             .publish_track(self.broadcast.namespace(), name, options)
-            .await
+            .await?)
     }
 
     async fn event_timeline(

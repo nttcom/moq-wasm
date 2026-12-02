@@ -205,7 +205,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        client::{PublishTrackOptions, Session as ClientSession},
+        client::{PublishTrackError, PublishTrackOptions, Session as ClientSession},
         modules::test_support::{
             connected_client_sessions, next_event, rejection, spawn_connected_native_sessions,
             within,
@@ -242,7 +242,7 @@ mod tests {
         publisher: &ClientSession,
         namespace: &[&str],
         track: &str,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), PublishTrackError> {
         publisher
             .original_publisher()
             .publish(publisher.moqt_session(), &namespace.join("/"), track)

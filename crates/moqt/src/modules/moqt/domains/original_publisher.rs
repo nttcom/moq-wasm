@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
 use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot, watch};
@@ -227,6 +227,19 @@ pub enum PublishTrackError {
         track: String,
         datagram: bool,
     },
+    /// The PUBLISH failed, or a Track Namespace element passed to
+    /// `client::Session::publish_track` contains `/`.
+    #[error("publish {namespace}/{track}")]
+    Request {
+        namespace: String,
+        track: String,
+        #[source]
+        failure: RequestFailure,
+    },
+    /// The PUBLISH was withdrawn before its answer, or the track is not
+    /// registered.
+    #[error(transparent)]
+    Other(anyhow::Error),
 }
 
 /// Whether a subscription to a track published on demand is in Forward State
@@ -497,18 +510,18 @@ impl OriginalPublisher {
         namespace: &str,
         track_name: &str,
         datagrams: bool,
-    ) -> Result<()> {
+    ) -> Result<(), PublishTrackError> {
         let key = track_key(namespace, track_name);
         let mut state = self.state.lock().await;
-        let track = state.track_mut(&key)?;
-        track.delivery.set(datagrams).map_err(|decided| {
-            PublishTrackError::OtherDelivery {
+        let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
+        track
+            .delivery
+            .set(datagrams)
+            .map_err(|decided| PublishTrackError::OtherDelivery {
                 namespace: namespace.to_string(),
                 track: track_name.to_string(),
                 datagram: decided.datagrams(),
-            }
-            .into()
-        })
+            })
     }
 
     /// Sets the priority the track's subgroups, datagrams and FETCH responses
@@ -561,21 +574,22 @@ impl OriginalPublisher {
     /// it, until `session` moves to another connection. A track released after
     /// a SUBSCRIBE is published again. A session that follows GOAWAY sends the
     /// track to every connection it is published on.
-    /// Fails when `withdraw_publish` or `end_track` withdraws the PUBLISH
+    /// Fails with `PublishTrackError::Request` when the PUBLISH fails, and
+    /// with `Other` when `withdraw_publish` or `end_track` withdraws it
     /// before its answer.
     pub async fn publish(
         &self,
         session: &Session,
         namespace: &str,
         track_name: &str,
-    ) -> Result<()> {
+    ) -> Result<(), PublishTrackError> {
         let key = track_key(namespace, track_name);
         let context = session.context();
         let key_of_session = session_key(context);
         let _publishing = self.publishing.lock().await;
         let (option, withdrawn) = {
             let mut state = self.state.lock().await;
-            let track = state.track_mut(&key)?;
+            let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
             let current_generation = session.connection_generation();
             track.outlets.retain(|outlet| {
                 !matches!(outlet.state, OutletState::Released { generation, .. }
@@ -604,11 +618,17 @@ impl OriginalPublisher {
         // its request stream, and a late PUBLISH_OK gets PUBLISH_DONE.
         let published = tokio::select! {
             published = publisher.publish(namespace.to_string(), track_name.to_string(), option) => published,
-            Ok(()) = withdrawn => bail!("PUBLISH of {namespace}/{track_name} withdrawn before its answer"),
+            Ok(()) = withdrawn => return Err(PublishTrackError::Other(anyhow!(
+                "PUBLISH of {namespace}/{track_name} withdrawn before its answer"
+            ))),
         };
         let subscription = match published {
             Err(RequestFailure::DuplicateSubscription) => return Ok(()),
-            published => published.with_context(|| format!("publish {namespace}/{track_name}"))?,
+            published => published.map_err(|failure| PublishTrackError::Request {
+                namespace: namespace.to_string(),
+                track: track_name.to_string(),
+                failure,
+            })?,
         };
         let request = (key_of_session, subscription.request_id());
         let track_alias = subscription.track_alias();
@@ -621,7 +641,7 @@ impl OriginalPublisher {
             }
         };
         let mut state = self.state.lock().await;
-        let track = state.track_mut(&key)?;
+        let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
         track.publish_withdrawal = None;
         track.lifecycle = Lifecycle::Live;
         let start = subscription
@@ -2504,8 +2524,8 @@ mod tests {
         let error = switched.unwrap_err();
         assert!(
             matches!(
-                error.downcast_ref::<PublishTrackError>(),
-                Some(PublishTrackError::OtherDelivery { datagram: true, .. })
+                error,
+                PublishTrackError::OtherDelivery { datagram: true, .. }
             ),
             "{error:?}"
         );
@@ -2528,11 +2548,11 @@ mod tests {
         let error = switched.unwrap_err();
         assert!(
             matches!(
-                error.downcast_ref::<PublishTrackError>(),
-                Some(PublishTrackError::OtherDelivery {
+                error,
+                PublishTrackError::OtherDelivery {
                     datagram: false,
                     ..
-                })
+                }
             ),
             "{error:?}"
         );

@@ -1,3 +1,4 @@
+use broadcast::AnnounceError;
 use moqt::{
     RequestFailure, TransportClose,
     client::{PublishTrackError, RequestError as ClientRequestError},
@@ -20,17 +21,24 @@ pub(crate) fn request_error(error: ClientRequestError) -> PyErr {
     failed_request(error.kind, &error.failure)
 }
 
-pub(crate) fn request_error_in(error: anyhow::Error, kind: RequestKind) -> PyErr {
-    match error.downcast::<RequestFailure>() {
-        Ok(failure) => failed_request(kind, &failure),
-        Err(error) => error.into(),
+pub(crate) fn announce_error(error: AnnounceError) -> PyErr {
+    match error {
+        AnnounceError::Request { failure, .. } => {
+            failed_request(RequestKind::PublishNamespace, &failure)
+        }
+        AnnounceError::Other(error) => error.into(),
+        error => anyhow::Error::from(error).into(),
     }
 }
 
-pub(crate) fn publish_track_error(error: anyhow::Error) -> PyErr {
-    match error.downcast::<PublishTrackError>() {
-        Ok(error) => PyValueError::new_err(error.to_string()),
-        Err(error) => request_error_in(error, RequestKind::Publish),
+pub(crate) fn publish_track_error(error: PublishTrackError) -> PyErr {
+    match error {
+        error @ PublishTrackError::OtherDelivery { .. } => PyValueError::new_err(error.to_string()),
+        PublishTrackError::Request { failure, .. } => {
+            failed_request(RequestKind::Publish, &failure)
+        }
+        PublishTrackError::Other(error) => error.into(),
+        error => anyhow::Error::from(error).into(),
     }
 }
 

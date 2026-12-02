@@ -21,7 +21,7 @@ use msf::{CATALOG_TRACK_NAME, Track};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
-    broadcast::{CatalogMetadata, build_catalog},
+    broadcast::{AnnounceError, CatalogMetadata, build_catalog},
     stream_ledger::{StreamLedger, StreamRecord},
 };
 use catalog_refresh_task::CatalogRefreshTask;
@@ -286,11 +286,11 @@ impl ConnectedRelay {
         }
     }
 
-    pub(crate) async fn announce(&self) -> Result<()> {
+    pub(crate) async fn announce(&self) -> Result<(), AnnounceError> {
         let _announcing = self.announcing.lock().await;
         let announce_needed = {
             let mut guard = self.state.lock().await;
-            guard.ensure_open()?;
+            guard.ensure_open().map_err(AnnounceError::Other)?;
             guard.catalog.get_or_insert_default();
             !guard.announced
         };
@@ -300,7 +300,10 @@ impl ConnectedRelay {
                 .publisher()
                 .publish_namespace(self.namespace_path.clone())
                 .await
-                .with_context(|| format!("publish_namespace {}", self.namespace_path))?;
+                .map_err(|failure| AnnounceError::Request {
+                    namespace: self.namespace_path.clone(),
+                    failure,
+                })?;
             self.state.lock().await.announced = true;
         }
         Ok(())
@@ -438,7 +441,7 @@ impl ConnectedRelay {
             .await
             .declared_tracks
             .extend(track_names.iter().cloned());
-        self.announce().await
+        Ok(self.announce().await?)
     }
 
     pub(crate) async fn wait_for_subscriber(&self) -> Result<()> {
