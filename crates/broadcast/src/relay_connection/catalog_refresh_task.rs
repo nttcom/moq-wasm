@@ -11,7 +11,7 @@ const CATALOG_REFRESH_TICK: Duration = Duration::from_secs(15);
 
 /// Resends the catalog on a timer, whether or not media flows, and when the
 /// session moves to the relay named in a GOAWAY, since that relay has no
-/// catalog until the next group.
+/// catalog until the next group. Ends with the session or the broadcast.
 pub(super) struct CatalogRefreshTask {
     _join_handle: AbortOnDrop,
 }
@@ -41,15 +41,25 @@ impl CatalogRefreshTask {
                     catalog.state.lock().await.catalog_sent()
                 }
             };
-            if due && let Err(error) = catalog.send().await {
-                let state = catalog.state.lock().await;
-                if state.disconnected || state.closed {
-                    tracing::debug!(%error, "catalog refresh ended with the session or the broadcast");
-                } else {
-                    tracing::warn!(%error, track_namespace = %catalog.namespace_path, "catalog refresh stopped");
-                }
+            if due && !Self::resend(&catalog).await {
                 return;
             }
         }
+    }
+
+    /// Sends the catalog. A failed send is logged, and a later tick sends the
+    /// catalog again. `false` once the session ended or the broadcast closed,
+    /// which ends the refresh.
+    pub(super) async fn resend(catalog: &CatalogTrack) -> bool {
+        let Err(error) = catalog.send().await else {
+            return true;
+        };
+        let state = catalog.state.lock().await;
+        if state.disconnected || state.closed {
+            tracing::debug!(%error, "catalog refresh ended with the session or the broadcast");
+            return false;
+        }
+        tracing::warn!(%error, track_namespace = %catalog.namespace_path, "catalog refresh failed");
+        true
     }
 }
