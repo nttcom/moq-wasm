@@ -12,19 +12,17 @@ use crate::modules::moqt::{
             },
         },
     },
-    data_plane::stream::{
-        bi_stream_sender::BiStreamSender, received_message::ReceivedMessage,
-        stream_receiver::BiStreamReceiver,
-    },
+    data_plane::stream::bi_stream_sender::BiStreamSender,
 };
 use crate::modules::{
-    moqt::{
-        data_plane::codec::control_message_decoder::ControlMessageDecoder,
-        version::{
-            IMPLEMENTATION, Version,
-            draft14::{ControlChannel, REQUEST_ID_WINDOW},
-            setup_uri::{check_client_setup, check_server_setup},
+    moqt::version::{
+        IMPLEMENTATION, Version,
+        draft14::{
+            ControlChannel, REQUEST_ID_WINDOW,
+            control_message_decoder::{BiStreamReceiver, ControlMessageDecoder},
+            received_message::ReceivedMessage,
         },
+        setup_uri::{check_client_setup, check_server_setup},
     },
     telemetry::{current_traceparent, server_declares_trace_context},
     transport::{connect_target::ConnectTarget, transport_connection::BoxedConnection},

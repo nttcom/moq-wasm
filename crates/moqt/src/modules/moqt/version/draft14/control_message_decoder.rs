@@ -19,9 +19,12 @@ use crate::modules::moqt::{
             unsubscribe_namespace::UnsubscribeNamespace,
         },
     },
-    data_plane::stream::received_message::ReceivedMessage,
+    data_plane::stream::stream_receiver::StreamReceiver,
+    version::draft14::received_message::ReceivedMessage,
 };
 use crate::wire::take_control_message;
+
+pub(crate) type BiStreamReceiver = StreamReceiver<1024, ControlMessageDecoder>;
 
 pub(crate) struct ControlMessageDecoder;
 
@@ -219,7 +222,7 @@ mod tests {
         subscribe_ok::SubscribeOk, subscribe_update::SubscribeUpdate, unsubscribe::Unsubscribe,
     };
     use crate::modules::moqt::control_plane::control_messages::messages::parameters::content_exists::ContentExists;
-    use crate::modules::moqt::data_plane::stream::received_message::ReceivedMessage;
+    use crate::modules::moqt::version::draft14::received_message::ReceivedMessage;
     use crate::modules::test_support::wire_noise;
     use crate::modules::moqt::control_plane::control_messages::control_message_type::ControlMessageType;
     use crate::wire::encode_control_message;
@@ -582,7 +585,7 @@ mod tests {
 
         use super::{super::ControlMessageDecoder, frame};
         use crate::modules::moqt::control_plane::control_messages::control_message_type::ControlMessageType;
-        use crate::modules::moqt::data_plane::stream::received_message::ReceivedMessage;
+        use crate::modules::moqt::version::draft14::received_message::ReceivedMessage;
         use crate::modules::test_support::{control_message_strategies, cuts, decode_in_chunks};
 
         proptest! {

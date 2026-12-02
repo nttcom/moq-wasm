@@ -19,8 +19,8 @@ use crate::modules::{
     directory::{
         InMemoryLocalPubSubDirectory,
         track::{
-            DownstreamSubscription, NamespaceSubscription, Producer, ProducerOrigin, ProducerState,
-            TrackState,
+            DownstreamSubscription, NamespaceSubscription, Producer, ProducerState,
+            SubscriptionInitiator, TrackState,
         },
     },
     domain::{
@@ -114,12 +114,12 @@ pub(crate) fn register_downstream(
     )
 }
 
-pub(crate) fn active_upstream(origin: ProducerOrigin) -> ProducerState {
+pub(crate) fn active_upstream(initiator: SubscriptionInitiator) -> ProducerState {
     ProducerState {
         subscription: upstream_subscription(UPSTREAM_REQUEST_ID),
         expires: None,
         content_exists: ContentExists::False,
-        origin,
+        initiator,
         peer: SessionPeer::Client,
         forward: true,
         on_demand: false,
@@ -134,7 +134,7 @@ pub(crate) fn upstream_carrying(track_properties: moqt::TrackProperties) -> Prod
             UPSTREAM_REQUEST_ID,
             track_properties,
         ),
-        ..active_upstream(ProducerOrigin::Subscribe)
+        ..active_upstream(SubscriptionInitiator::Subscriber)
     }
 }
 
@@ -142,23 +142,23 @@ pub(crate) fn producer_with(state: ProducerState) -> Producer {
     Producer::new(state, IngestTask::idle())
 }
 
-pub(crate) fn producer(origin: ProducerOrigin) -> Producer {
-    producer_with(active_upstream(origin))
+pub(crate) fn producer(initiator: SubscriptionInitiator) -> Producer {
+    producer_with(active_upstream(initiator))
 }
 
-pub(crate) fn upstream_track(origin: ProducerOrigin) -> TrackState {
+pub(crate) fn upstream_track(initiator: SubscriptionInitiator) -> TrackState {
     let mut upstream_track = TrackState::default();
     upstream_track
         .producers
-        .insert(PUBLISHER_SESSION, active_upstream(origin));
+        .insert(PUBLISHER_SESSION, active_upstream(initiator));
     upstream_track
 }
 
 pub(crate) fn table_with_upstream(
-    origin: ProducerOrigin,
+    initiator: SubscriptionInitiator,
 ) -> (InMemoryLocalPubSubDirectory, TrackKey) {
     let table = InMemoryLocalPubSubDirectory::new();
-    table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, producer(origin));
+    table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, producer(initiator));
     (table, track_key())
 }
 
@@ -171,7 +171,9 @@ pub(crate) struct UpstreamReleaseContext {
 
 /// `PUBLISHER_SESSION` feeds `ns/track` through an ingest reading the mock
 /// session, so `recorded` sees the ingest start and stop.
-pub(crate) async fn upstream_release_context(origin: ProducerOrigin) -> UpstreamReleaseContext {
+pub(crate) async fn upstream_release_context(
+    initiator: SubscriptionInitiator,
+) -> UpstreamReleaseContext {
     let (repository, recorded) = session_repository_with_upstream_session(PUBLISHER_SESSION).await;
     let ctx = UpstreamReleaseContext {
         table: Arc::new(InMemoryLocalPubSubDirectory::new()),
@@ -179,7 +181,7 @@ pub(crate) async fn upstream_release_context(origin: ProducerOrigin) -> Upstream
         cache_store: Arc::new(TrackCacheStore::new()),
         recorded,
     };
-    ctx.feed(PUBLISHER_SESSION, active_upstream(origin), &ctx.recorded)
+    ctx.feed(PUBLISHER_SESSION, active_upstream(initiator), &ctx.recorded)
         .await;
     ctx
 }
@@ -211,7 +213,7 @@ impl UpstreamReleaseContext {
         });
         let state = ProducerState {
             subscription: upstream_subscription(upstream_request_id),
-            ..active_upstream(ProducerOrigin::Subscribe)
+            ..active_upstream(SubscriptionInitiator::Subscriber)
         };
         self.feed(session_id, state, &recorded).await;
         recorded

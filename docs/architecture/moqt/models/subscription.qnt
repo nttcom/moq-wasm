@@ -14,14 +14,14 @@
 //   handed to the caller through a oneshot and the task reads the next
 //   message once the caller accepted or dropped it; PUBLISH_DONE is pushed
 //   to `PublishDoneExpiryTask` and to the session's events. draft-18's
-//   request stream task (version/draft18/request_streams.rs) orders a
+//   request stream task (version/draft18/request_streams/outgoing.rs) orders a
 //   PUBLISH_DONE behind its SUBSCRIBE_OK the same way.
 // - The caller of `Subscriber::subscribe_joining`
-//   (moqt/domains/subscriber.rs:187-275): `callerGotOk` takes the response
+//   (moqt/domains/subscriber/subscribe.rs:71-159): `callerGotOk` takes the response
 //   from the oneshot; `callerRegisters` is
 //   `SessionContext::register_data_receiver` (moqt/domains/session_context.rs:486-519:
 //   installs the sink and inserts `receiver_map` under the sinks lock);
-//   `callerReturns` inserts the carried record (subscriber.rs:253) and calls
+//   `callerReturns` inserts the carried record (subscriber/subscribe.rs:137) and calls
 //   `response.accept()`; `clientWraps` is `client::Subscription::new`
 //   (client/subscription.rs), where the `done` waiter was registered
 //   without DONE_BEFORE_SUBSCRIBE.
@@ -38,10 +38,10 @@
 //   `SubscriptionEnd` registered for the request, or is dropped.
 //   `sessionEnds` is the session's Disconnected there.
 // - The application: `appClaims` is `Subscriber::accept_data_receiver`
-//   (subscriber.rs:1069, called lazily by `TrackReader`, after the Joining
+//   (subscriber.rs:178, called lazily by `TrackReader`, after the Joining
 //   FETCH for `subscribe_current_group`); `appUpdates` is
 //   `update_forward`/`end_before_group`/`request_new_group`; `appUnsubscribes`
-//   is `Subscriber::unsubscribe` (subscriber.rs:837-851).
+//   is `Subscriber::unsubscribe` (subscriber/subscribe.rs:197-211).
 //
 // Switches (`subscription_current` turns on the ones the code implements):
 // - ACCEPT_BEFORE_NEXT: the control receive task reads the next message only

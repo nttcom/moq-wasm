@@ -73,7 +73,7 @@ mod tests {
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         control_plane::relay_context::RelayContext,
-        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
+        directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::{session_id::SessionId, session_peer::SessionPeer},
         session::session_repository::NewSession,
         test_support::{
@@ -108,7 +108,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             DEPARTING_RELAY,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         table.register_publish_namespace(OTHER_PUBLISHER, 0, "ns".to_string(), SessionPeer::Client);
         let ctx = RelayContext {

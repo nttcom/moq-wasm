@@ -9,7 +9,7 @@ use crate::{
     fetch::{Fetch, FetchHandle, FetchOption},
     modules::{
         executor::{self, AbortOnDrop, MaybeSend},
-        moqt::domains::subscriber::{SentFetch, joining_remainder},
+        moqt::domains::subscriber::fetch::{SentFetch, joining_remainder},
     },
     object::{
         ContentExists, DataReceiver, DataStreamResetCode, ExtensionHeaders, ForwardingPreference,

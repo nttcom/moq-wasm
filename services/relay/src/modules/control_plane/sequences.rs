@@ -34,7 +34,7 @@ use crate::modules::{
     },
     directory::{
         InMemoryLocalPubSubDirectory,
-        track::{Producer, ProducerOrigin, ReleasedUpstreamSubscription},
+        track::{Producer, ReleasedUpstreamSubscription, SubscriptionInitiator},
     },
     domain::{
         runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
@@ -67,7 +67,7 @@ pub(crate) async fn record_upstream_relay(
     }
 }
 
-pub(crate) async fn is_origin_client(
+pub(crate) async fn is_client_session(
     session_id: SessionId,
     forwarder: &ControlMessageForwarder,
 ) -> bool {
@@ -82,7 +82,7 @@ pub(crate) async fn session_peer(
     session_id: SessionId,
     forwarder: &ControlMessageForwarder,
 ) -> SessionPeer {
-    if is_origin_client(session_id, forwarder).await {
+    if is_client_session(session_id, forwarder).await {
         SessionPeer::Client
     } else {
         SessionPeer::Relay
@@ -150,7 +150,7 @@ pub(crate) async fn withdraw_released_track_route(
 ) {
     if released
         .iter()
-        .any(|released| released.origin == ProducerOrigin::Publish)
+        .any(|released| released.initiator == SubscriptionInitiator::Publisher)
     {
         namespace_routes.withdraw_track(track_key, table).await;
     }
@@ -357,7 +357,7 @@ mod tests {
     use super::*;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::{
-        directory::track::{ProducerOrigin, ProducerState},
+        directory::track::{ProducerState, SubscriptionInitiator},
         test_support::{
             directory_fixtures::{
                 PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, delivery_control,
@@ -373,14 +373,14 @@ mod tests {
     fn published() -> Producer {
         producer_with(ProducerState {
             subscription: upstream_subscription(PUBLISH_REQUEST_ID),
-            ..active_upstream(ProducerOrigin::Publish)
+            ..active_upstream(SubscriptionInitiator::Publisher)
         })
     }
 
     #[tokio::test]
     async fn a_publish_of_a_subscribed_track_keeps_the_subscribe_as_published() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
 
         // Act
         let forward = register_published_subscription(
@@ -411,7 +411,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_publish_of_a_track_unsubscribes_the_first() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Publish).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
 
         // Act
         let forward = register_published_subscription(
@@ -435,7 +435,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_subscriber_leaving_a_draining_relay_releases_the_kept_subscribe() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
         register_downstream(
             &ctx.table,
             100,
@@ -472,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn a_publish_racing_the_last_subscriber_of_a_draining_relay_leaves_no_route_owner() {
         // Arrange: the PUBLISH replaces the session's earlier PUBLISH, whose UNSUBSCRIBE it awaits
-        let ctx = upstream_release_context(ProducerOrigin::Publish).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         register_downstream(
             &ctx.table,
             100,

@@ -34,11 +34,11 @@ impl PublishNamespaceDone {
             "PUBLISH_NAMESPACE_DONE received"
         );
 
-        let is_origin_client = super::is_origin_client(session_id, forwarder).await;
+        let is_client_session = super::is_client_session(session_id, forwarder).await;
         // The DONE ending a replaced subscription is ignored: the wider
         // subscription announces the namespace again
         // (`subscribe_namespace::end_replaced_subscriptions`).
-        if !is_origin_client
+        if !is_client_session
             && request_id.is_some_and(|request_id| {
                 ctx.inter_relay_connection_manager
                     .namespace_subscriptions
@@ -50,7 +50,7 @@ impl PublishNamespaceDone {
         }
         // Announced on a replaced subscription after it was superseded, so
         // whether clients lose it waits for the wider subscription's answer.
-        if !is_origin_client
+        if !is_client_session
             && ctx
                 .inter_relay_connection_manager
                 .namespace_subscriptions
@@ -63,7 +63,7 @@ impl PublishNamespaceDone {
         let removal = table.unregister_publish_namespace(session_id, request_id, track_namespace);
         // A relay session may withdraw a namespace this relay never registered
         // for it, so only a client's DONE requires its own registration.
-        if is_origin_client && removal == PeerRemoval::NotRegistered {
+        if is_client_session && removal == PeerRemoval::NotRegistered {
             tracing::warn!(
                 session_id = %session_id,
                 request_id,
@@ -75,7 +75,7 @@ impl PublishNamespaceDone {
 
         let withdrawn_from = Self::notify_local_subscribers(
             session_id,
-            is_origin_client,
+            is_client_session,
             track_namespace,
             table,
             forwarder,
@@ -92,7 +92,7 @@ impl PublishNamespaceDone {
                 .await;
         }
 
-        if !is_origin_client {
+        if !is_client_session {
             Self::end_relay_namespace_subscription(
                 session_id,
                 track_namespace,
@@ -102,7 +102,7 @@ impl PublishNamespaceDone {
             .await;
         }
 
-        if is_origin_client && removal == PeerRemoval::NoClientsRemain {
+        if is_client_session && removal == PeerRemoval::NoClientsRemain {
             Self::withdraw_namespace_publication(ctx, track_namespace).await;
         }
     }

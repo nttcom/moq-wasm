@@ -35,10 +35,12 @@ pub(crate) struct NamespaceSubscription {
     pub(crate) forward: bool,
 }
 
+/// Which side started a producer's upstream subscription: the publisher with
+/// `PUBLISH`, or the relay with `SUBSCRIBE` (draft-ietf-moq-transport-14 §5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProducerOrigin {
-    Publish,
-    Subscribe,
+pub(crate) enum SubscriptionInitiator {
+    Publisher,
+    Subscriber,
 }
 
 /// What the relay knows about one publisher's subscription to a track.
@@ -47,7 +49,7 @@ pub(crate) struct ProducerState {
     pub(crate) subscription: UpstreamSubscription,
     pub(crate) expires: Option<u64>,
     pub(crate) content_exists: ContentExists,
-    pub(crate) origin: ProducerOrigin,
+    pub(crate) initiator: SubscriptionInitiator,
     pub(crate) peer: SessionPeer,
     /// The Forward State the relay last asked the publisher for, in its
     /// SUBSCRIBE, PUBLISH_OK or REQUEST_UPDATE.
@@ -363,11 +365,11 @@ impl Track {
     }
 
     /// The sessions that PUBLISHed the track, each with its peer: a producer
-    /// of origin `Publish` is the relay's whole record of a PUBLISH.
+    /// of initiator `Publisher` is the relay's whole record of a PUBLISH.
     pub(crate) fn publishers(&self) -> impl Iterator<Item = (SessionId, SessionPeer)> {
         self.producers
             .iter()
-            .filter(|(_, producer)| producer.state.origin == ProducerOrigin::Publish)
+            .filter(|(_, producer)| producer.state.initiator == SubscriptionInitiator::Publisher)
             .map(|(session_id, producer)| (*session_id, producer.state.peer))
     }
 
@@ -545,7 +547,7 @@ pub(crate) struct DownstreamSubscription {
 pub(crate) struct ReleasedUpstreamSubscription {
     pub(crate) publisher_session_id: SessionId,
     pub(crate) subscription: UpstreamSubscription,
-    pub(crate) origin: ProducerOrigin,
+    pub(crate) initiator: SubscriptionInitiator,
 }
 
 /// `released_upstream_subscriptions` lists the upstream subscriptions the
@@ -637,7 +639,7 @@ mod tests {
                 session_id,
                 ProducerState {
                     expires: Some(expires),
-                    ..active_upstream(ProducerOrigin::Subscribe)
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
                 },
             );
         }

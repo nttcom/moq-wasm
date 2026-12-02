@@ -29,16 +29,14 @@ use crate::{
             },
             namespace_interest::NamespaceInterest,
         },
-        data_plane::stream::{
-            received_message::ReceivedMessage,
-            stream_receiver::{BiStreamReceiver, StreamReceiveError},
-        },
+        data_plane::stream::stream_receiver::StreamReceiveError,
         domains::{connection::Connection, session_context::SessionContext},
         version::{
             Notification,
             draft14::{
-                ControlChannel, Entry, ReceivedResponse, RequestIdViolation, error_codes,
-                handle_late_response,
+                ControlChannel, Entry, ReceivedResponse, RequestIdViolation,
+                control_message_decoder::BiStreamReceiver, error_codes, handle_late_response,
+                received_message::ReceivedMessage,
             },
         },
     },

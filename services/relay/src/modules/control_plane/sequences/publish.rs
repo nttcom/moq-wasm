@@ -7,7 +7,7 @@ use crate::modules::{
             IngestRequest, downstream_publish::downstream_publish_task::DownstreamPublishTask,
         },
     },
-    directory::track::{Producer, ProducerOrigin, ProducerState},
+    directory::track::{Producer, ProducerState, SubscriptionInitiator},
     domain::{
         publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
@@ -36,7 +36,7 @@ impl Publish {
             "PUBLISH received"
         );
         let publisher_peer = super::session_peer(session_id, forwarder).await;
-        let is_origin_client = publisher_peer == SessionPeer::Client;
+        let is_client_session = publisher_peer == SessionPeer::Client;
         let track_key = TrackKey::new(
             upstream_subscription.track_namespace(),
             upstream_subscription.track_name(),
@@ -75,7 +75,7 @@ impl Publish {
             }
         };
 
-        if is_origin_client
+        if is_client_session
             && !self
                 .register_route(
                     ctx,
@@ -89,7 +89,7 @@ impl Publish {
             return;
         }
 
-        self.notify_namespace_subscribers(ctx, &track_key, is_origin_client, handler._forward())
+        self.notify_namespace_subscribers(ctx, &track_key, is_client_session, handler._forward())
             .await;
 
         let subscribe_kept = forward.is_none();
@@ -184,12 +184,12 @@ impl Publish {
         &self,
         ctx: &RelayContext,
         track_key: &TrackKey,
-        is_origin_client: bool,
+        is_client_session: bool,
         published_forward: bool,
     ) {
         self.notify_local_namespace_subscribers(ctx, track_key);
 
-        if is_origin_client {
+        if is_client_session {
             self.notify_remote_subscribers(ctx, track_key, published_forward)
                 .await;
         }
@@ -240,7 +240,7 @@ impl Publish {
             subscription: subscription.clone(),
             expires: None,
             content_exists: subscription.content_exists(),
-            origin: ProducerOrigin::Publish,
+            initiator: SubscriptionInitiator::Publisher,
             peer: publisher_peer,
             forward: true,
             on_demand: !handler._forward(),

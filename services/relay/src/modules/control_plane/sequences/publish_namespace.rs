@@ -287,7 +287,7 @@ mod tests {
             test_support::{app_token, connect_client, spawn_relay_with_verifier},
             verified_token::VerifiedToken,
         },
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::track_key::TrackKey,
         test_support::{
             directory_fixtures::{PUBLISHER_SESSION, register_downstream, table_with_upstream},
@@ -329,7 +329,7 @@ mod tests {
     #[tokio::test]
     async fn a_publisher_announcing_the_namespace_of_a_watched_track_is_subscribed_to_it() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         register_downstream(
             &table,
@@ -361,7 +361,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_nobody_watches_is_not_subscribed_on_announcement() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Publish);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Publisher);
         let table = Arc::new(table);
 
         // Act

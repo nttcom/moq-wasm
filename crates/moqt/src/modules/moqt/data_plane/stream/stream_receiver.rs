@@ -4,14 +4,10 @@ use thiserror::Error;
 use tokio_util::codec::{Decoder, FramedRead};
 
 use crate::modules::moqt::data_plane::{
-    codec::{
-        control_message_decoder::ControlMessageDecoder, tokio_reader::Reader,
-        uni_stream_decoder::UniStreamDecoder,
-    },
+    codec::{tokio_reader::Reader, uni_stream_decoder::UniStreamDecoder},
     malformed_track_error::MalformedTrackError,
 };
 
-pub(crate) type BiStreamReceiver = StreamReceiver<1024, ControlMessageDecoder>;
 pub(crate) type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, UniStreamDecoder>;
 
 #[derive(Debug, Error)]

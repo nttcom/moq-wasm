@@ -64,13 +64,16 @@ use crate::{
                 stream::{
                     fetch_data_receiver::{self, FetchDataReceiver},
                     stream_data_receiver::{StreamDataReceiver, SubgroupPart},
-                    stream_receiver::{BiStreamReceiver, StreamReceiveError},
+                    stream_receiver::StreamReceiveError,
                     stream_sender::StreamSender,
                 },
             },
             domains::{connection::Connection, elapsed_ms, session_context::SessionContext},
             runtime::dispatch::incoming_object::IncomingDatagram,
-            version::draft14::control_message_receive_task::ControlMessageReceiveTask,
+            version::draft14::{
+                control_message_decoder::BiStreamReceiver,
+                control_message_receive_task::ControlMessageReceiveTask,
+            },
         },
         transport::{
             application_protocol::{ApplicationProtocols, NegotiatedProtocol},
@@ -873,10 +876,10 @@ impl ControlChannel {
     pub(crate) fn fetch_request_end(
         connection: &Arc<Connection>,
         request_id: RequestId,
-    ) -> Option<draft18::FetchRequestEnd> {
+    ) -> Option<draft18::sent_requests::FetchRequestEnd> {
         match connection.control {
             Self::Draft14(_) => None,
-            Self::Draft18(_) => Some(draft18::FetchRequestEnd::new(
+            Self::Draft18(_) => Some(draft18::sent_requests::FetchRequestEnd::new(
                 Arc::downgrade(connection),
                 request_id,
             )),
@@ -1284,7 +1287,7 @@ pub(crate) struct PendingResponse {
 
 enum DraftPendingResponse {
     Draft14(draft14::PendingResponse),
-    Draft18(draft18::PendingResponse),
+    Draft18(draft18::sent_requests::PendingResponse),
 }
 
 impl PendingResponse {
@@ -1323,7 +1326,7 @@ impl PendingResponse {
 #[must_use = "dropping this withdraws the request"]
 pub(crate) enum ReceivedResponse {
     Draft14(draft14::ReceivedResponse),
-    Draft18(draft18::ReceivedResponse),
+    Draft18(draft18::sent_requests::ReceivedResponse),
 }
 
 impl ReceivedResponse {

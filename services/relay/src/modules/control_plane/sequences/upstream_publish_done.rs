@@ -70,7 +70,7 @@ mod tests {
         cascading::namespace_routes::NamespaceRoutes, data_plane::cache::store::TrackCacheStore,
     };
     use crate::modules::{
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::session_peer::SessionPeer,
         test_support::directory_fixtures::{
             PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, UpstreamReleaseContext, register_downstream,
@@ -126,7 +126,7 @@ mod tests {
     #[tokio::test]
     async fn publish_done_keeps_the_subscription_while_its_counted_streams_are_inbound() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
         let mut runner_stop_receiver = register_client_downstream(&ctx);
 
         // Act
@@ -141,7 +141,7 @@ mod tests {
     #[tokio::test]
     async fn the_drained_subscription_ends_the_downstream_subscriptions_and_stops_ingress() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
         let mut runner_stop_receiver = register_client_downstream(&ctx);
 
         // Act
@@ -168,7 +168,7 @@ mod tests {
     #[tokio::test]
     async fn publish_done_for_another_request_changes_nothing() {
         // Arrange
-        let ctx = upstream_release_context(ProducerOrigin::Subscribe).await;
+        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
 
         // Act
         receive_publish_done(&ctx, UPSTREAM_REQUEST_ID + 1, 0).await;
