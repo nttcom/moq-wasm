@@ -21,6 +21,7 @@ use crate::{
             store::TrackCacheStore,
         },
         directory::InMemoryLocalPubSubDirectory,
+        namespace_registry::NamespaceRegistry,
         observability::{
             stats_collector::{StatsCollector, StatsSources},
             stats_export_task::unix_millis_now,
@@ -67,14 +68,16 @@ impl RelayRuntime {
             inter_relay_connection_manager.clone(),
         ));
         let local_pub_sub_directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let namespaces = Arc::new(NamespaceRegistry::default());
         let watched_namespace_job = WatchedNamespaceJob::run(
             upstream_publisher_resolver.watched_namespace_routes.clone(),
             local_pub_sub_directory.clone(),
+            namespaces.clone(),
         );
         let ctx = RelayContext {
             forwarder: ControlMessageForwarder { repository: repo },
             directory: local_pub_sub_directory,
-            namespaces: Arc::default(),
+            namespaces,
             namespace_routes: upstream_publisher_resolver.namespace_routes.clone(),
             upstream_publisher_resolver,
             cache_store,

@@ -7,6 +7,7 @@ use moqt::namespace::NamespaceInterest;
 use proptest::{collection::vec, prelude::*};
 
 use super::super::*;
+use crate::modules::namespace_registry::routes::{NamespaceRoute, RouteChange};
 
 const NAMESPACES: [&str; 5] = ["a", "a/b", "a/b/c", "a/c", "ab"];
 /// The empty prefix covers every namespace; "ab" shares a leading string, not
@@ -19,7 +20,25 @@ const INTERESTS: [NamespaceInterest; 3] = [
 ];
 /// Sessions 1 and 2 are clients, 3 and 4 relays.
 const SESSIONS: [SessionId; 4] = [1, 2, 3, 4];
+/// The publisher route of each namespace, then the subscriber route of each
+/// prefix.
+const ROUTES: usize = NAMESPACES.len() + PREFIXES.len();
 const REQUEST_IDS: u64 = 3;
+
+/// `(is_publisher_route, namespace or prefix)`
+fn route_key(route: usize) -> (bool, &'static str) {
+    match NAMESPACES.get(route) {
+        Some(track_namespace) => (true, track_namespace),
+        None => (false, PREFIXES[route - NAMESPACES.len()]),
+    }
+}
+
+fn namespace_route(route: usize) -> NamespaceRoute {
+    match route_key(route) {
+        (true, track_namespace) => NamespaceRoute::Publisher(track_namespace.to_string()),
+        (false, prefix) => NamespaceRoute::Subscriber(prefix.to_string()),
+    }
+}
 
 fn peer_of(session_id: SessionId) -> SessionPeer {
     if session_id <= 2 {
@@ -127,6 +146,20 @@ enum Operation {
     FinishReplacement {
         session: SessionId,
     },
+    /// `registers` is false when the route registry refuses a registration.
+    ReconcileRoute {
+        route: usize,
+        registers: bool,
+    },
+    Watch {
+        namespace: usize,
+    },
+    ForgetWatched {
+        namespace: usize,
+    },
+    PassWatched {
+        watched: Vec<usize>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +220,10 @@ fn operation() -> impl Strategy<Value = Operation> {
         1 => (session(), prefix()).prop_map(|(session, prefix)| Operation::SupersedeUnder { session, prefix }),
         1 => (session(), vec(0..REQUEST_IDS, 0..3)).prop_map(|(session, request_ids)| Operation::Supersede { session, request_ids }),
         1 => session().prop_map(|session| Operation::FinishReplacement { session }),
+        3 => (0..ROUTES, prop::bool::weighted(0.8)).prop_map(|(route, registers)| Operation::ReconcileRoute { route, registers }),
+        1 => namespace().prop_map(|namespace| Operation::Watch { namespace }),
+        1 => namespace().prop_map(|namespace| Operation::ForgetWatched { namespace }),
+        1 => vec(namespace(), 0..3).prop_map(|watched| Operation::PassWatched { watched }),
     ]
 }
 
@@ -201,6 +238,7 @@ enum Output {
     Namespaces(Vec<TrackNamespace>),
     Replaced(Option<Vec<TrackNamespace>>),
     Removed(RemovedNamespaces),
+    Route(Option<RouteChange>),
 }
 
 #[derive(Default)]
@@ -214,6 +252,10 @@ struct Model {
     superseded: BTreeSet<(SessionId, u64)>,
     /// session → (replaced prefixes, withdrawals deferred under them)
     replacing: BTreeMap<SessionId, (Vec<TrackNamespace>, Vec<TrackNamespace>)>,
+    /// `route_key`s of the routes held in the route registry
+    held_routes: BTreeSet<(bool, TrackNamespace)>,
+    /// watched namespace → passes in a row that found nobody watching it
+    watched_routes: BTreeMap<TrackNamespace, u8>,
 }
 
 impl Model {
@@ -701,6 +743,59 @@ impl Model {
                     .map(|(_, withdrawn)| withdrawn)
                     .unwrap_or_default(),
             ),
+            Operation::ReconcileRoute { route, registers } => {
+                let (is_publisher, key) = route_key(*route);
+                let wanted = if is_publisher {
+                    self.has_client_publisher(key)
+                } else {
+                    self.has_client_subscriber(key)
+                };
+                let held_key = (is_publisher, key.to_string());
+                let held = self.held_routes.contains(&held_key);
+                if wanted == held {
+                    return Output::Route(None);
+                }
+                if held {
+                    self.held_routes.remove(&held_key);
+                    return Output::Route(Some(RouteChange::Withdraw));
+                }
+                if *registers {
+                    self.held_routes.insert(held_key);
+                }
+                Output::Route(Some(RouteChange::Register))
+            }
+            Operation::Watch { namespace } => {
+                let newly_watched = self
+                    .watched_routes
+                    .insert(NAMESPACES[*namespace].to_string(), 0)
+                    .is_none();
+                Output::Bool(newly_watched)
+            }
+            Operation::ForgetWatched { namespace } => {
+                self.watched_routes.remove(NAMESPACES[*namespace]);
+                Output::None
+            }
+            Operation::PassWatched { watched } => {
+                for (track_namespace, unwatched_passes) in &mut self.watched_routes {
+                    if watched
+                        .iter()
+                        .any(|namespace| NAMESPACES[*namespace] == track_namespace)
+                    {
+                        *unwatched_passes = 0;
+                    } else {
+                        *unwatched_passes += 1;
+                    }
+                }
+                let released: Vec<TrackNamespace> = self
+                    .watched_routes
+                    .iter()
+                    .filter(|(_, unwatched_passes)| **unwatched_passes >= 2)
+                    .map(|(track_namespace, _)| track_namespace.clone())
+                    .collect();
+                self.watched_routes
+                    .retain(|_, unwatched_passes| *unwatched_passes < 2);
+                Output::Namespaces(released)
+            }
         }
     }
 }
@@ -822,6 +917,30 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
         Operation::FinishReplacement { session } => {
             Output::Namespaces(state.finish_replacement(*session))
         }
+        Operation::ReconcileRoute { route, registers } => {
+            let route = namespace_route(*route);
+            let change = state.route_change(&route);
+            if let Some(change) = change
+                && (change == RouteChange::Withdraw || *registers)
+            {
+                state.route_changed(&route, change);
+            }
+            Output::Route(change)
+        }
+        Operation::Watch { namespace } => Output::Bool(state.watch_route(NAMESPACES[*namespace])),
+        Operation::ForgetWatched { namespace } => {
+            state.forget_watched_route(NAMESPACES[*namespace]);
+            Output::None
+        }
+        Operation::PassWatched { watched } => {
+            let watched = watched
+                .iter()
+                .map(|namespace| NAMESPACES[*namespace].to_string())
+                .collect();
+            let mut released = state.pass_watched_routes(&watched);
+            released.sort();
+            Output::Namespaces(released)
+        }
     }
 }
 
@@ -836,6 +955,15 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
         })
         .collect();
     prop_assert_eq!(&announced, &model.announced);
+    let held_routes: BTreeSet<(bool, TrackNamespace)> = state
+        .held_routes
+        .iter()
+        .map(|route| match route {
+            NamespaceRoute::Publisher(track_namespace) => (true, track_namespace.clone()),
+            NamespaceRoute::Subscriber(prefix) => (false, prefix.clone()),
+        })
+        .collect();
+    prop_assert_eq!(&held_routes, &model.held_routes);
     for track_namespace in NAMESPACES {
         prop_assert_eq!(
             state.has_client_publisher(track_namespace),
@@ -922,8 +1050,11 @@ proptest! {
         for session in SESSIONS {
             apply(&mut state, &Operation::RemoveSession { session });
         }
+        for route in 0..ROUTES {
+            apply(&mut state, &Operation::ReconcileRoute { route, registers: true });
+        }
 
-        // Assert: every entry belongs to a session
+        // Assert: every entry belongs to a session or to a route clients want
         prop_assert!(state.is_empty());
     }
 }

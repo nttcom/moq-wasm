@@ -29,8 +29,8 @@ pub(crate) struct UpstreamPublisherResolver {
     route_registry: Arc<dyn RelayRouteRegistry>,
     inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
     pub(crate) watched_namespace_routes: Arc<WatchedNamespaceRoutes>,
-    /// The same instance as `RelayContext::namespace_routes`, so every route
-    /// change takes one per-route lock.
+    /// The same instance as `RelayContext::namespace_routes`, so each track
+    /// route has one turn.
     pub(crate) namespace_routes: Arc<NamespaceRoutes>,
 }
 

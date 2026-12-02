@@ -76,6 +76,7 @@ impl MediaBroadcast {
             .collect();
         let broadcast = self.broadcast.clone();
         self.scope.future_into_py(py, async move {
+            report_teardown(broadcast.close().await);
             if sources.is_none() {
                 return Ok(());
             }
