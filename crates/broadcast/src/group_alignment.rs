@@ -42,9 +42,11 @@ impl GroupAlignment {
         let group_id = inner.next_group_id;
         inner.next_group_id += 1;
         inner.by_presentation_time.insert(presentation_us, group_id);
-        while inner.by_presentation_time.len() > REMEMBERED_KEYFRAMES {
-            inner.by_presentation_time.pop_first();
-        }
+        // Each keyframe numbered takes the next id, so the newest ids are the
+        // keyframes numbered last, whether or not their times run forward.
+        inner
+            .by_presentation_time
+            .retain(|_, remembered| group_id - *remembered < REMEMBERED_KEYFRAMES as u64);
         group_id
     }
 
