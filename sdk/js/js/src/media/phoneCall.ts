@@ -56,12 +56,14 @@ export class PhoneCall {
   }
 
   /// Publishes `local` with the microphone and its `control` track, and starts
-  /// playing and following `call`. Rejects, after closing `local`, when the
-  /// microphone cannot be captured or `control` cannot be published.
+  /// playing and following `call`. Rejects, after ending `control` and
+  /// closing `local`, when the microphone cannot be captured or `control`
+  /// cannot be published.
   static async join(session: MoqSession, options: PhoneCallOptions): Promise<PhoneCall> {
     const local = await createBroadcast(session, options.local)
+    let control: TrackWriter | undefined
     try {
-      const control = await session.publishTrack(options.local, CONTROL_TRACK_NAME)
+      control = await session.publishTrack(options.local, CONTROL_TRACK_NAME)
       await local.addSource(MICROPHONE_SOURCE_NAME, { audio: options.audio })
       const phone = new RemoteBroadcast(session, options.call, {
         audioContext: options.audioContext,
@@ -69,7 +71,7 @@ export class PhoneCall {
       })
       return new PhoneCall(session, options.call, local, control, phone)
     } catch (error) {
-      await local.close()
+      await Promise.all([control?.end(), local.close()])
       throw error
     }
   }
@@ -126,7 +128,12 @@ export class PhoneCall {
 
   private finish(): Promise<void> {
     this.finished = true
-    this.finishing ??= Promise.all([this.local.close(), this.phone.dispose(), this.states.close()]).then(() => {})
+    this.finishing ??= Promise.all([
+      this.control.end(),
+      this.local.close(),
+      this.phone.dispose(),
+      this.states.close()
+    ]).then(() => {})
     return this.finishing
   }
 }

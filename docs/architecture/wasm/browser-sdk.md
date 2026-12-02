@@ -206,7 +206,7 @@ await call.hangUp()
 
 - **送信**: `createBroadcast(local)` にマイク source `microphone` を追加し、`session.publishTrack` で `control` track に1コマンド1 Group の JSON（`dtmf` / `hangup`）を書く。
 - **受信**: `RemoteBroadcast(call)` で音声再生、`call` track を joining FETCH で購読（未公開時は `RENDEZVOUS_TIMEOUT` 10 s で relay に gateway を待たせ、`TIMEOUT` なら即座に、即時の `TRACK_DOES_NOT_EXIST` なら 500 ms 後に再購読）。
-- **終了**: `hangUp` は `control` に `hangup` を書いて停止（共有 session は閉じない）。`ended` 受信または `call` track 終了（`reason: 'gateway'`）でも停止。
+- **終了**: `hangUp` は `control` に `hangup` を書いて停止（共有 session は閉じない）。`ended` 受信または `call` track 終了（`reason: 'gateway'`）でも停止。停止時と `join` 失敗時は `control` を `PUBLISH_DONE` で終える。
 
 ## 録画を `LivePlayer` で再生する
 
