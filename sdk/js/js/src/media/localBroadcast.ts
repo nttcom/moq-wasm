@@ -489,9 +489,12 @@ class Source implements LocalSource {
   async close(): Promise<void> {
     this.closed = true
     this.unregisterStats()
-    await this.encoding.close()
-    for (const kind of [...this.tracks.keys()]) {
-      this.detach(kind)
+    try {
+      await this.encoding.close()
+    } finally {
+      for (const kind of [...this.tracks.keys()]) {
+        this.detach(kind)
+      }
     }
   }
 

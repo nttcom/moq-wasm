@@ -196,6 +196,29 @@ test('close withdraws the namespace after every source closes, and rejects when 
   expect([withdrawalsWhileTheScreenCloses, environment.broadcast.withdrawals]).toEqual([0, 1])
 })
 
+test("close stops the source's captured camera even when its encoding fails to close", async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const source = await broadcast.addSource('camera', { video: true })
+  const [camera] = environment.capturedTracks
+  const failure = new Error('the encoder would not close')
+  const removal = Promise.withResolvers<void>()
+  environment.broadcast.sources[0].removal = removal.promise
+  const closing = broadcast.close()
+  await settle()
+
+  // Act
+  removal.reject(failure)
+  const closingFailure = await closing.then(
+    () => undefined,
+    (error: unknown) => error
+  )
+
+  // Assert: the captured track is stopped and leaves the preview, and the failure still reaches the caller
+  expect(closingFailure).toBe(failure)
+  expect([camera.stopped, source.stream.getVideoTracks()]).toEqual([true, []])
+})
+
 test('createBroadcast offers each event timeline it is given, in order', async () => {
   // Act
   await createBroadcast(environment.session, ['room'], {
