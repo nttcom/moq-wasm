@@ -9,12 +9,12 @@ mod test_support;
 
 pub use moqt::RefreshToken;
 pub use moqt::client::{
-    Announcement, Fetch, FetchError, FollowEvent, Group, GroupStartOptions, NamespaceWatch,
-    PublishDone, PublishTrackOptions, ReceivedObject, RequestError, SubscribeOptions, Subscription,
-    SubscriptionEvent, TrackFollower, TrackWriter,
+    Announcement, Fetch, FetchError, FetchReadError, FollowEvent, Group, GroupStartOptions,
+    NamespaceWatch, PublishDone, PublishTrackOptions, ReceivedObject, RequestError,
+    SubscribeOptions, Subscription, SubscriptionEvent, TrackFollower, TrackWriter,
 };
 pub use moqt::namespace::NamespaceEvent;
-pub use moqt::object::{ExtensionHeaders, GroupOrder, Location, ObjectStatus};
+pub use moqt::object::{DataStreamResetCode, ExtensionHeaders, GroupOrder, Location, ObjectStatus};
 pub use moqt::publish::Retention;
 pub use moqt::subscribe::FilterType;
 pub use moqt::wire::RequestKind;

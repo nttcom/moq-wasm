@@ -5,10 +5,10 @@ use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers}
 use moqt::{
     AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, TerminationErrorCode, Version,
     client::{
-        self, FetchError, GroupReadError, GroupStartOptions, PublishTrackOptions, ReceivedObject,
-        RequestError, SubscribeOptions, SubscriptionEvent,
+        self, FetchError, FetchReadError, GroupReadError, GroupStartOptions, PublishTrackOptions,
+        ReceivedObject, RequestError, SubscribeOptions, SubscriptionEvent,
     },
-    object::{GroupOrder, Location},
+    object::{DataStreamResetCode, GroupOrder, Location},
     publish::Retention,
     subscribe::FilterType,
     wire::request_error_code_to_wire,
@@ -607,12 +607,14 @@ pub struct FetchStream {
 #[wasm_bindgen]
 impl FetchStream {
     /// The next object with a payload; `undefined` once the response ends.
-    /// Rejects when the publisher resets the stream.
+    /// Rejects when the stream was reset, with an `Error` whose
+    /// `streamResetCode` names the reset code.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
         self.scope
-            .run(self.fetch.next())
+            .scoped(self.fetch.next())
             .await
             .map(|object| object.map(MoqObject))
+            .map_err(fetch_read_error)
     }
 }
 
@@ -840,14 +842,26 @@ fn group_start_options(
 }
 
 fn group_read_error(error: GroupReadError) -> JsValue {
-    let js_error = js_sys::Error::new(&error.to_string());
-    if let GroupReadError::Reset(code) = error {
-        let _ = js_sys::Reflect::set(
-            &js_error,
-            &JsValue::from_str("streamResetCode"),
-            &JsValue::from_str(code.name()),
-        );
+    match error {
+        GroupReadError::Reset(code) => stream_reset_error(&error.to_string(), code),
+        error => js_error(error.to_string()),
     }
+}
+
+fn fetch_read_error(error: FetchReadError) -> JsValue {
+    match error {
+        FetchReadError::Reset(code) => stream_reset_error(&error.to_string(), code),
+        error => anyhow_error(error.into()),
+    }
+}
+
+fn stream_reset_error(message: &str, code: DataStreamResetCode) -> JsValue {
+    let js_error = js_sys::Error::new(message);
+    let _ = js_sys::Reflect::set(
+        &js_error,
+        &JsValue::from_str("streamResetCode"),
+        &JsValue::from_str(code.name()),
+    );
     js_error.into()
 }
 
