@@ -474,6 +474,14 @@ impl TrackWriter {
     pub async fn next_subscriber(&self) -> bool {
         self.writer.next_subscriber().await
     }
+
+    /// Ends every subscription to the track with PUBLISH_DONE (draft-14
+    /// §9.12, Track Ended) and has a SUBSCRIBE find no track, until a later
+    /// `publishTrack` of the same track makes it subscribable again. Rejects
+    /// when sending a PUBLISH_DONE fails, after every subscription was ended.
+    pub async fn end(&self) -> Result<(), JsValue> {
+        self.scope.run(self.writer.end()).await
+    }
 }
 
 /// One SUBSCRIBE (draft-14 §9.7).
