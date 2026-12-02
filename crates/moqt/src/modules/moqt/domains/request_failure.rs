@@ -53,6 +53,27 @@ pub enum RequestFailure {
     InvalidNamespace,
 }
 
+impl RequestFailure {
+    /// The code the peer rejected the request with, TIMEOUT when no response
+    /// came, and INTERNAL_ERROR for a failure on this side or of the session.
+    pub fn code(&self) -> RequestErrorCode {
+        match self {
+            Self::Rejected { code, .. } => *code,
+            Self::Timeout => RequestErrorCode::Timeout,
+            _ => RequestErrorCode::InternalError,
+        }
+    }
+
+    /// The peer's reason phrase for a rejection, or a description of the
+    /// failure.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Rejected { reason, .. } => reason.clone(),
+            failure => failure.to_string(),
+        }
+    }
+}
+
 fn close_suffix(close: Option<&TransportClose>) -> String {
     match close {
         None => String::new(),
@@ -124,5 +145,40 @@ mod tests {
             RequestFailure::SessionClosed(None).to_string(),
             "the session closed before the response arrived"
         );
+    }
+
+    #[test]
+    fn code_is_the_peers_or_the_one_for_the_failure() {
+        // Arrange
+        let rejected = RequestFailure::Rejected {
+            request_id: 1,
+            code: RequestErrorCode::TrackDoesNotExist,
+            reason: "no such track".to_string(),
+        };
+
+        // Act / Assert: a rejection keeps the peer's code
+        assert_eq!(rejected.code(), RequestErrorCode::TrackDoesNotExist);
+        // Act / Assert: no response means TIMEOUT
+        assert_eq!(RequestFailure::Timeout.code(), RequestErrorCode::Timeout);
+        // Act / Assert: any other failure is this side's or the session's
+        assert_eq!(
+            RequestFailure::Withdrawn.code(),
+            RequestErrorCode::InternalError
+        );
+    }
+
+    #[test]
+    fn reason_is_the_peers_or_the_failures_text() {
+        // Arrange
+        let rejected = RequestFailure::Rejected {
+            request_id: 1,
+            code: RequestErrorCode::Unauthorized,
+            reason: "token expired".to_string(),
+        };
+
+        // Act / Assert: a rejection keeps the peer's reason
+        assert_eq!(rejected.reason(), "token expired");
+        // Act / Assert: any other failure describes itself
+        assert_eq!(RequestFailure::Timeout.reason(), "request timed out");
     }
 }

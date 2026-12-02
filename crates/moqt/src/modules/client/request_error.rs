@@ -28,22 +28,14 @@ impl RequestError {
         move |failure| Self { kind, failure }
     }
 
-    /// The code the peer rejected the request with, TIMEOUT when no response
-    /// came, and INTERNAL_ERROR for a failure on this side or of the session.
+    /// The draft's error code for the failure; see [`RequestFailure::code`].
     pub fn code(&self) -> RequestErrorCode {
-        match &self.failure {
-            RequestFailure::Rejected { code, .. } => *code,
-            RequestFailure::Timeout => RequestErrorCode::Timeout,
-            _ => RequestErrorCode::InternalError,
-        }
+        self.failure.code()
     }
 
-    /// The peer's reason phrase for a rejection, or a description of the
-    /// failure.
+    /// The peer's reason phrase or a description of the failure; see
+    /// [`RequestFailure::reason`].
     pub fn reason(&self) -> String {
-        match &self.failure {
-            RequestFailure::Rejected { reason, .. } => reason.clone(),
-            failure => failure.to_string(),
-        }
+        self.failure.reason()
     }
 }
