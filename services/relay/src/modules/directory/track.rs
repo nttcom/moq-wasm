@@ -140,6 +140,26 @@ pub(crate) struct CreationFailure {
     pub(crate) reason: String,
 }
 
+impl CreationFailure {
+    pub(crate) fn publisher_not_found() -> Self {
+        Self {
+            code: RequestErrorCode::TrackDoesNotExist,
+            reason: "Designated namespace and track name do not exist.".to_string(),
+        }
+    }
+}
+
+/// An upstream SUBSCRIBE_ERROR is relayed verbatim; an upstream timeout maps
+/// to TIMEOUT so one slow upstream request stays a request-scoped failure.
+impl From<moqt::RequestFailure> for CreationFailure {
+    fn from(failure: moqt::RequestFailure) -> Self {
+        Self {
+            code: failure.code(),
+            reason: failure.reason(),
+        }
+    }
+}
+
 /// A track is `Creating` from the first SUBSCRIBE for it until a producer
 /// feeds it (`Created`) or every upstream SUBSCRIBE sent for it failed
 /// (`Failed`, after which the track entry is gone).
@@ -395,10 +415,10 @@ impl Track {
         if self.pending_producers > 0 || !self.producers.is_empty() {
             return PendingProducersOutcome::Kept;
         }
-        let failure = self.last_failure.take().unwrap_or(CreationFailure {
-            code: RequestErrorCode::TrackDoesNotExist,
-            reason: "Designated namespace and track name do not exist.".to_string(),
-        });
+        let failure = self
+            .last_failure
+            .take()
+            .unwrap_or_else(CreationFailure::publisher_not_found);
         let _ = self.creation.send(CreationState::Failed(failure));
         match self.last_producer_end.take() {
             Some(end) => PendingProducersOutcome::Ended(end),
@@ -661,6 +681,29 @@ mod tests {
 
         // Assert: draft-18 §2.5 forbids merging sets
         assert_eq!(track_properties, newer);
+    }
+
+    #[test]
+    fn an_upstream_timeout_fails_the_creation_with_timeout() {
+        // Act
+        let failure = CreationFailure::from(moqt::RequestFailure::Timeout);
+
+        // Assert
+        assert_eq!(failure.code, RequestErrorCode::Timeout);
+    }
+
+    #[test]
+    fn an_upstream_subscribe_error_is_relayed_verbatim() {
+        // Act
+        let failure = CreationFailure::from(moqt::RequestFailure::Rejected {
+            request_id: 7,
+            code: RequestErrorCode::Unauthorized,
+            reason: "unauthorized".to_string(),
+        });
+
+        // Assert
+        assert_eq!(failure.code, RequestErrorCode::Unauthorized);
+        assert_eq!(failure.reason, "unauthorized");
     }
 
     #[test]
