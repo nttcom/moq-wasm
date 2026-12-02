@@ -988,7 +988,7 @@ mod tests {
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
         // Act
-        let parsed = Catalog::parse(&serde_json::to_vec(&catalog).unwrap());
+        let parsed = Catalog::parse(&catalog.to_json());
 
         // Assert
         assert_eq!(parsed.unwrap(), catalog);

@@ -58,8 +58,7 @@ impl Catalog {
     /// The catalog's JSON (draft-ietf-moq-msf-02 §5), to write as one group
     /// of the `catalog` track.
     pub fn to_bytes(&self) -> Bytes {
-        let json = serde_json::to_vec(&self.catalog).expect("an MSF catalog serializes to JSON");
-        Bytes::from(json)
+        Bytes::from(self.catalog.to_json())
     }
 
     pub fn select(&self, query: &TrackQuery) -> Option<&Track> {

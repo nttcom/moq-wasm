@@ -175,7 +175,7 @@ async fn namespace_tracks(
     built.push(BuiltTrack::new(
         namespace,
         CATALOG_TRACK_NAME,
-        serde_json::to_vec(&catalog)?,
+        catalog.to_json(),
     ));
     tracing::debug!(
         track_namespace = namespace,
@@ -569,7 +569,7 @@ mod tests {
         let catalog = Catalog::new(vec![track("screenshare", KnownPackaging::Loc)], 1);
         let (_store, recording) = stored_recording(vec![(
             CATALOG_TRACK_NAME,
-            vec![stored_object(0, 0, serde_json::to_vec(&catalog).unwrap())],
+            vec![stored_object(0, 0, catalog.to_json())],
         )])
         .await;
 
