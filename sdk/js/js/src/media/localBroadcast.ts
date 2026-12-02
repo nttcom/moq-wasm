@@ -130,9 +130,10 @@ export interface LocalBroadcast {
   source(name: string): LocalSource | undefined
   /// Ends the source's tracks with PUBLISH_DONE and stops the devices the SDK captured.
   removeSource(name: string): Promise<void>
-  /// `removeSource` for every source, then withdraws the namespace with
-  /// PUBLISH_NAMESPACE_DONE. The session stays open. Rejects with a source's
-  /// failure once every source closed and the namespace is withdrawn.
+  /// `removeSource` for every source, then ends the catalog with PUBLISH_DONE
+  /// and withdraws the namespace with PUBLISH_NAMESPACE_DONE. The session stays
+  /// open. Rejects with a source's failure once every source closed and the
+  /// broadcast ended.
   close(): Promise<void>
 }
 
@@ -287,15 +288,13 @@ class Broadcast implements LocalBroadcast {
     const sources = [...this.sources.values()]
     this.sources.clear()
     try {
-      // Every source closes before the namespace is withdrawn, even when one
-      // of them fails.
       for (const result of await Promise.allSettled(sources.map((source) => source.close()))) {
         if (result.status === 'rejected') {
           throw result.reason
         }
       }
     } finally {
-      await this.broadcast.withdraw()
+      await this.broadcast.close()
     }
   }
 

@@ -1,15 +1,12 @@
 mod demand_task;
 mod keyframe_request_task;
 
-use std::sync::Arc;
-
 use broadcast::{
     Broadcast, MediaRendition, MediaSourceConfig, MediaSourceError, RelayConnection, TrackKind,
 };
 use bytes::Bytes;
 use js_sys::{Function, Promise};
 use mediapack::AudioLevel;
-use moqt::client;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -24,7 +21,6 @@ use keyframe_request_task::KeyframeRequestTask;
 #[wasm_bindgen]
 pub struct MediaBroadcast {
     broadcast: Broadcast,
-    session: Arc<client::Session>,
     scope: SessionScope,
 }
 
@@ -41,12 +37,10 @@ impl MediaBroadcast {
     pub(crate) fn new(
         connection: RelayConnection,
         namespace: Vec<String>,
-        session: Arc<client::Session>,
         scope: SessionScope,
     ) -> Self {
         Self {
             broadcast: Broadcast::new(connection, namespace),
-            session,
             scope,
         }
     }
@@ -59,13 +53,6 @@ impl MediaBroadcast {
         self.scope.run(self.broadcast.announce()).await
     }
 
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
-    pub async fn withdraw(&self) -> Result<(), JsValue> {
-        self.scope
-            .run(self.session.unannounce(self.broadcast.namespace()))
-            .await
-    }
-
     /// Announces the namespace like `announce` and accepts SUBSCRIBEs for
     /// `track_names` before the catalog lists them.
     #[wasm_bindgen(js_name = declareTracks)]
@@ -73,6 +60,22 @@ impl MediaBroadcast {
         self.scope
             .run(self.broadcast.declare_tracks(&track_names))
             .await
+    }
+
+    /// Ends every source's tracks with PUBLISH_DONE after the media queued
+    /// before, then the catalog track, then the namespace with
+    /// PUBLISH_NAMESPACE_DONE (draft-ietf-moq-msf-02 §11.4). From the call
+    /// on, announces and the sources' pushes fail. Rejects with the first
+    /// step that failed, as once the relay session ended; calling it again
+    /// does nothing.
+    pub fn close(&self) -> Promise {
+        let closing = self.scope.in_scope(|| self.broadcast.close());
+        future_to_promise(self.scope.scoped(async move {
+            closing
+                .await
+                .map(|()| JsValue::UNDEFINED)
+                .map_err(anyhow_error)
+        }))
     }
 
     /// Lists the chat track in the catalog even while no source publishes the

@@ -148,7 +148,7 @@ test('addSource rejects and releases the camera when the broadcast closes while 
   expect(broadcast.source('camera')).toBeUndefined()
 })
 
-test('close withdraws the namespace once, after the sources are removed', async () => {
+test('close ends the catalog and the namespace once, after the sources are removed', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
@@ -157,16 +157,16 @@ test('close withdraws the namespace once, after the sources are removed', async 
   // Act
   const closing = broadcast.close()
   await settle()
-  const withdrawalsDuringRemoval = environment.broadcast.withdrawals
+  const closesDuringRemoval = environment.broadcast.closes
   finishRemoval()
   await closing
   await broadcast.close()
 
   // Assert
-  expect([withdrawalsDuringRemoval, environment.broadcast.withdrawals]).toEqual([0, 1])
+  expect([closesDuringRemoval, environment.broadcast.closes]).toEqual([0, 1])
 })
 
-test('close withdraws the namespace after every source closes, and rejects when one does not close', async () => {
+test('close ends the catalog and the namespace after every source closes, and rejects when one does not close', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
@@ -182,16 +182,16 @@ test('close withdraws the namespace after every source closes, and rejects when 
   await settle()
   cameraRemoval.reject(failure)
   await settle()
-  const withdrawalsWhileTheScreenCloses = environment.broadcast.withdrawals
+  const closesWhileTheScreenCloses = environment.broadcast.closes
   screenRemoval.resolve()
   const closingFailure = await closing.then(
     () => undefined,
     (error: unknown) => error
   )
 
-  // Assert: the failure reaches the caller, after the screen closed and the namespace was withdrawn
+  // Assert: the failure reaches the caller, after the screen closed and the broadcast ended
   expect(closingFailure).toBe(failure)
-  expect([withdrawalsWhileTheScreenCloses, environment.broadcast.withdrawals]).toEqual([0, 1])
+  expect([closesWhileTheScreenCloses, environment.broadcast.closes]).toEqual([0, 1])
 })
 
 test("close stops the source's captured camera even when its encoding fails to close", async () => {

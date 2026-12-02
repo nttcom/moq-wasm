@@ -109,10 +109,10 @@ class FakeMediaBroadcast {
 
   async announce(): Promise<void> {}
 
-  withdrawals = 0
+  closes = 0
 
-  async withdraw(): Promise<void> {
-    this.withdrawals += 1
+  async close(): Promise<void> {
+    this.closes += 1
   }
 
   async offerEventTimeline(name: string, eventType: string, priority?: number): Promise<void> {

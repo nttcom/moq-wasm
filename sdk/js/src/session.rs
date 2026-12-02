@@ -380,14 +380,8 @@ impl Session {
 
     /// Publishes an MSF broadcast (LOC tracks, optional CMAF siblings, and timelines) under `namespace`.
     pub fn broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
-        self.scope.in_scope(|| {
-            MediaBroadcast::new(
-                self.relay_connection(),
-                namespace,
-                self.session.clone(),
-                self.scope,
-            )
-        })
+        self.scope
+            .in_scope(|| MediaBroadcast::new(self.relay_connection(), namespace, self.scope))
     }
 
     /// Fails when `index` has no H.264 video.
