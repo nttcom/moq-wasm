@@ -114,6 +114,12 @@ impl NamespaceEventReceiver {
         }
     }
 
+    /// Whether the watcher ended: `close` was called or the session
+    /// disconnected.
+    pub(crate) fn is_closed(&self) -> bool {
+        lock(&self.watcher.queue).closed
+    }
+
     /// Unregisters the watcher and ends `recv`, dropping the pending events.
     pub(crate) fn close(&self) {
         self.watchers.remove(&self.watcher);

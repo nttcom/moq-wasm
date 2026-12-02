@@ -123,7 +123,7 @@ export type ReviewFrame = {
   objectId: bigint
   data: Uint8Array
   captureMicros?: number
-  requestId?: bigint
+  deliveryId?: bigint
 }
 
 export function toReviewFrame(message: {

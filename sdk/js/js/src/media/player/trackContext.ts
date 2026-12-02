@@ -36,22 +36,22 @@ export function sessionOf(context: TrackContext): MoqSession {
   return context.session
 }
 
-let nextStreamId = 1n
+let lastDeliveryId = 0n
 
-export function streamId(): bigint {
-  return nextStreamId++
+export function nextDeliveryId(): bigint {
+  return ++lastDeliveryId
 }
 
 export function observedObjectHandler(
   context: TrackContext,
-  id: bigint,
+  deliveryId: bigint,
   track: string,
   handler: ObjectHandler
 ): ObjectHandler {
-  context.observer.label(id, track)
+  context.observer.label(deliveryId, track)
   return (groupId, object, cached) => {
     context.observer.object(
-      id,
+      deliveryId,
       groupId,
       object.objectId,
       object.objectPayloadLength,
@@ -65,7 +65,7 @@ export function observedObjectHandler(
 
 export async function readGroups(
   context: TrackContext,
-  id: bigint,
+  deliveryId: bigint,
   subscription: MoqSubscription,
   handler: ObjectHandler,
   onReset: ResetHandler
@@ -73,7 +73,7 @@ export async function readGroups(
   const streams: Promise<void>[] = []
   try {
     for await (const group of subscription.groups()) {
-      context.observer.opened(id, group.groupId)
+      context.observer.opened(deliveryId, group.groupId)
       streams.push(
         (async () => {
           for await (const object of group) {
@@ -95,7 +95,7 @@ export async function readGroups(
 
 export async function readJoinedObjects(
   context: TrackContext,
-  id: bigint,
+  deliveryId: bigint,
   subscription: MoqSubscription,
   handler: ObjectHandler,
   onReset: ResetHandler = () => {}
@@ -111,7 +111,7 @@ export async function readJoinedObjects(
       const object = event.object
       if (object.groupId !== openedGroupId) {
         openedGroupId = object.groupId
-        context.observer.opened(id, object.groupId)
+        context.observer.opened(deliveryId, object.groupId)
       }
       handler(object.groupId, object, isAtOrBefore(object, subscription.largest))
     }

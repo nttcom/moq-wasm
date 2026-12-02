@@ -287,6 +287,64 @@ test('a subscribe passes its subscriber priority to the wasm session', async () 
   expect(priorities).toEqual([0])
 })
 
+test('a delivery timeout that is not a whole number of milliseconds from 1 up is refused before the wasm call', async () => {
+  // Arrange
+  const calls: unknown[][] = []
+  const record = async (...args: unknown[]) => {
+    calls.push(args)
+    return wasmSubscription({})
+  }
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    subscribe: record,
+    subscribeCurrentGroup: record,
+    subscribeGroupStart: record
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+  const subscribes = [
+    (deliveryTimeoutMs: number) => session.subscribe(['live'], 'video', { deliveryTimeoutMs }),
+    (deliveryTimeoutMs: number) => session.subscribeCurrentGroup(['live'], 'video', { deliveryTimeoutMs }),
+    (deliveryTimeoutMs: number) => session.subscribeGroupStart(['live'], 'video', 60, { deliveryTimeoutMs })
+  ]
+
+  // Act
+  const errors: unknown[] = []
+  for (const subscribe of subscribes) {
+    for (const deliveryTimeoutMs of [1.5, -1, 2 ** 32]) {
+      errors.push(
+        await subscribe(deliveryTimeoutMs).then(
+          () => undefined,
+          (error: unknown) => error
+        )
+      )
+    }
+  }
+
+  // Assert: all three refuse it, and none reaches the wasm session
+  expect(errors).toHaveLength(9)
+  for (const error of errors) {
+    expect(error).toBeInstanceOf(RangeError)
+  }
+  expect(calls).toEqual([])
+})
+
+test('a subscribe passes its delivery timeout to the wasm session', async () => {
+  // Arrange
+  const timeouts: unknown[] = []
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    subscribe: async (...args: unknown[]) => {
+      timeouts.push(args[5])
+      return wasmSubscription({})
+    }
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+
+  // Act
+  await session.subscribe(['room', 'alice'], 'video', { deliveryTimeoutMs: 2_000 })
+
+  // Assert
+  expect(timeouts).toEqual([2_000])
+})
+
 test('the events of a subscription are its objects and the streams the publisher reset', async () => {
   // Arrange
   const freed = { freed: 0 }

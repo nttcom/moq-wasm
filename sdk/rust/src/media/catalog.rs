@@ -58,22 +58,23 @@ impl Catalog {
     /// The catalog's JSON (draft-ietf-moq-msf-02 §5), to write as one group
     /// of the `catalog` track.
     pub fn to_bytes(&self) -> Bytes {
-        let json = serde_json::to_vec(&self.catalog).expect("an MSF catalog serializes to JSON");
-        Bytes::from(json)
+        Bytes::from(self.catalog.to_json())
     }
 
     pub fn select(&self, query: &TrackQuery) -> Option<&Track> {
         let mut matching = self.tracks().iter().filter(|track| {
-            query.role.is_none_or(|role| {
-                serde_json::to_value(&track.role).is_ok_and(|value| value == role)
-            }) && query.packaging.is_none_or(|packaging| {
-                serde_json::to_value(&track.packaging).is_ok_and(|value| value == packaging)
-            }) && query.codec.is_none_or(|codec| {
-                track
-                    .codec
-                    .as_deref()
-                    .is_some_and(|own| own == codec || own.split('.').next() == Some(codec))
-            })
+            query
+                .role
+                .is_none_or(|role| track.role.as_ref().is_some_and(|own| own.as_str() == role))
+                && query
+                    .packaging
+                    .is_none_or(|packaging| track.packaging.as_str() == packaging)
+                && query.codec.is_none_or(|codec| {
+                    track
+                        .codec
+                        .as_deref()
+                        .is_some_and(|own| own == codec || own.split('.').next() == Some(codec))
+                })
         });
         let bitrate = |track: &&Track| track.bitrate.unwrap_or(u64::MAX);
         match query.prefer {

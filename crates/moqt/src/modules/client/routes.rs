@@ -22,6 +22,22 @@ use crate::{
 
 type TrackKey = (String, String);
 
+/// See `Routes::unsubscribing`.
+pub(super) struct Unsubscribing {
+    routes: Arc<Routes>,
+    prefix: String,
+}
+
+impl Drop for Unsubscribing {
+    fn drop(&mut self) {
+        self.routes.unsubscribing.send_modify(|prefixes| {
+            if let Some(index) = prefixes.iter().position(|prefix| *prefix == self.prefix) {
+                prefixes.swap_remove(index);
+            }
+        });
+    }
+}
+
 /// Where the session's events go. Each goes to the handlers first, in the
 /// order they were added, then to `origin`, which answers the peer's
 /// SUBSCRIBE, FETCH and TRACK_STATUS for the tracks the session publishes,
@@ -38,6 +54,9 @@ pub(super) struct Routes {
     /// One permit per answered SUBSCRIBE `next_subscriber` has not taken.
     subscriber_watchers: Mutex<HashMap<TrackKey, Arc<Semaphore>>>,
     ended_sender: watch::Sender<bool>,
+    /// The prefixes of dropped `NamespaceWatch`es that have yet to send
+    /// UNSUBSCRIBE_NAMESPACE, once per watch.
+    unsubscribing: watch::Sender<Vec<String>>,
 }
 
 impl Routes {
@@ -82,6 +101,28 @@ impl Routes {
         {
             watchers.remove(&key);
         }
+    }
+
+    /// Holds back `wait_unsubscribed(prefix)` until the returned guard drops.
+    /// An UNSUBSCRIBE_NAMESPACE ends whichever subscription of its prefix it
+    /// finds (draft-14 names only the prefix), so one sent after a new
+    /// SUBSCRIBE_NAMESPACE of the prefix would end that one.
+    pub(super) fn unsubscribing(self: &Arc<Self>, prefix: String) -> Unsubscribing {
+        self.unsubscribing
+            .send_modify(|prefixes| prefixes.push(prefix.clone()));
+        Unsubscribing {
+            routes: self.clone(),
+            prefix,
+        }
+    }
+
+    /// Returns once no `Unsubscribing` of `prefix` is held.
+    pub(super) async fn wait_unsubscribed(&self, prefix: &str) {
+        let _ = self
+            .unsubscribing
+            .subscribe()
+            .wait_for(|prefixes| !prefixes.iter().any(|unsubscribing| unsubscribing == prefix))
+            .await;
     }
 
     /// `true` once the session has ended.

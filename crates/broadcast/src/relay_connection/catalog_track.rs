@@ -74,7 +74,7 @@ impl CatalogTrack {
         for track_name in published_tracks.chain([CATALOG_TRACK_NAME]) {
             self.publish_track(track_name).await?;
         }
-        let payload = Bytes::from(serde_json::to_vec(&catalog).context("serialize msf catalog")?);
+        let payload = Bytes::from(catalog.to_json());
         tracing::debug!(track_namespace = %namespace_path, catalog = %String::from_utf8_lossy(&payload), "catalog snapshot");
         self.state.lock().await.catalog_sent_since_tick = Some(true);
         let bytes = payload.len();

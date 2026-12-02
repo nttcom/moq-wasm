@@ -109,6 +109,11 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// The catalog as JSON, the pair of `parse`.
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("an MSF catalog holds string keys and JSON values only")
+    }
+
     pub fn loc_tracks(&self) -> impl Iterator<Item = &Track> {
         self.tracks
             .iter()
@@ -130,7 +135,23 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::KnownPackaging;
+    use crate::types::{KnownPackaging, TrackRole};
+
+    #[test]
+    fn to_json_round_trips_through_parse() {
+        // Arrange: an unknown role and an inline init data entry
+        let mut track = Track::new("slides", KnownPackaging::Loc, true);
+        track.role = Some(TrackRole::Other("slideshow".to_string()));
+        let init_data = track.set_inline_init_data("ERA=".to_string());
+        let mut catalog = Catalog::new(vec![track], 1_759_924_160_383);
+        catalog.init_data_list = Some(vec![init_data]);
+
+        // Act
+        let payload = catalog.to_json();
+
+        // Assert
+        assert_eq!(Catalog::parse(&payload).unwrap(), catalog);
+    }
 
     #[test]
     fn parse_reads_a_draft_02_catalog() {

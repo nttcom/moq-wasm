@@ -1,5 +1,5 @@
 import type { MoqSubscribeOptions, MoqSubscription, PublishDone } from '../../core/session'
-import { type TrackContext, observedObjectHandler, sessionOf, streamId } from './trackContext'
+import { type TrackContext, nextDeliveryId, observedObjectHandler, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
 import { TEXT_PRIORITY } from './trackPriority'
 
@@ -13,7 +13,7 @@ type TextTrackOptions = {
   rendezvousTimeoutMs?: number
 }
 
-type TextSubscription = { id: bigint; name: string; handle: MoqSubscription }
+type TextSubscription = { deliveryId: bigint; name: string; handle: MoqSubscription }
 
 export class TextTracks {
   private readonly subscribed: TextSubscription[] = []
@@ -35,13 +35,18 @@ export class TextTracks {
     const handle = options.currentGroup
       ? await session.subscribeCurrentGroup(namespace, name, subscribe)
       : await session.subscribe(namespace, name, subscribe)
-    const subscription = { id: streamId(), name, handle }
+    const subscription = { deliveryId: nextDeliveryId(), name, handle }
     this.subscribed.push(subscription)
-    const observed = observedObjectHandler(this.context, subscription.id, name, (groupId, { objectPayload }) => {
-      if (objectPayload.byteLength > 0) {
-        onText(new TextDecoder().decode(objectPayload), groupId)
+    const observed = observedObjectHandler(
+      this.context,
+      subscription.deliveryId,
+      name,
+      (groupId, { objectPayload }) => {
+        if (objectPayload.byteLength > 0) {
+          onText(new TextDecoder().decode(objectPayload), groupId)
+        }
       }
-    })
+    )
     void handle.done.then((done) => done && this.end(subscription, done, options.onEnded))
     void (async () => {
       for await (const object of handle) {
@@ -72,8 +77,8 @@ export class TextTracks {
   }
 
   private async close(removed: TextSubscription[]): Promise<void> {
-    for (const { id, name, handle } of removed) {
-      this.context.observer.forget(id)
+    for (const { deliveryId, name, handle } of removed) {
+      this.context.observer.forget(deliveryId)
       if (this.context.session?.isOpen) {
         await handle.close().catch((error: unknown) => {
           this.context.log('warn', `unsubscribe ${name}: ${getErrorMessage(error)}`)

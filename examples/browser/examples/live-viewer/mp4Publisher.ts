@@ -65,7 +65,7 @@ type Mp4Media = {
 export class Mp4Publisher {
   readonly sentStreams = new StreamMonitor()
   private broadcast: Mp4Broadcast | undefined
-  private readonly trackAliases = new Map<string, bigint>()
+  private readonly trackDeliveryIds = new Map<string, bigint>()
   private running: Promise<void> | undefined
   private stopRequested = false
 
@@ -81,7 +81,7 @@ export class Mp4Publisher {
     let broadcast: Mp4Broadcast | undefined
     try {
       this.sentStreams.reset()
-      this.trackAliases.clear()
+      this.trackDeliveryIds.clear()
       session = await MoqSession.connect(options.url, connectOptions())
       broadcast = session.mp4Broadcast(options.namespace, media.index)
       await broadcast.announce()
@@ -192,14 +192,14 @@ export class Mp4Publisher {
 
   private toStreamRecord(stream: ReturnType<Mp4Broadcast['streams']>[number]): StreamRecord {
     try {
-      let trackAlias = this.trackAliases.get(stream.track)
-      if (trackAlias === undefined) {
-        trackAlias = BigInt(this.trackAliases.size)
-        this.trackAliases.set(stream.track, trackAlias)
+      let deliveryId = this.trackDeliveryIds.get(stream.track)
+      if (deliveryId === undefined) {
+        deliveryId = BigInt(this.trackDeliveryIds.size)
+        this.trackDeliveryIds.set(stream.track, deliveryId)
       }
       return {
         kind: 'subscribe',
-        trackAlias,
+        deliveryId,
         track: stream.track,
         groupId: stream.groupId,
         lastGroupId: stream.groupId,

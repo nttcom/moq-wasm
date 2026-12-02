@@ -343,6 +343,7 @@ impl Session {
             .iter()
             .map(|element| element.as_ref().to_string())
             .collect();
+        self.routes.wait_unsubscribed(&joined).await;
         // Register before sending the request so immediate peer announcements aren't missed.
         let events = self.routes.watchers.watch(elements);
         self.session
@@ -350,7 +351,12 @@ impl Session {
             .subscribe_namespace(joined.clone(), NamespaceInterest::Namespaces)
             .await
             .map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
-        Ok(NamespaceWatch::new(self.session.clone(), joined, events))
+        Ok(NamespaceWatch::new(
+            self.session.clone(),
+            self.routes.clone(),
+            joined,
+            events,
+        ))
     }
 
     /// `SUBSCRIBE_NAMESPACE` (draft-14 §9.28) for namespaces and tracks under `prefix`: reports each namespace and hands over each matching `PUBLISH`, which nothing else on the session then sees.
@@ -365,6 +371,7 @@ impl Session {
             .iter()
             .map(|element| element.as_ref().to_string())
             .collect();
+        self.routes.wait_unsubscribed(&joined).await;
         // Watched before the request: the peer publishes the namespaces and
         // tracks it knows right away.
         let watch = TrackWatch::new(self.session.clone(), self.routes.clone(), elements);
@@ -394,6 +401,7 @@ impl Session {
             .iter()
             .map(|element| element.as_ref().to_string())
             .collect();
+        self.routes.wait_unsubscribed(&joined).await;
         // Watch before sending SUBSCRIBE_NAMESPACE: the peer sends the
         // namespaces it already knows right away.
         let announcements = self.routes.watchers.watch(elements.clone());
@@ -551,18 +559,20 @@ impl Session {
 mod tests {
     use std::pin::pin;
 
+    use async_trait::async_trait;
     use bytes::Bytes;
     use futures::FutureExt;
 
     use super::*;
     use crate::{
-        RequestErrorCode, RequestFailure, TerminationErrorCode,
+        RequestErrorCode, RequestFailure, SessionEvent, TerminationErrorCode, Version,
         client::{GroupReadError, PublishTrackError, SubscriptionEvent},
         modules::{
             client::subscription::ReceivedObject,
             test_support::{
-                TEST_VERSIONS, connected_client_sessions, data_receiver, insecure_client_config,
-                next_datagram, next_subgroup, object_with_extensions, spawn_native_server, within,
+                TEST_VERSIONS, connected_client_sessions, connected_sessions, data_receiver,
+                insecure_client_config, next_datagram, next_subgroup, object_with_extensions,
+                spawn_native_server, within,
             },
         },
         namespace::NamespaceEvent,
@@ -1427,5 +1437,176 @@ mod tests {
         // Assert
         assert_eq!(within(closed).await.unwrap().code, Some(0));
         assert_eq!(client.url_scheme(), "moqt");
+    }
+
+    /// Records each SUBSCRIBE_NAMESPACE, UNSUBSCRIBE and UNSUBSCRIBE_NAMESPACE
+    /// that reaches the session, and passes it on.
+    struct RecordRequests(mpsc::UnboundedSender<String>);
+
+    #[async_trait]
+    impl EventHandler for RecordRequests {
+        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
+            let request = match &event {
+                SessionEvent::SubscribeNameSpace(handler) => {
+                    format!("SUBSCRIBE_NAMESPACE {}", handler.track_namespace_prefix)
+                }
+                SessionEvent::Unsubscribe(_) => "UNSUBSCRIBE".to_string(),
+                SessionEvent::UnsubscribeNamespace(handler) => {
+                    format!("UNSUBSCRIBE_NAMESPACE {}", handler.track_namespace_prefix)
+                }
+                _ => return Some(event),
+            };
+            let _ = self.0.send(request);
+            Some(event)
+        }
+    }
+
+    /// Records from now on. Handlers see each request before its answer, so
+    /// one already answered is not recorded.
+    fn record_requests(session: &Session) -> mpsc::UnboundedReceiver<String> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        session.add_handler(Arc::new(RecordRequests(sender)));
+        receiver
+    }
+
+    /// Long enough for a task spawned on drop to reach the peer.
+    const QUIET: Duration = Duration::from_millis(200);
+
+    #[tokio::test]
+    async fn dropping_a_subscription_unsubscribes() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-drop-subscription").await;
+        let mut requests = record_requests(&server);
+        server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let subscription = within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+            .await
+            .unwrap();
+
+        // Act
+        drop(subscription);
+        let unsubscribe = within(requests.recv()).await;
+
+        // Assert
+        assert_eq!(unsubscribe.as_deref(), Some("UNSUBSCRIBE"));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_closed_or_ended_subscription_sends_nothing() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-drop-ended-subscription").await;
+        let mut requests = record_requests(&server);
+        server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let ending = server
+            .publish_track(NAMESPACE, "audio_ja", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let closed = within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+            .await
+            .unwrap();
+        let ended = within(client.subscribe(NAMESPACE, "audio_ja", SubscribeOptions::default()))
+            .await
+            .unwrap();
+        within(closed.close()).await.unwrap();
+        let closing = within(requests.recv()).await;
+        within(ending.end()).await.unwrap();
+        let done = within(ended.done()).await;
+
+        // Act
+        drop(closed);
+        drop(ended);
+        let more = tokio::time::timeout(QUIET, requests.recv()).await;
+
+        // Assert
+        assert_eq!(closing.as_deref(), Some("UNSUBSCRIBE"));
+        assert_eq!(
+            done.map(|done| done.code),
+            Some(PublishDoneCode::TrackEnded)
+        );
+        assert!(more.is_err(), "{more:?}");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_namespace_watch_unsubscribes() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-drop-watch").await;
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let mut requests = record_requests(&server);
+
+        // Act
+        drop(watch);
+        let unsubscribe = within(requests.recv()).await;
+
+        // Assert
+        assert_eq!(unsubscribe.as_deref(), Some("UNSUBSCRIBE_NAMESPACE room"));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_closed_namespace_watch_sends_nothing() {
+        // Arrange: draft-14 names only the prefix in UNSUBSCRIBE_NAMESPACE, so a second one would reach the peer
+        let (client, server) =
+            connected_sessions("client-drop-closed-watch", Version::Draft14).await;
+        let (client, server) = (Session::new(client), Session::new(server));
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let mut requests = record_requests(&server);
+        within(watch.close()).await.unwrap();
+        let closing = within(requests.recv()).await;
+
+        // Act
+        drop(watch);
+        let more = tokio::time::timeout(QUIET, requests.recv()).await;
+
+        // Assert
+        assert_eq!(closing.as_deref(), Some("UNSUBSCRIBE_NAMESPACE room"));
+        assert!(more.is_err(), "{more:?}");
+    }
+
+    #[tokio::test]
+    async fn watching_a_prefix_right_after_dropping_its_watch_unsubscribes_first() {
+        // Arrange: draft-14 names only the prefix in UNSUBSCRIBE_NAMESPACE, so one sent after the new SUBSCRIBE_NAMESPACE would end the new watch at the peer
+        let (client, server) = connected_sessions("client-drop-rewatch", Version::Draft14).await;
+        let (client, server) = (Session::new(client), Session::new(server));
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let mut requests = record_requests(&server);
+
+        // Act
+        drop(watch);
+        let _watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let first = within(requests.recv()).await;
+        let second = within(requests.recv()).await;
+
+        // Assert
+        assert_eq!(
+            [first.as_deref(), second.as_deref()],
+            [
+                Some("UNSUBSCRIBE_NAMESPACE room"),
+                Some("SUBSCRIBE_NAMESPACE room")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_subscription_and_a_watch_outside_a_runtime_does_not_panic() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-drop-outside-runtime").await;
+        server
+            .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let subscription = within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+            .await
+            .unwrap();
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+
+        // Act
+        let dropped = std::thread::spawn(move || drop((subscription, watch))).join();
+
+        // Assert
+        assert!(dropped.is_ok());
     }
 }

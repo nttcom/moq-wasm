@@ -194,20 +194,18 @@ pub(crate) async fn release_upstream(
 }
 
 /// Returns the Forward State for the PUBLISH_OK and unsubscribes the
-/// publisher's earlier PUBLISH it replaces. `None` when this relay's
-/// SUBSCRIBE already feeds the track: the caller answers the PUBLISH in
-/// Forward State 0, then unsubscribes it.
+/// publisher's earlier upstream subscription of the track it replaces.
 pub(crate) async fn register_published_subscription(
     table: &InMemoryLocalPubSubDirectory,
     forwarder: &ControlMessageForwarder,
     track_key: TrackKey,
     publisher_session_id: SessionId,
     producer: Producer,
-) -> Option<bool> {
+) -> bool {
     let (forward, replaced) =
-        table.register_published_subscription(track_key, publisher_session_id, producer)?;
+        table.register_published_subscription(track_key, publisher_session_id, producer);
     let Some(replaced) = replaced else {
-        return Some(forward);
+        return forward;
     };
     if let Err(error) = forwarder
         .unsubscribe(publisher_session_id, &replaced.state.subscription)
@@ -220,7 +218,7 @@ pub(crate) async fn register_published_subscription(
             "failed to unsubscribe the replaced upstream subscription"
         );
     }
-    Some(forward)
+    forward
 }
 
 pub(crate) struct IngestRequest {
@@ -391,95 +389,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_publish_of_a_subscribed_track_keeps_the_subscribe_as_published() {
-        // Arrange
-        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
+    async fn a_publish_of_a_track_unsubscribes_its_publisher_s_earlier_upstream_subscription() {
+        for initiator in [
+            SubscriptionInitiator::Publisher,
+            SubscriptionInitiator::Subscriber,
+        ] {
+            // Arrange: moqt admits the PUBLISH once the earlier subscription has ended, while the relay still reads the streams its PUBLISH_DONE counted
+            let ctx = upstream_release_context(initiator).await;
 
-        // Act
-        let forward = register_published_subscription(
-            &ctx.table,
-            &ctx.forwarder,
-            track_key(),
-            PUBLISHER_SESSION,
-            published(),
-        )
-        .await;
+            // Act
+            let forward = register_published_subscription(
+                &ctx.table,
+                &ctx.forwarder,
+                track_key(),
+                PUBLISHER_SESSION,
+                published(),
+            )
+            .await;
 
-        // Assert: nothing is unsubscribed or stopped, and the track counts as the client's published track
-        assert_eq!(forward, None);
-        assert!(ctx.recorded.unsubscribed_request_ids().is_empty());
-        assert!(
-            !ctx.recorded
-                .ingests_stopped()
-                .contains(&UPSTREAM_REQUEST_ID)
-        );
-        assert!(ctx.table.has_upstream_subscription(
-            &track_key(),
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID
-        ));
-        assert!(ctx.table.has_client_published_track(&track_key()));
-    }
-
-    #[tokio::test]
-    async fn a_second_publish_of_a_track_unsubscribes_the_first() {
-        // Arrange
-        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
-
-        // Act
-        let forward = register_published_subscription(
-            &ctx.table,
-            &ctx.forwarder,
-            track_key(),
-            PUBLISHER_SESSION,
-            published(),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(forward, Some(true));
-        assert_eq!(
-            ctx.recorded.unsubscribed_request_ids(),
-            vec![UPSTREAM_REQUEST_ID]
-        );
-        ctx.recorded.wait_ingest_stopped(UPSTREAM_REQUEST_ID).await;
-    }
-
-    #[tokio::test]
-    async fn the_last_subscriber_leaving_a_draining_relay_releases_the_kept_subscribe() {
-        // Arrange
-        let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
-        register_downstream(
-            &ctx.table,
-            100,
-            10,
-            SessionPeer::Client,
-            downstream_subscription(track_key(), None),
-            delivery_control(true),
-        )
-        .unwrap();
-        register_published_subscription(
-            &ctx.table,
-            &ctx.forwarder,
-            track_key(),
-            PUBLISHER_SESSION,
-            published(),
-        )
-        .await;
-        ctx.table.begin_draining(0);
-
-        // Act
-        let removed = ctx.table.remove_downstream_subscription(100, 10).unwrap();
-
-        // Assert: the track leaves no route owner
-        let released: Vec<_> = removed
-            .released_upstream_subscriptions
-            .iter()
-            .map(|released| released.subscription.request_id())
-            .collect();
-        assert_eq!(released, vec![UPSTREAM_REQUEST_ID]);
-        assert!(ctx.table.upstream_tracks.get(&track_key()).is_none());
-        assert!(!ctx.table.has_client_published_track(&track_key()));
+            // Assert
+            assert!(forward, "{initiator:?}");
+            assert_eq!(
+                ctx.recorded.unsubscribed_request_ids(),
+                vec![UPSTREAM_REQUEST_ID],
+                "{initiator:?}"
+            );
+            ctx.recorded.wait_ingest_stopped(UPSTREAM_REQUEST_ID).await;
+            assert!(
+                ctx.table.has_client_published_track(&track_key()),
+                "{initiator:?}"
+            );
+        }
     }
 
     #[tokio::test]

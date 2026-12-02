@@ -63,7 +63,7 @@ export type { BufferPolicy } from './player/jitterBuffer'
 export type { AudioVideoSync, CatchUp, LateSamples } from './player/livePlayout'
 export type { LivePictureKind } from './player/livePictureSink'
 export { type LiveStats, formatLiveStats } from './player/locLive'
-export type { DeliveryObserver, Playhead, StreamKind } from './player/deliveryObserver'
+export type { DeliveryObserver, Playhead, DeliveryKind } from './player/deliveryObserver'
 export type { AudioLevel } from './internal/loc'
 export type {
   AudioInputStats,

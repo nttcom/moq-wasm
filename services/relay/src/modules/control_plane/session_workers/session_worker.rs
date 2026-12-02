@@ -40,7 +40,7 @@ use crate::modules::{
         },
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
-    domain::session_id::SessionId,
+    domain::{session_id::SessionId, track_key::TrackKey},
     session::{
         Session, handler::track_status::TrackStatusHandler, moqt_session_event::MoqtSessionEvent,
         session_event::SessionEvent,
@@ -212,6 +212,19 @@ impl SessionWorker {
         }
     }
 
+    /// Ends the wait of the relay's upstream SUBSCRIBE of the track to this
+    /// session whose place the PUBLISH took, whether the PUBLISH was
+    /// accepted or refused (draft-18 §5.1).
+    fn publish_handled(&self, track_key: &TrackKey) {
+        if self
+            .ctx
+            .directory
+            .publish_handled(self.session_id, track_key)
+        {
+            self.ctx.cache_store.publisher_left(track_key);
+        }
+    }
+
     async fn handle_moqt_event(&mut self, event: MoqtSessionEvent) {
         let session_id = self.session_id;
         let session_span = self.session_span.clone();
@@ -226,6 +239,7 @@ impl SessionWorker {
         let event = scope_anonymous_root_subscription(verified_token, event);
         let event_span = session_event_span(session_id, &session_span, verified_token, &event);
         event_span.in_scope(|| tracing::debug!("Received session event"));
+        let published_track = published_track(&event);
         if let Err(denied) = authorize_request(verified_token, &event) {
             let reject_span = tracing::info_span!(
                 parent: &event_span,
@@ -235,6 +249,9 @@ impl SessionWorker {
             reject_unauthorized(event, denied)
                 .instrument(reject_span)
                 .await;
+            if let Some(track_key) = published_track {
+                self.publish_handled(&track_key);
+            }
             return;
         }
 
@@ -419,6 +436,9 @@ impl SessionWorker {
                     .await;
             }
         }
+        if let Some(track_key) = published_track {
+            self.publish_handled(&track_key);
+        }
     }
 
     async fn fetch(&self, HeldJoiningFetch { handler, span }: HeldJoiningFetch) {
@@ -492,6 +512,17 @@ impl SessionWorker {
         if let Err(error) = response {
             tracing::warn!(?error, "failed to answer TRACK_STATUS");
         }
+    }
+}
+
+/// The track of a PUBLISH event.
+fn published_track(event: &MoqtSessionEvent) -> Option<TrackKey> {
+    match event {
+        MoqtSessionEvent::Publish(handler) => Some(TrackKey::new(
+            handler.track_namespace(),
+            handler.track_name(),
+        )),
+        _ => None,
     }
 }
 

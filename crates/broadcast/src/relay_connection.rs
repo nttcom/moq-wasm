@@ -277,10 +277,6 @@ impl ConnectedRelay {
         result
     }
 
-    pub(crate) async fn is_closed(&self) -> bool {
-        self.state.lock().await.closed
-    }
-
     /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {
@@ -1108,8 +1104,9 @@ mod tests {
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
-        let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        // Act: the relay holds the catalog by PUBLISH, so it subscribes to the
+        // CMAF track, which waits for a SUBSCRIBE (draft-18 §5.1)
+        let subscribed = relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
         relay_subscribe(&relay_session, "other/ns", "track").await;
 
         // Assert
@@ -1152,14 +1149,14 @@ mod tests {
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
-        let catalog_subscribed =
-            relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        // Act: the relay holds the catalog by PUBLISH, so it subscribes to the
+        // CMAF track, which waits for a SUBSCRIBE (draft-18 §5.1)
+        let cmaf_subscribed = relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
         let prompt_subscribed = relay_subscribe(&relay_session, "live/cam", "prompt").await;
 
         // Assert: only the broadcast raises its subscriber signal; the
         // session's own track is answered by the OriginalPublisher
-        assert!(catalog_subscribed);
+        assert!(cmaf_subscribed);
         assert!(
             tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber())
                 .await
@@ -1193,16 +1190,17 @@ mod tests {
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
+        // Act: the relay holds the catalog by PUBLISH, so it subscribes to the
+        // CMAF track, which waits for a SUBSCRIBE (draft-18 §5.1)
         broadcast.close().await.unwrap();
-        relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
         let still_open =
             tokio::time::timeout(Duration::from_millis(300), relay_session.closed()).await;
 
         // Assert
         assert_eq!(
             passed_on.try_recv().ok().as_deref(),
-            Some(format!("live/cam/{CATALOG_TRACK_NAME}").as_str())
+            Some("live/cam/video_cmaf")
         );
         assert!(still_open.is_err(), "close must leave the session open");
     }
@@ -1216,14 +1214,15 @@ mod tests {
         let session = broadcast.session().clone();
         let relay_session = relay.session().await;
 
-        // Act
+        // Act: the relay holds the catalog by PUBLISH, so it subscribes to the
+        // CMAF track, which waits for a SUBSCRIBE (draft-18 §5.1)
         drop(broadcast);
-        relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
 
         // Assert
         assert_eq!(
             passed_on.try_recv().ok().as_deref(),
-            Some(format!("live/cam/{CATALOG_TRACK_NAME}").as_str())
+            Some("live/cam/video_cmaf")
         );
         drop(session);
     }
@@ -1790,10 +1789,11 @@ mod tests {
         let broadcast = connected_broadcast(&relay).await;
         let relay_session = relay.session().await;
 
-        // Act
+        // Act: the relay holds the catalog by PUBLISH, so it subscribes to the
+        // CMAF track, which waits for a SUBSCRIBE (draft-18 §5.1)
         let before_subscribe =
             tokio::time::timeout(Duration::from_millis(200), broadcast.wait_for_subscriber()).await;
-        relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
         let after_subscribe =
             tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber()).await;
 

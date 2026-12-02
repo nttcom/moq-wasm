@@ -91,10 +91,10 @@ session.close().await;
 | `moqt::client` | JS | 役割 |
 | --- | --- | --- |
 | `Session` | `MoqSession` | `Arc<moqt::Session>`・`OriginalPublisher`・`NamespaceWatchers`・イベントループの `JoinHandle` を保持。`close` でループ停止と `moqt::Session::close` |
-| `Subscription` | `MoqSubscription` | `next` / `next_group` / `largest` / `done` / `set_forward` / `set_priority` / `request_new_group` / `end_before_group` / `close` |
+| `Subscription` | `MoqSubscription` | `next` / `next_group` / `largest` / `done` / `set_forward` / `set_priority` / `request_new_group` / `end_before_group` / `close`。終わる前に drop すると `UNSUBSCRIBE` |
 | `Group` | `MoqGroup` | 1本の subgroup stream |
 | `Fetch` | `MoqFetch` | 1つの `FETCH` 応答 |
-| `NamespaceWatch` | `MoqNamespaceWatch` | `next` と `close`（`UNSUBSCRIBE_NAMESPACE`） |
+| `NamespaceWatch` | `MoqNamespaceWatch` | `next` と `close`（`UNSUBSCRIBE_NAMESPACE`）。終わる前に drop しても `UNSUBSCRIBE_NAMESPACE` |
 | `TrackFollower` | なし | `follow_track` の戻り値。publisher が入れ替わる1本のトラック（視聴者の操作トラック等）を追い、`FollowEvent` を返す。ネイティブブリッジ専用 |
 | `Announcement` | `Announcement` | `close`（`PUBLISH_NAMESPACE_DONE`） |
 | `TrackWriter` | `TrackWriter` | `OriginalPublisher` への `write`（`ExtensionHeaders` 対応）・`write_group`・`next_subscriber`・`demand_change`（`PublishTrackOptions::on_demand` のトラックで Forward State 1 の購読があるか）・`end`（`PUBLISH_DONE` で終了、再度の `publish_track` で購読可能に戻る） |

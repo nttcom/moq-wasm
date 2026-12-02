@@ -82,7 +82,7 @@ impl RemoteBroadcast {
             )
             .await?;
         Ok(Catalogs {
-            subscription: ClosingSubscription(Some(subscription)),
+            subscription,
             track_namespace: self.namespace.join("/"),
         })
     }
@@ -107,7 +107,7 @@ impl RemoteBroadcast {
 
 /// The catalogs of a `RemoteBroadcast`; dropping it unsubscribes.
 pub struct Catalogs {
-    subscription: ClosingSubscription,
+    subscription: Subscription,
     track_namespace: String,
 }
 
@@ -115,10 +115,7 @@ impl Catalogs {
     /// The next catalog; one that does not parse is logged and skipped.
     /// `None` once the catalog track ends.
     pub async fn next(&mut self) -> anyhow::Result<Option<Catalog>> {
-        let Some(subscription) = &self.subscription.0 else {
-            return Ok(None);
-        };
-        while let Some(object) = subscription.next().await? {
+        while let Some(object) = self.subscription.next().await? {
             match Catalog::parse(&object.payload) {
                 Ok(catalog) => return Ok(Some(catalog)),
                 Err(error) => {
@@ -187,7 +184,7 @@ struct Resubscriber {
     namespace: Vec<String>,
     track_name: String,
     start: TrackStart,
-    subscription: ClosingSubscription,
+    subscription: Option<Subscription>,
 }
 
 impl Resubscriber {
@@ -197,7 +194,7 @@ impl Resubscriber {
             namespace: broadcast.namespace.clone(),
             track_name: name.to_string(),
             start,
-            subscription: ClosingSubscription(None),
+            subscription: None,
         }
     }
 
@@ -207,15 +204,15 @@ impl Resubscriber {
 
     async fn next(&mut self) -> ReceivedObject {
         loop {
-            if self.subscription.0.is_none() {
+            if self.subscription.is_none() {
                 match self.subscribe().await {
-                    Ok(subscription) => self.subscription.0 = Some(subscription),
+                    Ok(subscription) => self.subscription = Some(subscription),
                     Err(error) => {
                         tracing::info!(%error, track_namespace = self.track_namespace(), track_name = self.track_name, "SUBSCRIBE failed, subscribing again")
                     }
                 }
             }
-            if let Some(subscription) = &self.subscription.0 {
+            if let Some(subscription) = &self.subscription {
                 match subscription.next().await {
                     Ok(Some(object)) => return object,
                     end => {
@@ -223,7 +220,7 @@ impl Resubscriber {
                     }
                 }
             }
-            self.subscription = ClosingSubscription(None);
+            self.subscription = None;
             executor::sleep(RESUBSCRIBE_DELAY).await;
         }
     }
@@ -251,21 +248,6 @@ impl Resubscriber {
                     .await
             }
         }
-    }
-}
-
-struct ClosingSubscription(Option<Subscription>);
-
-impl Drop for ClosingSubscription {
-    fn drop(&mut self) {
-        let Some(subscription) = self.0.take() else {
-            return;
-        };
-        executor::spawn("moq-wasm-unsubscribe", async move {
-            if let Err(error) = subscription.close().await {
-                tracing::debug!(error = %format!("{error:#}"), "UNSUBSCRIBE failed");
-            }
-        });
     }
 }
 

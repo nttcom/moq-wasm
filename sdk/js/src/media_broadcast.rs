@@ -57,9 +57,9 @@ impl MediaBroadcast {
     }
 
     /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for its
-    /// tracks and then the catalog, then PUBLISH_NAMESPACE_DONE. Media its
-    /// sources still queue is dropped: close them first to send it. Does
-    /// nothing the second time.
+    /// tracks, each source's after the media it queued, and then the
+    /// catalog, then PUBLISH_NAMESPACE_DONE. The sources' pushes fail from
+    /// the call on. Does nothing the second time.
     pub async fn close(&self) -> Result<(), JsValue> {
         self.scope.run(self.broadcast.close()).await
     }

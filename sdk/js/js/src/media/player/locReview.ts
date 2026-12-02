@@ -89,10 +89,10 @@ export class LocReview {
       if (!isCurrent() || decoder.state === 'closed') {
         break
       }
-      if (frame.captureMicros !== undefined && frame.requestId !== undefined) {
+      if (frame.captureMicros !== undefined && frame.deliveryId !== undefined) {
         this.frameIds.set(frame.captureMicros, {
           kind: 'fetch',
-          trackAlias: frame.requestId,
+          deliveryId: frame.deliveryId,
           groupId: frame.groupId,
           objectId: frame.objectId
         })
