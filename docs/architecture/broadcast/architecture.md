@@ -74,7 +74,7 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 ## Relay Switchover, Group Alignment & Media Timeline
 
 ### Relay Switchover
-`RelayConnection` enables `ClientConfig::follow_go_away` (draft-14 §3.5 / §8.4.2, draft-22 §7.6.1): announces/publishes on the new relay while fanning objects out to both relays (new relay starts at next group; old relay continues until `UNSUBSCRIBE` or close), preserving `Origin` numbering and cache. Re-sends the catalog immediately on `Session::moved_past`. If the target relay is unreachable within 10 s, keeps publishing on the old session until closed.
+`RelayConnection` enables `ClientConfig::follow_go_away` (draft-14 §3.5 / §8.4.2, draft-22 §7.6.1): announces/publishes on the new relay while fanning objects out to both relays (new relay starts at next group; old relay continues until `UNSUBSCRIBE` or close), preserving `Origin` numbering and cache. Re-sends the catalog immediately on `Session::moved_past`. While the target relay is unreachable, keeps publishing on the old session and retries the target while that session lasts ([`moqt/session-migration.md`](../moqt/session-migration.md)).
 
 ### Group Alignment
 - **Switching-set alignment (cmsf-01 §3.2)**: `BroadcastWriter::push` assigns a source keyframe's group ID *before* queueing (so callers push source before transcoding, ensuring renditions find the ID). Missed source keyframes keep writing to the current group and emit Prior Group ID Gap on catch-up. Browser simultaneous encoding uses `RenditionKeyframes::SameFrames` (whichever rendition arrives first assigns the PTS's group ID).
