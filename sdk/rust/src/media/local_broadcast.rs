@@ -6,10 +6,8 @@ use moqt::{
     executor,
     publish::Retention,
 };
-use tokio::sync::watch;
 
 use super::{
-    broadcast_end::BroadcastEnd,
     event_timeline::EventTimeline,
     media_source::{MediaSource, MediaSourceOptions},
 };
@@ -63,8 +61,6 @@ impl BroadcastBuilder {
         self.tracks.broadcast.announce().await?;
         Ok(LocalBroadcast {
             tracks: self.tracks,
-            ended_sender: watch::Sender::new(false),
-            withdrawn: false,
         })
     }
 }
@@ -74,8 +70,6 @@ impl BroadcastBuilder {
 /// runtime.
 pub struct LocalBroadcast {
     tracks: BroadcastTracks,
-    ended_sender: watch::Sender<bool>,
-    withdrawn: bool,
 }
 
 impl LocalBroadcast {
@@ -97,34 +91,29 @@ impl LocalBroadcast {
     }
 
     pub fn add_media_source(&self, options: MediaSourceOptions) -> MediaSource {
-        MediaSource::new(
-            &self.tracks.broadcast,
-            options,
-            BroadcastEnd::new(&self.ended_sender),
-        )
+        MediaSource::new(&self.tracks.broadcast, options)
     }
 
-    /// Ends the broadcast as MSF draft-02 §11.4 does: PUBLISH_DONE for its
-    /// tracks and then the catalog, then PUBLISH_NAMESPACE_DONE (draft-14
-    /// §9.26). The media sources stop: their pushes fail from now on, and
-    /// the media they queued is sent before their tracks end.
-    pub async fn close(mut self) -> anyhow::Result<()> {
-        self.withdrawn = true;
-        self.ended_sender.send_replace(true);
+    /// Ends the broadcast as MSF draft-02 §11.4 does
+    /// (`broadcast::Broadcast::close`): the media sources send the media they
+    /// queued, then PUBLISH_DONE ends their tracks, the other tracks and then
+    /// the catalog, and PUBLISH_NAMESPACE_DONE (draft-14 §9.26) follows. The
+    /// sources' pushes fail from the call on. Every step runs even when one
+    /// fails, as once the session ended; the first failure is returned.
+    pub async fn close(self) -> anyhow::Result<()> {
         self.tracks.broadcast.close().await
     }
 }
 
 impl Drop for LocalBroadcast {
     fn drop(&mut self) {
-        self.ended_sender.send_replace(true);
-        if self.withdrawn {
+        if self.tracks.broadcast.is_closed() {
             return;
         }
-        let broadcast = self.tracks.broadcast.clone();
+        let closing = self.tracks.broadcast.close();
+        let track_namespace = self.tracks.broadcast.namespace().join("/");
         executor::spawn("moq-wasm-broadcast-close", async move {
-            if let Err(error) = broadcast.close().await {
-                let track_namespace = broadcast.namespace().join("/");
+            if let Err(error) = closing.await {
                 tracing::warn!(error = %format!("{error:#}"), track_namespace, "broadcast close failed");
             }
         });
