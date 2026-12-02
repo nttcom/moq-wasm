@@ -122,7 +122,7 @@ impl Demuxer {
         self.tracks.values().any(|track| predicate(&track.media))
     }
 
-    fn read_media_data(&mut self, payload: &[u8]) -> Result<Vec<MediaEvent>> {
+    fn read_media_data(&mut self, payload: &Bytes) -> Result<Vec<MediaEvent>> {
         let Some(moof) = self.pending_moof.take() else {
             return Ok(Vec::new());
         };
@@ -143,14 +143,11 @@ impl Demuxer {
                 let end = offset
                     .checked_add(sample.size)
                     .context("sample offset overflow")?;
-                let data = payload
-                    .get(offset..end)
-                    .with_context(|| format!("mdat is shorter than sample at offset {offset}"))?;
-                events.push(sample.build_event(
-                    track,
-                    Bytes::copy_from_slice(data),
-                    decode_time,
-                )?);
+                ensure!(
+                    end <= payload.len(),
+                    "mdat is shorter than sample at offset {offset}"
+                );
+                events.push(sample.build_event(track, payload.slice(offset..end), decode_time)?);
                 offset = end;
                 decode_time = decode_time
                     .checked_add(sample.duration)

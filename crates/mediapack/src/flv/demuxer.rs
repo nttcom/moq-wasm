@@ -3,7 +3,7 @@ use bytes::{Bytes, BytesMut};
 
 use crate::{
     aac::AudioSpecificConfig,
-    flv::tag::{Tag, TagType, parse_file_header, parse_tag},
+    flv::tag::{Tag, TagType, complete_tag_length, parse_file_header, parse_tag},
     h264::{AvcDecoderConfigurationRecord, avcc::avcc_to_annexb},
     parameter_sets::NalDecoderConfig,
     sample::{AudioConfig, AudioSample, MediaEvent, Timestamp, VideoConfig, VideoSample},
@@ -40,8 +40,16 @@ impl Demuxer {
             self.header_parsed = true;
             events.push(MediaEvent::Streams(streams));
         }
-        while let Some((tag, consumed)) = parse_tag(&self.buffer)? {
-            let _ = self.buffer.split_to(consumed);
+        // Each complete tag is split off the buffer and frozen, so the tag's
+        // data slices those bytes instead of copying them. Only the incomplete
+        // tail stays in the buffer, and appending to it never copies the tag
+        // being accumulated.
+        while let Some(consumed) = complete_tag_length(&self.buffer) {
+            let tag_bytes = self.buffer.split_to(consumed).freeze();
+            let Some((tag, _)) = parse_tag(&tag_bytes)? else {
+                // `complete_tag_length` only returns a length for a whole tag.
+                unreachable!("complete FLV tag parsed as incomplete");
+            };
             events.extend(self.push_tag(&tag)?);
         }
         Ok(events)
@@ -97,23 +105,23 @@ impl Demuxer {
         }
     }
 
-    fn push_audio_tag(&mut self, timestamp: Timestamp, data: &[u8]) -> Result<Vec<MediaEvent>> {
+    fn push_audio_tag(&mut self, timestamp: Timestamp, data: &Bytes) -> Result<Vec<MediaEvent>> {
         let Some((&flags, rest)) = data.split_first() else {
             return Ok(Vec::new());
         };
         if flags >> 4 != AUDIO_FORMAT_AAC || rest.is_empty() {
             return Ok(Vec::new());
         }
-        let body = &rest[1..];
+        let body = data.slice(2..);
         match rest[0] {
             PACKET_TYPE_SEQUENCE_HEADER => {
                 let config =
-                    AudioSpecificConfig::parse(body).context("parse FLV AAC sequence header")?;
+                    AudioSpecificConfig::parse(&body).context("parse FLV AAC sequence header")?;
                 self.audio_config = Some(config.clone());
                 Ok(vec![MediaEvent::AudioConfig(AudioConfig::Aac(config))])
             }
             PACKET_TYPE_PAYLOAD => Ok(vec![MediaEvent::Audio(AudioSample {
-                data: Bytes::copy_from_slice(body),
+                data: body,
                 pts: timestamp,
                 audio_level: None,
             })]),
@@ -272,6 +280,23 @@ mod tests {
             count_events(&events, |event| matches!(event, MediaEvent::AudioConfig(_))),
             1
         );
+    }
+
+    #[test]
+    fn passes_the_same_events_when_fed_one_byte_at_a_time() {
+        // Arrange
+        let mut whole = Demuxer::new();
+        let mut byte_at_a_time = Demuxer::new();
+
+        // Act
+        let whole_events = whole.push(FIXTURE_FLV).unwrap();
+        let mut chunked_events = Vec::new();
+        for byte in FIXTURE_FLV {
+            chunked_events.extend(byte_at_a_time.push(std::slice::from_ref(byte)).unwrap());
+        }
+
+        // Assert
+        assert_eq!(chunked_events, whole_events);
     }
 
     mod properties {
