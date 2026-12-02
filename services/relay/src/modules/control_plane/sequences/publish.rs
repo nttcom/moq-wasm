@@ -327,6 +327,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use moqt::{
+        RequestFailure,
         publish::{GroupBoundary, OriginalPublisher, OutgoingObject, PublishOption, Retention},
         subscribe::SubscribeOption,
     };
@@ -340,7 +341,7 @@ mod tests {
     };
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_publish_after_the_relay_s_subscribe_keeps_the_open_group_flowing() {
+    async fn a_publish_after_the_relay_s_subscribe_is_refused_and_the_open_group_keeps_flowing() {
         // Arrange: the relay's SUBSCRIBE carries group 0 to the subscriber
         let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
         let publisher = Arc::new(connect_client(&relay).await);
@@ -370,19 +371,24 @@ mod tests {
         write(GroupBoundary::Next, "a").await.unwrap();
         let first = within(reader.next_object()).await.unwrap().unwrap();
 
-        // Act: the publisher sends PUBLISH for the track after the SUBSCRIBE_OK, then writes the next object of group 0
-        within(publisher.publisher().publish(
+        // Act: the publisher tries PUBLISH for the track after the SUBSCRIBE_OK, then writes the next object of group 0
+        let published = within(publisher.publisher().publish(
             NAMESPACE.to_string(),
             TRACK.to_string(),
             PublishOption::default(),
         ))
-        .await
-        .unwrap();
+        .await;
         write(GroupBoundary::Within, "b").await.unwrap();
         let second = tokio::time::timeout(Duration::from_secs(2), reader.next_object()).await;
         events.abort();
 
-        // Assert: the rest of group 0 still reaches the subscriber
+        // Assert: draft-18 §5.1, the connection already has the relay's
+        // subscription to the track, so the PUBLISH is not sent and the rest of
+        // group 0 still reaches the subscriber
+        assert!(
+            matches!(published, Err(RequestFailure::DuplicateSubscription)),
+            "{published:?}"
+        );
         assert_eq!((first.group_id, first.object_id), (0, 0));
         let second = second
             .expect("the rest of group 0 was cut")
