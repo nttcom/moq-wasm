@@ -371,3 +371,22 @@ test('a picture that stops coming from a source other than a screen or a canvas 
     await still.close()
   }
 })
+
+test('a phone call that hangs up ends its control track after the hangup', async ({ page }) => {
+  // Arrange: the page joins a call no gateway answers and follows its control track on another session
+  await page.goto(PAGE_PATH)
+  const room = [...mediaE2EConfig.namespace.split('/'), 'phone']
+  await page.evaluate(({ url, call, local }) => window.remoteBroadcastE2E.joinCall(url, call, local), {
+    url: mediaE2EConfig.moqtUrl,
+    call: [...room, 'phone', 'call-1'],
+    local: [...room, 'alice', 'call', 'call-1']
+  })
+
+  // Act
+  await page.evaluate(() => window.remoteBroadcastE2E.hangUp())
+
+  // Assert
+  await expect
+    .poll(() => page.evaluate(() => window.remoteBroadcastE2E.control()), { timeout: 10_000 })
+    .toEqual(['{"event":"hangup"}', 'done TRACK_ENDED'])
+})

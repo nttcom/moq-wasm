@@ -4,6 +4,7 @@ import {
   LivePlayer,
   type LocalBroadcast,
   type LocalSource,
+  PhoneCall,
   RemoteBroadcast,
   type SourceView,
   createBroadcast,
@@ -226,6 +227,25 @@ function stillPlayback() {
   return { stalls, stalled: player?.state.stalled ?? false, videoObjects: player?.stats().videoObjects ?? 0 }
 }
 
+let call: PhoneCall | undefined
+/// The `control` track's commands, then `done <code>` once it ended.
+const control: string[] = []
+
+/// Joins a call no gateway answers as `local`, and follows its `control`
+/// track on another session.
+async function joinCall(url: string, callNamespace: string[], local: string[]): Promise<void> {
+  const session = await MoqSession.connect(url, connectOptions())
+  call = await PhoneCall.join(session, { call: callNamespace, local, audio: true })
+  const follower = await MoqSession.connect(url, connectOptions())
+  const subscription = await follower.subscribe(local, 'control')
+  void (async () => {
+    for await (const object of subscription) {
+      control.push(new TextDecoder().decode(object.objectPayload))
+    }
+    control.push(`done ${(await subscription.done)?.code}`)
+  })()
+}
+
 const api = {
   start,
   snapshot,
@@ -241,7 +261,10 @@ const api = {
   stillPublished,
   writeGenerated,
   playStill,
-  stillPlayback
+  stillPlayback,
+  joinCall,
+  hangUp: () => call?.hangUp(),
+  control: () => [...control]
 }
 
 declare global {

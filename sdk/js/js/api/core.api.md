@@ -322,6 +322,7 @@ export interface TelemetryStatsSample {
 export class TrackWriter {
     // (undocumented)
     [Symbol.dispose](): void;
+    end(): Promise<void>;
     // (undocumented)
     free(): void;
     nextSubscriber(): Promise<boolean>;
