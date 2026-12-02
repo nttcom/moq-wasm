@@ -554,7 +554,7 @@ impl ControlChannel {
         self.requests().outgoing.insert(request_id, stream.clone());
         let (response_sender, receiver) = tokio::sync::oneshot::channel();
         let (handed_over, released) = tokio::sync::oneshot::channel();
-        request_streams::OutgoingRequestTask {
+        request_streams::outgoing::OutgoingRequestTask {
             connection: Arc::downgrade(connection),
             request_id,
             stream,
@@ -817,7 +817,7 @@ mod tests {
         RequestStreamKind, Scope, SentRequest, SessionContext, codec,
         message_stream::{MessageDecoder, MessageReceiver},
         messages, parameters,
-        request_streams::OutgoingRequestTask,
+        request_streams::outgoing::OutgoingRequestTask,
     };
 
     use crate::{

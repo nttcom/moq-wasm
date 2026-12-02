@@ -105,7 +105,7 @@ impl ControlChannel {
         request_id: RequestId,
     ) {
         if let Some(scope) = Scope::of(&Arc::downgrade(connection)) {
-            request_streams::fetch_cancelled(&scope, request_id).await;
+            request_streams::incoming::fetch_cancelled(&scope, request_id).await;
         }
     }
 
