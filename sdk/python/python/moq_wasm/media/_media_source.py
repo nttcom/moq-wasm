@@ -303,6 +303,10 @@ class MediaSource:
         for rendition in self._renditions:
             rendition._rendition = None
 
+    def _natives(self) -> list[object]:
+        """The native source and renditions; released, each drops the media it still queues."""
+        return [self._source, *(rendition._rendition for rendition in self._renditions)]
+
     def _stop_with_session(self, _: BaseException) -> None:
         self._end(RuntimeError("the media source stopped publishing"), failure=False)
 

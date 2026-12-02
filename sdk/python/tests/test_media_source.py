@@ -44,9 +44,8 @@ async def test_a_broadcast_with_media_publishes_its_namespace_through_the_media_
     assert native.calls == [
         ("publish_track", "status"),
         ("media_announce", BOT),
-        ("unannounce", BOT),
-        ("end_track", "status"),
         ("media_close", BOT),
+        ("end_track", "status"),
     ]
     assert native.media_broadcasts[0].sources[0].calls == [("configure_audio", "opus", 48000, 1), ("push_audio", b"frame")]
     await session.close()
@@ -205,6 +204,37 @@ async def test_leaving_a_media_broadcast_ends_its_media_and_catalog_for_their_su
     # Assert: PUBLISH_DONE for each, so a later broadcast of the namespace does not reach them
     assert await within(audio.done()) is not None
     assert await within(catalog.done()) is not None
+    await catalogs.aclose()
+    for session in (subscriber, publisher):
+        await session.close()
+
+
+async def test_leaving_a_media_broadcast_sends_the_frames_pushed_before_it(relay_url):
+    # Arrange: a subscriber takes the audio
+    namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
+    publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
+    bot = create_broadcast(publisher, namespace)
+    await bot.__aenter__()
+    media = bot.add_media_source(label="bot")
+    media.configure_audio("opus", 48000, 1)
+    await bot.published()
+    media.push_audio(b"frame 0", 0)
+    catalogs = RemoteBroadcast(subscriber, namespace).catalogs()
+    await within(anext(catalogs))
+    audio = await within(subscriber.subscribe(namespace, "audio"))
+    await within(wanted(media, "audio"))
+    media.push_audio(b"frame 1", 20_000)
+    await within(anext(audio))
+    frames = [f"frame {index}".encode() for index in range(2, 42)]
+
+    # Act: the frames, in the audio's first group, are still queued when the leaving starts
+    for index, frame in enumerate(frames, start=2):
+        media.push_audio(frame, index * 20_000)
+    await bot.__aexit__(None, None, None)
+
+    # Assert
+    assert [(await within(anext(audio))).payload for _ in frames] == frames
     await catalogs.aclose()
     for session in (subscriber, publisher):
         await session.close()
@@ -677,10 +707,10 @@ async def test_a_media_broadcast_that_fails_to_build_withdraws_its_namespace_and
     # Act
     with pytest.raises(RuntimeError, match="refused the source"):
         await within(bot.published())
-    await within(called(native, ("unannounce", BOT)))
+    await within(called(native, ("media_close", BOT)))
 
-    # Assert: closing first settles what a source built before published
-    assert native.calls[-2:] == [("media_close", BOT), ("unannounce", BOT)]
+    # Assert: the media broadcast's close withdraws what a source built before published
+    assert ("unannounce", BOT) not in native.calls
     await bot.__aexit__(None, None, None)
     await session.close()
 

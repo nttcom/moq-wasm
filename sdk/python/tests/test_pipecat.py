@@ -1628,8 +1628,8 @@ async def test_the_room_ends_once_both_processors_stopped_it_however_often_each_
     await room.stop("output")
 
     # Assert
-    assert ("unannounce", [*ROOM, "bot"]) not in first_stop
-    assert ("unannounce", [*ROOM, "bot"]) in relay.sessions[0].calls
+    assert ("media_close", [*ROOM, "bot"]) not in first_stop
+    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
     assert sink.events[-1] == ("on_disconnected",)
     await session.close()
 
@@ -1751,15 +1751,11 @@ async def test_a_room_started_again_while_its_stop_tears_it_down_opens_once_the_
 
 
 async def test_a_room_whose_teardowns_fail_again_and_again_keeps_only_the_last_openings_encoders(monkeypatch):
-    # Arrange: the relay refuses to withdraw the room's broadcast, whose speech has an encoder
+    # Arrange: the room's media broadcast, whose speech has an encoder, fails to close
     relay = FakeRelay()
     session = await open_session(relay)
     native = relay.sessions[0]
-
-    async def refuse_unannounce(namespace: list[str]) -> None:
-        raise RuntimeError("withdrawal refused")
-
-    native.unannounce = refuse_unannounce
+    native.media_close_refusal = "withdrawal refused"
     encoders: list[weakref.ref] = []
 
     class TrackedEncoder(OpusEncoder):
@@ -1786,17 +1782,13 @@ async def test_a_room_whose_teardowns_fail_again_and_again_keeps_only_the_last_o
 async def test_a_room_whose_openings_and_rollbacks_fail_again_and_again_keeps_only_the_last_openings_encoders(
     monkeypatch,
 ):
-    # Arrange: the relay refuses the room watch, failing each opening, and the withdrawal of the
-    # broadcast, failing each opening's rollback
+    # Arrange: the relay refuses the room watch, failing each opening, and the media broadcast
+    # fails to close, failing each opening's rollback
     relay = FakeRelay()
     session = await open_session(relay)
     native = relay.sessions[0]
     native.refuse_watch = True
-
-    async def refuse_unannounce(namespace: list[str]) -> None:
-        raise RuntimeError("withdrawal refused")
-
-    native.unannounce = refuse_unannounce
+    native.media_close_refusal = "withdrawal refused"
     encoders: list[weakref.ref] = []
 
     class TrackedEncoder(OpusEncoder):
@@ -1976,7 +1968,7 @@ async def test_cleaning_up_the_transports_processors_withdraws_the_room_that_no_
     await within(transport.input().cleanup())
 
     # Assert
-    assert native.calls.count(("unannounce", [*ROOM, "bot"])) == 1
+    assert native.calls.count(("media_close", [*ROOM, "bot"])) == 1
     assert ("unsubscribe_namespace", ROOM) in native.calls
     await session.close()
 
@@ -2036,7 +2028,7 @@ async def test_cleaning_up_an_output_whose_audio_filter_fails_to_stop_withdraws_
         await within(started.cleanup())
 
     # Assert
-    assert ("unannounce", [*ROOM, "bot"]) in native.calls
+    assert ("media_close", [*ROOM, "bot"]) in native.calls
     await session.close()
 
 
@@ -3896,7 +3888,7 @@ async def test_an_output_whose_last_packet_cannot_be_written_reports_it_and_stil
 
     # Assert: the failure went upstream as an ErrorFrame, and the room was left
     assert any(isinstance(frame, ErrorFrame) and "media publishing stopped" in frame.error for frame in up)
-    assert ("unannounce", [*ROOM, "bot"]) in relay.sessions[0].calls
+    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
     await session.close()
 
 
@@ -5557,7 +5549,7 @@ async def test_audio_at_no_sample_rate_is_reported_and_the_speech_after_it_is_wr
     source = relay.sessions[0].media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "sample rate" in errors[0].error and not errors[0].fatal
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 50_000
-    assert ("unannounce", [*ROOM, "bot"]) in relay.sessions[0].calls
+    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
     await session.close()
 
 
@@ -5610,7 +5602,7 @@ async def test_an_output_whose_resampler_fails_at_the_end_of_the_speech_reports_
     errors = [frame for frame in upstream.frames if isinstance(frame, ErrorFrame)]
     assert end in downstream.frames
     assert errors and all("flush failed" in error.error and not error.fatal for error in errors)
-    assert ("unannounce", [*ROOM, "bot"]) in relay.sessions[0].calls
+    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
     await within(output.cleanup())
     await session.close()
 
