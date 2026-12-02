@@ -12,10 +12,11 @@ use tokio::sync::oneshot;
 use tracing::{Instrument, Span};
 
 use super::{
-    AnnouncedNamespaces, ControlChannel, RequestStream, RequestStreamKind, Scope, is_success,
+    AnnouncedNamespaces, ControlChannel, RequestStream, RequestStreamKind, Scope,
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{self, Message, has_mandatory_track_property},
     parameters::Parameter,
+    sent_requests::{abandon_track_alias, is_success},
 };
 use crate::{
     SessionEvent,
@@ -1017,8 +1018,7 @@ impl OutgoingRequestTask {
     /// the stream reset already withdrew the request (§3.3.2).
     pub(super) async fn abandoned(scope: &Scope, response: ResponseMessage) {
         if let ResponseMessage::SubscribeOk(subscribe_ok) = response {
-            super::abandon_track_alias(scope, subscribe_ok.request_id, subscribe_ok.track_alias)
-                .await;
+            abandon_track_alias(scope, subscribe_ok.request_id, subscribe_ok.track_alias).await;
         }
     }
 
