@@ -3625,8 +3625,9 @@ async def test_a_participant_switching_its_tracks_again_and_again_keeps_only_the
     publishing.cancel()
     await asyncio.gather(publishing, return_exceptions=True)
 
-    # Assert: the current pair's decoder and last picture only
-    assert kept_media.alive() == (1, 1)
+    # Assert: the current pair's decoder and last picture only, once a picture of a group still on
+    # its way as alice stopped, kept beside the last one until it replaces it, was passed on
+    await until(lambda: kept_media.alive() == (1, 1))
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
     await within(alice.__aexit__(None, None, None))
