@@ -31,6 +31,8 @@ pub(crate) struct TestRelay {
     session_receiver: Option<oneshot::Receiver<Arc<moqt::Session>>>,
     session: Option<Arc<moqt::Session>>,
     request_receiver: mpsc::UnboundedReceiver<String>,
+    /// The PUBLISHes the relay accepted, in order.
+    published_receiver: mpsc::UnboundedReceiver<moqt::Subscription>,
     origin: Origin,
 }
 
@@ -40,6 +42,7 @@ impl TestRelay {
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
         let (session_sender, session_receiver) = oneshot::channel();
         let (request_sender, request_receiver) = mpsc::unbounded_channel();
+        let (published_sender, published_receiver) = mpsc::unbounded_channel();
         let origin = Origin::default();
         let serving = origin.clone();
         tokio::spawn(async move {
@@ -87,11 +90,15 @@ impl TestRelay {
                             "PUBLISH {}/{}",
                             handler.track_namespace, handler.track_name
                         ));
+                        let published_sender = published_sender.clone();
                         tokio::spawn(async move {
                             handler.accept_data_receiver().await;
-                            let _ = handler
+                            if let Ok(subscription) = handler
                                 .ok(0, FilterType::LargestObject, handler.forward)
-                                .await;
+                                .await
+                            {
+                                let _ = published_sender.send(subscription);
+                            }
                         });
                     }
                     SessionEvent::TrackStatus(handler) => {
@@ -124,6 +131,7 @@ impl TestRelay {
             session_receiver: Some(session_receiver),
             session: None,
             request_receiver,
+            published_receiver,
             origin,
         }
     }
@@ -217,6 +225,20 @@ impl TestRelay {
             .await
             .expect("no SUBSCRIBE_OK arrived")
             .unwrap()
+    }
+
+    /// Waits for the relay to accept the PUBLISH of the track and returns it.
+    pub(crate) async fn published(&mut self, track_name: &str) -> moqt::Subscription {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                let subscription = self.published_receiver.recv().await.unwrap();
+                if subscription.track_name() == track_name {
+                    return subscription;
+                }
+            }
+        })
+        .await
+        .expect("no PUBLISH of the track was accepted")
     }
 
     pub(crate) async fn unsubscribe(&mut self, subscription: &moqt::Subscription) {

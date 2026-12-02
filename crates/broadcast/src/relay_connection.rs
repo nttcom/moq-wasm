@@ -522,6 +522,16 @@ impl ConnectedRelay {
             .await
     }
 
+    pub(crate) async fn subscribed(
+        &self,
+        namespace: &[String],
+        track_name: &str,
+    ) -> watch::Receiver<bool> {
+        self.origin
+            .subscribed(&namespace.join("/"), track_name)
+            .await
+    }
+
     pub(crate) async fn publish_on_demand(
         &self,
         namespace: &[String],
