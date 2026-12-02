@@ -1,12 +1,15 @@
 mod demand_task;
 mod keyframe_request_task;
 
+use std::sync::Arc;
+
 use broadcast::{
     Broadcast, MediaRendition, MediaSourceConfig, MediaSourceError, RelayConnection, TrackKind,
 };
 use bytes::Bytes;
 use js_sys::{Function, Promise};
 use mediapack::AudioLevel;
+use moqt::Session;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -21,6 +24,7 @@ use keyframe_request_task::KeyframeRequestTask;
 #[wasm_bindgen]
 pub struct MediaBroadcast {
     broadcast: Broadcast,
+    session: Arc<Session>,
     scope: SessionScope,
 }
 
@@ -37,10 +41,12 @@ impl MediaBroadcast {
     pub(crate) fn new(
         connection: RelayConnection,
         namespace: Vec<String>,
+        session: Arc<Session>,
         scope: SessionScope,
     ) -> Self {
         Self {
             broadcast: Broadcast::new(connection, namespace),
+            session,
             scope,
         }
     }
@@ -51,6 +57,14 @@ impl MediaBroadcast {
     /// Resolves once the namespace is announced (PUBLISH_NAMESPACE).
     pub async fn announce(&self) -> Result<(), JsValue> {
         self.scope.run(self.broadcast.announce()).await
+    }
+
+    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
+    pub async fn withdraw(&self) -> Result<(), JsValue> {
+        let namespace = self.broadcast.namespace().join("/");
+        self.scope
+            .run(self.session.publisher().publish_namespace_done(namespace))
+            .await
     }
 
     /// Announces the namespace like `announce` and accepts SUBSCRIBEs for

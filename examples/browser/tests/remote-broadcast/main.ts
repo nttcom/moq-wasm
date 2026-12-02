@@ -2,6 +2,7 @@ import { MoqSession } from 'moq-wasm'
 import {
   type BroadcastWatch,
   LivePlayer,
+  type LocalBroadcast,
   type LocalSource,
   RemoteBroadcast,
   type SourceView,
@@ -67,6 +68,14 @@ async function startWatching(url: string, prefix: string[], own: string[], bot: 
     onAdd: (broadcast) => watched.push(`add ${broadcast.namespace.join('/')}`),
     onRemove: (broadcast) => watched.push(`remove ${broadcast.namespace.join('/')}`)
   })
+}
+
+let published: LocalBroadcast | undefined
+
+/// Publishes a broadcast on a session of its own, which `closePublished` leaves open.
+async function publish(url: string, namespace: string[]): Promise<void> {
+  const session = await MoqSession.connect(url, connectOptions())
+  published = await createBroadcast(session, namespace)
 }
 
 /// How many times `reportError` reported each throwing callback, by callback name.
@@ -224,6 +233,8 @@ const api = {
   events: () => [...events],
   startWatching,
   watched: () => [...watched],
+  publish,
+  closePublished: () => published?.close(),
   startThrowing,
   throwing,
   publishStill,

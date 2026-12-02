@@ -181,6 +181,41 @@ test('a page that closes withdraws its broadcast at once', async ({ browser }) =
   }
 })
 
+test('a broadcast closed on a session that stays open is withdrawn at once', async ({ browser }) => {
+  // Arrange: the page watches a prefix of its own and publishes under it on another session
+  const session = await arrangeMediaE2ESession(browser)
+  const page = await session.context.newPage()
+  await page.goto(PAGE_PATH)
+  const prefix = [...mediaE2EConfig.namespace.split('/'), 'withdraw']
+  const published = [...prefix, 'published']
+
+  try {
+    await page.evaluate(({ url, prefix, own, bot }) => window.remoteBroadcastE2E.startWatching(url, prefix, own, bot), {
+      url: mediaE2EConfig.moqtUrl,
+      prefix,
+      own: [...prefix, 'own'],
+      bot: [...prefix, 'bot']
+    })
+    await page.evaluate(({ url, namespace }) => window.remoteBroadcastE2E.publish(url, namespace), {
+      url: mediaE2EConfig.moqtUrl,
+      namespace: published
+    })
+    await expect
+      .poll(() => page.evaluate(() => window.remoteBroadcastE2E.watched()), { timeout: 20_000 })
+      .toEqual([`add ${published.join('/')}`])
+
+    // Act
+    await page.evaluate(() => window.remoteBroadcastE2E.closePublished())
+
+    // Assert
+    await expect
+      .poll(() => page.evaluate(() => window.remoteBroadcastE2E.watched()), { timeout: WITHDRAW_TIMEOUT_MS })
+      .toEqual([`add ${published.join('/')}`, `remove ${published.join('/')}`])
+  } finally {
+    await session.context.close()
+  }
+})
+
 test("callbacks of the page that throw are reported and leave the broadcast's and the player's playback going", async ({
   browser
 }) => {

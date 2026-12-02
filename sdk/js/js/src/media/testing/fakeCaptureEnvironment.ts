@@ -114,6 +114,12 @@ class FakeMediaBroadcast {
 
   async announce(): Promise<void> {}
 
+  withdrawals = 0
+
+  async withdraw(): Promise<void> {
+    this.withdrawals += 1
+  }
+
   async offerEventTimeline(name: string, eventType: string, priority?: number): Promise<void> {
     this.eventTimelines.push([name, eventType, priority])
   }
