@@ -9,4 +9,4 @@ State kept per MoQT session and state kept across connections live in separate p
 ## Plan
 
 A seamless relay switchover (draft-22 §7.6.1) needs something that holds two sessions at once, so the object stays; the question is its layer and its name (`medium/moqt-name-session-across-connections.md`).
-Open. `medium/moqt-goaway-target-refuses.md` waits on this.
+Open.

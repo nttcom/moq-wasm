@@ -130,12 +130,14 @@ pub struct ClientConfig {
     pub certificate_verification: CertificateVerification,
     pub authorization_token: Option<AuthorizationTokenSource>,
     /// A session follows the server's GOAWAY by itself (draft-14 §3.5):
-    /// it connects to the New Session URI, sends its subscriptions there
-    /// again and keeps the request ids and track aliases the application
-    /// knows. Such a session also reconnects to its URL, the same way, when its
-    /// connection ends without a termination code, or when the server closes it
-    /// for an expired token and `authorization_token` is a provider. With `false`,
-    /// GOAWAY arrives as a `SessionEvent` and the session stays on its connection.
+    /// it connects to the New Session URI, retrying while its connection
+    /// lasts, sends its subscriptions there again and keeps the request ids
+    /// and track aliases the application knows. Such a session also reconnects
+    /// to its URL, the same way, when its connection ends without a termination
+    /// code, when the server closes it after a GOAWAY with GOAWAY_TIMEOUT or
+    /// NO_ERROR, or when the server closes it for an expired token and
+    /// `authorization_token` is a provider. With `false`, GOAWAY arrives as a
+    /// `SessionEvent` and the session stays on its connection.
     pub follow_go_away: bool,
     /// The drafts offered to the server, most preferred first; the server
     /// picks one of them. `create_client` fails when it is empty.

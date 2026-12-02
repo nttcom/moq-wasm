@@ -20,7 +20,7 @@ sequenceDiagram
     participant Old as Previous Connection
     participant New as New Connection
     Old-->>S: GOAWAY (target URI)
-    S->>New: Dial new connection (retry 500 ms up to 10 s)
+    S->>New: Dial new connection (backoff 0.5 s doubling to 10 s while Old lasts)
     S->>New: Re-send carried SUBSCRIBEs / PUBLISHes / namespaces
     Note over Old,New: GroupCutover hands old groups from Old, new groups from New
     Note over Old,New: Publishers fan out to New (next group) and Old (until UNSUBSCRIBE)
@@ -34,7 +34,7 @@ sequenceDiagram
 - Current `Connection` (plus previous `Connection` during migration)
 - Logical request table and one shared event channel
 - Handle to the `Endpoint`'s connection creator (reuses socket/transport, including `BROWSER`)
-- `MigrationTask` (handles `GOAWAY`; retries new connection every 500 ms for 10 s)
+- `MigrationTask` (handles `GOAWAY`; dials the new connection with the reconnect backoff while the previous one lasts)
 
 Requests sent during migration wait for carried requests to re-send so none are missed. `Publisher`, `Subscriber`, and outbound handlers resolve the active connection at send time; incoming request handlers pin the connection the request arrived on so answers go back there.
 
@@ -74,10 +74,15 @@ Each connection allocates its own wire IDs (draft-14 §9.1), mapped to stable lo
 - `Disconnected` fires once when the current connection closes without replacement; previous connection `Disconnected` and `ProtocolViolation` events are dropped.
 - Re-announced `PUBLISH_NAMESPACE` from the new relay is delivered as-is so the app can re-acknowledge it.
 
+### Dialing the GOAWAY target
+- **Target**: The New Session URI, or the current URL when it is empty (draft-14 §9.4, draft-18 §10.4: the client MUST use the URI). It also becomes the URL later reconnects dial.
+- **Retries**: A failed attempt (refused dial, rejected namespace, timeout) is retried with the reconnect backoff for as long as the current connection lasts; the session keeps running on it meanwhile. A `SETUP` token rejection allows only one retry, after which the session stays on the current connection.
+- **Current connection closes**: A reconnect trigger below keeps the attempts going for at most 60 s from the close. Any other close lets only the attempt in flight finish.
+
 ### Reconnecting after a lost connection
 When `follow_go_away` is `true`, `Session` also replaces an unexpectedly lost connection via migration to its current URL:
 
-- **Triggers**: Connection closed without a termination code (network drop / relay restart), or `EXPIRED_AUTH_TOKEN` when `ClientConfig::authorization_token` is a provider that returns a *different* token than the rejected one (repeating the same token ends the session). Local closes and all other termination codes end the session.
+- **Triggers**: Connection closed without a termination code (network drop / relay restart), closed by the server with `GOAWAY_TIMEOUT` or `NO_ERROR` after a `GOAWAY` (the close the `GOAWAY` announced, as a relay restarting in place sends), or `EXPIRED_AUTH_TOKEN` when `ClientConfig::authorization_token` is a provider that returns a *different* token than the rejected one (repeating the same token ends the session). Local closes and all other termination codes end the session.
 - **Backoff & cap**: Retries starting at 0.5 s, doubling up to 10 s, for at most 60 s (~relay cache TTL). A `SETUP` token rejection (`UNAUTHORIZED`, `EXPIRED_AUTH_TOKEN`) allows only one retry. `Session::closed` stays pending and no `Disconnected` fires during retries.
 - **Cut-off requests**: `SUBSCRIBE_NAMESPACE`, `PUBLISH_NAMESPACE`, `PUBLISH`, or `SUBSCRIBE` interrupted before a response release the `carried` lock and retry on the new connection (failing only if the session ends). Namespace requests enter `carried` on send (rejection/timeout, or dropping an unanswered `PendingPublishNamespace`, removes only that record; `UNSUBSCRIBE_NAMESPACE`/`PUBLISH_NAMESPACE_DONE` and an incoming `PUBLISH_NAMESPACE_CANCEL` clear all records for the namespace). A `PUBLISH_NAMESPACE` refused or cancelled after a migration re-announced it is withdrawn with `PUBLISH_NAMESPACE_DONE` on the other live connections that announced it. Other requests and timeouts still fail normally.
 - **No gap fill**: Once the new connection takes over, the lost connection retires immediately; subscriptions resume from the next group start without filling missed objects.
