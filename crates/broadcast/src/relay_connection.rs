@@ -24,7 +24,7 @@ use msf::{CATALOG_TRACK_NAME, Track};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
-    broadcast::{CatalogMetadata, awaits_subscribe, build_catalog},
+    broadcast::{CatalogMetadata, build_catalog},
     stream_ledger::{StreamLedger, StreamRecord},
 };
 use catalog_refresh_task::CatalogRefreshTask;
@@ -70,10 +70,10 @@ struct RelayState {
     /// Per namespace path, the tracks a SUBSCRIBE is accepted for before the
     /// catalog lists them.
     declared_tracks: HashMap<String, HashSet<String>>,
-    /// Per namespace path, the tracks PUBLISH has been sent for. The relay
-    /// takes them from the PUBLISH, and the origin keeps them after
-    /// `remove_track`. `serve_subscribe` rejects a SUBSCRIBE for one that is
-    /// not subscribable; the owner would hand it to the origin.
+    /// Per namespace path, the tracks PUBLISH has been sent for. The origin
+    /// keeps them after `remove_track`, so `serve_subscribe` rejects a
+    /// SUBSCRIBE for one that is not subscribable; the owner would hand it to
+    /// the origin.
     published_tracks: HashMap<String, HashSet<String>>,
     /// Whether a SUBSCRIBE in the namespace has been accepted. Dropped on
     /// disconnect, which ends every wait for one.
@@ -94,7 +94,8 @@ impl RelayState {
     }
 
     /// The catalog once the announce has started, the declared tracks, and
-    /// the CMAF tracks the catalog lists.
+    /// the tracks the catalog lists, published or not: a relay that no longer
+    /// takes a track from its PUBLISH subscribes to it.
     fn subscribable(&self, namespace_path: &str, track_name: &str) -> bool {
         if track_name == CATALOG_TRACK_NAME {
             return self.catalogs.contains_key(namespace_path);
@@ -108,8 +109,8 @@ impl RelayState {
         }
         self.catalogs
             .get(namespace_path)
-            .and_then(|metadata| build_catalog(namespace_path, metadata).ok())
-            .is_some_and(|catalog| awaits_subscribe(&catalog, track_name))
+            .and_then(|metadata| catalog_track_names(namespace_path, metadata).ok())
+            .is_some_and(|track_names| track_names.contains(track_name))
     }
 
     fn published(&self, namespace_path: &str, track_name: &str) -> bool {
@@ -559,7 +560,7 @@ impl ConnectedRelay {
             if let Err(err) = handler
                 .error(
                     RequestErrorCode::TrackDoesNotExist,
-                    format!("{track_name} is neither the catalog nor a CMAF track of it"),
+                    format!("{track_name} is not in the catalog any more"),
                 )
                 .await
             {
