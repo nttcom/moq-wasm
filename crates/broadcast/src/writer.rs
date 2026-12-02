@@ -3,6 +3,7 @@ use std::future::Future;
 use anyhow::Result;
 use mediapack::{AudioSample, MediaEvent, VideoSample};
 use moqt::executor::{self, JoinHandle};
+use tokio::sync::mpsc;
 
 use crate::{
     broadcast::{Broadcast, SourceTracks},
@@ -71,14 +72,8 @@ impl BroadcastWriter {
         self.queue.remove_track(track_name.to_string())
     }
 
-    /// `remove_track`, or `Broadcast::remove_track` at once when the publish
-    /// task has stopped, as after the relay refused a write.
-    pub(crate) fn end_track(&self, track_name: &str) -> impl Future<Output = Result<()>> + use<> {
-        remove_track_after(
-            self.queue.queue_removal(track_name.to_string()),
-            self.broadcast.clone(),
-            track_name.to_string(),
-        )
+    pub(crate) fn removal_sender(&self) -> mpsc::WeakSender<Queued> {
+        self.queue.removal_sender()
     }
 
     pub fn source_tracks(&self) -> &SourceTracks {

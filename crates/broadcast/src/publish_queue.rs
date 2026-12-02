@@ -165,18 +165,13 @@ impl PublishQueue {
         &self,
         track_name: String,
     ) -> impl Future<Output = Option<Result<()>>> + use<> {
-        let event_sender = self.event_sender.clone();
-        async move {
-            let (done_sender, done_receiver) = oneshot::channel();
-            event_sender
-                .send(Queued::RemoveTrack {
-                    track_name,
-                    done_sender,
-                })
-                .await
-                .ok()?;
-            done_receiver.await.ok()
-        }
+        queue_removal(Some(self.event_sender.clone()), track_name)
+    }
+
+    /// For `queue_removal` without keeping the publish task running once the
+    /// queue is dropped.
+    pub(crate) fn removal_sender(&self) -> mpsc::WeakSender<Queued> {
+        self.event_sender.downgrade()
     }
 
     fn report_backlog(&mut self) {
@@ -236,6 +231,23 @@ impl PublishQueue {
             Err(_) => anyhow!("media publishing stopped"),
         }
     }
+}
+
+/// `PublishQueue::queue_removal` on the queue `event_sender` sends to,
+/// `None` as well without a sender.
+pub(crate) async fn queue_removal(
+    event_sender: Option<mpsc::Sender<Queued>>,
+    track_name: String,
+) -> Option<Result<()>> {
+    let (done_sender, done_receiver) = oneshot::channel();
+    event_sender?
+        .send(Queued::RemoveTrack {
+            track_name,
+            done_sender,
+        })
+        .await
+        .ok()?;
+    done_receiver.await.ok()
 }
 
 #[cfg(test)]

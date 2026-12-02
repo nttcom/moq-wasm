@@ -123,6 +123,12 @@ impl FakeRelay {
                             handler.ok().await.unwrap();
                         });
                     }
+                    SessionEvent::PublishNamespaceDone(handler) => {
+                        let _ = request_sender.send(format!(
+                            "PUBLISH_NAMESPACE_DONE {}",
+                            handler.track_namespace
+                        ));
+                    }
                     SessionEvent::Publish(handler) => {
                         let _ = request_sender.send(format!(
                             "PUBLISH {}/{}",
@@ -316,7 +322,8 @@ impl FakeRelay {
         session
     }
 
-    pub(crate) async fn wait_for_request(&mut self, expected: &str) {
+    /// Returns every request seen until `expected`, which comes last.
+    pub(crate) async fn wait_for_request(&mut self, expected: &str) -> Vec<String> {
         let mut seen = Vec::new();
         let arrived = tokio::time::timeout(TEST_TIMEOUT, async {
             while let Some(request) = self.requests.recv().await {
@@ -330,6 +337,7 @@ impl FakeRelay {
         })
         .await;
         assert_eq!(arrived, Ok(true), "{expected} must arrive, saw {seen:?}");
+        seen
     }
 
     /// Waits for PUBLISH_DONE of each of `tracks` in `namespace`, in any

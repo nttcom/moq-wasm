@@ -1,7 +1,11 @@
 mod demand_changes;
 mod rendition_task;
 
-use std::{fmt, future::Future, sync::Arc};
+use std::{
+    fmt,
+    future::Future,
+    sync::{Arc, Mutex},
+};
 
 use bytes::Bytes;
 use mediapack::{
@@ -13,7 +17,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::{
     broadcast::{Broadcast, SourceTracks, timeline_track_name},
-    publish_queue::PushOutcome,
+    publish_queue::{PushOutcome, Queued, queue_removal},
     rendition_track::{RenditionConfig, RenditionKeyframes, RenditionTrack},
     writer::{BroadcastWriter, remove_track_after},
 };
@@ -59,7 +63,8 @@ pub enum MediaSourceError {
     /// The codec, its configuration or the frame cannot be published.
     InvalidMedia(anyhow::Error),
     VideoNotConfigured,
-    /// The source stopped publishing, as when its relay session ended.
+    /// The source stopped publishing, as when its relay session ended or its
+    /// broadcast was closed.
     Stopped(anyhow::Error),
 }
 
@@ -74,8 +79,8 @@ impl fmt::Display for MediaSourceError {
 
 impl std::error::Error for MediaSourceError {}
 
-/// Publishes pre-encoded video/audio LOC tracks, renditions, catalog, and media timeline to a `Broadcast`.
-/// `new` spawns a publish task; call inside `moqt::executor`'s runtime (Tokio on native).
+/// Publishes pre-encoded video/audio LOC tracks, renditions, catalog, and media timeline to a `Broadcast`,
+/// whose `close` ends them. `new` spawns a publish task; call inside `moqt::executor`'s runtime (Tokio on native).
 pub struct MediaSource {
     writer: BroadcastWriter,
     /// Reads a frame as it reads a received LOC object: into the track's
@@ -83,10 +88,21 @@ pub struct MediaSource {
     video: Option<LocDemuxer>,
     keyframe_requests: Arc<Notify>,
     demand_changes: Option<DemandChanges>,
-    renditions: Vec<RenditionCommands>,
+    ending: Arc<SourceEnding>,
 }
 
-/// `track_name` lets `end` remove the track itself once the task has stopped.
+/// What ends a `MediaSource`'s tracks. Its `Broadcast` keeps it, so
+/// `Broadcast::close` ends a dropped source too.
+pub(crate) struct SourceEnding {
+    video: String,
+    audio: String,
+    /// Weak, so the publish task of a dropped source still stops.
+    removals: mpsc::WeakSender<Queued>,
+    renditions: Mutex<Vec<RenditionCommands>>,
+}
+
+/// `track_name` lets the ending remove the track itself once the task has
+/// stopped.
 struct RenditionCommands {
     track_name: String,
     command_sender: mpsc::Sender<RenditionCommand>,
@@ -115,18 +131,27 @@ impl MediaSource {
             keyframe_requests: Some(keyframe_requests.clone()),
             demand_sender,
         };
+        let writer = BroadcastWriter::run(broadcast.clone(), tracks);
+        let ending = Arc::new(SourceEnding {
+            video: writer.source_tracks().video.clone(),
+            audio: writer.source_tracks().audio.clone(),
+            removals: writer.removal_sender(),
+            renditions: Mutex::default(),
+        });
+        broadcast.add_source(ending.clone());
         Self {
-            writer: BroadcastWriter::run(broadcast, tracks),
+            writer,
             video: None,
             keyframe_requests,
             demand_changes,
-            renditions: Vec::new(),
+            ending,
         }
     }
 
     /// `codec` is a WebCodecs codec string: `avc1.*` or `avc3.*` and
     /// `hvc1.*` or `hev1.*` in Annex B, `vp8`, `vp09.*` or `av01.*`.
     pub fn configure_video(&mut self, codec: &str) -> Result<(), MediaSourceError> {
+        ensure_open(self.writer.broadcast())?;
         self.video = Some(video_demuxer(codec)?);
         Ok(())
     }
@@ -139,6 +164,7 @@ impl MediaSource {
         data: Bytes,
         timestamp_micros: u64,
     ) -> Result<PushOutcome, MediaSourceError> {
+        ensure_open(self.writer.broadcast())?;
         let events = demux(self.video.as_mut(), data, timestamp_micros)?;
         push_frame(events, |event| self.push(event))
     }
@@ -152,6 +178,7 @@ impl MediaSource {
         channels: u8,
         description: Option<&[u8]>,
     ) -> Result<(), MediaSourceError> {
+        ensure_open(self.writer.broadcast())?;
         let config = match codec {
             "opus" => AudioConfig::Opus {
                 sample_rate,
@@ -211,17 +238,26 @@ impl MediaSource {
             keyframes: RenditionKeyframes::SameFrames,
         };
         let track = RenditionTrack::new(&self.writer, config);
+        let broadcast = self.writer.broadcast().clone();
         let task = RenditionTask::run(
             track,
-            self.writer.broadcast().clone(),
+            broadcast.clone(),
             track_name.clone(),
             self.keyframe_requests.clone(),
         );
-        self.renditions.push(RenditionCommands {
-            track_name,
-            command_sender: task.command_sender(),
-        });
-        MediaRendition { task, video: None }
+        self.ending
+            .renditions
+            .lock()
+            .unwrap()
+            .push(RenditionCommands {
+                track_name,
+                command_sender: task.command_sender(),
+            });
+        MediaRendition {
+            task,
+            video: None,
+            broadcast,
+        }
     }
 
     /// End video (plus renditions) or audio with `PUBLISH_DONE` and update the catalog.
@@ -235,7 +271,10 @@ impl MediaSource {
             .remove_track(kind.track_name(self.writer.source_tracks()));
         let renditions: Vec<_> = match kind {
             TrackKind::Video => self
+                .ending
                 .renditions
+                .lock()
+                .unwrap()
                 .iter()
                 .map(|rendition| remove_rendition(&rendition.command_sender))
                 .collect(),
@@ -260,36 +299,7 @@ impl MediaSource {
     /// session ended, does not stop the others; the first failure is
     /// returned.
     pub fn end(self) -> impl Future<Output = anyhow::Result<()>> + use<> {
-        let tracks = self.writer.source_tracks();
-        let broadcast = self.writer.broadcast().clone();
-        let mut withdrawn = vec![
-            tracks.video.clone(),
-            timeline_track_name(&tracks.video),
-            tracks.audio.clone(),
-        ];
-        withdrawn.extend(
-            self.renditions
-                .iter()
-                .map(|rendition| rendition.track_name.clone()),
-        );
-        let video = self.writer.end_track(&tracks.video);
-        let renditions: Vec<_> = self
-            .renditions
-            .iter()
-            .map(|rendition| end_rendition(rendition, broadcast.clone()))
-            .collect();
-        let audio = self.writer.end_track(&tracks.audio);
-        async move {
-            broadcast
-                .connection()
-                .withdraw_publishes(broadcast.namespace(), &withdrawn)
-                .await;
-            let mut result = video.await;
-            for ended in renditions {
-                result = result.and(ended.await);
-            }
-            result.and(audio.await)
-        }
+        self.ending.end(self.writer.broadcast())
     }
 
     /// Notified when a subscriber asks for a new group (NEW_GROUP_REQUEST)
@@ -319,7 +329,67 @@ impl MediaSource {
     }
 
     fn push(&mut self, event: MediaEvent) -> Result<PushOutcome, MediaSourceError> {
+        ensure_open(self.writer.broadcast())?;
         self.writer.push(event).map_err(MediaSourceError::Stopped)
+    }
+}
+
+impl SourceEnding {
+    /// Ends the video, its renditions and the audio with PUBLISH_DONE after
+    /// the media queued before, as `MediaSource::remove_track` does; later
+    /// pushes to its renditions fail with `MediaSourceError::Stopped`. A
+    /// PUBLISH of these tracks or the media timeline still waiting for the
+    /// relay's answer is withdrawn first, which stops the task waiting on it
+    /// and drops the media queued behind. A track whose publish task stopped
+    /// is removed from the broadcast directly. A step that fails does not
+    /// stop the others; the first failure is returned.
+    pub(crate) fn end(
+        &self,
+        broadcast: &Broadcast,
+    ) -> impl Future<Output = anyhow::Result<()>> + use<> {
+        let renditions = self.renditions.lock().unwrap();
+        let mut withdrawn = vec![
+            self.video.clone(),
+            timeline_track_name(&self.video),
+            self.audio.clone(),
+        ];
+        withdrawn.extend(
+            renditions
+                .iter()
+                .map(|rendition| rendition.track_name.clone()),
+        );
+        let video = self.end_track(broadcast, &self.video);
+        let ended_renditions: Vec<_> = renditions
+            .iter()
+            .map(|rendition| end_rendition(rendition, broadcast.clone()))
+            .collect();
+        let audio = self.end_track(broadcast, &self.audio);
+        let broadcast = broadcast.clone();
+        async move {
+            broadcast
+                .connection()
+                .withdraw_publishes(broadcast.namespace(), &withdrawn)
+                .await;
+            let mut result = video.await;
+            for ended in ended_renditions {
+                result = result.and(ended.await);
+            }
+            result.and(audio.await)
+        }
+    }
+
+    /// Removes the track after the media queued before, or at once when the
+    /// publish task has stopped, as after the relay refused a write.
+    fn end_track(
+        &self,
+        broadcast: &Broadcast,
+        track_name: &str,
+    ) -> impl Future<Output = anyhow::Result<()>> + use<> {
+        remove_track_after(
+            queue_removal(self.removals.upgrade(), track_name.to_string()),
+            broadcast.clone(),
+            track_name.to_string(),
+        )
     }
 }
 
@@ -328,11 +398,13 @@ impl MediaSource {
 pub struct MediaRendition {
     task: RenditionTask,
     video: Option<LocDemuxer>,
+    broadcast: Broadcast,
 }
 
 impl MediaRendition {
     /// As `MediaSource::configure_video`.
     pub fn configure_video(&mut self, codec: &str) -> Result<(), MediaSourceError> {
+        ensure_open(&self.broadcast)?;
         self.video = Some(video_demuxer(codec)?);
         Ok(())
     }
@@ -347,11 +419,21 @@ impl MediaRendition {
         data: Bytes,
         timestamp_micros: u64,
     ) -> Result<PushOutcome, MediaSourceError> {
+        ensure_open(&self.broadcast)?;
         let events = demux(self.video.as_mut(), data, timestamp_micros)?;
         push_frame(events, |event| {
             self.task.push(event).map_err(MediaSourceError::Stopped)
         })
     }
+}
+
+fn ensure_open(broadcast: &Broadcast) -> Result<(), MediaSourceError> {
+    if broadcast.is_closed() {
+        return Err(MediaSourceError::Stopped(anyhow::anyhow!(
+            "the broadcast was closed"
+        )));
+    }
+    Ok(())
 }
 
 /// The outcome of the frame's video sample, or `NoPicture` when the demuxer
@@ -431,6 +513,8 @@ fn demux(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use moqt::{Subscription, Version};
 
     use super::*;
@@ -440,21 +524,25 @@ mod tests {
         test_support::{FakeRelay, TEST_TIMEOUT},
     };
 
+    fn config(video: &str, audio: &str, on_demand: bool) -> MediaSourceConfig {
+        MediaSourceConfig {
+            video: video.to_string(),
+            audio: audio.to_string(),
+            label: video.to_string(),
+            video_bitrate: None,
+            video_framerate: None,
+            video_still_frame_repeat: None,
+            cmaf: false,
+            on_demand,
+        }
+    }
+
+    fn live(connection: RelayConnection) -> Broadcast {
+        Broadcast::new(connection, vec!["live".to_string()])
+    }
+
     fn source_on(connection: RelayConnection, on_demand: bool) -> MediaSource {
-        let broadcast = Broadcast::new(connection, vec!["live".to_string()]);
-        MediaSource::new(
-            broadcast,
-            MediaSourceConfig {
-                video: "video".to_string(),
-                audio: "audio".to_string(),
-                label: "camera".to_string(),
-                video_bitrate: None,
-                video_framerate: None,
-                video_still_frame_repeat: None,
-                cmaf: false,
-                on_demand,
-            },
-        )
+        MediaSource::new(live(connection), config("video", "audio", on_demand))
     }
 
     fn source() -> MediaSource {
@@ -771,6 +859,128 @@ mod tests {
         // Assert
         assert!(ended.is_ok(), "{ended:?}");
         relay.wait_for_publish_done("live", &["video_low"]).await;
+    }
+
+    #[tokio::test]
+    async fn closing_ends_every_source_then_the_catalog_then_the_namespace() {
+        // Arrange: two sources whose audio reached the relay
+        let mut relay = FakeRelay::spawn("close-order");
+        let broadcast = live(relay.connection());
+        let mut camera = MediaSource::new(broadcast.clone(), config("video", "audio", false));
+        let mut screen =
+            MediaSource::new(broadcast.clone(), config("screen", "screen_audio", false));
+        for source in [&mut camera, &mut screen] {
+            source.configure_audio("opus", 48_000, 1, None).unwrap();
+            source
+                .push_audio(Bytes::from_static(b"opus"), 0, None)
+                .unwrap();
+        }
+        relay.first_track_object("audio").await;
+        relay.first_track_object("screen_audio").await;
+
+        // Act
+        let closed = broadcast.close().await;
+        let requests = relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
+
+        // Assert
+        assert!(closed.is_ok(), "{closed:?}");
+        let position = |expected: &str| {
+            requests
+                .iter()
+                .position(|request| request == expected)
+                .unwrap_or_else(|| panic!("{expected} must arrive, saw {requests:?}"))
+        };
+        let catalog_done = position("PUBLISH_DONE live/catalog");
+        assert!(position("PUBLISH_DONE live/audio") < catalog_done);
+        assert!(position("PUBLISH_DONE live/screen_audio") < catalog_done);
+        assert!(catalog_done < position("PUBLISH_NAMESPACE_DONE live"));
+    }
+
+    #[tokio::test]
+    async fn a_closed_broadcast_stops_its_sources_and_refuses_an_announce() {
+        // Arrange
+        let broadcast = live(RelayConnection::new(None));
+        let mut source = MediaSource::new(broadcast.clone(), config("video", "audio", false));
+        let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
+        rendition.configure_video("vp8").unwrap();
+
+        // Act: the close is not awaited
+        let _closing = broadcast.close();
+        let configured = source.configure_video("vp8");
+        let video = source.push_video(vp8_keyframe(), 0);
+        let audio = source.configure_audio("opus", 48_000, 1, None);
+        let rendition_video = rendition.push_video(vp8_keyframe(), 0);
+        let announced = broadcast.announce().await;
+
+        // Assert
+        for result in [configured, audio] {
+            assert!(matches!(result, Err(MediaSourceError::Stopped(_))));
+        }
+        for result in [video, rendition_video] {
+            assert!(matches!(result, Err(MediaSourceError::Stopped(_))));
+        }
+        assert!(announced.is_err());
+    }
+
+    #[tokio::test]
+    async fn closed_resolves_once_the_broadcast_is_closed() {
+        // Arrange
+        let broadcast = live(RelayConnection::new(None));
+        let closed = broadcast.closed();
+        let before = broadcast.closed();
+
+        // Act
+        let open = tokio::time::timeout(Duration::from_millis(50), before).await;
+        broadcast.close().await.unwrap();
+        let after = tokio::time::timeout(TEST_TIMEOUT, closed).await;
+
+        // Assert
+        assert!(open.is_err());
+        assert!(after.is_ok());
+    }
+
+    #[tokio::test]
+    async fn closing_again_sends_nothing() {
+        // Arrange: a published namespace, closed once
+        let mut relay = FakeRelay::spawn("close-twice");
+        let connection = relay.connection();
+        let broadcast = live(connection.clone());
+        broadcast.announce().await.unwrap();
+        broadcast.close().await.unwrap();
+        relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
+
+        // Act: a later announce on the same session marks where the second close would have sent
+        let closed_again = broadcast.close().await;
+        Broadcast::new(connection, vec!["other".to_string()])
+            .announce()
+            .await
+            .unwrap();
+        let requests = relay.wait_for_request("PUBLISH_NAMESPACE other").await;
+
+        // Assert
+        assert!(closed_again.is_ok(), "{closed_again:?}");
+        assert_eq!(requests, ["PUBLISH_NAMESPACE other"]);
+    }
+
+    #[tokio::test]
+    async fn closing_ends_the_tracks_of_a_dropped_source() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-dropped-source");
+        let broadcast = live(relay.connection());
+        let mut source = MediaSource::new(broadcast.clone(), config("video", "audio", false));
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        source
+            .push_audio(Bytes::from_static(b"opus"), 0, None)
+            .unwrap();
+        relay.first_track_object("audio").await;
+        drop(source);
+
+        // Act
+        let closed = broadcast.close().await;
+
+        // Assert
+        assert!(closed.is_ok(), "{closed:?}");
+        relay.wait_for_publish_done("live", &["audio"]).await;
     }
 
     #[tokio::test]

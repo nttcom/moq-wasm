@@ -257,6 +257,23 @@ impl RelayConnection {
         }
     }
 
+    /// PUBLISH_NAMESPACE_DONE for a namespace `announce` published, which a
+    /// later announce publishes again; never connects.
+    pub(crate) async fn withdraw_namespace(&self, namespace: &[String]) -> Result<()> {
+        let Some(relay) = self.connected.lock().await.clone() else {
+            return Ok(());
+        };
+        relay.withdraw_namespace(namespace).await
+    }
+
+    /// `ConnectedRelay::end_catalog`; never connects.
+    pub(crate) async fn end_catalog(&self, namespace: &[String]) -> Result<()> {
+        let Some(relay) = self.connected.lock().await.clone() else {
+            return Ok(());
+        };
+        relay.end_catalog(namespace).await
+    }
+
     /// The relay session to send on, connected on first use; it follows the
     /// relay's GOAWAY (`ClientConfig::follow_go_away`).
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
@@ -424,6 +441,24 @@ impl ConnectedRelay {
             guard.announced_namespaces.insert(namespace_path.clone());
         }
         Ok(())
+    }
+
+    async fn withdraw_namespace(&self, namespace: &[String]) -> Result<()> {
+        let namespace_path = namespace.join("/");
+        let _announcing = self.announcing.lock().await;
+        if !self
+            .state
+            .lock()
+            .await
+            .announced_namespaces
+            .remove(&namespace_path)
+        {
+            return Ok(());
+        }
+        self.session
+            .publisher()
+            .publish_namespace_done(namespace_path)
+            .await
     }
 
     pub(crate) async fn send_object(

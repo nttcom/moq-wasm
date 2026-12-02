@@ -67,7 +67,7 @@ while let Some(event) = reader.next_event().await {
 | Type / Module | Role |
 | --- | --- |
 | `RelayConnection`, `MoqtTarget` | Owns or borrows a `moqt` session and manages the shared `OriginalPublisher` and catalog refresh |
-| `Broadcast` | Namespace-scoped handle to announce, declare tracks, offer event timelines (`offer_chat`, `offer_event_timeline`), and send objects |
+| `Broadcast` | Namespace-scoped handle to announce, declare tracks, offer event timelines (`offer_chat`, `offer_event_timeline`), send objects, and end it all (`close`) |
 | `BroadcastWriter`, `RenditionTrack` | Non-blocking `push(MediaEvent)` publisher for LOC/CMAF tracks, media timelines, and catalog updates; `RenditionTrack` adds ABR renditions |
 | `MediaSource`, `MediaRendition` | Pre-encoded frame publisher with `on_demand` media publishing and keyframe request notifications (used by the SDKs) |
 | `BroadcastReader`, `CatalogReader`, `selection` | Subscribes to `catalog` and selected LOC tracks (`TrackChoice`), yielding aligned `MediaEvent`s |
