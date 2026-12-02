@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     Session, Subscription as MoqtSubscription, TrackEvent, TrackObject, TrackReader,
+    modules::executor,
     object::{
         DataReceiver, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
         MalformedTrackError, Object, ObjectStatus, ReadError, StreamDataReceiver,
@@ -92,7 +93,9 @@ pub struct PublishDone {
 }
 
 /// One SUBSCRIBE (draft-14 §9.7). It is read either by object (`next`) or by
-/// subgroup stream (`next_group`), whichever is called first.
+/// subgroup stream (`next_group`), whichever is called first. Dropping it
+/// before it ended sends UNSUBSCRIBE from a spawned task, or nothing outside
+/// a tokio runtime.
 pub struct Subscription {
     session: Arc<Session>,
     subscription: MoqtSubscription,
@@ -268,6 +271,18 @@ impl Subscription {
             .subscriber()
             .unsubscribe(&self.subscription)
             .await
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let session = self.session.clone();
+        let subscription = self.subscription.clone();
+        executor::try_spawn("unsubscribe a dropped subscription", async move {
+            if let Err(error) = session.subscriber().unsubscribe(&subscription).await {
+                tracing::debug!(%error, request_id = subscription.request_id(), "UNSUBSCRIBE of a dropped subscription failed");
+            }
+        });
     }
 }
 
