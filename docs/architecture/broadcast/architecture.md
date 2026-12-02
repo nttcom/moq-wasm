@@ -16,12 +16,11 @@ flowchart LR
     Rend["RenditionTrack (transcoded renditions)"] --> B["Broadcast (1 namespace + catalog)"]
     Writer --> B
     B --> OriginalPublisher["moqt::OriginalPublisher (60 s FETCH cache + numbering)"]
-    OriginalPublisher --> Conn["RelayConnection (1 shared moqt::Session)"]
-    Conn --> Relay["MoQT Relay"]
+    OriginalPublisher --> Session["moqt::client::Session (1 handler per Broadcast)"]
+    Session --> Relay["MoQT Relay"]
 ```
 
-- **`RelayConnection`**: One relay session opened lazily and shared across all broadcasts on it (e.g., all RTMP stream keys; exposes transport stats and stream ledger for ingest-gateway).
-- **`Broadcast`**: Binds a `RelayConnection` to one namespace, announces it, owns catalog metadata, and sends track objects.
+- **`Broadcast`**: One namespace on a caller's `moqt::client::Session`. Answers its tracks' requests through its own session handler, announces the namespace, owns catalog metadata and its refresh, and sends track objects. Exposes the session's transport stats and its stream ledger (ingest-gateway stats panel).
 - **`BroadcastWriter`**: Consumes `MediaEvent`s behind a bounded queue that never blocks the media source (returns `PushOutcome::Dropped` when the relay lags). Default tracks are `video` and `audio`; `ingest-gateway pull` runs one writer per profile via `SourceTracks` (`video/profile_N`, `audio/profile_N`).
 - **`RenditionTrack`**: Publishes one transcoded rendition aligned to its writer's source video groups.
 - **Event timelines & chat**: `Broadcast::offer_event_timeline` registers arbitrary MSF §8 timelines (e.g., robotics) with custom Publisher Priority (re-offering replaces by name in `CatalogMetadata`), written via `Broadcast::send_object`. Chat is an offered timeline at media/catalog priority; default broadcasts list chat (and the pre-AAC `audio` placeholder) only while a default track exists unless `Broadcast::offer_chat` is called explicitly.
@@ -60,9 +59,8 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 - **Catalog exception**: Newest catalog object stays cached for publisher lifetime and is refreshed by `CatalogRefreshTask` at least every **30 s** (half default relay cache TTL, msf-02 §5), even when no media flows.
 
 ### Sharing a Session
-- **`RelayConnection::new`**: Owns its session, reads events, rejects unknown `SUBSCRIBE`s with `TRACK_DOES_NOT_EXIST`, and closes session on `close`. With `MoqtTarget::refresh_token`, the opened session runs a `moqt::TokenKeeper` ([`moqt/architecture.md`](../moqt/architecture.md) "Token refresh"), which sends each new token to the relay and makes later `CLIENT_SETUP`s (GOAWAY, reconnect) carry it; a token it cannot refresh (no JWT with `appId`) fails the connect. The keeper starts once the session opens, so a token that expires before the lazy first connect is not refreshed. A session the caller owns (`with_session`) keeps its token fresh itself (`client::Session::keep_token_fresh`).
-- **`RelayConnection::with_session`**: Publishes onto a caller-owned session and `OriginalPublisher` (e.g., browser sharing publish + play). Caller forwards events to `RelayConnection::handle`, which handles broadcast tracks and returns unhandled events (`Disconnected` after stopping sends; foreign `SUBSCRIBE`s/unknown `UNSUBSCRIBE`s). `close` leaves the session open.
-- **`RelayConnection::with_client_session`**: Implements `moqt::client::EventHandler` so callers register it via `Session::add_handler` ahead of `OriginalPublisher` and remove it via `HandlerId` when broadcasts end.
+- **`Broadcast::new(&session, namespace)`**: Adds a `moqt::client::EventHandler` to the session ahead of its `OriginalPublisher` and spawns the catalog refresh. The handler answers `SUBSCRIBE`/`UNSUBSCRIBE` for the broadcast's tracks and `FETCH`/`FETCH_CANCEL`/`TRACK_STATUS` through the shared `OriginalPublisher`; requests for other tracks pass on, so the session's `publish_track` tracks and other broadcasts on it are still answered, and `client::Session` answers the rest (`PUBLISH` with `UNINTERESTED`).
+- **`Broadcast::close`** removes the handler, as dropping the last clone does; later requests for its tracks reach the `OriginalPublisher`. The session stays open: its owner closes it and keeps its token fresh (`client::Session::keep_token_fresh`, [`moqt/architecture.md`](../moqt/architecture.md) "Token refresh").
 
 ## Media Sources of the SDKs
 `MediaSource` wraps `BroadcastWriter` (`configure_video`, `push_video`, `configure_audio`, `push_audio`, renditions, `remove_track`) for the browser, Python, and Rust SDKs:
@@ -75,7 +73,7 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 ## Relay Switchover, Group Alignment & Media Timeline
 
 ### Relay Switchover
-`RelayConnection` enables `ClientConfig::follow_go_away` (draft-14 §3.5 / §8.4.2, draft-22 §7.6.1): announces/publishes on the new relay while fanning objects out to both relays (new relay starts at next group; old relay continues until `UNSUBSCRIBE` or close), preserving `OriginalPublisher` numbering and cache. Re-sends the catalog immediately on `Session::moved_past`. While the target relay is unreachable, keeps publishing on the old session and retries the target while that session lasts ([`moqt/session-migration.md`](../moqt/session-migration.md)).
+On a session with the default `ClientConfig::follow_go_away` (draft-14 §3.5 / §8.4.2, draft-22 §7.6.1), a broadcast announces/publishes on the new relay while fanning objects out to both relays (new relay starts at next group; old relay continues until `UNSUBSCRIBE` or close), preserving `OriginalPublisher` numbering and cache, and re-sends the catalog immediately on `Session::moved_past`. While the target relay is unreachable, keeps publishing on the old session and retries the target while that session lasts ([`moqt/session-migration.md`](../moqt/session-migration.md)).
 
 ### Group Alignment
 - **Switching-set alignment (cmsf-01 §3.2)**: `BroadcastWriter::push` assigns a source keyframe's group ID *before* queueing (so callers push source before transcoding, ensuring renditions find the ID). Missed source keyframes keep writing to the current group and emit Prior Group ID Gap on catch-up. Browser simultaneous encoding uses `RenditionKeyframes::SameFrames` (whichever rendition arrives first assigns the PTS's group ID).

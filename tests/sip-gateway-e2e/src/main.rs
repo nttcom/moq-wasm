@@ -8,8 +8,7 @@ use std::{process::Command, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use broadcast::{
-    Broadcast, BroadcastReader, BroadcastWriter, RelayConnection, SourceTracks,
-    selection::TrackChoice,
+    Broadcast, BroadcastReader, BroadcastWriter, SourceTracks, selection::TrackChoice,
 };
 use bytes::Bytes;
 use gstreamer as gst;
@@ -461,13 +460,8 @@ struct ToneBroadcast {
 }
 
 impl ToneBroadcast {
-    async fn run(session: &client::Session, namespace: &str) -> Result<Self> {
-        let connection = RelayConnection::with_client_session(session);
-        session.add_handler(Arc::new(connection.clone()));
-        let broadcast = Broadcast::new(
-            connection,
-            namespace.split('/').map(str::to_string).collect(),
-        );
+    async fn run(session: &Arc<client::Session>, namespace: &str) -> Result<Self> {
+        let broadcast = Broadcast::new(session, namespace.split('/').map(str::to_string).collect());
         broadcast.announce().await?;
         let control = session
             .publish_track(

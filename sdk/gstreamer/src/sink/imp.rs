@@ -1,11 +1,12 @@
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result, anyhow};
-use broadcast::{Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks};
+use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use bytes::Bytes;
 use gstreamer as gst;
 use gstreamer::{glib, prelude::*, subclass::prelude::*};
 use mediapack::{AudioSample, MediaEvent, Timestamp};
+use moqt::{CertificateVerification, ClientConfig, client::Session};
 use tokio::runtime::Runtime;
 
 use crate::media_input::{VideoInput, audio_config};
@@ -37,22 +38,26 @@ impl Settings {
         Ok(namespace)
     }
 
-    fn moqt_target(&self) -> Result<MoqtTarget> {
+    /// The relay URL and the config the session connects to it with.
+    fn relay(&self) -> Result<(String, ClientConfig)> {
         let url = self
             .relay_url
             .clone()
             .context("the relay-url property is required")?;
-        Ok(MoqtTarget {
-            url,
-            auth_token: self.auth_token.clone(),
-            refresh_token: None,
-            verify_certificate: !self.insecure_skip_tls_verify,
-        })
+        let config = ClientConfig {
+            certificate_verification: CertificateVerification::native_roots_or_disabled(
+                !self.insecure_skip_tls_verify,
+            ),
+            authorization_token: self.auth_token.clone().map(Into::into),
+            ..ClientConfig::default()
+        };
+        Ok((url, config))
     }
 }
 
 struct Started {
     writer: BroadcastWriter,
+    session: Arc<Session>,
     runtime: Runtime,
     video: VideoInput,
 }
@@ -254,14 +259,14 @@ impl ElementImpl for MoqtSink {
             let config = {
                 let settings = self.settings.lock().expect("settings lock");
                 settings
-                    .moqt_target()
-                    .and_then(|target| Ok((target, settings.namespace()?)))
+                    .relay()
+                    .and_then(|relay| Ok((relay, settings.namespace()?)))
             };
-            let (target, namespace) = config.map_err(|err| {
+            let (relay, namespace) = config.map_err(|err| {
                 gst::element_imp_error!(self, gst::ResourceError::Settings, ["{err:#}"]);
                 gst::StateChangeError
             })?;
-            self.start(target, namespace).map_err(|err| {
+            self.start(relay, namespace).map_err(|err| {
                 gst::element_imp_error!(self, gst::ResourceError::OpenWrite, ["{err:#}"]);
                 gst::StateChangeError
             })?;
@@ -281,19 +286,28 @@ impl ElementImpl for MoqtSink {
 }
 
 impl MoqtSink {
-    fn start(&self, target: MoqtTarget, namespace: Vec<String>) -> Result<()> {
+    fn start(&self, (url, config): (String, ClientConfig), namespace: Vec<String>) -> Result<()> {
         let runtime = Runtime::new().context("start the tokio runtime")?;
-        let broadcast = Broadcast::new(RelayConnection::new(Some(target)), namespace);
-        runtime
-            .block_on(broadcast.announce())
-            .context("connect to the relay and publish the namespace")?;
-        tracing::info!(namespace = %broadcast.namespace().join("/"), "moqtsink connected");
-        let writer = {
-            let _runtime_context = runtime.enter();
-            BroadcastWriter::run(broadcast, SourceTracks::default())
-        };
+        let (session, writer) = runtime.block_on(async {
+            let session = Arc::new(
+                Session::connect(&url, &config)
+                    .await
+                    .context("connect to the relay")?,
+            );
+            let broadcast = Broadcast::new(&session, namespace);
+            broadcast
+                .announce()
+                .await
+                .context("publish the namespace")?;
+            tracing::info!(namespace = %broadcast.namespace().join("/"), "moqtsink connected");
+            anyhow::Ok((
+                session,
+                BroadcastWriter::run(broadcast, SourceTracks::default()),
+            ))
+        })?;
         *self.started.lock().expect("started lock") = Some(Started {
             writer,
+            session,
             runtime,
             video: VideoInput::default(),
         });
@@ -302,9 +316,7 @@ impl MoqtSink {
 
     fn stop(&self) {
         if let Some(started) = self.started.lock().expect("started lock").take() {
-            started
-                .runtime
-                .block_on(started.writer.broadcast().connection().close());
+            started.runtime.block_on(started.session.close());
         }
         self.pads.lock().expect("pads lock").ended.clear();
     }
@@ -717,19 +729,22 @@ mod tests {
     }
 
     #[test]
-    fn moqt_target_verifies_the_relay_certificate_by_default() {
+    fn the_relay_certificate_is_verified_by_default() {
         // Arrange
         let settings = settings_with_relay_url();
 
         // Act
-        let target = settings.moqt_target().unwrap();
+        let (_, config) = settings.relay().unwrap();
 
         // Assert
-        assert!(target.verify_certificate);
+        assert_eq!(
+            config.certificate_verification,
+            CertificateVerification::NativeRoots
+        );
     }
 
     #[test]
-    fn moqt_target_skips_certificate_verification_when_requested() {
+    fn certificate_verification_is_skipped_when_requested() {
         // Arrange
         let settings = Settings {
             insecure_skip_tls_verify: true,
@@ -737,9 +752,12 @@ mod tests {
         };
 
         // Act
-        let target = settings.moqt_target().unwrap();
+        let (_, config) = settings.relay().unwrap();
 
         // Assert
-        assert!(!target.verify_certificate);
+        assert_eq!(
+            config.certificate_verification,
+            CertificateVerification::Disabled
+        );
     }
 }

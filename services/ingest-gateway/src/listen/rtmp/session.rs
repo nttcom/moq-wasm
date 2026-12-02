@@ -9,10 +9,8 @@ use mediapack::{
 };
 use rml_rtmp::sessions::{ServerSession, ServerSessionEvent, ServerSessionResult};
 
-use broadcast::Broadcast;
-
 use crate::listen::{
-    ingest_publisher::{IngestConnection, IngestOptions, IngestPublisher},
+    ingest_publisher::{IngestOptions, IngestPublisher},
     namespace::split_namespace,
 };
 
@@ -29,12 +27,11 @@ pub struct RtmpState {
     pub streams: HashMap<String, RtmpStream>,
 }
 
-/// Each stream has its own relay connection because its key may carry its own
+/// Each stream has its own relay session because its key may carry its own
 /// token.
 pub struct RtmpStream {
     demuxer: flv::Demuxer,
     publisher: IngestPublisher,
-    _relay: IngestConnection,
 }
 
 impl RtmpState {
@@ -47,6 +44,29 @@ impl RtmpState {
         }
     }
 
+    /// Connects the stream to the relay before its publish is accepted, so
+    /// none of its media waits for the relay. Fails when the relay cannot be
+    /// reached.
+    async fn start_stream(&mut self, request: StreamRequest) -> Result<()> {
+        let label = format!("rtmp {} {}", self.label, request.namespace_path);
+        let publisher = self
+            .options
+            .publisher(
+                label,
+                request.token,
+                split_namespace(&request.namespace_path),
+            )
+            .await?;
+        self.streams.insert(
+            request.namespace_path,
+            RtmpStream {
+                demuxer: flv::Demuxer::new(),
+                publisher,
+            },
+        );
+        Ok(())
+    }
+
     fn handle_media_tag(&mut self, app_name: &str, stream_key: &str, tag: Tag) {
         let label = self.label.as_str();
         let counter = match tag.tag_type {
@@ -57,24 +77,11 @@ impl RtmpState {
         if *counter == 1 || counter.is_multiple_of(1000) {
             tracing::debug!(remote_address = %label, app = %app_name, tag_type = ?tag.tag_type, packets = *counter, "RTMP media packets received");
         }
-        let request = StreamRequest::parse(app_name, stream_key);
-        let namespace_path = request.namespace_path;
-        let options = &self.options;
-        let stream = self
-            .streams
-            .entry(namespace_path.clone())
-            .or_insert_with(|| {
-                let relay =
-                    options.connect(format!("rtmp {label} {namespace_path}"), request.token);
-                RtmpStream {
-                    demuxer: flv::Demuxer::new(),
-                    publisher: IngestPublisher::new(
-                        Broadcast::new(relay.connection.clone(), split_namespace(&namespace_path)),
-                        options.transcode,
-                    ),
-                    _relay: relay,
-                }
-            });
+        let namespace_path = StreamRequest::parse(app_name, stream_key).namespace_path;
+        let Some(stream) = self.streams.get_mut(&namespace_path) else {
+            tracing::debug!(remote_address = %label, track_namespace = %namespace_path, "RTMP media of a stream not publishing dropped");
+            return;
+        };
         let events = match stream.demuxer.push_tag(&tag) {
             Ok(events) => events,
             Err(err) => {
@@ -93,7 +100,7 @@ impl RtmpState {
     }
 }
 
-pub fn handle_event(
+pub async fn handle_event(
     session: &mut ServerSession,
     queue: &mut VecDeque<ServerSessionResult>,
     event: ServerSessionEvent,
@@ -115,9 +122,20 @@ pub fn handle_event(
             mode,
         } => {
             // The stream key may be a token, so only the namespace it names is logged.
-            let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
+            let request = StreamRequest::parse(&app_name, &stream_key);
+            let namespace_path = request.namespace_path.clone();
             tracing::info!(remote_address = %label, app = %app_name, track_namespace = %namespace_path, ?mode, "RTMP publish requested");
-            queue.extend(session.accept_request(request_id)?);
+            match state.start_stream(request).await {
+                Ok(()) => queue.extend(session.accept_request(request_id)?),
+                Err(error) => {
+                    tracing::warn!(remote_address = %label, track_namespace = %namespace_path, error = %format!("{error:#}"), "RTMP publish rejected");
+                    queue.extend(session.reject_request(
+                        request_id,
+                        "NetStream.Publish.Failed",
+                        "the relay cannot be reached",
+                    )?);
+                }
+            }
         }
         ServerSessionEvent::PublishStreamFinished {
             app_name,
@@ -205,6 +223,65 @@ mod tests {
     use auth_token::sign_token;
 
     use super::*;
+    use crate::{
+        listen::rtmp::test_options, relay_target::RelayTarget, token_renewal::TokenRenewal,
+    };
+
+    fn audio_tag() -> Tag {
+        Tag {
+            tag_type: TagType::Audio,
+            timestamp: Timestamp::from_millis(0),
+            data: Bytes::from_static(&[0xaf, 0x01, 0x00]),
+        }
+    }
+
+    #[test]
+    fn media_of_a_stream_whose_publish_was_not_accepted_is_dropped() {
+        // Arrange
+        let mut state = RtmpState::new(&test_options(None), "test".to_string());
+
+        // Act
+        state.handle_media_tag("anon/live", "stream", audio_tag());
+
+        // Assert
+        assert!(state.streams.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stream_starts_without_a_relay_to_only_demux_it() {
+        // Arrange
+        let mut state = RtmpState::new(&test_options(None), "test".to_string());
+
+        // Act
+        let started = state
+            .start_stream(StreamRequest::parse("anon/live", "stream"))
+            .await;
+
+        // Assert
+        assert!(started.is_ok());
+        assert!(state.streams.contains_key("anon/live"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_whose_relay_cannot_be_reached_does_not_start() {
+        // Arrange: a URL scheme no transport opens
+        let relay = RelayTarget {
+            url: "http://127.0.0.1:4433".to_string(),
+            auth_token: None,
+            verify_certificate: false,
+            token_renewal: TokenRenewal::new(None),
+        };
+        let mut state = RtmpState::new(&test_options(Some(relay)), "test".to_string());
+
+        // Act
+        let started = state
+            .start_stream(StreamRequest::parse("anon/live", "stream"))
+            .await;
+
+        // Assert
+        assert!(started.is_err());
+        assert!(state.streams.is_empty());
+    }
 
     #[test]
     fn the_namespace_is_the_app_and_the_stream_key_without_its_name() {

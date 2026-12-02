@@ -1,7 +1,5 @@
 use anyhow::Result;
-use broadcast::{
-    Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks, VideoTrackInfo,
-};
+use broadcast::{Broadcast, BroadcastWriter, SourceTracks, VideoTrackInfo};
 use mediapack::MediaEvent;
 
 use crate::{
@@ -9,72 +7,74 @@ use crate::{
         renditions::RenditionFanout,
         stats_panel::{ConnectionRegistry, Registration},
     },
-    token_renewal::TokenRenewal,
+    relay_target::{RelaySession, RelayTarget},
 };
 
 #[derive(Clone)]
 pub struct IngestOptions {
-    pub moqt: Option<MoqtTarget>,
-    pub token_renewal: TokenRenewal,
+    /// `None` without `--moqt-url`: streams are demuxed and not published.
+    pub relay: Option<RelayTarget>,
     pub transcode: bool,
     pub stats: Option<ConnectionRegistry>,
 }
 
-/// A relay connection kept together with its stats panel entry.
-pub struct IngestConnection {
-    pub connection: RelayConnection,
-    _registration: Option<Registration>,
-}
-
 impl IngestOptions {
-    /// A connection to the relay, shown on the stats panel under `label`.
-    /// `token`, carried by the stream, replaces `--auth-token`. The token in
-    /// use is renewed when it is a temporary app's and `--temporary-apps-url`
-    /// is set.
-    pub fn connect(&self, label: String, token: Option<String>) -> IngestConnection {
-        let target = self.moqt.clone().map(|target| {
-            let auth_token = token.or(target.auth_token);
-            MoqtTarget {
-                refresh_token: auth_token
-                    .as_deref()
-                    .and_then(|token| self.token_renewal.refresh_for(token)),
-                auth_token,
-                ..target
+    /// A publisher of one stream into `namespace` on a relay session of its
+    /// own, shown on the stats panel under `label`. `token`, carried by the
+    /// stream, replaces `--auth-token`. Fails when the relay cannot be
+    /// reached.
+    pub async fn publisher(
+        &self,
+        label: String,
+        token: Option<String>,
+        namespace: Vec<String>,
+    ) -> Result<IngestPublisher> {
+        let relayed = match &self.relay {
+            Some(target) => {
+                let relay = target.connect(token).await?;
+                let broadcast = Broadcast::new(&relay.session, namespace);
+                Some(RelayedStream {
+                    _registration: self
+                        .stats
+                        .as_ref()
+                        .map(|registry| registry.register(label, &broadcast)),
+                    writer: BroadcastWriter::run(broadcast, SourceTracks::default()),
+                    renditions: None,
+                    _relay: relay,
+                })
             }
-        });
-        let connection = RelayConnection::new(target);
-        let registration = self
-            .stats
-            .as_ref()
-            .map(|registry| registry.register(label, &connection));
-        IngestConnection {
-            connection,
-            _registration: registration,
-        }
+            None => None,
+        };
+        Ok(IngestPublisher {
+            relayed,
+            transcode: self.transcode,
+        })
     }
 }
 
 pub struct IngestPublisher {
-    writer: BroadcastWriter,
+    relayed: Option<RelayedStream>,
     transcode: bool,
+}
+
+/// A stream's broadcast and the relay session it is published on.
+struct RelayedStream {
+    writer: BroadcastWriter,
     renditions: Option<RenditionFanout>,
+    _registration: Option<Registration>,
+    _relay: RelaySession,
 }
 
 impl IngestPublisher {
-    pub fn new(broadcast: Broadcast, transcode: bool) -> Self {
-        Self {
-            writer: BroadcastWriter::run(broadcast, SourceTracks::default()),
-            transcode,
-            renditions: None,
-        }
-    }
-
     pub fn push(&mut self, event: MediaEvent) -> Result<()> {
+        let Some(stream) = &mut self.relayed else {
+            return Ok(());
+        };
         let rendition_sample = match &event {
-            MediaEvent::VideoConfig(config) if self.transcode && self.renditions.is_none() => {
+            MediaEvent::VideoConfig(config) if self.transcode && stream.renditions.is_none() => {
                 config.avc()?;
                 let source = VideoTrackInfo::from_config(config, "Video".to_string())?;
-                self.renditions = RenditionFanout::run(&self.writer, &source);
+                stream.renditions = RenditionFanout::run(&stream.writer, &source);
                 None
             }
             MediaEvent::Video(sample) => Some(sample.clone()),
@@ -82,8 +82,8 @@ impl IngestPublisher {
         };
         // The writer numbers a keyframe's group, which the renditions look up,
         // so it gets the sample before the transcoder.
-        self.writer.push(event)?;
-        if let (Some(renditions), Some(sample)) = (&self.renditions, rendition_sample) {
+        stream.writer.push(event)?;
+        if let (Some(renditions), Some(sample)) = (&stream.renditions, rendition_sample) {
             renditions.push(sample);
         }
         Ok(())

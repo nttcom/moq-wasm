@@ -27,7 +27,7 @@ Previously, Python bots used `moq-rs` 0.4.7 (via pipecat), which broke against t
 flowchart LR
     Py["Python asyncio (moq_wasm)"] <-->|"pyo3-async-runtimes (abi3-py311)"| Native["moq_wasm._native (cdylib)"]
     Native --> Client["moqt::client::Session (Tokio runtime)"]
-    Client --> Handlers["1. MediaBroadcast RelayConnection (add_handler)"]
+    Client --> Handlers["1. MediaBroadcast handlers (Broadcast::new)"]
     Client --> OriginalPublisher["2. OriginalPublisher (publish_track cache)"]
     Client --> Watchers["3. NamespaceWatchers"]
 ```
@@ -77,7 +77,7 @@ await session.refresh_token(later_jwt)
 
 ### One Event Loop per Session
 The native `Session` wraps `moqt::client::Session` ([`moqt/architecture.md`](../moqt/architecture.md) "`client` — the client session"), dispatching events in strict priority order:
-1. Active `MediaBroadcast` `RelayConnection` handlers (registered via `add_handler`, removed on `MediaBroadcast.close`).
+1. Active `MediaBroadcast` handlers (added by `broadcast::Broadcast::new`, removed on `MediaBroadcast.close`).
 2. `OriginalPublisher` — answers `SUBSCRIBE`, `FETCH`, and `TRACK_STATUS` for `publish_track` tracks.
 3. `NamespaceWatchers` — forwards `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` to matching `watch_namespaces` iterators.
 4. Fallback — unknown `SUBSCRIBE` gets `TRACK_DOES_NOT_EXIST`; `PUBLISH` gets `UNINTERESTED`.

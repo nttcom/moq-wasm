@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use broadcast::{Broadcast, RelayConnection};
+use broadcast::Broadcast;
 use moqt::{
-    client::{self, HandlerId, PublishTrackOptions, TrackWriter},
+    client::{self, PublishTrackOptions, TrackWriter},
     executor,
     publish::Retention,
 };
@@ -18,17 +18,14 @@ use crate::Session;
 /// A broadcast in `namespace`, published by `BroadcastBuilder::announce`.
 pub fn create_broadcast(session: &Session, namespace: &[impl AsRef<str>]) -> BroadcastBuilder {
     let client = session.client().clone();
-    let connection = RelayConnection::with_client_session(&client);
-    let handler = client.add_handler(Arc::new(connection.clone()));
     let namespace = namespace
         .iter()
         .map(|part| part.as_ref().to_string())
         .collect();
     BroadcastBuilder {
         tracks: BroadcastTracks {
+            broadcast: Broadcast::new(&client, namespace),
             client,
-            broadcast: Broadcast::new(connection, namespace),
-            handler,
         },
     }
 }
@@ -111,10 +108,7 @@ impl LocalBroadcast {
     pub async fn close(mut self) -> anyhow::Result<()> {
         self.withdrawn = true;
         self.ended_sender.send_replace(true);
-        self.tracks
-            .client
-            .unannounce(self.tracks.broadcast.namespace())
-            .await
+        self.tracks.withdraw().await
     }
 }
 
@@ -124,23 +118,21 @@ impl Drop for LocalBroadcast {
         if self.withdrawn {
             return;
         }
-        let client = self.tracks.client.clone();
-        let namespace = self.tracks.broadcast.namespace().to_vec();
+        let tracks = self.tracks.clone();
         executor::spawn("moq-wasm-namespace-done", async move {
-            if let Err(error) = client.unannounce(&namespace).await {
-                let track_namespace = namespace.join("/");
+            if let Err(error) = tracks.withdraw().await {
+                let track_namespace = tracks.broadcast.namespace().join("/");
                 tracing::warn!(error = %format!("{error:#}"), track_namespace, "PUBLISH_NAMESPACE_DONE failed");
             }
         });
     }
 }
 
-/// What the builder and the broadcast share: the broadcast, answered by its
-/// handler on the session until it is dropped.
+/// What the builder and the broadcast share.
+#[derive(Clone)]
 struct BroadcastTracks {
     client: Arc<client::Session>,
     broadcast: Broadcast,
-    handler: HandlerId,
 }
 
 impl LocalBroadcast {
@@ -150,6 +142,14 @@ impl LocalBroadcast {
 }
 
 impl BroadcastTracks {
+    /// PUBLISH_NAMESPACE_DONE, then stops answering for the broadcast's
+    /// tracks, which media sources outliving the broadcast still hold.
+    async fn withdraw(&self) -> anyhow::Result<()> {
+        let unannounced = self.client.unannounce(self.broadcast.namespace()).await;
+        self.broadcast.close().await?;
+        unannounced
+    }
+
     async fn publish_track(
         &self,
         name: &str,
@@ -170,12 +170,6 @@ impl BroadcastTracks {
             ..PublishTrackOptions::default()
         };
         EventTimeline::open(self.publish_track(name, options).await?).await
-    }
-}
-
-impl Drop for BroadcastTracks {
-    fn drop(&mut self) {
-        self.client.remove_handler(self.handler);
     }
 }
 

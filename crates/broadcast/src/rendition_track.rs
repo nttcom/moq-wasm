@@ -187,9 +187,9 @@ mod tests {
     use crate::{
         broadcast::SourceTracks,
         broadcast::{VIDEO_TRACK_NAME, VideoTrackInfo},
-        relay_connection::RelayConnection,
         test_support::{
-            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, vp8_config,
+            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, unwatched_broadcast,
+            vp8_config,
         },
     };
 
@@ -211,7 +211,8 @@ mod tests {
     #[tokio::test]
     async fn a_same_frames_keyframe_takes_the_id_the_source_takes_whichever_comes_first() {
         // Arrange
-        let broadcast = Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]);
+        let broadcast =
+            unwatched_broadcast("a-same-frames-keyframe-takes-the-id-the-", &["ns"]).await;
         let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let mut same_frames = rendition(&writer, RenditionKeyframes::SameFrames);
         let mut follow_source = rendition(&writer, RenditionKeyframes::FollowSource);
@@ -234,7 +235,8 @@ mod tests {
     #[tokio::test]
     async fn a_follow_source_keyframe_takes_the_id_of_a_source_keyframe_still_queued() {
         // Arrange: nothing awaits, so the publish task never takes the keyframe off the queue
-        let broadcast = Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]);
+        let broadcast =
+            unwatched_broadcast("a-follow-source-keyframe-takes-the-id-of", &["ns"]).await;
         let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let mut rendition = rendition(&writer, RenditionKeyframes::FollowSource);
         writer.push(keyframe_at(40_000)).unwrap();
@@ -250,7 +252,8 @@ mod tests {
     #[tokio::test]
     async fn a_keyframe_that_repeats_the_previous_keyframes_time_continues_its_group() {
         // Arrange
-        let broadcast = Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]);
+        let broadcast =
+            unwatched_broadcast("a-keyframe-that-repeats-the-previous-key", &["ns"]).await;
         let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let mut rendition = rendition(&writer, RenditionKeyframes::SameFrames);
         let first = rendition.boundary(true, 40_000);
@@ -266,7 +269,7 @@ mod tests {
     async fn a_rendition_reports_its_demand_where_its_source_does() {
         // Arrange
         let relay = FakeRelay::spawn("rendition-demand");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
         let writer = BroadcastWriter::run(
             broadcast,
@@ -294,7 +297,7 @@ mod tests {
     async fn a_rendition_is_listed_with_its_config_in_its_source_s_switching_set() {
         // Arrange: the source is a camera profile, as `ingest-gateway pull` names it
         let mut relay = FakeRelay::spawn("rendition-catalog");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         let source = SourceTracks {
             video: "video/profile_1".to_string(),
             switching_set: "profile_1".to_string(),
@@ -351,7 +354,7 @@ mod tests {
     async fn a_rendition_sends_its_samples_to_the_relay() {
         // Arrange
         let mut relay = FakeRelay::spawn("rendition-samples");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let mut rendition = RenditionTrack::new(
             &writer,
@@ -381,7 +384,7 @@ mod tests {
     async fn the_cmaf_rendition_decodes_at_the_capture_timestamp_of_its_loc_sample() {
         // Arrange
         let mut relay = FakeRelay::spawn("rendition-cmaf-clock");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let mut rendition = RenditionTrack::new(
             &writer,

@@ -151,7 +151,7 @@ Language-independent client entry point (`modules/client/`, API mapping in [`sdk
 | `track_watch.rs` | `TrackWatch` (`watch_tracks`): single `SUBSCRIBE_NAMESPACE` streaming ordered namespaces + `PublishRequest`s (`accept_current_group`) |
 | `request_error.rs` | `RequestError` (`RequestKind`, `RequestFailure`, wire code), `FetchError` |
 
-**Event dispatch order**: custom `EventHandler`s (in `add_handler` order, e.g., `broadcast::RelayConnection`) → `OriginalPublisher` (also notifies `TrackWriter::next_subscriber`) → `NamespaceWatchers` → `Routes::answer` (acks `SUBSCRIBE_NAMESPACE`, rejects unknown `SUBSCRIBE` with `TRACK_DOES_NOT_EXIST` and `PUBLISH` with `UNINTERESTED` under `moqt.client.*` root spans joining peer trace).
+**Event dispatch order**: custom `EventHandler`s (in `add_handler` order, e.g., one per `broadcast::Broadcast`) → `OriginalPublisher` (also notifies `TrackWriter::next_subscriber`) → `NamespaceWatchers` → `Routes::answer` (acks `SUBSCRIBE_NAMESPACE`, rejects unknown `SUBSCRIBE` with `TRACK_DOES_NOT_EXIST` and `PUBLISH` with `UNINTERESTED` under `moqt.client.*` root spans joining peer trace).
 
 **Invariants**: `Send + Sync` natively (`MaybeSend`/`MaybeSync` on `wasm32`; `std::sync::Mutex` tables never held across `.await`); session end terminates all watches/`done`/`next_subscriber`/`demand_change`; `Subscription` locks into `next`/`next_event` or `next_group` on first call; a reset subgroup stream surfaces as `SubscriptionEvent::Reset` or `GroupReadError::Reset` with its `DataStreamResetCode`; GOAWAY/reconnect stay in `moqt::Session`.
 

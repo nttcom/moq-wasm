@@ -7,15 +7,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use broadcast::Broadcast;
 use bytes::Bytes;
 use mediapack::rtp::{self, Codec, SessionDescription};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{net::UdpSocket, sync::mpsc, task::JoinSet, time::timeout};
 
 use crate::listen::{
-    ingest_publisher::{IngestOptions, IngestPublisher},
-    namespace::split_namespace,
+    ingest_publisher::IngestOptions, namespace::split_namespace,
     rtp::receive_task::receive_datagrams,
 };
 
@@ -57,23 +55,15 @@ pub async fn run_rtp_listener(
     let label = namespace.join("/");
     let mut carried = None;
     loop {
-        let (first, demuxer) = match carried.take() {
-            Some(restart) => restart,
+        let demuxer = match carried.take() {
+            Some(demuxer) => demuxer,
             None => match packet_receiver.recv().await {
-                Some(datagram) => (datagram, rtp::Demuxer::new(&description)?),
+                Some(_) => rtp::Demuxer::new(&description)?,
                 None => break,
             },
         };
         tracing::info!(track_namespace = %label, "RTP stream started");
-        match publish(
-            first,
-            demuxer,
-            &mut packet_receiver,
-            &options,
-            namespace.clone(),
-        )
-        .await
-        {
+        match publish(demuxer, &mut packet_receiver, &options, namespace.clone()).await {
             Ok(restarted_sender) => carried = restarted_sender,
             Err(err) => tracing::warn!(track_namespace = %label, error = ?err, "RTP stream failed"),
         }
@@ -87,29 +77,33 @@ pub fn parse_namespace(text: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
-/// Returns the first datagram of a restarted sender that ended this stream,
-/// with the demuxer that starts the next stream with it.
+/// Returns the demuxer for the next stream when a restarted sender ended
+/// this one.
 async fn publish(
-    first: Bytes,
     mut demuxer: rtp::Demuxer,
     packet_receiver: &mut mpsc::Receiver<Bytes>,
     options: &IngestOptions,
     namespace: Vec<String>,
-) -> Result<Option<(Bytes, rtp::Demuxer)>> {
+) -> Result<Option<rtp::Demuxer>> {
     let label = namespace.join("/");
-    let relay = options.connect(format!("rtp {label}"), None);
-    let mut publisher = IngestPublisher::new(
-        Broadcast::new(relay.connection.clone(), namespace),
-        options.transcode,
-    );
+    let mut publisher = options
+        .publisher(format!("rtp {label}"), None, namespace)
+        .await?;
+    // The writer stamps capture times from its first push, so the datagrams
+    // that queued while the relay session opened would be stamped late; the
+    // stream starts with the next one.
+    while packet_receiver.try_recv().is_ok() {}
     let mut packets = 0_u64;
     let mut discontinuities = 0_u64;
     let mut restarted_sender = None;
-    let mut next = Some(first);
+    let mut next = timeout(IDLE_TIMEOUT, packet_receiver.recv())
+        .await
+        .ok()
+        .flatten();
     while let Some(datagram) = next {
         if demuxer.is_new_source(&datagram) {
             tracing::warn!("RTP sender restarted with a new SSRC; starting a new broadcast");
-            restarted_sender = Some((datagram, demuxer.for_next_source()));
+            restarted_sender = Some(demuxer.for_next_source());
             break;
         }
         packets += 1;

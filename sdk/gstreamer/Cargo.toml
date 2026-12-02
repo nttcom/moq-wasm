@@ -16,6 +16,7 @@ bytes = { workspace = true }
 gstreamer = { workspace = true }
 broadcast = { path = "../../crates/broadcast" }
 mediapack = { path = "../../crates/mediapack" }
+moqt = { path = "../../crates/moqt" }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter"] }

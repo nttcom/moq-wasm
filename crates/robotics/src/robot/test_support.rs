@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use broadcast::{Broadcast, RelayConnection};
+use broadcast::Broadcast;
 use bytes::Bytes;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE,
@@ -140,10 +140,8 @@ pub(super) fn elements(path: &str) -> Vec<String> {
 }
 
 /// A broadcast published on `session`, as the SDKs publish one.
-pub(super) fn broadcast_on(session: &client::Session, namespace: &str) -> Broadcast {
-    let connection = RelayConnection::with_client_session(session);
-    session.add_handler(Arc::new(connection.clone()));
-    Broadcast::new(connection, elements(namespace))
+pub(super) fn broadcast_on(session: &Arc<client::Session>, namespace: &str) -> Broadcast {
+    Broadcast::new(session, elements(namespace))
 }
 
 /// A robot in `room` and the session it runs on.

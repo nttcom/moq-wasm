@@ -37,7 +37,7 @@ flowchart LR
 
 Each input (`rtmp`, `srt`, `rtp`) runs only when its CLI flag (`--rtmp-addr`, `--srt-addr`, `--rtp-sdp`) is provided. Each owns its transport and feeds `mediapack::MediaEvent`s into `IngestPublisher` (supporting RTMP/FLV, SRT/MPEG-TS, and plain RTP for H.264, AAC, Opus, and G.711 A-law via SDP).
 
-- **Non-blocking startup**: Nothing on the input task may block before the first sample push because `broadcast` anchors the capture origin at that push. Blocking delays the origin and stamps queued backlog into the future.
+- **Non-blocking startup**: Nothing on the input task may block before the first sample push because `broadcast` anchors the capture origin at that push. Blocking delays the origin and stamps queued backlog into the future. So each stream's relay session opens before its media is read: an SRT caller is accepted and an RTMP publish answered only once the session is up (an unreachable relay leaves the SRT caller unanswered and rejects the RTMP publish with `NetStream.Publish.Failed`), and an RTP stream drops the datagrams that queued while its session opened.
 - **Transcoding**: Built on a blocking thread with a bounded input queue that drops excess video samples. `IngestPublisher` writes each source sample before handing it to the transcoder, ensuring the source keyframe's group ID exists when renditions look it up (see "Group alignment" in [`broadcast/architecture.md`](../broadcast/architecture.md)).
 
 ### SRT & MPEG-TS Loss Handling
@@ -66,7 +66,7 @@ A stream may carry a token that replaces `--auth-token`, so it publishes under t
 | SRT | `s` key of the access control stream ID (`#!::r=temp-…/live,m=publish,s=<jwt>`) | The SRT access control syntax's session key, also used for credentials by other SRT servers; a ~200-byte JWT fits the 512-byte stream ID. |
 | RTMP | Last stream key segment (the stream name) when it decodes as a JWT | The stream key is RTMP's secret by convention and is never part of the namespace; any other name keeps the tokenless behavior. |
 
-- **One connection per stream**: Each RTMP stream (not each TCP connection) and each SRT caller opens its own `RelayConnection` with its token, so streams of different apps on one RTMP connection stay apart.
+- **One session per stream**: Each RTMP stream (not each TCP connection) and each SRT caller opens its own relay session (`RelayTarget::connect`) with its token, so streams of different apps on one RTMP connection stay apart.
 - **Never logged**: Logs carry the namespace only, never the stream ID or stream key.
 
 ## `pull`
@@ -82,5 +82,4 @@ One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrid
 ## Token Renewal
 `token_renewal::TokenRenewal` renews the token in force when it is an unexpired temporary app token and `--temporary-apps-url` is set, via `auth_token::renew_temporary_app_token` (renews within 5 min of expiry, as `recorder` does). Other tokens are presented unchanged until they expire.
 
-- **`listen`**: `MoqtTarget::refresh_token` on each stream's `RelayConnection` (covering a stream token and `--auth-token`).
-- **`pull`**: `client::Session::keep_token_fresh` on the session shared by the broadcast and the PTZ command subscription, which no `RelayConnection` owns; a reconnect after GOAWAY presents the renewed token.
+`RelayTarget::connect` opens every relay session, one per `listen` stream and the one `pull` shares between its broadcast and PTZ command subscription, and keeps its token, a stream token or `--auth-token`, fresh with `client::Session::keep_token_fresh` when it is renewable; a reconnect after GOAWAY presents the renewed token.

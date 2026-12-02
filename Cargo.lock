@@ -1470,6 +1470,7 @@ dependencies = [
  "bytes",
  "gstreamer",
  "mediapack",
+ "moqt",
  "tokio",
  "tracing",
  "tracing-subscriber",

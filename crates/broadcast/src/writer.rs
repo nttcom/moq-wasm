@@ -22,10 +22,8 @@ impl BroadcastWriter {
     pub fn run(broadcast: Broadcast, source_tracks: SourceTracks) -> Self {
         let tracks = TrackPublisher::new(broadcast.clone(), source_tracks.clone());
         let timing = tracks.shared_timing();
-        let (queue, consumer) = PublishQueue::open(
-            broadcast.connection().clone(),
-            source_tracks.keyframe_requests.clone(),
-        );
+        let (queue, consumer) =
+            PublishQueue::open(broadcast.clone(), source_tracks.keyframe_requests.clone());
         Self {
             broadcast,
             source_tracks,
@@ -137,8 +135,7 @@ mod tests {
     use mediapack::Timestamp;
 
     use super::*;
-    use crate::relay_connection::{MoqtTarget, RelayConnection};
-    use crate::test_support::keyframe_at;
+    use crate::test_support::{FakeRelay, keyframe_at, unwatched_broadcast, vp8_config};
 
     fn wall_clock_micros() -> u64 {
         executor::system_time().as_micros() as u64
@@ -147,11 +144,11 @@ mod tests {
     #[tokio::test]
     async fn the_capture_origin_is_taken_when_the_first_sample_is_pushed() {
         // Arrange
-        let broadcast = Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]);
+        let broadcast = unwatched_broadcast("capture-origin", &["ns"]).await;
         let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let pts = Timestamp::from_micros(1_500_000);
 
-        // Act: without an await the publish task never runs, as while it connects to the relay
+        // Act: without an await the publish task never runs, as while the relay holds it back
         let before = wall_clock_micros();
         writer.push(keyframe_at(pts.micros())).unwrap();
         let after = wall_clock_micros();
@@ -172,18 +169,18 @@ mod tests {
 
     #[tokio::test]
     async fn push_reports_the_relay_failure_once_the_publish_task_has_stopped() {
-        // Arrange
-        let target = MoqtTarget {
-            url: "ftp://relay.invalid".to_string(),
-            auth_token: None,
-            refresh_token: None,
-            verify_certificate: true,
-        };
-        let broadcast = Broadcast::new(RelayConnection::new(Some(target)), vec!["ns".to_string()]);
+        // Arrange: the relay has closed the session
+        let mut relay = FakeRelay::spawn("writer-relay-gone");
+        let broadcast = relay.broadcast(&["ns"]).await;
+        relay.session().await.close().await;
+        let ended = tokio::time::timeout(Duration::from_secs(5), broadcast.wait_for_subscriber())
+            .await
+            .expect("the broadcast sees the session end");
+        assert!(ended.is_err());
         let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
 
         // Act
-        let queued = writer.push(keyframe_at(0));
+        let queued = writer.push(MediaEvent::VideoConfig(vp8_config()));
         let err = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 tokio::task::yield_now().await;
@@ -193,12 +190,12 @@ mod tests {
             }
         })
         .await
-        .expect("the publish task stops on the connect failure");
+        .expect("the publish task stops on the failed catalog update");
 
         // Assert
         assert!(queued.is_ok());
         assert!(
-            format!("{err:#}").contains(r#"unsupported connect url scheme "ftp""#),
+            format!("{err:#}").contains("MoQ publisher disconnected"),
             "{err:#}"
         );
     }

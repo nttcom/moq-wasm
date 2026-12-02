@@ -3,9 +3,7 @@ mod keyframe_request_task;
 
 use std::sync::Arc;
 
-use broadcast::{
-    Broadcast, MediaRendition, MediaSourceConfig, MediaSourceError, RelayConnection, TrackKind,
-};
+use broadcast::{Broadcast, MediaRendition, MediaSourceConfig, MediaSourceError, TrackKind};
 use bytes::Bytes;
 use js_sys::{Function, Promise};
 use mediapack::AudioLevel;
@@ -24,7 +22,6 @@ use keyframe_request_task::KeyframeRequestTask;
 #[wasm_bindgen]
 pub struct MediaBroadcast {
     broadcast: Broadcast,
-    session: Arc<client::Session>,
     scope: SessionScope,
 }
 
@@ -39,14 +36,12 @@ pub struct MediaSource {
 
 impl MediaBroadcast {
     pub(crate) fn new(
-        connection: RelayConnection,
+        session: &Arc<client::Session>,
         namespace: Vec<String>,
-        session: Arc<client::Session>,
         scope: SessionScope,
     ) -> Self {
         Self {
-            broadcast: Broadcast::new(connection, namespace),
-            session,
+            broadcast: Broadcast::new(session, namespace),
             scope,
         }
     }
@@ -62,7 +57,11 @@ impl MediaBroadcast {
     /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
     pub async fn withdraw(&self) -> Result<(), JsValue> {
         self.scope
-            .run(self.session.unannounce(self.broadcast.namespace()))
+            .run(
+                self.broadcast
+                    .session()
+                    .unannounce(self.broadcast.namespace()),
+            )
             .await
     }
 

@@ -15,7 +15,7 @@ use pyo3::{
     prelude::*,
 };
 
-use broadcast::{Broadcast, RelayConnection};
+use broadcast::Broadcast;
 
 use crate::{
     errors::{CloseInfo, TransportStats, publish_track_error, request_error},
@@ -292,18 +292,10 @@ impl Session {
     /// A broadcast of encoded media in `namespace`; its `announce` publishes
     /// the namespace instead of `announce`.
     fn media_broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
-        // The connection spawns its tasks, which need the runtime the module's futures run on.
+        // The broadcast spawns its tasks, which need the runtime the module's futures run on.
         let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
-        let connection = self
-            .scope
-            .run(|| RelayConnection::with_client_session(&self.session));
-        let handler = self.session.add_handler(Arc::new(connection.clone()));
-        MediaBroadcast::new(
-            Broadcast::new(connection, namespace),
-            self.session.clone(),
-            handler,
-            self.scope,
-        )
+        let broadcast = self.scope.run(|| Broadcast::new(&self.session, namespace));
+        MediaBroadcast::new(broadcast, self.scope)
     }
 
     /// PUBLISH_NAMESPACE_DONE for a namespace `announce` published.

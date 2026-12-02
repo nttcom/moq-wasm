@@ -1,14 +1,10 @@
 use anyhow::{Context, Result};
-use broadcast::Broadcast;
 use futures::{FutureExt, StreamExt};
 use mediapack::mpegts;
 use srt_tokio::{ConnectionRequest, SrtListener, options::ByteCount};
 use tokio::task;
 
-use crate::listen::{
-    ingest_publisher::{IngestOptions, IngestPublisher},
-    namespace::split_namespace,
-};
+use crate::listen::{ingest_publisher::IngestOptions, namespace::split_namespace};
 
 const DEFAULT_NAMESPACE: &str = "anon/srt/live";
 /// A keyframe arrives as a burst of several hundred kilobytes in a few
@@ -48,16 +44,16 @@ async fn publish(
     stream: StreamRequest,
 ) -> Result<()> {
     let remote = request.remote();
+    // Connected before the caller may send, so no media waits for the relay.
+    let mut publisher = options
+        .publisher(
+            format!("srt {remote} {}", stream.namespace.join("/")),
+            stream.token,
+            stream.namespace,
+        )
+        .await?;
     let mut socket = request.accept(None).await?;
     let mut demuxer = mpegts::Demuxer::new();
-    let relay = options.connect(
-        format!("srt {remote} {}", stream.namespace.join("/")),
-        stream.token,
-    );
-    let mut publisher = IngestPublisher::new(
-        Broadcast::new(relay.connection.clone(), stream.namespace),
-        options.transcode,
-    );
     let mut packets = 0_u64;
     let mut discontinuities = 0_u64;
     while let Some(packet) = socket.next().await {

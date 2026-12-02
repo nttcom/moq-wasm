@@ -1,10 +1,13 @@
 mod listen;
 mod pull;
+mod relay_target;
+#[cfg(test)]
+mod test_support;
 mod token_renewal;
 
 use anyhow::Result;
-use broadcast::MoqtTarget;
 use clap::{Args, Parser, Subcommand};
+use relay_target::RelayTarget;
 use token_renewal::TokenRenewal;
 
 #[derive(Parser, Debug)]
@@ -47,17 +50,13 @@ struct RelayArgs {
 }
 
 impl RelayArgs {
-    fn moqt_target(&self) -> Option<MoqtTarget> {
-        self.moqt_url.clone().map(|url| MoqtTarget {
+    fn relay_target(&self) -> Option<RelayTarget> {
+        self.moqt_url.clone().map(|url| RelayTarget {
             url,
             auth_token: self.auth_token.clone(),
-            refresh_token: None,
             verify_certificate: !self.insecure_skip_tls_verify,
+            token_renewal: TokenRenewal::new(self.temporary_apps_url.clone()),
         })
-    }
-
-    fn token_renewal(&self) -> TokenRenewal {
-        TokenRenewal::new(self.temporary_apps_url.clone())
     }
 }
 
@@ -116,7 +115,7 @@ mod tests {
         let relay = listen_relay_args(&["--srt-addr", "0.0.0.0:9000"]);
 
         // Assert
-        assert!(relay.moqt_target().is_none());
+        assert!(relay.relay_target().is_none());
     }
 
     #[test]
@@ -159,19 +158,19 @@ mod tests {
     }
 
     #[test]
-    fn moqt_target_verifies_the_relay_certificate_by_default() {
+    fn relay_target_verifies_the_relay_certificate_by_default() {
         // Arrange
         let relay = listen_relay_args(&["--srt-addr", "0.0.0.0:9000", "--moqt-url", RELAY_URL]);
 
         // Act
-        let target = relay.moqt_target().unwrap();
+        let target = relay.relay_target().unwrap();
 
         // Assert
         assert!(target.verify_certificate);
     }
 
     #[test]
-    fn moqt_target_skips_certificate_verification_when_requested() {
+    fn relay_target_skips_certificate_verification_when_requested() {
         // Arrange
         let relay = listen_relay_args(&[
             "--srt-addr",
@@ -182,7 +181,7 @@ mod tests {
         ]);
 
         // Act
-        let target = relay.moqt_target().unwrap();
+        let target = relay.relay_target().unwrap();
 
         // Assert
         assert!(!target.verify_certificate);

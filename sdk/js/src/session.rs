@@ -16,8 +16,6 @@ use moqt::{
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
-use broadcast::RelayConnection;
-
 use crate::{
     anyhow_error, js_error, log_sink::SessionScope, media_broadcast::MediaBroadcast, mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
@@ -380,14 +378,8 @@ impl Session {
 
     /// Publishes an MSF broadcast (LOC tracks, optional CMAF siblings, and timelines) under `namespace`.
     pub fn broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
-        self.scope.in_scope(|| {
-            MediaBroadcast::new(
-                self.relay_connection(),
-                namespace,
-                self.session.clone(),
-                self.scope,
-            )
-        })
+        self.scope
+            .in_scope(|| MediaBroadcast::new(&self.session, namespace, self.scope))
     }
 
     /// Fails when `index` has no H.264 video.
@@ -398,7 +390,7 @@ impl Session {
         index: &Mp4Index,
     ) -> Result<Mp4Broadcast, JsValue> {
         self.scope
-            .in_scope(|| Mp4Broadcast::new(self.relay_connection(), namespace, index, self.scope))
+            .in_scope(|| Mp4Broadcast::new(&self.session, namespace, index, self.scope))
     }
 
     pub fn close(&self) {
@@ -406,18 +398,6 @@ impl Session {
             self.session
                 .close_with_error(TerminationErrorCode::NoError, "closed by the application")
         });
-    }
-}
-
-impl Session {
-    /// Answers the session's events before its `OriginalPublisher` does; the handler is
-    /// never removed, so it lives as long as the session.
-    // The browser's RelayConnection is !Send, but wasm32 runs on one thread.
-    #[allow(clippy::arc_with_non_send_sync)]
-    fn relay_connection(&self) -> RelayConnection {
-        let connection = RelayConnection::with_client_session(&self.session);
-        self.session.add_handler(Arc::new(connection.clone()));
-        connection
     }
 }
 

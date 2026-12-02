@@ -56,13 +56,11 @@ pub struct Robot {
 
 impl Robot {
     /// Offers `state`, `control` and `episode` on `broadcast`, the
-    /// broadcast `<room>/robot` whose connection is `session`'s
-    /// (`RelayConnection::with_client_session`, added to `session` as a
-    /// handler), and watches the namespaces and tracks under `room`
-    /// (`Session::watch_tracks`). Fails when `broadcast` is not
-    /// `<room>/robot`, when the tracks cannot be offered, and when the relay
-    /// rejects the SUBSCRIBE_NAMESPACE, as it does when `session` already
-    /// watches a prefix overlapping `room`.
+    /// broadcast `<room>/robot` on `session` (`Broadcast::new`), and watches
+    /// the namespaces and tracks under `room` (`Session::watch_tracks`).
+    /// Fails when `broadcast` is not `<room>/robot`, when the tracks cannot
+    /// be offered, and when the relay rejects the SUBSCRIBE_NAMESPACE, as it
+    /// does when `session` already watches a prefix overlapping `room`.
     pub async fn run(
         session: Arc<client::Session>,
         broadcast: &Broadcast,

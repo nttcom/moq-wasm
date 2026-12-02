@@ -412,16 +412,17 @@ mod tests {
     use super::*;
     use crate::{
         broadcast::{VIDEO_TRACK_NAME, VideoTrackInfo},
-        relay_connection::RelayConnection,
         test_support::{
-            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, video_sample,
-            vp8_config,
+            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, unwatched_broadcast,
+            video_sample, vp8_config,
         },
     };
 
-    fn publisher() -> TrackPublisher {
+    /// A publisher whose relay the test does not look at; `name` keeps the
+    /// relay's certificate apart from other tests'.
+    async fn publisher(name: &str) -> TrackPublisher {
         TrackPublisher::new(
-            Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]),
+            unwatched_broadcast(name, &["ns"]).await,
             SourceTracks::default(),
         )
     }
@@ -466,7 +467,7 @@ mod tests {
         // Arrange: a source that keyframes on request has published its video
         let requested = Arc::new(Notify::new());
         let mut publisher = TrackPublisher::new(
-            Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]),
+            unwatched_broadcast("audio-published-while-video-is-published", &["ns"]).await,
             SourceTracks {
                 keyframe_requests: Some(requested.clone()),
                 ..SourceTracks::default()
@@ -486,7 +487,7 @@ mod tests {
     #[tokio::test]
     async fn without_video_the_audio_records_each_group_it_starts() {
         // Arrange
-        let mut publisher = publisher();
+        let mut publisher = publisher("without-video-the-audio-records-each-gro").await;
         publisher.push(&opus_config()).await.unwrap();
 
         // Act
@@ -508,7 +509,7 @@ mod tests {
     #[tokio::test]
     async fn the_audio_continues_the_timeline_once_the_video_is_removed() {
         // Arrange: the audio at 20 ms takes the group of the video keyframe at 0
-        let mut publisher = publisher();
+        let mut publisher = publisher("the-audio-continues-the-timeline-once-th").await;
         publisher.push(&opus_config()).await.unwrap();
         publisher.video_published = true;
         publisher.push(&keyframe_at(0)).await.unwrap();
@@ -529,10 +530,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn audio_without_video_starts_a_group_every_second() {
+    #[tokio::test]
+    async fn audio_without_video_starts_a_group_every_second() {
         // Arrange
-        let mut publisher = publisher();
+        let mut publisher = publisher("audio-without-video-starts-a-group-every").await;
 
         // Act
         let groups: Vec<_> = [0, 20_000, 1_000_000, 1_020_000]
@@ -555,7 +556,7 @@ mod tests {
     #[tokio::test]
     async fn audio_published_again_after_its_removal_starts_a_group_at_once() {
         // Arrange
-        let mut publisher = publisher();
+        let mut publisher = publisher("audio-published-again-after-its-removal-").await;
         let first = publisher.audio_group(0);
         let audio = publisher.tracks.audio.clone();
 
@@ -570,10 +571,10 @@ mod tests {
         assert_eq!(again, Some(GroupBoundary::At(first + 1)));
     }
 
-    #[test]
-    fn audio_waits_for_the_keyframe_a_rendition_numbered_before_the_video_configuration() {
+    #[tokio::test]
+    async fn audio_waits_for_the_keyframe_a_rendition_numbered_before_the_video_configuration() {
         // Arrange
-        let mut publisher = publisher();
+        let mut publisher = publisher("audio-waits-for-the-keyframe-a-rendition").await;
         let keyframe = publisher.timing.alignment.keyframe(50_000);
 
         // Act
@@ -591,7 +592,7 @@ mod tests {
     #[tokio::test]
     async fn the_audio_leaves_the_record_of_a_group_a_rendition_started_to_the_video() {
         // Arrange
-        let mut publisher = publisher();
+        let mut publisher = publisher("the-audio-leaves-the-record-of-a-group-a").await;
         publisher.timing.alignment.keyframe(50_000);
         publisher.push(&opus_config()).await.unwrap();
 
@@ -605,7 +606,7 @@ mod tests {
     #[tokio::test]
     async fn audio_follows_the_video_keyframes_until_the_video_is_removed() {
         // Arrange: video is published and has a keyframe at 0
-        let mut publisher = publisher();
+        let mut publisher = publisher("audio-follows-the-video-keyframes-until-").await;
         publisher.video_published = true;
         let keyframe = publisher.timing.alignment.keyframe(0);
 
@@ -623,7 +624,7 @@ mod tests {
     async fn the_cmaf_keyframe_whose_decode_time_repeats_takes_the_loc_keyframe_group() {
         // Arrange: the CMAF muxer moves a keyframe that repeats the previous decode time one tick later
         let mut publisher = TrackPublisher::new(
-            Broadcast::new(RelayConnection::new(None), vec!["ns".to_string()]),
+            unwatched_broadcast("the-cmaf-keyframe-whose-decode-time-repe", &["ns"]).await,
             SourceTracks {
                 cmaf: true,
                 ..SourceTracks::default()
@@ -717,10 +718,23 @@ mod tests {
             rendition_misses: Vec<(u64, GroupBoundary)>,
         }
 
+        /// The broadcast of every case's publisher, which numbers groups
+        /// without sending anything: a broadcast takes a relay session, too
+        /// slow to open per case. Its runtime keeps serving that session.
+        fn numbering_broadcast() -> Broadcast {
+            static SHARED: OnceLock<(tokio::runtime::Runtime, Broadcast)> = OnceLock::new();
+            let (_, broadcast) = SHARED.get_or_init(|| {
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                let broadcast = runtime.block_on(unwatched_broadcast("numbering", &["ns"]));
+                (runtime, broadcast)
+            });
+            broadcast.clone()
+        }
+
         /// Numbers the groups the way `publish_video`, a `FollowSource`
         /// `RenditionTrack` and `publish_audio` do.
         fn publish(steps: &[Step]) -> Published {
-            let mut publisher = publisher();
+            let mut publisher = TrackPublisher::new(numbering_broadcast(), SourceTracks::default());
             publisher.video_published = true;
             let alignment = publisher.timing.alignment.clone();
             let mut video_cmaf = CmafVideo::new(vp8_config());
@@ -832,18 +846,15 @@ mod tests {
             }
         }
     }
-    fn relay_publisher(relay: &FakeRelay, tracks: SourceTracks) -> TrackPublisher {
-        TrackPublisher::new(
-            Broadcast::new(relay.connection(), vec!["live".to_string()]),
-            tracks,
-        )
+    async fn relay_publisher(relay: &FakeRelay, tracks: SourceTracks) -> TrackPublisher {
+        TrackPublisher::new(relay.broadcast(&["live"]).await, tracks)
     }
 
     #[tokio::test]
     async fn the_video_is_listed_with_its_source_s_tracks() {
         // Arrange: the source is a camera profile, as `ingest-gateway pull` names it
         let mut relay = FakeRelay::spawn("publisher-catalog");
-        let broadcast = Broadcast::new(relay.connection(), vec!["live".to_string()]);
+        let broadcast = relay.broadcast(&["live"]).await;
         broadcast
             .update_video_catalog(
                 "video/profile_2",
@@ -895,7 +906,7 @@ mod tests {
     async fn a_subscriber_of_the_cmaf_video_receives_its_fragments() {
         // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-video");
-        let mut publisher = relay_publisher(&relay, SourceTracks::default());
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
             .push(&MediaEvent::VideoConfig(vp8_config()))
             .await
@@ -915,7 +926,7 @@ mod tests {
     async fn the_cmaf_video_decodes_at_the_capture_timestamp_of_the_loc_video() {
         // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-video-clock");
-        let mut publisher = relay_publisher(&relay, SourceTracks::default());
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
             .push(&MediaEvent::VideoConfig(vp8_config()))
             .await
@@ -943,7 +954,7 @@ mod tests {
     async fn the_cmaf_audio_decodes_at_the_capture_timestamp_of_the_loc_audio() {
         // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-audio-clock");
-        let mut publisher = relay_publisher(&relay, SourceTracks::default());
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         let config = AudioConfig::Aac(AudioSpecificConfig::new(2, 48_000, 1));
         publisher
             .push(&MediaEvent::AudioConfig(config.clone()))
@@ -971,7 +982,7 @@ mod tests {
     async fn a_subscriber_of_the_cmaf_audio_receives_its_fragments() {
         // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-audio");
-        let mut publisher = relay_publisher(&relay, SourceTracks::default());
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
             .push(&MediaEvent::AudioConfig(AudioConfig::Aac(
                 AudioSpecificConfig::new(2, 48_000, 1),
@@ -999,7 +1010,8 @@ mod tests {
                 demand_sender: Some(demand_sender),
                 ..SourceTracks::default()
             },
-        );
+        )
+        .await;
 
         // Act
         publisher

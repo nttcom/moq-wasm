@@ -4,11 +4,10 @@ use std::{
     time::Duration,
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use moqt::{
-    AuthorizationToken, Endpoint, NATIVE, Session, SessionEvent, Subscription, TrackObject,
-    TrackProperties, TrackReader, Version,
-    object::{ContentExists, DataReceiver, Subgroup, SubgroupStart, TrackData},
+    CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, SessionEvent, Subscription,
+    TrackObject, TrackReader, Version, client,
+    object::{DataReceiver, Subgroup, SubgroupStart, TrackData},
     server::ServerConfig,
     subscribe::{FilterType, SubscribeOption},
 };
@@ -16,33 +15,14 @@ use msf::{CATALOG_TRACK_NAME, Catalog};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{TEST_TIMEOUT, self_signed_server_config};
-use crate::{
-    broadcast::VIDEO_TRACK_NAME,
-    relay_connection::{MoqtTarget, RelayConnection},
-};
-
-/// A JWT of the app `app`; `name`, its signature segment, tells tokens apart.
-pub(crate) fn token(name: &str) -> String {
-    jwt(r#"{"appId":"app"}"#, name)
-}
-
-/// `token` that expires at `exp`, in Unix seconds.
-pub(crate) fn expiring_token(name: &str, exp: u64) -> String {
-    jwt(&format!(r#"{{"appId":"app","exp":{exp}}}"#), name)
-}
-
-fn jwt(payload: &str, name: &str) -> String {
-    format!("e30.{}.{name}", URL_SAFE_NO_PAD.encode(payload))
-}
+use crate::broadcast::{Broadcast, VIDEO_TRACK_NAME};
 
 /// A relay that accepts one publisher session and answers its
-/// PUBLISH_NAMESPACE, PUBLISH, and token refreshes (TRACK_STATUS).
+/// PUBLISH_NAMESPACE and PUBLISH.
 pub(crate) struct FakeRelay {
     pub(crate) url: String,
     pub(crate) session: oneshot::Receiver<Arc<Session>>,
     connected_session: Option<Arc<Session>>,
-    /// The AUTHORIZATION TOKEN parameters of the publisher's CLIENT_SETUP.
-    pub(crate) authorization_tokens: oneshot::Receiver<Vec<AuthorizationToken>>,
     pub(crate) requests: mpsc::UnboundedReceiver<String>,
     pub(crate) published: mpsc::UnboundedReceiver<Subscription>,
     pub(crate) video_objects: mpsc::UnboundedReceiver<TrackObject>,
@@ -95,7 +75,6 @@ impl FakeRelay {
         let endpoint = Endpoint::<NATIVE>::create_server(&config).unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
         let (session_sender, session) = oneshot::channel();
-        let (authorization_tokens_sender, authorization_tokens) = oneshot::channel();
         let (request_sender, requests) = mpsc::unbounded_channel();
         let (published_sender, published) = mpsc::unbounded_channel();
         let (video_object_sender, video_objects) = mpsc::unbounded_channel();
@@ -106,7 +85,6 @@ impl FakeRelay {
                 (namespace_gate, catalog_gate, held_publish);
             let mut published_tracks = HashMap::new();
             let handshake = endpoint.accept().await.unwrap().await.unwrap();
-            let _ = authorization_tokens_sender.send(handshake.authorization_tokens().to_vec());
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
             let _ = session_sender.send(session.clone());
             while let Ok(event) = session.receive_event().await {
@@ -194,28 +172,6 @@ impl FakeRelay {
                             let _ = request_sender.send(format!("PUBLISH_DONE {track}"));
                         }
                     }
-                    SessionEvent::TrackStatus(handler) => {
-                        let token = handler
-                            .authorization_tokens()
-                            .iter()
-                            .find_map(|token| match token {
-                                AuthorizationToken::UseValue { token_value, .. } => {
-                                    Some(String::from_utf8_lossy(token_value).into_owned())
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let name = token.rsplit('.').next().unwrap_or_default();
-                        let _ = request_sender.send(format!(
-                            "TRACK_STATUS {}/{} {name}",
-                            handler.track_namespace(),
-                            handler.track_name()
-                        ));
-                        handler
-                            .ok(0, ContentExists::False, TrackProperties::default())
-                            .await
-                            .unwrap();
-                    }
                     SessionEvent::Disconnected() | SessionEvent::ProtocolViolation() => break,
                     _ => {}
                 }
@@ -225,7 +181,6 @@ impl FakeRelay {
             url,
             session,
             connected_session: None,
-            authorization_tokens,
             requests,
             published,
             video_objects,
@@ -234,14 +189,19 @@ impl FakeRelay {
         }
     }
 
-    /// A connection that opens its session to this relay on first use.
-    pub(crate) fn connection(&self) -> RelayConnection {
-        RelayConnection::new(Some(MoqtTarget {
-            url: self.url.clone(),
-            auth_token: None,
-            refresh_token: None,
-            verify_certificate: false,
-        }))
+    /// A client session to this relay, which accepts one.
+    pub(crate) async fn connect(&self) -> Arc<client::Session> {
+        let config = ClientConfig {
+            certificate_verification: CertificateVerification::Disabled,
+            ..ClientConfig::default()
+        };
+        Arc::new(client::Session::connect(&self.url, &config).await.unwrap())
+    }
+
+    /// A broadcast in `namespace` on a session `connect` opens.
+    pub(crate) async fn broadcast(&self, namespace: &[&str]) -> Broadcast {
+        let namespace = namespace.iter().map(ToString::to_string).collect();
+        Broadcast::new(&self.connect().await, namespace)
     }
 
     /// A SUBSCRIBE as a viewer behind the relay would send.

@@ -14,7 +14,13 @@ pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod fake_relay;
 
-pub(crate) use fake_relay::{FakeRelay, expiring_token, token};
+pub(crate) use fake_relay::FakeRelay;
+
+/// A broadcast in `namespace` on a relay whose requests the test does not
+/// look at. `name` keeps the relay's certificate apart from other tests'.
+pub(crate) async fn unwatched_broadcast(name: &str, namespace: &[&str]) -> crate::Broadcast {
+    FakeRelay::spawn(name).broadcast(namespace).await
+}
 
 pub(crate) fn vp8_config() -> VideoConfig {
     VideoConfig::Vp8(Vp8Config {
