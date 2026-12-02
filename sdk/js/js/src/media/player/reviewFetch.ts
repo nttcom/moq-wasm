@@ -14,9 +14,7 @@ const EVICTED_RANGE_CODES: bigint[] = [
   RequestErrorCode.UnknownStatusInRange
 ]
 
-// The relay resets a FETCH stream with INTERNAL_ERROR when objects of the
-// range expired or were evicted from its cache while it served them.
-const EVICTED_RANGE_RESET: StreamResetCode = 'INTERNAL_ERROR'
+const EVICTED_RANGE_RESETS: StreamResetCode[] = ['INTERNAL_ERROR', 'UNKNOWN_OBJECT_STATUS']
 
 export type FetchFailure = {
   evicted: boolean
@@ -86,7 +84,7 @@ export async function fetchFrames(
   if (outcome.kind === 'failed') {
     const { error } = outcome
     return {
-      evicted: error instanceof StreamResetError && error.code === EVICTED_RANGE_RESET,
+      evicted: error instanceof StreamResetError && EVICTED_RANGE_RESETS.includes(error.code),
       description: getErrorMessage(error)
     }
   }

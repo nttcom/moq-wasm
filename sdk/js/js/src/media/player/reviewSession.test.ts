@@ -244,25 +244,24 @@ test('a live review of a group it finds nothing of forgets that group alone and 
   expect(timeline.groups.resolveSeekTarget(0)?.groupId).toBe(BigInt(FIRST_GROUP))
 })
 
-test('a live review whose fetch the relay reset because its range was evicted forgets the group and resumes after it', async () => {
-  // Arrange: the relay resets the fetch of group 105 with INTERNAL_ERROR, and no sound of it is cached
-  const session = new FakeSession(undefined, [], vodObjects([], [105]))
-  session.fetchFailures.set(
-    'video 105-105',
-    new StreamResetError('INTERNAL_ERROR', 'fetch stream reset with INTERNAL_ERROR')
-  )
-  const timeline = vodTimeline()
-  timeline.audio.recordLiveGroup(BigInt(LAST_GROUP))
-  const { host, seeks, failures } = recordingHost(vodTracks(undefined))
-  const review = reviewOf(105, session, timeline, host, groupStore())
+for (const code of ['INTERNAL_ERROR', 'UNKNOWN_OBJECT_STATUS'] as const) {
+  test(`a live review whose fetch the relay reset with ${code} because its range was evicted forgets the group and resumes after it`, async () => {
+    // Arrange: the relay resets the fetch of group 105, and no sound of it is cached
+    const session = new FakeSession(undefined, [], vodObjects([], [105]))
+    session.fetchFailures.set('video 105-105', new StreamResetError(code, `fetch stream reset with ${code}`))
+    const timeline = vodTimeline()
+    timeline.audio.recordLiveGroup(BigInt(LAST_GROUP))
+    const { host, seeks, failures } = recordingHost(vodTracks(undefined))
+    const review = reviewOf(105, session, timeline, host, groupStore())
 
-  // Act
-  review.start()
+    // Act
+    review.start()
 
-  // Assert
-  await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
-  expect(failures).toEqual([])
-})
+    // Assert
+    await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
+    expect(failures).toEqual([])
+  })
+}
 
 for (const [failure, error] of [
   ['a reset other than eviction', new StreamResetError('MALFORMED_TRACK', 'fetch stream reset with MALFORMED_TRACK')],
