@@ -76,11 +76,13 @@ async def test_an_announce_cancelled_as_the_relay_accepted_it_withdraws_the_name
 
     # Act
     await within(cancel_as_it_resumes(announcing))
-    published = await within(anext(events))
-    withdrawn = await within(anext(events))
+    latest = await within(anext(events))
+    if latest.active:
+        latest = await within(anext(events))
 
-    # Assert
-    assert (published.active, withdrawn.active) == (True, False)
+    # Assert: alice ends withdrawn, reported published first only when the watch read that before
+    # the withdrawal reached it
+    assert (latest.namespace, latest.active) == ([*prefix, "alice"], False)
     await publisher.close()
     await watcher.close()
 
