@@ -63,6 +63,10 @@ pub(crate) fn int(value: &Value) -> i64 {
     value["#bigint"].as_str().unwrap().parse().unwrap()
 }
 
+pub(crate) fn uint(value: &Value) -> u64 {
+    u64::try_from(int(value)).unwrap()
+}
+
 pub(crate) fn boolean(value: &Value) -> bool {
     value.as_bool().unwrap()
 }

@@ -20,7 +20,7 @@ use super::{
 };
 use crate::modules::test_support::{
     is_notified,
-    model_traces::{Trace, action, boolean, int, tag, traces, var},
+    model_traces::{Trace, action, boolean, tag, traces, uint, var},
 };
 
 const TIME_UNIT: Duration = MIN_GROUP_DURATION.checked_div(2).unwrap();
@@ -244,10 +244,6 @@ fn model_objects(objects: u64) -> u64 {
         );
         objects
     }
-}
-
-fn uint(value: &Value) -> u64 {
-    u64::try_from(int(value)).unwrap()
 }
 
 fn group(value: &Value) -> ModelGroup {

@@ -14,7 +14,7 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::*;
 use crate::modules::test_support::model_traces::{
-    Trace, action, boolean, int, nondet, set, tag, traces, tuple, var,
+    Trace, action, boolean, int, nondet, set, tag, traces, tuple, uint, var,
 };
 
 /// (Group ID, Object ID)
@@ -124,10 +124,6 @@ fn arrived(before: &BTreeSet<Loc>, after: &BTreeSet<Loc>, group_id: u64) -> BTre
         "the peer delivered {objects:?} for group {group_id}"
     );
     objects
-}
-
-fn uint(value: &Value) -> u64 {
-    u64::try_from(int(value)).unwrap()
 }
 
 fn locs(value: &Value) -> BTreeSet<Loc> {
