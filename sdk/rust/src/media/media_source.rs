@@ -164,6 +164,31 @@ impl MediaSource {
             .ok_or_else(|| anyhow::anyhow!("the media source stopped publishing"))
     }
 
+    /// Resolves once the relay holds a subscription to the `kind` track (the
+    /// video, not its renditions), at once if it does. Unlike
+    /// `demand_change`, a subscription that wants no objects counts. Does not
+    /// resolve on session end; select against `Session::closed()`.
+    pub async fn subscribed(&self, kind: TrackKind) -> anyhow::Result<()> {
+        self.until_subscription(kind, true).await
+    }
+
+    /// Resolves once the relay holds no subscription to the `kind` track, at
+    /// once if it holds none, as before it takes the track's first PUBLISH:
+    /// its frames then reach nobody. After the relay unsubscribes, the
+    /// session publishes the track again only on its next connection. Does
+    /// not resolve on session end; select against `Session::closed()`.
+    pub async fn unsubscribed(&self, kind: TrackKind) -> anyhow::Result<()> {
+        self.until_subscription(kind, false).await
+    }
+
+    async fn until_subscription(&self, kind: TrackKind, subscribed: bool) -> anyhow::Result<()> {
+        let mut receiver = self.with(|source| Ok(source.subscribed(kind)))?.await?;
+        self.end
+            .until(receiver.wait_for(|state| *state == subscribed))
+            .await??;
+        Ok(())
+    }
+
     fn with<R>(
         &self,
         call: impl FnOnce(&mut broadcast::MediaSource) -> Result<R, MediaSourceError>,
@@ -203,12 +228,15 @@ impl Rendition {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bytes::Bytes;
+    use tokio::time::timeout;
 
     use super::*;
     use crate::{
         media::{LocalBroadcast, create_broadcast},
-        test_support::TestRelay,
+        test_support::{TEST_TIMEOUT, TestRelay},
     };
 
     fn vp8_keyframe() -> Bytes {
@@ -256,6 +284,63 @@ mod tests {
 
         // Assert
         assert!(demand.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_video_the_relay_takes_without_wanting_it_is_subscribed() {
+        // Arrange: published on demand, the relay takes the video in Forward State 0
+        let mut relay = TestRelay::spawn("media-source-subscribed");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
+        source.configure_video("vp8").unwrap();
+
+        // Act
+        let before_publish = timeout(TEST_TIMEOUT, source.unsubscribed(TrackKind::Video)).await;
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        let subscribed = timeout(TEST_TIMEOUT, source.subscribed(TrackKind::Video)).await;
+        let unsubscribed = timeout(
+            Duration::from_millis(200),
+            source.unsubscribed(TrackKind::Video),
+        )
+        .await;
+
+        // Assert
+        assert!(before_publish.is_ok_and(|unsubscribed| unsubscribed.is_ok()));
+        assert!(subscribed.is_ok_and(|subscribed| subscribed.is_ok()));
+        assert!(unsubscribed.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_video_the_relay_unsubscribed_from_stays_unsubscribed_while_frames_are_pushed() {
+        // Arrange: the relay takes the video's PUBLISH
+        let mut relay = TestRelay::spawn("media-source-unsubscribed");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            on_demand: false,
+            ..MediaSourceOptions::new("camera")
+        });
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        let published = relay.published("video").await;
+        let taken = timeout(TEST_TIMEOUT, source.subscribed(TrackKind::Video)).await;
+
+        // Act
+        relay.unsubscribe(&published).await;
+        let dropped = timeout(TEST_TIMEOUT, source.unsubscribed(TrackKind::Video)).await;
+        let pushed = source.push_video(vp8_keyframe(), 1_000_000);
+        let taken_again = timeout(
+            Duration::from_millis(200),
+            source.subscribed(TrackKind::Video),
+        )
+        .await;
+
+        // Assert: pushes still succeed while their frames reach nobody
+        assert!(taken.is_ok_and(|taken| taken.is_ok()));
+        assert!(dropped.is_ok_and(|dropped| dropped.is_ok()));
+        assert!(pushed.is_ok());
+        assert!(taken_again.is_err());
     }
 
     #[tokio::test]
