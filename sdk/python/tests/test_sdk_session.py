@@ -223,8 +223,8 @@ async def test_a_refreshed_token_the_relay_refuses_is_refreshed_again_from_the_a
     native = relay.sessions[0]
     handing_over = native.refresh_token
 
-    async def refuse_once(token: str, *, app_id: str) -> None:
-        await handing_over(token, app_id=app_id)
+    async def refuse_once(token: str) -> None:
+        await handing_over(token)
         if token == refused:
             raise RuntimeError("the relay refused the token")
 
@@ -446,7 +446,7 @@ async def test_a_handover_the_relay_does_not_answer_before_the_token_expires_end
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    async def unanswered(token: str, *, app_id: str) -> None:
+    async def unanswered(token: str) -> None:
         await asyncio.Event().wait()
 
     relay.sessions[0].refresh_token = unanswered

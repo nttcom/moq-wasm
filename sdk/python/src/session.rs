@@ -49,15 +49,7 @@ pub fn connect(
     let token = token.map(|token| Arc::new(Mutex::new(token)));
     let scope = log_sink::session_scope(token.as_ref());
     scope.future_into_py(py, async move {
-        let authorization_token = token.clone().map(|current| {
-            if !refreshes_token {
-                return AuthorizationTokenSource::from(current.lock().unwrap().clone());
-            }
-            AuthorizationTokenSource::provider(move || {
-                let token = current.lock().unwrap().clone();
-                async move { Ok(token) }
-            })
-        });
+        let authorization_token = token.clone().map(AuthorizationTokenSource::shared);
         // quinn binds the endpoint's socket through the ambient runtime, which this future runs on.
         let endpoint = Endpoint::<NATIVE>::create_client(&ClientConfig {
             certificate_verification: CertificateVerification::native_roots_or_disabled(
@@ -124,7 +116,7 @@ pub struct Session {
     session: Arc<client::Session>,
     /// The token the session presents when it follows a GOAWAY.
     token: Option<Arc<Mutex<String>>>,
-    /// Whether each connection presents what `refresh_token` last set `token` to.
+    /// Whether `refresh_token` may replace `token`.
     refreshes_token: bool,
     scope: SessionScope,
 }
@@ -386,38 +378,22 @@ impl Session {
         })
     }
 
-    /// Sends `token` to the relay as the session's new authorization token
-    /// (docs/architecture/relay/architecture.md "Token refresh"), and presents
-    /// it on the connections the session opens from now on, even when the
-    /// relay rejects it for this connection. Fails for a session connected
-    /// without a token or without `refreshes_token`, or when the relay rejects
-    /// `token`; the relay then keeps the connection's token until it expires,
-    /// and the session opens its next connection with `token`.
-    #[pyo3(signature = (token, *, app_id))]
-    fn refresh_token<'py>(
-        &self,
-        py: Python<'py>,
-        token: String,
-        app_id: String,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let Some(current) = self.token.clone() else {
+    /// `moqt::Session::refresh_token`. Fails for a session connected without
+    /// a token or without `refreshes_token`.
+    fn refresh_token<'py>(&self, py: Python<'py>, token: String) -> PyResult<Bound<'py, PyAny>> {
+        if self.token.is_none() {
             return Err(PyRuntimeError::new_err(
                 "the session was connected without a token",
             ));
-        };
+        }
         if !self.refreshes_token {
             return Err(PyRuntimeError::new_err(
                 "the session was connected without refreshes_token",
             ));
         }
-        *current.lock().unwrap() = token.clone();
-        let session = self.session.moqt_session().clone();
+        let session = self.session.clone();
         self.scope.future_into_py(py, async move {
-            session
-                .subscriber()
-                .refresh_authorization_token(app_id, &token)
-                .await
-                .map_err(anyhow::Error::from)?;
+            session.refresh_token(token).await?;
             Ok(())
         })
     }

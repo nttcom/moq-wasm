@@ -901,7 +901,7 @@ class Session:
         native session presents the token on its next connection all the same, until a later one
         the relay accepts replaces it."""
         assert self._keeper is not None
-        await self._native.refresh_token(token, app_id=self._keeper.app_id)
+        await self._native.refresh_token(token)
 
     async def _end(self, failure: BaseException | None) -> None:
         """Ends the session once, with `failure` or as closed, and waits until the session's own

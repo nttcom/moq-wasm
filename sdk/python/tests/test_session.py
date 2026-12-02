@@ -289,7 +289,7 @@ async def test_a_refreshed_token_keeps_the_session_working_under_its_app(relay_u
     )
 
     # Act
-    await within(session.refresh_token(temporary_app_token(app_id), app_id=app_id))
+    await within(session.refresh_token(temporary_app_token(app_id)))
 
     # Assert: a request after the refresh is still authorized under the app's root
     await within(session.announce([app_id, "room", "alice"]))
@@ -405,7 +405,7 @@ async def test_a_token_of_another_app_is_refused_as_a_refresh(relay_url, tempora
 
     # Act / Assert
     with pytest.raises(RuntimeError):
-        await within(session.refresh_token(temporary_app_token(temporary_app_id()), app_id=app_id))
+        await within(session.refresh_token(temporary_app_token(temporary_app_id())))
     await session.close()
 
 
@@ -416,7 +416,7 @@ async def test_a_session_connected_without_refreshes_token_cannot_refresh_its_to
 
     # Act / Assert
     with pytest.raises(RuntimeError, match="without refreshes_token"):
-        session.refresh_token(temporary_app_token(app_id), app_id=app_id)
+        session.refresh_token(temporary_app_token(app_id))
     await session.close()
 
 
@@ -427,7 +427,7 @@ async def test_a_session_without_a_token_cannot_refresh_one(relay_url, temporary
 
     # Act / Assert
     with pytest.raises(RuntimeError, match="without a token"):
-        session.refresh_token(temporary_app_token(app_id), app_id=app_id)
+        session.refresh_token(temporary_app_token(app_id))
     await session.close()
 
 
