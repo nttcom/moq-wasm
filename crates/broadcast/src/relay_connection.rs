@@ -159,7 +159,8 @@ pub(crate) struct ConnectedRelay {
     namespace_path: String,
     state: Arc<Mutex<NamespaceState>>,
     /// Held from checking `announced` until the answer, so concurrent
-    /// announces share one PUBLISH_NAMESPACE.
+    /// announces share one PUBLISH_NAMESPACE and `close` withdraws the
+    /// namespace of one still running.
     announcing: Mutex<()>,
     catalog: Arc<CatalogTrack>,
     _catalog_refresh: CatalogRefreshTask,
@@ -269,8 +270,13 @@ impl ConnectedRelay {
             self.ledger.finish(track_name);
         }
         result = result.and(self.catalog.end().await);
-        if self.client.announces(&self.namespace) {
-            result = result.and(self.client.unannounce(&self.namespace).await);
+        {
+            // An announce that passed `ensure_open` before the close counts as
+            // announced only once its PUBLISH_NAMESPACE is written: wait for it.
+            let _announcing = self.announcing.lock().await;
+            if self.client.announces(&self.namespace) {
+                result = result.and(self.client.unannounce(&self.namespace).await);
+            }
         }
         self.stop_answering();
         tracing::info!(track_namespace = %self.namespace_path, "broadcast closed");
