@@ -1,8 +1,5 @@
 import { test } from '@playwright/test'
 
-/// Stands in for `reportError`, a browser global the unit tests' Node may lack,
-/// and returns what `callPage` reports in each test of the calling file,
-/// emptied before each test.
 export function collectReportedErrors(): unknown[] {
   const reported: unknown[] = []
   let original: PropertyDescriptor | undefined

@@ -6,17 +6,10 @@ import { TEXT_PRIORITY } from './trackPriority'
 export type TextTrackHandler = (text: string, groupId: bigint) => void
 
 type TextTrackOptions = {
-  /// Reads the group the largest object is in from its first object too
-  /// (SUBSCRIBE with a joining FETCH, draft-ietf-moq-msf-02 §5).
   currentGroup?: boolean
-  /// Called when the publisher ends the track with PUBLISH_DONE.
   onEnded?: (done: PublishDone) => void
-  /// The Subscriber Priority, `TEXT_PRIORITY` by default.
   priority?: number
-  /// For a track whose every object replaces the one before, so that a late
-  /// object need not be delivered.
   delivery?: Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
-  /// Asks the relay to wait this long for the track's publisher.
   rendezvousTimeoutMs?: number
 }
 
@@ -27,8 +20,6 @@ export class TextTracks {
 
   constructor(private readonly context: TrackContext) {}
 
-  /// Resolves to a function that unsubscribes this subscription only; like
-  /// `unsubscribeAll`, it never rejects.
   async subscribe(
     name: string,
     onText: TextTrackHandler,
@@ -76,8 +67,6 @@ export class TextTracks {
     onEnded?.(done)
   }
 
-  /// Never rejects: a failed UNSUBSCRIBE is logged and the other tracks are
-  /// still unsubscribed.
   async unsubscribeAll(): Promise<void> {
     await this.close(this.subscribed.splice(0))
   }

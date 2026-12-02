@@ -20,12 +20,6 @@ use crate::{ConnectOptions, Session, connect};
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A draft-14 relay for one session. It answers the session's
-/// PUBLISH_NAMESPACE and SUBSCRIBE_NAMESPACE, echoes the session's
-/// namespaces back once it subscribed to namespaces, as a relay does
-/// (draft-14 §6.1), accepts every PUBLISH, serves SUBSCRIBEs from `origin`,
-/// and hands the namespace requests, PUBLISHes, PUBLISH_DONEs and
-/// TRACK_STATUS tokens it receives to `next_request`.
 pub(crate) struct TestRelay {
     url: String,
     session_receiver: Option<oneshot::Receiver<Arc<moqt::Session>>>,
@@ -155,8 +149,6 @@ impl TestRelay {
             .expect("the relay stopped")
     }
 
-    /// Publishes `namespace` to the session, as another publisher behind
-    /// the relay would.
     pub(crate) async fn publish_namespace(&mut self, namespace: &str) {
         let session = self.session().await;
         session
@@ -175,8 +167,6 @@ impl TestRelay {
             .unwrap();
     }
 
-    /// Writes an object of the track the relay serves, in a new group when
-    /// `new_group`.
     pub(crate) async fn write(
         &self,
         namespace: &str,
@@ -202,13 +192,10 @@ impl TestRelay {
             .unwrap();
     }
 
-    /// Sends `PUBLISH_DONE` for the track; a later `write` serves it again.
     pub(crate) async fn end_track(&self, namespace: &str, track_name: &str) {
         self.origin.end_track(namespace, track_name).await.unwrap();
     }
 
-    /// Subscribes to the track the session publishes, as a downstream
-    /// subscriber behind the relay would.
     pub(crate) async fn subscribe(
         &mut self,
         namespace: &str,
@@ -250,8 +237,6 @@ impl TestRelay {
             .unwrap();
     }
 
-    /// Subscribes to the track, runs `write` once the SUBSCRIBE is answered
-    /// and returns the first object's payload.
     pub(crate) async fn next_object_after(
         &mut self,
         namespace: &str,
@@ -307,8 +292,6 @@ pub(crate) fn signed_token(app_id: &str, exp: Option<u64>) -> String {
     sign_token(&claims, "secret").unwrap()
 }
 
-/// A server config with a self-signed certificate under a directory named
-/// after `name`, so tests running in parallel do not share one.
 fn self_signed_server_config(name: &str) -> ServerConfig {
     let dir = std::env::temp_dir().join(format!("moq-wasm-test-{name}-{}", std::process::id()));
     let CertificateFiles {
@@ -324,8 +307,6 @@ fn self_signed_server_config(name: &str) -> ServerConfig {
     }
 }
 
-/// An HTTP server that answers every request with `status` and keeps the
-/// JSON body of each, standing in for the observability server.
 pub(crate) struct FakeTelemetryServer {
     pub(crate) url: String,
     report_receiver: mpsc::UnboundedReceiver<serde_json::Value>,

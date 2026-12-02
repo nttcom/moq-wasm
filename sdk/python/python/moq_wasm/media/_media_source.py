@@ -12,10 +12,7 @@ logger = logging.getLogger("moq_wasm")
 
 T = TypeVar("T")
 
-# The first element of the WebCodecs codec strings `broadcast` publishes as LOC.
 VIDEO_CODECS = {"avc1", "avc3", "hvc1", "hev1", "vp8", "vp09", "av01"}
-# The names `broadcast` gives the tracks of its default source, and its chat track
-# (crates/broadcast/src/broadcast.rs).
 DEFAULT_VIDEO = "video"
 DEFAULT_AUDIO = "audio"
 CHAT = "chat"
@@ -39,8 +36,6 @@ class MediaSource:
         cmaf: bool = False,
         on_demand: bool = True,
     ):
-        # Checked here, so a broadcast with a source the native broadcast would refuse fails before
-        # anything native is built.
         _check_type("video", video, str)
         _check_type("audio", audio, str)
         _check_type("label", label, str)
@@ -58,28 +53,15 @@ class MediaSource:
         self._source: _native.MediaSource | None = None
         self._video_codec: str | None = None
         self._audio_config: tuple[str, int, int, bytes | None] | None = None
-        # The tracks the native media broadcast registered, or may have, for the configurations a
-        # later one replaced, as the CMAF sibling of an AAC audio replaced by Opus.
         self._replaced_track_names: set[str] = set()
         self._renditions: list[Rendition] = []
         self._built = asyncio.Event()
-        # Set once the relay accepted the broadcast's namespace: the pushes reach the native source
-        # only then, as the media of a namespace the relay refuses would be lost.
         self._announced = asyncio.Event()
-        # Ended once the broadcast was left or the session ended, which stop the source, or by
-        # what kept the broadcast from being published or stopped publishing the source.
         self._ended = Ended()
         self._session_ended: asyncio.Future[None] | None = None
-        # The native request of each kind whose answer no caller took yet, as one whose caller was
-        # cancelled: the next caller of the kind takes it, so no answer is lost.
         self._requests: dict[str, asyncio.Future] = {}
-        # The kinds of request a caller awaits: one caller of a kind at a time, so no two take the
-        # same answer.
         self._awaited: set[str] = set()
-        # The native removal of each kind under way, which a later removal of the kind joins.
         self._removing: dict[str, asyncio.Future[None]] = {}
-        # Set by the broadcast the source is added to: claims the tracks of a rendition, raising
-        # RuntimeError while another track has the name of one of them.
         self._claim_tracks: Callable[[list[str]], None] | None = None
 
     @property
@@ -167,22 +149,16 @@ class MediaSource:
         )
 
     def _publish(self, call: Callable[[_native.MediaSource], bool | None], *, push: bool = False) -> bool:
-        """`call` on the native source once it is built, and for a `push` once the broadcast was
-        published; returns whether the native source took it. Raises RuntimeError once publishing
-        the source failed; a failure of `call` in a live session is that failure."""
         self._raise_if_failed()
         if (source := self._source) is None or (push and not self._announced.is_set()):
             return False
         try:
             return _call_native(lambda: call(source), self._session_ended)
         except RuntimeError as failure:
-            # Ends the waiting requests with the failure.
             self._detach(failure, failure=True)
             raise
 
     def _drops_pushes(self) -> bool:
-        """Whether a push is dropped without raising: before the broadcast is published, and after
-        it was left or once the session ended, unless publishing the source failed."""
         if self._ended.failed:
             return False
         session_ended = self._session_ended is not None and self._session_ended.done()
@@ -207,7 +183,6 @@ class MediaSource:
             removing = self._removing.get(kind)
             if removing is None or removing.done():
                 removing = self._removing[kind] = asyncio.ensure_future(self._source.remove_track(kind))
-                # Its failure goes to the callers, and to nobody once they were all cancelled.
                 removing.add_done_callback(retrieve)
             await asyncio.shield(removing)
         elif kind == "video":
@@ -236,8 +211,6 @@ class MediaSource:
         return await self._while_publishing("demand_change", lambda source: source.demand_change())
 
     async def _while_publishing(self, kind: str, request: Callable[[_native.MediaSource], Awaitable[T]]) -> T:
-        """`request` on the native source once it is built, ended by the source stopping. A request
-        of `kind` a cancelled caller left is awaited instead of a new one."""
         if kind in self._awaited:
             raise RuntimeError(f"{kind} is already awaited")
         self._awaited.add(kind)
@@ -260,7 +233,6 @@ class MediaSource:
         if answered is None:
             answered = self._requests[kind] = asyncio.ensure_future(request(self._source))
         await self._ended.until(answered)
-        # Stopping the source cancels the native request, so a cancelled one means it stopped.
         if not answered.done() or answered.cancelled():
             raise self._stopped_error()
         if self._requests.get(kind) is answered:
@@ -268,28 +240,15 @@ class MediaSource:
         return answered.result()
 
     def _track_names(self) -> list[str]:
-        """The tracks the media broadcast publishes for the source, its renditions aside."""
         return [*self._with_cmaf(self.video), *self._with_cmaf(self.audio), f"{self.video}_timeline"]
 
     def _implied_track_names(self) -> list[str]:
-        """The tracks the media broadcast lists in its catalog next to the source's own, ending
-        them once it no longer does (`build_catalog` in crates/broadcast/src/broadcast.rs): the chat
-        while it lists the default video or audio, and an audio placeholder, which an audio of that
-        name takes the place of, while it lists the default video."""
         implied = [CHAT] if self.video == DEFAULT_VIDEO or self.audio == DEFAULT_AUDIO else []
         if self.video == DEFAULT_VIDEO and self.audio != DEFAULT_AUDIO:
             implied.append(DEFAULT_AUDIO)
         return implied
 
     def _registered_track_names(self) -> list[str]:
-        """The tracks the native media broadcast registered for the source, or may have: those its
-        catalog listed for a configuration that reached the native source, which it registers as
-        the catalog goes out or a subscriber takes one (`CatalogTrack::send` and `serve_subscribe`
-        under crates/broadcast/src/relay_connection): a configured video's or rendition's track and
-        CMAF sibling, a configured audio's track and an AAC one's CMAF sibling, the media timeline,
-        and the chat and the audio placeholder the default video lists, or the chat the default
-        audio does, for the configuration it has and each one it replaced since it was built. A
-        track named but never configured, as the video of an audio-only source, is not one."""
         if not self._built.is_set():
             return []
         listed = list(self._replaced_track_names)
@@ -310,7 +269,6 @@ class MediaSource:
         return listed
 
     def _with_cmaf(self, track: str) -> list[str]:
-        """`track`, and its CMAF sibling when the source publishes them."""
         return [track, f"{track}_cmaf"] if self._cmaf else [track]
 
     def _build(self, broadcast: _native.MediaBroadcast, session_ended: asyncio.Future[None]) -> None:
@@ -340,27 +298,18 @@ class MediaSource:
     def _detach(
         self, error: Exception | None = None, *, failure: bool = False, raised: Callable[[], None] | None = None
     ) -> None:
-        """Stops the source, which ends it with `error`, what kept its broadcast from being
-        published or stopped publishing the source, unless it ended before; with `failure`, its
-        pushes, configurations and renditions raise it too. `raised` is called each time it is
-        raised."""
         self._end(error or RuntimeError("the media source stopped publishing"), failure=failure, raised=raised)
         self._source = None
         for rendition in self._renditions:
             rendition._rendition = None
 
     def _stop_with_session(self, _: BaseException) -> None:
-        """The session ended: the requests raise that the source stopped, and the pushes reach the
-        native source, which drops them."""
         self._end(RuntimeError("the media source stopped publishing"), failure=False)
 
     def _end(self, error: BaseException, *, failure: bool, raised: Callable[[], None] | None = None) -> None:
-        # A source that stopped before, as when the session ended, stays stopped, and so do its
-        # renditions.
         if self._ended.end(error, failure=failure, raised=raised) and failure:
             for rendition in self._renditions:
                 rendition._ended.end(error, raised=raised)
-        # Cancelling a native request drops its wait, so it takes no later notification.
         for answered in self._requests.values():
             answered.cancel()
         self._requests.clear()
@@ -377,10 +326,8 @@ class Rendition:
         self._options = options
         self._rendition: _native.Rendition | None = None
         self._session_ended: asyncio.Future[None] | None = None
-        # Its source's: set once the relay accepted the broadcast's namespace.
         self._announced: asyncio.Event | None = None
         self._video_codec: str | None = None
-        # Ended by a failure to publish the rendition or its source.
         self._ended = Ended()
 
     @property
@@ -404,9 +351,6 @@ class Rendition:
         return self._publish(lambda rendition: rendition.push_video(data, timestamp_micros), push=True)
 
     def _publish(self, call: Callable[[_native.Rendition], bool | None], *, push: bool = False) -> bool:
-        """`call` on the native rendition once it is built, and for a `push` once the broadcast was
-        published; returns whether the native rendition took it. Raises RuntimeError once
-        publishing it failed; a failure of `call` in a live session is that failure."""
         if self._ended.failed:
             raise RuntimeError(f"rendition {self.name} stopped publishing") from self._ended.error()
         if (rendition := self._rendition) is None:
@@ -431,16 +375,12 @@ class Rendition:
 
 
 def _check_optional_unsigned(what: str, value: int | None, bits: int) -> None:
-    """As `_check_unsigned`, for an option the native source takes as absent when it is None."""
     if value is not None:
         _check_unsigned(what, value, bits)
 
 
 def _check_unsigned(what: str, value: int, bits: int) -> None:
-    """The native source takes `value` as an unsigned integer of `bits` bits: raises TypeError for
-    what is no integer, as a float or None, and ValueError for one out of range."""
     try:
-        # What the native source does to take it.
         number = operator.index(value)
     except TypeError:
         raise TypeError(f"{what} must be an integer: {value!r}") from None
@@ -449,7 +389,6 @@ def _check_unsigned(what: str, value: int, bits: int) -> None:
 
 
 def _check_type(what: str, value: object, kind: type) -> None:
-    """The native source takes `value` only as a `kind`."""
     if not isinstance(value, kind):
         raise TypeError(f"{what} must be a {kind.__name__}: {value!r}")
 
@@ -460,12 +399,6 @@ def _check_video_codec(codec: str) -> None:
 
 
 def _call_native(call: Callable[[], bool | None], session_ended: asyncio.Future[None] | None) -> bool:
-    """`call()`, a push or a configuration; returns whether the native source took it, which a
-    call returning False, as a push its full queue dropped, did not. Once the session ended, it is
-    dropped before it reaches the native source, which may still queue it with nothing left to
-    send it. Its arguments are checked before, so the native source refuses it only once its
-    publishing stopped: one refused as the session ended is dropped, and the error that stopped
-    publishing in a live session is raised."""
     if session_ended is not None and session_ended.done():
         return False
     try:

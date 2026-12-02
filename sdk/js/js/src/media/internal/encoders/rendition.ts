@@ -29,7 +29,6 @@ export type RenditionSize =
       height?: never
     }
 
-/// Throws a `RangeError` for a `scaleResolutionDownBy` below 1 or not finite.
 export function checkRenditions(renditions: Rendition[] = []): void {
   for (const { name, scaleResolutionDownBy } of renditions) {
     if (

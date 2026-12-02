@@ -21,34 +21,23 @@ DEFAULT_DELIVERY_TIMEOUT_SECONDS = 2.0
 
 
 class _Owned:
-    """What an iteration owns on the relay, kept apart from it so that its finalizer holds nothing
-    else: the SUBSCRIBE in flight, kept across a cancelled read for the next read to take its
-    answer, and the subscription it took."""
-
     def __init__(self, session: Session, subscription: Subscription | None = None):
-        # The session's loop, which runs the abandonment of an iteration collected on another
-        # thread.
         self._loop = session._done.get_loop()
         self.subscribing: asyncio.Future[Subscription] | None = None
         self.subscription = subscription
 
     def subscribe(self, request: Callable[[], Awaitable[Subscription]]) -> asyncio.Future[Subscription]:
-        """The SUBSCRIBE in flight, `request()` started unless one is."""
         if self.subscribing is None:
             self.subscribing = asyncio.ensure_future(request())
-            # Its failure goes to the read, and to nobody once the iteration was dropped.
             self.subscribing.add_done_callback(retrieve)
         return self.subscribing
 
     def take(self) -> Subscription:
-        """The answer of the SUBSCRIBE in flight, which is done; raises its failure."""
         assert self.subscribing is not None and self.subscribing.done(), "the SUBSCRIBE was answered"
         subscribing, self.subscribing = self.subscribing, None
         return subscribing.result()
 
     async def release(self) -> None:
-        """Cancels the SUBSCRIBE in flight, which waits for the UNSUBSCRIBE of a track the relay
-        accepted, and unsubscribes from the subscription."""
         subscribing, self.subscribing = self.subscribing, None
         if subscribing is not None:
             subscribing.cancel()
@@ -59,12 +48,9 @@ class _Owned:
             await _unsubscribe(self.subscription)
 
     def abandon(self) -> None:
-        """`release()` without waiting, for an iteration nobody can read any more, on the loop's
-        thread: the collection may run in another one."""
         try:
             self._loop.call_soon_threadsafe(self._abandon)
         except RuntimeError:
-            # Collected after its event loop closed, as at exit: nothing runs any more.
             pass
 
     def _abandon(self) -> None:
@@ -80,9 +66,6 @@ class _Owned:
 async def _subscribe(
     session: Session, subscribe: Callable[[list[str], str], Awaitable[Subscription]], namespace: list[str], name: str
 ) -> Subscription:
-    """`subscribe(namespace, name)`. Cancelled, as by closing the iteration it runs for, it raises
-    once the relay answered the SUBSCRIBE and what it accepted was unsubscribed, so the close does
-    not end before that UNSUBSCRIBE."""
     try:
         return await subscribe(namespace, name)
     except asyncio.CancelledError:
@@ -91,9 +74,6 @@ async def _subscribe(
 
 
 class _Objects(Following[Object]):
-    """The objects of one subscription, which it owns, until the subscription ends, as by a stream
-    failure, which is logged. Closing or dropping it unsubscribes."""
-
     def __init__(self, subscription: Subscription, name: str, namespace: list[str], end_of_group: bool):
         super().__init__(f"track {name}")
         self._subscription = subscription
@@ -118,10 +98,6 @@ class _Objects(Following[Object]):
 
 
 class _Subscriptions(Following[Following[Object]]):
-    """What `RemoteBroadcast.subscriptions` returns. Each subscription it yields is the reader's
-    from then on, as one the reader keeps past this one being dropped is: taking the next one
-    or closing this closes the one yielded before."""
-
     def __init__(
         self,
         session: Session,
@@ -145,10 +121,8 @@ class _Subscriptions(Following[Following[Object]]):
             delivery_timeout=delivery_timeout,
         )
         self._owned = _Owned(session)
-        # The subscription the relay accepted, until it is yielded; yielded, until the next read.
         self._accepted: _Objects | None = None
         self._yielded: _Objects | None = None
-        # When the next SUBSCRIBE goes out, after the track ended or its SUBSCRIBE failed.
         self._resubscribe_at: float | None = None
         weakref.finalize(self, self._owned.abandon)
 
@@ -156,7 +130,6 @@ class _Subscriptions(Following[Following[Object]]):
         loop = asyncio.get_running_loop()
         while self._accepted is None:
             if self._yielded is not None:
-                # Its close goes on when the read is cancelled, for the next read to wait for.
                 closing = self._yielded._start_closing()
                 await asyncio.wait([closing])
                 self._yielded = None
@@ -176,10 +149,6 @@ class _Subscriptions(Following[Following[Object]]):
                 self._resubscribe_at = loop.time() + RESUBSCRIBE_DELAY_SECONDS
                 continue
             self._accepted = _Objects(subscription, self._name, self._namespace, self._end_of_group)
-            # What it raises is the caller's own: it ends the iteration, whose close unsubscribes
-            # the subscription, before the read raises it; a read cancelled during that close, as
-            # by a timeout, leaves the close and the error to the next read. The read cancelled
-            # while it runs leaves the subscription to the next read, which does not await it again.
             if self._on_subscribed is not None:
                 await self._on_subscribed()
         self._yielded, self._accepted = self._accepted, None
@@ -195,9 +164,6 @@ class _Subscriptions(Following[Following[Object]]):
 
 
 class _Follow(Following[Object]):
-    """What `RemoteBroadcast.follow` returns: the objects of each subscription `subscriptions`
-    yields, one after the other."""
-
     def __init__(self, subscriptions: _Subscriptions, name: str):
         super().__init__(f"track {name}")
         self._subscriptions = subscriptions
@@ -208,7 +174,6 @@ class _Follow(Following[Object]):
             if self._objects is None:
                 self._objects = await anext(self._subscriptions)
                 if self._closing.started:
-                    # Closed by the `on_subscribed` callback.
                     raise StopAsyncIteration
             try:
                 return await anext(self._objects)
@@ -220,21 +185,14 @@ class _Follow(Following[Object]):
 
 
 class _EventRecords(Following[EventRecord]):
-    """What `RemoteBroadcast.event_timeline` returns: the records of the objects of each
-    subscription `subscriptions` yields, skipping those a later subscription's joining FETCH brings
-    again."""
-
     def __init__(self, subscriptions: _Subscriptions, name: str, namespace: list[str]):
         super().__init__(f"the event timeline {name}")
         self._subscriptions = subscriptions
         self._name = name
         self._namespace = namespace
         self._objects: Following[Object] | None = None
-        # The location of the newest object read, and that of the newest one read before the
-        # current subscription, whose joining FETCH brings it and those before it again.
         self._read_up_to: tuple[int, int] | None = None
         self._resumed_after: tuple[int, int] | None = None
-        # The records of an object read, not yielded yet.
         self._records: deque[EventRecord] = deque()
 
     async def _next(self) -> EventRecord:
@@ -271,8 +229,6 @@ def _decode_records(payload: bytes, name: str, namespace: list[str]) -> list[Eve
 
 
 class _Catalogs(Following[Catalog]):
-    """What `RemoteBroadcast.catalogs` returns."""
-
     def __init__(self, broadcast: "RemoteBroadcast"):
         super().__init__("the catalogs")
         self._broadcast = broadcast
@@ -398,8 +354,6 @@ class RemoteBroadcast:
 
 
 async def _unsubscribe(subscription: Subscription) -> None:
-    """Waits until the UNSUBSCRIBE was sent, even when the caller is cancelled meanwhile, as a
-    replaced track's reader is; then raises the caller's cancellation."""
     closing = subscription.close()
     try:
         await wait_through_cancellation([closing])
@@ -438,10 +392,7 @@ async def follow_watch(
     filter: Callable[[list[str]], bool] | None = None,
     empty_timeout: float | None = None,
 ) -> None:
-    """`watch_broadcasts` on a watch the caller already has, so it knows the relay accepted the
-    SUBSCRIBE_NAMESPACE before the broadcasts are followed. Closes the watch at the end."""
     running: dict[tuple[str, ...], asyncio.Task] = {}
-    # The handlers of withdrawn namespaces that are still finishing.
     leaving: dict[tuple[str, ...], asyncio.Task] = {}
     loop = asyncio.get_running_loop()
     empty_until = None if empty_timeout is None else loop.time() + empty_timeout
@@ -463,7 +414,6 @@ async def follow_watch(
                 if previous is not None:
                     previous.cancel()
                 else:
-                    # Already cancelled; cancelling it again would cut its teardown short.
                     previous = leaving.pop(key, None)
                 broadcast = RemoteBroadcast(session, event.namespace)
                 running[key] = asyncio.create_task(_run(handler, broadcast, previous))
@@ -471,8 +421,6 @@ async def follow_watch(
                 # until the next event, they would outlive it.
                 previous = None
             else:
-                # A withdrawal retires the handler its publication started, whether or not `filter`
-                # would still accept the namespace.
                 previous = running.pop(key, None)
                 if previous is None:
                     continue
@@ -487,8 +435,6 @@ async def follow_watch(
         for task in running.values():
             task.cancel()
         try:
-            # A handler waiting for the one before it finishes after it, so that one is waited for
-            # too.
             await wait_through_cancellation([*running.values(), *leaving.values()])
         finally:
             await watch.close()
@@ -504,10 +450,6 @@ async def _run(
     broadcast: RemoteBroadcast,
     previous: asyncio.Task | None,
 ) -> None:
-    """Runs `handler` once the handler of the namespace's previous publication finished, so that
-    one's teardown comes before this one starts. Cancelled before that, it ends without running
-    `handler`, but only once the previous handler finished, whose teardown its cancellation does not
-    interrupt."""
     if previous is not None:
         await wait_through_cancellation([previous])
         # Its traceback keeps its handler's locals, and the handler it waited for in turn.

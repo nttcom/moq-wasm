@@ -18,8 +18,6 @@ let encoderConfig: AudioEncoderConfig = {
 }
 const captureTimestamps = new CaptureTimestamps()
 const samplePosition = new EncoderSamplePosition()
-/// An output frame spans several inputs, whose timestamps it does not keep, so
-/// it carries the loudest level measured since the previous output.
 let pendingAudioLevel: AudioLevel | undefined
 
 function sendAudioChunkMessage(chunk: EncodedAudioChunk, metadata: EncodedAudioChunkMetadata | undefined) {
@@ -80,7 +78,6 @@ function configure(encoder: AudioEncoder): void {
   samplePosition.reset()
 }
 
-/// An encoder error closes the encoder, so replace a closed one to keep the track sending.
 async function encoderFor(audio: AudioData): Promise<AudioEncoder | undefined> {
   const inputConfig = encoderConfigForInput(encoderConfig, audio)
   if (inputConfig !== encoderConfig) {

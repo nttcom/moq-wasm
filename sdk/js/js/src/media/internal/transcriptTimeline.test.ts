@@ -144,7 +144,6 @@ test('an empty opening object opens its group with no records', () => {
 
 type Delivery = { groupId: bigint; objectId: bigint; records: (typeof ALICE)[] }
 
-/// Every order of `items`, each delivery of an object counted once.
 function* orders<T>(items: T[]): Generator<T[]> {
   if (items.length === 0) {
     yield []
@@ -163,8 +162,6 @@ function* orders<T>(items: T[]): Generator<T[]> {
   }
 }
 
-/// The delivered objects of the newest group whose object 0 was delivered, in
-/// object-id order, each with the `live` of its first delivery.
 function model(delivered: Map<Delivery, boolean>): TranscriptRecord[] {
   const opened = [...delivered.keys()].filter(({ objectId }) => objectId === 0n).map(({ groupId }) => groupId)
   if (opened.length === 0) {

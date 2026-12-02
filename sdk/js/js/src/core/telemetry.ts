@@ -3,7 +3,6 @@ import type { AudioPublishStats } from '../media/internal/encoders/publishStats'
 import type { LogRecord, SpanRecord } from './init'
 import { type LogSession, sessionToken } from './log'
 
-/// The observability server takes at most this many logs, stats, publisher stats and spans each per report.
 const MAX_RECORDS = 100
 const FLUSH_INTERVAL_MS = 10_000
 
@@ -35,19 +34,15 @@ export interface TelemetryStatsSample {
 
 type Fields = LogRecord['fields']
 
-/// A player's stats with the session it plays from, whose token the report carries.
 export type PlayerStatsSample = TelemetryStatsSample & { session: LogSession }
 
 const players = new Set<() => PlayerStatsSample | undefined>()
 
-/// Adds `sample` to the stats `ClientTelemetry` sends, until the returned function is called.
-/// `sample` returns `undefined` while there is nothing to send.
 export function registerPlayerStats(sample: () => PlayerStatsSample | undefined): () => void {
   players.add(sample)
   return () => players.delete(sample)
 }
 
-/// `mediaSource` is the source's name.
 export type PublisherStatsSample = {
   session: LogSession
   trackNamespace: string
@@ -57,7 +52,6 @@ export type PublisherStatsSample = {
 
 const publishers = new Set<() => PublisherStatsSample | undefined>()
 
-/// `registerPlayerStats` for a published source.
 export function registerPublisherStats(sample: () => PublisherStatsSample | undefined): () => void {
   publishers.add(sample)
   return () => publishers.delete(sample)
@@ -71,12 +65,8 @@ type Batch = {
   publisherStats: Timed<Omit<PublisherStatsSample, 'session'>>[]
   spans: SpanRecord[]
 }
-/// Resolves to the response's HTTP status, or `undefined` when there is none to read.
 type Send = (url: string, body: string, beacon: boolean) => Promise<number | undefined>
 
-/// Queues the SDK's logs and spans per session token, with the page's player stats, and posts
-/// them to the observability server's `/api/client-telemetry`, which verifies the token and
-/// forwards them to the collector.
 export class ClientTelemetry {
   readonly clientId = crypto.randomUUID()
   private batches = new Map<string | undefined, Batch>()
@@ -95,7 +85,6 @@ export class ClientTelemetry {
     keepNewest(this.batch(token).spans, this.redacted(record))
   }
 
-  /// Sends one report per token. `beacon` sends with `navigator.sendBeacon`, which outlives the page.
   flush(beacon = false): void {
     const timeMs = Date.now()
     if (this.options.playerStats ?? true) {
@@ -176,7 +165,6 @@ async function sendReport(url: string, body: string, beacon: boolean): Promise<n
     })
     return response.status
   } catch {
-    // Telemetry is best effort: a page whose observability server is down keeps working.
     return undefined
   }
 }

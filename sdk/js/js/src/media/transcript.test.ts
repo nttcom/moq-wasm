@@ -10,8 +10,6 @@ const reported = collectReportedErrors()
 
 const record = (t: number, speaker: string, text: string) => JSON.stringify([{ T: t, data: { speaker, text } }])
 
-/// Lets the reader of a subscription take what was delivered.
-
 test('the transcript of the transcriber is read from the current group', async () => {
   // Arrange
   const fake = new FakeTextTrackSession()

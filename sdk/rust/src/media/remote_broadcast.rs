@@ -147,8 +147,6 @@ impl FollowedTrack {
 pub struct RemoteEventTimeline {
     resubscriber: Resubscriber,
     records: VecDeque<Value>,
-    /// The group and object id of the last object read, so a resubscription
-    /// does not yield the records already read.
     last: Option<(u64, u64)>,
 }
 
@@ -184,7 +182,6 @@ enum TrackStart {
     CurrentGroup(EventTimelineOptions),
 }
 
-/// One track's subscription, made again a second after it ends or fails.
 struct Resubscriber {
     client: Arc<client::Session>,
     namespace: Vec<String>,
@@ -257,7 +254,6 @@ impl Resubscriber {
     }
 }
 
-/// UNSUBSCRIBEs on a spawned task when dropped.
 struct ClosingSubscription(Option<Subscription>);
 
 impl Drop for ClosingSubscription {

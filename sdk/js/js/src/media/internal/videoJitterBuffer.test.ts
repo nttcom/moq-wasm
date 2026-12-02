@@ -1,12 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { VideoJitterBuffer, type VideoJitterBufferEntry } from './videoJitterBuffer'
 
-/// The buffer's `MAX_ENTRIES`.
 const CAPACITY = 9_000
 
 type Id = [groupId: number, objectId: number]
 
-/// `receivedAtMs` numbers the entries in the order they are pushed.
 function entry([groupId, objectId]: Id, receivedAtMs: number): VideoJitterBufferEntry {
   return {
     groupId: BigInt(groupId),

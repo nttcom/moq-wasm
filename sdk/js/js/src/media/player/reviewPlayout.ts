@@ -7,11 +7,6 @@ import type { ReviewFrame } from './rewind'
 
 const WAIT_POLL_MS = 200
 
-/// Presents a review on a `ReviewClock`. The fetched media is decoded ahead
-/// of time and presented when the clock says it is due. The sound plays
-/// through the clock's AudioContext and reports its drift to the clock. A
-/// review started on a paused clock shows the frame at its position and holds
-/// there.
 export class ReviewPlayout implements ClockFollower {
   private readonly audio = new AudioPlayout(
     (driftMs) => this.clock.drift(this, driftMs),
@@ -24,25 +19,19 @@ export class ReviewPlayout implements ClockFollower {
   /// decoded from.
   private readonly pendingCaptureMicros: number[] = []
   private shownFromMicros = 0
-  /// The sound waits while the clock is held, so it is scheduled from where
-  /// the clock starts.
   private heldAudio: { chunks: ReviewFrame[]; config: AudioDecoderConfig }[] = []
 
-  /// `clock` is the one the playout plays on until `start` gives another.
   constructor(
     show: (frame: VideoFrame) => void,
     private readonly onError: (message: string) => void,
     private clock: ReviewClock
   ) {
-    // While the clock is held, the first frame from the position on is shown
-    // at once, as on a paused clock, and releases it.
     this.video = new VideoPlayout((frame) => {
       show(frame)
       this.releaseClock()
     })
   }
 
-  /// The caller anchors `clock` before the call.
   start(clock: ReviewClock, shownFromMicros: number): void {
     this.stop()
     this.clock = clock
@@ -67,12 +56,10 @@ export class ReviewPlayout implements ClockFollower {
     this.clock.unfollow(this)
   }
 
-  /// Called once the frame at the position is shown, or once no window follows.
   releaseClock(): void {
     this.clock.release(this)
   }
 
-  /// The frames after the one at the position and the held sound start now.
   followStart(shiftedMs: number): void {
     if (!this.clock.paused) {
       this.video.shift(shiftedMs)
@@ -92,8 +79,6 @@ export class ReviewPlayout implements ClockFollower {
     this.audio.setPaused(paused)
   }
 
-  /// Frames before the position are decoded for the ones after them and
-  /// closed unseen.
   presentVideo(frame: VideoFrame): void {
     if (frame.timestamp < this.shownFromMicros) {
       frame.close()
@@ -148,9 +133,6 @@ export class ReviewPlayout implements ClockFollower {
     this.audio.setVolume(volume)
   }
 
-  /// Resolves once the sample captured at `captureMicros` is due, pausing
-  /// with playback; `isCurrent` lets a superseded review stop waiting.
-  /// `onWait` is given the clock's position each time the wait polls.
   async waitUntilDue(
     captureMicros: number,
     isCurrent: () => boolean,
@@ -169,15 +151,10 @@ export class ReviewPlayout implements ClockFollower {
     }
   }
 
-  /// How far the picture on screen is ahead of the sound.
   syncOffsetMs(): number | undefined {
     return syncOffsetMs(this.video, this.audio)
   }
 
-  /// Sound that is due already starts at once and moves the clock by how late
-  /// it is. When another review's sound moves the clock, as when this review
-  /// joins a playing `PlaybackGroup`, late sound is dropped instead: it would
-  /// be heard late and over what follows it.
   private playDecoded(audioData: AudioData, captureMicros: number | undefined): void {
     if (
       captureMicros === undefined ||

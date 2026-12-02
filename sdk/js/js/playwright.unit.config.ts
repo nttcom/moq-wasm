@@ -3,7 +3,6 @@ import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@playwright/test'
 
-// Emulates Vite's `?raw` import for the unit tests, which run in Node without Vite.
 registerHooks({
   load(url, context, nextLoad) {
     if (!url.endsWith('?raw')) {

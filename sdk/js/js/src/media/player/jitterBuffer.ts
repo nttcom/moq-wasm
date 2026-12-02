@@ -14,13 +14,6 @@ export type BufferPolicy = { minimumMs: number; maximumMs: number; arrivalQuanti
 
 type Arrival = { atMs: number; delayMs: number; kind: MediaKind }
 
-/// Sizes the live playout buffer. The delay from capture to arrival of every
-/// sample of the last `WINDOW_MS` is kept; each delay carries the offset
-/// between the capture clock and the local one, which only the differences
-/// between them cancel. The buffer covers the spread between the fastest of
-/// them and the policy's quantile of them plus the time a sample takes from
-/// being handed over to being heard, and the policy clamps that sum; equal
-/// bounds fix it.
 export class JitterBuffer {
   private readonly arrivals: Arrival[] = []
   private observingSinceMs: number | undefined
@@ -39,8 +32,6 @@ export class JitterBuffer {
     }
   }
 
-  /// Until a whole window has been observed, a spread that looks small may
-  /// only mean the slowest arrivals have not come yet.
   get settled(): boolean {
     const newest = this.arrivals.at(-1)
     if (newest === undefined || this.observingSinceMs === undefined) {
@@ -62,9 +53,6 @@ export class JitterBuffer {
     return delaysMs.length === 0 ? undefined : delaysMs[Math.floor(delaysMs.length / 2)]
   }
 
-  /// Playback opens before any spread has been observed, so the caller
-  /// passes a stand-in for it then. `outputFloorMs` is the least buffer the
-  /// audio output plays without running out; it overrides a smaller maximum.
   targetMs(outputLatencyMs: number, outputFloorMs: number, spreadMs = this.spreadMs() ?? 0): number {
     const maximumMs = Math.max(this.policy.maximumMs, outputFloorMs)
     return Math.max(this.policy.minimumMs, Math.min(maximumMs, spreadMs + outputLatencyMs))

@@ -7,8 +7,6 @@ from tests.failing_logging import failing_handler
 
 
 class Sent:
-    """Answers each report with `status` and keeps it, parsed and as the bytes sent."""
-
     def __init__(self, status: int = 202):
         self.status = status
         self.reports: list[tuple[str, dict]] = []
@@ -153,7 +151,6 @@ def test_a_flush_without_records_sends_nothing():
 
 
 def url_failing_once() -> Callable[[], str]:
-    """A `url` callable that raises at its first call and returns the server's origin after."""
     answers: list[Exception | str] = [RuntimeError("config service down"), "http://observability"]
 
     def url() -> str:
@@ -166,9 +163,6 @@ def url_failing_once() -> Callable[[], str]:
 
 
 class Ticks:
-    """Stands in for `run`'s stop event: each wait runs the next action, and the wait that runs the
-    last one stops the loop."""
-
     def __init__(self, *actions: Callable[[], None]):
         self.actions = list(actions)
 
@@ -223,8 +217,6 @@ def test_a_field_json_cannot_hold_is_sent_as_its_string():
 
 
 def strict_json(body: bytes) -> dict:
-    """Parses `body` refusing NaN and infinity, as the observability server does."""
-
     def refuse(constant: str):
         raise ValueError(f"{constant} is not JSON")
 

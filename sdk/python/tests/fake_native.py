@@ -1,5 +1,3 @@
-"""Stand-ins for `moq_wasm._native`, so the SDK's session logic is tested without a relay."""
-
 import asyncio
 import base64
 import json
@@ -14,8 +12,6 @@ STAY_OPEN = object()
 
 
 def unsigned_token(app_id: str, expires_at: float | None) -> str:
-    """A JWT carrying `appId` and `exp`; the SDK reads its claims without verifying it."""
-
     def encode(part: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode()
 
@@ -24,8 +20,6 @@ def unsigned_token(app_id: str, expires_at: float | None) -> str:
 
 
 def native_future(awaitable) -> asyncio.Future:
-    """`awaitable` as a native request returns it: a future, which is done as soon as it is
-    cancelled, unlike a task."""
     future = asyncio.get_running_loop().create_future()
     task = asyncio.ensure_future(awaitable)
 
@@ -45,10 +39,6 @@ def native_future(awaitable) -> asyncio.Future:
 
 
 class FakeWriter:
-    """`next_subscriber` resolves with each value put in `subscribers`, in turn; a write raises
-    `failure` once it is set, and while `send_gate` is set and not released, a write that took its
-    payload waits to finish sending it."""
-
     def __init__(self):
         self.objects: list[tuple[bytes, bool]] = []
         self.subscribers: asyncio.Queue[bool] = asyncio.Queue()
@@ -69,13 +59,6 @@ class FakeWriter:
 
 
 class FakeSubscription:
-    """Yields `payloads` as objects of group 0, or of the group a `(group_id, payload)` pair names,
-    or with the location a `(group_id, object_id, payload)` triple names, or a `SimpleNamespace`
-    object as it is, then ends as a track its publisher ended; with `STAY_OPEN` last, waits for
-    more instead, as a live track does. An `asyncio.Event` among them holds the objects after it
-    back until it is set. `largest` is the Largest Location its SUBSCRIBE_OK reported: that of the
-    last of the first `replayed` objects, as of a joining FETCH, or None without any."""
-
     def __init__(self, payloads: list, unsubscribe_gate: asyncio.Event | None = None, *, replayed: int = 0):
         self._unsubscribe_gate = unsubscribe_gate
         self.largest = _last_location(payloads[:replayed])
@@ -83,7 +66,6 @@ class FakeSubscription:
         payloads = payloads[:-1] if self._stay_open else payloads
         self._items = iter(payloads)
         self._next_object_id = 0
-        # Set once UNSUBSCRIBE is sent, and `closed` once the relay answered it.
         self.unsubscribing = False
         self.closed = False
 
@@ -94,7 +76,6 @@ class FakeSubscription:
         return _FakeObjectsWithEndOfGroup(self)
 
     async def __anext__(self):
-        """Skips status objects, as the native subscription does."""
         while (item := await self._next_item()).status is not None:
             pass
         return item
@@ -144,7 +125,6 @@ class _FakeObjectsWithEndOfGroup:
 
 
 def _last_location(items: list) -> Location | None:
-    """The location `FakeSubscription` gives the last object among `items`."""
     location = None
     next_object_id = 0
     for item in items:
@@ -159,8 +139,6 @@ def _last_location(items: list) -> Location | None:
 
 
 class FakeRendition:
-    """Its pushes raise `failure` once it is set, as a native rendition whose publishing stopped."""
-
     def __init__(self, name: str):
         self.name = name
         self.calls: list[tuple] = []
@@ -177,9 +155,6 @@ class FakeRendition:
 
 
 class FakeMediaSource:
-    """Its pushes and `configure_audio` raise `failure` once it is set, as a native source whose
-    publishing stopped."""
-
     def __init__(self, video: str, audio: str):
         self.video = video
         self.audio = audio
@@ -230,8 +205,6 @@ class FakeMediaSource:
         return native_future(self.demands.get())
 
     def remove_track(self, kind: str) -> asyncio.Future:
-        """While `remove_gate` is set and not released, the track's removal waits before the
-        renditions' removals, which a cancelled future drops, as the native one does."""
         return native_future(self._remove_track(kind))
 
     async def _remove_track(self, kind: str) -> None:
@@ -266,8 +239,6 @@ class FakeMediaBroadcast:
 
 
 class FakeNamespaceWatch:
-    """The namespace events `FakeNativeSession.publish` sends, until `close`."""
-
     def __init__(self, session: "FakeNativeSession", prefix: list[str]):
         self._session = session
         self._prefix = prefix
@@ -285,34 +256,18 @@ class FakeNamespaceWatch:
 
 
 class FakeNativeSession:
-    """One native session. `calls` lists its requests in order; `drop()` ends it as one that gave up
-    replacing its connection.
-    `tracks[name]` lists, for each SUBSCRIBE to `name` in turn, the payloads it yields; a SUBSCRIBE
-    beyond them fails."""
-
     def __init__(self, token: str | None):
         self.token = token
         self.tracks: dict[str, list[list[bytes]]] = {}
-        # While set and not released, PUBLISH_NAMESPACE waits for the relay's answer.
         self.announce_gate: asyncio.Event | None = None
-        # While set and not released, a media broadcast's PUBLISH_NAMESPACE waits for the relay's
-        # answer, which refuses it with `media_announce_failure` once that is set.
         self.media_announce_gate: asyncio.Event | None = None
         self.media_announce_failure: Exception | None = None
-        # While set and not released, SUBSCRIBE waits for the relay's answer.
         self.subscribe_gate: asyncio.Event | None = None
-        # Whether SUBSCRIBE_NAMESPACE is refused.
         self.refuse_watch = False
-        # For each track name, the gate UNSUBSCRIBE waits on for the relay's answer until released.
         self.unsubscribe_gates: dict[str, asyncio.Event] = {}
-        # While set and not released, closing a namespace watch waits for the relay's answer.
         self.watch_close_gate: asyncio.Event | None = None
-        # For each track name, the objects of the current group the relay holds, which a joining
-        # FETCH (`subscribe_current_group`) brings before those `tracks` lists.
         self.current_groups: dict[str, list] = {}
         self.subscriptions: list[FakeSubscription] = []
-        # The namespace and name of each SUBSCRIBE to a track other than the catalog, which
-        # `RemoteBroadcast.catalogs` subscribes to.
         self.subscribed: list[tuple[list[str], str]] = []
         self.media_broadcasts: list[FakeMediaBroadcast] = []
         self.calls: list[tuple] = []
@@ -320,7 +275,6 @@ class FakeNativeSession:
         self.writers: dict[str, FakeWriter] = {}
         self.publish_options: dict[str, dict] = {}
         self.refreshed: list[str] = []
-        # The namespace and name of each `end_track`.
         self.ended: list[tuple[list[str], str]] = []
         self._closed = asyncio.get_running_loop().create_future()
         self._namespace_events: asyncio.Queue = asyncio.Queue()
@@ -396,8 +350,6 @@ class FakeNativeSession:
 
 
 class FakeRelay:
-    """Opens a `FakeNativeSession` for each dial; `refuse_next` makes the next dials fail."""
-
     def __init__(self):
         self.sessions: list[FakeNativeSession] = []
         self.refuse_next = 0
@@ -424,8 +376,6 @@ async def within(awaitable):
 
 
 async def until(condition) -> None:
-    """Waits until `condition()` holds, for at most `TIMEOUT_SECONDS`."""
-
     async def poll() -> None:
         while not condition():
             await asyncio.sleep(0.01)

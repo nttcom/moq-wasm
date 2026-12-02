@@ -26,22 +26,15 @@ class Following(AsyncIterator[T]):
     `contextlib.aclosing` to unsubscribe as soon as the reading stops: one dropped without
     `aclose()` unsubscribes only once it is garbage collected."""
 
-    # Whether `aclose()` from another task cancels the read in flight: false for an iteration whose
-    # reads await a source of the caller's, which the cancellation would reach.
     _interrupts = True
 
     def __init__(self, what: str):
         self._what = what
-        # The task of the read in flight.
         self._reader: asyncio.Task | None = None
-        # The task of the read whose advance (`_next`) is in flight; `_idle` is clear meanwhile.
         self._advancing: asyncio.Task | None = None
         self._idle = asyncio.Event()
         self._idle.set()
-        # Whether `aclose()` cancelled the advance in flight, which the read takes back.
         self._interrupting = False
-        # What the read raises once the close the iteration's end started finished: the failure
-        # that ended it, or StopAsyncIteration.
         self._ending: BaseException | None = None
         self._closing: Once[None] = Once()
 
@@ -61,8 +54,6 @@ class Following(AsyncIterator[T]):
                 item = await self._advance(reader)
                 if self._ending is None:
                     return cast(T, item)
-            # Ended, failed or closed during the read: the close goes first. A read cancelled
-            # meanwhile, as by a timeout, leaves it going for the next read to wait for.
             closing = self._start_closing()
             await asyncio.wait([closing])
             ending, self._ending = self._ending, None
@@ -73,8 +64,6 @@ class Following(AsyncIterator[T]):
             self._reader = None
 
     async def _advance(self, reader: asyncio.Task) -> T | None:
-        """`_next()`; sets `_ending` when the iteration ended, failed or was closed meanwhile, and
-        raises the reader's own cancellation, which leaves the state to the next read."""
         self._advancing = reader
         self._idle.clear()
         try:
@@ -103,8 +92,6 @@ class Following(AsyncIterator[T]):
         closing.result()
 
     def _start_closing(self) -> asyncio.Future[None]:
-        """Starts the close unless it started, cancelling an advance in flight in another task;
-        returns a future of the caller's own that resolves once it finished."""
         advancing = self._advancing
         if not self._closing.started and self._interrupts and advancing is not None:
             if advancing is not asyncio.current_task():
@@ -113,8 +100,6 @@ class Following(AsyncIterator[T]):
         return self._closing.start(self._close)
 
     def _take_interruption(self, reader: asyncio.Task) -> bool:
-        """Takes back the cancellation `aclose()` sent the read; whether the read was cancelled by
-        it alone."""
         if not self._interrupting:
             return False
         self._interrupting = False
@@ -126,8 +111,6 @@ class Following(AsyncIterator[T]):
         await self._release()
 
     async def _next(self) -> T:
-        """Advances the iteration; raises StopAsyncIteration at its end. Cancelled, it leaves its
-        state consistent for the next call."""
         raise NotImplementedError
 
     async def _release(self) -> None:

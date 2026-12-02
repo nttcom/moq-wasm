@@ -5,12 +5,8 @@ use std::{
 
 use telemetry::client_report::{ClientLog, ClientSpan, MAX_RECORDS};
 
-/// Most tokens with queued records; a record of a new token past this evicts
-/// the batch queued first.
 const MAX_QUEUED_TOKENS: usize = 64;
 
-/// The newest `MAX_RECORDS` logs and spans of one token (`token` is `None`
-/// outside any session).
 pub(super) struct Batch {
     pub(super) token: Option<String>,
     pub(super) logs: VecDeque<ClientLog>,
@@ -19,13 +15,10 @@ pub(super) struct Batch {
 
 #[derive(Default)]
 struct Queued {
-    /// Oldest token first.
     batches: Vec<Batch>,
-    /// Records evicted with their batch since the last `take`.
     dropped: usize,
 }
 
-/// The logs and spans queued for the next report, per token.
 #[derive(Clone, Default)]
 pub(super) struct ReportBatches(Arc<Mutex<Queued>>);
 
@@ -38,7 +31,6 @@ impl ReportBatches {
         self.with_batch(token, |batch| keep_newest(&mut batch.spans, span));
     }
 
-    /// The batches and the count of records evicted meanwhile, emptying the queue.
     pub(super) fn take(&self) -> (Vec<Batch>, usize) {
         let mut queued = self.0.lock().unwrap();
         let dropped = std::mem::take(&mut queued.dropped);

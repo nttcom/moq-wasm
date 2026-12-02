@@ -26,10 +26,7 @@ LEVELS = {
     "debug": logging.DEBUG,
     "trace": TRACE,
 }
-# How long exit waits for the sink thread to drain the queue: it stops once a half-second
-# `wait_log_records` finds the queue empty after the stop flag is set.
 STOP_TIMEOUT_SECONDS = 1.5
-# How long exit waits for the final telemetry report, past its 2 s request timeout.
 TELEMETRY_STOP_TIMEOUT_SECONDS = 3.0
 
 logging.addLevelName(TRACE, "TRACE")
@@ -43,8 +40,6 @@ class _Sink:
         self.stopped = threading.Event()
 
     def pump(self) -> None:
-        # Stopped before the interpreter finalizes, so the thread never takes the GIL back after;
-        # once stopped, it drains the queue into the final telemetry report first.
         while True:
             records = _native.wait_log_records()
             self.deliver(records)
@@ -165,7 +160,6 @@ def _call(callbacks: list[RecordCallback], record: Record, token: str | None) ->
         try:
             callback(record, token)
         except Exception:
-            # Neither a failing callback nor a failing handler logging it stops the sink's thread.
             try:
                 logger.exception("log sink callback failed")
             except Exception:

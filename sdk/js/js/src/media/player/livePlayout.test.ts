@@ -14,7 +14,6 @@ const STREAM_MS = 3_000
 const CAPTURE_EPOCH_MS = 1_000_000
 const MICROS_PER_MILLI = 1_000
 const OUTPUT_LATENCY_MS = 40
-/// The output latency plus the audio playout's `CONCEALMENT_LEAD_MS` (20 ms).
 const SCHEDULE_AHEAD_MS = OUTPUT_LATENCY_MS + 20
 
 let environment: FakeMediaEnvironment
@@ -54,12 +53,9 @@ test('audio without capture timestamps leaves the delay of timed video unchanged
 const AUDIO_DELAY_MS = 100
 const VIDEO_DELAY_MS = 300
 const LIVE_VIDEO_DELAY_MS = 50
-/// The playout's `WARMUP_MS`.
 const WARMUP_LIMIT_MS = 400
 const SETTLE_MS = 12_000
 
-/// Streams audio arriving `AUDIO_DELAY_MS` after capture, with video arriving
-/// `videoDelayMs` after capture when given, for `durationMs`.
 function streamLive(playout: LivePlayout, durationMs: number, videoDelayMs?: number): void {
   const startMs = environment.nowMs
   for (let elapsedMs = 0; elapsedMs < durationMs; elapsedMs += AUDIO_CHUNK_MS) {
@@ -255,7 +251,6 @@ function recordingPlayout(): { playout: LivePlayout; shownDelaysMs: number[] } {
   return { playout, shownDelaysMs }
 }
 
-/// As slow as a wireless audio output.
 const LONG_OUTPUT_LATENCY_MS = 500
 
 function reinstallWithOutputLatency(outputLatencyMs: number): void {

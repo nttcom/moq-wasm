@@ -47,7 +47,6 @@ test.afterEach(() => {
   }
 })
 
-/// Lets the review's awaits after a fired fake timer run before the next one.
 async function settled(): Promise<void> {
   for (let turn = 0; turn < 5; turn += 1) {
     await Promise.resolve()

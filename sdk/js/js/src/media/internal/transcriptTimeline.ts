@@ -1,17 +1,10 @@
 /// `live` is false for a record that came with history, from the joining FETCH.
 export type TranscriptRecord = { startedAtMs: number; speaker: string; text: string; live: boolean }
 
-/// draft-ietf-moq-msf-02 §8.4 for the transcriber's event timeline: the first
-/// object of a group holds every record so far and each later object one new
-/// record. The joining FETCH and the live subscription deliver the objects of
-/// a group in any order, so the records follow the newest group whose first
-/// object has arrived.
 export class TranscriptTimeline {
   private readonly groups = new Map<bigint, Map<bigint, TranscriptRecord[]>>()
   private current: bigint | undefined
 
-  /// Returns whether the records changed. An object that is not a JSON array
-  /// is ignored, so it neither opens its group nor takes its place.
   add(groupId: bigint, objectId: bigint, payload: Uint8Array, live: boolean): boolean {
     if (this.current !== undefined && groupId < this.current) {
       return false
@@ -46,8 +39,6 @@ export class TranscriptTimeline {
   }
 }
 
-/// `undefined` for an object that is not a JSON array; a record without a
-/// numeric `T` and a string `data.speaker` and `data.text` is skipped.
 function parseRecords(payload: Uint8Array, live: boolean): TranscriptRecord[] | undefined {
   let records: unknown
   try {

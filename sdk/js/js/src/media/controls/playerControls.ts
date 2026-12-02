@@ -160,8 +160,6 @@ export class PlayerControls {
     }
   }
 
-  /// Selects and text inputs use the arrow keys themselves. The seek bar's own
-  /// stepping is replaced so that the vertical arrows move by five seconds.
   private usesArrowKeys(target: EventTarget | null): boolean {
     return target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target !== this.seekbar)
   }
@@ -278,8 +276,6 @@ export class PlayerControls {
     played.style.width = this.percentOfAxis(Math.max(0, playhead - anchor), latest)
   }
 
-  /// A live axis starts at the oldest replayable group, labelled by how far it
-  /// is behind the live edge.
   private renderReplayableWindow(replayableStart: number, latest: number, live: boolean): void {
     const min = Number(this.seekbar.min)
     const window = this.part('seek-available-window')
@@ -294,10 +290,6 @@ export class PlayerControls {
     return axis > 0 ? `${((seconds / axis) * 100).toFixed(3)}%` : '0%'
   }
 
-  /// `seekbar.max` is frozen while a drag is in progress, so comparing against it
-  /// rather than against the live edge keeps the right end meaning "go live" even
-  /// when a group arrives mid-gesture. In a broadcast that is not live the right
-  /// end is an ordinary seek position.
   private seekTo(captureSeconds: number): void {
     if (this.player.state.isLive && captureSeconds >= Number(this.seekbar.max)) {
       this.goLive()
@@ -306,9 +298,6 @@ export class PlayerControls {
     this.player.seek(captureSeconds * MICROS_PER_SECOND)
   }
 
-  /// A review that has caught up with the live edge is still a review, so
-  /// `LIVE` is shown only while live; a drag previews the position it would
-  /// land on, and releasing at the end goes live.
   private renderSeekPosition(anchor: number, playhead: number, latest: number, live: boolean): void {
     const behind = Math.max(0, latest - playhead)
     this.part('seek-position').textContent = live && behind < 0.1 ? 'LIVE' : `-${behind.toFixed(1)}s`
@@ -320,7 +309,6 @@ export class PlayerControls {
     this.renderSeekElapsed(playhead, latest)
   }
 
-  /// Hidden while live: the seek position already shows how far behind the live edge it is.
   private renderSeekElapsed(position: number, latest: number): void {
     const live = this.player.state.isLive
     const elapsed = this.part('seek-elapsed')
@@ -328,19 +316,14 @@ export class PlayerControls {
     elapsed.textContent = live ? '' : `${this.timeLabel(position)} / ${this.timeLabel(latest)}`
   }
 
-  /// Time from the start of a broadcast that is not live; `--:--` while live or stopped.
   private timeLabel(captureSeconds: number): string {
     const elapsed = captureSeconds > 0 ? this.player.elapsedMsAt(captureSeconds * MICROS_PER_SECOND) : undefined
     return elapsed === undefined ? '--:--' : formatElapsed(elapsed)
   }
 }
 
-/// The option value of the automatic choice; track names never start with `@`
-/// in the publishers this player follows.
 const AUTO_VIDEO_TRACK = '@auto'
 
-/// `auto` adds a leading option for the automatic choice, shown selected while
-/// it is on.
 function fillSelect(
   select: HTMLSelectElement,
   tracks: MediaCatalogTrack[],

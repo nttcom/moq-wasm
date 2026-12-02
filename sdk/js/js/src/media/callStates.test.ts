@@ -5,8 +5,6 @@ import { settle } from '../testing/settle'
 
 const CALL = ['app', 'room', 'phone', 'abc']
 
-/// Lets the reader of a subscription take what was delivered.
-
 function following(fake: FakeTextTrackSession): { updates: CallStateUpdate[]; states: CallStates; run: Promise<void> } {
   const updates: CallStateUpdate[] = []
   const states = new CallStates(fake.session, CALL, (update) => updates.push(update))

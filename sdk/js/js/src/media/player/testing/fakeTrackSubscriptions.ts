@@ -5,22 +5,15 @@ import type { TrackSubscription } from '../trackSubscriptions'
 import type { VideoSwitchSubscriptions } from '../videoSwitcher'
 import { receivedObject } from './fakeSession'
 
-/// Records each call as `open camera`, `handOver camera`, `close camera`,
-/// `retire camera_low`, `endBeforeGroup camera_low 5` or
-/// `requestNewGroup camera 4`; `deliver` hands an object to the handler of
-/// the subscription `open` made for a track.
 export class FakeTrackSubscriptions implements VideoSwitchSubscriptions {
   readonly calls: string[] = []
   private readonly subscriptions = new Map<MediaKind, TrackSubscription>()
   private readonly handlers = new Map<string, ObjectHandler>()
   private readonly publishDones = new Map<string, (done: PublishDone) => void>()
   private readonly opened = new Map<string, TrackSubscription>()
-  /// Makes `endBeforeGroup` reject, as when the SUBSCRIBE_UPDATE cannot be sent.
   endBeforeGroupError: Error | undefined
-  /// The largest group SUBSCRIBE_OK reports for the subscriptions `open` makes.
   openedLargestGroup: bigint | undefined
 
-  /// Makes a subscription to `name` the one of `kind`, as `subscribe` does.
   subscribed(kind: MediaKind, name: string): TrackSubscription {
     const subscription = this.trackSubscription(name, { name, label: name })
     this.subscriptions.set(kind, subscription)
@@ -31,8 +24,6 @@ export class FakeTrackSubscriptions implements VideoSwitchSubscriptions {
     this.handlers.get(name)?.(groupId, receivedObject(groupId, objectId), false)
   }
 
-  /// Resolves `done` of the subscription to `name` with SUBSCRIPTION_ENDED,
-  /// and waits for the callbacks chained on it.
   async endedByPublisher(name: string): Promise<void> {
     this.publishDones.get(name)?.({ code: 'SUBSCRIPTION_ENDED', reason: '' })
     await Promise.resolve()

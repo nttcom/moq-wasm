@@ -1,12 +1,10 @@
 import workletSource from './noiseSuppressorWorklet.js?raw'
 import type { ProcessedAudio } from '../audioProcessor'
 
-/// RNNoise takes 48 kHz audio.
 const SAMPLE_RATE = 48_000
 
 let wasm: Promise<ArrayBuffer> | undefined
 
-/// `track` through RNNoise (crates/noise-suppressor), as a new track.
 export async function suppressNoise(track: MediaStreamTrack): Promise<ProcessedAudio> {
   const context = new AudioContext({ sampleRate: SAMPLE_RATE })
   try {
@@ -21,7 +19,6 @@ export async function suppressNoise(track: MediaStreamTrack): Promise<ProcessedA
     }
     const source = context.createMediaStreamSource(new MediaStream([track]))
     const node = new AudioWorkletNode(context, 'noise-suppressor', {
-      // One output channel per input channel, as the microphone has.
       outputChannelCount: [track.getSettings().channelCount ?? 1],
       // Bytes, not a `WebAssembly.Module`, which not every browser clones into a worklet.
       processorOptions: { wasm: wasmBytes }
@@ -44,7 +41,6 @@ export async function suppressNoise(track: MediaStreamTrack): Promise<ProcessedA
   }
 }
 
-/// Fetches the wasm once; a failed fetch is tried again at the next call.
 function fetchWasm(): Promise<ArrayBuffer> {
   wasm ??= (async () => {
     const response = await fetch(new URL('../../../pkg/noise_suppressor.wasm', import.meta.url))

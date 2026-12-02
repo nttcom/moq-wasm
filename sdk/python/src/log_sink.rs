@@ -25,15 +25,9 @@ use tracing_subscriber::{
 /// How long `wait_log_records` waits for a first record before it returns an
 /// empty list, so the thread that calls it sees its stop flag at exit.
 const WAIT: Duration = Duration::from_millis(500);
-/// The most records one `wait_log_records` returns.
 const MAX_BATCH: usize = 256;
-/// The records the queue holds while the sink thread waits for the GIL: 16
-/// full batches. Records beyond it are dropped and counted, so a Python thread
-/// holding the GIL cannot make the module's logging grow without bound.
 const QUEUE_CAPACITY: usize = 16 * MAX_BATCH;
 
-/// A log or span record, as the JSON of the observability server's
-/// `/api/client-telemetry`, with the token of the session it belongs to.
 struct LogSinkRecord {
     kind: &'static str,
     json: String,
@@ -41,7 +35,6 @@ struct LogSinkRecord {
 }
 
 static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkRecord>>> = OnceLock::new();
-/// Records dropped because the queue was full, since the last `wait_log_records`.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Installs the process-wide `tracing` subscriber that queues every event at

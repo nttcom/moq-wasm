@@ -1,20 +1,11 @@
 import type { MediaCatalogTrack } from '../catalog'
 
-/// A rendition of the switching set and the bitrate it needs, in bits per second.
 export type Rung = { name: string; bitrate: number; height?: number }
 
-/// One object of the rendition being played, when it arrived and how far
-/// behind its capture.
 export type DeliverySample = { arrivedAtMs: number; bytes: number; lagMs: number | undefined }
 
-/// Why `decideUnderHeight` switches: the picture is shorter than the rendition
-/// (`height`), a taller picture raised the cap (`raise`), the path is congested
-/// (`congested`), or a calm spell tries the next rendition (`calm`).
 type SwitchReason = 'height' | 'raise' | 'congested' | 'calm'
 
-/// A switch with what the delivery measured when it was decided: the least lag
-/// of the last `RECENT_LAG_WINDOW_MS`, the least lag since the rendition
-/// started, and the throughput of the last `THROUGHPUT_WINDOW_MS`.
 export type RenditionChoice = {
   name: string
   reason: SwitchReason
@@ -24,8 +15,6 @@ export type RenditionChoice = {
 }
 
 const THROUGHPUT_WINDOW_MS = 2_000
-/// Samples right after a switch mix the two renditions, whose capture-to-arrival
-/// lag differs by the transcoding delay, so they are left out.
 const SETTLE_MS = 3_000
 /// How far the least lag of the last `RECENT_LAG_WINDOW_MS` may exceed the
 /// least lag since the rendition started before it counts as a queue building
@@ -49,21 +38,13 @@ function latencyToleranceMs(tolerance: LatencyTolerance): number {
   return LATENCY_TOLERANCE_MS[tolerance]
 }
 const RECENT_LAG_WINDOW_MS = 1_000
-/// The share of the measured throughput a lower rendition may use.
 const THROUGHPUT_SAFETY = 0.8
 const INITIAL_UP_HOLD_MS = 10_000
 const MAX_UP_HOLD_MS = 120_000
-/// Each spell this long without congestion halves a doubled calm spell, down to
-/// `INITIAL_UP_HOLD_MS`.
 const UP_HOLD_DECAY_MS = 60_000
-/// A step down this soon after a step up means the higher rendition did not fit.
 const FAILED_UP_MS = 20_000
 const RAISE_BLOCK_MS = 10_000
 
-/// The renditions of `current`'s `altGroup`, lowest bitrate first. A track
-/// without a catalog bitrate, such as the untranscoded source, is estimated
-/// from its pixel count and the largest rendition whose bitrate is known.
-/// Without any known bitrate the ladder is empty.
 export function bitrateLadder(tracks: MediaCatalogTrack[], current: MediaCatalogTrack): Rung[] {
   if (current.altGroup === undefined) {
     return []
@@ -82,8 +63,6 @@ export function bitrateLadder(tracks: MediaCatalogTrack[], current: MediaCatalog
   return rungs.length > 1 ? rungs.sort((a, b) => a.bitrate - b.bitrate) : []
 }
 
-/// The rungs up to the first one at least `height` pixels tall: a picture shown
-/// that small gains nothing from a taller rendition.
 export function capLadderToHeight(ladder: Rung[], height: number | undefined): Rung[] {
   if (height === undefined) {
     return ladder
@@ -92,8 +71,6 @@ export function capLadderToHeight(ladder: Rung[], height: number | undefined): R
   return fitting < 0 ? ladder : ladder.slice(0, fitting + 1)
 }
 
-/// The top of the ladder capped to `height` when `current` lies above it, or
-/// undefined when `current` fits or is not on the ladder.
 export function renditionAboveHeight(ladder: Rung[], current: string, height: number | undefined): string | undefined {
   const capped = capLadderToHeight(ladder, height)
   if (!ladder.some((rung) => rung.name === current) || capped.some((rung) => rung.name === current)) {
@@ -115,17 +92,6 @@ function estimateBitrate(track: MediaCatalogTrack, reference: MediaCatalogTrack 
   return (reference.bitrate * trackPixels) / referencePixels
 }
 
-/// Chooses the rendition to play from how its objects arrive.
-/// - Delivery is pushed at the encoded rate, so throughput measured while the
-///   path keeps up does not show how much more it could carry.
-/// - A rising capture-to-arrival lag shows the rendition does not fit; the
-///   throughput measured then is what the path carries. A gap in arrivals
-///   does not count: a publisher sends nothing while its source does not
-///   change, such as a shared screen, and objects a congested path holds up
-///   show the queue in their lag once they arrive.
-/// - A step down goes to the highest rendition that fits that throughput.
-/// - A step up tries the next rendition after a calm spell; a failed trial
-///   doubles the spell before the next one.
 export class AdaptiveBitrate {
   private samples: DeliverySample[] = []
   private settledAtMs = 0
@@ -139,12 +105,10 @@ export class AdaptiveBitrate {
   private raiseFromCurrent = false
   private excessLagMs = LATENCY_TOLERANCE_MS.low
 
-  /// Throws a RangeError for a number that is negative or NaN, or an unknown name.
   setLatencyTolerance(tolerance: LatencyTolerance): void {
     this.excessLagMs = latencyToleranceMs(tolerance)
   }
 
-  /// A rendition started playing.
   restart(nowMs: number): void {
     this.samples = []
     this.settledAtMs = nowMs + SETTLE_MS
@@ -152,9 +116,6 @@ export class AdaptiveBitrate {
     this.calmSinceMs = this.settledAtMs
   }
 
-  /// Playback started on a rendition chosen without this instance. While no
-  /// cap is known, `decideUnderHeight` takes a cap above the playing
-  /// rendition as raised.
   forgetCeiling(): void {
     this.ceilingBitrate = undefined
     this.raiseFromCurrent = true
@@ -174,7 +135,6 @@ export class AdaptiveBitrate {
     }
   }
 
-  /// Returns the rendition to switch to, or undefined to stay on `current`.
   decide(nowMs: number, ladder: Rung[], current: string): string | undefined {
     const index = ladder.findIndex((rung) => rung.name === current)
     if (index < 0 || nowMs < this.settledAtMs) {
@@ -193,9 +153,6 @@ export class AdaptiveBitrate {
     return undefined
   }
 
-  /// `decide` over the ladder capped to the picture's `height`: a rendition
-  /// above the cap steps down to it at once, and a cap raised by a taller
-  /// picture is taken as `raiseTo` allows.
   decideUnderHeight(
     nowMs: number,
     ladder: Rung[],
@@ -234,9 +191,6 @@ export class AdaptiveBitrate {
     }
   }
 
-  /// Returns the top of `ladder` when it lies above `current`, after something other than
-  /// the path raised the ladder's ceiling, such as a picture shown taller. Counts as a step up.
-  /// Returns undefined while the path was congested in the last `RAISE_BLOCK_MS`.
   raiseTo(nowMs: number, ladder: Rung[], current: string): string | undefined {
     const index = ladder.findIndex((rung) => rung.name === current)
     const top = ladder.at(-1)

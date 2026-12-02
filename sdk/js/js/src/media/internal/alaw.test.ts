@@ -2,8 +2,6 @@ import { expect, test } from '@playwright/test'
 import { alawToAudioData, isPcmAlawCodec } from './alaw'
 
 const ALL_CODES = Array.from({ length: 256 }, (_, code) => code)
-/// G.711 sends the sign bit (1 for positive), then 3 segment bits and 4 step
-/// bits, with the even bits inverted on the line.
 const EVEN_BITS = 0x55
 const SIGN_BIT = 0x80
 

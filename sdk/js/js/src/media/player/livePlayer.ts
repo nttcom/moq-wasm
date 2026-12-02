@@ -54,9 +54,6 @@ const MICROS_PER_SECOND = 1_000_000
 const REVIEW_PLAYHEAD_STEP_US = 1_000_000
 const PUBLISHER_RETRY_MS = 2_000
 const ADAPT_INTERVAL_MS = 500
-/// Listeners redraw their whole UI on each state change, and every video object
-/// advances the playback position, so a position-only change is reported at
-/// most this often.
 const PROGRESS_NOTIFY_INTERVAL_MS = 200
 
 export type { Packaging } from './trackContext'
@@ -174,8 +171,6 @@ export class LivePlayer {
   private readonly source: LiveSource | undefined
   private readonly textTracks: TextTracks
   private readonly addedTracks = new Set<AddedAudioTrack | AddedTextTrack>()
-  /// The catalog the player listens to since `start`; `owned` when the
-  /// player created it and closes it at `stop`.
   private catalog: { catalog: BroadcastCatalog; owned: boolean; unlisten: () => void } | undefined
   private readonly subscriptions: TrackSubscriptions
   private readonly timeline = new SeekTimeline()
@@ -190,15 +185,10 @@ export class LivePlayer {
   private readonly stallWatch: StallWatch
   private readonly reviewHost: ReviewHost
   private readonly reviewGroups = new ReviewGroupStore<ReviewWindowResult>(reviewWindowBytes)
-  /// Going live leaves the review picture on screen until a live frame is
-  /// shown: the live picture still holds the frame from when it was paused or
-  /// its delivery stopped.
   private awaitingLiveFrame = false
   private tracks: Record<MediaKind, MediaCatalogTrack[]> = { video: [], audio: [] }
   private cmafTracks: MediaCatalogTrack[] = []
   private selected: Record<MediaKind, string> = { video: '', audio: '' }
-  /// The kinds whose last SUBSCRIBE failed, retried at the next catalog: a
-  /// rejoining publisher may not publish yet the tracks its catalog lists.
   private readonly failedKinds = new Set<MediaKind>()
   private packaging: Packaging = 'loc'
   private review: ReviewSession | undefined
@@ -207,8 +197,6 @@ export class LivePlayer {
   private disposed = false
   private readonly unregisterStats: () => void
   private givenTracks: LiveTracks | undefined
-  /// Incremented by every start and stop; a publisher wait from an earlier
-  /// start sees the change and returns.
   private watchGeneration = 0
   private trackChanges: Promise<void> = Promise.resolve()
   private paused = false
@@ -224,9 +212,6 @@ export class LivePlayer {
   private adaptiveVideo = true
   private videoEnabled = true
   private nextAdaptAtMs = 0
-  /// The container's height in CSS pixels, which a rendition's height compares
-  /// to: on a high-density screen a rendition may be scaled up by the device
-  /// pixel ratio. Undefined while the container has no height.
   private pictureHeightPx: number | undefined
   private catalogStatus = playerStatus({ key: 'catalogNotLoaded' })
   private playbackStatus = playerStatus({ key: 'playbackIdle' })
@@ -259,8 +244,6 @@ export class LivePlayer {
     this.videoSwitcher = new VideoSwitcher({
       subscriptions: this.subscriptions,
       play: (trackName, groupId, object) => this.handleLocObject('video', trackName, groupId, object),
-      // An aligned splice keeps the seek timeline, since both renditions
-      // number their groups alike; one that is not aligned starts it over.
       handedOver: (next, start) => {
         this.adaptiveBitrate.restart(monotonicUnixMicros() / 1_000)
         this.locLive.configureTrack('video', next.track)
@@ -446,7 +429,6 @@ export class LivePlayer {
       }
       return
     }
-    // A stop queued meanwhile has closed the catalog the player owned.
     if (catalog && this.catalog?.catalog === catalog) {
       await catalog.start()
     }
@@ -490,8 +472,6 @@ export class LivePlayer {
     this.catalog = { catalog, owned, unlisten }
   }
 
-  /// Returns false when nobody publishes the namespace: the relay answers the
-  /// SUBSCRIBE with TRACK_DOES_NOT_EXIST.
   private async followGivenTracks(tracks: LiveTracks): Promise<boolean> {
     try {
       await this.queueTrackChange(() => this.applyGivenTracks(tracks))
@@ -526,10 +506,6 @@ export class LivePlayer {
     }
   }
 
-  /// Called when the video track the page gave ends with PUBLISH_DONE, or the
-  /// audio track while no video is subscribed.
-  /// `ended` reports that PUBLISH_DONE: the wasm client drops the other
-  /// tracks' PUBLISH_DONE once `forgetPublisher` has unsubscribed them.
   private async publisherLeft(ended: PlayerStatusDetail): Promise<void> {
     const generation = this.watchGeneration
     await this.queueTrackChange(async () => {
@@ -552,11 +528,7 @@ export class LivePlayer {
     await this.forgetPublisher(undefined, { key: 'playbackIdle' })
   }
 
-  /// Clears the tracks, so the next catalog subscribes its tracks anew.
-  /// `returning` is undefined once the player stops waiting for a publisher.
   private async forgetPublisher(returning: boolean | undefined, playback: PlayerStatusDetail): Promise<void> {
-    // Before the review ends, so going live sends no SUBSCRIBE_UPDATE to the
-    // subscriptions being unsubscribed.
     const unsubscribing = this.subscriptions.unsubscribeAll()
     this.timeline.reset()
     this.reviewGroups.clear()
@@ -571,7 +543,6 @@ export class LivePlayer {
     this.newestVideoGroup = undefined
     await this.textTracks.unsubscribeAll()
     this.tracks = { video: [], audio: [] }
-    // After the list is replaced: an add answered from here on sees the stop and closes itself.
     await Promise.all([...this.addedTracks].map((added) => added.close()))
     this.cmafTracks = []
     this.selected = { video: '', audio: '' }
@@ -621,7 +592,6 @@ export class LivePlayer {
         return
       }
       for (const kind of ['video', 'audio'] as const) {
-        // `resubscribe` does nothing while the track it would pick is already subscribed.
         await this.subscriptions.unsubscribe(kind)
         try {
           await this.resubscribe(kind)
@@ -677,8 +647,6 @@ export class LivePlayer {
     )
   }
 
-  /// A stop during the SUBSCRIBE has already closed the tracks it knew of, so
-  /// a track opened across one closes itself.
   private async keepAdded<Added extends AddedAudioTrack | AddedTextTrack>(
     name: string,
     open: (onClosed: () => void) => Promise<Added>
@@ -840,8 +808,6 @@ export class LivePlayer {
     }
   }
 
-  /// The group's position lies outside the player's range: nothing is
-  /// fetched, and the live subscriptions do not forward, as in a review.
   private hold(positionMicros: number): void {
     this.beginReview(undefined, positionMicros)
     this.locReview.playout.stop()
@@ -852,7 +818,6 @@ export class LivePlayer {
     this.changed()
   }
 
-  /// Without a `target`, the review holds a position outside the player's range.
   private beginReview(target: GroupMark | undefined, captureMicros: number): ReviewSession {
     const from = this.positionMicros()
     this.review?.end()
@@ -906,9 +871,6 @@ export class LivePlayer {
     }
   }
 
-  /// The live picture showed nothing while delivery was paused for the review,
-  /// so a skip right after going live measures from the live edge until a new
-  /// live frame has been shown.
   private returnToLive(): void {
     this.review?.end()
     this.review = undefined
@@ -993,9 +955,6 @@ export class LivePlayer {
     this.changed()
   }
 
-  /// A change unsubscribes and resubscribes media tracks across awaits, so two
-  /// running at once would both subscribe the same kind and leave one of the
-  /// subscriptions behind; changes run one after another in the order they came.
   private queueTrackChange(change: () => Promise<void>): Promise<void> {
     const run = this.trackChanges.then(change)
     this.trackChanges = run.catch(() => undefined)
@@ -1108,7 +1067,6 @@ export class LivePlayer {
     this.pictureHeightPx = heightPx > 0 ? heightPx : undefined
   }
 
-  /// Subscribes the waiting video when the container gets a height.
   private pictureResized(): void {
     const waiting = this.pictureHeightPx === undefined
     this.measurePictureHeight()
@@ -1120,9 +1078,6 @@ export class LivePlayer {
     }
   }
 
-  /// Under Auto, subscribes no video until the container has a height, then
-  /// starts on the top of the ladder capped to it: the catalog can list the
-  /// source before the page places the container.
   private playedVideo(): PlayedTrack | undefined {
     if (!this.videoEnabled) {
       return undefined
@@ -1149,7 +1104,6 @@ export class LivePlayer {
     }
     let newestGroup: bigint | undefined
     const onTimeline = (text: string, groupId: bigint) => {
-      // Each group is a stream of its own, so an older one can arrive after a newer one.
       if (newestGroup !== undefined && groupId < newestGroup) {
         return
       }
@@ -1165,22 +1119,17 @@ export class LivePlayer {
         this.seek(0)
       }
     }
-    // A SUBSCRIBE to a track that is not live delivers no object, so the
-    // timeline of a VOD broadcast arrives through the joining FETCH alone.
     try {
       await this.textTracks.subscribe(track.name, onTimeline, {
         currentGroup: !this.timeline.live,
         delivery: this.subscriptions.delivery
       })
     } catch (error) {
-      // The media plays without the timeline, which the next catalog retries.
       this.timeline.forgetMediaTimeline()
       this.context.log('warn', `media timeline SUBSCRIBE failed: ${getErrorMessage(error)}`)
     }
   }
 
-  /// Nothing is subscribed for a broadcast that is not live: review FETCHes the
-  /// selected track from its next window on.
   private async resubscribe(kind: MediaKind): Promise<void> {
     const played = kind === 'video' ? this.playedVideo() : this.selectedTrack(kind)
     if (!this.timeline.live) {
@@ -1215,7 +1164,6 @@ export class LivePlayer {
       throw error
     }
     if (kind === 'video') {
-      // Audio objects that arrived while the SUBSCRIBE was pending recorded their groups as seek targets.
       this.timeline.groups.reset()
     }
   }
@@ -1245,9 +1193,6 @@ export class LivePlayer {
     return track && wire && { name: wire.name, track }
   }
 
-  /// Switches live LOC video to another rendition of its switching set
-  /// without a gap (see `VideoSwitcher`). Returns false when the change needs
-  /// the regular resubscription.
   private async spliceVideo(name: string): Promise<boolean> {
     const outgoing = this.subscriptions.get('video')
     const track = this.tracks.video.find((candidate) => candidate.name === name)
@@ -1342,10 +1287,6 @@ export class LivePlayer {
     this.adaptVideo()
   }
 
-  /// Waits for a switch only until its incoming rendition plays. The outgoing
-  /// rendition is ended by its publisher's PUBLISH_DONE, which can come a
-  /// group or more later; the next switch retires it at once
-  /// (`abandonVideoSwitch`).
   private adaptVideo(): void {
     const nowMs = monotonicUnixMicros() / 1_000
     const current = this.subscriptions.get('video')
@@ -1402,9 +1343,6 @@ export class LivePlayer {
     this.changed()
   }
 
-  /// A catalog update may redefine a track under the same name, as when the
-  /// publisher is replaced by one with another audio codec or lists a camera
-  /// before its renditions.
   private reconfigureDecoders(): void {
     if (this.packaging !== 'loc') {
       return
@@ -1420,12 +1358,10 @@ export class LivePlayer {
     }
   }
 
-  /// A broadcast that is not live is read by FETCH alone, from the selected tracks.
   private playedTrack(kind: MediaKind): PlayedTrack | undefined {
     return this.timeline.live ? this.subscriptions.get(kind) : this.selectedTrack(kind)
   }
 
-  /// The track whose groups are the seek targets.
   private seekedTrack(): PlayedTrack | undefined {
     return this.playedTrack('video') ?? this.playedTrack('audio')
   }
@@ -1473,9 +1409,6 @@ export class LivePlayer {
     video.requestVideoFrameCallback(onFrame)
   }
 
-  /// A picture being replaced plays on until its successor has presented a
-  /// frame, and the live picture plays out what it had buffered behind a review;
-  /// only the picture playback is trying to show counts as progress.
   private notePresentedFrame(picture: HTMLElement): void {
     if (this.paused || picture !== this.wantedPicture()) {
       return
@@ -1483,8 +1416,6 @@ export class LivePlayer {
     this.stallWatch.framePresented(this.subscriptions.get('video')?.track)
   }
 
-  /// Delivery resumes at the next group, and the picture standing still until
-  /// then is no sign of congestion, so the rendition choice starts over.
   private resumeLiveForward(): void {
     if (this.subscriptions.resumeForward()) {
       this.cmafLive.sink?.resumeAtNewestRange()
@@ -1492,8 +1423,6 @@ export class LivePlayer {
     }
   }
 
-  /// No later object of a reset video group arrives to tell the decoder it
-  /// lost the group, so the reset asks for a new one itself.
   private groupReset(subscription: TrackSubscription, groupId: bigint): void {
     if (subscription === this.subscriptions.get('video')) {
       this.requestGroupAfterCut(groupId)
@@ -1502,8 +1431,6 @@ export class LivePlayer {
     }
   }
 
-  /// Skipped when a later group already arrived: its keyframe comes sooner
-  /// than a new group's would.
   private requestGroupAfterCut(groupId: bigint): void {
     const video = this.subscriptions.get('video')
     if (!video || this.review || (this.newestVideoGroup !== undefined && this.newestVideoGroup > groupId)) {
@@ -1513,10 +1440,6 @@ export class LivePlayer {
     void this.subscriptions.requestNewGroup(video, groupId)
   }
 
-  /// The media timeline lists the groups of the tracks it depends on. A group
-  /// of any other track is placed from the arrival lag of the last live
-  /// object, which runs late by however long the main thread took to handle the
-  /// TRACK_STATUS answer.
   private observeLiveGroup(groupId: bigint): void {
     if (!this.timeline.stampedByMediaTimeline(this.seekedTrack()?.name)) {
       this.timeline.groups.recordLiveGroup(groupId)
@@ -1595,8 +1518,6 @@ export class LivePlayer {
     }
   }
 
-  /// The first frame a review shows is reported at once, so a readout that
-  /// follows the picture moves when the picture does.
   private noteReviewFrameShown(captureMicros: number): void {
     const review = this.review
     if (!review) {
@@ -1610,9 +1531,6 @@ export class LivePlayer {
     }
   }
 
-  /// The decoder emits frames in bursts, so the readout steps a second at a time
-  /// instead of following every frame. The thumb stays on the position that was
-  /// seeked to and the progress fill carries the movement.
   private advanceReviewPlayhead(captureMicros: number): void {
     const review = this.review
     if (!review || Math.abs(captureMicros - review.playheadMicros) < REVIEW_PLAYHEAD_STEP_US) {
@@ -1622,8 +1540,6 @@ export class LivePlayer {
     this.renderReviewStatus()
   }
 
-  /// Starting the next window's fetch can already have taken playback live, so
-  /// a status for the window is only shown while still reviewing.
   private renderReviewStatus(): void {
     const review = this.review
     if (!review) {
@@ -1637,9 +1553,6 @@ export class LivePlayer {
     )
   }
 
-  /// Stops once the last frame is due, paused like a media element that has
-  /// played to its end. In a `PlaybackGroup` the last frame stays on screen
-  /// until the group's position passes the end of the player's range.
   private async endPlayback(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
     if (this.group) {
       return
@@ -1717,10 +1630,6 @@ export class LivePlayer {
     }
   }
 
-  /// Only review playback through MSE can run at another rate: live playback
-  /// has to keep pace with the publisher, and the WebCodecs path paces frames
-  /// itself. Loading a new source resets the element's rate, so the chosen speed
-  /// is applied again whenever the review MediaSource is opened.
   private playbackRateAdjustable(): boolean {
     return this.packaging === 'cmaf' && this.review !== undefined
   }
@@ -1792,8 +1701,6 @@ function syncSuffix(offsetMs: number | undefined): string {
   return offsetMs === undefined ? '' : ` · A/V ${formatSyncOffset(offsetMs)}`
 }
 
-/// The bridge lists a CMAF sibling next to every LOC track; the WebCodecs
-/// decoders only take the LOC ones.
 function isLocTrack(track: MediaCatalogTrack): boolean {
   return track.packaging !== 'cmaf'
 }

@@ -17,8 +17,6 @@ export class FakeWorker {
   }
 }
 
-/// Installs `FakeWorker` as `Worker` for each test of the calling file and
-/// returns the workers started in each test, emptied before each test.
 export function collectFakeWorkers(): FakeWorker[] {
   const started: FakeWorker[] = []
   let original: PropertyDescriptor | undefined

@@ -1,8 +1,6 @@
 // An AudioWorklet module that rnnoise.ts imports as raw text, so it stays
 // plain JS without imports.
 
-/// One wasm instance per channel: crates/noise-suppressor keeps its RNNoise
-/// state in a static.
 class Channel {
   constructor(module) {
     this.exports = new WebAssembly.Instance(module, {}).exports
@@ -14,7 +12,6 @@ class Channel {
     return new Float32Array(this.exports.memory.buffer, this.address, length)
   }
 
-  /// Writes `input` denoised, 10 ms behind, into `output`.
   process(input, output) {
     this.view(input.length).set(input)
     this.exports.process(input.length)
@@ -22,8 +19,6 @@ class Channel {
   }
 }
 
-/// Denoises each input channel with RNNoise; `processorOptions.wasm` holds
-/// the bytes of crates/noise-suppressor.
 class NoiseSuppressor extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super()

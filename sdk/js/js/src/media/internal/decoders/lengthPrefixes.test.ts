@@ -1,8 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { withLengthPrefixes } from './lengthPrefixes'
 
-// AVCDecoderConfigurationRecord headers; the low 2 bits of byte 4 are
-// lengthSizeMinusOne (0xff → 3, 0xfd → 1).
 const AVCC_LENGTH_4 = Uint8Array.of(1, 0x64, 0, 0x28, 0xff, 0xe0)
 const AVCC_LENGTH_2 = Uint8Array.of(1, 0x64, 0, 0x28, 0xfd, 0xe0)
 

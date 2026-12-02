@@ -11,8 +11,6 @@ const FAKED_GLOBALS = [
 
 type Timer = { id: number; dueMs: number; callback: () => void }
 
-/// A GainNode: the gain it was made with, then each value
-/// `setTargetAtTime` has moved it towards.
 export type FakeGain = { initial: number; targets: { value: number; timeConstant: number }[] }
 
 export type FakeAudioContext = AudioContext & {
@@ -22,9 +20,7 @@ export type FakeAudioContext = AudioContext & {
 
 export class FakeMediaEnvironment {
   nowMs = 1_000
-  /// How long a new AudioContext reports an output latency of 0.
   outputStartUpMs = 0
-  /// Every `AudioBufferSourceNode.start`, with whether it was stopped since.
   readonly sourceStarts: { when: number; offset: number; stopped: boolean }[] = []
   readonly gains: FakeGain[] = []
   private timers: Timer[] = []

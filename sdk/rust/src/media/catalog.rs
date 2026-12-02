@@ -58,16 +58,12 @@ impl Catalog {
     /// The catalog's JSON (draft-ietf-moq-msf-02 §5), to write as one group
     /// of the `catalog` track.
     pub fn to_bytes(&self) -> Bytes {
-        // Every field serializes as a JSON string, number, bool, array or
-        // string-keyed object, the only shapes serde_json writes without error.
         let json = serde_json::to_vec(&self.catalog).expect("an MSF catalog serializes to JSON");
         Bytes::from(json)
     }
 
     pub fn select(&self, query: &TrackQuery) -> Option<&Track> {
         let mut matching = self.tracks().iter().filter(|track| {
-            // A role or packaging is compared as it is written; an absent role is
-            // `null`, so it matches none.
             query.role.is_none_or(|role| {
                 serde_json::to_value(&track.role).is_ok_and(|value| value == role)
             }) && query.packaging.is_none_or(|packaging| {

@@ -2,11 +2,8 @@ import { CATALOG_TRACK_NAME, type LiveSource, type MediaCatalogTrack } from './c
 
 const AUDIO_SUFFIX = '_audio'
 const TIMELINE_SUFFIX = '_timeline'
-/// Suffixes `broadcast` gives the tracks it derives from a source's tracks.
 const DERIVED_SUFFIXES = [AUDIO_SUFFIX, '_cmaf', TIMELINE_SUFFIX]
 const CHAT_TRACK_NAME = 'chat'
-/// The video and audio tracks a broadcast publishes without a source name,
-/// such as `crates/broadcast`'s, read as the source `video`.
 const DEFAULT_VIDEO_TRACK = 'video'
 const DEFAULT_AUDIO_TRACK = 'audio'
 
@@ -18,8 +15,6 @@ export function sourceTrackNames(name: string, renditions: string[]): string[] {
   return [name, audioTrackName(name), ...renditions.map((rendition) => `${name}_${rendition}`)]
 }
 
-/// Why `name` cannot name a source publishing `trackNames` (see
-/// `sourceTrackNames`), when another source holds the track names `taken`.
 export function rejectedName(name: string, trackNames: string[], taken: Set<string>): string | undefined {
   if (name === '') {
     return 'it is empty'
@@ -36,24 +31,8 @@ export function rejectedName(name: string, trackNames: string[], taken: Set<stri
   return undefined
 }
 
-/// A source the catalog lists: `video` and `audio` are the tracks it is named
-/// after, absent while the catalog lists no track of that kind.
 export type CatalogSource = { name: string; label: string; video?: string; audio?: string }
 
-/// The sources of a catalog's LOC tracks (CMAF tracks are left out):
-/// - Tracks of one kind sharing an altGroup (draft-ietf-moq-msf-02 §5.2.13),
-///   such as renditions or translated audio, are one source.
-/// - A video track names its source, or for an altGroup the shortest name in it.
-///   A rendition `<name>_<rendition>` listed before its video, as when a
-///   camera starts or a muted one comes back, joins the source `<name>` whose
-///   media timeline `<name>_timeline` depends on it (draft-ietf-moq-msf-02
-///   §7.2), or else the source `<name>` its audio `<name>_audio` names.
-/// - An audio track `<name>_audio` belongs to the source `<name>`, `audio` to
-///   `video`, and any other audio track to a source of its own name; an audio
-///   altGroup joins the source one of its tracks belongs to by that rule, or
-///   else its shortest name's.
-/// A source lasts while any of its tracks is listed, such as a camera's audio
-/// while its video is muted.
 export function catalogSources(
   video: MediaCatalogTrack[],
   audio: MediaCatalogTrack[],
@@ -83,8 +62,6 @@ export function catalogSources(
   return [...sources.values()]
 }
 
-/// The tracks a `LivePlayer` plays for the source `source`, named as
-/// `addSource` names them so the player finds a track the catalog lists later.
 export function liveSource(source: CatalogSource): LiveSource {
   return {
     video: source.video ?? source.name,
@@ -104,8 +81,6 @@ function audioSourceName(track: string): string {
   return track.endsWith(AUDIO_SUFFIX) ? track.slice(0, -AUDIO_SUFFIX.length) : track
 }
 
-/// The LOC tracks in groups of one altGroup each; a track without one is a
-/// group of its own. In catalog order.
 function altGroups(tracks: MediaCatalogTrack[]): MediaCatalogTrack[][] {
   const groups = new Map<number | MediaCatalogTrack, MediaCatalogTrack[]>()
   for (const track of tracks) {

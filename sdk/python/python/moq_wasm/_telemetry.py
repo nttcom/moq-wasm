@@ -13,16 +13,12 @@ from typing import Any
 logger = logging.getLogger("moq_wasm")
 
 Fields = dict[str, Any]
-# The observability server takes at most this many logs and spans each per report.
 MAX_RECORDS = 100
 FLUSH_INTERVAL_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 5.0
-# The final report at exit waits less, so a server that does not answer delays exit by 2 s per
-# token at most.
 EXIT_REQUEST_TIMEOUT_SECONDS = 2.0
 SERVICE = "python"
 MAX_REJECTED_TOKENS = 64
-# Tokens whose records are queued at once; a record of a new token evicts the token queued first.
 MAX_QUEUED_TOKENS = 64
 
 
@@ -43,8 +39,6 @@ class TelemetryOptions:
 
 
 def send_report(url: str, body: bytes, timeout: float) -> int | None:
-    """The response's HTTP status, or None when there is none to read. Telemetry is best effort: an
-    app whose observability server is down keeps working."""
     headers = {"content-type": "application/json"}
     request = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
@@ -57,10 +51,6 @@ def send_report(url: str, body: bytes, timeout: float) -> int | None:
 
 
 class ClientTelemetry:
-    """Queues the native module's logs and spans per session token and posts them to the
-    observability server's `/api/client-telemetry`, which verifies the token and forwards them to
-    the collector."""
-
     def __init__(
         self,
         options: TelemetryOptions,
@@ -70,11 +60,8 @@ class ClientTelemetry:
         self._options = options
         self._send = send
         self._batches: dict[str | None, tuple[list, list]] = {}
-        # Records evicted with their token since the last flush; flush logs the count.
         self._dropped = 0
-        # The SHA-256 digest of each token the server rejected, the oldest first; digests, so no
-        # credential outlives its session.
-        self._rejected_tokens: dict[bytes, None] = {}
+        self._rejected_token_digests: dict[bytes, None] = {}
         self._lock = threading.Lock()
 
     def log(self, record: dict, token: str | None) -> None:
@@ -84,9 +71,6 @@ class ClientTelemetry:
         self._keep(1, record, token)
 
     def flush(self, timeout: float = REQUEST_TIMEOUT_SECONDS) -> None:
-        """Sends one report per token, each waiting `timeout` seconds at most. A failed report's
-        records are dropped, not retried; the failure, including the `url` callable raising, is
-        logged, not raised."""
         with self._lock:
             batches, self._batches = self._batches, {}
             dropped, self._dropped = self._dropped, 0
@@ -107,7 +91,7 @@ class ClientTelemetry:
                 logger.exception("telemetry report dropped")
 
     def _send_batch(self, endpoint: str, batch_token: str | None, logs: list, spans: list, timeout: float) -> None:
-        token = None if batch_token is None or _digest(batch_token) in self._rejected_tokens else batch_token
+        token = None if batch_token is None or _digest(batch_token) in self._rejected_token_digests else batch_token
         report = {
             "service": SERVICE,
             "token": token,
@@ -116,20 +100,13 @@ class ClientTelemetry:
             "logs": logs,
             "spans": spans,
         }
-        # allow_nan=False raises instead of sending a bare NaN, which makes the server reject the
-        # whole report.
         status = self._send(endpoint, json.dumps(report, default=str, allow_nan=False).encode(), timeout)
         if status == 401 and token is not None:
-            # Sent without it from now on, so the server takes the records as anonymous instead
-            # of dropping them.
-            self._rejected_tokens[_digest(token)] = None
-            if len(self._rejected_tokens) > MAX_REJECTED_TOKENS:
-                del self._rejected_tokens[next(iter(self._rejected_tokens))]
+            self._rejected_token_digests[_digest(token)] = None
+            if len(self._rejected_token_digests) > MAX_REJECTED_TOKENS:
+                del self._rejected_token_digests[next(iter(self._rejected_token_digests))]
 
     def run(self, stopped: threading.Event) -> None:
-        """Flushes every 10 s until `stopped` is set, then once more with the exit timeout. A flush
-        that raises, as when a `logging` handler fails to log a failed report, is printed to stderr,
-        and the next flush goes on."""
         while True:
             stopping = stopped.wait(FLUSH_INTERVAL_SECONDS)
             try:
@@ -155,9 +132,6 @@ class ClientTelemetry:
 
 
 def json_field(value: Any) -> Any:
-    """`value` round-tripped through JSON, so it shares no container with the caller's; an object
-    inside becomes its `str`. Returns `str(value)` when JSON cannot hold it: a NaN or infinity
-    anywhere, a key such as a tuple, or a circular reference."""
     try:
         return json.loads(json.dumps(value, default=str, allow_nan=False))
     except (TypeError, ValueError, RecursionError):

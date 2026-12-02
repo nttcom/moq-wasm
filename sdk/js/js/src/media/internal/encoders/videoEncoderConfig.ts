@@ -19,7 +19,6 @@ const CODEC_STRINGS: Record<VideoCodecName, string> = {
   av1: 'av01.0.08M.08' // Main Profile, level 4.0, 8-bit
 }
 
-/// The WebCodecs codec string of `codec`: a name, or a codec string as given.
 function codecString(codec: string): string {
   return Object.hasOwn(CODEC_STRINGS, codec) ? CODEC_STRINGS[codec as VideoCodecName] : codec
 }
@@ -36,9 +35,6 @@ const DEFAULT_CONFIG: VideoEncoderSettings = {
   latencyMode: 'realtime'
 }
 
-/// `config` over `DEFAULT_CONFIG`, skipping fields set to `undefined`. H.264
-/// and H.265 are always Annex B, the form the broadcast reads, and the frame
-/// rate is clamped to 1–120.
 export function videoEncoderConfig(config: Partial<VideoEncoderConfig> = {}): VideoEncoderSettings {
   const set = Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined))
   const merged: VideoEncoderSettings = { ...DEFAULT_CONFIG, ...set }
@@ -57,9 +53,6 @@ export function videoEncoderConfig(config: Partial<VideoEncoderConfig> = {}): Vi
 
 export const DEFAULT_KEYFRAME_INTERVAL_SECONDS = 30
 
-/// The frame rate a track set to `framerate` is capped at, as the encoder
-/// worker clamps it; undefined when it is not set, as the worker then encodes
-/// every frame.
 export function framerateCap(framerate: number | undefined): number | undefined {
   return framerate === undefined ? undefined : videoEncoderConfig({ framerate }).framerate
 }

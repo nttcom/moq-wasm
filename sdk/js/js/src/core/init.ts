@@ -55,8 +55,6 @@ export interface InitOptions {
 
 let loading: Promise<MoqtModule> | null = null
 let initializing: Promise<void> | null = null
-/// Created once, before the wasm module loads, so a load failure is sent too and a call after
-/// one that rejected does not start a second report timer.
 let telemetry: ClientTelemetry | undefined
 
 /// Loads the wasm module and, with `onLog`, `onSpan` or `telemetry`, installs its log sink.

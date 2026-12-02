@@ -5,8 +5,6 @@ import { getErrorMessage } from '../internal/status'
 
 const FETCH_DEADLINE_MS = 8_000
 
-/// The relay evicts the oldest groups first, so a FETCH failing with one of
-/// these for a range it once cached means the range has aged out.
 const EVICTED_RANGE_CODES: bigint[] = [
   RequestErrorCode.InternalError,
   RequestErrorCode.Timeout,
@@ -80,9 +78,6 @@ export async function fetchFrames(
   if (!isCurrent()) {
     return undefined
   }
-  // Any reset is read as eviction: the relay resets a FETCH stream with
-  // INTERNAL_ERROR (draft-ietf-moq-transport-14 §10.4.3) when the range it is
-  // serving loses cached objects.
   if (outcome.kind === 'reset') {
     return { evicted: true, description: `fetch stream reset: ${outcome.description}` }
   }
@@ -95,9 +90,6 @@ export async function fetchFrames(
   return frames
 }
 
-/// The relay FINs the fetch stream once every object up to the FETCH_OK End
-/// Location is written; the deadline only guards against a stream that never
-/// ends.
 async function waitForFetchStreamEnd(streamEnd: Promise<FetchStreamEnd>): Promise<FetchStreamEnd> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<FetchStreamEnd>((resolve) => {

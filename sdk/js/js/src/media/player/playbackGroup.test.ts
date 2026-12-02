@@ -9,8 +9,6 @@ const SECOND = 1_000_000
 const T0 = 1_759_924_100_000_000
 type Call = { kind: 'live' | 'align' | 'hold' | 'leave'; positionMicros?: number }
 
-/// Records how the group drives it; `playable` and `shownMicros` stand for the
-/// player's seek axis and the live frame it shows.
 class FakeMember implements GroupMember {
   readonly calls: Call[] = []
   link: GroupLink | undefined
@@ -71,7 +69,6 @@ function live(startSeconds: number, edgeSeconds: number): PlayableRange {
   return { startMicros: T0 + startSeconds * SECOND, endMicros: T0 + edgeSeconds * SECOND, live: true }
 }
 
-/// A player standing in for a `LivePlayer`, which the unit tests cannot create.
 function fakePlayer(member: FakeMember): LivePlayer {
   const player = {} as LivePlayer
   registerGroupMember(player, member)

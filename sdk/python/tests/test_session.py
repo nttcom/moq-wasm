@@ -16,15 +16,10 @@ from tests.cancellation import cancel_as_it_resumes
 from tests.conftest import REPO_ROOT, started_relay
 from tests.relay_sessions import TIMEOUT_SECONDS, TRACK, connect, publisher_with_track, room, within
 
-# How long moqt gives a first connection to open its transport (`DIAL_TIMEOUT` of a `wss://` dial)
-# and, once open, to exchange SETUP (`SERVER_SETUP_TIMEOUT`).
 CONNECT_DEADLINE_SECONDS = 30.0
 
-# moqt ends a subscription this long after its PUBLISH_DONE (PUBLISH_DONE_GRACE_PERIOD).
 PUBLISH_DONE_GRACE_SECONDS = 10
-# The relay's default drain timeout bounds how long a client keeps the connection a GOAWAY retired.
 DRAIN_SECONDS = 30
-# A client notices a killed relay at QUIC's idle timeout (30 s), then redials after 1 s.
 RECONNECT_SECONDS = 60
 
 
@@ -296,7 +291,6 @@ async def test_a_refreshed_token_keeps_the_session_working_under_its_app(relay_u
     await session.close()
 
 
-# draft-14's and draft-18's EXPIRED_AUTH_TOKEN termination code.
 EXPIRED_AUTH_TOKEN = 0x18
 
 
@@ -320,7 +314,6 @@ async def test_a_token_that_expires_without_refresh_token_ends_the_session_at_it
 
 @asynccontextmanager
 async def silent_relay():
-    """A `wss://` URL whose server completes the TLS and WebSocket handshakes, then never answers."""
     keys = REPO_ROOT / "services" / "relay" / "keys"
     tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     tls.load_cert_chain(keys / "cert.pem", keys / "key.pem")
@@ -359,8 +352,6 @@ async def test_a_relay_that_never_sets_the_session_up_fails_the_connection(relay
 
 @asynccontextmanager
 async def slow_relay(relay_url: str, delay: float):
-    """A `wss://` URL that reaches the relay's WebSocket listener once each connection has waited
-    `delay` seconds, as a relay starting from zero behind a slow link takes long to answer."""
     relay_port = urlsplit(relay_url).port
 
     async def forward(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -534,7 +525,6 @@ async def test_a_session_serves_its_track_again_on_a_restarted_relay(relay_auth)
     namespace = [*room(), "alice"]
     with started_relay(relay_auth, "relay-restart") as relay:
         publisher, track = await publisher_with_track(relay.url, namespace)
-        # A crash: a terminated relay would drain its clients first.
         relay.process.kill()
         relay.process.wait()
 

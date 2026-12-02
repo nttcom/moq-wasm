@@ -26,10 +26,6 @@ const LEVELS: { idc: number; maxFrameMacroblocks: number; maxMacroblocksPerSecon
 
 const AVC_CODEC = /^(avc[13]\.[0-9a-f]{4})([0-9a-f]{2})$/i
 
-/// `codec` with its level raised to the lowest one that holds `size` at
-/// `framerate`, because an encoder rejects a frame larger than its level
-/// allows. A level that already holds it, a codec other than H.264, and a size
-/// beyond level 6.2 are left as they are.
 export function avcCodecForSize(codec: string, size: Size, framerate: number): string {
   const match = AVC_CODEC.exec(codec)
   if (!match) {

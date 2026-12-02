@@ -1,6 +1,3 @@
-/// Whether `a` and `b` name the same codec and profile and differ at most in
-/// their level, which a decoder reads from the bitstream: the renditions of a
-/// video are encoded at levels that fit their sizes.
 export function differsOnlyInLevel(a: string, b: string): boolean {
   const [familyA, ...fieldsA] = a.split('.')
   const [familyB, ...fieldsB] = b.split('.')

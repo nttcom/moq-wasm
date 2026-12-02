@@ -31,7 +31,6 @@ class EventTimeline:
         await self._writer.write(payload)
 
     async def _open(self) -> None:
-        """Writes the opening empty record list once, ahead of every record."""
         await self._opening.run(self._write_opening)
 
     async def _write_opening(self) -> None:
@@ -39,5 +38,4 @@ class EventTimeline:
 
 
 def _encode(records: list[EventRecord]) -> bytes:
-    """Raises ValueError for a NaN or an infinity, which JSON does not have (RFC 8259 §6)."""
     return json.dumps(records, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()

@@ -11,15 +11,10 @@ export function cmafSource(track: MediaCatalogTrack): MseTrackSource | undefined
   return { mimeType: `${container}; codecs="${track.codec}"`, initSegment: Uint8Array.fromBase64(track.initData) }
 }
 
-/// Live CMAF playback through a MediaSource. MSE decodes from the first random
-/// access point, so after a MediaSource is (re)opened live fragments are
-/// dropped until one starts a group.
 export class CmafLive {
   sink: MseSink | undefined
   private awaitingKeyframe = true
 
-  /// Returns the sink it replaces, which the caller closes once the new one is
-  /// on screen.
   async open(element: HTMLVideoElement, sources: MseSources): Promise<MseSink | undefined> {
     const previous = this.sink
     this.sink = await MseSink.open(element, sources)

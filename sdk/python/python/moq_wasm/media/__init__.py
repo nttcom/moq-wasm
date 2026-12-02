@@ -1,6 +1,3 @@
-"""Follows and publishes MSF broadcasts on a `moq_wasm.Session` (docs/architecture/python/sdk.md
-"Media")."""
-
 from moq_wasm._following import Following
 from moq_wasm._native import Demand
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME, Catalog, CatalogTrack

@@ -1,14 +1,11 @@
 const MICROS_PER_MILLI = 1_000
 const POSITION_STALE_MS = 1_000
 
-/// Maps capture timestamps onto the local clock so that audio and video
-/// captured at the same instant are presented at the same instant.
 export type PlayoutOrigin = { captureMicros: number; atMs: number }
 
 export class PlayoutClock {
   private origin: PlayoutOrigin | undefined
 
-  /// `originListener` is called whenever the mapping from capture time to local time changes.
   constructor(private readonly originListener?: (origin: PlayoutOrigin | undefined) => void) {}
 
   private originChanged(): void {
@@ -19,8 +16,6 @@ export class PlayoutClock {
     return this.origin !== undefined
   }
 
-  /// How long after its capture a sample is presented, measured with the
-  /// capture timestamp in local milliseconds.
   get offsetMs(): number | undefined {
     return this.origin && this.origin.atMs - this.origin.captureMicros / MICROS_PER_MILLI
   }
@@ -37,8 +32,6 @@ export class PlayoutClock {
     return this.origin.atMs + (captureMicros - this.origin.captureMicros) / MICROS_PER_MILLI
   }
 
-  /// Moves every playout time by `deltaMs`; the audio playout reports how far
-  /// the device clock has run from this one.
   shift(deltaMs: number): void {
     if (this.origin) {
       this.origin = { ...this.origin, atMs: this.origin.atMs + deltaMs }
@@ -52,8 +45,6 @@ export class PlayoutClock {
   }
 }
 
-/// The capture timestamp presented at `nowMs`, extrapolated from `last`;
-/// undefined when `last` is older than `POSITION_STALE_MS`.
 export function positionMicrosFrom(
   last: { captureMicros: number | undefined; atMs: number } | undefined,
   nowMs: number

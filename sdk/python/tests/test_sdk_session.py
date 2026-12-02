@@ -484,8 +484,6 @@ async def test_a_handover_the_event_loop_stalled_past_the_expiry_before_it_start
         return later
 
     class StallingAtTheHandover(set):
-        """The keeper's calls, the refresh first and the handover second."""
-
         added = 0
 
         def add(self, call: asyncio.Task) -> None:

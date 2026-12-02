@@ -17,11 +17,8 @@ pytestmark = pytest.mark.usefixtures("no_resubscribe_delay")
 BOT = ["anon", "room", "bot"]
 SIZE = (64, 48)
 FRAMERATE = 30
-# AAC-LC, 48 kHz, mono (ISO/IEC 14496-3 §1.6.2.1).
 AAC_LC_48K_MONO = bytes([0x11, 0x88])
-# The LOC Audio Level property (draft-ietf-moq-loc-04 §2.3.3.2).
 AUDIO_LEVEL_ID = 0x0C
-# The frames a rendition queues for a slow relay (`rendition_task.rs`).
 RENDITION_QUEUE_CAPACITY = 300
 
 
@@ -413,7 +410,6 @@ async def test_no_writer_takes_a_track_of_a_media_broadcast_until_it_was_left(na
             await session.publish_track(BOT, name)
         with pytest.raises(RuntimeError, match=f"already publishes track {name} "):
             bot.publish_track(name)
-    # The native origin keeps the newest catalog only.
     writer = await within(session.publish_track(BOT, name, retention_seconds=0 if name == "catalog" else 60))
     assert writer.name == name
     await session.close()
@@ -696,8 +692,6 @@ async def test_a_media_broadcast_that_fails_to_build_after_a_source_published_le
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(draft18_relay_url, verify_certificate=False)
     watcher = await moq_wasm.connect(draft18_relay_url, verify_certificate=False)
-    # Watched before anything is published: the withdrawal goes on the publisher's connection, so
-    # a watch sent after leaving may reach the relay before it.
     watch = await within(watcher.watch_namespaces(namespace[:2]))
     bot = create_broadcast(publisher, namespace)
     await bot.__aenter__()
@@ -857,8 +851,6 @@ async def test_demand_changes_a_producer_has_not_read_are_kept_as_each_tracks_la
 
 
 async def wanted(media: MediaSource, track_name: str) -> None:
-    """Returns once `media` was told a subscriber wants `track_name`: a source published on demand
-    sends nothing of a track before, so a frame pushed earlier never reaches that subscriber."""
     while True:
         demand = await media.demand_change()
         if (demand.track_name, demand.wanted) == (track_name, True):
@@ -866,15 +858,12 @@ async def wanted(media: MediaSource, track_name: str) -> None:
 
 
 async def catalog_without(catalogs, tracks: set[str]):
-    """The first catalog that lists none of `tracks`."""
     async for catalog in catalogs:
         if not tracks & {listed.name for listed in catalog.tracks}:
             return catalog
 
 
 async def catalog_listing(catalogs, track: str | set[str], push_frame):
-    """The first catalog that lists `track`, or every track of a set, pushing a frame after each
-    that does not."""
     tracks = {track} if isinstance(track, str) else track
     async for catalog in catalogs:
         if tracks <= {listed.name for listed in catalog.tracks}:
@@ -1027,7 +1016,6 @@ async def test_an_h264_access_unit_without_nal_units_is_not_taken(relay_url):
 
 
 def annex_b_units(access_unit: bytes) -> list[bytes]:
-    """The NAL units of an Annex B access unit, without their start codes."""
     return [unit.rstrip(b"\x00") for unit in access_unit.split(b"\x00\x00\x01") if unit.rstrip(b"\x00")]
 
 

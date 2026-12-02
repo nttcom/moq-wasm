@@ -5,8 +5,6 @@ use moqt::executor::{self, AbortOnDrop};
 use tokio::sync::Notify;
 use wasm_bindgen::JsValue;
 
-/// Calls the page's callback each time a subscriber asks the source for a new
-/// group, until dropped.
 pub(super) struct KeyframeRequestTask {
     _join_handle: AbortOnDrop,
 }

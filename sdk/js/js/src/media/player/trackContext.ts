@@ -16,18 +16,13 @@ export type { MediaKind } from '../internal/encoders/sourceEncoding'
 
 export type LogLevel = 'info' | 'warn' | 'error'
 
-/// A track playback reads: `name` is the track on the wire, the CMAF sibling
-/// of the catalog `track` in CMAF mode.
 export type PlayedTrack = { name: string; track: MediaCatalogTrack }
 
-/// `cached` marks an object a joining FETCH brought: it predates the
-/// subscription, so its arrival says nothing about the delivery.
 export type ObjectHandler = (groupId: bigint, object: ReceivedObject, cached: boolean) => void
 
 export type ResetHandler = (groupId: bigint, code: StreamResetCode) => void
 
 export type TrackContext = {
-  /// Set by `LivePlayer.start`.
   session: MoqSession | undefined
   namespace: string[]
   observer: DeliveryObserver
@@ -43,8 +38,6 @@ export function sessionOf(context: TrackContext): MoqSession {
 
 let nextStreamId = 1n
 
-/// The session API hides track aliases and request ids, so the delivery
-/// observer keys each subscription and FETCH by an id of the player's own.
 export function streamId(): bigint {
   return nextStreamId++
 }
@@ -70,8 +63,6 @@ export function observedObjectHandler(
   }
 }
 
-/// Reads the subgroup streams concurrently, as they arrive; a stream that fails
-/// ends only itself.
 export async function readGroups(
   context: TrackContext,
   id: bigint,
@@ -102,8 +93,6 @@ export async function readGroups(
   await Promise.all(streams)
 }
 
-/// Reads a subscription that started with a joining FETCH, object by object:
-/// the objects up to the largest one SUBSCRIBE_OK reported come from the FETCH.
 export async function readJoinedObjects(
   context: TrackContext,
   id: bigint,

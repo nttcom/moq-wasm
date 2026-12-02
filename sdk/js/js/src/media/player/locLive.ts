@@ -10,7 +10,6 @@ import type { MediaCatalogTrack } from '../catalog'
 import { type LogSession, receiveWorkerLog } from '../../core/log'
 
 const PRESENTATION_MARGIN_MS = 200
-/// An arrival more than this behind the newest one no longer counts towards the longest gap.
 const ARRIVAL_GAP_WINDOW_MS = 10_000
 
 export type DecodedFrameIds = { groupId: bigint; objectId: bigint }
@@ -18,7 +17,6 @@ export type DecodedFrameIds = { groupId: bigint; objectId: bigint }
 type LocLiveCallbacks = {
   onPresented(picture: HTMLElement): void
   onFrameShown(ids: DecodedFrameIds | undefined, captureMicros: number): void
-  /// The decoder lost group `groupId` and drops its deltas until a keyframe.
   onKeyFrameNeeded(groupId: bigint): void
 }
 
@@ -146,10 +144,6 @@ export class LocLive {
     this.audioWorker.postMessage(audioCatalogMessage(track))
   }
 
-  /// `codec` is the catalog codec of the object's track. `cached` marks a
-  /// video object that predates the subscription, such as one from a joining
-  /// FETCH: it is shown as soon as it decodes, and its arrival does not count
-  /// toward the delivery stats.
   push(
     kind: MediaKind,
     groupId: bigint,
@@ -228,11 +222,6 @@ export class LocLive {
     this.picture.present(frame)
   }
 
-  /// The live playout paces decoded samples on one clock so that audio and
-  /// video stay together. All but the last `PRESENTATION_MARGIN_MS` of the
-  /// minimum buffer is spent before decoding, in the video worker's jitter
-  /// buffer, so objects are decoded in order however they arrived and only a
-  /// few decoded frames are ever held.
   private applyDecoderConfig(): void {
     const holdMs = Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
     this.videoWorker.postMessage({ type: 'config', holdMs, releaseMarginMs: PRESENTATION_MARGIN_MS })

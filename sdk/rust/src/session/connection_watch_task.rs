@@ -8,7 +8,6 @@ use tokio::sync::watch;
 
 use super::{SessionEnd, end};
 
-/// Ends the session with `ConnectionLost` once its last connection closed.
 pub(super) struct ConnectionWatchTask {
     _join_handle: AbortOnDrop,
 }

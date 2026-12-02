@@ -5,11 +5,6 @@ import type { LivePlayout } from './livePlayout'
 import type { SubgroupObjectWithLoc } from '../internal/jitterBufferTypes'
 import { audioCatalogMessage, objectMessage } from './locLive'
 
-/// A second audio track, such as a translation of the main one, played on a
-/// live playout's clock. It starts silent; `fadeTo` fades it in. A chunk that
-/// is due before it can be heard is dropped and, unless it came from the
-/// relay's cache of the group the subscription joined, counted in
-/// `droppedLate`.
 export class AudioLane {
   private readonly worker = new Worker(new URL('../internal/decoders/audioDecoder.ts', import.meta.url), {
     type: 'module'
@@ -35,8 +30,6 @@ export class AudioLane {
     }
   }
 
-  /// `cached` marks an object a joining FETCH delivered from before the
-  /// subscription started.
   push(groupId: bigint, object: SubgroupObjectWithLoc, cached = false): void {
     if (cached) {
       const captureMicros = readLocHeader(object.locHeader).timestampMicros

@@ -20,7 +20,6 @@ async def wait(
     finally:
         if sys.version_info >= (3, 14):
             task = asyncio.current_task()
-            # A coroutine the event loop runs always runs in a task.
             assert task is not None
             for future in futures:
                 asyncio.future_discard_from_awaited_by(future, task)
