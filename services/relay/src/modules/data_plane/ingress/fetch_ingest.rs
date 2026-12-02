@@ -310,7 +310,7 @@ impl FetchIngest {
         })
     }
 
-    async fn cancel_upstream_fetch(
+    pub(crate) async fn cancel_upstream_fetch(
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
         upstream_publisher_session_id: SessionId,
         upstream_fetch: &moqt::fetch::FetchHandle,

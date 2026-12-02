@@ -93,6 +93,12 @@ impl UpstreamFetchTask {
             .await
         {
             tracing::error!(error = ?e, "Failed to send FETCH_OK to downstream");
+            FetchIngest::cancel_upstream_fetch(
+                start.forwarder.repository,
+                prepared.upstream_publisher_session_id,
+                &prepared.handle,
+            )
+            .await;
             return;
         }
 
