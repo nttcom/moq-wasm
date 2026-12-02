@@ -228,8 +228,7 @@ mod tests {
         session::session_repository::NewSession,
         test_support::{
             directory_fixtures::{
-                client_subscription, inter_relay_connection_manager, local_publisher_resolver,
-                namespaces_and_tracks,
+                client_subscription, inter_relay_connection_manager, namespaces_and_tracks,
             },
             in_memory_route_registry::InMemoryRouteRegistry,
             mock_session::{
@@ -592,7 +591,6 @@ mod tests {
             namespace_routes,
             route_registry: route_registry.clone(),
             inter_relay_connection_manager,
-            upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
             ..RelayContext::for_test(repository)
         };
         ctx.namespaces

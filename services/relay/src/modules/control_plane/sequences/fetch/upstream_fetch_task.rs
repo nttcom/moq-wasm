@@ -131,7 +131,6 @@ mod tests {
             namespace_registry::NamespaceRegistry,
             session::session_repository::SessionRepository,
             test_support::{
-                directory_fixtures::local_publisher_resolver,
                 mock_session::{
                     FetchAnswer, MockFetchHandler, mock_session_answering_fetch,
                     recorded_session_answering_fetch, session_repository_with_sessions,
@@ -163,7 +162,6 @@ mod tests {
             ctx: RelayContext {
                 namespaces,
                 cache_store,
-                upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
                 ..RelayContext::for_test(repository)
             },
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
