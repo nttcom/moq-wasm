@@ -4,18 +4,15 @@ use bytes::{Bytes, BytesMut};
 use crate::{
     h264::annexb::{nal_units, with_start_codes},
     parameter_sets::{NalDecoderConfig, ParameterSetTracker},
-    sample::{MediaEvent, Timestamp},
 };
 
 /// A stream that shows no start code within this many bytes is not Annex-B.
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
-/// Reads a raw Annex-B elementary stream in chunks of any size and reports
-/// its access units as `MediaEvent`s; `C` is the decoder configuration of the
-/// stream's codec. The stream carries no timestamps, so each access unit takes
-/// the `arrival` of the chunk that completed it, moved 1 µs past the previous
-/// access unit when one chunk completes several; a keyframe without its
-/// parameter sets gets the last ones seen.
+/// Reads a raw Annex-B elementary stream in chunks of any size and returns
+/// its access units in Annex-B; `C` is the decoder configuration of the
+/// stream's codec. A keyframe without its parameter sets gets the last ones
+/// seen.
 pub struct ElementaryStreamDemuxer<C> {
     /// Bytes from the last start code on; the NAL unit there may continue in
     /// the next chunk.
@@ -23,7 +20,6 @@ pub struct ElementaryStreamDemuxer<C> {
     access_unit: Vec<Bytes>,
     access_unit_has_slice: bool,
     parameter_sets: ParameterSetTracker<C>,
-    last_pts: Option<Timestamp>,
 }
 
 impl<C: NalDecoderConfig> Default for ElementaryStreamDemuxer<C> {
@@ -33,7 +29,6 @@ impl<C: NalDecoderConfig> Default for ElementaryStreamDemuxer<C> {
             access_unit: Vec::new(),
             access_unit_has_slice: false,
             parameter_sets: ParameterSetTracker::new(),
-            last_pts: None,
         }
     }
 }
@@ -43,9 +38,10 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
         Self::default()
     }
 
-    /// Fails when 16 MiB arrive without a start code, or on a NAL unit `C`
-    /// does not support, such as one from a stream of another codec.
-    pub fn push(&mut self, data: &[u8], arrival: Timestamp) -> Result<Vec<MediaEvent>> {
+    /// The access units `data` completes. Fails when 16 MiB arrive without a
+    /// start code, or on a NAL unit `C` does not support, such as one from a
+    /// stream of another codec.
+    pub fn push(&mut self, data: &[u8]) -> Result<Vec<Bytes>> {
         self.pending.extend_from_slice(data);
         let complete = match last_start_code(&self.pending) {
             Some(position) => self.pending.split_to(position).freeze(),
@@ -54,9 +50,9 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
         if self.pending.len() > MAX_PENDING_BYTES {
             bail!("no Annex-B start code within {MAX_PENDING_BYTES} bytes");
         }
-        let mut events = Vec::new();
+        let mut access_units = Vec::new();
         for nal in nal_units(&complete) {
-            self.push_nal(complete.slice_ref(nal), arrival, &mut events)?;
+            self.push_nal(complete.slice_ref(nal), &mut access_units)?;
         }
         // The header of the next NAL unit already tells whether the access
         // unit has ended, so it is reported without waiting for the rest.
@@ -65,31 +61,26 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
             && self.access_unit_has_slice
             && C::starts_access_unit(next)
         {
-            self.finish_access_unit(arrival, &mut events)?;
+            self.finish_access_unit(&mut access_units)?;
         }
-        Ok(events)
+        Ok(access_units)
     }
 
     /// Reports the last access unit, which no further start code completes.
-    pub fn finish(&mut self, arrival: Timestamp) -> Result<Vec<MediaEvent>> {
+    pub fn finish(&mut self) -> Result<Vec<Bytes>> {
         let rest = std::mem::take(&mut self.pending).freeze();
-        let mut events = Vec::new();
+        let mut access_units = Vec::new();
         for nal in nal_units(&rest) {
-            self.push_nal(rest.slice_ref(nal), arrival, &mut events)?;
+            self.push_nal(rest.slice_ref(nal), &mut access_units)?;
         }
-        self.finish_access_unit(arrival, &mut events)?;
-        Ok(events)
+        self.finish_access_unit(&mut access_units)?;
+        Ok(access_units)
     }
 
-    fn push_nal(
-        &mut self,
-        nal: Bytes,
-        arrival: Timestamp,
-        events: &mut Vec<MediaEvent>,
-    ) -> Result<()> {
+    fn push_nal(&mut self, nal: Bytes, access_units: &mut Vec<Bytes>) -> Result<()> {
         C::ensure_supported(&nal)?;
         if self.access_unit_has_slice && C::starts_access_unit(&nal) {
-            self.finish_access_unit(arrival, events)?;
+            self.finish_access_unit(access_units)?;
         }
         self.access_unit_has_slice |= C::is_slice(&nal);
         self.access_unit.push(nal);
@@ -98,23 +89,13 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
 
     /// Parameter sets and SEI that no slice follows are not an access unit
     /// and are dropped.
-    fn finish_access_unit(
-        &mut self,
-        arrival: Timestamp,
-        events: &mut Vec<MediaEvent>,
-    ) -> Result<()> {
+    fn finish_access_unit(&mut self, access_units: &mut Vec<Bytes>) -> Result<()> {
         let nals = std::mem::take(&mut self.access_unit);
         if !std::mem::take(&mut self.access_unit_has_slice) {
             return Ok(());
         }
         let annexb = with_start_codes(nals.iter().map(Bytes::as_ref));
-        if let Some(unit) = self.parameter_sets.track(&annexb)? {
-            let pts = self.last_pts.map_or(arrival, |last| {
-                arrival.max(last.saturating_add(Timestamp::from_micros(1)))
-            });
-            self.last_pts = Some(pts);
-            events.extend(unit.into_events(pts, pts));
-        }
+        access_units.extend(self.parameter_sets.track(&annexb)?.map(|unit| unit.data));
         Ok(())
     }
 }
@@ -135,11 +116,9 @@ mod tests {
     use crate::{
         h264::{AvcDecoderConfigurationRecord, annexb::with_start_codes},
         hevc::HevcDecoderConfigurationRecord,
-        sample::{VideoConfig, VideoSample},
         test_support::{
             FIXTURE_HEVC, FIXTURE_PPS, FIXTURE_SPS, IDR_SLICE, NON_IDR_SLICE, delta_frame_annexb,
-            fixture_record, hevc_delta_frame_annexb, hevc_fixture_record, hevc_keyframe_annexb,
-            keyframe_annexb,
+            hevc_delta_frame_annexb, hevc_keyframe_annexb, keyframe_annexb,
         },
     };
 
@@ -156,46 +135,34 @@ mod tests {
         ])
     }
 
-    fn samples(events: &[MediaEvent]) -> Vec<&VideoSample> {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                MediaEvent::Video(sample) => Some(sample),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn demux_in_chunks(stream: &[u8], chunk_size: usize) -> Vec<MediaEvent> {
+    fn demux_in_chunks(stream: &[u8], chunk_size: usize) -> Vec<Bytes> {
         let mut demuxer = ElementaryStreamDemuxer::new();
-        let mut events = Vec::new();
+        let mut access_units = Vec::new();
         for chunk in stream.chunks(chunk_size) {
-            events.extend(demuxer.push(chunk, Timestamp::ZERO).unwrap());
+            access_units.extend(demuxer.push(chunk).unwrap());
         }
-        events.extend(demuxer.finish(Timestamp::ZERO).unwrap());
-        events
+        access_units.extend(demuxer.finish().unwrap());
+        access_units
     }
 
     #[test]
-    fn splits_a_stream_into_access_units_after_its_config() {
+    fn splits_a_stream_into_access_units() {
         // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
 
         // Act
-        let mut events = demuxer.push(&stream(), Timestamp::ZERO).unwrap();
-        events.extend(demuxer.finish(Timestamp::ZERO).unwrap());
+        let mut access_units = demuxer.push(&stream()).unwrap();
+        access_units.extend(demuxer.finish().unwrap());
 
         // Assert
         assert_eq!(
-            events[0],
-            MediaEvent::VideoConfig(VideoConfig::Avc(fixture_record()))
+            access_units,
+            [
+                keyframe_annexb(),
+                delta_frame_annexb(),
+                delta_frame_annexb()
+            ]
         );
-        let samples = samples(&events);
-        assert_eq!(samples.len(), 3);
-        assert_eq!(samples[0].data, keyframe_annexb());
-        assert!(samples[0].is_keyframe);
-        assert_eq!(samples[1].data, delta_frame_annexb());
-        assert!(!samples[1].is_keyframe);
     }
 
     #[test]
@@ -211,40 +178,17 @@ mod tests {
     }
 
     #[test]
-    fn an_access_unit_takes_the_arrival_of_the_chunk_that_completes_it() {
+    fn an_access_unit_comes_out_with_the_chunk_that_starts_the_next_one() {
         // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
-        demuxer
-            .push(&keyframe_annexb(), Timestamp::from_millis(0))
-            .unwrap();
+        let first = demuxer.push(&keyframe_annexb()).unwrap();
 
         // Act
-        let events = demuxer
-            .push(&delta_frame_annexb(), Timestamp::from_millis(33))
-            .unwrap();
+        let second = demuxer.push(&delta_frame_annexb()).unwrap();
 
         // Assert
-        let samples = samples(&events);
-        assert_eq!(samples.len(), 1);
-        assert!(samples[0].is_keyframe);
-        assert_eq!(samples[0].pts, Timestamp::from_millis(33));
-    }
-
-    #[test]
-    fn access_units_completed_by_one_chunk_get_increasing_timestamps() {
-        // Arrange: a producer faster than real time hands over two keyframes in one read
-        let keyframes = [keyframe_annexb(), keyframe_annexb(), delta_frame_annexb()].concat();
-        let mut demuxer = ElementaryStreamDemuxer::new();
-
-        // Act
-        let events = demuxer.push(&keyframes, Timestamp::from_millis(5)).unwrap();
-
-        // Assert: a group is keyed by its keyframe's timestamp, so two keyframes must not share one
-        let pts: Vec<_> = samples(&events).iter().map(|sample| sample.pts).collect();
-        assert_eq!(
-            pts,
-            [Timestamp::from_millis(5), Timestamp::from_micros(5_001)]
-        );
+        assert!(first.is_empty());
+        assert_eq!(second, [keyframe_annexb()]);
     }
 
     #[test]
@@ -260,19 +204,20 @@ mod tests {
         ]);
 
         // Act
-        let events = demux_in_chunks(&stream, usize::MAX);
+        let access_units = demux_in_chunks(&stream, usize::MAX);
 
         // Assert
-        let samples = samples(&events);
-        assert_eq!(samples.len(), 2);
         assert_eq!(
-            samples[0].data,
-            with_start_codes([
-                &FIXTURE_SPS[..],
-                &FIXTURE_PPS,
-                &IDR_SLICE,
-                &CONTINUING_IDR_SLICE
-            ])
+            access_units,
+            [
+                with_start_codes([
+                    &FIXTURE_SPS[..],
+                    &FIXTURE_PPS,
+                    &IDR_SLICE,
+                    &CONTINUING_IDR_SLICE
+                ]),
+                delta_frame_annexb(),
+            ]
         );
     }
 
@@ -282,34 +227,26 @@ mod tests {
         let stream = with_start_codes([&FIXTURE_SPS[..], &FIXTURE_PPS, &IDR_SLICE, &IDR_SLICE]);
 
         // Act
-        let events = demux_in_chunks(&stream, usize::MAX);
+        let access_units = demux_in_chunks(&stream, usize::MAX);
 
         // Assert
-        let samples = samples(&events);
-        assert_eq!(samples.len(), 2);
-        assert_eq!(samples[1].data, keyframe_annexb());
+        assert_eq!(access_units, [keyframe_annexb(), keyframe_annexb()]);
     }
 
     #[test]
-    fn splits_an_h265_stream_into_access_units_after_its_config() {
+    fn splits_an_h265_stream_into_access_units() {
         // Arrange
         let mut demuxer = super::ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
 
         // Act
-        let mut events = demuxer.push(FIXTURE_HEVC, Timestamp::ZERO).unwrap();
-        events.extend(demuxer.finish(Timestamp::ZERO).unwrap());
+        let mut access_units = demuxer.push(FIXTURE_HEVC).unwrap();
+        access_units.extend(demuxer.finish().unwrap());
 
         // Assert
         assert_eq!(
-            events[0],
-            MediaEvent::VideoConfig(VideoConfig::Hevc(hevc_fixture_record()))
+            access_units,
+            [hevc_keyframe_annexb(), hevc_delta_frame_annexb()]
         );
-        let samples = samples(&events);
-        assert_eq!(samples.len(), 2);
-        assert_eq!(samples[0].data, hevc_keyframe_annexb());
-        assert!(samples[0].is_keyframe);
-        assert_eq!(samples[1].data, hevc_delta_frame_annexb());
-        assert!(!samples[1].is_keyframe);
     }
 
     #[test]
@@ -318,7 +255,7 @@ mod tests {
         let mut demuxer = ElementaryStreamDemuxer::new();
 
         // Act
-        let result = demuxer.push(FIXTURE_HEVC, Timestamp::ZERO);
+        let result = demuxer.push(FIXTURE_HEVC);
 
         // Assert
         assert!(result.is_err());
@@ -330,7 +267,7 @@ mod tests {
         let mut demuxer = super::ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
 
         // Act
-        let result = demuxer.push(&stream(), Timestamp::ZERO);
+        let result = demuxer.push(&stream());
 
         // Assert
         assert!(result.is_err());
@@ -340,41 +277,37 @@ mod tests {
     fn rejects_data_without_a_start_code() {
         // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
-        demuxer.push(&keyframe_annexb(), Timestamp::ZERO).unwrap();
+        demuxer.push(&keyframe_annexb()).unwrap();
         let garbage = vec![0xFF; MAX_PENDING_BYTES + 1];
 
         // Act
-        let result = demuxer.push(&garbage, Timestamp::ZERO);
+        let result = demuxer.push(&garbage);
 
         // Assert
         assert!(result.is_err());
     }
 
     mod properties {
+        use bytes::Bytes;
         use proptest::prelude::*;
 
         use crate::{
             elementary_stream::ElementaryStreamDemuxer,
             hevc::HevcDecoderConfigurationRecord,
-            sample::{MediaEvent, Timestamp},
             test_support::{FIXTURE_HEVC, cuts, push_in_chunks},
         };
 
-        /// Every chunk arrives at the same time, so the timestamps depend on
-        /// the access units alone.
-        fn demux(cuts: &[proptest::sample::Index]) -> Vec<MediaEvent> {
+        fn demux(cuts: &[proptest::sample::Index]) -> Vec<Bytes> {
             let mut demuxer = ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
-            let mut events = push_in_chunks(FIXTURE_HEVC, cuts, |chunk| {
-                demuxer.push(chunk, Timestamp::ZERO)
-            })
-            .unwrap();
-            events.extend(demuxer.finish(Timestamp::ZERO).unwrap());
-            events
+            let mut access_units =
+                push_in_chunks(FIXTURE_HEVC, cuts, |chunk| demuxer.push(chunk)).unwrap();
+            access_units.extend(demuxer.finish().unwrap());
+            access_units
         }
 
         proptest! {
             #[test]
-            fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
+            fn the_access_units_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
                 // Arrange
                 let whole = demux(&[]);
 
