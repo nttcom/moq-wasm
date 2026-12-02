@@ -2,7 +2,7 @@ mod catalog_refresh_task;
 mod catalog_track;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -31,40 +31,47 @@ use catalog_track::CatalogTrack;
 /// forwards for a range it never cached can still be answered here.
 const FETCH_CACHE_RETENTION: Duration = Duration::from_secs(60);
 
-type TrackKey = (String, String);
-
+/// What one broadcast publishes in its namespace.
 #[derive(Default)]
-struct RelayState {
-    announced_namespaces: HashSet<String>,
-    catalogs: HashMap<String, CatalogMetadata>,
-    /// Per namespace path whose catalog has been sent, whether it was sent
-    /// since the previous `CatalogRefreshTask` tick.
-    catalog_sent_since_tick: HashMap<String, bool>,
-    /// Per namespace path, the tracks a SUBSCRIBE is accepted for before the
-    /// catalog lists them.
-    declared_tracks: HashMap<String, HashSet<String>>,
-    /// Per namespace path, the tracks PUBLISH has been sent for. The origin
-    /// keeps them after `remove_track`, so `serve_subscribe` rejects a
-    /// SUBSCRIBE for one that is not subscribable, which the origin would
-    /// serve.
-    published_tracks: HashMap<String, HashSet<String>>,
-    /// Whether a SUBSCRIBE in the namespace has been accepted. Dropped on
-    /// disconnect, which ends every wait for one.
-    subscribed: HashMap<String, watch::Sender<bool>>,
+struct NamespaceState {
+    /// The namespace joined with `/`, as the origin keys its tracks.
+    namespace_path: String,
+    announced: bool,
+    /// From the announce on, until `CatalogTrack::end`.
+    catalog: Option<CatalogMetadata>,
+    /// Once the catalog has been sent, whether it was sent since the previous
+    /// `CatalogRefreshTask` tick.
+    catalog_sent_since_tick: Option<bool>,
+    /// The tracks a SUBSCRIBE is accepted for before the catalog lists them.
+    declared_tracks: HashSet<String>,
+    /// The tracks PUBLISH has been sent for. The origin keeps them after
+    /// `remove_track`, so `serve_subscribe` rejects a SUBSCRIBE for one that
+    /// is not subscribable, which the origin would serve.
+    published_tracks: HashSet<String>,
+    /// Whether a SUBSCRIBE has been accepted. Dropped on disconnect and on
+    /// close, which ends every wait for one.
+    subscribed: Option<watch::Sender<bool>>,
     disconnected: bool,
     /// Set by `ConnectedRelay::close`; nothing is added or sent after it.
     closed: bool,
 }
 
-impl RelayState {
+impl NamespaceState {
+    fn new(namespace_path: String) -> Self {
+        Self {
+            namespace_path,
+            ..Self::default()
+        }
+    }
+
     fn disconnect(&mut self) {
         self.disconnected = true;
-        self.subscribed.clear();
+        self.subscribed = None;
     }
 
     fn close(&mut self) {
         self.closed = true;
-        self.subscribed.clear();
+        self.subscribed = None;
     }
 
     /// Fails once the session ended or the broadcast was closed.
@@ -78,67 +85,66 @@ impl RelayState {
         Ok(())
     }
 
-    /// Every track of the namespace a subscriber may hold but the catalog:
-    /// the ones it lists, declares or has sent PUBLISH for.
-    fn tracks(&self, namespace_path: &str) -> Result<Vec<String>> {
-        let mut tracks: BTreeSet<String> = match self.catalogs.get(namespace_path) {
-            Some(metadata) => catalog_track_names(namespace_path, metadata)?,
+    /// Every track a subscriber may hold but the catalog: the ones it lists,
+    /// declares or has sent PUBLISH for.
+    fn tracks(&self) -> Result<Vec<String>> {
+        let mut tracks: BTreeSet<String> = match &self.catalog {
+            Some(metadata) => catalog_track_names(&self.namespace_path, metadata)?,
             None => HashSet::new(),
         }
         .into_iter()
         .collect();
-        for named in [&self.declared_tracks, &self.published_tracks] {
-            tracks.extend(named.get(namespace_path).into_iter().flatten().cloned());
-        }
+        tracks.extend(self.declared_tracks.iter().cloned());
+        tracks.extend(self.published_tracks.iter().cloned());
         tracks.remove(CATALOG_TRACK_NAME);
         Ok(tracks.into_iter().collect())
     }
 
-    fn subscribed_sender(&mut self, namespace_path: &str) -> &watch::Sender<bool> {
+    fn subscribed_sender(&mut self) -> &watch::Sender<bool> {
         self.subscribed
-            .entry(namespace_path.to_string())
-            .or_insert_with(|| watch::channel(false).0)
+            .get_or_insert_with(|| watch::channel(false).0)
     }
 
     /// The catalog once the announce has started, the declared tracks, and
     /// the tracks the catalog lists, published or not: a relay that no longer
     /// takes a track from its PUBLISH subscribes to it.
-    fn subscribable(&self, namespace_path: &str, track_name: &str) -> bool {
+    fn subscribable(&self, track_name: &str) -> bool {
         if track_name == CATALOG_TRACK_NAME {
-            return self.catalogs.contains_key(namespace_path);
+            return self.catalog.is_some();
         }
-        if self
-            .declared_tracks
-            .get(namespace_path)
-            .is_some_and(|tracks| tracks.contains(track_name))
-        {
+        if self.declared_tracks.contains(track_name) {
             return true;
         }
-        self.catalogs
-            .get(namespace_path)
-            .and_then(|metadata| catalog_track_names(namespace_path, metadata).ok())
+        self.catalog
+            .as_ref()
+            .and_then(|metadata| catalog_track_names(&self.namespace_path, metadata).ok())
             .is_some_and(|track_names| track_names.contains(track_name))
     }
 
-    fn published(&self, namespace_path: &str, track_name: &str) -> bool {
-        self.published_tracks
-            .get(namespace_path)
-            .is_some_and(|tracks| tracks.contains(track_name))
+    /// Takes `track_name` out of the catalog and returns the tracks the
+    /// catalog no longer lists, or `None` when it did not list the track.
+    fn remove_track(&mut self, track_name: &str) -> Result<Option<Vec<String>>> {
+        let Some(metadata) = self.catalog.as_mut() else {
+            return Ok(None);
+        };
+        let before = catalog_track_names(&self.namespace_path, metadata)?;
+        if !metadata.remove_track(track_name) {
+            return Ok(None);
+        }
+        let after = catalog_track_names(&self.namespace_path, metadata)?;
+        Ok(Some(before.difference(&after).cloned().collect()))
     }
 
-    /// Returns the namespaces whose catalog was not sent since the previous
-    /// tick, and marks every namespace unsent for the next tick.
-    fn take_catalogs_to_refresh(&mut self) -> Vec<String> {
+    /// Whether a tick resends the catalog: one sent before, but not since the
+    /// previous tick. Marks it unsent for the next tick.
+    fn take_refresh_due(&mut self) -> bool {
         self.catalog_sent_since_tick
-            .iter_mut()
-            .filter_map(|(namespace_path, sent)| {
-                (!std::mem::take(sent)).then(|| namespace_path.clone())
-            })
-            .collect()
+            .as_mut()
+            .is_some_and(|sent| !std::mem::take(sent))
     }
 
-    fn sent_catalogs(&self) -> Vec<String> {
-        self.catalog_sent_since_tick.keys().cloned().collect()
+    fn catalog_sent(&self) -> bool {
+        self.catalog_sent_since_tick.is_some()
     }
 }
 
@@ -149,9 +155,11 @@ pub(crate) struct ConnectedRelay {
     handler: HandlerId,
     session: Arc<Session>,
     origin: OriginalPublisher,
-    state: Arc<Mutex<RelayState>>,
-    /// Held from checking `announced_namespaces` until the answer, so
-    /// concurrent announces share one PUBLISH_NAMESPACE.
+    namespace: Vec<String>,
+    namespace_path: String,
+    state: Arc<Mutex<NamespaceState>>,
+    /// Held from checking `announced` until the answer, so concurrent
+    /// announces share one PUBLISH_NAMESPACE.
     announcing: Mutex<()>,
     catalog: Arc<CatalogTrack>,
     _catalog_refresh: CatalogRefreshTask,
@@ -162,7 +170,7 @@ pub(crate) struct ConnectedRelay {
 /// session's `OriginalPublisher` does.
 struct RelayEvents {
     origin: OriginalPublisher,
-    state: Arc<Mutex<RelayState>>,
+    state: Arc<Mutex<NamespaceState>>,
     ledger: StreamLedger,
 }
 
@@ -180,11 +188,12 @@ impl ConnectedRelay {
     /// tokio runtime: it spawns the catalog refresh.
     // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(crate) fn new(client: &Arc<client::Session>) -> Self {
+    pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         let session = client.moqt_session().clone();
         let origin = client.original_publisher().clone();
+        let namespace_path = namespace.join("/");
         let ledger = StreamLedger::default();
-        let state = Arc::new(Mutex::new(RelayState::default()));
+        let state = Arc::new(Mutex::new(NamespaceState::new(namespace_path.clone())));
         let handler = client.add_handler(Arc::new(RelayEvents {
             origin: origin.clone(),
             state: state.clone(),
@@ -193,6 +202,7 @@ impl ConnectedRelay {
         let catalog = Arc::new(CatalogTrack::new(
             session.clone(),
             origin.clone(),
+            namespace_path.clone(),
             state.clone(),
             ledger.clone(),
         ));
@@ -201,6 +211,8 @@ impl ConnectedRelay {
             handler,
             session,
             origin,
+            namespace,
+            namespace_path,
             state,
             announcing: Mutex::new(()),
             _catalog_refresh: CatalogRefreshTask::run(catalog.clone()),
@@ -211,6 +223,10 @@ impl ConnectedRelay {
 
     pub(crate) fn client(&self) -> &Arc<client::Session> {
         &self.client
+    }
+
+    pub(crate) fn namespace(&self) -> &[String] {
+        &self.namespace
     }
 
     pub(crate) fn streams(&self) -> Vec<StreamRecord> {
@@ -226,36 +242,38 @@ impl ConnectedRelay {
         self.client.remove_handler(self.handler);
     }
 
-    /// MSF draft-02 §11.4: PUBLISH_DONE for every track of `namespace` but
-    /// the catalog, then for the catalog, then PUBLISH_NAMESPACE_DONE unless
-    /// the session withdrew the namespace already; then stops answering.
-    /// Nothing is added or sent from the start. A failed step does not stop
-    /// the others; the first failure is returned. Does nothing the second
-    /// time.
-    pub(crate) async fn close(&self, namespace: &[String]) -> Result<()> {
-        let namespace_path = namespace.join("/");
+    /// MSF draft-02 §11.4: PUBLISH_DONE for every track but the catalog, then
+    /// for the catalog, then PUBLISH_NAMESPACE_DONE unless the session
+    /// withdrew the namespace already; then stops answering. Nothing is added
+    /// or sent from the start. A failed step does not stop the others; the
+    /// first failure is returned. Does nothing the second time.
+    pub(crate) async fn close(&self) -> Result<()> {
         let tracks = {
             let mut state = self.state.lock().await;
             if state.closed {
                 return Ok(());
             }
             state.close();
-            state.tracks(&namespace_path)
+            state.tracks()
         };
         let (tracks, mut result) = match tracks {
             Ok(tracks) => (tracks, Ok(())),
             Err(error) => (Vec::new(), Err(error)),
         };
         for track_name in &tracks {
-            result = result.and(self.origin.end_track(&namespace_path, track_name).await);
+            result = result.and(
+                self.origin
+                    .end_track(&self.namespace_path, track_name)
+                    .await,
+            );
             self.ledger.finish(track_name);
         }
-        result = result.and(self.catalog.end(&namespace_path).await);
-        if self.client.announces(namespace) {
-            result = result.and(self.client.unannounce(namespace).await);
+        result = result.and(self.catalog.end().await);
+        if self.client.announces(&self.namespace) {
+            result = result.and(self.client.unannounce(&self.namespace).await);
         }
         self.stop_answering();
-        tracing::info!(track_namespace = %namespace_path, "broadcast closed");
+        tracing::info!(track_namespace = %self.namespace_path, "broadcast closed");
         result
     }
 
@@ -264,136 +282,128 @@ impl ConnectedRelay {
     }
 
     /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
-    pub(crate) async fn withdraw_publishes(&self, namespace: &[String], track_names: &[String]) {
-        let namespace_path = namespace.join("/");
+    pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {
             self.origin
-                .withdraw_publish(&namespace_path, track_name)
+                .withdraw_publish(&self.namespace_path, track_name)
                 .await;
         }
     }
 
-    pub(crate) async fn announce(&self, namespace: &[String]) -> Result<()> {
-        let namespace_path = namespace.join("/");
+    pub(crate) async fn announce(&self) -> Result<()> {
         let _announcing = self.announcing.lock().await;
         let announce_needed = {
             let mut guard = self.state.lock().await;
             guard.ensure_open()?;
-            guard.catalogs.entry(namespace_path.clone()).or_default();
-            !guard.announced_namespaces.contains(&namespace_path)
+            guard.catalog.get_or_insert_default();
+            !guard.announced
         };
 
         if announce_needed {
             self.session
                 .publisher()
-                .publish_namespace(namespace_path.clone())
+                .publish_namespace(self.namespace_path.clone())
                 .await
-                .with_context(|| format!("publish_namespace {}", namespace_path))?;
-            let mut guard = self.state.lock().await;
-            guard.announced_namespaces.insert(namespace_path.clone());
+                .with_context(|| format!("publish_namespace {}", self.namespace_path))?;
+            self.state.lock().await.announced = true;
         }
         Ok(())
     }
 
     pub(crate) async fn send_object(
         &self,
-        namespace: &[String],
         track_name: &str,
         object: OutgoingObject,
     ) -> Result<bool> {
-        let key = self.origin_track(namespace, track_name).await?;
+        self.origin_track(track_name).await?;
         let bytes = object.payload.len();
-        match self.origin.write(&key.0, &key.1, object).await? {
+        match self
+            .origin
+            .write(&self.namespace_path, track_name, object)
+            .await?
+        {
             WriteOutcome::Sent(placement) => {
                 if placement.starts_group {
-                    self.ledger.open(&key.1, placement.location.group_id);
+                    self.ledger.open(track_name, placement.location.group_id);
                 }
-                self.ledger.add_object(&key.1, bytes);
+                self.ledger.add_object(track_name, bytes);
                 Ok(true)
             }
             WriteOutcome::Stopped(placement) => {
                 if placement.starts_group {
-                    self.ledger.open(&key.1, placement.location.group_id);
+                    self.ledger.open(track_name, placement.location.group_id);
                 }
-                self.ledger.finish(&key.1);
+                self.ledger.finish(track_name);
                 Ok(false)
             }
             WriteOutcome::NotSent => Ok(false),
         }
     }
 
-    pub(crate) async fn send_group(
-        &self,
-        namespace: &[String],
-        track_name: &str,
-        payload: Bytes,
-    ) -> Result<bool> {
-        let key = self.origin_track(namespace, track_name).await?;
+    pub(crate) async fn send_group(&self, track_name: &str, payload: Bytes) -> Result<bool> {
+        self.origin_track(track_name).await?;
         let bytes = payload.len();
-        let outcome = self.origin.write_group(&key.0, &key.1, payload).await?;
-        Ok(self.ledger.record_group(&key.1, &outcome, bytes))
+        let outcome = self
+            .origin
+            .write_group(&self.namespace_path, track_name, payload)
+            .await?;
+        Ok(self.ledger.record_group(track_name, &outcome, bytes))
     }
 
-    /// The track's key, registered with the origin. Fails once disconnected
-    /// or closed.
-    async fn origin_track(&self, namespace: &[String], track_name: &str) -> Result<TrackKey> {
-        let key = (namespace.join("/"), track_name.to_string());
+    /// Registers the track with the origin. Fails once disconnected or
+    /// closed.
+    async fn origin_track(&self, track_name: &str) -> Result<()> {
         self.state.lock().await.ensure_open()?;
-        ensure_origin_track(&self.origin, &key).await;
-        Ok(key)
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
+        Ok(())
     }
 
     pub(crate) async fn accept_new_group_requests(
         &self,
-        namespace: &[String],
         track_name: &str,
         requested: Arc<Notify>,
     ) -> Result<()> {
-        let key = (namespace.join("/"), track_name.to_string());
-        ensure_origin_track(&self.origin, &key).await;
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
         self.origin
-            .accept_new_group_requests(&key.0, &key.1, requested)
+            .accept_new_group_requests(&self.namespace_path, track_name, requested)
             .await
     }
 
-    pub(crate) async fn subscribed(
-        &self,
-        namespace: &[String],
-        track_name: &str,
-    ) -> watch::Receiver<bool> {
+    pub(crate) async fn subscribed(&self, track_name: &str) -> watch::Receiver<bool> {
         self.origin
-            .subscribed(&namespace.join("/"), track_name)
+            .subscribed(&self.namespace_path, track_name)
             .await
     }
 
     pub(crate) async fn publish_on_demand(
         &self,
-        namespace: &[String],
         track_name: &str,
         demand_sender: mpsc::UnboundedSender<TrackDemand>,
     ) -> Result<()> {
-        let key = (namespace.join("/"), track_name.to_string());
-        ensure_origin_track(&self.origin, &key).await;
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
         self.origin
-            .publish_on_demand(&key.0, &key.1, demand_sender)
+            .publish_on_demand(&self.namespace_path, track_name, demand_sender)
             .await
     }
 
-    /// Returns `handler` for a namespace no broadcast here publishes, for a
-    /// track no broadcast here has published and for one that ends before
-    /// `accept_subscribe` serves it.
+    /// Returns `handler` for another namespace, for a track the broadcast has
+    /// not published and for one that ends before `accept_subscribe` serves
+    /// it.
     async fn serve_subscribe(
         origin: &OriginalPublisher,
-        state: &Mutex<RelayState>,
+        state: &Mutex<NamespaceState>,
         handler: SubscribeHandler,
     ) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
         let track_name = handler.track_name.clone();
         let (subscribable, published) = {
             let state = state.lock().await;
+            if namespace != state.namespace_path {
+                return Some(handler);
+            }
             (
-                state.subscribable(&namespace, &track_name),
-                state.published(&namespace, &track_name),
+                state.subscribable(&track_name),
+                state.published_tracks.contains(&track_name),
             )
         };
         if !(subscribable || published) {
@@ -411,7 +421,7 @@ impl ConnectedRelay {
             }
             return None;
         }
-        ensure_origin_track(origin, &(namespace.clone(), track_name.clone())).await;
+        ensure_origin_track(origin, &namespace, &track_name).await;
         match origin.accept_subscribe(handler).await {
             Ok(None) => {}
             Ok(Some(handler)) => return Some(handler),
@@ -420,36 +430,26 @@ impl ConnectedRelay {
                 return None;
             }
         }
-        state
-            .lock()
-            .await
-            .subscribed_sender(&namespace)
-            .send_replace(true);
+        state.lock().await.subscribed_sender().send_replace(true);
         None
     }
 
     /// Registers the tracks before the announce, after which the relay may
     /// forward a SUBSCRIBE for them at once.
-    pub(crate) async fn declare_tracks(
-        &self,
-        namespace: &[String],
-        track_names: &[String],
-    ) -> Result<()> {
+    pub(crate) async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
         self.state
             .lock()
             .await
             .declared_tracks
-            .entry(namespace.join("/"))
-            .or_default()
             .extend(track_names.iter().cloned());
-        self.announce(namespace).await
+        self.announce().await
     }
 
-    pub(crate) async fn wait_for_subscriber(&self, namespace: &[String]) -> Result<()> {
+    pub(crate) async fn wait_for_subscriber(&self) -> Result<()> {
         let mut subscribed = {
             let mut guard = self.state.lock().await;
             guard.ensure_open()?;
-            guard.subscribed_sender(&namespace.join("/")).subscribe()
+            guard.subscribed_sender().subscribe()
         };
         subscribed
             .wait_for(|subscribed| *subscribed)
@@ -460,12 +460,11 @@ impl ConnectedRelay {
 
     pub(crate) async fn update_catalog<T: PartialEq>(
         &self,
-        namespace: &[String],
         track_name: &str,
         info: T,
         tracks: fn(&mut CatalogMetadata) -> &mut BTreeMap<String, T>,
     ) -> Result<()> {
-        self.update_metadata(namespace, |metadata| {
+        self.update_metadata(|metadata| {
             let tracks = tracks(metadata);
             if tracks.get(track_name) == Some(&info) {
                 return false;
@@ -480,57 +479,47 @@ impl ConnectedRelay {
     /// the subscription its PUBLISH starts carries `publisher_priority`.
     pub(crate) async fn offer_event_timeline(
         &self,
-        namespace: &[String],
         track: Track,
         publisher_priority: u8,
     ) -> Result<()> {
-        let key = (namespace.join("/"), track.name.clone());
-        ensure_origin_track(&self.origin, &key).await;
+        ensure_origin_track(&self.origin, &self.namespace_path, &track.name).await;
         self.origin
-            .set_publisher_priority(&key.0, &key.1, publisher_priority)
+            .set_publisher_priority(&self.namespace_path, &track.name, publisher_priority)
             .await?;
-        self.update_metadata(namespace, |metadata| metadata.offer_event_timeline(track))
+        self.update_metadata(|metadata| metadata.offer_event_timeline(track))
             .await
     }
 
     /// Sends the catalog when `update` reports that it changed the metadata.
     pub(crate) async fn update_metadata(
         &self,
-        namespace: &[String],
         update: impl FnOnce(&mut CatalogMetadata) -> bool,
     ) -> Result<()> {
-        self.announce(namespace).await?;
-        let namespace_path = namespace.join("/");
+        self.announce().await?;
         {
             let mut guard = self.state.lock().await;
             guard.ensure_open()?;
-            if !update(guard.catalogs.entry(namespace_path.clone()).or_default()) {
+            if !update(guard.catalog.get_or_insert_default()) {
                 return Ok(());
             }
         }
-        self.catalog.send(&namespace_path).await
+        self.catalog.send().await
     }
 
-    pub(crate) async fn remove_track(&self, namespace: &[String], track_name: &str) -> Result<()> {
-        let namespace_path = namespace.join("/");
+    pub(crate) async fn remove_track(&self, track_name: &str) -> Result<()> {
         let dropped = {
             let mut guard = self.state.lock().await;
             guard.ensure_open()?;
-            let Some(metadata) = guard.catalogs.get_mut(&namespace_path) else {
-                return Ok(());
-            };
-            let before = catalog_track_names(&namespace_path, metadata)?;
-            if !metadata.remove_track(track_name) {
-                return Ok(());
-            }
-            let after = catalog_track_names(&namespace_path, metadata)?;
-            before.difference(&after).cloned().collect::<Vec<_>>()
+            guard.remove_track(track_name)?
         };
-        self.catalog.send(&namespace_path).await?;
+        let Some(dropped) = dropped else {
+            return Ok(());
+        };
+        self.catalog.send().await?;
         for name in dropped {
-            self.origin.end_track(&namespace_path, &name).await?;
+            self.origin.end_track(&self.namespace_path, &name).await?;
             self.ledger.finish(&name);
-            tracing::info!(track_namespace = %namespace_path, track_name = %name, "track removed");
+            tracing::info!(track_namespace = %self.namespace_path, track_name = %name, "track removed");
         }
         Ok(())
     }
@@ -585,16 +574,16 @@ fn catalog_track_names(
 /// The catalog is kept for as long as the publisher runs, because a viewer
 /// that joins a subscription the relay already holds can only obtain it by
 /// FETCH, however long ago it was published.
-async fn ensure_origin_track(origin: &OriginalPublisher, key: &TrackKey) {
-    let retention = if key.1 == CATALOG_TRACK_NAME {
+async fn ensure_origin_track(origin: &OriginalPublisher, namespace_path: &str, track_name: &str) {
+    let retention = if track_name == CATALOG_TRACK_NAME {
         Retention::NewestOnly
     } else {
         Retention::For(FETCH_CACHE_RETENTION)
     };
     origin
         .ensure_track(
-            &key.0,
-            &key.1,
+            namespace_path,
+            track_name,
             executor::system_time().as_micros() as u64,
             retention,
         )
@@ -610,7 +599,7 @@ mod tests {
         object::Location,
         publish::{GroupBoundary, PublishOption},
     };
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
 
     use msf::Catalog;
     use tokio::sync::{mpsc, oneshot};
@@ -975,79 +964,77 @@ mod tests {
         );
     }
 
+    fn sent_catalog(sent_since_tick: Option<bool>) -> NamespaceState {
+        NamespaceState {
+            catalog_sent_since_tick: sent_since_tick,
+            ..NamespaceState::new("live/test".to_string())
+        }
+    }
+
     #[test]
-    fn a_tick_refreshes_only_the_catalogs_not_sent_since_the_previous_tick() {
+    fn a_tick_refreshes_only_a_catalog_sent_before_but_not_since_the_previous_tick() {
         // Arrange
-        let mut state = RelayState::default();
-        state
-            .catalog_sent_since_tick
-            .insert("live/changed".to_string(), true);
-        state
-            .catalog_sent_since_tick
-            .insert("live/idle".to_string(), false);
+        let mut changed = sent_catalog(Some(true));
+        let mut idle = sent_catalog(Some(false));
+        let mut never_sent = sent_catalog(None);
 
-        // Act
-        let refreshed = state.take_catalogs_to_refresh();
-
-        // Assert
-        assert_eq!(refreshed, vec!["live/idle".to_string()]);
+        // Act / Assert
+        assert!(!changed.take_refresh_due());
+        assert!(idle.take_refresh_due());
+        assert!(!never_sent.take_refresh_due());
     }
 
     #[test]
     fn a_catalog_sent_since_one_tick_is_refreshed_at_the_next() {
         // Arrange
-        let mut state = RelayState::default();
-        state
-            .catalog_sent_since_tick
-            .insert("live/changed".to_string(), true);
-        state.take_catalogs_to_refresh();
+        let mut state = sent_catalog(Some(true));
+        state.take_refresh_due();
 
         // Act
-        let refreshed = state.take_catalogs_to_refresh();
+        let due = state.take_refresh_due();
 
         // Assert
-        assert_eq!(refreshed, vec!["live/changed".to_string()]);
+        assert!(due);
     }
 
     #[test]
     fn the_catalog_is_subscribable_from_the_announce_on() {
         // Arrange
-        let mut state = RelayState::default();
-        state
-            .catalogs
-            .insert("live/test".to_string(), CatalogMetadata::default());
+        let unannounced = NamespaceState::new("live/test".to_string());
+        let announced = NamespaceState {
+            catalog: Some(CatalogMetadata::default()),
+            ..NamespaceState::new("live/test".to_string())
+        };
 
         // Act / Assert
-        assert!(state.subscribable("live/test", CATALOG_TRACK_NAME));
-        assert!(!state.subscribable("live/other", CATALOG_TRACK_NAME));
-        assert!(!state.subscribable("live/test", "video"));
+        assert!(!unannounced.subscribable(CATALOG_TRACK_NAME));
+        assert!(announced.subscribable(CATALOG_TRACK_NAME));
+        assert!(!announced.subscribable("video"));
     }
 
     #[test]
     fn a_declared_track_is_subscribable_before_the_catalog_lists_it() {
         // Arrange
-        let mut state = RelayState::default();
-        state
-            .declared_tracks
-            .entry("onvif/client".to_string())
-            .or_default()
-            .insert("video/profile_1".to_string());
+        let mut state = NamespaceState::new("onvif/client".to_string());
+        state.declared_tracks.insert("video/profile_1".to_string());
 
         // Act / Assert
-        assert!(state.subscribable("onvif/client", "video/profile_1"));
-        assert!(!state.subscribable("onvif/client", "video/profile_2"));
+        assert!(state.subscribable("video/profile_1"));
+        assert!(!state.subscribable("video/profile_2"));
     }
 
     #[tokio::test]
     async fn a_wait_for_a_subscriber_ends_on_subscribe_or_disconnect() {
         // Arrange
-        let mut state = RelayState::default();
-        let mut subscribed = state.subscribed_sender("live/test").subscribe();
-        let mut abandoned = state.subscribed_sender("live/other").subscribe();
+        let mut state = NamespaceState::new("live/test".to_string());
+        let mut subscribed = state.subscribed_sender().subscribe();
+        let mut other = NamespaceState::new("live/other".to_string());
+        let mut abandoned = other.subscribed_sender().subscribe();
 
         // Act
-        state.subscribed_sender("live/test").send_replace(true);
+        state.subscribed_sender().send_replace(true);
         state.disconnect();
+        other.disconnect();
 
         // Assert
         assert!(subscribed.wait_for(|subscribed| *subscribed).await.is_ok());
@@ -1449,22 +1436,22 @@ mod tests {
         relay.received_catalogs().await;
         let connected = broadcast.relay().clone();
 
-        // Act: end the catalog, then take what a refresh tick and a GOAWAY move would resend,
-        // and send the namespace as a refresh that took it before the end
-        connected.catalog.end("live/cam").await.unwrap();
+        // Act: end the catalog, then ask whether a refresh tick and a GOAWAY move would resend
+        // it, and send it as a refresh that was due before the end
+        connected.catalog.end().await.unwrap();
         relay
             .wait_for_request(&format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}"))
             .await;
-        let (to_refresh, to_resend_on_move) = {
+        let (refresh_due, resent_on_move) = {
             let mut state = connected.state.lock().await;
-            (state.take_catalogs_to_refresh(), state.sent_catalogs())
+            (state.take_refresh_due(), state.catalog_sent())
         };
-        connected.catalog.send("live/cam").await.unwrap();
+        connected.catalog.send().await.unwrap();
         let after_end = relay.received_requests();
 
-        // Assert: a send that took the namespace before the end publishes nothing again
-        assert!(to_refresh.is_empty(), "{to_refresh:?}");
-        assert!(to_resend_on_move.is_empty(), "{to_resend_on_move:?}");
+        // Assert: a send that was due before the end publishes nothing again
+        assert!(!refresh_due);
+        assert!(!resent_on_move);
         assert!(
             !after_end
                 .iter()

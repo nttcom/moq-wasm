@@ -9,7 +9,7 @@ use moqt::{
 use msf::CATALOG_TRACK_NAME;
 use tokio::sync::Mutex;
 
-use super::{RelayState, TrackKey, ensure_origin_track};
+use super::{NamespaceState, ensure_origin_track};
 use crate::{
     broadcast::{build_catalog, is_cmaf},
     stream_ledger::StreamLedger,
@@ -20,7 +20,8 @@ use crate::{
 pub(super) struct CatalogTrack {
     pub(super) session: Arc<Session>,
     origin: OriginalPublisher,
-    pub(super) state: Arc<Mutex<RelayState>>,
+    pub(super) namespace_path: String,
+    pub(super) state: Arc<Mutex<NamespaceState>>,
     ledger: StreamLedger,
     sending: Mutex<()>,
 }
@@ -29,12 +30,14 @@ impl CatalogTrack {
     pub(super) fn new(
         session: Arc<Session>,
         origin: OriginalPublisher,
-        state: Arc<Mutex<RelayState>>,
+        namespace_path: String,
+        state: Arc<Mutex<NamespaceState>>,
         ledger: StreamLedger,
     ) -> Self {
         Self {
             session,
             origin,
+            namespace_path,
             state,
             ledger,
             sending: Mutex::new(()),
@@ -50,14 +53,15 @@ impl CatalogTrack {
     /// SUBSCRIBE, so the uplink carries them only while someone watches them.
     ///
     /// Sends do not overlap, so a snapshot built earlier cannot be written
-    /// last. Sends nothing for a namespace whose catalog `end` forgot, as for
-    /// a refresh that took the namespace before the end.
-    pub(super) async fn send(&self, namespace_path: &str) -> Result<()> {
+    /// last. Sends nothing once `end` forgot the catalog, as for a refresh
+    /// that was due before the end.
+    pub(super) async fn send(&self) -> Result<()> {
         let _sending = self.sending.lock().await;
+        let namespace_path = self.namespace_path.as_str();
         let catalog = {
             let guard = self.state.lock().await;
             guard.ensure_open()?;
-            let Some(metadata) = guard.catalogs.get(namespace_path) else {
+            let Some(metadata) = &guard.catalog else {
                 return Ok(());
             };
             build_catalog(namespace_path, metadata)?
@@ -68,16 +72,11 @@ impl CatalogTrack {
             .filter(|track| !is_cmaf(track))
             .map(|track| track.name.as_str());
         for track_name in published_tracks.chain([CATALOG_TRACK_NAME]) {
-            self.publish_track((namespace_path.to_string(), track_name.to_string()))
-                .await?;
+            self.publish_track(track_name).await?;
         }
         let payload = Bytes::from(serde_json::to_vec(&catalog).context("serialize msf catalog")?);
         tracing::debug!(track_namespace = %namespace_path, catalog = %String::from_utf8_lossy(&payload), "catalog snapshot");
-        self.state
-            .lock()
-            .await
-            .catalog_sent_since_tick
-            .insert(namespace_path.to_string(), true);
+        self.state.lock().await.catalog_sent_since_tick = Some(true);
         let bytes = payload.len();
         let outcome = self
             .origin
@@ -98,18 +97,19 @@ impl CatalogTrack {
         Ok(())
     }
 
-    /// Forgets the namespace's catalog, so it is neither refreshed nor
-    /// subscribable any more, then ends the catalog track with PUBLISH_DONE.
-    /// Updating the catalog again publishes it again.
-    pub(super) async fn end(&self, namespace_path: &str) -> Result<()> {
+    /// Forgets the catalog, so it is neither refreshed nor subscribable any
+    /// more, then ends the catalog track with PUBLISH_DONE. Updating the
+    /// catalog again publishes it again.
+    pub(super) async fn end(&self) -> Result<()> {
         let _sending = self.sending.lock().await;
+        let namespace_path = self.namespace_path.as_str();
         {
             let mut guard = self.state.lock().await;
             if guard.disconnected {
                 bail!("MoQ publisher disconnected");
             }
-            guard.catalogs.remove(namespace_path);
-            guard.catalog_sent_since_tick.remove(namespace_path);
+            guard.catalog = None;
+            guard.catalog_sent_since_tick = None;
         }
         self.origin
             .end_track(namespace_path, CATALOG_TRACK_NAME)
@@ -119,15 +119,15 @@ impl CatalogTrack {
         Ok(())
     }
 
-    async fn publish_track(&self, key: TrackKey) -> Result<()> {
-        ensure_origin_track(&self.origin, &key).await;
+    async fn publish_track(&self, track_name: &str) -> Result<()> {
+        ensure_origin_track(&self.origin, &self.namespace_path, track_name).await;
         self.state
             .lock()
             .await
             .published_tracks
-            .entry(key.0.clone())
-            .or_default()
-            .insert(key.1.clone());
-        self.origin.publish(&self.session, &key.0, &key.1).await
+            .insert(track_name.to_string());
+        self.origin
+            .publish(&self.session, &self.namespace_path, track_name)
+            .await
     }
 }
