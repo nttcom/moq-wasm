@@ -107,9 +107,21 @@ pub(crate) enum Sent {
     Close(TerminationErrorCode),
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SubscribeAnswer {
     Accept,
     Refuse,
+    /// The peer's PUBLISH of the track crossed the SUBSCRIBE, so moqt
+    /// withdrew the SUBSCRIBE; the PUBLISH reaches the relay next
+    /// (draft-18 §5.1).
+    Withdrawn,
+    /// The peer's PUBLISH of the track holds it on the connection, so moqt
+    /// refused the SUBSCRIBE unsent (draft-18 §5.1).
+    Duplicate,
+    /// The peer refused the SUBSCRIBE with DUPLICATE_SUBSCRIPTION, as it does
+    /// while its PUBLISH of the track is Pending (draft-18 §5.1); that
+    /// PUBLISH travels on another stream and may reach the relay later.
+    RefusedAsDuplicate,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -297,13 +309,20 @@ impl ScriptedPeer {
     /// Ends the upstream subscription `request_id`, the peer's PUBLISH or a
     /// SUBSCRIBE of the relay it accepted.
     pub(crate) fn publish_done(&self, request_id: u64) {
+        self.publish_done_counting(request_id, 0);
+    }
+
+    /// `publish_done` counting `stream_count` streams the relay has yet to
+    /// read: the scripted data receiver never delivers them, so the relay
+    /// reads until its PUBLISH_DONE grace period ends.
+    pub(crate) fn publish_done_counting(&self, request_id: u64, stream_count: u64) {
         self.send(MoqtSessionEvent::PublishDone {
             request_id,
             reason: PublishDoneReason {
                 status_code: PublishDoneCode::TrackEnded,
                 error_reason: "track ended".to_string(),
             },
-            stream_count: 0,
+            stream_count,
         });
     }
 
@@ -561,6 +580,19 @@ impl Subscriber for Arc<PeerState> {
                     request_id,
                     code: RequestErrorCode::TrackDoesNotExist,
                     reason: "refused".to_string(),
+                }))
+            }
+            Ok(SubscribeAnswer::Withdrawn) => {
+                Err(anyhow::Error::new(moqt::RequestFailure::Withdrawn))
+            }
+            Ok(SubscribeAnswer::Duplicate) => Err(anyhow::Error::new(
+                moqt::RequestFailure::DuplicateSubscription,
+            )),
+            Ok(SubscribeAnswer::RefusedAsDuplicate) => {
+                Err(anyhow::Error::new(moqt::RequestFailure::Rejected {
+                    request_id,
+                    code: RequestErrorCode::DuplicateSubscription,
+                    reason: "duplicate subscription".to_string(),
                 }))
             }
             Err(_) => anyhow::bail!("session closed"),

@@ -53,10 +53,12 @@ use crate::{
     fetch::{Fetch, FetchDataReceiver, FetchDataSender, FetchOption},
     modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
     modules::moqt::{
+        control_plane::control_messages::messages::subscribe::Subscribe,
         data_plane::object::{
             datagram_field::{DatagramField, ObjectDatagramPayload},
             object_datagram::ObjectDatagram,
         },
+        data_plane::stream::stream_sender::StreamSender,
         domains::{
             connection::{Connection, IncomingObjectNotification},
             session_context::SessionContext,
@@ -66,13 +68,18 @@ use crate::{
             IncomingDatagram, IncomingObject, IncomingObjectReceiver,
         },
         version::{
-            self, DEFAULT_VERSIONS, Version, application_protocols, server_application_protocols,
+            self, DEFAULT_VERSIONS, Version, application_protocols,
+            draft18::{
+                self,
+                message_stream::{MessageDecoder, MessageReceiver},
+            },
+            server_application_protocols,
         },
     },
     object::{
-        DataReceiver, ExtensionHeaders, ForwardingPreference, KeyValuePair, Location, Object,
-        ObjectStatus, StreamDataReceiver, StreamDataSenderFactory, StreamPriority, Subgroup,
-        SubgroupObjectSender, SubgroupStart, TrackData, VariantType,
+        DataReceiver, ExtensionHeaders, ForwardingPreference, GroupOrder, KeyValuePair, Location,
+        Object, ObjectStatus, StreamDataReceiver, StreamDataSenderFactory, StreamPriority,
+        Subgroup, SubgroupObjectSender, SubgroupStart, TrackData, VariantType,
     },
     publish::PublishOption,
     server::Handshake,
@@ -739,6 +746,37 @@ pub(crate) async fn wait_for_draft14_response(session: &SessionContext, request_
         }
     })
     .await;
+}
+
+/// A draft-18 SUBSCRIBE that `session` writes on a stream of its own,
+/// unknown to its session, as a peer that keeps no account of its
+/// subscriptions would; returns the stream its answer arrives on.
+pub(crate) async fn raw_draft18_subscribe(
+    session: &Session,
+    track_namespace: &str,
+    track_name: &str,
+) -> (StreamSender, MessageReceiver) {
+    let connection = session.context().connection();
+    let request_id = connection.control.take_request_id().await;
+    let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+    let sender = StreamSender::new(send_stream);
+    let subscribe = draft18::messages::encode_subscribe(&Subscribe {
+        request_id,
+        track_namespace: vec![track_namespace.to_string()],
+        track_name: track_name.to_string(),
+        subscriber_priority: 128,
+        group_order: GroupOrder::Ascending,
+        forward: true,
+        filter_type: FilterType::LargestObject,
+        authorization_tokens: vec![],
+        delivery_timeout: None,
+        rendezvous_timeout: None,
+        trace_context: None,
+        new_group_request: None,
+    })
+    .unwrap();
+    sender.send(&subscribe).await.unwrap();
+    (sender, MessageReceiver::new(receive_stream, MessageDecoder))
 }
 
 /// Returns once `receiver` has dispatched every control message `sender`

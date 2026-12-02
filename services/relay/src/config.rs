@@ -146,7 +146,10 @@ impl CacheConfig {
 
 pub(crate) const DEFAULT_FETCH_FILL_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most the relay holds a SUBSCRIBE whose track has no publisher while
-/// its RENDEZVOUS_TIMEOUT asks it to wait (draft-18 §10.2.6).
+/// its RENDEZVOUS_TIMEOUT asks it to wait (draft-18 §10.2.6). An upstream
+/// SUBSCRIBE that a publisher refused with DUPLICATE_SUBSCRIPTION waits as
+/// long for the PUBLISH that refusal promises (§5.1), whatever
+/// `RELAY_RENDEZVOUS_TIMEOUT_SECS` sets: no subscriber asked for that wait.
 pub(crate) const DEFAULT_RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `RELAY_MOQT_VERSIONS`, most preferred first. The endpoint picks the first draft it shares with the peer,

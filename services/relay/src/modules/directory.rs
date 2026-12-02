@@ -15,7 +15,7 @@ use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
         Consumer, CreationFailure, CreationState, DownstreamSubscription, PendingProducersOutcome,
-        Producer, ProducerState, ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
+        Producer, ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
         RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
     },
     domain::{
@@ -387,6 +387,25 @@ impl InMemoryLocalPubSubDirectory {
                 .extend(downstream_subscriptions);
         }
 
+        // The PUBLISHes that took the place of the relay's SUBSCRIBEs to the
+        // session go unhandled now.
+        let awaited: Vec<_> = self
+            .upstream_tracks
+            .iter()
+            .filter(|track| track.awaits_publish_of(session_id))
+            .map(|track| Self::entry_of(track.key(), &track))
+            .collect();
+        for entry in awaited {
+            let Some(mut track) = self.occupied_track(&entry) else {
+                continue;
+            };
+            if track.get_mut().end_publish_wait(session_id)
+                && self.end_pending_producer(track, None)
+            {
+                removed.upstream_track_keys.push(entry.track_key);
+            }
+        }
+
         removed
     }
 
@@ -633,9 +652,17 @@ impl InMemoryLocalPubSubDirectory {
         entry: &TrackEntry,
         failure: Option<CreationFailure>,
     ) -> bool {
-        let Some(mut track) = self.occupied_track(entry) else {
+        let Some(track) = self.occupied_track(entry) else {
             return false;
         };
+        self.end_pending_producer(track, failure)
+    }
+
+    fn end_pending_producer(
+        &self,
+        mut track: OccupiedEntry<'_, TrackKey, Track>,
+        failure: Option<CreationFailure>,
+    ) -> bool {
         match track.get_mut().pending_producer_ended(failure) {
             PendingProducersOutcome::Kept => false,
             PendingProducersOutcome::CreationFailed => {
@@ -643,11 +670,50 @@ impl InMemoryLocalPubSubDirectory {
                 false
             }
             PendingProducersOutcome::Ended(end) => {
-                self.end_downstream_subscriptions(track.get_mut(), &entry.track_key, end);
+                let track_key = track.key().clone();
+                self.end_downstream_subscriptions(track.get_mut(), &track_key, end);
                 track.remove();
                 true
             }
         }
+    }
+
+    /// See `Track::take_by_publish`; false when the entry is gone.
+    pub(crate) fn take_by_publish(
+        &self,
+        entry: &TrackEntry,
+        publisher_session_id: SessionId,
+    ) -> bool {
+        self.track_mut(entry)
+            .is_some_and(|mut track| track.take_by_publish(publisher_session_id))
+    }
+
+    /// See `Track::end_publish_wait`; false when the entry is gone.
+    pub(crate) fn end_publish_wait(
+        &self,
+        entry: &TrackEntry,
+        publisher_session_id: SessionId,
+    ) -> bool {
+        self.track_mut(entry)
+            .is_some_and(|mut track| track.end_publish_wait(publisher_session_id))
+    }
+
+    /// The relay handled a PUBLISH of the track from `publisher_session_id`,
+    /// whatever its outcome, which ends the pending producer of an upstream
+    /// SUBSCRIBE whose place it took (`Track::publish_handled`). Returns
+    /// true like `pending_producer_ended`.
+    pub(crate) fn publish_handled(
+        &self,
+        publisher_session_id: SessionId,
+        track_key: &TrackKey,
+    ) -> bool {
+        let Entry::Occupied(mut track) = self.upstream_tracks.entry(track_key.clone()) else {
+            return false;
+        };
+        if !track.get_mut().publish_handled(publisher_session_id) {
+            return false;
+        }
+        self.end_pending_producer(track, None)
     }
 
     /// The upstream subscriptions to send `new_group_request` on, for a
@@ -754,35 +820,23 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// Registers the producer of a PUBLISH and returns the Forward State it
-    /// starts in, with the publisher's earlier PUBLISH producer it replaces.
-    /// `None` when this relay's SUBSCRIBE to the same publisher already feeds
-    /// the track: that producer stays and becomes initiator `Publisher`, and the
-    /// PUBLISH's producer is dropped, stopping its ingest. Switching would cut
-    /// the open group, since the publisher starts a PUBLISH at the next group.
+    /// starts in, with the publisher's earlier producer of the track it
+    /// replaces. moqt admits the PUBLISH only once the publisher's earlier
+    /// subscription of the track has ended (draft-18 §5.1), so that producer
+    /// at most still reads the streams its PUBLISH_DONE counted.
     pub(crate) fn register_published_subscription(
         &self,
         track_key: TrackKey,
         publisher_session_id: SessionId,
         producer: Producer,
-    ) -> Option<(bool, Option<Producer>)> {
-        let mut track = self
+    ) -> (bool, Option<Producer>) {
+        let joined = self
             .upstream_tracks
             .entry(track_key.clone())
-            .or_insert_with(|| self.new_track(CreationState::Created));
-        let Some(subscribed) = track
-            .producers
-            .get_mut(&publisher_session_id)
-            .filter(|kept| kept.state.initiator == SubscriptionInitiator::Subscriber)
-        else {
-            let joined = track.insert_producer(publisher_session_id, producer);
-            drop(track);
-            self.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
-            return Some(joined);
-        };
-        subscribed.state.initiator = SubscriptionInitiator::Publisher;
-        subscribed.state.on_demand = producer.state.on_demand;
-        track.report_upstream_forward(&track_key);
-        None
+            .or_insert_with(|| self.new_track(CreationState::Created))
+            .insert_producer(publisher_session_id, producer);
+        self.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
+        joined
     }
 
     /// Inserts a producer of either initiator.
@@ -807,19 +861,6 @@ impl InMemoryLocalPubSubDirectory {
         self.upstream_tracks
             .get_mut(track_key)?
             .take_upstream_forward_update(publisher_session_id)
-    }
-
-    pub(crate) fn published_upstream_subscription(
-        &self,
-        track_key: &TrackKey,
-        publisher_session_id: SessionId,
-    ) -> Option<ProducerState> {
-        self.upstream_tracks
-            .get(track_key)?
-            .producers
-            .get(&publisher_session_id)
-            .filter(|producer| producer.state.initiator == SubscriptionInitiator::Publisher)
-            .map(|producer| producer.state.clone())
     }
 
     /// Whether `add_upstream_subscription_to_track` would take a producer
@@ -1143,6 +1184,7 @@ mod tests {
 
     use super::*;
     use crate::modules::data_plane::ingress::ingest_task::IngestTask;
+    use crate::modules::directory::track::ProducerState;
     use crate::modules::session::session_event::SessionEvent;
     use crate::modules::test_support::directory_fixtures::{
         PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, producer, producer_with,
@@ -2407,28 +2449,6 @@ mod tests {
 
         // Assert
         assert!(after_end);
-    }
-
-    #[tokio::test]
-    async fn published_upstream_subscription_ignores_a_subscribe_initiated_producer() {
-        // Arrange
-        let (table, published_track_key) = table_with_upstream(SubscriptionInitiator::Publisher);
-        let subscribed_track_key = TrackKey::new("ns", "subscribed");
-        table.register_upstream_subscription(
-            subscribed_track_key.clone(),
-            PUBLISHER_SESSION,
-            producer(SubscriptionInitiator::Subscriber),
-        );
-
-        // Act
-        let published =
-            table.published_upstream_subscription(&published_track_key, PUBLISHER_SESSION);
-        let subscribed =
-            table.published_upstream_subscription(&subscribed_track_key, PUBLISHER_SESSION);
-
-        // Assert
-        assert!(published.is_some_and(|state| state.initiator == SubscriptionInitiator::Publisher));
-        assert!(subscribed.is_none());
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ mod cross_draft_codec;
 pub(crate) mod draft14;
 pub(crate) mod draft18;
 pub(crate) mod setup_uri;
+mod track_subscriptions;
 mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
@@ -70,9 +71,12 @@ use crate::{
             },
             domains::{connection::Connection, elapsed_ms, session_context::SessionContext},
             runtime::dispatch::incoming_object::IncomingDatagram,
-            version::draft14::{
-                control_message_decoder::BiStreamReceiver,
-                control_message_receive_task::ControlMessageReceiveTask,
+            version::{
+                draft14::{
+                    control_message_decoder::BiStreamReceiver,
+                    control_message_receive_task::ControlMessageReceiveTask,
+                },
+                track_subscriptions::{FullTrackName, SubscriptionRequest},
             },
         },
         transport::{
@@ -536,6 +540,34 @@ pub(crate) enum OutgoingRequest {
     SubscribeTracks(SubscribeNamespace),
 }
 
+impl OutgoingRequest {
+    /// The track a SUBSCRIBE or PUBLISH starts a subscription to.
+    fn subscription(&self) -> Option<(SubscriptionRequest, FullTrackName)> {
+        match self {
+            Self::Subscribe(subscribe) => Some((
+                SubscriptionRequest::Subscribe,
+                (
+                    subscribe.track_namespace.clone(),
+                    subscribe.track_name.clone(),
+                ),
+            )),
+            Self::Publish(publish) => Some((
+                SubscriptionRequest::Publish,
+                (
+                    publish.track_namespace_tuple.clone(),
+                    publish.track_name.clone(),
+                ),
+            )),
+            Self::TrackStatus(_)
+            | Self::Fetch(_)
+            | Self::PublishNamespace(_)
+            | Self::SubscribedNamespace(_)
+            | Self::SubscribeNamespace(_)
+            | Self::SubscribeTracks(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct RequestSummary {
     kind: RequestKind,
@@ -972,6 +1004,16 @@ impl ControlChannel {
         match self {
             Self::Draft14(channel) => channel.awaits_response(request_id),
             Self::Draft18(_) => panic!("only a draft-14 test asks"),
+        }
+    }
+
+    /// Forgets which tracks this side subscribes to, as a peer that does not
+    /// keep draft-18 §5.1 would.
+    #[cfg(test)]
+    pub(crate) fn forget_track_subscriptions(&self) {
+        match self {
+            Self::Draft14(channel) => channel.forget_track_subscriptions(),
+            Self::Draft18(channel) => channel.forget_track_subscriptions(),
         }
     }
 

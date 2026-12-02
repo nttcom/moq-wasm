@@ -22,6 +22,7 @@ use crate::{
     RequestFailure,
     modules::{
         executor,
+        extensions::mutex::lock,
         moqt::{
             control_plane::{
                 constants::TerminationErrorCode,
@@ -39,10 +40,11 @@ use crate::{
                 error_codes::{PublishDoneCode, RequestKind},
                 namespace_interest::NamespaceInterest,
             },
-            data_plane::stream::bi_stream_sender::BiStreamSender,
+            data_plane::stream::{bi_stream_sender::BiStreamSender, stream_sender::QueuedMessage},
             domains::{connection::Connection, session_context::SessionContext},
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
+                track_subscriptions::{self, FullTrackName, TrackSubscriptions},
             },
         },
         transport::transport_send_stream::TransportSendError,
@@ -68,6 +70,11 @@ enum LateResponseAction {
     Discard,
     /// A late SUBSCRIBE_OK established a subscription nobody consumes.
     Unsubscribe,
+    /// The SUBSCRIBE was withdrawn with UNSUBSCRIBE for the peer's PUBLISH of
+    /// its track, so a late SUBSCRIBE_OK needs no withdrawal. The peer need
+    /// not answer, so these entries do not count toward
+    /// `MAX_ABANDONED_REQUESTS`.
+    Unsubscribed,
     /// A late SUBSCRIBE_NAMESPACE_OK registered an unwanted namespace interest.
     UnsubscribeNamespace { namespace: Vec<String> },
     /// A late PUBLISH_NAMESPACE_OK accepted an announcement we gave up on.
@@ -84,8 +91,9 @@ enum LateResponseAction {
 /// of being mistaken for an unknown Request ID (which must close the
 /// session, §9.1).
 enum Entry {
+    /// `None` tells the caller the request was withdrawn.
     Waiting {
-        sender: tokio::sync::oneshot::Sender<ReceivedResponse>,
+        sender: tokio::sync::oneshot::Sender<Option<ReceivedResponse>>,
         on_late_response: LateResponseAction,
     },
     Abandoned(LateResponseAction),
@@ -121,28 +129,29 @@ impl InflightRequests {
     }
 
     /// Turns a `Waiting` entry `Abandoned`; other entries stay as they are.
-    /// Returns whether this takes the `Abandoned` entries past
-    /// `MAX_ABANDONED_REQUESTS`.
-    fn abandon(&mut self, request_id: RequestId) -> bool {
+    /// Returns `None` when there was no `Waiting` entry, else whether this
+    /// takes the `Abandoned` entries past `MAX_ABANDONED_REQUESTS`.
+    fn abandon(&mut self, request_id: RequestId) -> Option<bool> {
         let Self::Open(requests) = self else {
-            return false;
+            return None;
         };
-        let Some(entry) = requests.get_mut(&request_id) else {
-            return false;
-        };
+        let entry = requests.get_mut(&request_id)?;
         let Entry::Waiting {
             on_late_response, ..
         } = entry
         else {
-            return false;
+            return None;
         };
         let action = std::mem::replace(on_late_response, LateResponseAction::Discard);
         *entry = Entry::Abandoned(action);
         let abandoned = requests
             .values()
-            .filter(|entry| matches!(entry, Entry::Abandoned(_)))
+            .filter(|entry| {
+                matches!(entry, Entry::Abandoned(action)
+                    if !matches!(action, LateResponseAction::Unsubscribed))
+            })
             .count();
-        abandoned > MAX_ABANDONED_REQUESTS
+        Some(abandoned > MAX_ABANDONED_REQUESTS)
     }
 
     fn close(&mut self) {
@@ -196,6 +205,7 @@ pub(crate) struct ControlChannel {
     /// The Request ID after the last one this side wrote.
     pub(super) written_request_id_end: AtomicU64,
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
+    subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
     /// The peer's SETUP carried the TRACE_CONTEXT Setup Option.
     pub(super) peer_reads_trace_context: bool,
 }
@@ -221,6 +231,7 @@ impl ControlChannel {
             request_id_limit: AtomicU64::new(REQUEST_ID_WINDOW),
             written_request_id_end: AtomicU64::new(first_request_id),
             inflight_requests: Arc::default(),
+            subscriptions: Arc::default(),
             peer_reads_trace_context,
         }
     }
@@ -341,6 +352,7 @@ impl ControlChannel {
         mut reservation: RequestIdReservation<'_>,
         request: OutgoingRequest,
     ) -> Result<PendingResponse, RequestFailure> {
+        let subscription = request.subscription();
         let (request_id, message_type, payload, on_late_response) = match request {
             OutgoingRequest::Subscribe(subscribe) => (
                 subscribe.request_id,
@@ -395,9 +407,15 @@ impl ControlChannel {
         // Declared after `reservation`, so it drops first: an unsent entry is
         // removed before the next request can take its Request ID.
         let mut registered = self.register(connection, request_id, sender, on_late_response);
-        let write = self
-            .queue_with_request_id(&mut reservation, message_type, payload)
-            .await?;
+        let queued = self.send_stream.queue(message_type, payload).await?;
+        // Claimed while the stream is held, so the UNSUBSCRIBE that withdraws
+        // this SUBSCRIBE for the peer's PUBLISH of its track follows it.
+        if let Some((subscription, track)) = subscription
+            && !lock(&self.subscriptions).sent(subscription, request_id, track)
+        {
+            return Err(RequestFailure::DuplicateSubscription);
+        }
+        let write = self.write_with_request_id(&mut reservation, queued);
         registered.write = RequestWrite::Sent;
         if let Err(error) = write.await {
             registered.write = RequestWrite::Unsent;
@@ -416,30 +434,26 @@ impl ControlChannel {
     ) -> Result<(), TransportSendError> {
         debug_assert_eq!(subscribe_update.request_id, reservation.request_id());
         let payload = subscribe_update.encode().map_err(encode_error)?;
-        self.queue_with_request_id(
-            &mut reservation,
-            ControlMessageType::SubscribeUpdate,
-            payload,
-        )
-        .await?
-        .await
+        let queued = self
+            .send_stream
+            .queue(ControlMessageType::SubscribeUpdate, payload)
+            .await?;
+        self.write_with_request_id(&mut reservation, queued).await
     }
 
-    /// Waits for the control stream and consumes the Request ID. The
-    /// returned write completes even if dropped, so the peer receives every
-    /// consumed Request ID, in order.
-    async fn queue_with_request_id(
+    /// Consumes the Request ID of the message `queued` holds the control
+    /// stream for. The returned write completes even if dropped, so the peer
+    /// receives every consumed Request ID, in order.
+    fn write_with_request_id(
         &self,
         reservation: &mut RequestIdReservation<'_>,
-        message_type: ControlMessageType,
-        payload: BytesMut,
-    ) -> Result<impl Future<Output = Result<(), TransportSendError>>, TransportSendError> {
+        queued: QueuedMessage,
+    ) -> impl Future<Output = Result<(), TransportSendError>> {
         let RequestIdReservation(next_request_id) = reservation;
-        let queued = self.send_stream.queue(message_type, payload).await?;
         **next_request_id += 2;
         self.written_request_id_end
             .store(**next_request_id, Ordering::Relaxed);
-        Ok(queued.write())
+        queued.write()
     }
 
     pub(super) async fn respond(
@@ -463,6 +477,7 @@ impl ControlChannel {
                 code,
                 reason_phrase,
             } => {
+                self.subscription_ended(request_id);
                 let error = RequestError {
                     request_id,
                     error_code: error_codes::request_error_code_to_wire(code, kind),
@@ -479,13 +494,17 @@ impl ControlChannel {
         notification: Notification,
     ) -> Result<(), TransportSendError> {
         let (message_type, payload) = match notification {
-            Notification::Unsubscribe(m) => (ControlMessageType::UnSubscribe, m.encode()),
+            Notification::Unsubscribe(m) => {
+                self.subscription_ended(m.request_id);
+                (ControlMessageType::UnSubscribe, m.encode())
+            }
             Notification::PublishDone {
                 request_id,
                 code,
                 stream_count,
                 reason,
             } => {
+                self.subscription_ended(request_id);
                 let publish_done = PublishDone::new(
                     request_id,
                     error_codes::publish_done_code_to_wire(code),
@@ -551,7 +570,7 @@ impl ControlChannel {
         &self,
         connection: &Arc<Connection>,
         request_id: RequestId,
-        sender: tokio::sync::oneshot::Sender<ReceivedResponse>,
+        sender: tokio::sync::oneshot::Sender<Option<ReceivedResponse>>,
         on_late_response: LateResponseAction,
     ) -> RegisteredSender {
         self.inflight_requests
@@ -566,10 +585,51 @@ impl ControlChannel {
             );
         RegisteredSender {
             inflight_requests: self.inflight_requests.clone(),
+            subscriptions: self.subscriptions.clone(),
             connection: Arc::downgrade(connection),
             request_id,
             write: RequestWrite::Unsent,
         }
+    }
+
+    /// Ends the subscription `request_id` started, if it started one.
+    pub(super) fn subscription_ended(&self, request_id: RequestId) {
+        lock(&self.subscriptions).ended(request_id);
+    }
+
+    /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
+    /// PUBLISH of it (draft-18 §5.1): the caller fails with `Withdrawn`, and
+    /// UNSUBSCRIBE goes out before this returns, so before any PUBLISH_OK.
+    pub(super) async fn withdraw_replaced_subscribe(
+        &self,
+        request_id: RequestId,
+        track: &FullTrackName,
+    ) {
+        let entry = {
+            let mut inflight = self
+                .inflight_requests
+                .lock()
+                .expect("inflight_requests poisoned");
+            let entry = inflight.take(request_id);
+            inflight.register(
+                request_id,
+                Entry::Abandoned(LateResponseAction::Unsubscribed),
+            );
+            entry
+        };
+        if let Some(Entry::Waiting { sender, .. }) = entry {
+            let _ = sender.send(None);
+        }
+        track_subscriptions::log_withdrawn(request_id, track);
+        let unsubscribe = Notification::Unsubscribe(Unsubscribe { request_id });
+        if let Err(error) = self.notify(unsubscribe).await {
+            tracing::debug!(request_id, %error, "failed to send UNSUBSCRIBE");
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn forget_track_subscriptions(&self) {
+        lock(&self.subscriptions).clear();
     }
 
     #[cfg(test)]
@@ -628,10 +688,12 @@ fn error_message_type(kind: RequestKind) -> ControlMessageType {
 /// A written request's still-waiting entry is downgraded to `Abandoned` (not
 /// removed): the caller gave up, but a late response must still find the
 /// entry so it triggers the registered action instead of a session close.
+/// Either way the track is free for a new subscription.
 /// The drop that takes the `Abandoned` entries past `MAX_ABANDONED_REQUESTS`
 /// closes the session with CONTROL_MESSAGE_TIMEOUT.
 struct RegisteredSender {
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
+    subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
     connection: Weak<Connection>,
     request_id: RequestId,
     write: RequestWrite,
@@ -649,12 +711,18 @@ impl Drop for RegisteredSender {
         let Ok(mut inflight) = self.inflight_requests.lock() else {
             return;
         };
-        if let RequestWrite::Unsent = self.write {
-            inflight.take(self.request_id);
-            return;
-        }
-        let too_many = inflight.abandon(self.request_id);
+        let abandoned = match self.write {
+            RequestWrite::Unsent => {
+                inflight.take(self.request_id);
+                Some(false)
+            }
+            RequestWrite::Sent => inflight.abandon(self.request_id),
+        };
         drop(inflight);
+        let Some(too_many) = abandoned else {
+            return;
+        };
+        lock(&self.subscriptions).ended(self.request_id);
         if too_many && let Some(connection) = self.connection.upgrade() {
             tracing::error!(
                 request_id = self.request_id,
@@ -669,7 +737,7 @@ impl Drop for RegisteredSender {
 }
 
 pub(crate) struct PendingResponse {
-    receiver: tokio::sync::oneshot::Receiver<ReceivedResponse>,
+    receiver: tokio::sync::oneshot::Receiver<Option<ReceivedResponse>>,
     _registered: RegisteredSender,
 }
 
@@ -679,7 +747,8 @@ impl PendingResponse {
     /// `Abandoned` and a late response goes to `handle_late_response`.
     pub(super) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {
         match executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, self.receiver).await {
-            Ok(Ok(response)) => Ok(response),
+            Ok(Ok(Some(response))) => Ok(response),
+            Ok(Ok(None)) => Err(RequestFailure::Withdrawn),
             Ok(Err(_)) => Err(RequestFailure::SessionClosed(None)),
             Err(_) => Err(RequestFailure::Timeout),
         }
@@ -799,6 +868,12 @@ async fn handle_late_response(
                     .notify(Notification::Unsubscribe(Unsubscribe { request_id }))
                     .await
             }
+            LateResponseAction::Unsubscribed => {
+                session
+                    .cancel_unclaimed_track_alias(connection, subscribe_ok.track_alias)
+                    .await;
+                discard_withdrawn_subscribe_answer(request_id, &response)
+            }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
         ResponseMessage::SubscribeNameSpaceOk(_) => match &action {
@@ -866,6 +941,9 @@ async fn handle_late_response(
             LateResponseAction::Discard => discard_late_response(request_id, &response),
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
+        _ if matches!(action, LateResponseAction::Unsubscribed) => {
+            discard_withdrawn_subscribe_answer(request_id, &response)
+        }
         _ => discard_late_response(request_id, &response),
     };
     if let Err(error) = send_result {
@@ -887,6 +965,20 @@ fn discard_late_response(
         request_id,
         ?response,
         "discarding the response of an abandoned request"
+    );
+    Ok(())
+}
+
+/// The answer to a SUBSCRIBE withdrawn for the peer's PUBLISH of its track,
+/// which UNSUBSCRIBE already ended.
+fn discard_withdrawn_subscribe_answer(
+    request_id: RequestId,
+    response: &ResponseMessage,
+) -> Result<(), TransportSendError> {
+    tracing::debug!(
+        request_id,
+        ?response,
+        "discarding the answer to a SUBSCRIBE withdrawn for a PUBLISH"
     );
     Ok(())
 }
@@ -963,7 +1055,7 @@ mod tests {
         namespace::NamespaceInterest,
         object::{GroupOrder, Location},
         publish::{PublishDoneCode, PublishOption},
-        subscribe::TrackStatusHandler,
+        subscribe::{SubscribeOption, TrackStatusHandler},
         wire::encode_control_message,
     };
 
@@ -1204,6 +1296,76 @@ mod tests {
         assert!(
             matches!(event, SessionEvent::ProtocolViolation()),
             "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft14_subscribe_ok_for_a_subscribe_withdrawn_for_a_publish_is_discarded() {
+        // Arrange: the peer's PUBLISH of the track crosses this side's pending
+        // SUBSCRIBE, which this side withdraws for the PUBLISH
+        let (client, server) =
+            connected_sessions("draft14-crossed-subscribe-answered", Version::Draft14).await;
+        let mut subscriber = client.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe(
+                    "ns".to_string(),
+                    "track".to_string(),
+                    SubscribeOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Subscribe(unanswered) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE from the client");
+        };
+        // A peer that keeps no account of the SUBSCRIBE it received still
+        // sends its PUBLISH of that track.
+        server
+            .context()
+            .connection()
+            .control
+            .forget_track_subscriptions();
+        let publisher = server.publisher();
+        let (published, _accepted) = within(async {
+            tokio::join!(
+                publisher.publish(
+                    "ns".to_string(),
+                    "track".to_string(),
+                    PublishOption::default()
+                ),
+                accept_publish(&client)
+            )
+        })
+        .await;
+        let withdrawn = within(subscribing).await.unwrap();
+        assert!(published.is_ok(), "{published:?}");
+        assert!(
+            matches!(withdrawn, Err(RequestFailure::Withdrawn)),
+            "{withdrawn:?}"
+        );
+
+        // Act: the peer answers the SUBSCRIBE that its PUBLISH withdrew
+        let answered_alias = unanswered.ok(0, ContentExists::False).await.unwrap();
+
+        // Assert: the answer frees its alias and leaves the session open
+        let context = client.subscriber().session;
+        let released = within(async {
+            loop {
+                let notification = notify_datagram(&context, answered_alias).await;
+                if matches!(notification, IncomingObjectNotification::Discarded) {
+                    break true;
+                }
+                if client.closed().now_or_never().is_some() {
+                    break false;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        assert!(released, "the session closed instead of freeing the alias");
+        assert!(
+            client.closed().now_or_never().is_none(),
+            "the session closed"
         );
     }
 
@@ -1969,9 +2131,9 @@ mod tests {
                             let expected = match &mut model {
                                 Some(model) if model.get(&id) == Some(&Kind::Waiting) => {
                                     model.insert(id, Kind::Abandoned);
-                                    abandoned(model) > MAX_ABANDONED_REQUESTS
+                                    Some(abandoned(model) > MAX_ABANDONED_REQUESTS)
                                 }
-                                _ => false,
+                                _ => None,
                             };
                             prop_assert_eq!(too_many, expected);
                         }

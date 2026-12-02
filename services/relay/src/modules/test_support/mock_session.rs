@@ -260,6 +260,8 @@ enum SubscribeAnswer {
     SubscribeOkAfter(Arc<tokio::sync::Notify>),
     Refuse(RequestErrorCode),
     RefuseAfter(Arc<tokio::sync::Notify>, RequestErrorCode),
+    /// Fails the SUBSCRIBE as moqt does, without an answer of the peer.
+    Fail(Arc<dyn Fn() -> moqt::RequestFailure + Send + Sync>),
     Never,
 }
 
@@ -404,6 +406,15 @@ pub(crate) fn recorded_session_refusing_subscribe_after(
 pub(crate) fn mock_session_refusing_subscribe(code: RequestErrorCode) -> Box<dyn Session> {
     Box::new(MockUpstreamSession {
         answer_subscribe: Some(SubscribeAnswer::Refuse(code)),
+        ..MockUpstreamSession::new(RecordedControlMessages::default())
+    })
+}
+
+pub(crate) fn mock_session_failing_subscribe(
+    failure: impl Fn() -> moqt::RequestFailure + Send + Sync + 'static,
+) -> Box<dyn Session> {
+    Box::new(MockUpstreamSession {
+        answer_subscribe: Some(SubscribeAnswer::Fail(Arc::new(failure))),
         ..MockUpstreamSession::new(RecordedControlMessages::default())
     })
 }
@@ -862,6 +873,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 gate.notified().await;
                 return Err(refused(*code));
             }
+            Some(SubscribeAnswer::Fail(failure)) => return Err(anyhow::Error::new(failure())),
             Some(SubscribeAnswer::Never) => std::future::pending().await,
             None => unimplemented!("not used by MockUpstreamSession tests"),
         };
