@@ -7,9 +7,9 @@
 // `ControlMessageForwarder` records as announced on each session
 // (session/session_repository.rs) and what moqt's draft-18 session makes of
 // each NAMESPACE and NAMESPACE_DONE (crates/moqt/src/modules/moqt/version/
-// draft18.rs: `advertise_namespace`, `accept_namespace_subscription`,
-// `move_namespace_subscription` and the `PublishNamespaceDone`
-// notification).
+// draft18/namespace_subscriptions.rs: `advertise_namespace`,
+// `accept_namespace_subscription`, `move_namespace_subscription`; draft18.rs:
+// the `PublishNamespaceDone` notification).
 //
 // Client publishers send PUBLISH_NAMESPACE, PUBLISH_NAMESPACE_DONE (naming
 // its request on draft-18, all of the session's publications of the

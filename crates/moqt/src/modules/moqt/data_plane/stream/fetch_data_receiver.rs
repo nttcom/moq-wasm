@@ -15,7 +15,7 @@ use crate::{
             connection::generation_of, fetch_handle::FetchRemainder,
             session_context::SessionContext,
         },
-        version::{FetchReader, draft18::FetchRequestEnd},
+        version::{FetchReader, draft18::sent_requests::FetchRequestEnd},
     },
     object::{GroupOrder, Location},
 };
