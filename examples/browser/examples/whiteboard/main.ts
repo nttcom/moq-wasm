@@ -3,6 +3,7 @@ import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { pageRoomId } from '../../utils/roomId'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { randomName } from '../../utils/randomName'
+import { canvasContext } from '../../utils/canvas'
 import { element, getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { Board, type BoardOp, type Stroke, decodeOp, encodeOp, strokeId } from './board'
@@ -325,16 +326,7 @@ function requestRedraw(): void {
 }
 
 function redraw(): void {
-  const ratio = window.devicePixelRatio || 1
-  const width = canvas.clientWidth
-  const height = canvas.clientHeight
-  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-    canvas.width = Math.round(width * ratio)
-    canvas.height = Math.round(height * ratio)
-  }
-  const ctx = canvas.getContext('2d')!
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-  ctx.clearRect(0, 0, width, height)
+  const { ctx, width, height } = canvasContext(canvas)
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   const strokes = board.visibleStrokes()

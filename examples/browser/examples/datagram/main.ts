@@ -1,6 +1,7 @@
 import { type Announcement, MoqSession, type MoqSubscription, type TrackWriter } from 'moq-wasm'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
+import { canvasContext } from '../../utils/canvas'
 import { element, getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import {
@@ -217,23 +218,8 @@ function draw(): void {
 
 type Colors = { accent: string; muted: string; border: string }
 
-/// Sizes the canvas to its CSS box and returns its 2D context in CSS pixels.
-function context(canvas: HTMLCanvasElement): { ctx: CanvasRenderingContext2D; width: number; height: number } {
-  const ratio = window.devicePixelRatio || 1
-  const width = canvas.clientWidth
-  const height = canvas.clientHeight
-  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-    canvas.width = Math.round(width * ratio)
-    canvas.height = Math.round(height * ratio)
-  }
-  const ctx = canvas.getContext('2d')!
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-  ctx.clearRect(0, 0, width, height)
-  return { ctx, width, height }
-}
-
 function drawPad(canvas: HTMLCanvasElement, trail: readonly CursorSample[], colors: Colors): void {
-  const { ctx, width, height } = context(canvas)
+  const { ctx, width, height } = canvasContext(canvas)
   ctx.strokeStyle = colors.border
   ctx.lineWidth = 1
   for (let step = 1; step < 4; step += 1) {
@@ -267,7 +253,7 @@ function drawChart(
   maxMs: number,
   colors: Colors
 ): void {
-  const { ctx, width, height } = context(canvas)
+  const { ctx, width, height } = canvasContext(canvas)
   ctx.fillStyle = colors.muted
   ctx.font = '11px sans-serif'
   ctx.fillText(t(`遅延 ${maxMs.toFixed(0)} ms`, `Latency ${maxMs.toFixed(0)} ms`), 6, 14)
