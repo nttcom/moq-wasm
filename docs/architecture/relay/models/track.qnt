@@ -29,7 +29,13 @@
 // any time, as its clients come and go.
 //
 // FETCH, SUBSCRIBE_UPDATE, the Forward State, the cache, the track route in
-// the route registry, malformed tracks and the drain are left out.
+// the route registry, malformed tracks and the drain are left out. So is the
+// rule of a publisher's connection that its PUBLISH and the relay's SUBSCRIBE
+// of one track never both hold it (draft-18 §5.1, moqt `TrackSubscriptions`).
+// The model lets them meet in any order, so it covers every order moqt
+// allows. A SUBSCRIBE that moqt withdraws for the PUBLISH, which ends once
+// the relay handled the PUBLISH (`UpstreamSubscribe::TakenByPublish`), is
+// the model's SUBSCRIBE left unanswered until then.
 //
 // Simulate: npx @informalsystems/quint run --main relay_track --invariant safety track.qnt
 // Check every run up to N steps (Apalache, Java 21+):
@@ -440,13 +446,11 @@ module track {
       else finish(st, t, true),
   }
 
-  // `published_upstream_subscription` (by key, whatever the entry) and
   // `track_takes_publisher`.
   action taskAdmit(t: Task): bool = all {
     t.phase == Answered,
-    val published = st.track.live and st.track.producers.exists(p => p.pub == t.pub and p.initiator == ByPublisher)
     st' =
-      if (published or not(isLive(st.track, t.gen) and takes(st, t.pub)))
+      if (not(isLive(st.track, t.gen) and takes(st, t.pub)))
         finish(unsubscribeUpstream(st, t), t, true)
       else withTask(st, t, Ingesting),
   }
@@ -529,20 +533,14 @@ module track {
     st' = { ...st, publishing: st.publishing.union(Set(p)) },
   }
 
-  // `start_ingest`, then `register_published_subscription`. A live
-  // SUBSCRIBE-initiated producer of the publisher stays and becomes
-  // ByPublisher; the PUBLISH never feeds the track and is unsubscribed once
-  // answered. Otherwise the PUBLISH's producer replaces the publisher's
-  // earlier one, which is unsubscribed.
+  // `start_ingest`, then `register_published_subscription`: the PUBLISH's
+  // producer replaces the publisher's earlier one of either initiator, which
+  // is unsubscribed.
   action publishRegister(p: str): bool = all {
     st.publishing.contains(p),
     val done = { ...st, publishing: st.publishing.exclude(Set(p)) }
-    val subscribed = done.track.producers.filter(pr => pr.pub == p and pr.initiator == BySubscriber)
     st' =
       if (not(st.connected.contains(p))) done
-      else if (done.track.live and subscribed != Set())
-        val promoted = subscribed.map(pr => { ...pr, initiator: ByPublisher })
-        { ...done, track: { ...done.track, producers: done.track.producers.exclude(subscribed).union(promoted) } }
       else
         val t = if (done.track.live) done.track else { ...noTrack, live: true, gen: done.nextGen }
         val replaced = t.producers.filter(pr => pr.pub == p)
