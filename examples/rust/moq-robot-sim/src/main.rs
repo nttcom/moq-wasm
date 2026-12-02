@@ -80,11 +80,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let options = ConnectOptions {
         token: cli.token.clone(),
-        certificate_verification: if cli.insecure {
-            CertificateVerification::Disabled
-        } else {
-            CertificateVerification::default()
-        },
+        certificate_verification: CertificateVerification::native_roots_or_disabled(!cli.insecure),
         ..ConnectOptions::default()
     };
     let session = moq_wasm::connect(&cli.url, options)
