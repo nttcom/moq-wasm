@@ -1,9 +1,8 @@
-use moqt::{RequestErrorCode, namespace::NamespaceInterest};
+use moqt::RequestErrorCode;
 
 use crate::modules::{
     cascading::namespace_routes::ReconciledRoute,
     control_plane::{
-        control_message_forwarder::ControlMessageForwarder,
         relay_context::RelayContext,
         sequences::{
             publish_namespace_done::PublishNamespaceDone,
@@ -11,8 +10,8 @@ use crate::modules::{
         },
         upstream_publisher_resolver::UpstreamPublisher,
     },
-    directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, session_peer::SessionPeer},
+    namespace_registry::announcement::{Announcement, AnnouncementKind},
     session::handler::publish_namespace::PublishNamespaceHandler,
 };
 
@@ -25,11 +24,6 @@ impl PublishNamespace {
         session_id: SessionId,
         handler: &dyn PublishNamespaceHandler,
     ) {
-        let RelayContext {
-            directory: table,
-            forwarder,
-            ..
-        } = ctx;
         let track_namespace = handler.track_namespace();
         tracing::info!(
             session_id = %session_id,
@@ -38,26 +32,17 @@ impl PublishNamespace {
             "PUBLISH_NAMESPACE received"
         );
 
-        let peer = super::session_peer(session_id, forwarder).await;
+        let peer = super::session_peer(session_id, &ctx.forwarder).await;
         let is_origin = peer == SessionPeer::Client;
-        // Announced on a replaced subscription that ended before this was
-        // heard; the wider subscription announces it again.
-        if !is_origin
-            && ctx
-                .inter_relay_connection_manager
-                .namespace_subscriptions
-                .is_superseded(session_id, handler.request_id())
+        if !ctx
+            .namespaces
+            .state()
+            .publish(session_id, peer, handler.request_id(), track_namespace)
         {
             tracing::debug!(session_id, request_id = handler.request_id(), %track_namespace, "namespace of a replaced namespace subscription ignored");
             return;
         }
-
-        table.register_publish_namespace(
-            session_id,
-            handler.request_id(),
-            track_namespace.to_string(),
-            peer,
-        );
+        ctx.directory.note_publisher_appeared(track_namespace, None);
         // Held until remote subscriber relays are told, so they get this
         // PUBLISH_NAMESPACE after the DONE of an earlier withdrawal.
         let _reconciled = if is_origin {
@@ -74,8 +59,7 @@ impl PublishNamespace {
             return;
         }
 
-        self.notify_to_subscribers(track_namespace, peer, table, forwarder)
-            .await;
+        self.notify_to_subscribers(ctx, track_namespace, peer).await;
 
         if is_origin {
             Self::join_tracks_wanting_publishers(
@@ -149,8 +133,6 @@ impl PublishNamespace {
         }
     }
 
-    /// A namespace another relay announced reaches client subscribers only
-    /// (split horizon).
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.publish_namespace.notify_to_subscribers",
@@ -159,22 +141,17 @@ impl PublishNamespace {
     )]
     async fn notify_to_subscribers(
         &self,
+        ctx: &RelayContext,
         track_namespace: &str,
         publisher_peer: SessionPeer,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
     ) {
-        let subscribers =
-            table.get_namespace_subscribers(track_namespace, NamespaceInterest::Namespaces);
-        tracing::debug!("The namespace are subscribed by: {:?}", subscribers.keys());
-        for (session_id, subscription) in subscribers {
-            if publisher_peer == SessionPeer::Relay && subscription.peer == SessionPeer::Relay {
-                continue;
-            }
-            forwarder
-                .publish_namespace(session_id, track_namespace.to_string(), || {
-                    table.announces_namespace_to(subscription.peer, track_namespace)
-                })
+        let announcements = ctx
+            .namespaces
+            .state()
+            .announcements_of(track_namespace, publisher_peer);
+        for announcement in announcements {
+            ctx.namespaces
+                .deliver(&ctx.forwarder.repository, announcement)
                 .await;
         }
     }
@@ -194,32 +171,24 @@ impl PublishNamespace {
         session_id: SessionId,
         handler: &dyn PublishNamespaceHandler,
     ) -> Option<ReconciledRoute<'a>> {
-        let RelayContext {
-            directory: table,
-            forwarder,
-            namespace_routes,
-            ..
-        } = ctx;
         let track_namespace = handler.track_namespace();
-        let err = match namespace_routes
-            .reconcile_publisher(track_namespace, table)
+        let err = match ctx
+            .namespace_routes
+            .reconcile_publisher(track_namespace, &ctx.namespaces)
             .await
         {
             Ok(reconciled) => return Some(reconciled),
             Err(err) => err,
         };
         tracing::warn!(error = ?err, track_namespace = %track_namespace, "failed to register namespace route");
-        table.unregister_publish_namespace(session_id, Some(handler.request_id()), track_namespace);
-        PublishNamespaceDone::notify_local_subscribers(
-            session_id,
-            true,
-            track_namespace,
-            table,
-            forwarder,
-        )
-        .await;
-        if let Err(err) = namespace_routes
-            .reconcile_publisher(track_namespace, table)
+        ctx.namespaces
+            .state()
+            .unpublish(session_id, Some(handler.request_id()), track_namespace);
+        PublishNamespaceDone::notify_local_subscribers(ctx, session_id, true, track_namespace)
+            .await;
+        if let Err(err) = ctx
+            .namespace_routes
+            .reconcile_publisher(track_namespace, &ctx.namespaces)
             .await
         {
             tracing::warn!(error = ?err, track_namespace = %track_namespace, "failed to register namespace route");
@@ -266,8 +235,13 @@ impl PublishNamespace {
                 continue;
             };
 
-            ctx.forwarder
-                .publish_namespace_to_relay(session_id, track_namespace.to_string())
+            let announcement = Announcement {
+                session_id,
+                track_namespace: track_namespace.to_string(),
+                kind: AnnouncementKind::ToRelay,
+            };
+            ctx.namespaces
+                .deliver(&ctx.forwarder.repository, announcement)
                 .await;
         }
     }
@@ -287,7 +261,7 @@ mod tests {
             test_support::{app_token, connect_client, spawn_relay_with_verifier},
             verified_token::VerifiedToken,
         },
-        directory::track::ProducerOrigin,
+        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
         domain::track_key::TrackKey,
         test_support::{
             directory_fixtures::{PUBLISHER_SESSION, register_downstream, table_with_upstream},

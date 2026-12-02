@@ -69,8 +69,8 @@ mod tests {
 
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        directory::track::NamespaceSubscription,
         domain::{session_id::SessionId, session_peer::SessionPeer},
+        namespace_registry::namespace_state::NamespaceSubscription,
         session::moqt_session_event::MoqtSessionEvent,
         test_support::{
             directory_fixtures::{client_subscription, namespaces_and_tracks},
@@ -107,12 +107,9 @@ mod tests {
 
         async fn register_publisher(&self, session_id: SessionId, track_namespace: &str) {
             self.register_session(session_id).await;
-            self.local_pub_sub_directory.register_publish_namespace(
-                session_id,
-                0,
-                track_namespace.to_string(),
-                SessionPeer::Client,
-            );
+            self.namespaces
+                .state()
+                .publish(session_id, SessionPeer::Client, 0, track_namespace);
         }
 
         async fn register_namespace_subscriber(
@@ -135,11 +132,11 @@ mod tests {
             subscription: NamespaceSubscription,
         ) -> RecordedControlMessages {
             let recorded = self.register_session(session_id).await;
-            self.local_pub_sub_directory.register_subscribe_namespace(
+            assert!(self.namespaces.state().subscribe(
                 session_id,
-                track_namespace_prefix.to_string(),
-                subscription,
-            );
+                track_namespace_prefix,
+                subscription
+            ));
             recorded
         }
 

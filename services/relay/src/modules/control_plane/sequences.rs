@@ -139,6 +139,16 @@ pub(crate) async fn release_upstream_subscriptions(
     withdraw_released_track_route(&ctx.directory, &ctx.namespace_routes, track_key, released).await;
 }
 
+/// Some publisher still serves the track: an upstream subscription or a
+/// client publishing its namespace.
+pub(crate) fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
+    ctx.directory.has_track(track_key)
+        || ctx
+            .namespaces
+            .state()
+            .has_client_publisher(&track_key.track_namespace)
+}
+
 /// Withdraws the route of `track_key` when the directory released a PUBLISH
 /// of it and no client PUBLISHes it here any more: the directory forgot the
 /// PUBLISH, so its PUBLISH_DONE finds no producer to withdraw the route with.
@@ -354,6 +364,8 @@ pub(crate) async fn start_fetch_delivery(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::{
@@ -361,9 +373,10 @@ mod tests {
         test_support::{
             directory_fixtures::{
                 PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, delivery_control,
-                producer_with, register_downstream, track_key, upstream_release_context,
+                producer_with, register_downstream, table_with_upstream, track_key,
+                upstream_release_context,
             },
-            mock_session::wait_until,
+            mock_session::{detached_session_repository, wait_until},
             relay_harness::fixtures::subscription::upstream_subscription,
         },
     };
@@ -506,5 +519,26 @@ mod tests {
         // Assert
         assert!(ctx.table.upstream_tracks.get(&track_key()).is_none());
         assert!(!ctx.table.has_client_published_track(&track_key()));
+    }
+
+    #[tokio::test]
+    async fn a_track_keeps_a_publisher_while_another_session_publishes_its_namespace() {
+        // Arrange: session 1 serves the track, session 2 publishes the namespace
+        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let ctx = RelayContext {
+            directory: Arc::new(table),
+            ..RelayContext::for_test(Arc::new(tokio::sync::Mutex::new(
+                detached_session_repository(),
+            )))
+        };
+        ctx.namespaces
+            .state()
+            .publish(2, SessionPeer::Client, 0, "ns");
+
+        // Act
+        ctx.directory.remove_session(PUBLISHER_SESSION);
+
+        // Assert
+        assert!(has_track_publisher(&ctx, &track_key));
     }
 }

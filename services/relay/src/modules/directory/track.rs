@@ -5,7 +5,6 @@ use std::{
 
 use moqt::{
     RequestErrorCode, TrackProperties,
-    namespace::NamespaceInterest,
     object::{ContentExists, Location},
     subscribe::FilterType,
 };
@@ -27,14 +26,6 @@ use crate::modules::{
 };
 
 /// One session's subscription to a namespace prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NamespaceSubscription {
-    pub(crate) interest: NamespaceInterest,
-    pub(crate) peer: SessionPeer,
-    /// The Forward State of the PUBLISH messages it receives.
-    pub(crate) forward: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProducerOrigin {
     Publish,
@@ -524,12 +515,6 @@ impl TrackState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum PrefixMatch {
-    Namespace(String),
-    Track(TrackKey),
-}
-
 /// What a Joining FETCH of the subscription resolves against (draft-14
 /// §9.16.2, draft-18 §10.12.2).
 #[derive(Clone, Debug, PartialEq)]
@@ -560,8 +545,6 @@ pub(crate) struct RemovedDownstreamSubscription {
 pub(crate) struct RemovedSessionSubscriptions {
     pub(crate) downstream_subscriptions: Vec<RemovedDownstreamSubscription>,
     pub(crate) upstream_track_keys: Vec<TrackKey>,
-    pub(crate) subscribe_namespace_prefixes: Vec<String>,
-    pub(crate) publish_namespace_track_namespaces: Vec<String>,
 }
 
 #[cfg(test)]

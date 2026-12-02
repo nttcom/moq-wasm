@@ -18,15 +18,13 @@ use crate::modules::{
     data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::IngestTask},
     directory::{
         InMemoryLocalPubSubDirectory,
-        track::{
-            DownstreamSubscription, NamespaceSubscription, Producer, ProducerOrigin, ProducerState,
-            TrackState,
-        },
+        track::{DownstreamSubscription, Producer, ProducerOrigin, ProducerState, TrackState},
     },
     domain::{
         delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
         session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
     },
+    namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
     session::{
         Session,
         session_repository::{NewSession, SessionRepository},
@@ -284,16 +282,19 @@ pub(crate) fn publisher_resolver_on(
 
 pub(crate) struct DownstreamPublishContext {
     pub(crate) table: Arc<InMemoryLocalPubSubDirectory>,
+    pub(crate) namespaces: Arc<NamespaceRegistry>,
     pub(crate) forwarder: ControlMessageForwarder,
     pub(crate) cache_store: Arc<TrackCacheStore>,
     pub(crate) subscriber: RecordedControlMessages,
 }
 
 impl DownstreamPublishContext {
-    /// A relay context over this directory, cache and repository.
+    /// A relay context over this directory, namespace registry, cache and
+    /// repository.
     pub(crate) fn relay_context(&self) -> RelayContext {
         RelayContext {
             directory: self.table.clone(),
+            namespaces: self.namespaces.clone(),
             cache_store: self.cache_store.clone(),
             ..RelayContext::for_test(self.forwarder.repository.clone())
         }
@@ -347,6 +348,7 @@ pub(crate) fn downstream_publish_context_with_session(
     let repository = Arc::new(tokio::sync::Mutex::new(repository));
     DownstreamPublishContext {
         table,
+        namespaces: Arc::default(),
         forwarder: ControlMessageForwarder { repository },
         cache_store: Arc::new(TrackCacheStore::new()),
         subscriber,

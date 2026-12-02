@@ -90,7 +90,7 @@ async fn a_publish_namespace_of_the_track_namespace_wakes_its_waiter() {
     let mut waiter = hold(&table, 1);
 
     // Act
-    table.register_publish_namespace(2, 0, "ns".to_string(), SessionPeer::Relay);
+    table.note_publisher_appeared("ns", None);
 
     // Assert
     assert!(woken(&mut waiter).await);
@@ -108,7 +108,7 @@ async fn a_publish_namespace_of_a_prefix_of_the_track_namespace_wakes_its_waiter
     );
 
     // Act
-    table.register_publish_namespace(2, 0, "room".to_string(), SessionPeer::Client);
+    table.note_publisher_appeared("room", None);
 
     // Assert: draft-18 §9.5
     assert!(woken(&mut waiter).await);
@@ -121,7 +121,7 @@ async fn a_publish_namespace_of_another_namespace_leaves_the_waiter_asleep() {
     let mut waiter = hold(&table, 1);
 
     // Act
-    table.register_publish_namespace(2, 0, "other".to_string(), SessionPeer::Client);
+    table.note_publisher_appeared("other", None);
 
     // Assert
     assert!(!woken(&mut waiter).await);

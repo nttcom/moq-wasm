@@ -8,6 +8,7 @@ use crate::modules::{
     control_plane::{relay_context::RelayContext, session_workers::SessionWorkers},
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
+    namespace_registry::NamespaceRegistry,
     session::session_repository::SessionRepository,
     test_support::mock_session::session_repository,
 };
@@ -18,6 +19,7 @@ pub(crate) struct RunningSessionWorkers {
     _session_workers: SessionWorkers,
     pub(crate) repo: Arc<tokio::sync::Mutex<SessionRepository>>,
     pub(crate) local_pub_sub_directory: Arc<InMemoryLocalPubSubDirectory>,
+    pub(crate) namespaces: Arc<NamespaceRegistry>,
     pub(crate) inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
     pub(crate) cache_store: Arc<TrackCacheStore>,
     pub(crate) cache_store_references_without_workers: usize,
@@ -38,6 +40,7 @@ impl RunningSessionWorkers {
             _session_workers: session_workers,
             repo,
             local_pub_sub_directory: ctx.directory,
+            namespaces: ctx.namespaces,
             inter_relay_connection_manager: ctx.inter_relay_connection_manager,
             cache_store: ctx.cache_store,
             cache_store_references_without_workers,

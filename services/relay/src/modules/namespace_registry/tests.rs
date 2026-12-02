@@ -1,0 +1,210 @@
+use std::sync::Arc;
+
+use moqt::{namespace::NamespaceInterest, object::ContentExists};
+
+use super::*;
+use crate::modules::{
+    auth::verified_token::VerifiedToken,
+    domain::session_peer::SessionPeer,
+    namespace_registry::announcement::AnnouncementKind,
+    session::{Session, session_repository::NewSession},
+    test_support::{
+        mock_session::{
+            RecordedControlMessages, recorded_session_answering_subscribe,
+            recorded_session_delaying_publish_namespace, session_repository,
+        },
+        scripted_session::{ScriptedPeer, Sent},
+    },
+};
+
+const NAMESPACE: &str = "room/alice";
+const SUBSCRIBER: SessionId = 1;
+const PUBLISHER: SessionId = 2;
+
+type Sessions = Arc<tokio::sync::Mutex<SessionRepository>>;
+
+/// A registry where `PUBLISHER`, a client, publishes `NAMESPACE`, and the
+/// repository holding `SUBSCRIBER`.
+fn registry_with_session(
+    peer: SessionPeer,
+    session: Box<dyn Session>,
+) -> (Arc<NamespaceRegistry>, Sessions) {
+    let (mut repository, _session_added_receiver) = session_repository();
+    repository.add(NewSession {
+        session_id: SUBSCRIBER,
+        session,
+        session_span: tracing::Span::none(),
+        peer,
+        verified_token: VerifiedToken::full_access(),
+    });
+    let registry = Arc::new(NamespaceRegistry::default());
+    registry
+        .state()
+        .publish(PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+    (registry, Arc::new(tokio::sync::Mutex::new(repository)))
+}
+
+fn registry_with_subscriber(
+    peer: SessionPeer,
+) -> (Arc<NamespaceRegistry>, Sessions, RecordedControlMessages) {
+    let (session, recorded) = recorded_session_answering_subscribe(|| ContentExists::False);
+    let (registry, sessions) = registry_with_session(peer, session);
+    (registry, sessions, recorded)
+}
+
+fn announcement(kind: AnnouncementKind) -> Announcement {
+    Announcement {
+        session_id: SUBSCRIBER,
+        track_namespace: NAMESPACE.to_string(),
+        kind,
+    }
+}
+
+fn published_to_client() -> Announcement {
+    announcement(AnnouncementKind::Published {
+        subscriber_peer: SessionPeer::Client,
+    })
+}
+
+fn publisher_withdrew_from_client() -> Announcement {
+    announcement(AnnouncementKind::PublisherWithdrew {
+        subscriber_peer: SessionPeer::Client,
+        publisher: PUBLISHER,
+        publisher_is_client: true,
+    })
+}
+
+async fn let_tasks_run() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_relay_is_told_done_for_a_namespace_it_learned_from_the_route_registry() {
+    // Arrange
+    let (registry, sessions, recorded) = registry_with_subscriber(SessionPeer::Relay);
+
+    // Act
+    registry
+        .deliver(
+            &sessions,
+            announcement(AnnouncementKind::WithdrawnFromRelay),
+        )
+        .await;
+
+    // Assert
+    assert_eq!(
+        recorded.publish_namespace_dones(),
+        vec![NAMESPACE.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_client_is_not_told_done_for_a_namespace_never_announced_to_it() {
+    // Arrange
+    let (registry, sessions, recorded) = registry_with_subscriber(SessionPeer::Client);
+
+    // Act
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+
+    // Assert
+    assert!(recorded.publish_namespace_dones().is_empty());
+}
+
+#[tokio::test]
+async fn a_client_is_told_done_for_a_namespace_announced_to_it() {
+    // Arrange
+    let (registry, sessions, recorded) = registry_with_subscriber(SessionPeer::Client);
+    registry.deliver(&sessions, published_to_client()).await;
+
+    // Act
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+
+    // Assert
+    assert_eq!(
+        recorded.publish_namespace_dones(),
+        vec![NAMESPACE.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_withdrawal_crossing_an_announcement_reaches_the_subscriber_after_it() {
+    // Arrange: the PUBLISH_NAMESPACE is on its way to the subscriber
+    let delay = Arc::new(tokio::sync::Semaphore::new(0));
+    let (session, recorded) = recorded_session_delaying_publish_namespace(delay.clone());
+    let (registry, sessions) = registry_with_session(SessionPeer::Client, session);
+    let announcement = tokio::spawn({
+        let (registry, sessions) = (registry.clone(), sessions.clone());
+        async move { registry.deliver(&sessions, published_to_client()).await }
+    });
+    let_tasks_run().await;
+
+    // Act
+    let withdrawal = tokio::spawn({
+        let (registry, sessions) = (registry.clone(), sessions.clone());
+        async move {
+            registry
+                .deliver(&sessions, publisher_withdrew_from_client())
+                .await
+        }
+    });
+    let_tasks_run().await;
+    delay.add_permits(1);
+    announcement.await.unwrap();
+    withdrawal.await.unwrap();
+
+    // Assert
+    assert_eq!(
+        recorded.namespace_announcements(),
+        vec![format!("publish {NAMESPACE}"), format!("done {NAMESPACE}")]
+    );
+}
+
+#[tokio::test]
+async fn a_withdrawal_no_longer_wanted_keeps_the_namespace_announced() {
+    // Arrange
+    let (registry, sessions, recorded) = registry_with_subscriber(SessionPeer::Client);
+    registry.deliver(&sessions, published_to_client()).await;
+
+    // Act: PUBLISHER still publishes the namespace
+    let sent = registry
+        .deliver(&sessions, announcement(AnnouncementKind::Unpublished))
+        .await;
+    registry.deliver(&sessions, published_to_client()).await;
+
+    // Assert
+    assert!(!sent);
+    assert!(recorded.publish_namespace_dones().is_empty());
+    assert_eq!(recorded.publish_namespaces(), vec![NAMESPACE.to_string()]);
+}
+
+#[tokio::test]
+async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
+    // Arrange
+    let (new_session, peer) = ScriptedPeer::new_session(SUBSCRIBER);
+    let (mut repository, _session_added_receiver) = session_repository();
+    repository.add(new_session);
+    let sessions = tokio::sync::Mutex::new(repository);
+    let registry = NamespaceRegistry::default();
+    registry
+        .state()
+        .publish(PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+
+    // Act
+    registry.deliver(&sessions, published_to_client()).await;
+    let uncovered = peer.sent();
+    peer.subscribe_namespace("room", NamespaceInterest::Namespaces);
+    registry.deliver(&sessions, published_to_client()).await;
+
+    // Assert: draft-18 §10.18
+    assert!(uncovered.is_empty());
+    assert_eq!(
+        peer.sent(),
+        vec![Sent::PublishNamespace(NAMESPACE.to_string())]
+    );
+}

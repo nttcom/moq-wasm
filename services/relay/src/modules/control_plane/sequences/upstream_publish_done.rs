@@ -50,7 +50,7 @@ impl UpstreamPublishDone {
             tracing::debug!("PUBLISH_DONE for no active upstream subscription");
             return;
         };
-        if !table.has_track_publisher(&track_key) {
+        if !super::has_track_publisher(ctx, &track_key) {
             cache_store.publisher_left(&track_key);
         }
         namespace_routes.withdraw_track(&track_key, table).await;

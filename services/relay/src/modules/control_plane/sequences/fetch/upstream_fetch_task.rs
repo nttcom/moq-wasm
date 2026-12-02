@@ -127,8 +127,8 @@ mod tests {
         modules::{
             auth::verified_token::VerifiedToken,
             data_plane::cache::store::TrackCacheStore,
-            directory::InMemoryLocalPubSubDirectory,
             domain::{session_peer::SessionPeer, track_key::TrackKey},
+            namespace_registry::NamespaceRegistry,
             session::session_repository::SessionRepository,
             test_support::{
                 directory_fixtures::local_publisher_resolver,
@@ -145,7 +145,7 @@ mod tests {
     /// Runs to its end the upstream FETCH of `ns/track` from {0,0} to {1,0}
     /// that session 2 asked for with `handler`.
     async fn forward_fetch(
-        table: Arc<InMemoryLocalPubSubDirectory>,
+        namespaces: Arc<NamespaceRegistry>,
         repository: Arc<tokio::sync::Mutex<SessionRepository>>,
         handler: MockFetchHandler,
         cache_store: Arc<TrackCacheStore>,
@@ -161,7 +161,7 @@ mod tests {
                 end_location: location(1, 0),
             },
             ctx: RelayContext {
-                directory: table,
+                namespaces,
                 cache_store,
                 upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
                 ..RelayContext::for_test(repository)
@@ -181,14 +181,11 @@ mod tests {
         // older one would answer it
         const MALFORMED_PUBLISHER: SessionId = 5;
         const ANSWERING_PUBLISHER: SessionId = 3;
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [ANSWERING_PUBLISHER, MALFORMED_PUBLISHER] {
-            table.register_publish_namespace(
-                publisher_session_id,
-                0,
-                "ns".to_string(),
-                SessionPeer::Client,
-            );
+            namespaces
+                .state()
+                .publish(publisher_session_id, SessionPeer::Client, 0, "ns");
         }
         let (repository, mut mailbox_receivers) = session_repository_with_sessions_and_mailboxes(
             vec![
@@ -211,7 +208,7 @@ mod tests {
         let cache_store = Arc::new(TrackCacheStore::new());
 
         // Act
-        forward_fetch(table, repository, handler, cache_store.clone()).await;
+        forward_fetch(namespaces, repository, handler, cache_store.clone()).await;
 
         // Assert: draft-18 §2.4.2, §12.7; the detection ends the track's
         // upstream subscriptions
@@ -237,8 +234,10 @@ mod tests {
     async fn an_upstream_fetch_is_cancelled_when_its_fetch_ok_cannot_be_sent_downstream() {
         // Arrange: the fetcher's draft cannot carry the track's properties
         const PUBLISHER: SessionId = 5;
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(PUBLISHER, 0, "ns".to_string(), SessionPeer::Client);
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        namespaces
+            .state()
+            .publish(PUBLISHER, SessionPeer::Client, 0, "ns");
         let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER, publisher)],
@@ -251,7 +250,13 @@ mod tests {
         };
 
         // Act
-        forward_fetch(table, repository, handler, Arc::new(TrackCacheStore::new())).await;
+        forward_fetch(
+            namespaces,
+            repository,
+            handler,
+            Arc::new(TrackCacheStore::new()),
+        )
+        .await;
 
         // Assert: draft-14 §9.19; the publisher stops sending a response nobody reads
         assert_eq!(

@@ -12,11 +12,6 @@ impl UnsubscribeNamespace {
         track_namespace_prefix: &str,
         interest: NamespaceInterest,
     ) {
-        let RelayContext {
-            directory: table,
-            forwarder,
-            ..
-        } = ctx;
         tracing::info!(
             session_id = %session_id,
             track_namespace_prefix = %track_namespace_prefix,
@@ -24,14 +19,15 @@ impl UnsubscribeNamespace {
             "UNSUBSCRIBE_NAMESPACE received"
         );
 
-        let no_clients_remain =
-            table.unregister_subscribe_namespace(session_id, track_namespace_prefix, interest);
-        if interest.includes_namespaces() {
-            forwarder
-                .forget_announced_namespaces(session_id, track_namespace_prefix, None)
-                .await;
-        }
-        if !super::is_origin_client(session_id, forwarder).await {
+        let no_clients_remain = {
+            let mut state = ctx.namespaces.state();
+            let no_clients_remain = state.unsubscribe(session_id, track_namespace_prefix, interest);
+            if interest.includes_namespaces() {
+                state.forget_announced(session_id, track_namespace_prefix, None);
+            }
+            no_clients_remain
+        };
+        if !super::is_origin_client(session_id, &ctx.forwarder).await {
             return;
         }
         if !no_clients_remain {
@@ -51,16 +47,13 @@ impl UnsubscribeNamespace {
         ctx: &RelayContext,
         track_namespace_prefix: &str,
     ) {
-        let RelayContext {
-            directory: table,
-            forwarder,
-            ..
-        } = ctx;
-        table.purge_relay_publish_namespaces(track_namespace_prefix);
+        ctx.namespaces
+            .state()
+            .purge_relay_publications(track_namespace_prefix);
 
         if let Err(err) = ctx
             .namespace_routes
-            .reconcile_subscriber(track_namespace_prefix, table)
+            .reconcile_subscriber(track_namespace_prefix, &ctx.namespaces)
             .await
         {
             tracing::warn!(
@@ -70,16 +63,19 @@ impl UnsubscribeNamespace {
             );
         }
 
-        let subscriptions = &ctx.inter_relay_connection_manager.namespace_subscriptions;
-        for session_id in subscriptions.sessions_under_prefix(track_namespace_prefix) {
-            let _serialized = subscriptions.lock_session(session_id).await;
-            let released = subscriptions.remove_under_prefix(
-                session_id,
-                track_namespace_prefix,
-                |track_namespace| table.is_watched_by_client(track_namespace),
-            );
+        let relay_sessions = ctx
+            .namespaces
+            .state()
+            .relays_subscribed_under(track_namespace_prefix);
+        for session_id in relay_sessions {
+            let _serialized = ctx.namespaces.lock_relay_session(session_id).await;
+            let released = ctx
+                .namespaces
+                .state()
+                .release_relay_subscriptions_under(session_id, track_namespace_prefix);
             for track_namespace in released {
-                if let Err(err) = forwarder
+                if let Err(err) = ctx
+                    .forwarder
                     .unsubscribe_namespace(session_id, track_namespace.clone())
                     .await
                 {
@@ -110,7 +106,6 @@ mod tests {
             verified_token::VerifiedToken,
         },
         test_support::{
-            directory_fixtures::inter_relay_connection_manager,
             mock_session::{add_recorded_relay_session, session_repository_with_sessions},
             relay_clients::{next_event, publish_namespace, subscribe_namespace},
             stub_route_registry::StubRouteRegistry,
@@ -149,22 +144,15 @@ mod tests {
         let repository =
             session_repository_with_sessions(Vec::new(), VerifiedToken::full_access()).await;
         let recorded = add_recorded_relay_session(&repository, PUBLISHER_RELAY).await;
-        let inter_relay_connection_manager = inter_relay_connection_manager(repository.clone());
+        let ctx = RelayContext::for_test(repository);
         for track_namespace in ["APP/room/alice", "APP/lobby/bob"] {
-            inter_relay_connection_manager
-                .namespace_subscriptions
-                .insert(PUBLISHER_RELAY, track_namespace);
+            ctx.namespaces
+                .state()
+                .subscribe_at_relay(PUBLISHER_RELAY, track_namespace);
         }
 
         // Act
-        UnsubscribeNamespace::cleanup_empty_namespace_subscription(
-            &RelayContext {
-                inter_relay_connection_manager,
-                ..RelayContext::for_test(repository)
-            },
-            "APP/room",
-        )
-        .await;
+        UnsubscribeNamespace::cleanup_empty_namespace_subscription(&ctx, "APP/room").await;
 
         // Assert
         assert_eq!(

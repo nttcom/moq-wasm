@@ -259,6 +259,7 @@ impl Fetch {
         for publisher in upstream_publisher_resolver
             .resolve(
                 table,
+                &ctx.namespaces,
                 &target.track_namespace,
                 &target.track_name,
                 requester,
@@ -580,6 +581,7 @@ mod tests {
     use crate::modules::auth::test_support::RunningRelay;
     use crate::modules::data_plane::cache::track_cache::OpenSubgroupGuard;
     use crate::modules::directory::track::{DownstreamSubscription, ProducerState};
+    use crate::modules::namespace_registry::NamespaceRegistry;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::{
@@ -684,13 +686,11 @@ mod tests {
         const SUBSCRIBED_PUBLISHER: SessionId = 3;
         const OTHER_PUBLISHER: SessionId = 5;
         let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [SUBSCRIBED_PUBLISHER, OTHER_PUBLISHER] {
-            table.register_publish_namespace(
-                publisher_session_id,
-                0,
-                "ns".to_string(),
-                SessionPeer::Client,
-            );
+            namespaces
+                .state()
+                .publish(publisher_session_id, SessionPeer::Client, 0, "ns");
         }
         table.register_upstream_subscription(
             TrackKey::new("ns", "track"),
@@ -728,6 +728,7 @@ mod tests {
         let prepared = Fetch::create_upstream_fetch(
             &RelayContext {
                 directory: Arc::new(table),
+                namespaces,
                 ..RelayContext::for_test(repository)
             },
             SessionPeer::Client,
@@ -749,13 +750,11 @@ mod tests {
         const REFUSING_PUBLISHER: SessionId = 5;
         const ANSWERING_PUBLISHER: SessionId = 3;
         let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [ANSWERING_PUBLISHER, REFUSING_PUBLISHER] {
-            table.register_publish_namespace(
-                publisher_session_id,
-                0,
-                "ns".to_string(),
-                SessionPeer::Client,
-            );
+            namespaces
+                .state()
+                .publish(publisher_session_id, SessionPeer::Client, 0, "ns");
         }
         let repository = session_repository_with_sessions(
             vec![
@@ -788,6 +787,7 @@ mod tests {
         let prepared = Fetch::create_upstream_fetch(
             &RelayContext {
                 directory: Arc::new(table),
+                namespaces,
                 ..RelayContext::for_test(repository)
             },
             SessionPeer::Client,
@@ -834,7 +834,10 @@ mod tests {
         const PUBLISHER: SessionId = 5;
         const SUBSCRIBER: SessionId = 2;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(PUBLISHER, 0, "ns".to_string(), SessionPeer::Client);
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        namespaces
+            .state()
+            .publish(PUBLISHER, SessionPeer::Client, 0, "ns");
         let (publisher, recorded) = recorded_session_answering_fetch(upstream);
         let subscriber_recorded = RecordedControlMessages::default();
         let repository = session_repository_with_sessions(
@@ -853,6 +856,7 @@ mod tests {
             .handle(
                 &RelayContext {
                     directory: table,
+                    namespaces,
                     cache_store,
                     ..RelayContext::for_test(repository)
                 },

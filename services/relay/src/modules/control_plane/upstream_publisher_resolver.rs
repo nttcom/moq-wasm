@@ -14,6 +14,7 @@ use crate::modules::{
         session_peer::SessionPeer,
         track_key::{TrackKey, namespace_and_prefixes},
     },
+    namespace_registry::NamespaceRegistry,
 };
 
 /// A remote relay is only dialled by whoever sends it the request, so a relay
@@ -60,12 +61,14 @@ impl UpstreamPublisherResolver {
     pub(crate) async fn resolve(
         &self,
         table: &InMemoryLocalPubSubDirectory,
+        namespaces: &NamespaceRegistry,
         track_namespace: &str,
         track_name: &str,
         requester: SessionPeer,
     ) -> Vec<UpstreamPublisher> {
-        let mut publishers: Vec<UpstreamPublisher> = table
-            .find_upstream_publishers(track_namespace, track_name)
+        let mut local = namespaces.state().client_publishers_of(track_namespace);
+        local.extend(table.client_track_publishers(&TrackKey::new(track_namespace, track_name)));
+        let mut publishers: Vec<UpstreamPublisher> = local
             .into_iter()
             .rev()
             .map(UpstreamPublisher::Session)
@@ -135,9 +138,11 @@ impl UpstreamPublisherResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
+    use crate::modules::test_support::directory_fixtures::{
+        producer, unused_inter_relay_client_config,
+    };
     use crate::modules::{
-        directory::InMemoryLocalPubSubDirectory,
+        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
         domain::{session_id::SessionId, session_peer::SessionPeer},
         test_support::{
             mock_session::detached_session_repository,
@@ -156,12 +161,16 @@ mod tests {
         )
     }
 
-    fn table_with_publishers() -> InMemoryLocalPubSubDirectory {
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(3, 0, "ns".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(5, 0, "ns".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(7, 0, "ns".to_string(), SessionPeer::Relay);
-        table
+    /// Clients 3 and 5 and relay 7 publish `ns`.
+    fn namespaces_with_publishers() -> NamespaceRegistry {
+        let namespaces = NamespaceRegistry::default();
+        {
+            let mut state = namespaces.state();
+            state.publish(3, SessionPeer::Client, 0, "ns");
+            state.publish(5, SessionPeer::Client, 0, "ns");
+            state.publish(7, SessionPeer::Relay, 0, "ns");
+        }
+        namespaces
     }
 
     fn session_ids(publishers: &[UpstreamPublisher]) -> Vec<SessionId> {
@@ -177,12 +186,13 @@ mod tests {
     #[tokio::test]
     async fn resolves_every_local_client_publisher_newest_first() {
         // Arrange
-        let table = table_with_publishers();
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = namespaces_with_publishers();
         let resolver = make_resolver(PublisherLookup::NotFound);
 
         // Act
         let resolved = resolver
-            .resolve(&table, "ns", "track", SessionPeer::Client)
+            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
             .await;
 
         // Assert
@@ -192,12 +202,13 @@ mod tests {
     #[tokio::test]
     async fn a_relay_requester_is_served_from_local_client_publishers_only() {
         // Arrange
-        let table = table_with_publishers();
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = namespaces_with_publishers();
         let resolver = make_resolver(PublisherLookup::MustNotBeCalled);
 
         // Act
         let resolved = resolver
-            .resolve(&table, "ns", "track", SessionPeer::Relay)
+            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Relay)
             .await;
 
         // Assert
@@ -208,11 +219,12 @@ mod tests {
     async fn resolves_nothing_when_no_publisher_anywhere() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
         let resolver = make_resolver(PublisherLookup::NotFound);
 
         // Act
         let resolved = resolver
-            .resolve(&table, "ns", "track", SessionPeer::Client)
+            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
             .await;
 
         // Assert
@@ -233,6 +245,7 @@ mod tests {
     async fn resolves_relays_publishing_the_namespace_or_the_track_once_each() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
         let resolver = make_resolver(PublisherLookup::Found {
             namespace_relay_ids: vec!["relay-a", "relay-b"],
             track_relay_ids: vec!["relay-b", "relay-c"],
@@ -240,7 +253,7 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, "ns", "track", SessionPeer::Client)
+            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
             .await;
 
         // Assert
@@ -251,6 +264,7 @@ mod tests {
     async fn looks_up_relays_publishing_the_namespace_or_a_prefix_of_it() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
         let registry = Arc::new(StubRouteRegistry::new(PublisherLookup::Found {
             namespace_relay_ids: vec!["relay-a"],
             track_relay_ids: vec![],
@@ -265,7 +279,7 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, "a/b/c", "track", SessionPeer::Client)
+            .resolve(&table, &namespaces, "a/b/c", "track", SessionPeer::Client)
             .await;
 
         // Assert: draft-18 §9.5; a relay found for several prefixes is one publisher
@@ -279,15 +293,48 @@ mod tests {
     #[tokio::test]
     async fn a_failing_route_registry_leaves_the_local_publishers() {
         // Arrange
-        let table = table_with_publishers();
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = namespaces_with_publishers();
         let resolver = make_resolver(PublisherLookup::Fails);
 
         // Act
         let resolved = resolver
-            .resolve(&table, "ns", "track", SessionPeer::Client)
+            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
             .await;
 
         // Assert
         assert_eq!(session_ids(&resolved), vec![5, 3]);
+    }
+
+    #[tokio::test]
+    async fn a_client_publishing_the_namespace_and_the_track_is_one_publisher() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
+        for session_id in [1, 2] {
+            namespaces
+                .state()
+                .publish(session_id, SessionPeer::Client, 0, "room/member");
+            table.register_published_subscription(
+                TrackKey::new("room/member", "video"),
+                session_id,
+                producer(ProducerOrigin::Publish),
+            );
+        }
+        let resolver = make_resolver(PublisherLookup::MustNotBeCalled);
+
+        // Act
+        let resolved = resolver
+            .resolve(
+                &table,
+                &namespaces,
+                "room/member",
+                "video",
+                SessionPeer::Relay,
+            )
+            .await;
+
+        // Assert
+        assert_eq!(session_ids(&resolved), vec![2, 1]);
     }
 }

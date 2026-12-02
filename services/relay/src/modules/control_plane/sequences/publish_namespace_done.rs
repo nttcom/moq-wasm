@@ -1,14 +1,12 @@
 use std::collections::HashSet;
 
-use moqt::namespace::NamespaceInterest;
-
 use crate::modules::{
-    cascading::inter_relay_connection_manager::InterRelayConnectionManager,
-    control_plane::{
-        control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
-    },
-    directory::{InMemoryLocalPubSubDirectory, PeerRemoval},
+    control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
+    namespace_registry::{
+        announcement::{Announcement, AnnouncementKind},
+        namespace_state::{PeerRemoval, Withdrawal},
+    },
 };
 
 pub(crate) struct PublishNamespaceDone;
@@ -20,11 +18,6 @@ impl PublishNamespaceDone {
         session_id: SessionId,
         handler: &moqt::namespace::PublishNamespaceDoneHandler,
     ) {
-        let RelayContext {
-            directory: table,
-            forwarder,
-            ..
-        } = ctx;
         let track_namespace = handler.track_namespace.as_str();
         let request_id = handler.request_id;
         tracing::info!(
@@ -34,72 +27,55 @@ impl PublishNamespaceDone {
             "PUBLISH_NAMESPACE_DONE received"
         );
 
-        let is_origin_client = super::is_origin_client(session_id, forwarder).await;
-        // The DONE ending a replaced subscription is ignored: the wider
-        // subscription announces the namespace again
-        // (`subscribe_namespace::end_replaced_subscriptions`).
-        if !is_origin_client
-            && request_id.is_some_and(|request_id| {
-                ctx.inter_relay_connection_manager
-                    .namespace_subscriptions
-                    .take_superseded(session_id, request_id)
-            })
-        {
-            tracing::debug!(session_id, request_id, %track_namespace, "withdrawal of a replaced namespace subscription ignored");
-            return;
-        }
-        // Announced on a replaced subscription after it was superseded, so
-        // whether clients lose it waits for the wider subscription's answer.
-        if !is_origin_client
-            && ctx
-                .inter_relay_connection_manager
-                .namespace_subscriptions
-                .defer_withdrawal(session_id, track_namespace)
-        {
-            table.unregister_publish_namespace(session_id, request_id, track_namespace);
-            tracing::debug!(session_id, request_id, %track_namespace, "withdrawal under a namespace subscription being replaced deferred");
-            return;
-        }
-        let removal = table.unregister_publish_namespace(session_id, request_id, track_namespace);
-        // A relay session may withdraw a namespace this relay never registered
-        // for it, so only a client's DONE requires its own registration.
-        if is_origin_client && removal == PeerRemoval::NotRegistered {
-            tracing::warn!(
-                session_id = %session_id,
-                request_id,
-                track_namespace = %track_namespace,
-                "PUBLISH_NAMESPACE_DONE for a namespace the session does not publish; ignored"
-            );
-            return;
-        }
-
-        let withdrawn_from = Self::notify_local_subscribers(
+        let peer = super::session_peer(session_id, &ctx.forwarder).await;
+        let is_origin_client = peer == SessionPeer::Client;
+        let removal = match ctx.namespaces.state().withdraw_publication(
             session_id,
-            is_origin_client,
+            peer,
+            request_id,
             track_namespace,
-            table,
-            forwarder,
-        )
-        .await;
+        ) {
+            Withdrawal::Withdrawn(removal) => removal,
+            Withdrawal::Ignored => {
+                tracing::debug!(session_id, request_id, %track_namespace, "withdrawal of a replaced namespace subscription ignored");
+                return;
+            }
+            Withdrawal::Deferred => {
+                tracing::debug!(session_id, request_id, %track_namespace, "withdrawal under a namespace subscription being replaced deferred");
+                return;
+            }
+            Withdrawal::NotPublished => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    request_id,
+                    track_namespace = %track_namespace,
+                    "PUBLISH_NAMESPACE_DONE for a namespace the session does not publish; ignored"
+                );
+                return;
+            }
+        };
+
+        let withdrawn_from =
+            Self::notify_local_subscribers(ctx, session_id, is_origin_client, track_namespace)
+                .await;
         // The end of an earlier request read after the session's later
         // PUBLISH_NAMESPACE of the namespace: the subscribers see the
         // withdrawal and the publication in the order the session sent them.
         for subscriber_session_id in withdrawn_from {
-            forwarder
-                .publish_namespace(subscriber_session_id, track_namespace.to_string(), || {
-                    table.session_publishes_namespace(track_namespace, session_id)
-                })
+            let announcement = Announcement {
+                session_id: subscriber_session_id,
+                track_namespace: track_namespace.to_string(),
+                kind: AnnouncementKind::StillPublishedBy {
+                    publisher: session_id,
+                },
+            };
+            ctx.namespaces
+                .deliver(&ctx.forwarder.repository, announcement)
                 .await;
         }
 
         if !is_origin_client {
-            Self::end_relay_namespace_subscription(
-                session_id,
-                track_namespace,
-                forwarder,
-                &ctx.inter_relay_connection_manager,
-            )
-            .await;
+            Self::end_relay_namespace_subscription(ctx, session_id, track_namespace).await;
         }
 
         if is_origin_client && removal == PeerRemoval::NoClientsRemain {
@@ -113,44 +89,25 @@ impl PublishNamespaceDone {
         skip_all,
         fields(track_namespace = %track_namespace)
     )]
-    /// Tells the namespace subscribers the publisher session withdrew it, as
-    /// if none of the session's publications of it remained; returns the
-    /// subscribers told. The publisher session is one of them when it
-    /// subscribes to the namespace, since its own namespace was announced to
-    /// it (draft-14 §9.28, draft-18 §10.18). Each subscriber's withdrawal is
-    /// decided when it is sent: if another session publishes the namespace
-    /// meanwhile, the subscriber keeps it announced.
+    /// Tells the namespace subscribers the publisher session withdrew it
+    /// (`NamespaceState::withdrawals_of`); returns the subscribers told.
     pub(crate) async fn notify_local_subscribers(
+        ctx: &RelayContext,
         publisher_session_id: SessionId,
         publisher_is_client: bool,
         track_namespace: &str,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
     ) -> Vec<SessionId> {
+        let withdrawals = ctx.namespaces.state().withdrawals_of(
+            track_namespace,
+            publisher_session_id,
+            publisher_is_client,
+        );
         let mut withdrawn_from = Vec::new();
-        for (subscriber_session_id, subscription) in
-            table.get_namespace_subscribers(track_namespace, NamespaceInterest::Namespaces)
-        {
-            // A remaining client publisher keeps the namespace for everyone,
-            // a remaining relay publisher for client subscribers (draft-14
-            // §9.28); a relay subscriber was told of client publishers only
-            // (split horizon).
-            let withdraw = || {
-                let other_publisher =
-                    table.other_namespace_publisher(track_namespace, publisher_session_id);
-                match subscription.peer {
-                    SessionPeer::Client => other_publisher.is_none(),
-                    SessionPeer::Relay => {
-                        publisher_is_client && other_publisher != Some(SessionPeer::Client)
-                    }
-                }
-            };
-            if forwarder
-                .publish_namespace_done(
-                    subscriber_session_id,
-                    track_namespace.to_string(),
-                    withdraw,
-                )
+        for withdrawal in withdrawals {
+            let subscriber_session_id = withdrawal.session_id;
+            if ctx
+                .namespaces
+                .deliver(&ctx.forwarder.repository, withdrawal)
                 .await
             {
                 withdrawn_from.push(subscriber_session_id);
@@ -160,22 +117,20 @@ impl PublishNamespaceDone {
     }
 
     async fn end_relay_namespace_subscription(
+        ctx: &RelayContext,
         session_id: SessionId,
         track_namespace: &str,
-        forwarder: &ControlMessageForwarder,
-        inter_relay_connection_manager: &InterRelayConnectionManager,
     ) {
-        let _serialized = inter_relay_connection_manager
-            .namespace_subscriptions
-            .lock_session(session_id)
-            .await;
-        if !inter_relay_connection_manager
-            .namespace_subscriptions
-            .remove(session_id, track_namespace)
+        let _serialized = ctx.namespaces.lock_relay_session(session_id).await;
+        if !ctx
+            .namespaces
+            .state()
+            .unsubscribe_at_relay(session_id, track_namespace)
         {
             return;
         }
-        if let Err(error) = forwarder
+        if let Err(error) = ctx
+            .forwarder
             .unsubscribe_namespace(session_id, track_namespace.to_string())
             .await
         {
@@ -195,14 +150,9 @@ impl PublishNamespaceDone {
         fields(track_namespace = %track_namespace)
     )]
     pub(crate) async fn withdraw_namespace_publication(ctx: &RelayContext, track_namespace: &str) {
-        let RelayContext {
-            directory: table,
-            forwarder,
-            ..
-        } = ctx;
         let _reconciled = match ctx
             .namespace_routes
-            .reconcile_publisher(track_namespace, table)
+            .reconcile_publisher(track_namespace, &ctx.namespaces)
             .await
         {
             Ok(reconciled) if reconciled.withdrawn => reconciled,
@@ -245,8 +195,13 @@ impl PublishNamespaceDone {
                 continue;
             };
 
-            forwarder
-                .publish_namespace_done(session_id, track_namespace.to_string(), || true)
+            let withdrawal = Announcement {
+                session_id,
+                track_namespace: track_namespace.to_string(),
+                kind: AnnouncementKind::WithdrawnFromRelay,
+            };
+            ctx.namespaces
+                .deliver(&ctx.forwarder.repository, withdrawal)
                 .await;
         }
     }
@@ -256,7 +211,10 @@ impl PublishNamespaceDone {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use moqt::{SessionEvent, Version, namespace::PublishNamespaceDoneHandler};
+    use moqt::{
+        SessionEvent, Version,
+        namespace::{NamespaceInterest, PublishNamespaceDoneHandler},
+    };
 
     use super::*;
     use crate::modules::{
@@ -266,7 +224,7 @@ mod tests {
         },
         cascading::{namespace_routes::NamespaceRoutes, route_registry::NoopRelayRouteRegistry},
         control_plane::sequences::publish_namespace::PublishNamespace,
-        directory::track::NamespaceSubscription,
+        namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
         session::session_repository::NewSession,
         test_support::{
             directory_fixtures::{
@@ -287,21 +245,16 @@ mod tests {
     const LEAVING_PUBLISHER: SessionId = 1;
     const REMAINING_PUBLISHER: SessionId = 2;
     const NAMESPACE_SUBSCRIBER: SessionId = 3;
+    const FORMER_PUBLISHER: SessionId = 5;
     const EARLIER_REQUEST: u64 = 0;
     const LATER_REQUEST: u64 = 2;
 
-    async fn withdraw(
-        table: &Arc<InMemoryLocalPubSubDirectory>,
+    /// A context whose repository holds `NAMESPACE_SUBSCRIBER` and
+    /// `LEAVING_PUBLISHER`, a session of `publisher_peer`.
+    async fn subscriber_context(
+        namespaces: &Arc<NamespaceRegistry>,
         publisher_peer: SessionPeer,
-    ) -> RecordedControlMessages {
-        withdraw_request(table, publisher_peer, None).await
-    }
-
-    async fn withdraw_request(
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        publisher_peer: SessionPeer,
-        request_id: Option<u64>,
-    ) -> RecordedControlMessages {
+    ) -> (RelayContext, RecordedControlMessages) {
         let (subscriber_session, recorded) =
             recorded_session_answering_subscribe(|| moqt::object::ContentExists::False);
         let repository = session_repository_with_sessions(
@@ -317,15 +270,30 @@ mod tests {
             verified_token: VerifiedToken::full_access(),
         });
         let ctx = RelayContext {
-            directory: table.clone(),
+            namespaces: namespaces.clone(),
             ..RelayContext::for_test(repository)
         };
-        ctx.forwarder
-            .publish_namespace(NAMESPACE_SUBSCRIBER, NAMESPACE.to_string(), || true)
-            .await;
+        (ctx, recorded)
+    }
+
+    /// Tells the namespace subscribers of `NAMESPACE`, as a client's
+    /// PUBLISH_NAMESPACE of it does.
+    async fn announce(ctx: &RelayContext) {
+        let announcements = ctx
+            .namespaces
+            .state()
+            .announcements_of(NAMESPACE, SessionPeer::Client);
+        for announcement in announcements {
+            ctx.namespaces
+                .deliver(&ctx.forwarder.repository, announcement)
+                .await;
+        }
+    }
+
+    async fn withdraw_on(ctx: &RelayContext, request_id: Option<u64>) {
         PublishNamespaceDone
             .handle(
-                &ctx,
+                ctx,
                 LEAVING_PUBLISHER,
                 &PublishNamespaceDoneHandler {
                     track_namespace: NAMESPACE.to_string(),
@@ -334,49 +302,83 @@ mod tests {
                 },
             )
             .await;
+    }
+
+    async fn withdraw(
+        namespaces: &Arc<NamespaceRegistry>,
+        publisher_peer: SessionPeer,
+    ) -> RecordedControlMessages {
+        withdraw_request(namespaces, publisher_peer, None).await
+    }
+
+    async fn withdraw_request(
+        namespaces: &Arc<NamespaceRegistry>,
+        publisher_peer: SessionPeer,
+        request_id: Option<u64>,
+    ) -> RecordedControlMessages {
+        let (ctx, recorded) = subscriber_context(namespaces, publisher_peer).await;
+        announce(&ctx).await;
+        withdraw_on(&ctx, request_id).await;
         recorded
     }
 
-    fn table_with_namespace_publishers(
+    fn namespaces_with_publishers(
         publishers: &[(SessionId, SessionPeer)],
-    ) -> Arc<InMemoryLocalPubSubDirectory> {
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        for &(publisher, peer) in publishers {
-            table.register_publish_namespace(publisher, 0, NAMESPACE.to_string(), peer);
+    ) -> Arc<NamespaceRegistry> {
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        {
+            let mut state = namespaces.state();
+            for &(publisher, peer) in publishers {
+                state.publish(publisher, peer, 0, NAMESPACE);
+            }
+            assert!(state.subscribe(
+                NAMESPACE_SUBSCRIBER,
+                "room",
+                namespaces_and_tracks(SessionPeer::Client)
+            ));
         }
-        table.register_subscribe_namespace(
-            NAMESPACE_SUBSCRIBER,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        table
+        namespaces
     }
 
     /// The leaving publisher published the namespace again before its first
     /// request's end was read.
-    fn table_published_twice_by_one_session() -> Arc<InMemoryLocalPubSubDirectory> {
-        let table = table_with_namespace_publishers(&[]);
+    fn namespaces_published_twice_by_one_session() -> Arc<NamespaceRegistry> {
+        let namespaces = namespaces_with_publishers(&[]);
         for request_id in [EARLIER_REQUEST, LATER_REQUEST] {
-            table.register_publish_namespace(
+            namespaces.state().publish(
                 LEAVING_PUBLISHER,
-                request_id,
-                NAMESPACE.to_string(),
                 SessionPeer::Client,
+                request_id,
+                NAMESPACE,
             );
         }
-        table
+        namespaces
+    }
+
+    /// The subscriber was told of the namespace by another relay, whose
+    /// publication this relay no longer holds.
+    async fn announced_without_a_publisher(
+        publisher_peer: SessionPeer,
+    ) -> (RelayContext, RecordedControlMessages) {
+        let namespaces = namespaces_with_publishers(&[(FORMER_PUBLISHER, SessionPeer::Relay)]);
+        let (ctx, recorded) = subscriber_context(&namespaces, publisher_peer).await;
+        announce(&ctx).await;
+        namespaces
+            .state()
+            .unpublish(FORMER_PUBLISHER, None, NAMESPACE);
+        (ctx, recorded)
     }
 
     #[tokio::test]
     async fn subscribers_are_not_told_done_while_another_session_publishes_the_namespace() {
         // Arrange
-        let table = table_with_namespace_publishers(&[
+        let namespaces = namespaces_with_publishers(&[
             (LEAVING_PUBLISHER, SessionPeer::Client),
             (REMAINING_PUBLISHER, SessionPeer::Client),
         ]);
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Client).await;
+        let recorded = withdraw(&namespaces, SessionPeer::Client).await;
 
         // Assert
         assert!(recorded.publish_namespace_dones().is_empty());
@@ -386,10 +388,11 @@ mod tests {
     async fn subscribers_see_the_namespace_withdrawn_and_published_again_when_an_earlier_request_ends_late()
      {
         // Arrange
-        let table = table_published_twice_by_one_session();
+        let namespaces = namespaces_published_twice_by_one_session();
 
         // Act
-        let recorded = withdraw_request(&table, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
+        let recorded =
+            withdraw_request(&namespaces, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
 
         // Assert: as if the DONE had been read before the later PUBLISH_NAMESPACE
         assert_eq!(
@@ -400,22 +403,20 @@ mod tests {
                 format!("publish {NAMESPACE}"),
             ]
         );
-        assert!(table.has_client_namespace_publisher(NAMESPACE));
+        assert!(namespaces.state().has_client_publisher(NAMESPACE));
     }
 
     #[tokio::test]
     async fn subscribers_are_not_told_of_a_late_request_end_while_another_session_publishes() {
         // Arrange
-        let table = table_published_twice_by_one_session();
-        table.register_publish_namespace(
-            REMAINING_PUBLISHER,
-            0,
-            NAMESPACE.to_string(),
-            SessionPeer::Client,
-        );
+        let namespaces = namespaces_published_twice_by_one_session();
+        namespaces
+            .state()
+            .publish(REMAINING_PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
 
         // Act
-        let recorded = withdraw_request(&table, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
+        let recorded =
+            withdraw_request(&namespaces, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
 
         // Assert
         assert_eq!(
@@ -427,30 +428,37 @@ mod tests {
     #[tokio::test]
     async fn subscribers_are_told_done_only_when_the_later_request_of_the_session_ends() {
         // Arrange
-        let table = table_published_twice_by_one_session();
-        withdraw_request(&table, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
+        let namespaces = namespaces_published_twice_by_one_session();
+        let (ctx, recorded) = subscriber_context(&namespaces, SessionPeer::Client).await;
+        announce(&ctx).await;
+        withdraw_on(&ctx, Some(EARLIER_REQUEST)).await;
 
         // Act
-        let recorded = withdraw_request(&table, SessionPeer::Client, Some(LATER_REQUEST)).await;
+        withdraw_on(&ctx, Some(LATER_REQUEST)).await;
 
-        // Assert
+        // Assert: the earlier request's end withdrew and announced it again
         assert_eq!(
             recorded.namespace_announcements(),
-            [format!("publish {NAMESPACE}"), format!("done {NAMESPACE}")]
+            [
+                format!("publish {NAMESPACE}"),
+                format!("done {NAMESPACE}"),
+                format!("publish {NAMESPACE}"),
+                format!("done {NAMESPACE}"),
+            ]
         );
-        assert!(!table.has_namespace_publishers(NAMESPACE));
+        assert!(!namespaces.state().has_publishers(NAMESPACE));
     }
 
     #[tokio::test]
     async fn subscribers_are_not_told_done_while_another_relay_publishes_the_namespace() {
         // Arrange
-        let table = table_with_namespace_publishers(&[
+        let namespaces = namespaces_with_publishers(&[
             (LEAVING_PUBLISHER, SessionPeer::Client),
             (REMAINING_PUBLISHER, SessionPeer::Relay),
         ]);
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Client).await;
+        let recorded = withdraw(&namespaces, SessionPeer::Client).await;
 
         // Assert
         assert!(recorded.publish_namespace_dones().is_empty());
@@ -459,25 +467,28 @@ mod tests {
     #[tokio::test]
     async fn a_relay_subscriber_is_told_done_when_the_last_client_publisher_withdraws() {
         // Arrange: the relay publisher left behind was never announced to a relay subscriber
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        for (publisher, peer) in [
-            (LEAVING_PUBLISHER, SessionPeer::Client),
-            (REMAINING_PUBLISHER, SessionPeer::Relay),
-        ] {
-            table.register_publish_namespace(publisher, 0, NAMESPACE.to_string(), peer);
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        {
+            let mut state = namespaces.state();
+            for (publisher, peer) in [
+                (LEAVING_PUBLISHER, SessionPeer::Client),
+                (REMAINING_PUBLISHER, SessionPeer::Relay),
+            ] {
+                state.publish(publisher, peer, 0, NAMESPACE);
+            }
+            state.subscribe(
+                NAMESPACE_SUBSCRIBER,
+                NAMESPACE,
+                NamespaceSubscription {
+                    interest: NamespaceInterest::Namespaces,
+                    peer: SessionPeer::Relay,
+                    forward: true,
+                },
+            );
         }
-        table.register_subscribe_namespace(
-            NAMESPACE_SUBSCRIBER,
-            NAMESPACE.to_string(),
-            NamespaceSubscription {
-                interest: NamespaceInterest::Namespaces,
-                peer: SessionPeer::Relay,
-                forward: true,
-            },
-        );
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Client).await;
+        let recorded = withdraw(&namespaces, SessionPeer::Client).await;
 
         // Assert
         assert_eq!(
@@ -489,21 +500,19 @@ mod tests {
     #[tokio::test]
     async fn a_relay_subscriber_is_not_told_done_for_another_relays_namespace() {
         // Arrange
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            LEAVING_PUBLISHER,
-            0,
-            NAMESPACE.to_string(),
-            SessionPeer::Relay,
-        );
-        table.register_subscribe_namespace(
-            NAMESPACE_SUBSCRIBER,
-            NAMESPACE.to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        {
+            let mut state = namespaces.state();
+            state.publish(LEAVING_PUBLISHER, SessionPeer::Relay, 0, NAMESPACE);
+            state.subscribe(
+                NAMESPACE_SUBSCRIBER,
+                NAMESPACE,
+                namespaces_and_tracks(SessionPeer::Relay),
+            );
+        }
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Relay).await;
+        let recorded = withdraw(&namespaces, SessionPeer::Relay).await;
 
         // Assert
         assert!(recorded.publish_namespace_dones().is_empty());
@@ -516,23 +525,12 @@ mod tests {
         let repository =
             session_repository_with_sessions(Vec::new(), VerifiedToken::full_access()).await;
         let recorded = add_recorded_relay_session(&repository, PUBLISHER_RELAY).await;
-        let inter_relay_connection_manager = inter_relay_connection_manager(repository.clone());
-        inter_relay_connection_manager
-            .namespace_subscriptions
-            .insert(PUBLISHER_RELAY, NAMESPACE);
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            PUBLISHER_RELAY,
-            0,
-            NAMESPACE.to_string(),
-            SessionPeer::Relay,
-        );
-
-        let ctx = RelayContext {
-            directory: table,
-            inter_relay_connection_manager,
-            ..RelayContext::for_test(repository)
-        };
+        let ctx = RelayContext::for_test(repository);
+        {
+            let mut state = ctx.namespaces.state();
+            state.subscribe_at_relay(PUBLISHER_RELAY, NAMESPACE);
+            state.publish(PUBLISHER_RELAY, SessionPeer::Relay, 0, NAMESPACE);
+        }
 
         // Act
         PublishNamespaceDone
@@ -559,20 +557,17 @@ mod tests {
      {
         // Arrange
         const REMOTE_RELAY: SessionId = 4;
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            LEAVING_PUBLISHER,
-            0,
-            NAMESPACE.to_string(),
-            SessionPeer::Client,
-        );
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        namespaces
+            .state()
+            .publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
         let route_registry = Arc::new(InMemoryRouteRegistry::with_namespace_subscriber_relay(
             "relay-2",
         ));
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         drop(
             namespace_routes
-                .reconcile_publisher(NAMESPACE, &table)
+                .reconcile_publisher(NAMESPACE, &namespaces)
                 .await,
         );
         let repository = session_repository_with_sessions(
@@ -593,15 +588,22 @@ mod tests {
         let inter_relay_connection_manager = inter_relay_connection_manager(repository.clone());
         inter_relay_connection_manager.record_dialed("relay-2", REMOTE_RELAY);
         let ctx = RelayContext {
-            directory: table,
+            namespaces,
             namespace_routes,
             route_registry: route_registry.clone(),
             inter_relay_connection_manager,
             upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
             ..RelayContext::for_test(repository)
         };
-        ctx.forwarder
-            .publish_namespace_to_relay(REMOTE_RELAY, NAMESPACE.to_string())
+        ctx.namespaces
+            .deliver(
+                &ctx.forwarder.repository,
+                Announcement {
+                    session_id: REMOTE_RELAY,
+                    track_namespace: NAMESPACE.to_string(),
+                    kind: AnnouncementKind::ToRelay,
+                },
+            )
             .await;
         let done = PublishNamespaceDoneHandler {
             track_namespace: NAMESPACE.to_string(),
@@ -635,10 +637,10 @@ mod tests {
     #[tokio::test]
     async fn subscribers_are_told_done_when_the_last_publisher_withdraws() {
         // Arrange
-        let table = table_with_namespace_publishers(&[(LEAVING_PUBLISHER, SessionPeer::Client)]);
+        let namespaces = namespaces_with_publishers(&[(LEAVING_PUBLISHER, SessionPeer::Client)]);
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Client).await;
+        let recorded = withdraw(&namespaces, SessionPeer::Client).await;
 
         // Assert
         assert_eq!(
@@ -689,11 +691,11 @@ mod tests {
 
     #[tokio::test]
     async fn subscribers_are_not_told_done_by_a_client_that_never_published_the_namespace() {
-        // Arrange: the namespace is known only from another relay
-        let table = table_with_namespace_publishers(&[]);
+        // Arrange
+        let (ctx, recorded) = announced_without_a_publisher(SessionPeer::Client).await;
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Client).await;
+        withdraw_on(&ctx, None).await;
 
         // Assert
         assert!(recorded.publish_namespace_dones().is_empty());
@@ -702,10 +704,10 @@ mod tests {
     #[tokio::test]
     async fn subscribers_are_told_done_by_a_relay_without_a_local_registration() {
         // Arrange
-        let table = table_with_namespace_publishers(&[]);
+        let (ctx, recorded) = announced_without_a_publisher(SessionPeer::Relay).await;
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Relay).await;
+        withdraw_on(&ctx, None).await;
 
         // Assert
         assert_eq!(
@@ -717,21 +719,19 @@ mod tests {
     #[tokio::test]
     async fn a_tracks_subscription_is_not_told_done() {
         // Arrange
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            LEAVING_PUBLISHER,
-            0,
-            NAMESPACE.to_string(),
-            SessionPeer::Client,
-        );
-        table.register_subscribe_namespace(
-            NAMESPACE_SUBSCRIBER,
-            "room".to_string(),
-            client_subscription(NamespaceInterest::Tracks),
-        );
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        {
+            let mut state = namespaces.state();
+            state.publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+            state.subscribe(
+                NAMESPACE_SUBSCRIBER,
+                "room",
+                client_subscription(NamespaceInterest::Tracks),
+            );
+        }
 
         // Act
-        let recorded = withdraw(&table, SessionPeer::Client).await;
+        let recorded = withdraw(&namespaces, SessionPeer::Client).await;
 
         // Assert: draft-18 §6.1 sends NAMESPACE_DONE for SUBSCRIBE_NAMESPACE only
         assert!(recorded.publish_namespace_dones().is_empty());
