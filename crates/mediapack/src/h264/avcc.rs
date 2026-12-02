@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::{
@@ -193,12 +193,13 @@ pub fn avcc_to_annexb(data: &[u8], nal_length_size: usize) -> Result<Bytes> {
             .copy_from_slice(&data[offset..offset + nal_length_size]);
         offset += nal_length_size;
         let length = u32::from_be_bytes(length_bytes) as usize;
-        ensure!(
-            offset + length <= data.len(),
-            "AVCC NAL unit length {length} exceeds remaining {} bytes",
-            data.len() - offset
-        );
-        nals.push(&data[offset..offset + length]);
+        let nal = data[offset..].get(..length).with_context(|| {
+            format!(
+                "AVCC NAL unit length {length} exceeds remaining {} bytes",
+                data.len() - offset
+            )
+        })?;
+        nals.push(nal);
         offset += length;
     }
     ensure!(
@@ -312,5 +313,49 @@ mod tests {
             annexb.as_ref(),
             [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0, 0, 0, 1, 0x68, 0xCE]
         );
+    }
+
+    mod properties {
+        use proptest::{collection::vec, prelude::*};
+
+        use super::super::{avcc_to_annexb, length_prefixed, with_start_codes};
+        use crate::test_support::boundary_u32;
+
+        proptest! {
+            #[test]
+            fn length_prefixed_nal_units_read_back_with_start_codes(
+                nal_length_size in 1..=4_usize,
+                nals in vec(vec(any::<u8>(), 1..16), 0..6),
+            ) {
+                // Arrange
+                let avcc = length_prefixed(nals.iter().map(Vec::as_slice), nal_length_size);
+
+                // Act
+                let annexb = avcc_to_annexb(&avcc, nal_length_size).unwrap();
+
+                // Assert
+                prop_assert_eq!(annexb, with_start_codes(nals.iter().map(Vec::as_slice)));
+            }
+
+            #[test]
+            fn a_length_past_the_data_is_an_error_not_a_panic(
+                nal_length_size in 1..=4_usize,
+                length in boundary_u32(),
+                rest in vec(any::<u8>(), 0..64),
+            ) {
+                // Arrange: the length field keeps the low bytes of `length`
+                let field = &length.to_be_bytes()[4 - nal_length_size..];
+                let declared = field.iter().fold(0_u64, |value, byte| value << 8 | u64::from(*byte));
+                let avcc = [field, &rest].concat();
+
+                // Act
+                let result = avcc_to_annexb(&avcc, nal_length_size);
+
+                // Assert
+                if declared > rest.len() as u64 {
+                    prop_assert!(result.is_err());
+                }
+            }
+        }
     }
 }
