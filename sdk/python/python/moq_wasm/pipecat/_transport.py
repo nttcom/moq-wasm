@@ -51,11 +51,8 @@ from moq_wasm.pipecat._participant import (
 from moq_wasm.pipecat._room import Room, RoomOptions
 
 DEFAULT_VIDEO_OUT_CODEC = "H264"
-# Grace period for flushing the last still image during graceful shutdown.
 STILL_WRITE_TIMEOUT_SECONDS = 1.0
-# Max buffered seconds of live/synced video frames before dropping oldest.
 LIVE_VIDEO_QUEUE_SECONDS = 2.0
-# Grace period for draining queued live/synced video frames during graceful shutdown.
 LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS = LIVE_VIDEO_QUEUE_SECONDS + 1.0
 
 logger = logging.getLogger("moq_wasm")
@@ -107,9 +104,6 @@ class MoqWasmParams(MoqWasmInputParams):
 
 
 def _snapshot(params: ParamsT) -> ParamsT:
-    """A copy of `params` with copies of its lists and mappings, as `room` and an `audio_out_mixer`
-    by destination, so a processor built with it keeps what it was built with; the objects they
-    hold, as the mixers, are shared."""
     copied = params.model_copy()
     for name, value in params:
         if isinstance(value, list):
@@ -120,7 +114,6 @@ def _snapshot(params: ParamsT) -> ParamsT:
 
 
 def _receive_options(params: MoqWasmInputParams) -> ReceiveOptions:
-    """What an input receives. Raises ValueError for input audio that is neither mono nor stereo."""
     if params.audio_in_channels not in (1, 2):
         raise ValueError("moq-wasm's pipecat inputs take mono or stereo input audio")
     sources: dict[str, float | None] = {
@@ -137,18 +130,10 @@ def _receive_options(params: MoqWasmInputParams) -> ReceiveOptions:
 
 
 class _OneRun(FrameProcessor):
-    """A processor that serves one pipeline run. pipecat's processor keeps what its run left, such
-    as the frames still queued as a `CancelFrame` came or the unusable state an error set, so one
-    run again would carry them into the next pipeline. Once cleaned up, its `setup` raises, which
-    pipecat reports as an `ErrorFrame` treated as permanent, and its `start` does nothing."""
-
-    # Whether the processor ran in a pipeline that cleaned it up.
     ran = False
-    # Set once pipecat set the processor up.
     _set_up = False
 
     def _audio_filter(self) -> BaseAudioFilter | None:
-        """The audio filter pipecat's `setup` starts and its `cleanup` stops."""
         return None
 
     async def setup(self, setup: FrameProcessorSetup):
@@ -171,12 +156,6 @@ class _OneRun(FrameProcessor):
 
 
 class _ReceivingInput(_OneRun, BaseInputTransport):
-    """Pushes received audio as `UserAudioRawFrame`, pictures as `UserImageRawFrame` and data
-    objects as `InputTransportMessageFrame`, with the participant id as `user_id`, and answers
-    `UserImageRequestFrame`s. A picture carries the `Location` of its object in
-    `metadata["location"]` and its video source in `transport_source`. Paused by a `StopFrame`, it
-    drops the audio, pictures and messages it receives until the next `StartFrame`."""
-
     def audio_in_sample_rate(self) -> int:
         return self.sample_rate
 
@@ -195,7 +174,6 @@ class _ReceivingInput(_OneRun, BaseInputTransport):
         )
 
     async def push_picture(self, picture: ReceivedPicture) -> bool:
-        # What `push_video_frame` checks: a paused input, or one without video, drops the picture.
         if not self._params.video_in_enabled or self._paused:
             return False
         request = picture.request
@@ -214,17 +192,11 @@ class _ReceivingInput(_OneRun, BaseInputTransport):
         return True
 
     async def push_message(self, message: MoqWasmTrackMessage) -> None:
-        # As `push_video_frame` does: a paused input drops the message.
         if self._paused:
             return
         await self.push_frame(InputTransportMessageFrame(message=message))
 
     async def answer_image_requests(self, requests: list[UserImageRequestFrame], error: str) -> None:
-        """Answers each request with `error`. A `result_callback` that raises is logged and the
-        other requests are answered still, so what gives the answers goes on, as a failed track
-        that is reported and received again. That includes a CancelledError the callback raised
-        itself, as by awaiting a future another task cancelled; a cancellation of the task giving
-        the answers still ends it."""
         for request in requests:
             try:
                 await self._answer_image_requests([request], error)
@@ -241,8 +213,6 @@ class _ReceivingInput(_OneRun, BaseInputTransport):
         return True
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
-        # An input with video answers image requests and does not pass them on; one without video
-        # passes them upstream, to the other transport's input in a two-transport pipeline.
         if isinstance(frame, UserImageRequestFrame) and self._params.video_in_enabled:
             await FrameProcessor.process_frame(self, frame, direction)
             await self.request_image(frame)
@@ -266,7 +236,6 @@ class MoqWasmInputTransport(_ReceivingInput):
     def __init__(self, room: Room, params: MoqWasmParams, **kwargs):
         super().__init__(params, **kwargs)
         self._room = room
-        # The leaving of the room for an EndFrame, before the frame is passed on or in `stop`.
         self._leaving_at_end: Once[None] = Once()
 
     async def start(self, frame: StartFrame):
@@ -298,8 +267,6 @@ class MoqWasmInputTransport(_ReceivingInput):
         await _leave_room(self, self._room)
 
     async def cleanup(self):
-        # pipecat cleans up every processor, also one that no EndFrame or CancelFrame reached; the
-        # room is left even when pipecat's cleanup fails.
         try:
             await super().cleanup()
         finally:
@@ -326,14 +293,9 @@ class MoqWasmParticipantInput(_ReceivingInput):
         params = _snapshot(params)
         super().__init__(params, **kwargs)
         self._participant_id = broadcast.namespace[-1]
-        # None once the receiving ended for good: an input the application still holds once it
-        # stopped keeps neither the participant's broadcast, nor through it the session, nor its
-        # catalog.
         self._receiver: ParticipantReceiver | None = ParticipantReceiver(
             broadcast, _receive_options(params), self, stream_audio=False
         )
-        # Kept until its teardown finished, which `_stopping` runs once for the stop, the cancel and
-        # the cleanup: a caller pipecat cancels leaves it running for the others to wait for.
         self._receiving: asyncio.Task | None = None
         self._stopping: Once[None] = Once()
         self._register_event_handler("on_track_subscribed")
@@ -348,8 +310,6 @@ class MoqWasmParticipantInput(_ReceivingInput):
             return
         if self._params.audio_in_stream_on_start:
             await receiver.start_audio()
-        # A StopFrame leaves the input receiving, as pipecat keeps a stopped processor running, and
-        # pausing it drops what it receives: the next StartFrame resumes that same receiving.
         if self._receiving is None and not self._stopping.started:
             self._receiving = asyncio.create_task(receiver.run())
             self._receiving.add_done_callback(_log_failure)
@@ -379,9 +339,6 @@ class MoqWasmParticipantInput(_ReceivingInput):
         await super().cancel(frame)
 
     async def cleanup(self):
-        # pipecat cleans up every processor, also one that no EndFrame or CancelFrame reached; the
-        # tracks are unsubscribed even when pipecat's cleanup fails, as an audio filter's `stop`
-        # may.
         try:
             await super().cleanup()
         finally:
@@ -396,16 +353,11 @@ class MoqWasmParticipantInput(_ReceivingInput):
             await self._call_event_handler(name, *args)
 
     async def _stop_receiving(self) -> None:
-        """Cancels the receiving once and returns once its teardown finished: every track
-        unsubscribed and the image requests still waiting answered. Cancelling the caller, as
-        pipecat's cleanup cancels a stop in progress, leaves the teardown running."""
         await self._stopping.run(self._end_receiving)
 
     async def _end_receiving(self) -> None:
         receiving = self._receiving
         if receiving is not None:
-            # The receiving returns only once its teardown finished, also one the session's end
-            # started before this cancels it.
             receiving.cancel()
             await asyncio.wait([receiving])
             # Its cancellation's traceback keeps the receiving's locals: an input the application
@@ -415,9 +367,6 @@ class MoqWasmParticipantInput(_ReceivingInput):
 
 
 async def _open_room(processor: FrameProcessor, room: Room) -> bool:
-    """Starts `room` for `processor`. A room that cannot open leaves the processor unable to do its
-    job: it pushes an `ErrorFrame` treated as permanent, and the pipeline worker's
-    `processor_unusable_policy` decides whether the pipeline ends."""
     try:
         await room.start(processor)
     except Exception as error:
@@ -427,10 +376,6 @@ async def _open_room(processor: FrameProcessor, room: Room) -> bool:
 
 
 async def _leave_room(processor: FrameProcessor, room: Room) -> None:
-    """Stops `room` for `processor` as an `EndFrame` or a `CancelFrame` reaches it, before the
-    frame is passed on. A teardown that fails, as when the relay refuses to withdraw the
-    broadcast, is pushed upstream as a non-fatal `ErrorFrame`, which reaches the pipeline's
-    source before the frame comes out of the pipeline and ends it."""
     try:
         await room.stop(processor)
     except Exception as error:
@@ -454,10 +399,7 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
     def __init__(self, room: Room, params: MoqWasmParams, **kwargs):
         super().__init__(params, **kwargs)
         self._room = room
-        # Whether media is all the output writes, so that it can do nothing once publishing it
-        # failed.
         self._media_only = not (params.data_out_tracks or params.event_timelines_out)
-        # Set up with the output's sample rate, which pipecat sets in `setup`.
         self._audio_in: _AudioNormalizer | None = None
 
     def _audio_filter(self) -> BaseAudioFilter | None:
@@ -482,8 +424,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await self.set_transport_ready(frame)
 
     async def set_transport_ready(self, frame: StartFrame):
-        # pipecat's, with the output's own media sender; the transport refuses output destinations,
-        # so the default one is all it starts.
         self._media_senders[None] = sender = _MediaSender(
             self,
             destination=None,
@@ -527,28 +467,16 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await _leave_room(self, self._room)
 
     async def cleanup(self):
-        # pipecat cleans up every processor, also one that no EndFrame or CancelFrame reached; the
-        # room is left even when pipecat's cleanup fails.
         try:
             await super().cleanup()
         finally:
             await self._room.stop(self)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
-        # The output publishes one broadcast, pipecat's default destination: a frame for another
-        # destination, as for another transport's output in the same pipeline, goes on as it came,
-        # leaving the output's resampler, senders and room alone. It goes on before pipecat's
-        # processor handles a CancelFrame or an InterruptionFrame, and past the end of the speech
-        # `push_frame` writes at a TTSStoppedFrame or a StopFrame, which are the pipeline's only
-        # without a destination.
         if frame.transport_destination is not None:
             await super().push_frame(frame, direction)
             return
         audio_in = self._audio_in if self._params.audio_out_enabled else None
-        # Before pipecat's processor and media sender handle the interruption, which waits for an
-        # uninterruptible picture being written: the chunk being written stops at its next packet,
-        # and the interruptible chunks queued after it are dropped at once, so none is written
-        # meanwhile.
         if isinstance(frame, InterruptionFrame):
             self._room.interrupt_audio()
             sender = self._media_senders.get(None)
@@ -636,10 +564,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
         await super().process_frame(frame, direction)
 
     async def _queue_end_of_speech(self, audio_in: "_AudioNormalizer", direction: FrameDirection, *, last_chunk: bool):
-        """Queues what the resampler holds of the speech ahead of the frame being processed and,
-        with `last_chunk`, pipecat's last chunk of it, short of `audio_out_10ms_chunks`, padded with
-        silence. A failure is pushed as an ErrorFrame, and the frame goes on all the same, so an
-        EndFrame still stops the output and ends the pipeline."""
         try:
             tail = audio_in.flush()
             if tail is not None:
@@ -651,8 +575,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await self.push_error(f"cannot write the end of the speech: {error}", error)
 
     async def _finish_speech(self) -> None:
-        """Writes the speech's last packet, which the encoder holds; a failure is pushed upstream as
-        a failed audio write is."""
         try:
             self._room.finish_audio()
         except Exception as error:
@@ -671,10 +593,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
         await super()._handle_frame(frame)
 
     def _normalized_pictures(self, frame: OutputImageRawFrame | SpriteFrame) -> OutputImageRawFrame | SpriteFrame:
-        """A copy of `frame` whose pictures carry their image as bytes, their color format, RGB for
-        one without, and their size as two integers. Raises ValueError for a sprite without
-        pictures, and for a picture the encoder would refuse or pipecat's video sender could not
-        resize to the output's size."""
         if isinstance(frame, OutputImageRawFrame):
             return self._normalized_picture(frame)
         if not frame.images:
@@ -691,12 +609,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
         return _copied(picture, image=image, format=color_format, size=size)
 
     async def write_transport_frame(self, frame: Frame):
-        # pipecat's audio task reached a synchronized picture: the chunks queued before it were
-        # written, so the speech before it ends after the packets written, what the Opus encoder
-        # holds and what the output held short of a chunk as the picture came. It is written from
-        # now, at that timestamp, so it neither waits for speech after it nor stalls the pictures
-        # after it, and off the audio task, whose speech its encode would hold up. The audio task
-        # waits for an assistant image, so it is passed on before the frames after it.
         sender = self._media_senders.get(frame.transport_destination)
         if isinstance(frame, _SyncedPicture) and isinstance(sender, _MediaSender):
             writing = sender.write_synced_picture(frame, self._room.speech_end_micros(frame.pending_micros))
@@ -704,17 +616,9 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
                 await asyncio.wait([writing])
 
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
-        # The audio task passes a picture it reached on, as pipecat does: the draw or the write of
-        # a picture queued behind the audio passes the picture on instead, once written.
         if isinstance(frame, (_SyncedPicture, _AssistantImage)):
             return
         sender = self._media_senders.get(frame.transport_destination)
-        # pipecat's media sender pushes a TTSStoppedFrame, a StopFrame or a pipeline flush probe on
-        # once it wrote the speech queued ahead of it: the utterance's last packet is written then,
-        # before an interruption could drop it. The senders a StopFrame leaves are replaced at the
-        # next StartFrame, which would drop the pictures given to them and not yet written, and a
-        # flush probe tells that the frames before it were handled: the pictures given before it,
-        # as it found them on reaching the output, are written first, as at an EndFrame.
         downstream = direction == FrameDirection.DOWNSTREAM
         if isinstance(frame, (TTSStoppedFrame, StopFrame, PipelineFlushFrame)) and downstream:
             await self._finish_speech()
@@ -750,10 +654,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             return False
 
     async def _report_write_failure(self, message: str, error: Exception) -> None:
-        """Pushes a failed media write upstream as an `ErrorFrame`, non-fatal for a failure such as
-        a picture the encoder refuses. The one that found publishing the media source failed is
-        treated as permanent when the output writes no data track or event timeline: media was all
-        it could do."""
         await self.push_error(message, error, force_treat_as_permanent=self._media_only and self._room.media_failed)
 
     async def send_message(self, frame: OutputTransportMessageFrame | OutputTransportMessageUrgentFrame):
@@ -765,8 +665,6 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await self._write_message(frame.message)
 
     async def _write_message(self, message: object) -> bool:
-        """Writes `message` when it is for one of the transport's tracks; returns whether it was,
-        also when writing it failed, which is pushed upstream as a non-fatal `ErrorFrame`."""
         try:
             return await self._room.write_message(message)
         except Exception as error:
@@ -775,38 +673,19 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
 
 
 class _MediaSender(BaseOutputTransport.MediaSender):
-    """pipecat's media sender of `MoqWasmOutputTransport`."""
-
     def __init__(self, transport: "MoqWasmOutputTransport", **kwargs):
         super().__init__(transport, **kwargs)
         self._output = transport
-        # The pictures a sender that is not live was given last to show, a picture or a sprite's;
-        # None before it was given any.
         self._still: list[OutputImageRawFrame] | None = None
-        # Whether the picture the output wrote last is one of the still's, so that a flush or the
-        # end finds the still shown, not an assistant image drawn over it.
         self._still_written = False
-        # How many pictures, sprites, assistant images and synchronized pictures the sender was
-        # given, which numbers each in the order it was given, and the number of the still shown.
         self._given_stills = 0
         self._shown_still = 0
-        # Held while a picture is written and made the still, and while a sender that is not live
-        # draws its still: its video task takes the still before it waits for that write, and
-        # draws it only if the write did not replace it meanwhile.
         self._drawing = asyncio.Lock()
-        # The synchronized pictures given and not yet written, oldest first: those pipecat's audio
-        # task has not reached, and those it released, being written each after the one before it.
         self._synced: list[_SyncedPicture] = []
         self._synced_bound = _video_queue_bound(self._params)
-        # Whether a synchronized picture was dropped since all those given were last written.
         self._synced_dropping = False
-        # For each StopFrame or flush probe queued behind the audio, by id, the events of the live
-        # pictures given before it, as `_given_live_pictures` gives them, and the number of
-        # pictures given before it, past which a still is not the probe's to draw.
         self._live_before: dict[int, list[asyncio.Event]] = {}
         self._given_before: dict[int, int] = {}
-        # Resolved once the interruption being handled created the video task again; None outside
-        # one.
         self._interrupting: asyncio.Future[None] | None = None
 
     def _clear_audio_buffer(self):
@@ -822,8 +701,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         # kept instead, so a picture queued while the interruption replaced the task is not lost.
         queue = getattr(self, "_video_queue", None)
         super()._create_video_task()
-        # The live video queue tells which picture is being written; the task reads it only once it
-        # runs, after this.
         if created and self._video_task is not None and self._params.video_out_is_live:
             if isinstance(queue, _LiveVideoQueue):
                 queue.abandon_writing()
@@ -843,14 +720,11 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         await self._report_dropping()
 
     async def queue_live_pictures(self, pictures: list[OutputImageRawFrame]) -> None:
-        """Queues `pictures` on a live sender's queue one after the other, as pipecat queues a live
-        picture, an assistant image as any other picture."""
         for picture in pictures:
             await self._video_queue.put(picture)
         await self._report_dropping()
 
     async def _report_dropping(self) -> None:
-        """Reports with a non-fatal `ErrorFrame` that the live queue began dropping pictures."""
         queue = getattr(self, "_video_queue", None)
         if isinstance(queue, _LiveVideoQueue) and queue.began_dropping():
             error = RuntimeError(f"more than {queue.bound} pictures queued")
@@ -860,16 +734,10 @@ class _MediaSender(BaseOutputTransport.MediaSender):
             )
 
     def drop_interruptible_audio(self) -> None:
-        """Drops the interruptible audio queued, as pipecat's `handle_interruptions` does, and the
-        interruptible synchronized pictures queued with it; those being written are written."""
         self._audio_queue.reset()
         self._synced = [synced for synced in self._synced if synced.writing is not None or not synced.interruptible]
 
     async def handle_synced_picture(self, synced: "_SyncedPicture") -> None:
-        """Queues `synced` behind the audio queued, to be written once pipecat's audio task reached
-        it. Past `LIVE_VIDEO_QUEUE_SECONDS` of synchronized pictures not yet written, as when their
-        encodes are slower than the framerate or speech far ahead of the clock carries them, it is
-        dropped instead, reported once with a non-fatal `ErrorFrame` until all were written."""
         if not self._synced:
             self._synced_dropping = False
         if len(self._synced) >= self._synced_bound:
@@ -883,21 +751,15 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         await self.handle_sync_frame(synced)
 
     def write_synced_picture(self, synced: "_SyncedPicture", timestamp_micros: int | None) -> asyncio.Task:
-        """Writes `synced`, which pipecat's audio task reached, at `timestamp_micros`, in a task of
-        its own once the synchronized picture released before it was written; returns that task."""
         synced.writing = asyncio.create_task(self._write_synced(synced, timestamp_micros, self._released_write()))
         return synced.writing
 
     def _released_write(self) -> asyncio.Task | None:
-        """The write of the synchronized picture pipecat's audio task released last, while it
-        lasts."""
         return next((other.writing for other in reversed(self._synced) if other.writing is not None), None)
 
     async def _write_synced(
         self, synced: "_SyncedPicture", timestamp_micros: int | None, previous: asyncio.Task | None
     ) -> None:
-        # An output that is not live then shows the picture as its still, as pipecat does, and the
-        # picture goes on downstream, as pipecat's audio task passes it on.
         try:
             if previous is not None:
                 await asyncio.wait([previous])
@@ -922,9 +784,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
             await super().cleanup()
 
     async def handle_interruptions(self, _: InterruptionFrame):
-        # pipecat cancels the picture being written and creates the video task again, on the same
-        # live queue (`_create_video_task`): the interruptible pictures queued are dropped, and an
-        # uninterruptible one being written is written first.
         interrupting = self._interrupting = asyncio.get_running_loop().create_future()
         try:
             queue = self._video_queue if self._video_task is not None else None
@@ -946,14 +805,10 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         self._still, self._still_written = images, False
 
     def _next_still(self) -> int:
-        """The number of the picture given now, in the order of those the sender was given."""
         self._given_stills += 1
         return self._given_stills
 
     async def _show_still(self, image: OutputImageRawFrame, sequence: int):
-        """Makes `image`, the `sequence`th picture given, which the output wrote already, the still
-        a sender that is not live shows from its next frame on; an assistant image only when the
-        still shown was given before it, as pipecat showed it as it was given."""
         if self._params.video_out_is_live:
             return
         if isinstance(image, AssistantImageRawFrame) and sequence < self._shown_still:
@@ -972,7 +827,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
                 await self._draw(frame)
 
     async def _handle_frame(self, frame: Frame):
-        # pipecat's audio task reached an assistant image, the audio queued before it written.
         if isinstance(frame, _AssistantImage):
             await self._draw_assistant_image(frame)
             return
@@ -983,9 +837,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         await super()._handle_frame(frame)
 
     async def _draw_assistant_image(self, queued: "_AssistantImage") -> None:
-        """Writes the image `queued`, after the synchronized picture released before it, outside the
-        live queue, and passes it on once written; a sender that is not live then shows it as its
-        still, unless it shows one given after it already. A sender without video passes it on."""
         image = queued.picture
         if self._params.video_out_enabled:
             previous = self._released_write()
@@ -998,10 +849,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         await self._transport.push_frame(image)
 
     async def _draw(self, frame: OutputImageRawFrame) -> bool:
-        """Writes `frame` as pipecat's `_draw_image` does, resized to the output's size in the
-        sender's executor, and returns whether the output wrote it, which pipecat's does not tell. A
-        resize that fails is pushed upstream as a non-fatal `ErrorFrame`, as a failed write is, so
-        the audio or video task drawing the frame goes on."""
         size = (self._params.video_out_width, self._params.video_out_height)
         resized = frame
         if frame.size != size:
@@ -1011,8 +858,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
                 await self._transport.push_error(f"cannot write a picture: {error}", error)
                 return False
         written = await self._output.write_video_frame(resized)
-        # A still the output failed to write counts as written, so that it is not tried again at
-        # each flush; any other picture written leaves the still to be written again.
         if self._still is not None and any(frame is picture for picture in self._still):
             self._still_written = True
         elif written:
@@ -1020,43 +865,24 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         return written
 
     def held_audio_micros(self) -> float:
-        """Microseconds of audio held short of a chunk, which is queued once the audio after it
-        completes the chunk."""
         return self._buffered_audio_bytes * 1_000_000 / (2 * self._params.audio_out_channels * self._sample_rate)
 
     async def _audio_task_handler(self):
         await super()._audio_task_handler()
-        # The speech's last packet, which the encoder holds, before the pictures are written.
         await self._output._finish_speech()
         # The audio task returns only at an EndFrame, after which pipecat cancels the video task.
         await self.write_given_pictures()
 
     async def handle_sync_frame(self, frame: Frame):
-        # A StopFrame or a flush probe stands for the frames before it: the still it finds is drawn
-        # now, unless it was written last, before a picture given after the probe replaces it, and
-        # the live pictures it finds queued, and the still, are those the output writes before
-        # passing it on.
         if isinstance(frame, (StopFrame, PipelineFlushFrame)):
             await self._write_given_still()
             self._live_before[frame.id] = self._given_live_pictures()
             self._given_before[frame.id] = self._given_stills
-        # An assistant image goes behind the audio numbered, and leaves the sender once drawn or
-        # dropped.
         elif isinstance(frame, AssistantImageRawFrame):
             frame = _AssistantImage.of(frame, self._next_still())
         await super().handle_sync_frame(frame)
 
     async def write_given_pictures(self, frame: Frame | None = None) -> None:
-        """Writes the pictures the sender was given before `frame`, a StopFrame or a flush probe,
-        or else, at the end, all it was given, and has not written: the synchronized pictures
-        pipecat's audio task released, within `LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS`, then those of a
-        live sender's queue, within as long, even once an interruption created its video task
-        again, and the still a sender that is not live was given last, which its video task writes
-        only at its next frame, drawn at once, within `STILL_WRITE_TIMEOUT_SECONDS`, unless it is
-        the picture the output wrote last or was given after `frame`: an assistant image the audio
-        task drew over it since `handle_sync_frame` drew the still `frame` found leaves it to be
-        drawn again, and a still given after `frame` is left to the video task. A deadline that
-        expires is reported as a non-fatal `ErrorFrame`."""
         writes = [synced.writing for synced in self._synced if synced.writing is not None]
         if writes:
             _, unwritten = await wait(writes, timeout=LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS)
@@ -1076,9 +902,6 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         written = asyncio.ensure_future(asyncio.gather(*(picture.wait() for picture in live)))
         try:
             while True:
-                # An interruption ends the video task and creates it again, and the new one writes
-                # the uninterruptible pictures queued: the wait goes on until a video task ends for
-                # good.
                 ending = self._interrupting or self._video_task
                 if ending is None:
                     return
@@ -1097,15 +920,10 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         await self._report_unwritten(f"the pictures queued were not written in {LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS} s")
 
     def _given_live_pictures(self) -> list[asyncio.Event]:
-        """The events of the pictures a live sender's queue holds and is writing, set once each was
-        written or dropped."""
         queue = getattr(self, "_video_queue", None)
         return queue.unfinished() if isinstance(queue, _LiveVideoQueue) else []
 
     async def _write_given_still(self, given_before: int | None = None) -> None:
-        """Draws the still a sender that is not live was given last at once, unless it is the
-        picture the output wrote last or one of those given past the first `given_before`, within
-        `STILL_WRITE_TIMEOUT_SECONDS`."""
         still = self._still
         if self._video_task is None or still is None or self._still_written:
             return
@@ -1121,32 +939,21 @@ class _MediaSender(BaseOutputTransport.MediaSender):
 
 
 def _video_queue_bound(params: TransportParams) -> int:
-    """The pictures `LIVE_VIDEO_QUEUE_SECONDS` hold at the output's framerate."""
     return max(1, round(LIVE_VIDEO_QUEUE_SECONDS * params.video_out_framerate))
 
 
 @dataclass(eq=False)
 class _QueuedPicture:
-    """A picture of a live video queue, with the event set once it was written or dropped."""
-
     picture: OutputImageRawFrame
     done: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class _LiveVideoQueue(asyncio.Queue):
-    """The queue of a live video sender, which follows each picture put until it was written or
-    dropped, and knows the picture its task took and has not yet marked done, the one being
-    written. It holds `bound` pictures at most: a picture put past them drops the oldest
-    interruptible one queued, or the oldest one when all are uninterruptible."""
-
     def __init__(self, bound: int):
         super().__init__()
         self.bound = bound
         self._writing: _QueuedPicture | None = None
-        # The pictures put and neither written nor dropped, in the order they were put.
         self._unfinished: list[_QueuedPicture] = []
-        # Whether a picture was dropped since the queue was last empty, and whether that was
-        # reported by `began_dropping`.
         self._dropping = False
         self._dropping_reported = False
 
@@ -1164,8 +971,6 @@ class _LiveVideoQueue(asyncio.Queue):
         super().put_nowait(entry)
 
     def unfinished(self) -> list[asyncio.Event]:
-        """The events of the pictures queued and being written, set once each was written or
-        dropped."""
         return [entry.done for entry in self._unfinished]
 
     def _finish(self, entry: _QueuedPicture) -> None:
@@ -1173,8 +978,6 @@ class _LiveVideoQueue(asyncio.Queue):
         self._unfinished.remove(entry)
 
     def began_dropping(self) -> bool:
-        """Whether the queue began dropping pictures since it was last empty; True once for each
-        time it did."""
         if not self._dropping or self._dropping_reported:
             return False
         self._dropping_reported = True
@@ -1194,7 +997,6 @@ class _LiveVideoQueue(asyncio.Queue):
             self._finish(writing)
 
     def drop_interruptible(self) -> None:
-        """Drops the interruptible pictures queued, leaving the one being written."""
         for entry in self._take_queued():
             if entry.picture.interruptible:
                 self._finish(entry)
@@ -1202,8 +1004,6 @@ class _LiveVideoQueue(asyncio.Queue):
                 super().put_nowait(entry)
 
     def abandon_writing(self) -> None:
-        """Marks the picture being written done, as one whose task was cancelled, which never
-        marks it: an interruptible one is dropped, an uninterruptible one queued again, first."""
         writing, self._writing = self._writing, None
         if writing is None:
             return
@@ -1215,7 +1015,6 @@ class _LiveVideoQueue(asyncio.Queue):
             super().put_nowait(entry)
 
     def _take_queued(self) -> list[_QueuedPicture]:
-        """Takes out the pictures queued, leaving the one being written."""
         taken = []
         while not self.empty():
             taken.append(self.get_nowait())
@@ -1223,8 +1022,6 @@ class _LiveVideoQueue(asyncio.Queue):
         return taken
 
     async def written(self, *, uninterruptible_only: bool, task: asyncio.Task | None) -> None:
-        """Returns once the picture being written, uninterruptible with `uninterruptible_only`, was
-        written, or `task` ended."""
         writing = self._writing
         if writing is None or (uninterruptible_only and writing.picture.interruptible) or task is None:
             return
@@ -1237,14 +1034,9 @@ class _LiveVideoQueue(asyncio.Queue):
 
 @dataclass
 class _SyncedPicture(DataFrame):
-    """A picture synchronized with the audio, queued behind the audio before it, with the
-    microseconds of that audio the output held short of the audio queue as it came,
-    `pending_micros`; `writing` once pipecat's audio task released it."""
-
     picture: OutputImageRawFrame
     pending_micros: float
     writing: asyncio.Task | None = None
-    # The number of the picture in the order its sender was given pictures to show.
     sequence: int = 0
 
     @classmethod
@@ -1257,9 +1049,6 @@ class _SyncedPicture(DataFrame):
 
 @dataclass
 class _AssistantImage(DataFrame):
-    """An assistant image queued behind the audio before it, the `sequence`th picture its sender was
-    given to show."""
-
     picture: AssistantImageRawFrame
     sequence: int
 
@@ -1272,29 +1061,18 @@ class _AssistantImage(DataFrame):
 
 
 class _AudioNormalizer:
-    """Brings the audio of each `OutputAudioRawFrame` to the output's sample rate and channel
-    count, resampled as one stream. The resampler holds back a few samples of each frame: `flush`
-    returns them at the end of the speech, as a frame like the last one, and `interrupt` drops what
-    it holds of interruptible speech."""
-
     def __init__(self, sample_rate: int, num_channels: int):
         self._sample_rate = sample_rate
         self._num_channels = num_channels
         self._resampler = _PcmResampler(sample_rate, num_channels)
-        # The last frame resampled, whose class and flags what the resampler holds takes; None while
-        # it holds nothing.
         self._last: OutputAudioRawFrame | None = None
 
     def normalized(self, frame: OutputAudioRawFrame) -> OutputAudioRawFrame:
-        """A copy of `frame` at the output's sample rate and channel count. Raises ValueError for
-        audio that is not 16-bit mono or stereo PCM."""
         audio = self._resampler.resample(frame.audio, frame.sample_rate, frame.num_channels)
         self._last = frame
         return self._frame(frame, audio)
 
     def flush(self) -> OutputAudioRawFrame | None:
-        """What the resampler holds of the speech, as a frame like its last one; None when it holds
-        nothing. Raises what failed the resampler, which then holds nothing."""
         last, self._last = self._last, None
         if last is None:
             return None
@@ -1306,7 +1084,6 @@ class _AudioNormalizer:
         return self._frame(last, audio) if audio else None
 
     def held_micros(self) -> float:
-        """Microseconds of the speech the resampler holds back."""
         return self._resampler.held_samples * 1_000_000 / self._sample_rate
 
     def interrupt(self) -> None:
@@ -1325,14 +1102,11 @@ class _AudioNormalizer:
 
 
 def _resized(frame: OutputImageRawFrame, size: tuple[int, int]) -> OutputImageRawFrame:
-    """`frame` resized to `size` with Pillow, as pipecat's media sender resizes it."""
     image = Image.frombytes(frame.format or "RGB", frame.size, frame.image).resize(size)
     return OutputImageRawFrame(image.tobytes(), image.size, image.mode)
 
 
 def _copied(frame: FrameT, **changes: object) -> FrameT:
-    """A copy of `frame`, of its class and with its id and flags, such as `interruptible`, with
-    `changes` made to it, so the frame an upstream processor still holds is left as it was."""
     copied = copy.copy(frame)
     for name, value in changes.items():
         setattr(copied, name, value)
@@ -1340,13 +1114,11 @@ def _copied(frame: FrameT, **changes: object) -> FrameT:
 
 
 def _has_soundfile_mixer(mixer: object) -> bool:
-    """Whether `mixer` is, or maps a destination to, pipecat's `SoundfileMixer`, which mixes one
-    sample of its mono file into each sample of the audio, so plays it twice as fast into stereo."""
     if mixer is None:
         return False
     try:
         from pipecat.audio.mixers.soundfile_mixer import SoundfileMixer
-    except ImportError:  # Without `soundfile`, pipecat has no `SoundfileMixer`.
+    except ImportError:
         return False
     mixers = mixer.values() if isinstance(mixer, Mapping) else [mixer]
     return any(isinstance(each, SoundfileMixer) for each in mixers)
@@ -1443,7 +1215,6 @@ class MoqWasmTransport(BaseTransport):
                 "will be removed in 2.0.0. Use `on_request_only=True` instead.",
                 stacklevel=2,
             )
-        # The room takes None for request-only pictures and infinity for every picture.
         if on_request_only or framerate == 0:
             rate = None
         else:
@@ -1474,8 +1245,6 @@ class MoqWasmTransport(BaseTransport):
         return self._output
 
     def _receiving_input(self) -> MoqWasmInputTransport:
-        """The input the room's participants go to: the latest one, even once it ran, so a
-        participant's media arriving as its pipeline ends makes no input for the next pipeline."""
         return self._input if self._input is not None else self.input()
 
     def audio_in_sample_rate(self) -> int:

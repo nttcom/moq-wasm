@@ -15,8 +15,6 @@ export type FollowNamespacesOptions<B> = {
   onRemove(broadcast: B): void
 }
 
-/// Takes `play` rather than making the `RemoteBroadcast` itself, so that it
-/// runs where the wasm module cannot load, as in the unit tests.
 export async function followNamespaces<B extends { dispose(): Promise<void> }>(
   session: MoqSession,
   prefix: string[],
@@ -40,7 +38,6 @@ export async function followNamespaces<B extends { dispose(): Promise<void> }>(
         error: getErrorMessage(error)
       })
     }
-    // `close()` during the disposal took the page's view down without `onRemove`.
     if (!closed()) {
       callPage(() => onRemove(broadcast))
     }
@@ -70,8 +67,6 @@ export async function followNamespaces<B extends { dispose(): Promise<void> }>(
       }
       const key = JSON.stringify(namespace)
       await remove(namespace, key)
-      // `close()` disposes of only what the map holds, so nothing is played
-      // after it, called during the disposal or by `filter`.
       if (closed()) {
         return
       }

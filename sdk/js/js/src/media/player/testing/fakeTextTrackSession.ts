@@ -10,11 +10,6 @@ import type {
 } from '../../../core/session'
 import { RequestError, RequestErrorCode } from '../../../core/requestError'
 
-/// One SUBSCRIBE the session answered: `deliver` hands its reader an object,
-/// `end` ends it with PUBLISH_DONE, or with `undefined` as a session that ends
-/// without one, after which its reader reads nothing more. After `close`, the
-/// reader still takes the objects delivered so far, as a read pending at
-/// UNSUBSCRIBE can outlive it (`MoqSubscription.close`).
 export type FakeTextSubscription = {
   namespace: string[]
   track: string
@@ -24,8 +19,6 @@ export type FakeTextSubscription = {
   end(done: PublishDone | undefined): void
 }
 
-/// One SUBSCRIBE_NAMESPACE the session answered: `announce` and `withdraw`
-/// hand its reader a namespace event.
 export type FakeNamespaceWatch = {
   prefix: string[]
   closed: boolean
@@ -33,11 +26,6 @@ export type FakeNamespaceWatch = {
   withdraw(namespace: string[]): void
 }
 
-/// A session whose SUBSCRIBEs stay open until the test ends them; while
-/// `absent`, the relay answers every SUBSCRIBE with TRACK_DOES_NOT_EXIST, or,
-/// with `holdsForPublisher` and a `rendezvousTimeoutMs`, holds it until
-/// `appear` accepts it or `timeOutHeld` refuses it with TIMEOUT.
-/// Every SUBSCRIBE answers with `largest`.
 export class FakeTextTrackSession {
   readonly subscriptions: FakeTextSubscription[] = []
   readonly watches: FakeNamespaceWatch[] = []

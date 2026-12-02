@@ -10,9 +10,6 @@ STUB = Path(_native.__file__).with_name("_native.pyi")
 
 
 def stub_members() -> list[tuple[str, str | None]]:
-    """Each module-level function and class of the stub as (name, None), and each method and
-    property of a class as (class, member); attributes, such as those `RequestError` gets when it
-    is raised, are left out."""
     members: list[tuple[str, str | None]] = []
     for node in ast.parse(STUB.read_text()).body:
         if isinstance(node, ast.FunctionDef):

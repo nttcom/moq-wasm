@@ -36,7 +36,6 @@ pub struct PublishedStream {
 }
 
 impl Mp4Broadcast {
-    /// Queues the codec configurations of `index`.
     pub(crate) fn new(
         connection: RelayConnection,
         namespace: Vec<String>,

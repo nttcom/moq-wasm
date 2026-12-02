@@ -1,7 +1,6 @@
 //! Broadcasts: a namespace with its tracks, MSF event timelines and media
 //! sources of encoded frames, published and followed as the browser SDK's
 //! `moq-wasm/media` and the Python SDK's `moq_wasm.media` do.
-
 mod annexb_splitter;
 mod broadcast_end;
 mod catalog;

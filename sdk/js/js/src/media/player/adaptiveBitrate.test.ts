@@ -21,8 +21,6 @@ function track(name: string, height: number, bitrate?: number): MediaCatalogTrac
   return { name, label: name, altGroup: 1, width: (height * 16) / 9, height, bitrate }
 }
 
-/// Feeds 30 fps objects of `bytesPerFrame` from `fromMs` to `toMs`, each
-/// `lagMs(t)` behind its capture.
 function deliver(
   abr: AdaptiveBitrate,
   fromMs: number,
@@ -35,9 +33,6 @@ function deliver(
   }
 }
 
-/// Feeds a second of objects 100 ms behind their capture from `fromMs`, then
-/// objects a second further behind until `toMs`, which `decide` at `toMs` takes
-/// for congestion.
 function congest(abr: AdaptiveBitrate, fromMs: number, toMs: number): void {
   deliver(abr, fromMs, fromMs + 1_000, 4_000, () => 100)
   deliver(abr, fromMs + 1_000, toMs, 4_000, () => 1_100)

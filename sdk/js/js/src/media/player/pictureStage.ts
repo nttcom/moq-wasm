@@ -3,9 +3,6 @@ import { createPictureCanvas, createPictureVideo } from './pictureElements'
 
 const MSE_POOL_SIZE = 3
 
-/// One picture is on screen at a time. A picture that has yet to present a
-/// frame stays hidden and whatever is on screen stays until it does, so a
-/// change of packaging, quality or position never shows an empty element.
 export class PictureStage {
   readonly liveVideo = createPictureVideo({ testId: 'live-player-video', muted: true })
   readonly liveCanvas = createPictureCanvas('live-player-live-canvas')
@@ -22,7 +19,6 @@ export class PictureStage {
     container.prepend(this.liveVideo, this.liveCanvas, this.reviewCanvas, ...this.msePool)
   }
 
-  /// Takes the pictures out of the container.
   remove(): void {
     this.liveVideo.removeEventListener('pause', this.resumeLiveVideo)
     for (const element of [this.liveVideo, this.liveCanvas, this.reviewCanvas, ...this.msePool]) {
@@ -53,8 +49,6 @@ export class PictureStage {
     this.visible = next
   }
 
-  /// The sink being replaced is closed as soon as it is off screen; while it is
-  /// on screen it plays on until the replacement has presented a frame.
   replace(next: HTMLElement, stillWanted: () => boolean, previous: MseSink | undefined): void {
     if (previous && previous.element !== this.visible) {
       previous.close()

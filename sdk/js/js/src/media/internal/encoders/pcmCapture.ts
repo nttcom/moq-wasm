@@ -1,6 +1,5 @@
 import workletSource from './pcmCaptureWorklet.js?raw'
 
-/// One message of `pcmCaptureWorklet.js`: `data` holds each channel's frames in turn.
 export type PcmBatch = {
   timestampMicros: number
   sampleRate: number
@@ -10,9 +9,7 @@ export type PcmBatch = {
 }
 
 export type PcmCapture = {
-  /// Carries the `PcmBatch` messages; transfer it to the encoder worker.
   port: MessagePort
-  /// Stops capturing; the track keeps running.
   close: () => void
 }
 
@@ -51,8 +48,6 @@ export async function capturePcm(track: MediaStreamTrack): Promise<PcmCapture> {
   }
 }
 
-/// The batches `capturePcm` posts on `port`, as the frames
-/// `MediaStreamTrackProcessor` reads from an audio track.
 export function pcmFrames(port: MessagePort): ReadableStream<AudioData> {
   return new ReadableStream({
     start(controller) {

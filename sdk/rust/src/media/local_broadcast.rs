@@ -135,8 +135,6 @@ impl Drop for LocalBroadcast {
     }
 }
 
-/// What the builder and the broadcast share: the broadcast, answered by its
-/// handler on the session until it is dropped.
 struct BroadcastTracks {
     client: Arc<client::Session>,
     broadcast: Broadcast,

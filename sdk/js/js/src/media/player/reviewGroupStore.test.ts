@@ -3,8 +3,6 @@ import { ReviewGroupStore } from './reviewGroupStore'
 
 const MEBIBYTE = 1024 * 1024
 
-/// A store of results that are their own size in bytes, and a `fetch` that
-/// counts its calls and resolves with `bytes`.
 function countingStore() {
   const store = new ReviewGroupStore<number>((bytes) => bytes)
   let fetches = 0

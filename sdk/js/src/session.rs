@@ -800,7 +800,6 @@ pub struct TransportStats {
     pub received_bytes: f64,
 }
 
-/// Gives `scope` the token, or each token the provider resolves to.
 fn token_source(
     token: JsValue,
     scope: SessionScope,

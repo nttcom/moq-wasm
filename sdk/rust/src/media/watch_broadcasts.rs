@@ -78,7 +78,6 @@ fn skips(client: &client::Session, options: &WatchOptions, namespace: &[String])
             .is_some_and(|filter| !filter(namespace))
 }
 
-/// One handler run, aborted when dropped.
 struct HandlerTask {
     _join_handle: AbortOnDrop,
 }
@@ -100,7 +99,6 @@ impl HandlerTask {
     }
 }
 
-/// UNSUBSCRIBE_NAMESPACEs on a spawned task when dropped.
 struct ClosingWatch(Option<NamespaceWatch>);
 
 impl ClosingWatch {
@@ -129,7 +127,6 @@ mod tests {
     use super::*;
     use crate::test_support::{TEST_TIMEOUT, TestRelay};
 
-    /// Sends `true` when the handler holding it is dropped, as when aborted.
     struct Dropped(mpsc::UnboundedSender<bool>);
 
     impl Drop for Dropped {

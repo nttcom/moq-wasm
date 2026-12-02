@@ -78,41 +78,20 @@ type ChunkMessage<Chunk, Metadata> = {
   captureTimestampMicros: number | undefined
 }
 
-/// Stops one kind's encoder worker and what feeds it. `forceKeyframe` makes
-/// the next video frame a keyframe of the video and of every rendition.
-/// `setWanted` tells the video's encoders whether a subscriber takes the video
-/// (rendition 0) or its rendition `rendition - 1`; one nobody takes encodes
-/// no frame.
 type Encoder = {
   stop: () => void
   forceKeyframe?: () => void
   setWanted?: (rendition: number, wanted: boolean) => void
 }
 
-/// `paused` is set while the audio is published but not encoded, because no
-/// subscriber takes it.
 type Encoding = { track?: MediaStreamTrack; muted: boolean; encoder?: Encoder; paused?: boolean }
 
 export type SourceEncoding = {
-  /// A muted kind is not encoded and its track leaves the catalog with
-  /// PUBLISH_DONE; unmuting publishes it again from a new group.
   setMuted(kind: MediaKind, muted: boolean): Promise<void>
-  /// A muted kind stays muted. Does nothing once the source is closed.
   replaceTrack(kind: MediaKind, track: MediaStreamTrack): Promise<void>
-  /// Restarts the video's and the renditions' encoders with `options`, which
-  /// replace the source's `encoding` and `main`. A muted video takes them when
-  /// unmuted. The catalog keeps the bitrate and frame rate the source was
-  /// published with.
-  /// Does nothing once the source is closed.
   setVideoEncoding(options: VideoEncodingOptions): void
-  /// What the source's encoders output over the last second, and the frames
-  /// they dropped and their failures since it was published.
   stats(): SourcePublicationStats
-  /// Ends the tracks with PUBLISH_DONE. The session stays open.
   close(): Promise<void>
-  /// Stops encoding `kind` and ends its track with PUBLISH_DONE, keeping
-  /// whether it is muted; `replaceTrack` publishes it again. With `track`,
-  /// does nothing once `kind` encodes another track.
   removeTrack(kind: MediaKind, track?: MediaStreamTrack): Promise<void>
   isMuted(kind: MediaKind): boolean
 }
@@ -125,18 +104,12 @@ export function videoFramerate(options: SourceOptions): number | undefined {
   return framerateCap(options.main?.framerate)
 }
 
-/// The WebCodecs fields of the video's encoder. The keyframe interval is not
-/// one: the worker applies it itself.
 function mainEncoderConfig({ encoding = {}, main = {} }: SourceOptions): Partial<VideoEncoderConfig> {
   const { codec, hardwareAcceleration, latencyMode } = encoding
   const { width, height, bitrate, framerate } = main
   return { codec, framerate, hardwareAcceleration, latencyMode, width, height, bitrate }
 }
 
-/// `addSource` adds the source to the broadcast with the callbacks it is
-/// given: the broadcast calls the first when a subscriber asks for a new
-/// group, and the second with a track of the source and whether a subscriber
-/// takes it, when the track is published and at every change.
 export function publishSource(
   addSource: (
     onKeyframeRequest: () => void,
@@ -156,8 +129,6 @@ export function publishSource(
     trackNames.video,
     ...(options.renditions ?? []).map(({ name }) => `${trackNames.video}_${name}`)
   ]
-  // A video track and its CMAF sibling share an encoder, which encodes while
-  // a subscriber takes either.
   const wantedTracks = new Set<string>()
   // The audio encoder stamps its chunks from the samples it was given, so it
   // cannot skip input like the video's: it is stopped, and a new one started
@@ -221,12 +192,6 @@ export function publishSource(
       kinds.set(kind, { track, muted: false, encoder: encode(kind, track) })
     }
   }
-  // Every change of the encoders runs one at a time: one made while a removal
-  // awaits `source.removeTrack` would be undone by it or would start an encoder
-  // for the track it removes.
-
-  // A source without audio removes the `audio` placeholder the catalog lists
-  // with the default `video`, queued before its first configuration.
   let queue: Promise<void> = kinds.has('audio') ? Promise.resolve() : source.removeTrack('audio').catch(report)
   const serialized = (operation: () => Promise<void>) => (queue = queue.then(operation, operation))
   const stop = async (kind: MediaKind) => {
@@ -485,8 +450,6 @@ function encodeAudio(
   }
 }
 
-/// `Worker.onerror` is the only signal of a worker script that failed to load or threw an
-/// uncaught exception; a load failure has no message.
 function workerError(kind: MediaKind, event: ErrorEvent): Error {
   return new Error(`${kind} encoder worker failed: ${event.message || 'the script did not load'}`)
 }

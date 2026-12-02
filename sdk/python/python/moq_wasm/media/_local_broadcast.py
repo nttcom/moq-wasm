@@ -18,8 +18,6 @@ from moq_wasm.media._media_source import DEFAULT_AUDIO, MediaSource
 
 logger = logging.getLogger("moq_wasm")
 
-# How long the native media broadcast keeps the objects of a track other than the catalog, of which
-# it keeps the newest only (`ensure_origin_track` in crates/broadcast/src/relay_connection.rs).
 MEDIA_RETENTION_SECONDS = 60.0
 
 
@@ -32,28 +30,19 @@ class LocalBroadcast:
     """
 
     def __init__(self, session: Session, namespace: list[str]):
-        # Immutable, so a caller changing a list cannot redirect the withdrawal.
         self._namespace = tuple(namespace)
         self._session = session
         self._pending: list[TrackWriter] = []
-        # False once the batch registered before the PUBLISH_NAMESPACE is complete.
         self._batching = True
         self._publishing: asyncio.Task[Announcement] | None = None
         self._registering: set[asyncio.Task] = set()
-        # Every track the broadcast added and whose close has not finished, closed when it is left.
         self._writers: list[TrackWriter] = []
         self._media_sources: list[MediaSource] = []
-        # The tracks the media broadcast publishes: the catalog, each source's and rendition's, and
-        # those its catalog lists next to them.
         self._media_tracks: set[str] = set()
-        # Those of `_media_tracks` claimed only as listed next to a source, not as a source's own.
         self._implied_tracks: set[str] = set()
         self._media_broadcast: _native.MediaBroadcast | None = None
-        # Set as leaving starts, so nothing is added to a broadcast that is being withdrawn.
         self._left = False
-        # What failed the publishing, which settles the tracks and media sources waiting for it.
         self._failure: Exception | None = None
-        # Whether `_failure` was raised to the caller, by `published()`, a track or a media source.
         self._failure_raised = False
         self._leaving: Once[None] = Once()
 
@@ -101,11 +90,6 @@ class LocalBroadcast:
         return writer
 
     async def _register_late(self, writer: TrackWriter) -> None:
-        """Registers a track added after the namespace was published; `writer.registered()` raises
-        what failed it. A writer that will not be registered, as one whose registration failed or
-        was cancelled by leaving, has nothing left to close, and the broadcast forgets it. One
-        registered whose opening failed or was cancelled is closing, and the broadcast keeps it
-        until its close finished, so leaving waits for that."""
         try:
             await self._session._register(writer)
         except BaseException as error:
@@ -116,10 +100,6 @@ class LocalBroadcast:
             logger.warning("track %s of %s was not registered: %r", writer.name, self.namespace, error)
 
     def _forget(self, writer: TrackWriter) -> None:
-        """Unlinks a writer the broadcast has nothing left to close for: its close finished, or it
-        will not be registered, whichever comes first, as when it is closed while its registration
-        fails. A closed writer still waiting for the batch, which would not register it, leaves the
-        batch too."""
         if writer in self._writers:
             self._writers.remove(writer)
         if writer._closed and writer in self._pending:
@@ -169,15 +149,6 @@ class LocalBroadcast:
         return source
 
     def _claim_source_tracks(self, source: MediaSource) -> None:
-        """Claims the tracks the media broadcast publishes for `source`: its own, the catalog with
-        the first source, and those the catalog lists next to it, which sources share. A source's
-        own audio takes the place of an audio placeholder; another of its tracks named as a track
-        the catalog lists next to a source is refused, as is such a track named as another source's
-        own one, while its placeholder is not. Another track named as the placeholder, as a video
-        named `audio`, is refused in either order, since the native catalog lists the placeholder
-        while no source's audio has its name (`audio_placeholder` in
-        crates/broadcast/src/broadcast.rs). A source naming two of its own tracks alike is refused
-        before its audio takes a placeholder's place, which would leave one name to both."""
         own = [*([] if self._media_sources else [CATALOG_TRACK_NAME]), *source._track_names()]
         self._refuse_duplicates(own)
         replacing = {name for name in own if name in self._implied_tracks}
@@ -194,10 +165,6 @@ class LocalBroadcast:
         self._implied_tracks.update(implied)
 
     def _claim_media_tracks(self, names: list[str]) -> None:
-        """Claims tracks the media broadcast publishes. Raises RuntimeError, claiming none of them,
-        once the broadcast was left, and while another track of the broadcast, or once it was
-        entered of the session, has one of the names, and ValueError for a name the session
-        registered in datagrams or with another retention."""
         self._raise_if_left()
         self._refuse_duplicates(names)
         self._session._refuse_other_registrations(self._namespace, _media_retentions(names))
@@ -215,8 +182,6 @@ class LocalBroadcast:
             raise RuntimeError(f"a media source of {self.namespace} names two of its tracks alike: {names}")
 
     def _declared_tracks(self) -> dict[str, object]:
-        """The owner of each track declared on the broadcast, which entering it claims in the
-        session."""
         owners: dict[str, object] = {name: self for name in self._media_tracks}
         owners.update((writer.name, writer) for writer in self._writers if not writer._closed)
         return owners
@@ -236,7 +201,6 @@ class LocalBroadcast:
         if self._publishing is not None:
             raise RuntimeError(f"the broadcast of {self.namespace} was entered before")
         self._session._raise_if_ended()
-        # The session may have registered one otherwise since it was claimed.
         self._session._refuse_other_registrations(self._namespace, _media_retentions(self._media_tracks))
         self._session._own(self.namespace)
         try:
@@ -244,7 +208,6 @@ class LocalBroadcast:
         except BaseException:
             self._session._disown(self.namespace)
             raise
-        # The session holds the handles declared before from now on, as it does those added later.
         for writer in self._writers:
             self._session._forget_end_while_held(writer)
             writer._end_with_session()
@@ -256,7 +219,6 @@ class LocalBroadcast:
 
     async def _publish(self) -> Announcement:
         try:
-            # Tracks added while a registration awaits join the batch, so all precede the namespace.
             while self._pending:
                 await self._session._register(self._pending.pop(0))
             self._batching = False
@@ -275,8 +237,6 @@ class LocalBroadcast:
             raise
 
     def _fail(self, error: Exception) -> None:
-        """The namespace will not be published: what waits for it raises `error` at once, and so do
-        the writes of every track, as the relay takes nothing of a namespace it refused."""
         self._failure = error
         for writer in self._writers:
             writer._end_with(error, raised=self._raised_failure)
@@ -294,17 +254,11 @@ class LocalBroadcast:
             for source in self._media_sources:
                 source._build(broadcast, self._session._done)
         except Exception:
-            # A source built before may have published the namespace with its catalog.
             self._session._release_later(_namespace_key(self.namespace), self._withdraw_media(broadcast))
             raise
         return broadcast
 
     async def _withdraw_media(self, broadcast: _native.MediaBroadcast) -> None:
-        """Closes a media broadcast that failed to build, then withdraws its namespace; its sources
-        were detached by the failure. A source built before publishes on its own, from its media
-        configuration: the namespace, its tracks and its catalog. Closing waits for that and ends
-        them, so the withdrawal follows it: sent while the source's PUBLISH_NAMESPACE was under way,
-        the withdrawal would leave the namespace published."""
         try:
             await broadcast.close()
         except Exception as error:
@@ -313,7 +267,6 @@ class LocalBroadcast:
             if not self._session._done.done():
                 await self._session._native.unannounce(self.namespace)
         except Exception as error:
-            # Refused, as for a namespace no source published.
             logger.debug("withdrawing the namespace %s failed: %r", self.namespace, error)
 
     async def published(self) -> None:
@@ -337,7 +290,6 @@ class LocalBroadcast:
         call waits for it."""
         assert self._publishing is not None
         if not self._leaving.started:
-            # At once, so a publishing that has not started yet does not start.
             self._left = True
             for task in self._registering:
                 task.cancel()
@@ -351,16 +303,11 @@ class LocalBroadcast:
         try:
             await self._leave()
         finally:
-            # Recorded while the broadcast still owns its tracks, so no other writer registers one
-            # before.
             self._session._record_media_tracks(self._namespace, _media_retentions(self._registered_media_tracks()))
             self._session._release_tracks(self._namespace, {name: self for name in self._media_tracks})
             self._session._disown(self.namespace)
 
     def _registered_media_tracks(self) -> set[str]:
-        """The tracks the native media broadcast registered in the session's origin, or may have,
-        as a subscriber may take the catalog, and the tracks it lists, at any time: the catalog once
-        the media broadcast was built, and those its sources' configurations had it list."""
         if self._media_broadcast is None:
             return set()
         names = {CATALOG_TRACK_NAME}
@@ -376,15 +323,11 @@ class LocalBroadcast:
             self._pending.pop()._abandon()
         try:
             await asyncio.wait([self._publishing])
-            # What the publishing left to withdraw comes first: a PUBLISH_NAMESPACE its
-            # cancellation left running, once answered, or a media broadcast that failed to build.
             await self._session._released(_namespace_key(self.namespace))
             if not self._publishing.cancelled() and self._publishing.exception() is None:
                 await self._publishing.result().close()
         except BaseException as error:
             failures.append(error)
-        # Ends the subscriptions the relay still forwards, and the handles, so a writer kept past
-        # the broadcast cannot write into a later broadcast of the same namespace.
         for writer in list(self._writers):
             try:
                 await writer.close()
@@ -403,7 +346,6 @@ class LocalBroadcast:
 
 
 def _media_retentions(names: Iterable[str]) -> dict[str, float]:
-    """The retention, in seconds, the native media broadcast gives each of its tracks `names`."""
     return {name: 0.0 if name == CATALOG_TRACK_NAME else MEDIA_RETENTION_SECONDS for name in names}
 
 

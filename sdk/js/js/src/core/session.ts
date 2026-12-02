@@ -466,7 +466,6 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
     }
   }
 
-  /// The wasm object is freed once the watch has ended and no call awaits it.
   private end(): void {
     if (this.ended && this.calls === 0 && !this.freed) {
       this.freed = true
@@ -544,8 +543,6 @@ function location(location: Moqt.MoqLocation): MoqLocation {
   return copy
 }
 
-/// The wasm classes reject with an `Error` whose `code` is the request error
-/// code; anything else is passed on as is.
 async function request<T>(messageType: string, send: () => Promise<T>): Promise<T> {
   try {
     return await send()

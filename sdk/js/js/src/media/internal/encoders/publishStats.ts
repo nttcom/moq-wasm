@@ -89,8 +89,6 @@ class EncodedVideo {
   }
 }
 
-/// The encoder worker numbers the video 0 and its renditions from 1, in the
-/// order of `renditionNames`.
 export class VideoEncodeStats {
   droppedFrames = 0
   encoderErrors = 0
@@ -121,7 +119,6 @@ export class VideoEncodeStats {
   }
 }
 
-/// One `AudioData` the encoder worker read, with its RFC 6464 level in -dBov.
 export type AudioInput = { sampleRate: number; numberOfChannels: number; level: number }
 
 class AudioInputs {

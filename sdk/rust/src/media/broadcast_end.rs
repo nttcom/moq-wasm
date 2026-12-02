@@ -3,9 +3,6 @@ use std::future::Future;
 use broadcast::MediaSourceError;
 use tokio::sync::watch;
 
-/// Whether a `LocalBroadcast` has ended, for its media sources and
-/// renditions: they stop sending frames to the subscriptions the namespace
-/// had, and their waits end.
 #[derive(Clone)]
 pub(super) struct BroadcastEnd {
     ended_receiver: watch::Receiver<bool>,

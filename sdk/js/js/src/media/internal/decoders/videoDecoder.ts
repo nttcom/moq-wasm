@@ -12,18 +12,12 @@ const TARGET = 'moq-wasm::media::video_decoder'
 const POP_INTERVAL_MS = 33
 const MISSING_META_WARN_SUPPRESS_AFTER_RESET_MS = 3000
 const MAX_HOLD_MS = 30_000
-/// A head that would wait this much longer than the hold means the source
-/// clock ran away from the release timeline, so the timeline is rebuilt on it.
 const HOLD_TIMELINE_SLACK_MS = 1_000
 
 let videoDecoder: VideoDecoder | undefined
 const keyFrames = new KeyFrameWait()
 let newestKeyframeGroupId: bigint | undefined
 
-/// Each group travels on its own stream, so the tail of a group can arrive
-/// after the keyframe of the next group has been decoded. Its frames would
-/// predict from references the keyframe has replaced and corrupt the picture
-/// until the following keyframe, so they are dropped.
 function isSupersededGroup(groupId: bigint): boolean {
   return newestKeyframeGroupId !== undefined && groupId < newestKeyframeGroupId
 }
@@ -56,31 +50,17 @@ async function initializeVideoDecoder(config: VideoDecoderConfig) {
     workerLog('error', TARGET, 'decoder configure failed', { error, config })
     try {
       decoder.close()
-    } catch {
-      // ignore close failure on configure error path
-    }
+    } catch {}
     return undefined
   }
   return decoder
 }
 
-/// How long an object stays in the jitter buffer after arrival before it may
-/// be decoded, so objects of an earlier group that arrive after a later
-/// group's keyframe are still decoded in order. At zero objects are decoded
-/// as they arrive.
 let holdMs = 0
-/// With a playout timeline from the page, an object is released this long
-/// before it is due to be shown instead of `holdMs` after arrival.
 let releaseMarginMs = 0
 
-/// The page's playout clock, as capture time → wall time of presentation.
-/// While it is known, objects are released `releaseMarginMs` before they are
-/// due, which is what keeps them from arriving at the page already late.
 let playoutTimeline: { captureMicros: number; dueAtUnixMs: number } | undefined
 
-/// Without a playout timeline, objects leave the jitter buffer `holdMs` after
-/// the first one arrived, each at its capture-time offset from that first one,
-/// so an object that arrived late still leaves on schedule instead of late.
 let holdTimeline: { captureMicros: number; releaseAtMs: number } | undefined
 
 function holdReleaseAtMs(entry: VideoJitterBufferEntry): number {
@@ -130,8 +110,6 @@ function schedulePop(delayMs: number): void {
   popTimer = setTimeout(pumpJitterBuffer, delayMs)
 }
 
-/// Switching to direct decoding must not let a fresh object overtake what
-/// is still held, or the decoder sees P-frames out of order and smears.
 function drainJitterBufferInOrder(): void {
   for (let entry = jitterBuffer.pop(); entry; entry = jitterBuffer.pop()) {
     decodeBufferedEntry(entry)
@@ -281,8 +259,6 @@ async function decode({ groupId, objectId, videoConfig, codec, chunk }: VideoJit
       return
     }
     cachedVideoConfig = resolvedConfig
-    // The current keyframe's output IDs were registered before decode();
-    // keep them across the first decoder configuration so the first frame is not dropped.
     lastOutputMetaResetAtMs = performance.now()
   }
 
@@ -312,7 +288,6 @@ async function decode({ groupId, objectId, videoConfig, codec, chunk }: VideoJit
   }
 }
 
-/// The page asks the publisher for a new group on `keyFrameNeeded`.
 function dropDelta(groupId: bigint): void {
   if (keyFrames.deltaDropped()) {
     self.postMessage({ type: 'keyFrameNeeded', groupId })
@@ -349,9 +324,6 @@ function applyCatalogInfo(codec?: string, descriptionBase64?: string): void {
   }
 }
 
-/// Called at each keyframe, where a switch to a rendition in another codec
-/// starts. `configure` is queued behind the pending decodes, so the previous
-/// rendition's frames still decode with the previous configuration.
 function reconfigureForCodec(codec: string | undefined, videoConfig: Uint8Array | undefined): void {
   if (
     !codec ||

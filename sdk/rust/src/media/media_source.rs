@@ -49,7 +49,6 @@ pub struct MediaSource {
     source: Mutex<broadcast::MediaSource>,
     end: BroadcastEnd,
     keyframe_requests: Arc<Notify>,
-    /// `None` for a source not published on demand.
     demand_changes: Option<DemandChanges>,
 }
 

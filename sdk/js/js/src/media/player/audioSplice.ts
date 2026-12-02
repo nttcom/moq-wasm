@@ -1,12 +1,8 @@
 const MILLIS_PER_SECOND = 1_000
 const CROSSFADE_MS = 5
 const JOIN_SEARCH_MS = 10
-/// The pitch periods of voices, 100–400 Hz: removing one whole period where
-/// the waveform repeats shortens the sound without changing its pitch.
 const MIN_PERIOD_MS = 2.5
 const MAX_PERIOD_MS = 10
-/// Below this the waveform does not repeat closely enough for the overlap to
-/// go unheard, so nothing is removed.
 const MIN_SIMILARITY = 0.8
 const SILENCE_ENERGY = 1e-6
 
@@ -16,9 +12,6 @@ export function crossfadeSamples(sampleRate: number): number {
   return samplesFor(CROSSFADE_MS, sampleRate)
 }
 
-/// Joins the audio that follows dropped chunks onto the head of the first of
-/// them, which is what the sound heard so far continues into, at the offset
-/// where the two look most alike.
 export function joinAfterSkip(skippedHead: Channels, next: Channels, sampleRate: number): Channels {
   const length = Math.min(crossfadeSamples(sampleRate), skippedHead[0].length)
   const latest = Math.min(samplesFor(JOIN_SEARCH_MS, sampleRate), next[0].length - length)
@@ -29,17 +22,11 @@ export function joinAfterSkip(skippedHead: Channels, next: Channels, sampleRate:
   return crossfade(skippedHead, next, offset, length)
 }
 
-/// Removes up to `maxSamples` from the start of a chunk, one repetition of its
-/// waveform overlapped onto the next, or nothing when the waveform does not
-/// repeat.
 export function trimRepetition(channels: Channels, sampleRate: number, maxSamples: number): Channels | undefined {
   const period = repeatingPeriod(channels, sampleRate, maxSamples)
   return period && crossfade(channels, channels, period.offset, period.length)
 }
 
-/// Adds up to `maxSamples` to the start of a chunk by playing one repetition
-/// of its waveform twice, overlapped onto itself, or nothing when the
-/// waveform does not repeat.
 export function insertRepetition(channels: Channels, sampleRate: number, maxSamples: number): Channels | undefined {
   const period = repeatingPeriod(channels, sampleRate, maxSamples)
   if (!period) {
@@ -60,7 +47,6 @@ export function insertRepetition(channels: Channels, sampleRate: number, maxSamp
   })
 }
 
-/// The last pitch period of a chunk, or undefined when its end does not repeat.
 export function lastPeriod(channels: Channels, sampleRate: number): Channels | undefined {
   const length = crossfadeSamples(sampleRate)
   const end = channels[0].length - length
@@ -78,8 +64,6 @@ export function lastPeriod(channels: Channels, sampleRate: number): Channels | u
   return channels.map((channel) => channel.slice(channel.length - period))
 }
 
-/// `length` samples of `period` repeated from `played` samples on, fading out
-/// linearly to silence `fadeSamples` after the repetition began.
 export function repeatPeriod(period: Channels, played: number, length: number, fadeSamples: number): Channels {
   return period.map((channel) =>
     Float32Array.from({ length }, (_, i) => {
@@ -108,8 +92,6 @@ function repeatingPeriod(
   return { offset, length }
 }
 
-/// Fades from the start of `from` into `to` at `toOffset`, then carries on
-/// with the rest of `to`.
 function crossfade(from: Channels, to: Channels, toOffset: number, length: number): Channels {
   return to.map((toChannel, channel) => {
     const out = new Float32Array(toChannel.length - toOffset)
@@ -123,9 +105,6 @@ function crossfade(from: Channels, to: Channels, toOffset: number, length: numbe
   })
 }
 
-/// Normalised cross-correlation of `reference` against `signal` at every
-/// offset in `[earliest, latest]`. A silent stretch matches anywhere, so the
-/// latest offset is taken and the most is removed.
 function mostSimilarOffset(
   reference: Float32Array,
   signal: Float32Array,

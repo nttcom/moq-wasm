@@ -1,6 +1,3 @@
-"""An event loop whose clock moves only while the loop has nothing to run, so timing tests hold on a
-slow machine."""
-
 import asyncio
 import selectors
 import threading
@@ -8,9 +5,6 @@ import time
 
 
 class _Selector(selectors.DefaultSelector):
-    """Waits by moving the loop's clock to the next timer instead of sleeping, unless nothing is
-    scheduled or an executor job is running, when only another thread can wake the loop."""
-
     def __init__(self, loop: "VirtualTimeLoop"):
         super().__init__()
         self._loop = loop
@@ -29,8 +23,6 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
     def __init__(self):
         self._now = 0.0
         self._epoch = time.time()
-        # Executor jobs running on the real clock, which the loop's clock waits for; one sleeping in
-        # `sleep_in_job` does not count. Changed on the loop's thread only.
         self.running_jobs = 0
         super().__init__(_Selector(self))
 
@@ -41,7 +33,6 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         return self._epoch + self._now
 
     def advance(self, seconds: float) -> None:
-        """Called from a callback, it simulates the loop stalling `seconds` inside it."""
         self._now += seconds
 
     def run_in_executor(self, executor, func, *args):
@@ -51,7 +42,6 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         return future
 
     async def shutdown_default_executor(self, *args) -> None:
-        # Joins the executor's threads on a thread of its own, which the loop's clock waits for.
         # `*args`: Python 3.12 added the `timeout` parameter.
         self.running_jobs += 1
         try:
@@ -60,8 +50,6 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
             self.running_jobs -= 1
 
     def sleep_in_job(self, seconds: float) -> None:
-        """Called from an executor job, it blocks the job for `seconds` of the loop's clock, letting the
-        clock advance meanwhile."""
         woken = threading.Event()
 
         def wake() -> None:

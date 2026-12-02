@@ -20,11 +20,8 @@ const MICROS_PER_MILLI = 1_000
 /// only a hole this wide in the source is played as a hole.
 const CONTIGUOUS_TOLERANCE_MS = 100
 const RENDERING_POLL_MS = 10
-/// Concealment starts this long before the scheduled sound runs out with no
-/// chunk queued after it.
 const CONCEALMENT_LEAD_MS = 20
 const CONCEALMENT_CHUNK_MS = 10
-/// How long a repetition takes to fade out to silence.
 const CONCEALMENT_FADE_MS = 300
 const VOLUME_RAMP_SECONDS = 0.02
 
@@ -33,9 +30,6 @@ type Output = {
   gain: GainNode
 }
 
-/// The playout time is asked for when the chunk is scheduled, not when it
-/// arrives: a chunk that waited for the context must be placed against the
-/// clock as it stands after the chunks before it have moved it.
 type Chunk = {
   channels: Channels
   sampleRate: number
@@ -51,40 +45,12 @@ type Scheduled = {
 
 type Concealment = { period: Channels; played: number }
 
-/// The sound a pause stopped: each buffer with the context time it started
-/// at, and where the pause fell on the context's and the page's clock.
 type Held = {
   sources: { buffer: AudioBuffer; startAt: number }[]
   contextTime: number
   nowMs: number
 }
 
-/// Plays decoded audio through an AudioContext running at the stream's sample
-/// rate, or through the one it is given, which resamples a stream at another
-/// rate. Chunks are appended whole at a write head so the waveform stays
-/// continuous, and how far the write head sits from the time the clock asked
-/// for is reported as drift, which lets the clock follow the audio device: a
-/// chunk that is late is not trimmed, it starts now and moves the clock. A
-/// chunk without a capture timestamp is not on the clock's timeline, so it
-/// reports no drift.
-/// Chunks that arrive before the context renders wait for it, because a
-/// context reports `running` before its clock has started, and chunks that
-/// arrive while others are waiting queue behind them so the order holds.
-/// Chunks that are skipped are not heard; the chunk played after them fades
-/// in from the head of the first one, which is what the sound heard so far
-/// continues into. A compression rate above 1 removes repetitions of the
-/// waveform from the chunks until they are that much shorter; a rate below 1
-/// plays repetitions again until they are that much longer. A chunk that
-/// ends before or after the next one is due reports the difference as drift,
-/// so the clock follows what was removed or added.
-/// When the scheduled sound is about to run out with no chunk queued, its last
-/// pitch period repeats, fading out, until a chunk arrives. That chunk fades in
-/// from the repetition and starts where it ended, so it reports the repetition
-/// as drift.
-/// Pausing stops the scheduled sound and keeps it, and queues the chunks played
-/// meanwhile; resuming starts it again from where it stopped. The context runs
-/// on throughout, so pausing one playout leaves other sound on a shared
-/// context playing.
 export class AudioPlayout {
   private output: Output | undefined
   private volume = 1
@@ -104,19 +70,11 @@ export class AudioPlayout {
   shedMs = 0
   concealedMs = 0
 
-  /// Without `givenContext` the playout opens and closes an AudioContext of
-  /// its own. A given context belongs to the caller: the playout only
-  /// disconnects its nodes from it and never suspends or closes it.
   constructor(
     private readonly onDrift: (driftMs: number, captureMicros: number) => void,
     private readonly givenContext?: (sampleRate: number) => AudioContext
   ) {}
 
-  /// Another input mixed into this playout's context through a gain of its
-  /// own. It reports no drift, so this playout alone moves the clock; closing
-  /// it disconnects its gain and leaves the context open. The context stays at
-  /// the rate of this playout's stream; a buffer at another rate is resampled
-  /// by the context.
   openInput(): AudioPlayout {
     return new AudioPlayout(
       () => undefined,
@@ -124,8 +82,6 @@ export class AudioPlayout {
     )
   }
 
-  /// Opens the context ahead of the first chunk so that its start-up has
-  /// passed by the time the chunk is due.
   prepare(sampleRate: number): void {
     this.ensureOutput(sampleRate)
   }
@@ -187,8 +143,6 @@ export class AudioPlayout {
     }
   }
 
-  /// Before resuming, the caller shifts the clock the chunks are placed
-  /// against by the length of the pause.
   setPaused(paused: boolean): void {
     if (paused === (this.held !== undefined)) {
       return
@@ -200,8 +154,6 @@ export class AudioPlayout {
     }
   }
 
-  /// Suspending freezes the context clock, so what is scheduled resumes in
-  /// place; the caller flushes first when it should not.
   async suspend(): Promise<void> {
     if (!this.givenContext) {
       await this.output?.context.suspend()
@@ -232,14 +184,10 @@ export class AudioPlayout {
     return context !== undefined && isRendering(context) && context.outputLatency > 0
   }
 
-  /// How long before it is heard a chunk has to be scheduled; 0 until
-  /// `prepare` or `play` has opened the output.
   outputLatencyMs(): number {
     return (this.output?.context.outputLatency || 0) * MILLIS_PER_SECOND
   }
 
-  /// How long before it is heard a chunk has to be scheduled so that no
-  /// repetition fills in ahead of it.
   scheduleAheadMs(): number {
     return this.outputLatencyMs() + CONCEALMENT_LEAD_MS
   }
@@ -323,7 +271,6 @@ export class AudioPlayout {
     this.armConcealment(output)
   }
 
-  /// A buffer whose start has passed is played from the part due now.
   private startBuffer({ context, gain }: Output, buffer: AudioBuffer, startAt: number): void {
     const source = new AudioBufferSourceNode(context, { buffer })
     source.connect(gain)
@@ -344,8 +291,6 @@ export class AudioPlayout {
     )
   }
 
-  /// A timer that fires after the sound has already run out, as in a
-  /// background tab, leaves the gap silent.
   private conceal(output: Output): void {
     if (
       this.output !== output ||
@@ -375,8 +320,6 @@ export class AudioPlayout {
     this.start(output, repeatPeriod(period, played, length, fadeSamples), sampleRate, this.writeHead)
   }
 
-  /// What the repetition would have gone on with, for the chunk that ends it
-  /// to fade in from.
   private concealmentHead(sampleRate: number): Channels | undefined {
     if (!this.concealment) {
       return undefined
@@ -404,11 +347,6 @@ export class AudioPlayout {
     return channels
   }
 
-  /// The playout's own context is created on first use, after the Watch
-  /// click, so the autoplay policy lets it run. It is replaced when the
-  /// stream's sample rate changes so no chunk is resampled on its own. A given
-  /// context is asked for on every chunk; the playout moves to whichever it
-  /// returns.
   private ensureOutput(sampleRate: number): Output {
     const given = this.givenContext?.(sampleRate)
     const current = given ? this.output?.context === given : this.output?.context.sampleRate === sampleRate
@@ -457,8 +395,6 @@ export class AudioPlayout {
   }
 }
 
-/// A sound started at `currentTime + x` is heard `outputLatency` later, so
-/// the latency comes off the start time for the sound to be heard at `atMs`.
 function contextTimeFor(context: AudioContext, atMs: number, nowMs: number): number {
   return context.currentTime + (atMs - nowMs) / MILLIS_PER_SECOND - (context.outputLatency || 0)
 }

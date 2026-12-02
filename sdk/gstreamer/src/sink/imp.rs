@@ -424,8 +424,6 @@ mod tests {
 
     use super::*;
 
-    /// Standalone `moqtsink` without a pipeline: supplies its own bus and resets
-    /// to `NULL` on drop, as GStreamer requires before disposal.
     struct TestSink {
         element: gst::Element,
         bus: gst::Bus,
@@ -454,7 +452,6 @@ mod tests {
             sink
         }
 
-        /// Triggers `MoqtSink::start` (`READY -> PAUSED`).
         fn start(&self) -> Result<gst::StateChangeSuccess, gst::StateChangeError> {
             self.element.set_state(gst::State::Paused)
         }

@@ -27,31 +27,20 @@ use tracing_subscriber::{
 
 use crate::scope::SessionScope;
 
-/// How long `wait_log_records` waits for a first record before it returns an
-/// empty list, so the thread that calls it sees its stop flag at exit.
 const WAIT: Duration = Duration::from_millis(500);
-/// The most records one `wait_log_records` returns.
 const MAX_BATCH: usize = 256;
-/// The records the queue holds while the sink thread waits for the GIL: 16
-/// full batches. Records beyond it are dropped and counted, so a Python thread
-/// holding the GIL cannot make the module's logging grow without bound.
 const QUEUE_CAPACITY: usize = 16 * MAX_BATCH;
 
-/// A log or span record, as the JSON of the observability server's
-/// `/api/client-telemetry`, with the token of the session it belongs to.
 struct LogSinkRecord {
     kind: &'static str,
     json: String,
     token: Option<String>,
 }
 
-/// The token of each session scope that has one.
 static SCOPE_TOKENS: LazyLock<Mutex<HashMap<u64, Weak<Mutex<String>>>>> =
     LazyLock::new(Mutex::default);
 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(0);
 
-/// A new scope for a session, whose records then carry `token`'s value at
-/// the time they are emitted.
 pub(crate) fn session_scope(token: Option<&Arc<Mutex<String>>>) -> SessionScope {
     let scope = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
     if let Some(token) = token {
@@ -70,8 +59,6 @@ fn token_of(scope: Option<u64>) -> Option<String> {
 
 type SpawnedTask = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Polls each task `moqt::executor::spawn` starts in the scope it was spawned
-/// in, so the session's tasks keep its token.
 fn carry_scope(future: SpawnedTask) -> SpawnedTask {
     match current_scope() {
         Some(scope) => Box::pin(scoped(scope, future)),
@@ -80,7 +67,6 @@ fn carry_scope(future: SpawnedTask) -> SpawnedTask {
 }
 
 static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkRecord>>> = OnceLock::new();
-/// Records dropped because the queue was full, since the last `wait_log_records`.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Installs the process-wide `tracing` subscriber that queues every event at

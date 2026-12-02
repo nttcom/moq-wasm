@@ -241,7 +241,6 @@ class View implements SourceView {
     })
     this.showState()
     if (options.pauseHiddenVideo ?? true) {
-      // No video until the element shows, so a view the page never places subscribes none.
       this.shown = false
       void this.player.setVideoEnabled(false)
       // A busy page gets several entries in one call, oldest first.
@@ -276,7 +275,6 @@ class View implements SourceView {
       return
     }
     this.shown = shown
-    // The picture shows a stale frame until the video subscribed again delivers one.
     if (shown && this.state.video === 'playing') {
       this.setState({ ...this.state, video: 'waiting' })
     }

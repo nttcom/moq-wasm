@@ -28,33 +28,16 @@ OPUS_SAMPLE_RATE = 48_000
 PCM_LAYOUTS = {1: "mono", 2: "stereo"}
 OPUS_BITRATE = 32_000
 
-# The Object Status of an object that ends its group (draft-ietf-moq-transport-14 §10.2.1.1).
 END_OF_GROUP_STATUS = 3
-# The LOC Video Config property: the codec's extradata, such as an H.264 avcC record
-# (draft-ietf-moq-loc-04 §2.3.2.1).
 VIDEO_CONFIG_ID = 0x0D
-# How many groups `decode_pictures` decodes at once: the objects of groups in flight interleave, and a
-# group still open when this many newer ones opened is taken as complete.
 MAX_OPEN_GROUPS = 4
-# How many complete groups `decode_pictures` remembers, to skip their late objects.
 FINISHED_GROUPS_KEPT = 16
-# How many objects, and how many bytes of their payloads, a group without a Video Config of its own
-# holds while the group before it has not arrived, before `decode_pictures` takes that group as late
-# or lost.
 MAX_HELD_OBJECTS = 5
 MAX_HELD_BYTES = 4 * 1024 * 1024
-# How many objects in a row `decode_pictures` lets the decoder of a group joined at its keyframe
-# refuse before it takes the track as undecodable.
 MAX_REFUSED_OBJECTS = 3
-# The first elements of the codec strings whose payloads may be length-prefixed, which only the Video
-# Config tells how to read (draft-ietf-moq-loc-04 §2.1.3).
 LENGTH_PREFIXED_CODECS = ("avc1", "avc3", "hvc1", "hev1")
-# The 4-byte start code an Annex B payload starts with, and the 3-byte one a track without a Video
-# Config may use instead (draft-ietf-moq-loc-04 §2.1.4).
 START_CODE = b"\x00\x00\x00\x01"
 SHORT_START_CODE = b"\x00\x00\x01"
-# The NAL unit type of a sequence parameter set: H.264's (ITU-T H.264 Table 7-1) and H.265's (ITU-T
-# H.265 Table 7-1).
 H264_SPS = 7
 HEVC_SPS = 33
 
@@ -76,11 +59,7 @@ THREADLESS_DECODERS = ("libdav1d",)
 
 
 def _decoder_name(codec: str) -> str | None:
-    """The PyAV decoder `VideoDecoder` takes for `codec`, a WebCodecs codec string: the first of its
-    `VIDEO_DECODERS` this PyAV build has, or None when it has none of them."""
     family = codec.split(".")[0]
-    # Only the families `VIDEO_DECODERS` lists are looked up, and remembered, so the codec strings
-    # of catalogs, unsupported ones included, do not pile up.
     return _family_decoder_name(family) if family in VIDEO_DECODERS else None
 
 
@@ -116,11 +95,6 @@ class OpusDecoder:
 
 
 class _PcmResampler:
-    """Resamples 16-bit interleaved PCM, mono or stereo at any rate, to `sample_rate` and
-    `num_channels` as one stream, whose layout and rate may change from one call to the next. The
-    resampler holds back a few samples of what it was given; `flush` returns them at the end of the
-    stream, so what came out lasts as long as what went in."""
-
     def __init__(self, sample_rate: int, num_channels: int):
         self._layout = _pcm_layout(num_channels)
         self._rate = sample_rate
@@ -128,16 +102,10 @@ class _PcmResampler:
         # rate gets one of its own.
         self._resampler: av.AudioResampler | None = None
         self._input: tuple[str, int] | None = None
-        # The input's duration and what the resamplers gave of it so far, in output samples: a
-        # resampler may keep, or drop at its end, a few samples of a short input.
         self._samples_in = 0.0
         self._samples_out = 0
 
     def resample(self, pcm: bytes, sample_rate: int, num_channels: int = 1) -> bytes:
-        """What `pcm` makes of the stream so far. Raises ValueError for more than two channels and
-        for a `sample_rate` that is no positive integer, before it changes anything, so the stream
-        goes on with the next call. Empty `pcm` gives nothing and leaves the stream as it was: a
-        resampler refuses a frame of no samples."""
         layout = _pcm_layout(num_channels)
         sample_rate = _pcm_rate(sample_rate)
         if not pcm:
@@ -153,8 +121,6 @@ class _PcmResampler:
         return drained + self._take(self._resampler.resample(frame))
 
     def flush(self) -> bytes:
-        """The rest of the stream: what the resampler holds, then silence up to the input's
-        duration. The next call starts a new stream."""
         pcm = self._drain()
         pcm += bytes(self.held_samples * self._channels * 2)
         self.reset()
@@ -162,11 +128,9 @@ class _PcmResampler:
 
     @property
     def held_samples(self) -> int:
-        """The output samples of the stream so far that the resampler holds back."""
         return max(round(self._samples_in) - self._samples_out, 0)
 
     def reset(self) -> None:
-        """Drops what the resampler holds; the next call starts a new stream."""
         self._resampler = None
         self._input = None
         self._samples_in = 0.0
@@ -192,7 +156,6 @@ class _PcmResampler:
         return self._take(drained, limit=round(self._samples_in) - self._samples_out)
 
     def _take(self, resampled: list[av.AudioFrame], limit: int | None = None) -> bytes:
-        """The frames' samples, or their first `limit` samples."""
         pcm = b""
         for frame in resampled:
             samples = frame.to_ndarray()[:, : frame.samples * self._channels]
@@ -238,7 +201,6 @@ class OpusEncoder:
         self._encoder.open()
         self._resampler = _PcmResampler(OPUS_SAMPLE_RATE, channels)
         self._suppressor = NoiseSuppressor(channels) if noise_suppression else None
-        # The samples of each channel the suppressor holds back: its latency, once it took that many.
         self._suppressor_held = 0
         self._fifo = av.AudioFifo()
         self.frame_samples = self._encoder.frame_size
@@ -258,7 +220,6 @@ class OpusEncoder:
         it."""
         self._write(self._resampler.flush())
         if self._suppressor is not None:
-            # Pushes the input's last samples out of the suppressor.
             self._write(bytes(NoiseSuppressor.LATENCY_SAMPLES * self._channels * 2))
         self._write(bytes(-self._fifo.samples % self.frame_samples * self._channels * 2))
         self._suppressor_held = 0
@@ -274,7 +235,6 @@ class OpusEncoder:
         return held * 1_000_000 / OPUS_SAMPLE_RATE
 
     def _write(self, pcm: bytes) -> None:
-        """Writes 48 kHz PCM of the encoder's channels into the FIFO."""
         if not pcm:
             return
         if self._suppressor is not None:
@@ -311,8 +271,6 @@ class VideoDecoder:
             self._decoder.thread_count = 1
         if config is not None:
             self._decoder.extradata = config
-        # Each packet carries the Location of its object through the decoder to the pictures it
-        # makes, so a packet that makes none, as an invisible VP8 frame, leaves nothing behind.
         self._decoder.copy_opaque = True
         self._next_pts = 0
 
@@ -325,7 +283,6 @@ class VideoDecoder:
             return []
 
     def _decode(self, payload: bytes, location: Location | None) -> list[tuple[av.VideoFrame, Location | None]]:
-        """`decode`, raising the FFmpegError of an object the decoder refuses."""
         packet = av.Packet(payload)
         packet.pts = self._next_pts
         packet.opaque = location
@@ -344,29 +301,14 @@ class VideoDecoder:
 
 
 class _Group:
-    """Decoder state for one video group.
-
-    - Re-initializes the decoder when an object carries a new LOC Video Config.
-    - For groups joined at object 0 (keyframe), raises `FFmpegError` after `MAX_REFUSED_OBJECTS`
-      consecutive decode errors or if the group flushes with zero frames after a refusal.
-    - Without a Video Config, H.264/H.265 payloads are detected as Annex B (3/4-byte start code) or
-      4-byte length-prefixed (rewritten to Annex B once in-band SPS arrives; unconfigured frames
-      before SPS are skipped and trigger `unconfigured`).
-    """
-
     def __init__(self, codec: str, config: bytes | None, from_keyframe: bool, unconfigured: Callable[[], None]):
         self._codec = codec
         self._unconfigured = unconfigured
         family = codec.split(".")[0]
         self._length_prefixed = family in LENGTH_PREFIXED_CODECS
         self._hevc = family in ("hvc1", "hev1")
-        # Whether a length-prefixed object of the group carried an SPS, which a group without a
-        # Video Config needs before its length-prefixed objects decode.
         self._in_band_parameter_sets = False
-        # Whether the group's objects are Annex B, as its first one readable either way was; None
-        # before it.
         self._framed_annex_b: bool | None = None
-        # The Video Config the group decodes with now.
         self.config = config
         self._decoder = VideoDecoder(codec, config)
         self._from_keyframe = from_keyframe
@@ -377,7 +319,6 @@ class _Group:
     def decode(
         self, payload: bytes, location: Location, config: bytes | None
     ) -> list[tuple[av.VideoFrame, Location | None]]:
-        """The pictures the object completes; `config` is the Video Config the object carries."""
         held_back = []
         if config is not None and config != self.config:
             held_back = self._decoder.flush()
@@ -387,8 +328,6 @@ class _Group:
         if self.config is None and self._length_prefixed:
             annex_b = self._annex_b(payload)
             if annex_b is None:
-                # Without the parameter sets, as after a subscriber joined past the only object
-                # carrying the Video Config.
                 if self._from_keyframe:
                     self._unconfigured()
                 return held_back
@@ -406,11 +345,6 @@ class _Group:
         return held_back + pictures
 
     def _annex_b(self, payload: bytes) -> bytes | None:
-        """`payload`, of a group without a Video Config, in Annex B, or None when it cannot be read
-        without one. A payload starting with a start code whose 4-byte length prefixes also cover
-        it exactly, as a 3-byte one followed by the first bytes of a length of 256 to 511 bytes
-        does, is read as the group's earlier objects were (draft-ietf-moq-loc-04 §2.1.3–2.1.4); in
-        the group's first object, a 4-byte start code is Annex B and a 3-byte one a length."""
         units = _length_prefixed_units(payload)
         annex_b = payload.startswith((SHORT_START_CODE, START_CODE))
         if annex_b and units is not None:
@@ -439,10 +373,6 @@ class _Group:
 
 @dataclass(frozen=True)
 class _PassedConfig:
-    """The Video Config a group passes on to the group after it, and the group whose own one it is:
-    the group itself for one it carried, -1 for none or the initial one `decode_pictures` was
-    given."""
-
     config: bytes | None
     supplier: int
 
@@ -485,19 +415,13 @@ def decode_pictures(
 
 
 class _DecodedPictures(Following[DecodedPicture]):
-    """What `decode_pictures` returns: the pictures of each object, decoded whole in a thread, the
-    object in flight kept across a cancelled read."""
-
-    # Its reads await `objects`, which are the caller's.
     _interrupts = False
 
     def __init__(self, objects: AsyncIterable[Object], codec: str, interval: float, config: bytes | None):
         super().__init__("the pictures")
-        # None once closed: the decoders and the pictures they hold are freed.
         self._decoder: _PictureDecoder | None = _PictureDecoder(codec, interval, config)
         self._objects = aiter(objects)
         self._objects_ended = False
-        # The decoding of the latest object in a thread, or of the end of the objects.
         self._decoding: asyncio.Future[list[DecodedPicture]] | None = None
         self._pictures: deque[DecodedPicture] = deque()
 
@@ -505,8 +429,6 @@ class _DecodedPictures(Following[DecodedPicture]):
         while not self._pictures:
             decoding = self._decoding
             if decoding is None:
-                # Closed while an object that gave no picture was decoded, the objects are not read
-                # again.
                 if self._objects_ended or self._closing.started:
                     raise StopAsyncIteration
                 try:
@@ -519,7 +441,6 @@ class _DecodedPictures(Following[DecodedPicture]):
                     raise StopAsyncIteration
                 step = decoder.finish if video_object is None else functools.partial(decoder.take, video_object)
                 decoding = self._decoding = in_thread(step)
-                # Its failure goes to the read, and to nobody once the decoding was dropped.
                 decoding.add_done_callback(retrieve)
                 # The read may wait on the next object once this one gave no picture: it holds no
                 # decoder meanwhile, so closing the decoding frees it.
@@ -532,9 +453,6 @@ class _DecodedPictures(Following[DecodedPicture]):
         return self._pictures.popleft()
 
     async def _release(self) -> None:
-        # A read in flight, waiting on the caller's objects or on a decoding in a worker, is not
-        # waited for: it finds the decoding closed and drops what it read. The decoding in the
-        # worker is waited for: until the loop has taken its pictures, they outlive the close.
         decoding = self._decoding
         self._decoder = None
         self._decoding = None
@@ -544,37 +462,20 @@ class _DecodedPictures(Following[DecodedPicture]):
 
 
 class _PictureDecoder:
-    """The decoding state of `decode_pictures`, as its docstring describes it. Its steps are
-    synchronous, so each runs whole in a worker thread, and the state is never left halfway through
-    an object."""
-
     def __init__(self, codec: str, interval: float, initial_config: bytes | None):
-        # Raises ValueError for an unknown codec.
         VideoDecoder(codec)
         self._codec = codec
         self._interval = interval
         self._initial_config = initial_config
         self._next_picture_at = 0.0
-        # In the order the groups opened: each group's decoding, or the objects it holds while the
-        # group before it has not arrived.
         self._groups: dict[int, _Group | list[Object]] = {}
         self._finished: deque[int] = deque(maxlen=FINISHED_GROUPS_KEPT)
-        # The Video Config each of the latest groups passes on to the group after it, None for one
-        # without: the newest it carried, or else the one it inherits, even once the group can no
-        # longer decode its objects again with that one; beside it, the group whose own one it is,
-        # -1 for none or the initial one.
-        # An inherited one changes with its supplier's, and becomes the one of a group between the
-        # two that arrives late, as the groups after a lost group do.
         self._configs: dict[int, _PassedConfig] = {}
-        # The groups that took the Video Config of the group before them while that one was open,
-        # which may change it yet: the objects each decoded since, to decode them again with a
-        # changed one.
         self._provisional: dict[int, list[Object]] = {}
         self._carries_configs = False
         self._warned_unconfigured = False
 
     def take(self, video_object: Object) -> list[DecodedPicture]:
-        """The pictures `video_object` completes."""
         groups = self._groups
         group_id = video_object.group_id
         if video_object.status is not None:
@@ -588,7 +489,6 @@ class _PictureDecoder:
             return self._decode(group, video_object)
         pictures = []
         if group is None:
-            # The groups holding their objects before this one take the groups before them as late.
             holding = sorted(held_id for held_id, held in groups.items() if isinstance(held, list) and held_id < group_id)
             for held_id in holding:
                 pictures.extend(self._release(held_id))
@@ -609,15 +509,12 @@ class _PictureDecoder:
         return pictures
 
     def finish(self) -> list[DecodedPicture]:
-        """The pictures the groups still open hold back, at the end of the objects."""
         pictures = []
         while self._groups:
             pictures.extend(self._finish(min(self._groups)))
         return pictures
 
     def _unconfigured(self) -> None:
-        """Warns, once, that length-prefixed objects are skipped for want of their parameter
-        sets."""
         if not self._warned_unconfigured:
             self._warned_unconfigured = True
             logger.warning(
@@ -643,14 +540,10 @@ class _PictureDecoder:
             del self._configs[min(self._configs)]
 
     def _supplier(self, group_id: int) -> int:
-        """The group whose own Video Config `group_id` passes on; itself for one it does not
-        remember."""
         passed = self._configs.get(group_id)
         return group_id if passed is None else passed.supplier
 
     def _inherited(self, group_id: int) -> _PassedConfig:
-        """The Video Config of the newest group before `group_id` that had one, with the group whose
-        own one it is, or else the initial one, of no group."""
         configs = self._configs
         earlier = [earlier_id for earlier_id, passed in configs.items() if earlier_id < group_id and passed.config is not None]
         return configs[max(earlier)] if earlier else _PassedConfig(self._initial_config, -1)
@@ -660,8 +553,6 @@ class _PictureDecoder:
         location = Location(group_id, video_object.object_id)
         config = _video_config(video_object.extension_headers)
         previous = group.config
-        # A group carrying its first Video Config of its own supplies the groups after it from now
-        # on, even with the one it inherited: a late group before it no longer reaches them.
         supplied = config is not None and self._supplier(group_id) != group_id
         pictures = group.decode(video_object.payload, location, config)
         if config is not None or self._supplier(group_id) == group_id:
@@ -669,8 +560,6 @@ class _PictureDecoder:
         kept = self._provisional.get(group_id)
         if kept is not None:
             kept.append(video_object)
-            # A Video Config of its own, or more decoded than a group holds while it waits, makes
-            # the group's final.
             if config is not None or len(kept) > MAX_HELD_OBJECTS or _payload_bytes(kept) > MAX_HELD_BYTES:
                 del self._provisional[group_id]
         decoded = self._sampled(pictures)
@@ -679,13 +568,6 @@ class _PictureDecoder:
         return decoded
 
     def _reconfigure(self, group_id: int, config: bytes | None) -> list[DecodedPicture]:
-        """Passes `config`, the new Video Config `group_id` passes on, or the one it now supplies
-        itself, to the groups after it that inherit theirs from no later group than it does, across
-        the groups that have not arrived: those are the groups until the next one with a Video
-        Config of its own. A group whose Video Config is provisional decodes what it decoded with
-        the old one again, with `config`, and gives its pictures again; one that decoded too much to
-        do so keeps decoding with the old one, but passes `config` on, so the groups after it decode
-        with it."""
         passing = self._supplier(group_id)
         pictures = []
         for later_id, passed in sorted(self._configs.items()):
@@ -704,10 +586,6 @@ class _PictureDecoder:
         return self._sampled(pictures)
 
     def _start(self, group_id: int, held: list[Object]) -> list[DecodedPicture]:
-        """Decodes the group, from its first held object, with the Video Config that object
-        carries, or else the one it inherits, then passes the Video Config it passes on to the
-        groups after it, which may have started before this one arrived, or starts the group after
-        it if that one held its objects."""
         passed = _PassedConfig(_video_config(held[0].extension_headers), group_id)
         own = passed.config is not None
         if not own:
@@ -724,12 +602,10 @@ class _PictureDecoder:
         return decoded + self._release(group_id + 1)
 
     def _release(self, group_id: int) -> list[DecodedPicture]:
-        """Starts the group if it holds its objects, with the Video Config it inherits."""
         held = self._groups.get(group_id)
         return self._start(group_id, held) if isinstance(held, list) else []
 
     def _finish(self, group_id: int) -> list[DecodedPicture]:
-        """Flushes the group, then starts the group after it if that one held its objects."""
         decoded = self._release(group_id)
         self._finished.append(group_id)
         self._provisional.pop(group_id, None)
@@ -775,7 +651,6 @@ class FollowedPictures(Following[DecodedPicture]):
         config: bytes | None,
     ):
         super().__init__(f"the pictures of {name}")
-        # Raises ValueError for an unknown codec before subscribing.
         VideoDecoder(codec)
         self._codec = codec
         self._interval = interval
@@ -783,8 +658,6 @@ class FollowedPictures(Following[DecodedPicture]):
         self._subscriptions = remote._subscriptions(
             name, namespace, on_subscribed, True, None, DEFAULT_DELIVERY_TIMEOUT_SECONDS, True
         )
-        # The decoding of the current subscription, and the Largest Location its SUBSCRIBE_OK
-        # reported.
         self._pictures: Following[DecodedPicture] | None = None
         self._largest: Location | None = None
 
@@ -799,7 +672,6 @@ class FollowedPictures(Following[DecodedPicture]):
             if self._pictures is None:
                 objects = cast(_Objects, await anext(self._subscriptions))
                 if self._closing.started:
-                    # Closed by the `on_subscribed` callback.
                     raise StopAsyncIteration
                 self._largest = objects._subscription.largest
                 self._pictures = decode_pictures(
@@ -817,16 +689,11 @@ class FollowedPictures(Following[DecodedPicture]):
         try:
             await self._subscriptions.aclose()
         finally:
-            # The Video Config learned stays for `config`.
             if pictures is not None:
                 await pictures.aclose()
 
 
 class _NotedObjects:
-    """The objects of one subscription, noting the Video Config of the newest one carrying one as
-    the one the next subscription starts with. Its groups may start at 0 again, so its locations
-    are not compared with an earlier one's."""
-
     def __init__(self, objects: Following[Object], pictures: FollowedPictures):
         self._objects = objects
         self._pictures = pictures
@@ -845,8 +712,6 @@ class _NotedObjects:
 
 
 def _length_prefixed_units(payload: bytes) -> list[bytes] | None:
-    """The NAL units of `payload`, each after a 4-byte length, or None when such lengths do not
-    cover it exactly."""
     units = []
     offset = 0
     while offset < len(payload):
@@ -896,9 +761,6 @@ H264_LEVELS = [
 
 
 def _h264_level(width: int, height: int, framerate: int, bitrate: int | None) -> int:
-    """Returns the lowest level whose limits take this size, framerate and bitrate (A.3.1):
-    macroblocks per frame <= MaxFS, each side <= sqrt(8 MaxFS), macroblocks per second <= MaxMBPS,
-    bitrate <= MaxBR. Returns the highest level when none does."""
     mb_width, mb_height = -(-width // 16), -(-height // 16)
     frame_size = mb_width * mb_height
     for level, max_mbps, max_fs, max_br in H264_LEVELS:
@@ -908,7 +770,6 @@ def _h264_level(width: int, height: int, framerate: int, bitrate: int | None) ->
     return H264_LEVELS[-1][0]
 
 
-# VideoEncoder.encode's color formats -> (PyAV pixel format, bytes per pixel).
 COLOR_FORMATS = {"RGB": ("rgb24", 3), "RGBA": ("rgba", 4), "BGR": ("bgr24", 3), "BGRA": ("bgra", 4)}
 
 

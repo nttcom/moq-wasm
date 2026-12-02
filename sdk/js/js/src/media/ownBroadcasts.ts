@@ -1,7 +1,5 @@
 import type { MoqSession } from '../core/session'
 
-/// Kept after the broadcast closes, since the session's watch may hear of the
-/// namespace only after that.
 const announced = new WeakMap<MoqSession, Set<string>>()
 
 export function noteOwnBroadcast(session: MoqSession, namespace: string[]): void {

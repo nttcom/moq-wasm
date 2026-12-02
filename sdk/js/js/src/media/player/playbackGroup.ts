@@ -4,7 +4,6 @@ import { callPage } from '../internal/callPage'
 import { ReviewClock } from './reviewClock'
 
 const MICROS_PER_SECOND = 1_000_000
-/// How often the group checks which players' ranges cover its position.
 const PLACE_INTERVAL_MS = 250
 
 /// What a callback throws is reported with `reportError`, as an exception of
@@ -26,9 +25,6 @@ export type PlaybackGroupState = {
   ended: boolean
 }
 
-/// `placement` is where the group has put the player: live at its own live
-/// edge, playing from the group's position, or holding because the position
-/// lies outside its range; undefined until the group places it.
 type Entry = { member: GroupMember; placement: 'live' | 'aligned' | 'held' | undefined }
 
 /// Plays several `LivePlayer`s at one position, on one clock and one
@@ -175,11 +171,6 @@ export class PlaybackGroup {
     }
   }
 
-  /// An aligned player is held once its range is gone or the position has
-  /// passed the end of its VOD range. It plays on while the position lies just
-  /// before the start of its range, since the sound's drift can move the
-  /// position back. Going live resumes a player, so it takes the group's pause
-  /// again.
   private place(entry: Entry): void {
     const { member, placement } = entry
     if (!this.reviewing) {
@@ -218,8 +209,6 @@ export class PlaybackGroup {
     }
   }
 
-  /// The position moves on with nobody calling, so it is checked against the
-  /// players' ranges for as long as the group reviews.
   private watch(): void {
     if (this.timer !== undefined || !this.reviewing || this.members.size === 0) {
       return

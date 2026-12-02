@@ -22,14 +22,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 TARGET = REPO_ROOT / "target" / "debug"
 APPS_FILE = "services/vts/apps.example.json"
 RELAY_APP_ID = "11111111-2222-3333-4444-555555555555"
-# The VTS verifies every `temp-` app with this secret, the one the temporary-apps service signs with.
 TEMPORARY_APP_SECRET = "python-binding-temporary-app-secret"
 READY_TIMEOUT_SECONDS = 120
 CLOSE_TIMEOUT_SECONDS = 5
 
 
-# The relay binds on every address: QUIC and WebTransport on UDP `RELAY_PORT`, WebSocket on TCP
-# `RELAY_PORT`, and relay-to-relay QUIC on UDP `RELAY_PORT + 1`.
 RELAY_SOCKETS = ((socket.SOCK_DGRAM, 0), (socket.SOCK_STREAM, 0), (socket.SOCK_DGRAM, 1))
 
 
@@ -78,7 +75,6 @@ def stop(process: subprocess.Popen) -> None:
 
 
 def signed_token(app_id: str, secret: str, ttl: str = "1h") -> str:
-    """A token of `app_id` that may publish and subscribe anywhere under it."""
     return subprocess.run(
         [TARGET / "auth-token", "--app-id", app_id, "--publish", "", "--subscribe", "", "--ttl", ttl],
         cwd=REPO_ROOT,
@@ -106,7 +102,6 @@ def pytest_asyncio_loop_factories(config, item):
 
 @pytest.fixture
 async def virtual_clock(monkeypatch) -> VirtualTimeLoop:
-    """The test's event loop; the token keeper reads its clock too."""
     loop = asyncio.get_running_loop()
     assert isinstance(loop, VirtualTimeLoop)
     monkeypatch.setattr(_token, "unix_time", loop.unix_time)
@@ -115,13 +110,11 @@ async def virtual_clock(monkeypatch) -> VirtualTimeLoop:
 
 @pytest.fixture
 def no_resubscribe_delay(monkeypatch):
-    """`follow` subscribes again at once, for the tests on fake native sessions."""
     monkeypatch.setattr(_remote_broadcast, "RESUBSCRIBE_DELAY_SECONDS", 0.0)
 
 
 @pytest.fixture
 def temporary_app_token(relay_auth):
-    """Signs a token of the `temp-` app it is given, which the VTS accepts, valid for `ttl`."""
     return lambda app_id, ttl="1h": signed_token(app_id, TEMPORARY_APP_SECRET, ttl)
 
 
@@ -140,7 +133,6 @@ class Relay:
 
 @pytest.fixture(scope="session")
 def relay_auth(tmp_path_factory):
-    """A VTS built from this workspace and the relay token it accepts."""
     logs = tmp_path_factory.mktemp("relay")
     vts_port = free_port(socket.SOCK_STREAM)
     vts = subprocess.Popen(
@@ -169,7 +161,6 @@ def relay_auth(tmp_path_factory):
 
 
 def launch_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None, port: int) -> subprocess.Popen | None:
-    """None when another process bound `port` before the relay did."""
     log = auth.logs / f"{relay_id}-{port}-{time.monotonic_ns()}.log"
     process = subprocess.Popen(
         [TARGET / "relay"],
@@ -180,7 +171,6 @@ def launch_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None, por
             "RELAY_ID": relay_id,
             "RELAY_PORT": str(port),
             "RELAY_ADVERTISE_HOST": "127.0.0.1",
-            # Every relay serves this certificate, so each trusts it to dial another.
             "RELAY_INNER_CA_FILE": str(REPO_ROOT / "services" / "relay" / "keys" / "cert.pem"),
             "RELAY_PUBLIC_HOST": f"127.0.0.1:{port}",
             "OTEL_SDK_DISABLED": "true",
@@ -207,8 +197,6 @@ def launch_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None, por
 
 @contextmanager
 def started_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None = None, port: int | None = None):
-    """`port` restarts a relay on the port a stopped one had. Without it, the relay starts again on a
-    fresh port when another test worker takes its port before it binds."""
     while (process := launch_relay(auth, relay_id, env, chosen := port or free_relay_port())) is None:
         if port:
             raise RuntimeError(f"{relay_id} cannot bind port {port}: another process holds it")
@@ -220,8 +208,6 @@ def started_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None = N
 
 @pytest.fixture
 async def closes_sessions(monkeypatch):
-    """Closes the native sessions a test left open. One left open on a session-scoped relay makes
-    its drain outlast `stop()`."""
     opened = []
     connect = _native.connect
 
@@ -233,13 +219,11 @@ async def closes_sessions(monkeypatch):
     monkeypatch.setattr(_native, "connect", connect_and_keep)
     yield
     for session in opened:
-        # A session that ended or cannot reach the relay leaves nothing on it.
         with suppress(Exception):
             await asyncio.wait_for(session.close(), CLOSE_TIMEOUT_SECONDS)
 
 
 def running(relay: Relay) -> str:
-    """A relay killed by another process would otherwise make each test wait out its connect deadline."""
     if relay.process.poll() is not None:
         pytest.fail(f"the shared relay at {relay.url} exited with code {relay.process.returncode} mid-session")
     return relay.url
@@ -281,7 +265,6 @@ def started_redis(logs: Path):
 
 @pytest.fixture
 def relays_sharing_redis(relay_auth, closes_sessions):
-    """Relay A and relay B registered in one Redis, so draining A sends its clients a GOAWAY naming B."""
     with started_redis(relay_auth.logs) as redis_url:
         env = {"REDIS_URL": redis_url}
         with started_relay(relay_auth, "relay-b", env) as relay_b:
@@ -291,7 +274,6 @@ def relays_sharing_redis(relay_auth, closes_sessions):
 
 @pytest.fixture(scope="session")
 def shared_draft18_relay(relay_auth) -> Relay:
-    """A relay that accepts draft-18 only."""
     with started_relay(relay_auth, "relay-draft18", {"RELAY_MOQT_VERSIONS": "draft-18"}) as relay:
         yield relay
 

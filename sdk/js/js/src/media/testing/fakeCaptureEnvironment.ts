@@ -4,8 +4,6 @@ const FAKED_GLOBALS = ['MediaStream', 'MediaStreamTrack', 'Worker', 'navigator',
 
 type Kind = 'video' | 'audio'
 
-/// A camera's or a microphone's track, or a shared screen's with a
-/// `displaySurface` in `settings`.
 export class FakeTrack {
   stopped = false
 
@@ -70,7 +68,6 @@ type WorkerMessage = {
   wanted?: boolean
 }
 
-/// The `readable` of the fake `MediaStreamTrackProcessor`, which names its track.
 type FakeReadable = { track: FakeTrack }
 
 class FakeWorker {
@@ -102,8 +99,6 @@ class FakeMediaSource {
   }
 }
 
-/// `declaring` is what `declareTracks` resolves with; `declareCalled`
-/// resolves once it was called.
 class FakeMediaBroadcast {
   readonly sources: FakeMediaSource[] = []
   declaring: Promise<void> = Promise.resolve()
@@ -129,7 +124,6 @@ class FakeMediaBroadcast {
     return this.declaring
   }
 
-  /// The callback the last `addSource` was given.
   onDemandChange: (trackName: string, wanted: boolean) => void = () => {}
   readonly addedSources: unknown[][] = []
 
@@ -142,8 +136,6 @@ class FakeMediaBroadcast {
   }
 }
 
-/// `capturedTracks` lists the tracks `getUserMedia` captured; `workers` every
-/// encoder worker started. Tracks are read with a `MediaStreamTrackProcessor`.
 export class FakeCaptureEnvironment {
   readonly workers: FakeWorker[] = []
   readonly capturedTracks: FakeTrack[] = []

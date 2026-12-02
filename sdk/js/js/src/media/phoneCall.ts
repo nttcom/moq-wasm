@@ -5,8 +5,6 @@ import { callPage } from './internal/callPage'
 import { type LocalBroadcast, type TrackInput, createBroadcast } from './localBroadcast'
 import { RemoteBroadcast } from './remoteBroadcast'
 
-/// The page's `control` track: one JSON object per command, each a group of
-/// its own.
 const CONTROL_TRACK_NAME = 'control'
 const MICROPHONE_SOURCE_NAME = 'microphone'
 const DTMF_DIGITS = /^[0-9*#A-D]+$/

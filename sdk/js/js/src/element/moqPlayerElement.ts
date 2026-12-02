@@ -7,7 +7,6 @@ import type { Packaging } from '../media/player/trackContext'
 
 const TARGET = 'moq-wasm::element::moq_player'
 
-/// What the element plays; `source` is the `session` property or the `src` URL.
 type Target = {
   source: MoqSession | string
   namespace: string[]
@@ -15,8 +14,6 @@ type Target = {
   tracks: LiveTracks | undefined
 }
 
-/// `ownedSession` is the session the element opened from `src`, which it closes;
-/// `sessionEnded` records that it ended, so the next restart opens a new one.
 type Watch = {
   target: Target
   player: LivePlayer
@@ -99,8 +96,6 @@ export class MoqPlayerElement extends HTMLElement {
     }
   }
 
-  /// Changes made while it starts are applied once it settles, reading the
-  /// attributes and properties as they are then.
   private queueRestart(): void {
     if (this.restartQueued) {
       return

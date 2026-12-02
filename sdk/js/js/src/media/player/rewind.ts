@@ -11,31 +11,12 @@ export type GroupMark = {
 
 type ObservedMark = GroupMark & { observedAtMicros: number }
 
-/// Group ids are seeded from a wall clock by the ingest-gateway bridge and groups
-/// last as long as the encoder's GOP, so seconds are resolved from capture
-/// timestamps instead of from group arithmetic. The capture timestamps come
-/// from the groups observed while playing live and from the groups a followed
-/// media timeline lists. The relay evicts objects by the time it received them, so an
-/// observed group is kept for as long as the relay caches it after the viewer
-/// first observed it.
 export class GroupTimeline {
   private marks: ObservedMark[] = []
-  /// The newest media timeline object lists every group the publisher still
-  /// keeps (draft-ietf-moq-msf-02 §7.3). The join group and the groups from
-  /// before the viewer joined are seek targets too: the relay forwards a FETCH
-  /// for what it has not cached to the publisher.
   private listed: GroupMark[] = []
-  /// Groups a FETCH found evicted or missing; the media timeline can list them
-  /// for a while longer.
   private readonly forgotten = new Set<bigint>()
-  /// A SUBSCRIBE lands in the middle of the group the publisher is writing, and
-  /// the relay starts caching a track only once it has a subscriber, so this
-  /// group holds no keyframe for a FETCH replay to start from.
   private joinGroupId: bigint | undefined
   private readonly arrivalLag = new ArrivalLag()
-  /// False for a track that is not live (draft-ietf-moq-msf-02 §5.2.8): no
-  /// group will be added to it, so its newest group is closed too. `reset()`
-  /// leaves it unchanged.
   live = true
 
   constructor(private readonly retentionMicros: number) {}
@@ -83,9 +64,6 @@ export class GroupTimeline {
     return this.cached().at(-1)
   }
 
-  /// The newest group the publisher has finished writing. The live edge group
-  /// is still open, and a FETCH that reaches into it does not end until the
-  /// publisher closes that group.
   get newestClosed(): GroupMark | undefined {
     return this.cached().at(this.live ? -2 : -1)
   }
@@ -103,10 +81,6 @@ export class GroupTimeline {
     return (latest.captureMicros - oldest.captureMicros) / MICROS_PER_SECOND
   }
 
-  /// Resolves the newest closed group that starts at or before `captureMicros`,
-  /// or the oldest closed one when the position lies before all of them. The
-  /// live edge group is excluded: a FETCH for it does not end until the
-  /// publisher closes it.
   resolveSeekTarget(captureMicros: number): GroupMark | undefined {
     const latest = this.latest
     if (!latest) {

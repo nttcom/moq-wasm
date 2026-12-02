@@ -22,10 +22,6 @@ import { TrackSubscriptions } from './trackSubscriptions'
 const FIRST_GROUP = 100
 const LAST_GROUP = 109
 
-/// Records each window it is given to play and each position it is asked to
-/// seek to; `ended` resolves with the `throughMicros` of `reachedEnd`; `calls`
-/// counts `windowsEnded` calls. A paused host holds each window it is given,
-/// as a paused player does.
 function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
   const played: bigint[] = []
   const windows: ReviewWindow[] = []
@@ -61,8 +57,6 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
   return { host, played, windows, seeks, ended, calls }
 }
 
-/// One object per group at the group's start, on `video` and `audio`; the
-/// groups `withoutVideo` and `withoutAudio` list have none on that track.
 function vodObjects(withoutVideo: number[] = [], withoutAudio: number[] = []) {
   const objects = (without: number[]) => {
     const kept = []
@@ -76,7 +70,6 @@ function vodObjects(withoutVideo: number[] = [], withoutAudio: number[] = []) {
   return { video: objects(withoutVideo), audio: objects(withoutAudio) }
 }
 
-/// A live timeline has no `tracks` applied.
 function vodTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
   const timeline = followingVideoTimeline()
   if (tracks.length > 0) {
@@ -100,7 +93,6 @@ function groupStore(): ReviewGroupStore<ReviewWindowResult> {
   return new ReviewGroupStore(reviewWindowBytes)
 }
 
-/// A review of the group `groupId` that the position reached moving away from the live edge.
 function reviewOf(
   groupId: number,
   session: FakeSession,

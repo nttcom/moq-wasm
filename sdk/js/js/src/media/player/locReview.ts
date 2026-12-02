@@ -10,7 +10,6 @@ const REVIEW_HANDOVER_MICROS = 500_000
 
 type LocReviewCallbacks = {
   onFrameShown(captureMicros: number, playhead: Playhead | undefined): void
-  /// The capture time of the sound playing now, while a window without video plays.
   onSoundPlayed(captureMicros: number): void
   onLog(level: LogLevel, message: string): void
 }
@@ -37,13 +36,6 @@ export class LocReview {
     this.frameIds.clear()
   }
 
-  /// The window's audio is decoded up front. Frames are decoded a little ahead
-  /// of their presentation, not the whole window at once: decoded frames hold
-  /// GPU memory until they are shown. The function returns shortly before the
-  /// last frame is due so the next window is decoded in time to follow on; a
-  /// window without video returns shortly before its last sound is due instead,
-  /// reporting the position of its sound while it waits. `config` may be
-  /// undefined only for a window without video.
   async play(
     frames: ReviewFrame[],
     audio: ReviewFrame[],
@@ -54,7 +46,6 @@ export class LocReview {
   ): Promise<boolean> {
     const decodesVideo = frames.length > 0 && config !== undefined
     if (!decodesVideo) {
-      // No frame at the position will be shown to release a held clock.
       this.playout.releaseClock()
     }
     if (audioConfig) {

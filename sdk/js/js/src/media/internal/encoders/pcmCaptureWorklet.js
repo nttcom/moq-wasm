@@ -5,8 +5,6 @@
 /// which `CaptureTimestamps` relies on to match an encoder output to its input.
 const BATCH_SECONDS = 0.01
 
-/// Posts its input as planar 10 ms batches on the port the page sends it,
-/// stamped with the context time of their first frame.
 class PcmCapture extends AudioWorkletProcessor {
   constructor() {
     super()

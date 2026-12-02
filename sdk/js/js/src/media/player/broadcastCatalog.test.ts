@@ -20,8 +20,6 @@ function recordingListener(): { listener: BroadcastCatalogListener; heard: Heard
   }
 }
 
-/// Lets the reader of a subscription take what was delivered.
-
 test('every listener reads the catalog of one SUBSCRIBE, a late one at once', async () => {
   // Arrange
   const fake = new FakeTextTrackSession()

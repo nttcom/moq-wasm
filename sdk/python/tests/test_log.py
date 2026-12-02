@@ -16,7 +16,6 @@ WAIT_SECONDS = 5
 
 
 def wait_until(find):
-    """What `find` returns once it is not None, polled from the test's thread."""
     deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
         found = find()
@@ -27,8 +26,6 @@ def wait_until(find):
 
 
 class Collected:
-    """The records a callback was handed, from the sink's thread."""
-
     def __init__(self):
         self._records: list[dict] = []
         self._lock = threading.Lock()
@@ -50,8 +47,6 @@ SPANS = Collected()
 
 
 class FakeObservability(ThreadingHTTPServer):
-    """Keeps each report posted to `/api/client-telemetry`."""
-
     def __init__(self):
         super().__init__(("127.0.0.1", 0), ReportHandler)
         self.reports: list[dict] = []
@@ -78,7 +73,6 @@ OBSERVABILITY = FakeObservability()
 
 @pytest.fixture(scope="module", autouse=True)
 def log_sink():
-    """The sink is process-wide and set once, so every test here shares it."""
     threading.Thread(target=OBSERVABILITY.serve_forever, daemon=True).start()
     _telemetry.FLUSH_INTERVAL_SECONDS = 0.2
     moq_wasm.init(
@@ -180,7 +174,6 @@ async def test_the_records_of_a_session_with_a_token_go_to_telemetry_under_it(re
 
 
 def log_record(target: str, message: str) -> tuple[str, str, None]:
-    """A native log record as `_native.wait_log_records` returns it."""
     record = {"timeMs": 0, "level": "warn", "target": target, "message": message, "fields": {}}
     return ("log", json.dumps(record), None)
 

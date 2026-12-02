@@ -107,7 +107,6 @@ def picture(value: int) -> bytes:
     return bytes([value]) * (SIZE[0] * SIZE[1] * 3)
 
 
-# The Object Status of an object that ends its group (draft-ietf-moq-transport-14 §10.2.1.1).
 END_OF_GROUP = 3
 
 
@@ -122,16 +121,12 @@ def video_object(group_id: int, object_id: int, payload: bytes, *, status: int |
 
 
 async def start_alone(processor: BaseInputTransport | BaseOutputTransport) -> None:
-    """Sets `processor` up and starts it as a pipeline does, with no pipeline around it to stop
-    it."""
     setup = FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(), pipeline_worker=SimpleNamespace())
     await processor.setup(setup)
     await processor.start(StartFrame())
 
 
 class FrameRecorder(FrameProcessor):
-    """Records the frames a processor driven alone pushes to it."""
-
     def __init__(self):
         super().__init__()
         self.frames: list[Frame] = []
@@ -141,8 +136,6 @@ class FrameRecorder(FrameProcessor):
 
 
 def link_recorders(processor: FrameProcessor) -> tuple[FrameRecorder, FrameRecorder]:
-    """Links recorders before and after `processor`, for the frames it pushes upstream and
-    downstream."""
     upstream, downstream = FrameRecorder(), FrameRecorder()
     upstream.link(processor)
     processor.link(downstream)
@@ -189,15 +182,11 @@ AUDIO_CATALOG = catalog_payload({"name": "audio", "role": "audio", "packaging": 
 
 
 class KeptMedia:
-    """Weak references to every Opus decoder a participant receiver made and every picture it
-    decoded, to count those still kept."""
-
     def __init__(self):
         self.decoders: list[weakref.ref] = []
         self.pictures: list[weakref.ref] = []
 
     def alive(self) -> tuple[int, int]:
-        """The Opus decoders and the decoded pictures still kept."""
         gc.collect()
         return (
             sum(decoder() is not None for decoder in self.decoders),
@@ -374,17 +363,14 @@ async def test_decoded_pictures_carry_the_location_of_their_object_and_are_thinn
     assert every[0].picture.width == SIZE[0]
 
 
-# The LOC Video Config property (draft-ietf-moq-loc-04 §2.3.2.1).
 VIDEO_CONFIG_ID = 0x0D
 
 
 def nal_units(annex_b: bytes) -> list[bytes]:
-    """The NAL units of an H.264 access unit in Annex B."""
     return [unit.rstrip(b"\x00") for unit in annex_b.split(b"\x00\x00\x01") if unit.rstrip(b"\x00")]
 
 
 def length_prefixed(annex_b: bytes) -> tuple[bytes, bytes, bytes]:
-    """An H.264 access unit's SPS, PPS and its other NAL units, each after a 4-byte length."""
     units = nal_units(annex_b)
     sps = next((unit for unit in units if unit[0] & 0x1F == 7), b"")
     pps = next((unit for unit in units if unit[0] & 0x1F == 8), b"")
@@ -393,12 +379,10 @@ def length_prefixed(annex_b: bytes) -> tuple[bytes, bytes, bytes]:
 
 
 def avc_decoder_configuration(sps: bytes, pps: bytes) -> bytes:
-    """The avcC record of one SPS and one PPS, with 4-byte lengths (ISO/IEC 14496-15 §5.3.3.1)."""
     return bytes([1, *sps[1:4], 0xFF, 0xE1]) + len(sps).to_bytes(2, "big") + sps + b"\x01" + len(pps).to_bytes(2, "big") + pps
 
 
 def b_frame_groups(groups: int, pictures_per_group: int) -> list[list[tuple[bytes, int]]]:
-    """H.264 groups with B-frames, each object as (payload, the value of the picture it carries)."""
     encoder = av.CodecContext.create("libx264", "w")
     encoder.width, encoder.height, encoder.pix_fmt = *SIZE, "yuv420p"
     encoder.time_base = Fraction(1, 30)
@@ -495,10 +479,6 @@ async def test_an_av1_track_decodes_in_software():
     assert {(d.picture.width, d.picture.height) for d in decoded} == {SIZE}
 
 
-# Decodes the first objects of a low-delay 720p AV1 group, as a live track sends them, and drops the
-# decoder, again and again, as `decode_pictures` closed mid-group does. A step, the encode or a
-# teardown, still running after 60 s is deadlocked: the process then prints its threads' stacks and
-# exits with status 1, while the steps together take as long as the machine's load makes them.
 AV1_TEARDOWNS = """
 import faulthandler
 import sys
@@ -828,8 +808,6 @@ async def test_a_release_retried_after_a_cancelled_one_returns_once_the_track_is
 
 
 class HeldAnswerSink(RecordingSink):
-    """A sink whose answers to image requests wait until `finish` is set."""
-
     def __init__(self):
         super().__init__()
         self.answering = asyncio.Event()
@@ -1917,7 +1895,6 @@ async def test_stopping_a_room_whose_start_failed_waits_until_it_withdrew_its_br
     starting = asyncio.create_task(failing.start("input"))
 
     async def reported() -> None:
-        # Polled at every step: the withdrawal is under way from the step that reported the error.
         while not sink.events:
             await asyncio.sleep(0)
 
@@ -2032,8 +2009,6 @@ async def test_cleaning_up_an_input_whose_stop_was_cancelled_returns_once_the_ro
 
 
 class FailingFilter(BaseAudioFilter):
-    """An audio filter whose `stop`, which pipecat's `cleanup` calls, raises."""
-
     async def start(self, sample_rate: int):
         pass
 
@@ -2302,9 +2277,6 @@ async def test_a_participant_input_whose_session_closed_answers_its_image_reques
 
 
 class HeldCallback:
-    """An image request's `result_callback` that holds its answer until `finish` is set, recording
-    it, or "cancelled" when it was cancelled before."""
-
     def __init__(self, outcomes: list):
         self.outcomes = outcomes
         self.delivering = asyncio.Event()
@@ -3561,13 +3533,10 @@ async def test_the_bots_speech_reaches_another_room_through_a_relay(relay_url):
 
 
 def opus_packets() -> list[bytes]:
-    """A second of speech, in 20 ms Opus packets."""
     return OpusEncoder().encode(tone(1.0), SAMPLE_RATE)
 
 
 async def publish_tracks_until_cancelled(tracks: dict) -> None:
-    """Writes 20 ms of speech to each audio track and a keyframe to each video track of `tracks`,
-    each in a group of its own, every 20 ms, until cancelled."""
     packets = opus_packets()
     encoders = {name: VideoEncoder("H264", *SIZE, 30) for name in tracks if name.startswith("camera")}
     count = 0
@@ -3584,7 +3553,6 @@ async def publish_tracks_until_cancelled(tracks: dict) -> None:
 
 
 def track_pair_catalog(pair: str) -> bytes:
-    """A catalog listing alice's audio and camera tracks of `pair`."""
     audio = {**json.loads(AUDIO_CATALOG)["tracks"][0], "name": f"audio-{pair}"}
     video = {**json.loads(VIDEO_CATALOG)["tracks"][0], "name": f"camera-{pair}"}
     return catalog_payload(audio, video)
@@ -3611,7 +3579,6 @@ async def test_a_participant_switching_its_tracks_again_and_again_keeps_only_the
     running = asyncio.create_task(receiver.run())
 
     async def received_pair(decoders: int) -> None:
-        """Waits until the pair's audio has its decoder and its camera passed two pictures on."""
         await until(lambda: len(kept_media.decoders) >= decoders)
         pictures = len(sink.pictures)
         await until(lambda: len(sink.pictures) >= pictures + 2)
@@ -3744,13 +3711,11 @@ async def test_speech_too_short_for_a_packet_written_once_the_session_closed_is_
 
 
 def sine(seconds: float, sample_rate: int, start: float = 0.0, frequency: float = 1000.0) -> np.ndarray:
-    """A sine from `start` seconds on, so consecutive pieces continue its phase."""
     times = start + np.arange(int(seconds * sample_rate)) / sample_rate
     return (np.sin(2 * np.pi * frequency * times) * 8000).astype(np.int16)
 
 
 def frames_switching_channels() -> list[OutputAudioRawFrame]:
-    """A 1 kHz tone at 16 kHz in 10 ms frames, every other one stereo."""
     frames = []
     for index in range(20):
         mono = sine(0.01, SAMPLE_RATE, start=index * 0.01)
@@ -3761,7 +3726,6 @@ def frames_switching_channels() -> list[OutputAudioRawFrame]:
 
 
 def frames_switching_rates() -> list[OutputAudioRawFrame]:
-    """A 1 kHz tone in 20 ms frames, at 16 kHz then at 24 kHz."""
     return [
         OutputAudioRawFrame(audio=sine(0.02, rate, start=index * 0.02).tobytes(), sample_rate=rate, num_channels=1)
         for index, rate in enumerate([SAMPLE_RATE] * 5 + [24_000] * 5)
@@ -3796,7 +3760,6 @@ async def test_speech_whose_channel_count_or_rate_changes_is_published_at_its_pi
 
 
 def stereo_tone(seconds: float, sample_rate: int) -> bytes:
-    """A 440 Hz tone on the left and a 1 kHz tone on the right, interleaved."""
     return np.column_stack([sine(seconds, sample_rate, frequency=440.0), sine(seconds, sample_rate)]).tobytes()
 
 
@@ -3910,8 +3873,6 @@ async def test_an_output_ending_gracefully_writes_the_last_partial_chunk_of_its_
 
 
 def fail_media_publishing_soon(relay: FakeRelay) -> None:
-    """Fails publishing the media source of the relay's first session in 100 ms."""
-
     def fail_publishing() -> None:
         relay.sessions[0].media_broadcasts[0].sources[0].failure = RuntimeError("media publishing stopped")
 
@@ -4385,7 +4346,6 @@ async def test_a_decoding_closed_while_an_object_without_a_picture_is_decoded_re
 
 @pytest.fixture
 def video_decoders(monkeypatch) -> list[weakref.ref]:
-    """Weak references to every `VideoDecoder` `moq_wasm.codecs` makes in the test."""
     decoders = []
 
     class TrackedDecoder(VideoDecoder):
@@ -4454,7 +4414,6 @@ async def test_a_closed_decoding_whose_read_waits_on_the_objects_keeps_no_decode
 
     async def objects():
         yield video_object(0, 0, keyframe)
-        # The Object Status of an object that does not exist (draft-ietf-moq-transport-14 §10.2.1.1).
         yield video_object(0, 1, b"", status=1)
         waiting.set()
         await gate.wait()
@@ -4811,7 +4770,6 @@ HALF_SIZE = (SIZE[0] // 2, SIZE[1] // 2)
 
 
 def length_prefixed_group(encoder: VideoEncoder, count: int) -> tuple[bytes, list[bytes]]:
-    """The avcC record and the length-prefixed objects of a group of `count` pictures."""
     encoder.request_keyframe()
     units = [length_prefixed(b"".join(encoder.encode(picture(value * 10), SIZE, "RGB"))) for value in range(count)]
     sps, pps, _ = units[0]
@@ -5152,14 +5110,12 @@ def test_a_decoder_keeps_no_location_of_an_object_that_makes_no_picture(kind):
 
 
 def invisible_vp8_frames(count: int) -> list[bytes]:
-    """A VP8 keyframe, then `count` inter frames whose show_frame flag is cleared (RFC 6386 §9.1)."""
     encoder = VideoEncoder("VP8", *SIZE, 30)
     frames = [b"".join(encoder.encode(picture(value * 7 % 256), SIZE, "RGB")) for value in range(count + 1)]
     return [frames[0], *(bytes([frame[0] & ~0x10]) + frame[1:] for frame in frames[1:])]
 
 
 def undecodable_group(count: int) -> list[bytes]:
-    """Annex B H.264 pictures without their parameter sets, which the decoder refuses."""
     encoder = VideoEncoder("H264", *SIZE, 30)
     return [
         without_parameter_sets(b"".join(encoder.encode(picture(value * 10), SIZE, "RGB"))) for value in range(count)
@@ -5167,7 +5123,6 @@ def undecodable_group(count: int) -> list[bytes]:
 
 
 def without_parameter_sets(annex_b: bytes) -> bytes:
-    """An H.264 access unit's NAL units other than its SPS and PPS, each after a 4-byte start code."""
     return b"".join(b"\x00\x00\x00\x01" + unit for unit in nal_units(annex_b) if unit[0] & 0x1F not in (7, 8))
 
 
@@ -5231,7 +5186,6 @@ async def raise_connection_error(result: dict) -> None:
 
 
 async def await_a_cancelled_future(result: dict) -> None:
-    """Raises CancelledError, as a callback awaiting what another task cancelled does."""
     cancelled = asyncio.get_running_loop().create_future()
     cancelled.cancel()
     await cancelled
@@ -5459,8 +5413,6 @@ def test_the_transport_refuses_an_input_audio_filter():
 
 
 class RecordingMixer(BaseAudioMixer):
-    """An audio mixer recording whether it mixed audio."""
-
     def __init__(self):
         self.mixed = False
 
@@ -5523,7 +5475,7 @@ def test_an_input_refuses_input_audio_of_more_than_two_channels(input_kind):
         if input_kind == "transport":
             MoqWasmTransport(SimpleNamespace(), MoqWasmParams(room=ROOM, audio_in_channels=3))
         else:
-            remote = RemoteBroadcast(SimpleNamespace(), [*ROOM, "alice"])  # type: ignore[arg-type]
+            remote = RemoteBroadcast(SimpleNamespace(), [*ROOM, "alice"])
             MoqWasmParticipantInput(remote, MoqWasmInputParams(audio_in_channels=3))
 
 
@@ -5736,9 +5688,6 @@ async def test_a_participant_input_resumed_by_a_pipeline_at_another_rate_pushes_
 
 
 class RecordingFilter(BaseAudioFilter):
-    """An audio filter recording its starts, with their sample rate, its stops, and that it
-    filtered audio in between."""
-
     def __init__(self):
         self.calls: list[tuple] = []
 
@@ -5758,8 +5707,6 @@ class RecordingFilter(BaseAudioFilter):
 
 
 class BufferingFilter(BaseAudioFilter):
-    """An audio filter returning nothing for one chunk and two chunks for the next."""
-
     def __init__(self):
         self._held = b""
 
@@ -6107,7 +6054,6 @@ async def test_a_live_output_given_pictures_faster_than_its_framerate_drops_the_
 
 
 def live_pictures(kind: str) -> tuple[Frame, int]:
-    """A frame of live pictures of `kind`, and how many pictures it holds."""
     if kind == "sprite":
         return SpriteFrame(images=[OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (0, 255)]), 2
     frame = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
@@ -6189,7 +6135,6 @@ async def test_an_output_ending_gracefully_writes_the_still_it_was_given_last(ki
 
 @pytest.fixture
 def virtual_room_clock(monkeypatch, virtual_clock) -> VirtualTimeLoop:
-    """The test's event loop; the room paces the speech on its clock too."""
     monkeypatch.setattr(_room, "_now_micros", lambda: int(virtual_clock.unix_time() * 1_000_000))
     return virtual_clock
 
@@ -6305,8 +6250,6 @@ async def test_a_pipeline_flush_returns_once_the_output_wrote_the_media_given_be
 
 
 class PassedOn(FrameProcessor):
-    """Records the frames that reach it, and passes each on."""
-
     def __init__(self):
         super().__init__()
         self.frames: list[Frame] = []
@@ -6318,8 +6261,6 @@ class PassedOn(FrameProcessor):
 
 
 async def run_worker(output: FrameProcessor, *after: FrameProcessor) -> tuple[PipelineWorker, asyncio.Task]:
-    """Runs a pipeline of `output`, followed by `after`; the task ends once an EndFrame queued to
-    the worker ended the pipeline."""
     worker = PipelineWorker(Pipeline([output, *after]), cancel_on_idle_timeout=False)
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
@@ -6355,9 +6296,6 @@ async def test_a_pipeline_flush_shows_the_still_given_before_it_and_not_one_give
 
 
 class AroundTheFinalFlushProbe(FrameProcessor):
-    """Passes the last of the three probes of `PipelineWorker.flush_pipeline`, its second one
-    downstream, on between the frames `before` and `after`."""
-
     def __init__(self, before: list[Frame], after: list[Frame]):
         super().__init__()
         self._before = before
@@ -6474,13 +6412,11 @@ async def test_an_output_whose_speech_paused_writes_the_partial_chunk_the_pause_
         source = relay.sessions[0].media_broadcasts[0].sources[0]
         assert np.abs(decoded_speech(source)).max() > 4000
     finally:
-        # The StopFrame left the output running, as pipecat keeps a stopped processor.
         await within(output.cleanup())
         await session.close()
 
 
 def speaking_params(**overrides) -> MoqWasmParams:
-    """The params of an output that speaks at `SAMPLE_RATE` and shows live pictures of `SIZE`."""
     params = dict(
         room=ROOM,
         audio_out_enabled=True,
@@ -6502,8 +6438,6 @@ def synchronized(value: int, *, interruptible: bool = True) -> OutputImageRawFra
 
 
 def record_encoded_values(monkeypatch) -> list[int]:
-    """Records the value of each `picture(value)` the video encoders encode, in the order they are
-    pushed, one packet each."""
     values: list[int] = []
     encode = VideoEncoder.encode
 
@@ -6725,7 +6659,6 @@ async def test_transport_messages_with_a_presentation_timestamp_are_written_as_p
 
 
 def track_object_presented_at(seconds: float) -> OutputTransportMessageFrame:
-    """A track object on the `status` track presented `seconds` after the pipeline started."""
     message = OutputTransportMessageFrame(message=MoqWasmTrackObject("status", b"ready"))
     message.pts = round(seconds * 1_000_000_000)
     return message
@@ -7057,9 +6990,6 @@ async def test_a_still_assistant_image_is_passed_on_once_however_often_it_is_wri
 
 
 def assistant_image_frames(kind: str) -> tuple[MoqWasmParams, list[Frame], AssistantImageRawFrame]:
-    """The params of an output that speaks, the frames giving it an assistant image of `kind`, a
-    `still` of an output that is not live, a `live` picture or one `synchronized` after 100 ms of
-    speech, and that image."""
     image = assistant_image(0)
     image.sync_with_audio = kind == "synchronized"
     frames: list[Frame] = [image]
@@ -7307,7 +7237,6 @@ async def test_synchronized_pictures_past_two_seconds_of_them_waiting_are_droppe
 
 
 def alive_frames(ids: set[int]) -> list[Frame]:
-    """The frames, or copies of them, with one of `ids` that are still referenced."""
     gc.collect()
     return [frame for frame in gc.get_objects() if isinstance(frame, Frame) and frame.id in ids]
 
