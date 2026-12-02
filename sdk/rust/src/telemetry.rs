@@ -2,7 +2,6 @@
 //! `/api/client-telemetry`, as the browser and Python SDKs' `telemetry`
 //! option does. Records under a session carry the session's latest token, so
 //! the server files them under its app; others go untokenized.
-
 mod flush_task;
 mod report_batches;
 mod reporter;
@@ -98,7 +97,6 @@ mod tests {
         test_support::{FakeTelemetryServer, TestRelay},
     };
 
-    /// The report holding the log with `message`.
     fn report_with<'a>(reports: &'a [Value], message: &str) -> &'a Value {
         reports
             .iter()

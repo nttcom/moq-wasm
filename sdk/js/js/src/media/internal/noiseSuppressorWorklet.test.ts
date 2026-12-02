@@ -3,12 +3,8 @@ import { expect, test } from '@playwright/test'
 type Processor = { process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean }
 
 const QUANTUM_FRAMES = 128
-/// Where the fake module keeps its samples.
 const ADDRESS = 64
 
-/// Stands in for crates/noise-suppressor: its "denoised" sample is the input
-/// sample plus 0.5, and every call grows (replaces) the memory, which
-/// detaches the views made before as `memory.grow` does.
 class FakeInstance {
   readonly exports = {
     memory: { buffer: new ArrayBuffer(ADDRESS + QUANTUM_FRAMES * 4) },

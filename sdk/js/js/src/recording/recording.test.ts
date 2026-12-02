@@ -38,7 +38,6 @@ class FakeAnswer {
         this.body = controller
       }
     })
-    // Two chunks, so `readLine` must join them; the empty line after the description is a keepalive.
     this.body!.enqueue(encoder.encode(line.slice(0, 10)))
     this.body!.enqueue(encoder.encode(`${line.slice(10)}\n\n`))
     this.response.resolve(new Response(stream))
@@ -83,7 +82,6 @@ class FakeRecorder {
     return this.answers.filter((answer) => !answer.isClosed).length
   }
 
-  /// Sends the first request, `answers[0]`, and leaves it unanswered.
   async start(
     token?: string | (() => Promise<string>),
     session = { closed: new Promise<CloseInfo>(() => {}) }
@@ -114,8 +112,6 @@ class FakeRecorder {
     this.nowMs = targetMs
   }
 }
-
-/// Lets the promise chains of fetch and the answer's reads run.
 
 async function isOpen(recording: Recording): Promise<boolean> {
   return (await Promise.race([recording.closed.then(() => 'closed'), settle().then(() => 'open')])) === 'open'

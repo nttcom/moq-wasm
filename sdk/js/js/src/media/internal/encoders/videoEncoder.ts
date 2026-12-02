@@ -15,23 +15,15 @@ import { workerLog } from '../../../core/log'
 
 const TARGET = 'moq-wasm::media::video_encoder'
 
-/// The track a `videoTrack` message transferred; `stop` stops it.
 let capturedTrack: MediaStreamTrack | undefined
 const keyframeSchedule = new KeyframeSchedule(DEFAULT_KEYFRAME_INTERVAL_SECONDS * 1_000_000)
 let forceNextKeyframe = false
 
-/// One encoder of the stream's frames. Rendition 0 takes `encoderConfig`;
-/// `renditionConfigs`, which must arrive before `videoStream`, adds the others.
-/// All encode the same keyframes, and the outputs of one frame share its
-/// timestamp. A rendition with a frame rate skips the frames that come faster
-/// than it, and one nobody takes (`wanted`) encodes no frame.
 class Rendition {
   encoder: VideoEncoder | undefined
   wanted = true
-  // null makes the next frame reconfigure the encoder.
   configuredFrameSize: string | null = null
   private encodedAny = false
-  // The encoder whose outputs are dropped, until its warm-up frame is flushed.
   private warmingUp: VideoEncoder | undefined
   // Chrome gives the decoder config only with the first output after a
   // configure, which is a warm-up output.
@@ -39,7 +31,6 @@ class Rendition {
   readonly captureTimestamps = new CaptureTimestamps()
   config = videoEncoderConfig()
   private scaleResolutionDownBy: number | undefined
-  // The fallback bounds in use; undefined while the encoder takes the frame's own size.
   private bounds: Size | undefined
   frameRateLimit: FrameRateLimit | undefined
 
@@ -87,7 +78,6 @@ class Rendition {
     return true
   }
 
-  /// Whether the encoder was reconfigured for a new frame size, which needs a keyframe.
   configureForFrame(frame: VideoFrame): boolean {
     const size = frameSize(frame)
     if (!this.encoder || size === this.configuredFrameSize) {
@@ -105,9 +95,6 @@ class Rendition {
     return true
   }
 
-  /// Tries the frame's own size, then each fallback bounds, and keeps the first
-  /// one supported in `this.bounds` for later frames. Posts a `configError` and
-  /// returns undefined when none is supported.
   private async supportedConfig(frame: VideoFrame): Promise<VideoEncoderConfig | undefined> {
     const requested = this.configFor(frame, undefined)
     try {
@@ -156,7 +143,6 @@ class Rendition {
     return { ...this.config, ...size, codec }
   }
 
-  /// Encodes `frame` as a keyframe and drops its output, sized like the live frames.
   async warmUp(frame: VideoFrame): Promise<void> {
     const encoder = this.encoder
     if (!encoder) {
@@ -203,8 +189,6 @@ class Rendition {
 
 let renditions: Rendition[] = [new Rendition(0, {})]
 
-/// Returns a limit only when the page set a frame rate: the default 30 is just
-/// the encoder's estimate, so a faster camera keeps all its frames.
 function frameRateLimit(
   settings: VideoEncoderSettings,
   config: Partial<VideoEncoderConfig>
@@ -222,8 +206,6 @@ function needsEncoder(rendition: Rendition): boolean {
   return !rendition.encoder || rendition.encoder.state === 'closed'
 }
 
-/// Whether rendition 0 has an encoder. A rendition whose encoder fails is
-/// dropped, after its `configError`, so the video goes on without it.
 async function initializeEncoders(frame: VideoFrame): Promise<boolean> {
   const pending = renditions.filter(needsEncoder)
   const initialized = await Promise.all(pending.map((rendition) => rendition.initialize(frame)))
@@ -235,9 +217,7 @@ async function initializeEncoders(frame: VideoFrame): Promise<boolean> {
 const warmUp = new EncoderWarmUp((error) => workerLog('warn', TARGET, 'encoder warm-up failed', { error }))
 let started = false
 let lastFrameTimestamp: number | undefined
-/// The frames read from the stream and the resent ones are encoded one at a time.
 let encoding: Promise<unknown> = Promise.resolve()
-/// Set by a `resendStillFrames` message, for a source that captures only on change.
 let stillFrames: StillFrameResend | undefined
 
 function encodeInTurn(videoFrame: VideoFrame): Promise<boolean> {
@@ -246,10 +226,7 @@ function encodeInTurn(videoFrame: VideoFrame): Promise<boolean> {
   return encoded
 }
 
-/// Closes `videoFrame`. False when no encoder could be configured for the
-/// stream's first frame, which ends the encoding.
 async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
-  // A frame the stream brings right after a resend can be stamped before it.
   if (lastFrameTimestamp !== undefined && videoFrame.timestamp <= lastFrameTimestamp) {
     const restamped = new VideoFrame(videoFrame, { timestamp: lastFrameTimestamp + 1 })
     videoFrame.close()
@@ -284,7 +261,6 @@ async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
     return true
   }
 
-  // A frame any encoder cannot take is dropped for all, so the renditions keep the same keyframes.
   const busiest = Math.max(...renditions.map((rendition) => rendition.encoder?.encodeQueueSize ?? 0))
   if (busiest > 5) {
     workerLog('debug', TARGET, 'encode queue full, frame dropped', { encode_queue_size: busiest })
@@ -355,7 +331,6 @@ self.onmessage = async (event) => {
     const rendition = renditions.find(({ index }) => index === event.data.rendition)
     if (rendition && rendition.wanted !== event.data.wanted) {
       rendition.wanted = event.data.wanted
-      // A rendition taken up again starts with a keyframe, on the same frame as the others.
       forceNextKeyframe ||= rendition.wanted
     }
   } else if (event.data.type === 'resendStillFrames') {

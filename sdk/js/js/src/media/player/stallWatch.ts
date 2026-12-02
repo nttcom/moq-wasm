@@ -1,15 +1,9 @@
 import type { MediaCatalogTrack } from '../catalog'
 
 const STALL_MS = 500
-/// So one late frame of a slow track does not count as a stall.
 const STALL_FRAME_INTERVALS = 2
-/// So a repeat of a still picture held up by the path's jitter, or lost, does
-/// not count as a stall.
 const STALL_STILL_REPEATS = 3
 
-/// How long a picture may stand still before it counts as stalled: 500 ms, two
-/// frame intervals of a track the catalog lists below 4 fps, or three
-/// `stillFrameRepeat` intervals of a track whose still picture is repeated.
 export function stallTimeoutMs(track: Pick<MediaCatalogTrack, 'framerate' | 'stillFrameRepeat'> | undefined): number {
   const framerate = track?.framerate
   const frameMs = framerate && framerate > 0 ? (STALL_FRAME_INTERVALS * 1000) / framerate : 0

@@ -6,19 +6,10 @@ const MICROS_PER_MILLI = 1_000
 const OBJECT_STATUS_END_OF_GROUP = 3
 const OBJECT_STATUS_END_OF_TRACK = 4
 
-/// Maps a capture timestamp onto the local time by which its object has to
-/// leave the gate to be heard on time.
 export type ReleaseTimeline = { captureMicros: number; releaseAtMs: number }
 
 type HeldGroup = { heldAtMs: number; objects: SubgroupObjectWithLoc[] }
 
-/// Each group travels on its own stream, so when the tail of one group and the
-/// head of the next are in flight together the two streams interleave and the
-/// head lands first. Objects of a later group are held until the group before
-/// them ends or the later group's head is due for release, then released in
-/// order. So the tail is waited for as long as the playout buffer allows;
-/// without a release timeline, for `HOLD_MS`. Objects of a group that has already been passed go straight
-/// through.
 export class GroupOrderGate {
   private open: bigint | undefined
   private readonly held = new Map<bigint, HeldGroup>()

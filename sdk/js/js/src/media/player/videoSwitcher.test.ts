@@ -6,8 +6,6 @@ import { VideoSwitcher } from './videoSwitcher'
 
 const CAMERA: MediaCatalogTrack = { name: 'camera', label: 'camera', altGroup: 1 }
 
-/// A switcher from `camera_low`, whose newest group is 4, to `camera`, whose
-/// SUBSCRIBE_OK reports `incomingLargestGroup`.
 async function switchingToCamera(incomingLargestGroup?: bigint) {
   const subscriptions = new FakeTrackSubscriptions()
   subscriptions.openedLargestGroup = incomingLargestGroup

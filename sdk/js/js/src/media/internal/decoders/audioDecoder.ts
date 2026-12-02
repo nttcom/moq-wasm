@@ -13,8 +13,6 @@ type AudioConfig = {
   descriptionBase64?: string
 }
 
-/// How far ahead of its hand-over to the audio output the group order gate
-/// releases an object, to cover the decode and the post to the page.
 const RELEASE_MARGIN_MS = 50
 
 const audioConfig: AudioConfig = { codec: 'opus', sampleRate: 48000, channels: 1 }

@@ -3,8 +3,6 @@ use js_sys::Function;
 use moqt::executor::{self, AbortOnDrop};
 use wasm_bindgen::JsValue;
 
-/// Calls the page's callback with each `TrackDemand` of the source, until
-/// dropped.
 pub(super) struct DemandTask {
     _join_handle: AbortOnDrop,
 }

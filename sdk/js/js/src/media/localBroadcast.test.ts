@@ -22,8 +22,6 @@ async function cameraSource(camera: FakeTrack): Promise<LocalSource> {
   return broadcast.addSource('camera', { video: camera as unknown as MediaStreamTrack })
 }
 
-/// An `AudioProcessor` that records the tracks it made and the ones closed;
-/// `hold` makes its next call wait for the returned function.
 class FakeAudioProcessor {
   readonly made: FakeTrack[] = []
   readonly closed: FakeTrack[] = []

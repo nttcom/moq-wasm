@@ -176,11 +176,7 @@ function reporter(session: MoqSession, onError: ((error: unknown) => void) | und
 
 class Broadcast implements LocalBroadcast {
   private readonly sources = new Map<string, Source>()
-  /// Names taken by a source still being captured, so two concurrent
-  /// `addSource` calls cannot take the same one.
   private readonly pending = new Set<string>()
-  /// A new encoder worker stamps its first chunk 0; every source places its
-  /// chunks from here, so no source's timestamps run backwards.
   private readonly startedAtMs = performance.now()
   private closed = false
 
@@ -237,13 +233,9 @@ class Broadcast implements LocalBroadcast {
       audioProcessor,
       ...encoderOptions
     } = input
-    // The catalog lists `stillFrameRepeat` once, so a track `setVideo` gives
-    // later is resent or not as the first one.
     const video = tracks.find(({ kind }) => kind === 'video')?.track
     const stillFrameRepeat = video && capturesOnlyOnChange(video) ? RESEND_AFTER_MS : undefined
     const options: SourceOptions = { ...encoderOptions, videoLabel: label, stillFrameRepeat }
-    // The catalog lists a track only at its first frame; a subscriber that
-    // knows the track's name may subscribe before that.
     await this.broadcast.declareTracks([name, audioName])
     if (this.closed) {
       throw new Error('the broadcast is closed')
@@ -329,9 +321,7 @@ class Broadcast implements LocalBroadcast {
 type CapturedTrack = {
   kind: MediaKind
   track: MediaStreamTrack
-  /// The SDK captured it, so the SDK stops it.
   owned: boolean
-  /// What the source's `audioProcessor` made of an audio track.
   processed?: ProcessedAudio
 }
 
@@ -381,8 +371,6 @@ function firstTracks(stream: MediaStream, owned: boolean): CapturedTrack[] {
   ]
 }
 
-/// Captures every device input in one `getUserMedia` call, so the browser
-/// asks for its permissions once.
 async function captureInputs(inputs: Partial<Record<MediaKind, TrackInput>>): Promise<CapturedTrack[]> {
   const given: CapturedTrack[] = []
   const constraints: MediaStreamConstraints = {}
@@ -400,7 +388,6 @@ async function captureInputs(inputs: Partial<Record<MediaKind, TrackInput>>): Pr
   return [...given, ...firstTracks(await navigator.mediaDevices.getUserMedia(constraints), true)]
 }
 
-/// Where a source publishes, which its logs and stats are about.
 type SourceIdentity = { session: MoqSession; namespace: string[]; name: string }
 
 class Source implements LocalSource {
@@ -452,7 +439,6 @@ class Source implements LocalSource {
       return
     }
     const processed = processor && (await processor(captured.track))
-    // A later call, a new audio or the source's close took over meanwhile.
     if (this.audioProcessor !== processor || this.tracks.get('audio') !== captured) {
       processed?.close()
       return
@@ -515,7 +501,6 @@ class Source implements LocalSource {
       release([next])
       throw error
     }
-    // The encoder moves to the new track before the old one is stopped.
     await this.encoding.replaceTrack(kind, encodedTrack(next))
     if (this.closed) {
       release([next])
@@ -536,9 +521,6 @@ class Source implements LocalSource {
     }
   }
 
-  /// Logs when the browser mutes, unmutes or ends `track`, such as when another
-  /// app takes the microphone or a Bluetooth headset disconnects. The returned
-  /// function stops the logging.
   private logTrackEvents(track: MediaStreamTrack): () => void {
     const { session, namespace, name } = this.identity
     const controller = new AbortController()

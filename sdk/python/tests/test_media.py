@@ -345,8 +345,6 @@ async def test_a_refused_registration_of_the_batch_settles_the_tracks_after_it()
 
 
 def refuse_announce(relay: FakeRelay) -> None:
-    """The relay refuses every PUBLISH_NAMESPACE of the session."""
-
     async def refuse(namespace: list[str]) -> None:
         raise RuntimeError("PUBLISH_NAMESPACE refused")
 
@@ -1416,7 +1414,6 @@ async def test_a_subscription_dropped_unread_with_its_subscriptions_unsubscribes
 
 
 def follow_holding_itself(remote: RemoteBroadcast, name: str):
-    """`remote.follow(name)` with an `on_subscribed` callback that holds the follow."""
     held = {}
 
     async def on_subscribed() -> None:
@@ -1819,9 +1816,6 @@ class Pipeline:
 
 
 class PipelineHandler:
-    """A `watch_broadcasts` handler that holds a `Pipeline` of its own until it is cancelled and
-    tore down, which takes a while, and the weak references to every pipeline it built."""
-
     TEARDOWN_SECONDS = 0.2
 
     def __init__(self):
@@ -1843,9 +1837,6 @@ class PipelineHandler:
 
 
 async def publish_again_and_again(publisher: moq_wasm.Session, namespace: list[str], handler: PipelineHandler, times: int):
-    """Publishes `namespace` `times` times, each publication withdrawn and published anew at once,
-    while the watch's handler of the one before tears down; returns the last broadcast, entered,
-    once its handler started."""
     broadcast = None
     for publication in range(times):
         if broadcast is not None:
@@ -1888,7 +1879,6 @@ async def test_a_watch_of_a_room_left_empty_keeps_no_handler_through_a_relay(rel
     # Act: she withdraws it, and the room stays empty
     await alice.__aexit__(None, None, None)
     await within(until(lambda: handler.ended == 3))
-    # The handler's last step ended it; the watch forgets it once its done callbacks ran.
     await asyncio.sleep(0.05)
 
     # Assert

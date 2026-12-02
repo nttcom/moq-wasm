@@ -16,16 +16,10 @@ create_exception!(
     "A request the peer rejected or that failed, with the draft-14 error code of its message."
 );
 
-/// The Python exception of a failed request: a `RequestError` whose message
-/// is the `RequestFailure` alone, without the `{kind:?} failed:` prefix the
-/// Rust error displays.
 pub(crate) fn request_error(error: ClientRequestError) -> PyErr {
     failed_request(error.kind, &error.failure)
 }
 
-/// The Python exception of an error from a call that sends a `kind`
-/// request among other steps: a `RequestError` when the request failed, and
-/// a plain `RuntimeError` for a failure of another step.
 pub(crate) fn request_error_in(error: anyhow::Error, kind: RequestKind) -> PyErr {
     match error.downcast::<RequestFailure>() {
         Ok(failure) => failed_request(kind, &failure),
@@ -33,9 +27,6 @@ pub(crate) fn request_error_in(error: anyhow::Error, kind: RequestKind) -> PyErr
     }
 }
 
-/// The Python exception of a failed `publish_track`: a `ValueError` for a
-/// registration with the other delivery than the track's objects took, and
-/// as `request_error_in` for a failed PUBLISH.
 pub(crate) fn publish_track_error(error: anyhow::Error) -> PyErr {
     match error.downcast::<PublishTrackError>() {
         Ok(error) => PyValueError::new_err(error.to_string()),
@@ -44,7 +35,6 @@ pub(crate) fn publish_track_error(error: anyhow::Error) -> PyErr {
 }
 
 fn failed_request(kind: RequestKind, failure: &RequestFailure) -> PyErr {
-    // As `moqt::client::RequestError::code` and `reason` read a failure.
     let (code, reason) = match failure {
         RequestFailure::Rejected { code, reason, .. } => (*code, reason.clone()),
         RequestFailure::Timeout => (RequestErrorCode::Timeout, failure.to_string()),

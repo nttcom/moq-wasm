@@ -18,13 +18,10 @@ use crate::{anyhow_error, js_error};
 thread_local! {
     static LOG_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
     static SPAN_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
-    /// The newest token of each `SessionScope`.
     static SCOPE_TOKENS: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
     static NEXT_SCOPE: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The spans and logs of one session, which the callbacks receive with the
-/// session's newest token.
 #[derive(Clone, Copy)]
 pub(crate) struct SessionScope(u64);
 
@@ -123,7 +120,6 @@ fn call(
     };
     callback.with(|slot| {
         if let Some(callback) = slot.borrow().as_ref() {
-            // A throwing callback must not break the code that logged.
             let _ = callback.call2(&JsValue::NULL, &record, token);
         }
     });

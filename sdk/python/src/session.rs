@@ -113,7 +113,6 @@ fn group_start_options(
 #[pyclass(module = "moq_wasm")]
 pub struct Session {
     session: Arc<client::Session>,
-    /// The token the session presents when it follows a GOAWAY.
     token: Option<Arc<Mutex<String>>>,
     /// Whether `refresh_token` may replace `token`.
     refreshes_token: bool,
@@ -122,7 +121,6 @@ pub struct Session {
 
 #[pymethods]
 impl Session {
-    /// SUBSCRIBE_NAMESPACE: iterates the namespaces published and withdrawn under `prefix`.
     fn watch_namespaces<'py>(
         &self,
         py: Python<'py>,
@@ -206,8 +204,6 @@ impl Session {
         })
     }
 
-    /// A Standalone FETCH from `start` to `end`; `end.object_id` is the last
-    /// object plus 1, and 0 means the whole group.
     fn fetch<'py>(
         &self,
         py: Python<'py>,
@@ -230,7 +226,6 @@ impl Session {
         })
     }
 
-    /// TRACK_STATUS: the track's largest location, or None while it has none.
     fn track_status<'py>(
         &self,
         py: Python<'py>,
@@ -275,7 +270,6 @@ impl Session {
         })
     }
 
-    /// PUBLISH_NAMESPACE.
     fn announce<'py>(
         &self,
         py: Python<'py>,
@@ -288,8 +282,6 @@ impl Session {
         })
     }
 
-    /// A broadcast of encoded media in `namespace`; its `announce` publishes
-    /// the namespace instead of `announce`.
     fn media_broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
         // The broadcast spawns its tasks, which need the runtime the module's futures run on.
         let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
@@ -297,7 +289,6 @@ impl Session {
         MediaBroadcast::new(broadcast, self.scope)
     }
 
-    /// PUBLISH_NAMESPACE_DONE for a namespace `announce` published.
     fn unannounce<'py>(
         &self,
         py: Python<'py>,
@@ -310,9 +301,6 @@ impl Session {
         })
     }
 
-    /// Ends every subscription to a track `publish_track` registered with
-    /// PUBLISH_DONE (draft-ietf-moq-transport-14 §9.12); the track keeps its
-    /// numbering and cache, so registering it again continues them.
     fn end_track<'py>(
         &self,
         py: Python<'py>,
@@ -329,9 +317,6 @@ impl Session {
         })
     }
 
-    /// Registers a track with the session's origin. Its group ids start at
-    /// the wall-clock time in µs, so a later run of the same publisher does
-    /// not reuse a location the relay still caches.
     #[pyo3(signature = (namespace, name, *, retention_seconds, publish, datagram, priority))]
     #[allow(clippy::too_many_arguments)]
     fn publish_track<'py>(
@@ -389,7 +374,6 @@ impl Session {
         })
     }
 
-    /// The way the session's last connection closed, once it has.
     fn closed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let closed = self.session.closed();
         self.scope
@@ -404,7 +388,6 @@ impl Session {
         }
     }
 
-    /// Closes the session and waits until the relay has seen the close.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let session = self.session.clone();
         self.scope.future_into_py(py, async move {

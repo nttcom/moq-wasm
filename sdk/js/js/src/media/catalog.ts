@@ -2,11 +2,8 @@ import { sdkLog } from '../core/log'
 
 export const CATALOG_TRACK_NAME = 'catalog'
 
-/// A track field of this project, which draft-ietf-moq-msf-02 §5 lets a
-/// producer add; the dotted name cannot collide with a draft field.
 const STILL_FRAME_REPEAT_FIELD = 'io.skyway.research.moqt.stillFrameRepeat'
 
-/// The catalog `version` (draft-ietf-moq-msf-02 §5.1.1).
 const MSF_VERSION = 'draft-02'
 
 export type MsfTrack = {
@@ -98,9 +95,6 @@ export function buildMsfCatalogJson(tracks: MsfTrack[], initDataList: MsfInitDat
   return JSON.stringify(catalog)
 }
 
-/// The Base64 init data of the `initDataList` entry a track's `initRef` names
-/// (draft-ietf-moq-msf-02 §5.2.14). A missing or non-`inline` entry returns
-/// `undefined` and logs a warning instead of rejecting the catalog.
 function resolveInitData(catalog: unknown, track: Record<string, unknown>): string | undefined {
   const initRef = asString(track.initRef)
   if (!initRef) {
@@ -123,9 +117,6 @@ function resolveInitData(catalog: unknown, track: Record<string, unknown>): stri
 /// screen, named by its video and audio tracks.
 export type LiveSource = { video: string; audio?: string }
 
-/// The audio is returned even when the video track is absent, such as a muted
-/// camera's. The alternates of the named video and audio (draft-ietf-moq-msf-02
-/// §5.2.13), such as renditions or translated audio, belong to the source too.
 export function sourceTracks(tracks: MediaCatalogTrack[], source: LiveSource): MediaCatalogTrack[] {
   const named = [source.video, source.audio].flatMap((name) => tracks.find((track) => track.name === name) ?? [])
   const own = tracks.filter(
@@ -141,8 +132,6 @@ export function sourceTracks(tracks: MediaCatalogTrack[], source: LiveSource): M
   return [...own, ...tracks.filter((track) => track.packaging === 'cmaf' && cmafNames.has(track.name))]
 }
 
-/// The media timeline of the source `trackNames` belong to: each source has
-/// its own, which depends on the source's tracks.
 export function mediaTimelineOf(catalog: unknown, trackNames: string[]): MediaCatalogTrack | undefined {
   return extractCatalogTracks(catalog, 'mediatimeline').find(({ depends }) =>
     depends?.some((name) => trackNames.includes(name))
@@ -201,8 +190,6 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined
 }
 
-/// A String names a track; a Number names every other track of that
-/// `renderGroup` (draft-ietf-moq-msf-02 §5.2.15).
 function dependencyNames(tracks: unknown[], track: Record<string, unknown>): string[] | undefined {
   if (!Array.isArray(track.depends)) {
     return undefined

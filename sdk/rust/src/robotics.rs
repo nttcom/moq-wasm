@@ -1,6 +1,5 @@
 //! The robot side of a robot room
 //! (docs/architecture/robotics/architecture.md).
-
 use anyhow::bail;
 
 use crate::{Session, media::LocalBroadcast};

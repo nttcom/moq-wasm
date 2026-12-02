@@ -5,8 +5,6 @@ use std::{
 
 use telemetry_report::{Scoped, new_token_scope, scoped};
 
-/// The `telemetry_report` scope of one session: the records under it carry
-/// the session's token as it is when they are emitted.
 #[derive(Clone, Copy)]
 pub(crate) struct SessionScope(u64);
 

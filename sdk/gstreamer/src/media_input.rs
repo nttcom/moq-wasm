@@ -3,9 +3,6 @@ use mediapack::{
     AudioConfig, MediaEvent, Timestamp, aac::AudioSpecificConfig, h264::ParameterSetTracker,
 };
 
-/// H.264 arrives as Annex-B access units. Parameter sets have to travel in band
-/// (`h264parse config-interval=-1`): the first keyframe carrying them yields the
-/// `VideoConfig` the catalog needs, and later keyframes get them re-inserted.
 #[derive(Default)]
 pub(crate) struct VideoInput {
     tracker: ParameterSetTracker,

@@ -23,17 +23,6 @@ export type SubscribeCall = {
   newGroupAfter?: number
 }
 
-/// Every SUBSCRIBE answers with `largest` and delivers `objects`; a FETCH
-/// delivers the objects `fetchable` lists for its track in its group range and
-/// is recorded in `fetches`, such as `video 100-104`.
-/// `drained` resolves once a reader has taken them all. `updates` records each
-/// UNSUBSCRIBE and SUBSCRIBE_UPDATE sent on a subscription, such as
-/// `close video`, `setForward audio true`, `setPriority video 7` or
-/// `requestNewGroup video 7`;
-/// `failedClose` makes each
-/// UNSUBSCRIBE fail. `publishDone` ends the newest subscription to a track
-/// with PUBLISH_DONE. `resets` maps a group ID to the code its stream is
-/// reset with after its objects.
 export class FakeSession {
   readonly calls: SubscribeCall[] = []
   readonly updates: string[] = []

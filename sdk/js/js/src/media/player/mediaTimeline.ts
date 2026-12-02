@@ -8,8 +8,6 @@ const SECONDS_PER_HOUR = 3_600
 type MediaTimelineRecord = {
   presentationTimeMs: number
   groupId: bigint
-  /// Where the group lies on the LOC Timestamp axis: the wallclock, or, when that is 0, the
-  /// presentation time, which a recording's replay also stamps its objects with.
   timestampMs: number
 }
 
@@ -42,11 +40,6 @@ export class MediaTimeline {
     return this.records.map(({ groupId, timestampMs }) => ({ groupId, captureMicros: timestampMs * MICROS_PER_MILLI }))
   }
 
-  /// A group's LOC Timestamp and its record's `timestampMs` are the same
-  /// instant, so a position resolves to a presentation time by offsetting from
-  /// the newest record at or before it.
-  /// The offset is what keeps this working across renditions, whose group ids
-  /// are numbered independently of the track the records point at.
   elapsedMsAt(captureMicros: number): number | undefined {
     const captureMs = captureMicros / MICROS_PER_MILLI
     const anchor = this.records.findLast((record) => record.timestampMs <= captureMs) ?? this.records[0]

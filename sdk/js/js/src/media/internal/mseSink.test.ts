@@ -1,9 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { MseSink } from './mseSink'
 
-/// A SourceBuffer whose `buffered` throws once its MediaSource is detached,
-/// as Chromium's does. Listeners run synchronously, so an exception in one
-/// reaches the caller of the event.
 class FakeSourceBuffer {
   updating = false
   removed = false
@@ -24,7 +21,6 @@ class FakeSourceBuffer {
     this.updating = true
   }
 
-  /// Detaching aborts an append in progress, which ends with `updateend`.
   remove(): void {
     this.removed = true
     if (this.updating) {
@@ -65,8 +61,6 @@ class FakeMediaSource extends EventTarget {
   }
 }
 
-/// A video element that opens the MediaSource its `src` names and detaches
-/// it on `load()` without one.
 function fakeElement(): HTMLVideoElement {
   return {
     srcObject: null,

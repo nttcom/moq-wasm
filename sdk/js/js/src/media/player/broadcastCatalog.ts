@@ -9,8 +9,6 @@ import { TextTracks } from './textTrack'
 import { CATALOG_PRIORITY } from './trackPriority'
 import type { LogLevel, TrackContext } from './trackContext'
 
-/// Pause before the catalog SUBSCRIBE is sent again after an immediate
-/// TRACK_DOES_NOT_EXIST.
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
@@ -41,13 +39,6 @@ type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: Publis
 /// session: draft-ietf-moq-transport-14 §9.7 forbids a second subscription to
 /// the same track on one session, so `LivePlayer`s that play sources of one
 /// broadcast, and the page itself, share one.
-///
-/// A SUBSCRIBE delivers objects published after the largest one and the bridge
-/// publishes the catalog once per upstream subscription, so a viewer joining a
-/// subscription the relay already holds would never see it; the group the
-/// largest object is in is read through a joining FETCH as well. The relay
-/// keeps the catalog of a publisher that has since been replaced, so the
-/// catalog of the newest group wins.
 export class BroadcastCatalog {
   private readonly context: TrackContext
   private readonly textTracks: TextTracks
@@ -55,8 +46,6 @@ export class BroadcastCatalog {
   private latest: Latest | undefined
   private newestGroupId: bigint | undefined
   private starting: Promise<void> | undefined
-  /// Incremented by every start and close; a `waitForPublisher` loop from an
-  /// earlier start sees the change and returns.
   private generation = 0
 
   constructor(
@@ -111,8 +100,6 @@ export class BroadcastCatalog {
     await this.textTracks.unsubscribeAll()
   }
 
-  /// The first SUBSCRIBE asks for an immediate answer, so `start` reports a
-  /// missing publisher at once.
   private async run(): Promise<void> {
     this.generation += 1
     const generation = this.generation
@@ -142,14 +129,11 @@ export class BroadcastCatalog {
       if (!absence) {
         throw error
       }
-      // A publisher that ended the catalog stays reported with its PUBLISH_DONE.
       if (generation === this.generation && this.latest?.kind !== 'absent') {
         this.update({ kind: 'absent', done: undefined })
       }
       return absence
     }
-    // A close while the SUBSCRIBE was in flight found nothing to unsubscribe;
-    // a later start may have subscribed again since.
     if (generation !== this.generation) {
       await unsubscribe()
     }
@@ -165,8 +149,6 @@ export class BroadcastCatalog {
     void this.waitForPublisher(generation)
   }
 
-  /// Asks the relay to wait for the publisher, and waits itself between
-  /// SUBSCRIBEs only when the relay answered at once.
   private async waitForPublisher(generation: number): Promise<void> {
     let absence: PublisherAbsence = 'timedOut'
     for (;;) {

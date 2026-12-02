@@ -2,8 +2,6 @@ import { sdkLog } from '../core/log'
 import type { MoqSession } from '../core/session'
 
 const TARGET = 'moq-wasm::recording'
-/// Longer than the 30 s a FETCH sent to the previous replay can take: the relay waits 10 s for
-/// its FETCH_OK and 20 s to fill it.
 const OVERLAP_MS = 60_000
 
 export type OpenRecordingOptions = {
@@ -22,7 +20,6 @@ export class RecorderError extends Error {
   }
 }
 
-/// The page's `fetch` and timers; tests pass fakes.
 export type RecordingEnvironment = {
   fetch(url: string, init: RequestInit): Promise<Response>
   setTimeout(action: () => void, delayMs: number): number
@@ -69,7 +66,6 @@ export class Recording {
     private current: Answer,
     private readonly request: PublishRequest,
     private readonly environment: RecordingEnvironment,
-    /// The session the replay is watched on, whose token the recording's logs go with.
     private readonly session: Pick<MoqSession, 'closed'>
   ) {
     this.closed = new Promise((resolve) => {
@@ -157,7 +153,6 @@ export class Recording {
   }
 }
 
-/// The response to one `publish` request.
 class Answer {
   isEnded = false
   readonly ended: Promise<void>
@@ -177,7 +172,6 @@ class Answer {
   }
 }
 
-/// The answer is NDJSON: the replay's description, then an empty line every 15 s.
 async function openAnswer(
   request: PublishRequest,
   environment: RecordingEnvironment,
@@ -231,7 +225,6 @@ function parseDescription(line: string): { prefix: string[]; renewAfterMs: numbe
   return { prefix: prefix.split('/'), renewAfterMs: renewAfterSeconds * 1_000, startedAtMs }
 }
 
-/// An answer the page aborted or the network broke has ended too.
 async function readToEnd(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
   try {
     while (!(await reader.read()).done) {}

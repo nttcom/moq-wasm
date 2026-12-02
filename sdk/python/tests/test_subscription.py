@@ -11,15 +11,11 @@ from moq_wasm.media import RemoteBroadcast
 from tests.cancellation import cancel_as_it_resumes, read
 from tests.relay_sessions import TRACK, close_all, connect, publisher_with_track, room, within
 
-# Long enough for the relay to have forwarded an object it was going to forward.
 NOTHING_ARRIVES_SECONDS = 1
-# Object Status End of Group (draft-14 §10.2.1.1).
 END_OF_GROUP = 3
 
 
 async def subscribed_track(relay_url: str, namespace: list[str]):
-    """A publisher with a track the relay holds through a first subscriber, which has read one
-    group of two objects; returns the sessions, the track writer and that group's id."""
     publisher, track = await publisher_with_track(relay_url, namespace)
     holder = await connect(relay_url)
     objects = await within(holder.subscribe(namespace, TRACK))
@@ -363,7 +359,6 @@ async def test_an_object_a_cancelled_read_of_a_fetch_took_goes_to_the_next_read(
 
 
 async def reader_after_one_object(subscriber: moq_wasm.Session, track: moq_wasm.TrackWriter, namespace, follow: bool):
-    """A reader of the track, a subscription or a `RemoteBroadcast.follow()`, that read one object."""
     if follow:
         subscribed = asyncio.Event()
 
@@ -488,7 +483,6 @@ async def test_closed_followers_with_cancelled_reads_are_not_kept_by_their_live_
     while followers:
         await within(followers.pop().aclose())
     gc.collect()
-    # The finalizers hand what each follower owned to the loop, which lets go of it.
     await asyncio.sleep(0)
     gc.collect()
     retained = len([o for o in gc.get_objects() if isinstance(o, _Reads) and o not in existing])

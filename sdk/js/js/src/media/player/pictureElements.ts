@@ -1,5 +1,3 @@
-/// The elements a live picture is shown in. They start hidden so a picture
-/// that has yet to present a frame never shows as an empty element.
 export function createPictureVideo({ testId, muted }: { testId?: string; muted: boolean }): HTMLVideoElement {
   const video = document.createElement('video')
   video.className = 'live-player-picture'

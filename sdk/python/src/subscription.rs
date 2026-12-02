@@ -20,8 +20,6 @@ pub struct Object {
     object_id: u64,
     #[pyo3(get)]
     status: Option<u8>,
-    /// The payload and the extension headers, which carry the object's LOC
-    /// properties (draft-ietf-moq-loc-04 §2.2).
     loc: LocObject,
 }
 
@@ -191,7 +189,6 @@ impl Subscription {
         })
     }
 
-    /// Sends UNSUBSCRIBE; the iterator ends once the relay stops the track.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let subscription = self.subscription.clone();
         self.scope.future_into_py(py, async move {

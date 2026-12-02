@@ -31,7 +31,6 @@ impl AnnexBSplitter {
     /// The access units `chunk` completes. Fails when 16 MiB arrive without a
     /// start code, or on a NAL unit of another codec.
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Bytes>> {
-        // The stream has no timestamps; the caller times each access unit.
         let events = match &mut self.0 {
             Demuxer::H264(demuxer) => demuxer.push(chunk, Timestamp::ZERO)?,
             Demuxer::H265(demuxer) => demuxer.push(chunk, Timestamp::ZERO)?,

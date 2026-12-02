@@ -2,18 +2,14 @@ import type { LogLevel, LogRecord } from './init'
 
 type Fields = LogRecord['fields']
 
-/// What a TypeScript log is about: a `MoqSession`, whose token it is handed to the sink with, or
-/// `undefined` for a log of no session, which goes without a token.
 export type LogSession = object | undefined
 
 const sessionTokens = new WeakMap<object, () => string | undefined>()
 
-/// Makes the logs of `session` go to the sink with the token `token` returns.
 export function bindLogToken(session: object, token: () => string | undefined): void {
   sessionTokens.set(session, token)
 }
 
-/// The token `bindLogToken` bound to `session`, or `undefined` when there is none.
 export function sessionToken(session: LogSession): string | undefined {
   return session && sessionTokens.get(session)?.()
 }
@@ -22,14 +18,10 @@ const SEVERITY: Record<LogLevel, number> = { error: 0, warn: 1, info: 2, debug: 
 
 let sink: { emit: (record: LogRecord, token: string | undefined) => void; level: LogLevel } | undefined
 
-/// Hands the SDK's TypeScript logs at `level` or above to `emit`, each with its session's token.
 export function setSdkLogSink(emit: (record: LogRecord, token: string | undefined) => void, level: LogLevel): void {
   sink = { emit, level }
 }
 
-/// Logs from the SDK's TypeScript: to the console, and to the sink `init` set. `target`
-/// names the module (`moq-wasm::media::live_player`). Values that are not a string, number or
-/// boolean go into `fields` as their message (errors) or JSON.
 export function sdkLog(
   session: LogSession,
   level: LogLevel,
@@ -43,8 +35,6 @@ export function sdkLog(
   emit(session, level, target, message, values)
 }
 
-/// `sdkLog` without the console, for a log the SDK also hands to the page's own callback
-/// (`LivePlayerCallbacks.onLog`), which shows it as the page chooses.
 export function forwardSdkLog(
   session: LogSession,
   level: LogLevel,
@@ -72,7 +62,6 @@ function emit(session: LogSession, level: LogLevel, target: string, message: str
   }
 }
 
-/// The message a worker posts for `sdkLog` on the main thread, which `init`'s sink lives on.
 export type WorkerLogMessage = {
   type: 'log'
   level: LogLevel
@@ -81,7 +70,6 @@ export type WorkerLogMessage = {
   fields: Fields
 }
 
-/// `sdkLog` for a dedicated worker: posts the record to the page, which passes it to `sdkLog`.
 export function workerLog(
   level: LogLevel,
   target: string,
@@ -92,7 +80,6 @@ export function workerLog(
   self.postMessage(record)
 }
 
-/// Passes a worker's `workerLog` to `sdkLog`. Returns whether `data` was one.
 export function receiveWorkerLog(data: { type?: unknown }, session: LogSession): boolean {
   if (data.type !== 'log') {
     return false

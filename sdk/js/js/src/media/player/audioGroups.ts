@@ -6,11 +6,6 @@ const ALIGNED_TOLERANCE_MICROS = 500_000
 
 export type GroupRange = { start: bigint; end: bigint }
 
-/// Where the audio groups start on the capture timestamp axis. The ingest-gateway
-/// bridge and the MP4 publisher start an audio group at every video keyframe
-/// under the id of the video group; the ONVIF bridge rotates audio groups on
-/// its own clock and numbers them independently, so the audio of a review
-/// window can only be found from where its groups start.
 export class AudioGroups {
   private readonly starts = new Map<bigint, number>()
   private readonly arrivalLag = new ArrivalLag()
@@ -46,9 +41,6 @@ export class AudioGroups {
     this.newestGroupId = undefined
   }
 
-  /// Audio groups share the ids of the video groups when every group seen on
-  /// both tracks starts at the same time on each; without such a group there is
-  /// nothing to tell them apart, and the ids are taken as shared.
   sharesVideoIds(videoStartOf: (groupId: bigint) => number | undefined): boolean {
     for (const [groupId, audioStart] of this.starts) {
       const videoStart = videoStartOf(groupId)
@@ -59,8 +51,6 @@ export class AudioGroups {
     return true
   }
 
-  /// Whether every group that holds audio captured before `untilMicros` has
-  /// ended: a later group has started at or after it.
   closedUntil(untilMicros: number): boolean {
     const newest = this.newestGroupId
     const newestStart = newest === undefined ? undefined : this.starts.get(newest)

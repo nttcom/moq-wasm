@@ -13,21 +13,11 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 class _Reads(Generic[T]):
-    """The reads of a native iterator, one at a time. A native read stays with the iterator until a
-    caller takes its result, so a read cancelled after the native read took an item, as by a
-    timeout, leaves that item to the next read instead of losing it, while the session is open.
-    Once the session ended, a read raises what ended it, a waiting one included, and the native
-    read left, which the session's end cancels, is dropped, even when it took an item: the native
-    iterator would wait for the native session to give its connection up. The session does not
-    keep the iterator: one nobody holds any more is collected, and its native read left cancelled
-    with it."""
-
     def __init__(self, native: AsyncIterator[T], what: str, session: "Session"):
         self._native = native
         self._what = what
         self._session = session
         self._pending: asyncio.Future[T] | None = None
-        # Cancels `_pending` once the iterator is collected.
         self._cancel_when_collected: weakref.finalize | None = None
         self._reading = False
 
@@ -50,10 +40,7 @@ class _Reads(Generic[T]):
             self._reading = False
 
     def _read(self) -> asyncio.Future[T]:
-        """A native read, which the session's end, or the iterator's collection, cancels and drops
-        until a read took it."""
         read = asyncio.ensure_future(anext(self._native))
-        # A read nobody takes any more, as the end of an abandoned iterator, does not warn.
         read.add_done_callback(retrieve)
         self._session._on_end_while_held(self, _Reads._drop)
         self._cancel_when_collected = weakref.finalize(self, _cancel, read)
@@ -61,14 +48,11 @@ class _Reads(Generic[T]):
         return read
 
     def _drop(self, _: BaseException) -> None:
-        """Cancels the native read left and lets go of it, with the item it took, if any."""
         if self._pending is not None:
             self._pending.cancel()
             self._let_go()
 
     def _let_go(self) -> None:
-        """Lets go of the native read left, which the session's end and the iterator's collection
-        no longer cancel."""
         self._pending = None
         self._session._forget_end_while_held(self)
         if self._cancel_when_collected is not None:
@@ -77,12 +61,9 @@ class _Reads(Generic[T]):
 
 
 def _cancel(read: asyncio.Future) -> None:
-    """Cancels the native read of a collected iterator, from the loop's thread: the collection may
-    run in another one."""
     try:
         read.get_loop().call_soon_threadsafe(read.cancel)
     except RuntimeError:
-        # Collected after its event loop closed, as at exit: nothing runs any more.
         pass
 
 
@@ -96,17 +77,12 @@ class Subscription(AsyncIterator[_native.Object]):
     `SessionClosed`, a waiting one included."""
 
     def __init__(self, native: _native.Subscription, session: "Session", *, read_by: str | None = None):
-        """`read_by` is the unit the native subscription is already read by, as "object" for one
-        that merges a joining FETCH into its objects."""
         self._native = native
         self._session = session
         self._objects = _Reads(native, "the subscription", session)
         self._groups: Groups | None = None
         self._with_end_of_group: ObjectsWithEndOfGroup | None = None
-        # "object" or "group", as the first read or the native subscription made it.
         self._read_by = read_by
-        # Whether the objects are read with their End of Group status objects, as the first read
-        # made it.
         self._reads_end_of_group: bool | None = None
         self._closing: Once[None] = Once()
 
@@ -120,8 +96,6 @@ class Subscription(AsyncIterator[_native.Object]):
         return await self._objects.next()
 
     def _read_objects(self, *, with_end_of_group: bool) -> None:
-        """`_read_as("object")`, which also raises RuntimeError once the objects were read with
-        End of Group status objects or without, the other way: each way holds its own read."""
         self._read_as("object")
         if self._reads_end_of_group is None:
             self._reads_end_of_group = with_end_of_group
@@ -129,8 +103,6 @@ class Subscription(AsyncIterator[_native.Object]):
             raise RuntimeError("the subscription is read " + ("with" if self._reads_end_of_group else "without") + " End of Group")
 
     def _read_as(self, unit: str) -> None:
-        """Raises RuntimeError once the subscription was read by another unit, before the native
-        read, which would raise it only once something arrived."""
         if self._read_by is None:
             self._read_by = unit
         elif self._read_by != unit:

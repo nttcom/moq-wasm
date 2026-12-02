@@ -25,15 +25,11 @@ const FALLBACK_BOUNDS: readonly Size[] = [
   { width: 1920, height: 1080 }
 ]
 
-/// `size` scaled down, keeping its aspect ratio, so that its long side and its
-/// short side fit the long side and the short side of `bounds`.
 export function fitWithinBounds(size: Size, bounds: Size): Size {
   const box = size.height > size.width ? { width: bounds.height, height: bounds.width } : bounds
   return fitEncodeSize(box, size)
 }
 
-/// `undefined` (the frame's own size) first, then each `FALLBACK_BOUNDS` entry
-/// that makes `size` smaller than the attempt before.
 export function fallbackBounds(size: Size): (Size | undefined)[] {
   const attempts: (Size | undefined)[] = [undefined]
   let width = size.width

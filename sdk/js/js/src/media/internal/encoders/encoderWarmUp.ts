@@ -1,6 +1,4 @@
 export interface WarmableEncoder {
-  /// Encodes `frame` synchronously, before the caller closes it, and settles
-  /// once the encoder has emitted (and discarded) its output.
   warmUp(frame: VideoFrame): Promise<void>
 }
 
@@ -18,15 +16,11 @@ export class EncoderWarmUp {
 
   constructor(private readonly onFailed: (error: unknown) => void) {}
 
-  /// Call after creating new encoders: the next frame passed to `admit` warms them up.
   reset(): void {
     this.warming = undefined
     this.warm = false
   }
 
-  /// Whether `frame` goes to the encoders as a live frame. False for the first
-  /// frame after `reset`, which warms them up, and for the frames read until the
-  /// warm-up settles; the caller closes those.
   admit(frame: VideoFrame, encoders: WarmableEncoder[]): boolean {
     if (this.warm) {
       return true
@@ -46,7 +40,6 @@ export class EncoderWarmUp {
     return false
   }
 
-  /// Marks the encoders warm unless a `reset` replaced `warming`; returns whether it did.
   private finish(warming: Promise<unknown>): boolean {
     if (this.warming !== warming) {
       return false

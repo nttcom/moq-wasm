@@ -174,7 +174,6 @@ test('an event timeline keeps the type of its records', () => {
   expect([video.eventType, chat.eventType]).toEqual([undefined, 'io.skyway.research.moqt.chat.v1'])
 })
 
-/// The tracks a page lists for an unnamed camera with a rendition and a shared screen.
 function cameraAndScreenTracks({ withoutCamera = false } = {}): MediaCatalogTrack[] {
   const track = (name: string, packaging: string, altGroup?: number): MediaCatalogTrack => ({
     name,

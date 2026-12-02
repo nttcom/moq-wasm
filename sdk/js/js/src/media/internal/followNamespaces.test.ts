@@ -27,13 +27,9 @@ type Behaviour = {
 const reported = collectReportedErrors()
 
 type Following = {
-  /// Every callback in the order it was called, as `add app/room/alice`.
   heard: string[]
-  /// Every broadcast `play` made.
   broadcasts: FakeBroadcast[]
-  /// The broadcasts played now.
   played: Map<string, FakeBroadcast>
-  /// As `BroadcastWatch.close`.
   close(): Promise<void>
   followed: Promise<void>
 }
@@ -96,7 +92,6 @@ async function following(
   return { heard, broadcasts, played, close, followed }
 }
 
-/// Mirrors the wasm watch, whose pending read can still yield after `close`.
 function arrivingAfterClose(event: NamespaceEvent): { watch: MoqNamespaceWatch; arrive(): void } {
   let arrive = () => {}
   const arrived = new Promise<void>((resolve) => {

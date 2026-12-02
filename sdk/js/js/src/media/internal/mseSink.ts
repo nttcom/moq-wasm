@@ -10,8 +10,6 @@ export type MseTrackSource = {
 export type MseSources = {
   video: MseTrackSource
   audio?: MseTrackSource
-  /// Offset from the first buffered video frame at which playback starts, so a
-  /// review that decodes from a keyframe can begin at a later frame.
   startAtSeconds?: number
 }
 
@@ -29,9 +27,6 @@ function covers(ranges: TimeRanges, seconds: number): boolean {
   return false
 }
 
-/// One MediaSource on a video element with a SourceBuffer per track. Appends
-/// are queued because a SourceBuffer rejects appendBuffer while it is updating,
-/// and playback starts once a second of video is buffered.
 export class MseSink {
   private readonly mediaSource = new MediaSource()
   private readonly objectUrl: string
@@ -75,14 +70,10 @@ export class MseSink {
     this.enqueue(this.audio, data)
   }
 
-  /// Media appended after a gap in delivery lands in a buffered range of its
-  /// own, which playback stalled at the gap never reaches; it continues there
-  /// once that range holds a second of video.
   resumeAtNewestRange(): void {
     this.seekingToNewestRange = true
   }
 
-  /// `undefined` once closed as well, when the SourceBuffers are gone.
   bufferedEnd(): number | undefined {
     if (this.closed) {
       return undefined
@@ -91,8 +82,6 @@ export class MseSink {
     return buffered && buffered.length > 0 ? buffered.end(buffered.length - 1) : undefined
   }
 
-  /// Measured from where the first buffered video began, which eviction may
-  /// later remove from the buffered ranges.
   secondsFromStart(): number {
     return this.startedAtSeconds === undefined ? 0 : this.element.currentTime - this.startedAtSeconds
   }
@@ -141,10 +130,6 @@ export class MseSink {
     buffered.sourceBuffer.appendBuffer(buffered.queue.shift()!.slice())
   }
 
-  /// With an audio track, playback starts where both tracks have data: the
-  /// element would otherwise sit on the first frame until the audio arrives,
-  /// and the audio may begin a little after the video when the first keyframe
-  /// lands while the MediaSource is being opened.
   private startWhenBuffered(): void {
     const end = this.bufferedEnd()
     if (this.startedAtSeconds !== undefined || end === undefined) {

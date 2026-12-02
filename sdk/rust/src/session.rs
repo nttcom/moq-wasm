@@ -110,7 +110,6 @@ impl Session {
             .wait_for(Option::is_some)
             .await
             .map(|end| end.clone());
-        // `self` holds the sender, so `wait_for` cannot fail and the fallback is unreachable.
         end.ok().flatten().unwrap_or(SessionEnd::Closed)
     }
 

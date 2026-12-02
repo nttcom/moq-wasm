@@ -5,7 +5,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/// A `VideoFrame` that counts its open clones.
 class FakeFrame {
   constructor(
     readonly timestamp: number,
@@ -28,7 +27,6 @@ function newResend(nowMs: () => number = () => 0) {
   return { resend, resent }
 }
 
-/// Gives `frame` to `resend` as the encoder worker does, and closes it.
 function arrive(resend: StillFrameResend, frame: FakeFrame): void {
   resend.arrived(frame as unknown as VideoFrame)
   frame.close()

@@ -9,14 +9,10 @@ const MICROS_PER_SECOND = 1_000_000
 export class EncoderSamplePosition {
   private nextMicros: number | undefined
 
-  /// Call after every `configure`: the encoder restarts its timeline from the
-  /// first input that follows.
   reset(): void {
     this.nextMicros = undefined
   }
 
-  /// Call once per input, in encode order: each position follows the previous
-  /// input's samples.
   take(input: Pick<AudioData, 'timestamp' | 'numberOfFrames' | 'sampleRate'>): number {
     const position = this.nextMicros ?? input.timestamp
     this.nextMicros = position + (input.numberOfFrames * MICROS_PER_SECOND) / input.sampleRate

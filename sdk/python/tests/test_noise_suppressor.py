@@ -8,7 +8,6 @@ SAMPLE_RATE = 48_000
 
 
 def fan_noise(seconds: float, channels: int = 1) -> bytes:
-    """Low-passed noise, like a fan's, as 16-bit interleaved PCM at 48 kHz."""
     white = np.random.default_rng(1).uniform(-0.5, 0.5, (int(seconds * SAMPLE_RATE), channels))
     low_passed = np.zeros_like(white)
     for index in range(1, len(white)):

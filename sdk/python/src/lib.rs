@@ -13,8 +13,6 @@ mod track_writer;
 
 use pyo3::prelude::*;
 
-/// The native module of the `moq-wasm` Python SDK: bindings to this repository's
-/// MoQT implementation (see docs/architecture/python).
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(session::connect, module)?)?;

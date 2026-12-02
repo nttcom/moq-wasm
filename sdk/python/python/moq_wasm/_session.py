@@ -73,7 +73,6 @@ class NamespaceWatch(AsyncIterator[NamespaceEvent]):
     async def _read(self) -> NamespaceEvent:
         if self._ended.is_set():
             raise StopAsyncIteration
-        # Kept across a cancelled call, as by a timeout, so the event it brings is not lost.
         if self._next is None:
             self._next = asyncio.ensure_future(anext(self._events))
         ended = asyncio.ensure_future(self._ended.wait())
@@ -131,7 +130,6 @@ class TrackWriter:
         datagram: bool = False,
         priority: int = DEFAULT_PRIORITY,
     ):
-        # Immutable, so a caller changing a list or the name cannot redirect `close()`.
         self._namespace = tuple(namespace)
         self._name = name
         self.retention_seconds = retention_seconds
@@ -140,27 +138,17 @@ class TrackWriter:
         self.priority = priority
         self._session = session
         self._writer: _native.TrackWriter | None = None
-        # Set once the track is registered.
         self._registered = asyncio.Event()
         self._ended = Ended()
-        # Set by `close()`, after which the writer no longer owns its track.
         self._closed = False
         self._ending: Once[None] = Once()
-        # The native `next_subscriber` no caller took the answer of yet, as one whose caller was
-        # cancelled: the next caller takes it, so no subscriber is missed.
         self._subscriber: asyncio.Future[bool] | None = None
         self._awaiting_subscriber = False
-        # Clear while the track is being registered, so `close()` ends it once registered.
         self._not_registering = asyncio.Event()
         self._not_registering.set()
-        # The opening `_when_bound` runs once the track is registered.
         self._on_bound: Callable[[], Awaitable[None]] | None = None
-        # Called once `close()` finished.
         self._on_closed: list[Callable[[], None]] = []
-        # The turns of the writes, in the order they came: the first one's holds it, through its
-        # native send, and the others wait for theirs.
         self._turns: deque[asyncio.Future[None]] = deque()
-        # The latest native send, which runs to its end even when its caller is cancelled.
         self._sent: asyncio.Future[int | None] | None = None
 
     @property
@@ -184,28 +172,21 @@ class TrackWriter:
         return await self._send(lambda writer: writer.write_group(payload))
 
     async def _send(self, send: Callable[[_native.TrackWriter], Awaitable[int | None]]) -> int | None:
-        # Checked before waiting, so a write after `close()` does not wait behind a stalled send.
         self._raise_if_ended()
         turn = await self._take_turn()
         try:
             if self._sent is not None:
-                # The native send a cancelled caller left.
                 await self._ended.until(self._sent)
-            # Checked again, as the writer may have ended meanwhile.
             self._raise_if_ended()
             if (writer := self._writer) is None:
                 return None
             self._sent = asyncio.ensure_future(send(writer))
-            # Its failure goes to the caller, and to nobody once the caller was cancelled.
             self._sent.add_done_callback(retrieve)
             return await asyncio.shield(self._sent)
         finally:
             self._leave_turn(turn)
 
     async def _take_turn(self) -> asyncio.Future[None]:
-        """Waits for the write's turn, which comes in the order the writes came, at once when no
-        other write has it. Raises what ended the writer instead once it ended, so a write queued
-        behind a stalled send does not wait for it."""
         turn = asyncio.get_running_loop().create_future()
         if not self._turns:
             turn.set_result(None)
@@ -221,7 +202,6 @@ class TrackWriter:
         return turn
 
     def _leave_turn(self, turn: asyncio.Future[None]) -> None:
-        """Gives `turn` up, passing it on to the next write when it was this write's."""
         given = self._turns[0] is turn
         self._turns.remove(turn)
         if given and self._turns:
@@ -277,8 +257,6 @@ class TrackWriter:
         await self._close(RuntimeError(f"track {self.name} of {self.namespace} was closed"))
 
     def _close(self, error: BaseException) -> asyncio.Future[None]:
-        """Ends the writer with `error`, unless it ended before, and starts closing it; the close
-        runs to its end even when the caller awaiting it is cancelled."""
         self._closed = True
         self._end_with(error)
         return self._ending.start(self._end)
@@ -286,8 +264,6 @@ class TrackWriter:
     async def _end(self) -> None:
         try:
             await self._not_registering.wait()
-            # The send under way goes out before the track ends; the writes waiting after it raise,
-            # so none starts another.
             if self._sent is not None:
                 await asyncio.wait([self._sent])
             if self._writer is not None and not self._session._done.done():
@@ -304,15 +280,12 @@ class TrackWriter:
     async def _bind(self, writer: _native.TrackWriter) -> None:
         self._writer = writer
         if self._closed:
-            # Closed while it was being registered: `close()` ends the track now.
             return
         self._registered.set()
         if self._on_bound is not None:
             await self._open(self._on_bound)
 
     def _when_bound(self, opening: Callable[[], Awaitable[None]]) -> None:
-        """Runs `opening`, a write ahead of every other, once the track is registered, or at once
-        when it is: its failure or cancellation closes the writer, as at its registration."""
         if not self._registered.is_set():
             self._on_bound = opening
             return
@@ -322,22 +295,14 @@ class TrackWriter:
         try:
             await opening()
         except BaseException as error:
-            # The opening failed or was cancelled, as by leaving the broadcast: the track is closed,
-            # so nothing is written to it without its opening, ended with the failure for its writes
-            # to raise.
             closed = RuntimeError(f"track {self.name} of {self.namespace} was closed")
             self._close(error if isinstance(error, Exception) else closed)
             raise
 
     def _end_with_session(self) -> None:
-        """Ends the writer once the session ends, or at once when it ended, the session holding it
-        until then. Called by its owner once it owns its track, so a writer refused its track leaves
-        the session nothing to call."""
         self._session._on_end(self._end_with)
 
     def _end_with(self, error: BaseException, *, raised: Callable[[], None] | None = None) -> None:
-        """Ends the writer with `error`, unless it ended before; `raised` is called each time a
-        write or a wait raises it. Stops waiting for the next subscriber."""
         self._ended.end(error, raised=raised)
         self._session._forget_end(self._end_with)
         if self._subscriber is not None:
@@ -345,8 +310,6 @@ class TrackWriter:
             self._subscriber = None
 
     def _abandon(self, failure: Exception | None = None) -> None:
-        """The track will not be registered, because of `failure` if given, which ends the
-        writer."""
         self._end_with(failure or RuntimeError(f"track {self.name} of {self.namespace} was not registered"))
 
 
@@ -354,11 +317,8 @@ class Announcement:
     """A namespace the session publishes until `close()`."""
 
     def __init__(self, session: "Session", namespace: list[str], *, owns: bool):
-        # Immutable, so a caller changing a list cannot redirect `close()`.
         self._namespace = tuple(namespace)
         self._session = session
-        # Whether the withdrawal ends the session's ownership of the namespace, which a broadcast
-        # keeps instead until it was left.
         self._owns = owns
         self._closing: Once[None] = Once()
 
@@ -383,32 +343,18 @@ class Session:
     def __init__(self, native: _native.Session, keeper: TokenKeeper | None):
         self._native = native
         self._keeper = keeper
-        # The current announcement of each namespace the session publishes.
         self._published: dict[tuple[str, ...], Announcement] = {}
-        # The owner of each track the session publishes, so no other one of the session publishes
-        # it, and closing one cannot end another's subscriptions.
         self._tracks: dict[tuple[tuple[str, ...], str], object] = {}
-        # How the native origin keeps each track the session registered, as of its first
-        # registration, for the session's life.
         self._registrations: dict[tuple[tuple[str, ...], str], _Registration] = {}
-        # The namespaces an announcement or a broadcast of the session owns, from its start until
-        # it finished withdrawing them, so no other one of the session publishes them meanwhile.
         self._owned: set[tuple[str, ...]] = set()
         self._watches: set[NamespaceWatch] = set()
-        # What `_end` calls with what ended the session: each ends a handle of the session.
         self._enders: set[Callable[[BaseException], None]] = set()
-        # What `_end` calls with each handle that no part of the session owns yet, as one declared
-        # on a broadcast before it was entered, and with what ended the session: kept only while
-        # something else holds the handle, so a broadcast never entered is not kept alive.
         self._held_enders: weakref.WeakKeyDictionary[Any, Callable[[Any, BaseException], None]] = (
             weakref.WeakKeyDictionary()
         )
-        # The tasks releasing what a request whose caller was cancelled acquired, with the key of
-        # what they release.
         self._releases: dict[asyncio.Task, Hashable] = {}
         self._done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._closing: Once[None] = Once()
-        # The session's own tasks the shutdown waits for.
         self._joined: list[asyncio.Task] = []
         self._tasks = [asyncio.create_task(self._watch_connection())]
         if keeper is not None:
@@ -519,8 +465,6 @@ class Session:
         *,
         joining: bool = False,
     ) -> Subscription:
-        """`joining` for a subscription whose native reader merges a joining FETCH into its
-        objects, which is read by object from the start."""
         native = await self._acquire(
             _subscription_key(namespace, name),
             lambda: request(self._connected()),
@@ -557,8 +501,6 @@ class Session:
             raise
 
     def _own(self, namespace: list[str]) -> None:
-        """Raises RuntimeError while another announcement or broadcast of the session owns
-        `namespace`."""
         key = tuple(namespace)
         if key in self._owned:
             raise RuntimeError(f"the session already publishes {namespace}")
@@ -583,13 +525,8 @@ class Session:
     async def _acquire(
         self, key: Hashable, request: Callable[[], Awaitable[T]], release: Callable[[T], Awaitable[None]]
     ) -> T:
-        """`request()`, a native request whose success leaves something active on the relay, once
-        what an earlier request of `key` left was released. A caller cancelled before it takes the
-        result leaves the request running, and `release` undoes what it acquired, so nothing stays
-        active without an owner."""
         await self._released(key)
         acquiring = asyncio.ensure_future(request())
-        # Its failure goes to the caller, and to nobody once the caller and its release are gone.
         acquiring.add_done_callback(retrieve)
         try:
             await asyncio.wait([acquiring])
@@ -599,15 +536,12 @@ class Session:
         return acquiring.result()
 
     def _release_later(self, key: Hashable, releasing: Coroutine[Any, Any, None]) -> None:
-        """Runs `releasing`, which undoes what the session acquired for `key` and no caller owns;
-        a later request of `key` waits for it."""
         task = asyncio.create_task(releasing)
         self._releases[task] = key
         task.add_done_callback(self._releases.pop)
 
     async def _release(self, acquiring: asyncio.Future[T], release: Callable[[T], Awaitable[None]]) -> None:
         await asyncio.wait([acquiring])
-        # The native session's close ends what it acquired.
         if acquiring.cancelled() or acquiring.exception() is not None or self._done.done():
             return
         try:
@@ -616,12 +550,10 @@ class Session:
             logger.debug("releasing what a cancelled request acquired failed: %r", error)
 
     async def _released(self, key: Hashable) -> None:
-        """Waits until what the cancelled requests of `key` acquired was released."""
         if releasing := self._releasing(key):
             await asyncio.wait(releasing)
 
     def _releasing(self, key: Hashable) -> set[asyncio.Task]:
-        """The tasks releasing what the cancelled requests of `key` acquired."""
         return {task for task, released in self._releases.items() if released == key}
 
     async def publish_track(
@@ -666,7 +598,6 @@ class Session:
         datagram: bool,
         priority: int,
     ) -> TrackWriter:
-        """Raises RuntimeError while another writer of the session publishes the track."""
         writer = TrackWriter(
             self, namespace, name, retention_seconds, publish=publish, datagram=datagram, priority=priority
         )
@@ -675,8 +606,6 @@ class Session:
         return writer
 
     def _claim_tracks(self, namespace: tuple[str, ...], owners: dict[str, object]) -> None:
-        """Makes each owner the one of its track. Raises RuntimeError, claiming none of them, while
-        another owner of the session publishes one of the tracks."""
         for name in owners:
             if (namespace, name) in self._tracks:
                 raise RuntimeError(f"the session already publishes track {name} of {list(namespace)}")
@@ -684,15 +613,11 @@ class Session:
             self._tracks[(namespace, name)] = owner
 
     def _release_tracks(self, namespace: tuple[str, ...], owners: dict[str, object]) -> None:
-        """Releases the tracks each owner still owns."""
         for name, owner in owners.items():
             if self._tracks.get((namespace, name)) is owner:
                 del self._tracks[(namespace, name)]
 
     def _release_track(self, writer: TrackWriter) -> None:
-        """Releases the writer's track once what a cancelled registration of it acquired was
-        released: until then that cleanup may still end the track, which would end the
-        subscriptions of another owner of it."""
         releasing = self._releasing(_published_track_key(writer._namespace, writer._name))
         if not releasing:
             self._release_tracks(writer._namespace, {writer._name: writer})
@@ -708,20 +633,16 @@ class Session:
 
     async def _register(self, writer: TrackWriter) -> None:
         if writer._closed:
-            # Closing it released the track, which another writer may publish by now.
             return
         writer._not_registering.clear()
         namespace = list(writer.namespace)
         try:
-            # Cancelled, it ends the track once registered, before another writer registers it.
             native = await self._acquire(
                 _published_track_key(writer._namespace, writer.name),
                 lambda: self._publish_track(writer),
                 lambda _: self._native.end_track(namespace, writer.name),
             )
         except BaseException as error:
-            # A cancellation is the cancelled caller's, not the track's: the writer's other callers
-            # raise that it was not registered.
             writer._abandon(error if isinstance(error, Exception) else None)
             self._release_track(writer)
             raise
@@ -730,13 +651,6 @@ class Session:
         await writer._bind(native)
 
     async def _publish_track(self, writer: TrackWriter) -> _native.TrackWriter:
-        """`_native.Session.publish_track` for `writer`. Raises ValueError, before any native call,
-        when the writer asks for a retention other than the one the track was registered with first
-        in the session, which the native origin keeps; the native call raises ValueError for the
-        other delivery than the one the track sent its objects with. The registration is recorded
-        once the native origin registered the track: when it succeeded, and when only its PUBLISH
-        was refused, but not when the native call refused its arguments, as an invalid
-        `retention_seconds` or the other delivery, before registering anything."""
         native = self._connected()
         key = (writer._namespace, writer.name)
         established = self._registrations.get(key)
@@ -753,30 +667,20 @@ class Session:
             datagram=writer.datagram,
             priority=writer.priority,
         )
-        # The native origin takes the delivery of each registration, and keeps the retention of
-        # the first one.
         registration = _Registration(writer.datagram, writer.retention_seconds)
         try:
             registered = await registering
         except _native.RequestError:
-            # The relay refused the PUBLISH, which follows the track's registration.
             self._registrations[key] = registration
             raise
         self._registrations[key] = registration
         return registered
 
     def _record_media_tracks(self, namespace: tuple[str, ...], retentions: dict[str, float]) -> None:
-        """Records the tracks of a media broadcast, which the native media broadcast may register
-        at any time from now on, on subgroup streams, each with the retention it gives it."""
         for name, retention_seconds in retentions.items():
             self._registrations.setdefault((namespace, name), _Registration(False, retention_seconds))
 
     def _refuse_other_registrations(self, namespace: tuple[str, ...], retentions: dict[str, float]) -> None:
-        """Raises ValueError when the session registered one of a media broadcast's tracks, each
-        with the retention `retentions` gives it, in datagrams or with another retention, which the
-        native origin keeps: a media broadcast would send that track in datagrams too, which its
-        subscribers cannot read by group, or keep another span of its objects for late
-        subscribers."""
         for name, retention_seconds in retentions.items():
             registration = self._registrations.get((namespace, name))
             if registration is None:
@@ -805,8 +709,6 @@ class Session:
                 self._disown(announcement.namespace)
 
     def _publishes(self, namespace: list[str]) -> bool:
-        """Whether the session publishes `namespace`, is publishing it or is still withdrawing it,
-        as the relay may forward the namespace before it answered the PUBLISH_NAMESPACE."""
         key = tuple(namespace)
         return (
             key in self._owned
@@ -831,7 +733,6 @@ class Session:
         running = asyncio.ensure_future(work)
         try:
             await wait([running, self._done], return_when=asyncio.FIRST_COMPLETED)
-            # A failure also ends the watches, so `work` may have returned because of it.
             if self._done.done() and (failure := self._done.exception()) is not None:
                 raise failure
             if running.done():
@@ -851,8 +752,6 @@ class Session:
         await self._end(None)
 
     def _connected(self) -> _native.Session:
-        """The native session; raises what ended the session once it ended, which is no
-        RuntimeError, so a loop that retries a refused request stops."""
         self._raise_if_ended()
         return self._native
 
@@ -861,11 +760,9 @@ class Session:
             raise copied(self._ended_with())
 
     def _ended_with(self) -> BaseException:
-        """What ended the session, once it ended."""
         return self._done.exception() or SessionClosed("the session was closed")
 
     def _on_end(self, ender: Callable[[BaseException], None]) -> None:
-        """Calls `ender` with what ended the session once it ends, or at once when it ended."""
         if self._done.done():
             ender(self._ended_with())
         else:
@@ -875,8 +772,6 @@ class Session:
         self._enders.discard(ender)
 
     def _on_end_while_held(self, handle: H, ender: Callable[[H, BaseException], None]) -> None:
-        """Calls `ender(handle, ...)` with what ended the session once it ends, or at once when it
-        ended, unless nothing but the session holds `handle` by then."""
         if self._done.done():
             ender(handle, self._ended_with())
         else:
@@ -893,22 +788,13 @@ class Session:
         try:
             await keeper.keep_fresh(self._hand_over_token)
         except Exception as error:
-            # `_end` cancels the other tasks, not this one.
             await self._end(error)
 
     async def _hand_over_token(self, token: str) -> None:
-        """Raises RuntimeError when the relay refuses the token, which the keeper retries. The
-        native session presents the token on its next connection all the same, until a later one
-        the relay accepts replaces it."""
         assert self._keeper is not None
         await self._native.refresh_token(token)
 
     async def _end(self, failure: BaseException | None) -> None:
-        """Ends the session once, with `failure` or as closed, and waits until the session's own
-        tasks finished, other than the one ending it, and the native session closed; a caller
-        cancelled meanwhile leaves the close running for the next one to await. A task the shutdown
-        waits for, such as a `refresh_token` call that calls `close()` from its cleanup, returns at
-        once instead."""
         current = asyncio.current_task()
         if self._closing.started and self._waited_by_shutdown(current):
             return
@@ -917,7 +803,6 @@ class Session:
                 self._done.set_result(None)
             else:
                 self._done.set_exception(failure)
-                # Retrieved by `closed()` or `run()`; a session nobody awaits does not warn.
                 self._done.exception()
             others = [task for task in self._tasks if task is not current]
             self._joined = others
@@ -938,28 +823,19 @@ class Session:
         return task in self._joined or (self._keeper is not None and self._keeper.runs(task))
 
     async def _shut_down(self, ending: asyncio.Task | None) -> None:
-        """Waits for the session's own tasks other than `ending`, the one that ended the session,
-        then closes the native session."""
-        # A cancelled task may still run cleanup.
         await asyncio.gather(*self._joined, return_exceptions=True)
         if self._keeper is not None:
-            # The calls of `refresh_token`, one abandoned at its deadline included, clean up too.
             await self._keeper.stop(sparing=ending)
         await self._native.close()
 
 
 @dataclass(frozen=True)
 class _Registration:
-    """How the native origin keeps a track the session registered: with the delivery of its latest
-    registration and the retention of its first one, for the session's life."""
-
     datagram: bool
     retention_seconds: float
 
 
 async def _cancel_work(running: asyncio.Future) -> None:
-    """Cancels `running`, the work of `Session.run`, unless it finished, and waits until it
-    finished its cleanup, even when cancelled meanwhile."""
     if not running.done():
         running.cancel()
         await wait_through_cancellation([running])
@@ -980,19 +856,12 @@ def _published_track_key(namespace: tuple[str, ...], name: str) -> Hashable:
 
 
 class _Connecting:
-    """What `connect` returns: awaited, the open `Session`; used with `async with`, a session closed
-    on exit, which re-raises what ended the session. Entering it while it is entered raises
-    RuntimeError without connecting, since one exit closes one session. Each session it opens
-    refreshes its own token, starting from the newest one the session opened before it holds."""
-
     def __init__(self, dial: Dial, token: str | None, refresh: RefreshToken | None = None):
         self._dial = dial
         self._token = token
         self._refresh = refresh
-        # The keeper of the session opened last, whose token the next session starts from.
         self._latest: TokenKeeper | None = None
         self._session: Session | None = None
-        # From the start of `__aenter__` until its failure or the end of `__aexit__`.
         self._entered = False
 
     def __await__(self) -> Generator[Any, None, Session]:
@@ -1000,8 +869,6 @@ class _Connecting:
 
     async def _start(self) -> Session:
         token = self._latest.token if self._latest is not None else self._token
-        # One keeper per session: two sessions sharing one would each take the token the other
-        # refreshed as not later than the current one, and end with TokenExpired.
         keeper = TokenKeeper(token, self._refresh) if self._refresh is not None and token is not None else None
         session = Session(await self._dial(token), keeper)
         if keeper is not None:
@@ -1054,7 +921,6 @@ def connect(
     if refresh_token is not None and token is None:
         raise ValueError("refresh_token needs a token")
     if refresh_token is not None and token is not None:
-        # Raises ValueError for what is not a token before anything is dialed.
         read_claims(token)
 
     async def dial(current_token: str | None) -> _native.Session:

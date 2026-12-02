@@ -1,11 +1,6 @@
 import type { MediaCatalogTrack } from '../catalog'
 import { videoDecoderConfig } from '../internal/decoders/videoDecoderConfig'
 
-/// The video tracks a viewer picks from: those `supported` says the browser
-/// decodes. Of the renditions in one `altGroup` with the same size, only the
-/// lowest-bitrate one stays, so a size sent in several codecs plays in the most
-/// efficient one. A track without a codec, size or bitrate always stays. If no
-/// track is decodable, all stay so the decoder reports the error.
 export async function playableVideoTracks(
   tracks: MediaCatalogTrack[],
   supported: (codec: string) => Promise<boolean> = decoderSupports
