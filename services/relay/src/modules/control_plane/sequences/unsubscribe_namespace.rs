@@ -31,7 +31,7 @@ impl UnsubscribeNamespace {
                 .forget_announced_namespaces(session_id, track_namespace_prefix, None)
                 .await;
         }
-        if !super::is_origin_client(session_id, forwarder).await {
+        if !super::is_client_session(session_id, forwarder).await {
             return;
         }
         if !no_clients_remain {

@@ -74,7 +74,7 @@ mod tests {
     use super::*;
     use crate::modules::{
         cascading::namespace_routes::NamespaceRoutes,
-        directory::track::ProducerOrigin,
+        directory::track::SubscriptionInitiator,
         domain::{publish_done_reason::PublishDoneReason, session_peer::SessionPeer},
         test_support::{
             directory_fixtures::{
@@ -94,10 +94,10 @@ mod tests {
     }
 
     async fn setup(
-        origin: ProducerOrigin,
+        initiator: SubscriptionInitiator,
         downstream_subscriptions: &[(SessionId, u64)],
     ) -> TestContext {
-        let upstream = upstream_release_context(origin).await;
+        let upstream = upstream_release_context(initiator).await;
         let runner_stop_receivers = downstream_subscriptions
             .iter()
             .map(|(session_id, subscribe_id)| {
@@ -145,7 +145,7 @@ mod tests {
     #[tokio::test]
     async fn ending_a_subscription_hands_its_runner_the_publish_done_and_releases_upstream() {
         // Arrange
-        let mut ctx = setup(ProducerOrigin::Subscribe, &[(100, 10)]).await;
+        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10)]).await;
 
         // Act
         end_subscription(&ctx, 100, 10, Some(PublishDoneReason::update_failed())).await;
@@ -164,7 +164,7 @@ mod tests {
     #[tokio::test]
     async fn last_subscriber_forwards_upstream_unsubscribe_and_stops_ingress() {
         // Arrange
-        let mut ctx = setup(ProducerOrigin::Subscribe, &[(100, 10)]).await;
+        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10)]).await;
 
         // Act
         run_unsubscribe(&ctx, 100, 10).await;
@@ -184,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn remaining_subscribers_keep_upstream_subscription() {
         // Arrange
-        let mut ctx = setup(ProducerOrigin::Subscribe, &[(100, 10), (101, 11)]).await;
+        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10), (101, 11)]).await;
 
         // Act
         run_unsubscribe(&ctx, 100, 10).await;
@@ -199,7 +199,7 @@ mod tests {
     #[tokio::test]
     async fn publish_origin_keeps_upstream_subscription() {
         // Arrange
-        let mut ctx = setup(ProducerOrigin::Publish, &[(100, 10)]).await;
+        let mut ctx = setup(SubscriptionInitiator::Publisher, &[(100, 10)]).await;
 
         // Act
         run_unsubscribe(&ctx, 100, 10).await;
@@ -213,7 +213,7 @@ mod tests {
     #[tokio::test]
     async fn publish_origin_is_released_by_its_last_subscriber_on_a_draining_relay() {
         // Arrange
-        let ctx = setup(ProducerOrigin::Publish, &[(100, 10)]).await;
+        let ctx = setup(SubscriptionInitiator::Publisher, &[(100, 10)]).await;
         ctx.upstream.table.begin_draining(1);
 
         // Act
@@ -233,7 +233,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_subscriber_of_a_draining_relay_withdraws_the_route_of_the_released_publish() {
         // Arrange
-        let ctx = setup(ProducerOrigin::Publish, &[(100, 10)]).await;
+        let ctx = setup(SubscriptionInitiator::Publisher, &[(100, 10)]).await;
         ctx.namespace_routes
             .reconcile_track(&track_key(), &ctx.upstream.table)
             .await
@@ -254,7 +254,7 @@ mod tests {
     #[tokio::test]
     async fn a_released_subscribe_leaves_the_route_registry_alone() {
         // Arrange
-        let ctx = setup(ProducerOrigin::Subscribe, &[(100, 10)]).await;
+        let ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10)]).await;
 
         // Act
         run_unsubscribe(&ctx, 100, 10).await;
@@ -270,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_subscription_stops_no_runner_and_forwards_nothing() {
         // Arrange
-        let mut ctx = setup(ProducerOrigin::Subscribe, &[(101, 11)]).await;
+        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(101, 11)]).await;
 
         // Act
         run_unsubscribe(&ctx, 100, 10).await;

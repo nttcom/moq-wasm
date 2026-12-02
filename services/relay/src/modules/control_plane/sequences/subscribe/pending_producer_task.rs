@@ -16,7 +16,7 @@ use crate::modules::{
     },
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry,
-        track::{CreationFailure, Producer, ProducerOrigin, ProducerState},
+        track::{CreationFailure, Producer, ProducerState, SubscriptionInitiator},
     },
     domain::{
         publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
@@ -56,7 +56,7 @@ pub(crate) fn subscribe_initiated(
         subscription: subscription.clone(),
         expires: subscription.expires(),
         content_exists: subscription.content_exists(),
-        origin: ProducerOrigin::Subscribe,
+        initiator: SubscriptionInitiator::Subscriber,
         peer: publisher_peer,
         forward: true,
         on_demand: false,
@@ -477,7 +477,7 @@ mod tests {
     #[tokio::test]
     async fn a_publisher_already_feeding_the_track_is_not_subscribed_again() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
 
         // Act
@@ -606,7 +606,7 @@ mod tests {
     #[tokio::test]
     async fn a_publisher_answering_while_the_track_lives_joins_it() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             SUBSCRIBER_SESSION,
@@ -635,7 +635,7 @@ mod tests {
     #[tokio::test]
     async fn a_publisher_answering_after_every_subscriber_left_is_unsubscribed() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Publish);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Publisher);
         let table = Arc::new(table);
 
         // Act
@@ -657,7 +657,7 @@ mod tests {
     #[tokio::test]
     async fn a_publisher_whose_session_ended_while_answering_is_not_kept_on_the_track() {
         // Arrange: the session leaves the repository as it sends SUBSCRIBE_OK
-        let (table, _) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
             &table,
             SUBSCRIBER_SESSION,

@@ -15,9 +15,9 @@ use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
         Consumer, CreationFailure, CreationState, DownstreamSubscription, NamespaceSubscription,
-        PendingProducersOutcome, PrefixMatch, Producer, ProducerOrigin, ProducerState,
+        PendingProducersOutcome, PrefixMatch, Producer, ProducerState,
         ReleasedUpstreamSubscription, RemovedDownstreamSubscription, RemovedSessionSubscriptions,
-        Track, TrackState,
+        SubscriptionInitiator, Track, TrackState,
     },
     domain::{
         delivery_control::DeliveryControl,
@@ -450,7 +450,7 @@ impl InMemoryLocalPubSubDirectory {
             else {
                 continue;
             };
-            if producer.get().state.origin != ProducerOrigin::Publish {
+            if producer.get().state.initiator != SubscriptionInitiator::Publisher {
                 continue;
             }
             let producer = producer.remove();
@@ -462,7 +462,7 @@ impl InMemoryLocalPubSubDirectory {
                 ReleasedUpstreamSubscription {
                     publisher_session_id,
                     subscription: producer.state.subscription,
-                    origin: ProducerOrigin::Publish,
+                    initiator: SubscriptionInitiator::Publisher,
                 },
             ));
         }
@@ -970,7 +970,7 @@ impl InMemoryLocalPubSubDirectory {
             .collect()
     }
 
-    /// The tracks the session holds a producer of, whatever its origin
+    /// The tracks the session holds a producer of, whatever its initiator
     /// (PUBLISH or SUBSCRIBE).
     pub(crate) fn tracks_fed_by(&self, publisher_session_id: SessionId) -> Vec<TrackEntry> {
         self.upstream_tracks
@@ -1251,7 +1251,7 @@ impl InMemoryLocalPubSubDirectory {
     /// Registers the producer of a PUBLISH and returns the Forward State it
     /// starts in, with the publisher's earlier PUBLISH producer it replaces.
     /// `None` when this relay's SUBSCRIBE to the same publisher already feeds
-    /// the track: that producer stays and becomes origin `Publish`, and the
+    /// the track: that producer stays and becomes initiator `Publisher`, and the
     /// PUBLISH's producer is dropped, stopping its ingest. Switching would cut
     /// the open group, since the publisher starts a PUBLISH at the next group.
     pub(crate) fn register_published_subscription(
@@ -1267,20 +1267,20 @@ impl InMemoryLocalPubSubDirectory {
         let Some(subscribed) = track
             .producers
             .get_mut(&publisher_session_id)
-            .filter(|kept| kept.state.origin == ProducerOrigin::Subscribe)
+            .filter(|kept| kept.state.initiator == SubscriptionInitiator::Subscriber)
         else {
             let joined = track.insert_producer(publisher_session_id, producer);
             drop(track);
             self.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
             return Some(joined);
         };
-        subscribed.state.origin = ProducerOrigin::Publish;
+        subscribed.state.initiator = SubscriptionInitiator::Publisher;
         subscribed.state.on_demand = producer.state.on_demand;
         track.report_upstream_forward(&track_key);
         None
     }
 
-    /// Inserts a producer of either origin.
+    /// Inserts a producer of either initiator.
     #[cfg(test)]
     pub(crate) fn register_upstream_subscription(
         &self,
@@ -1313,7 +1313,7 @@ impl InMemoryLocalPubSubDirectory {
             .get(track_key)?
             .producers
             .get(&publisher_session_id)
-            .filter(|producer| producer.state.origin == ProducerOrigin::Publish)
+            .filter(|producer| producer.state.initiator == SubscriptionInitiator::Publisher)
             .map(|producer| producer.state.clone())
     }
 
@@ -1573,17 +1573,17 @@ impl InMemoryLocalPubSubDirectory {
         if !client_remains {
             track.producers.retain(|publisher_session_id, producer| {
                 let state = &producer.state;
-                let released = match state.origin {
-                    ProducerOrigin::Subscribe => {
+                let released = match state.initiator {
+                    SubscriptionInitiator::Subscriber => {
                         !downstream_remains || state.peer == SessionPeer::Relay
                     }
-                    ProducerOrigin::Publish => draining && !downstream_remains,
+                    SubscriptionInitiator::Publisher => draining && !downstream_remains,
                 };
                 if released {
                     released_upstream_subscriptions.push(ReleasedUpstreamSubscription {
                         publisher_session_id: *publisher_session_id,
                         subscription: state.subscription.clone(),
-                        origin: state.origin,
+                        initiator: state.initiator,
                     });
                 }
                 !released
@@ -1653,7 +1653,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_keeps_a_publisher_while_another_session_publishes_its_namespace() {
         // Arrange: session 1 serves the track, session 2 publishes the namespace
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         table.register_publish_namespace(2, 0, "ns".to_string(), SessionPeer::Client);
 
         // Act
@@ -1666,12 +1666,12 @@ mod tests {
     #[tokio::test]
     async fn an_on_demand_relay_publisher_is_forwarded_only_for_a_client_subscriber() {
         // Arrange: a relay takes the track in Forward State 1
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let published_by = |peer| {
             producer_with(ProducerState {
                 peer,
                 on_demand: true,
-                ..active_upstream(ProducerOrigin::Publish)
+                ..active_upstream(SubscriptionInitiator::Publisher)
             })
         };
         register_downstream(
@@ -1708,7 +1708,7 @@ mod tests {
         let published = Producer::new(
             ProducerState {
                 on_demand: true,
-                ..active_upstream(ProducerOrigin::Publish)
+                ..active_upstream(SubscriptionInitiator::Publisher)
             },
             IngestTask::idle_notifying(mailbox_sender),
         );
@@ -1762,7 +1762,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_has_no_publisher_once_its_only_publisher_left() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
 
         // Act
         table.remove_session(PUBLISHER_SESSION);
@@ -2399,7 +2399,7 @@ mod tests {
     #[tokio::test]
     async fn register_downstream_subscription_stores_the_subscription() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let largest = moqt::object::Location {
             group_id: 5,
             object_id: 3,
@@ -2426,7 +2426,7 @@ mod tests {
     #[tokio::test]
     async fn registered_subscription_starts_forwarding() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
 
         // Act
         let signals = register_downstream(
@@ -2446,7 +2446,7 @@ mod tests {
     #[tokio::test]
     async fn forward_update_reaches_the_registered_runner() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let signals = register_downstream(
             &table,
             2,
@@ -2468,7 +2468,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_group_request_goes_only_to_publishers_with_dynamic_groups() {
         // Arrange: session 1 publishes without dynamic groups, session 2 with
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let without_dynamic_groups = table.admit_new_group_request(&track_key, 0, None);
         let mut properties = moqt::TrackProperties::default();
         properties.set_dynamic_groups(true);
@@ -2490,7 +2490,7 @@ mod tests {
     #[tokio::test]
     async fn downstream_subscription_states_report_delivery() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let signals = register_downstream(
             &table,
             2,
@@ -2517,7 +2517,7 @@ mod tests {
     #[tokio::test]
     async fn active_upstream_tracks_lists_each_publisher_with_its_track() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
 
         // Act
         let tracks = table.active_upstream_tracks();
@@ -2529,7 +2529,7 @@ mod tests {
     #[tokio::test]
     async fn tracks_fed_by_lists_only_the_session_s_tracks() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
 
         // Act / Assert
         assert_eq!(
@@ -2546,7 +2546,7 @@ mod tests {
     #[tokio::test]
     async fn forward_update_for_an_unknown_subscription_is_reported() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let _signals = register_downstream(
             &table,
             2,
@@ -2566,7 +2566,7 @@ mod tests {
     #[tokio::test]
     async fn publisher_disconnect_tells_the_runners_of_its_downstream_subscriptions_why() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let mut runner_stop_receiver = register_downstream(
             &table,
             2,
@@ -2591,7 +2591,7 @@ mod tests {
     #[tokio::test]
     async fn subscriber_disconnect_after_malformed_cleanup_stops_its_runner() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let mut runner_stop_receiver = register_downstream(
             &table,
             2,
@@ -2615,7 +2615,7 @@ mod tests {
     #[tokio::test]
     async fn registration_for_a_removed_upstream_yields_no_runner() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         table.remove_session(1);
 
         // Act
@@ -2637,7 +2637,7 @@ mod tests {
     async fn registration_racing_publisher_removal_leaves_no_orphan() {
         for _ in 0..2000 {
             // Arrange
-            let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+            let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
             let table = Arc::new(table);
             let barrier = Arc::new(tokio::sync::Barrier::new(2));
 
@@ -2679,7 +2679,7 @@ mod tests {
     async fn registration_racing_last_subscriber_removal_leaves_no_orphan() {
         for _ in 0..20000 {
             // Arrange
-            let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+            let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
             register_downstream(
                 &table,
                 2,
@@ -2753,14 +2753,14 @@ mod tests {
     fn add_second_publisher(
         table: &InMemoryLocalPubSubDirectory,
         track_key: &TrackKey,
-        origin: ProducerOrigin,
+        initiator: SubscriptionInitiator,
     ) {
         table.register_upstream_subscription(
             track_key.clone(),
             SECOND_PUBLISHER_SESSION,
             producer_with(ProducerState {
                 subscription: upstream_subscription(SECOND_UPSTREAM_REQUEST_ID),
-                ..active_upstream(origin)
+                ..active_upstream(initiator)
             }),
         );
     }
@@ -2768,7 +2768,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_publisher_leaving_keeps_the_track_for_a_subscribe_in_flight() {
         // Arrange: an upstream SUBSCRIBE to another publisher is unanswered
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
         let mut runner_stop_receiver = register_downstream(
             &table,
@@ -2787,7 +2787,7 @@ mod tests {
         let taken = table.add_upstream_subscription_to_track(
             &entry,
             SECOND_PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let ended = table.pending_producer_ended(&entry, None);
 
@@ -2800,7 +2800,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_finding_a_track_kept_for_a_subscribe_in_flight_waits_for_its_answer() {
         // Arrange: the last producer left while an upstream SUBSCRIBE is unanswered
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
         register_downstream(
@@ -2825,7 +2825,7 @@ mod tests {
         table.add_upstream_subscription_to_track(
             &entry,
             SECOND_PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
 
         // Assert
@@ -2836,7 +2836,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_kept_for_a_subscribe_in_flight_ends_when_no_publisher_answers() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
         let mut runner_stop_receiver = register_downstream(
@@ -2878,8 +2878,8 @@ mod tests {
     #[tokio::test]
     async fn a_publisher_leaving_keeps_the_track_another_publisher_still_feeds() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
-        add_second_publisher(&table, &track_key, ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        add_second_publisher(&table, &track_key, SubscriptionInitiator::Subscriber);
         let mut runner_stop_receiver = register_downstream(
             &table,
             2,
@@ -2909,8 +2909,8 @@ mod tests {
     #[tokio::test]
     async fn publish_done_from_one_publisher_keeps_the_track_another_publisher_still_feeds() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
-        add_second_publisher(&table, &track_key, ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        add_second_publisher(&table, &track_key, SubscriptionInitiator::Subscriber);
         let mut runner_stop_receiver = register_downstream(
             &table,
             2,
@@ -2937,14 +2937,14 @@ mod tests {
     #[tokio::test]
     async fn the_last_subscriber_releases_every_subscribe_initiated_upstream_subscription() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
-        add_second_publisher(&table, &track_key, ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        add_second_publisher(&table, &track_key, SubscriptionInitiator::Subscriber);
         table.register_upstream_subscription(
             track_key.clone(),
             4,
             producer_with(ProducerState {
                 subscription: upstream_subscription(45),
-                ..active_upstream(ProducerOrigin::Publish)
+                ..active_upstream(SubscriptionInitiator::Publisher)
             }),
         );
         register_downstream(
@@ -2986,7 +2986,7 @@ mod tests {
             producer_with(ProducerState {
                 subscription: upstream_subscription(46),
                 peer: SessionPeer::Relay,
-                ..active_upstream(ProducerOrigin::Subscribe)
+                ..active_upstream(SubscriptionInitiator::Subscriber)
             }),
         );
     }
@@ -2994,7 +2994,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_client_subscriber_releases_the_upstream_subscriptions_from_relays() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         add_relay_publisher(&table, &track_key);
         register_downstream(
             &table,
@@ -3083,7 +3083,7 @@ mod tests {
             table.register_upstream_subscription(
                 track_key.clone(),
                 PUBLISHER_SESSION,
-                producer(ProducerOrigin::Subscribe),
+                producer(SubscriptionInitiator::Subscriber),
             );
             register_downstream(
                 &table,
@@ -3152,7 +3152,7 @@ mod tests {
             table.register_upstream_subscription(
                 track_key.clone(),
                 PUBLISHER_SESSION,
-                producer(ProducerOrigin::Subscribe),
+                producer(SubscriptionInitiator::Subscriber),
             );
             register_downstream(
                 &table,
@@ -3187,7 +3187,7 @@ mod tests {
             1,
             producer_with(ProducerState {
                 subscription: upstream_subscription(10),
-                ..active_upstream(ProducerOrigin::Subscribe)
+                ..active_upstream(SubscriptionInitiator::Subscriber)
             }),
         );
 
@@ -3230,7 +3230,7 @@ mod tests {
         let taken = table.add_upstream_subscription_to_track(
             reservation.entry(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
 
         // Assert
@@ -3250,7 +3250,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let TrackLookup::Ready(_, reservation) =
             table.track_or_begin_creation(&track_key(), SessionPeer::Client)
@@ -3333,7 +3333,7 @@ mod tests {
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Publish),
+            producer(SubscriptionInitiator::Publisher),
         );
         table.pending_producer_ended(reservation.entry(), Some(creation_failure("refused")));
 
@@ -3345,7 +3345,7 @@ mod tests {
     #[tokio::test]
     async fn a_reserved_track_wants_producers_before_its_consumer_registers() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let TrackLookup::Ready(_, reservation) =
             table.track_or_begin_creation(&track_key(), SessionPeer::Client)
@@ -3368,7 +3368,7 @@ mod tests {
         TrackReservation,
         TrackReservation,
     ) {
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Publish);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Publisher);
         let table = Arc::new(table);
         let TrackLookup::Ready(_, found) =
             table.track_or_begin_creation(&track_key, SessionPeer::Client)
@@ -3418,7 +3418,7 @@ mod tests {
         table.add_upstream_subscription_to_track(
             recreating.entry(),
             3,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
         let TrackLookup::Ready(_, found_again) =
             table.track_or_begin_creation(&track_key(), SessionPeer::Client)
@@ -3442,7 +3442,7 @@ mod tests {
         let taken = table.add_upstream_subscription_to_track(
             found.entry(),
             3,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
 
         // Assert
@@ -3453,7 +3453,7 @@ mod tests {
     #[tokio::test]
     async fn a_forwarded_publish_in_flight_blocks_a_second_one_to_the_session() {
         // Arrange
-        let (table, _) = table_with_upstream(ProducerOrigin::Publish);
+        let (table, _) = table_with_upstream(SubscriptionInitiator::Publisher);
         let table = Arc::new(table);
 
         // Act
@@ -3475,7 +3475,7 @@ mod tests {
         table.register_published_subscription(
             track_key.clone(),
             session_id,
-            producer(ProducerOrigin::Publish),
+            producer(SubscriptionInitiator::Publisher),
         );
     }
 
@@ -3489,7 +3489,7 @@ mod tests {
             session_id,
             producer_with(ProducerState {
                 peer: SessionPeer::Relay,
-                ..active_upstream(ProducerOrigin::Publish)
+                ..active_upstream(SubscriptionInitiator::Publisher)
             }),
         );
     }
@@ -3533,7 +3533,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_upstream_subscribe_to_a_publisher_waits_for_the_one_in_flight() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
         table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION);
 
@@ -3547,7 +3547,7 @@ mod tests {
     #[tokio::test]
     async fn an_upstream_subscribe_to_a_publisher_can_start_again_once_the_last_one_ended() {
         // Arrange
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
         table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION);
         table.end_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION);
@@ -3562,12 +3562,12 @@ mod tests {
     #[tokio::test]
     async fn published_upstream_subscription_ignores_a_subscribe_initiated_producer() {
         // Arrange
-        let (table, published_track_key) = table_with_upstream(ProducerOrigin::Publish);
+        let (table, published_track_key) = table_with_upstream(SubscriptionInitiator::Publisher);
         let subscribed_track_key = TrackKey::new("ns", "subscribed");
         table.register_upstream_subscription(
             subscribed_track_key.clone(),
             PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
+            producer(SubscriptionInitiator::Subscriber),
         );
 
         // Act
@@ -3577,7 +3577,7 @@ mod tests {
             table.published_upstream_subscription(&subscribed_track_key, PUBLISHER_SESSION);
 
         // Assert
-        assert!(published.is_some_and(|state| state.origin == ProducerOrigin::Publish));
+        assert!(published.is_some_and(|state| state.initiator == SubscriptionInitiator::Publisher));
         assert!(subscribed.is_none());
     }
 
@@ -3615,7 +3615,7 @@ mod tests {
     fn published_track_with_one_subscriber(
         draining: bool,
     ) -> (InMemoryLocalPubSubDirectory, TrackKey) {
-        let (table, track_key) = table_with_upstream(ProducerOrigin::Publish);
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Publisher);
         if draining {
             table.begin_draining(0);
         }
