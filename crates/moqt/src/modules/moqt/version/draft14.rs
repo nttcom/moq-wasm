@@ -1055,7 +1055,7 @@ mod tests {
         namespace::NamespaceInterest,
         object::{GroupOrder, Location},
         publish::{PublishDoneCode, PublishOption},
-        subscribe::TrackStatusHandler,
+        subscribe::{SubscribeOption, TrackStatusHandler},
         wire::encode_control_message,
     };
 
@@ -1296,6 +1296,76 @@ mod tests {
         assert!(
             matches!(event, SessionEvent::ProtocolViolation()),
             "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft14_subscribe_ok_for_a_subscribe_withdrawn_for_a_publish_is_discarded() {
+        // Arrange: the peer's PUBLISH of the track crosses this side's pending
+        // SUBSCRIBE, which this side withdraws for the PUBLISH
+        let (client, server) =
+            connected_sessions("draft14-crossed-subscribe-answered", Version::Draft14).await;
+        let mut subscriber = client.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe(
+                    "ns".to_string(),
+                    "track".to_string(),
+                    SubscribeOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Subscribe(unanswered) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE from the client");
+        };
+        // A peer that keeps no account of the SUBSCRIBE it received still
+        // sends its PUBLISH of that track.
+        server
+            .context()
+            .connection()
+            .control
+            .forget_track_subscriptions();
+        let publisher = server.publisher();
+        let (published, _accepted) = within(async {
+            tokio::join!(
+                publisher.publish(
+                    "ns".to_string(),
+                    "track".to_string(),
+                    PublishOption::default()
+                ),
+                accept_publish(&client)
+            )
+        })
+        .await;
+        let withdrawn = within(subscribing).await.unwrap();
+        assert!(published.is_ok(), "{published:?}");
+        assert!(
+            matches!(withdrawn, Err(RequestFailure::Withdrawn)),
+            "{withdrawn:?}"
+        );
+
+        // Act: the peer answers the SUBSCRIBE that its PUBLISH withdrew
+        let answered_alias = unanswered.ok(0, ContentExists::False).await.unwrap();
+
+        // Assert: the answer frees its alias and leaves the session open
+        let context = client.subscriber().session;
+        let released = within(async {
+            loop {
+                let notification = notify_datagram(&context, answered_alias).await;
+                if matches!(notification, IncomingObjectNotification::Discarded) {
+                    break true;
+                }
+                if client.closed().now_or_never().is_some() {
+                    break false;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        assert!(released, "the session closed instead of freeing the alias");
+        assert!(
+            client.closed().now_or_never().is_none(),
+            "the session closed"
         );
     }
 

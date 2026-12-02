@@ -584,7 +584,7 @@ mod tests {
     use bytes::BytesMut;
 
     use crate::{
-        SessionEvent, Version,
+        RequestErrorCode, SessionEvent, Version,
         modules::{
             moqt::{
                 control_plane::{
@@ -595,10 +595,12 @@ mod tests {
             },
             test_support::{
                 DISCONNECT_TIMEOUT, next_event, published_track, received_subscribe_update,
-                spawn_connected_native_sessions, subscribed_track, subscription,
+                spawn_connected_native_sessions, subscribed_track, subscription, within,
             },
         },
-        object::Location,
+        object::{ContentExists, Location},
+        publish::PublishOption,
+        subscribe::SubscribeOption,
     };
 
     /// A Request ID of the client's parity far above any it has used.
@@ -674,6 +676,48 @@ mod tests {
             close.reason,
             "PUBLISH_DONE for a Request ID that never existed"
         );
+    }
+
+    #[tokio::test]
+    async fn a_draft14_subscribe_of_a_track_whose_publish_was_refused_is_admitted() {
+        // Arrange: the peer refuses this side's PUBLISH of ns/track
+        let (client, server) =
+            spawn_connected_native_sessions("subscribe-after-publish-error").await;
+        let publisher = client.publisher();
+        let (refused, ()) = within(async {
+            tokio::join!(
+                publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                async {
+                    let SessionEvent::Publish(handler) = next_event(&server).await else {
+                        panic!("expected PUBLISH from the client");
+                    };
+                    handler
+                        .error(RequestErrorCode::InternalError, "not now".to_string())
+                        .await
+                        .unwrap();
+                }
+            )
+        })
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+
+        // Act: the peer subscribes to the track it refused
+        let mut subscriber = server.subscriber();
+        let mut subscribing =
+            Box::pin(subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()));
+        let event = tokio::select! {
+            event = next_event(&client) => event,
+            refused = &mut subscribing => {
+                panic!("the SUBSCRIBE was not handed to the application: {refused:?}")
+            }
+        };
+
+        // Assert: the refused PUBLISH freed the track, so the SUBSCRIBE is answered
+        let SessionEvent::Subscribe(handler) = event else {
+            panic!("expected SUBSCRIBE, got {event:?}");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        within(subscribing).await.unwrap();
     }
 
     #[tokio::test]
