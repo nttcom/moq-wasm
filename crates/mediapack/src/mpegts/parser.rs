@@ -174,6 +174,16 @@ pub fn parse_pes_header(data: &[u8]) -> Result<Option<PesHeader>> {
     );
     ensure!(data[6] & 0xC0 == 0x80, "PES packet missing marker bits");
     let pts_dts_flags = data[7] >> 6;
+    let timestamps_length = match pts_dts_flags {
+        0b10 => 5,
+        0b11 => 10,
+        _ => 0,
+    };
+    ensure!(
+        data[8] as usize >= timestamps_length,
+        "PES header data of {} bytes cannot hold the timestamps its flags announce",
+        data[8]
+    );
     let header_length = 9 + data[8] as usize;
     if data.len() < header_length {
         return Ok(None);

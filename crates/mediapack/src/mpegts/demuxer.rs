@@ -682,10 +682,25 @@ mod tests {
     }
 
     mod properties {
-        use proptest::prelude::*;
+        use proptest::{collection::vec, prelude::*};
 
-        use super::Demuxer;
+        use super::{AUDIO_PID, Demuxer, VIDEO_PID, program_tables};
         use crate::test_support::{FIXTURE_TS, cuts, push_in_chunks};
+
+        /// A PES packet whose PTS/DTS flags and header data length take every
+        /// combination, so the header may end before the timestamps it announces.
+        fn pes_packet() -> impl Strategy<Value = Vec<u8>> {
+            (
+                prop_oneof![Just(0x00_u8), Just(0x40), Just(0x80), Just(0xC0)],
+                0..=12_u8,
+                vec(any::<u8>(), 0..24),
+            )
+                .prop_map(|(flags, header_data_length, rest)| {
+                    let mut pes = vec![0, 0, 1, 0xE0, 0, 0, 0x80, flags, header_data_length];
+                    pes.extend(rest);
+                    pes
+                })
+        }
 
         fn demux(cuts: &[proptest::sample::Index]) -> Vec<crate::MediaEvent> {
             let mut demuxer = Demuxer::new();
@@ -705,6 +720,21 @@ mod tests {
 
                 // Assert
                 prop_assert_eq!(chunked, whole);
+            }
+
+            #[test]
+            fn a_malformed_pes_packet_is_an_error_not_a_panic(
+                packets in vec((any::<bool>(), pes_packet()), 1..8),
+            ) {
+                // Arrange
+                let mut stream = program_tables();
+                for (is_audio, pes) in &packets {
+                    stream.push(if *is_audio { AUDIO_PID } else { VIDEO_PID }, pes);
+                }
+                let mut demuxer = Demuxer::new();
+
+                // Act / Assert: any result but a panic holds
+                let _ = demuxer.push(&stream.build()).and_then(|_| demuxer.finish());
             }
         }
     }

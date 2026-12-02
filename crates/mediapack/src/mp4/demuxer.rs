@@ -31,7 +31,9 @@ const SAMPLE_IS_NON_SYNC: u32 = 0x0001_0000;
 pub struct Demuxer {
     buffer: BytesMut,
     tracks: BTreeMap<u32, Track>,
-    pending: Option<Fragment>,
+    /// A moof whose mdat has not arrived. Its runs are read with the mdat,
+    /// whose length bounds how many samples they can hold.
+    pending_moof: Option<Bytes>,
 }
 
 /// trun states the offset of its samples from the start of the enclosing moof,
@@ -74,10 +76,10 @@ impl Demuxer {
                 b"moov" => events.extend(self.read_movie(&payload)?),
                 b"moof" => {
                     ensure!(
-                        self.pending.is_none(),
+                        self.pending_moof.is_none(),
                         "fragment has no mdat before next moof"
                     );
-                    self.pending = Some(read_fragment(&payload, size)?);
+                    self.pending_moof = Some(atom);
                 }
                 b"mdat" => events.extend(self.read_media_data(&payload)?),
                 _ => {}
@@ -89,7 +91,7 @@ impl Demuxer {
     pub fn finish(&mut self) -> Result<Vec<MediaEvent>> {
         ensure!(self.buffer.is_empty(), "truncated MP4 atom at end of input");
         ensure!(
-            self.pending.is_none(),
+            self.pending_moof.is_none(),
             "fragment has no mdat at end of input"
         );
         Ok(Vec::new())
@@ -121,9 +123,10 @@ impl Demuxer {
     }
 
     fn read_media_data(&mut self, payload: &[u8]) -> Result<Vec<MediaEvent>> {
-        let Some(fragment) = self.pending.take() else {
+        let Some(moof) = self.pending_moof.take() else {
             return Ok(Vec::new());
         };
+        let fragment = read_fragment(&moof[ATOM_HEADER_LENGTH..], moof.len(), payload.len())?;
 
         let mut events = Vec::new();
         for run in fragment.runs {
@@ -191,10 +194,13 @@ fn shift(dts: Timestamp, composition_offset: i64, timescale: u32) -> Timestamp {
     }
 }
 
-fn read_fragment(payload: &[u8], moof_size: usize) -> Result<Fragment> {
+fn read_fragment(payload: &[u8], moof_size: usize, media_data_length: usize) -> Result<Fragment> {
+    // Every sample of a supported codec holds at least one byte, so the runs
+    // of a fragment hold at most as many samples as its mdat has bytes.
+    let mut sample_budget = media_data_length;
     let mut runs = Vec::new();
     for traf in atoms(payload).filter(|atom| atom.kind == b"traf") {
-        runs.extend(read_track_fragment(traf.payload)?);
+        runs.extend(read_track_fragment(traf.payload, &mut sample_budget)?);
     }
     Ok(Fragment {
         runs,
@@ -202,7 +208,7 @@ fn read_fragment(payload: &[u8], moof_size: usize) -> Result<Fragment> {
     })
 }
 
-fn read_track_fragment(payload: &[u8]) -> Result<Vec<Run>> {
+fn read_track_fragment(payload: &[u8], sample_budget: &mut usize) -> Result<Vec<Run>> {
     let header = find_full_atom(payload, "tfhd")?.context("traf has no tfhd")?;
     let track_id = read_u32(header.body, 0)?;
     let mut offset = 4;
@@ -234,7 +240,7 @@ fn read_track_fragment(payload: &[u8]) -> Result<Vec<Run>> {
 
     let mut runs = Vec::new();
     for trun in atoms(payload).filter(|atom| atom.kind == b"trun") {
-        let run = read_run(trun.payload, &defaults, decode_time)?;
+        let run = read_run(trun.payload, &defaults, decode_time, sample_budget)?;
         for sample in &run.samples {
             decode_time = decode_time
                 .checked_add(sample.duration)
@@ -252,9 +258,17 @@ struct RunDefaults {
     flags: Option<u32>,
 }
 
-fn read_run(payload: &[u8], defaults: &RunDefaults, decode_time: u64) -> Result<Run> {
+fn read_run(
+    payload: &[u8],
+    defaults: &RunDefaults,
+    decode_time: u64,
+    sample_budget: &mut usize,
+) -> Result<Run> {
     let header = full_atom(payload, "trun")?;
     let sample_count = read_u32(header.body, 0)? as usize;
+    *sample_budget = sample_budget
+        .checked_sub(sample_count)
+        .context("trun lists more samples than its mdat has bytes")?;
     let mut offset = 4;
     let mut field = |flag| optional_u32(header.body, &mut offset, header.flags, flag);
     let data_offset = field(TRUN_DATA_OFFSET)?;
@@ -543,10 +557,26 @@ mod tests {
     }
 
     mod properties {
-        use proptest::prelude::*;
+        use proptest::{collection::vec, prelude::*, sample::Index};
 
         use super::Demuxer;
-        use crate::test_support::{FIXTURE_MP4, cuts, push_in_chunks};
+        use crate::test_support::{
+            FIXTURE_MP4, atom_offsets, atom_words, boundary_u32, cuts, overwrite_words,
+            push_in_chunks,
+        };
+
+        /// The size of every fragment atom, and every field of the atoms that
+        /// describe a fragment's samples.
+        fn fragment_words() -> Vec<usize> {
+            let sizes = [b"moof", b"traf", b"mdat"]
+                .into_iter()
+                .flat_map(|kind| atom_offsets(FIXTURE_MP4, kind));
+            let fields = [b"tfhd", b"tfdt", b"trun"]
+                .into_iter()
+                .flat_map(|kind| atom_offsets(FIXTURE_MP4, kind))
+                .flat_map(|offset| atom_words(FIXTURE_MP4, offset));
+            sizes.chain(fields).collect()
+        }
 
         fn demux(cuts: &[proptest::sample::Index]) -> Vec<crate::MediaEvent> {
             let mut demuxer = Demuxer::new();
@@ -567,6 +597,18 @@ mod tests {
 
                 // Assert
                 prop_assert_eq!(chunked, whole);
+            }
+
+            #[test]
+            fn a_malformed_fragment_is_an_error_not_a_panic(
+                writes in vec((any::<Index>(), boundary_u32()), 1..4),
+            ) {
+                // Arrange
+                let file = overwrite_words(FIXTURE_MP4, &fragment_words(), &writes);
+                let mut demuxer = Demuxer::new();
+
+                // Act / Assert: any result but a panic holds
+                let _ = demuxer.push(&file).and_then(|_| demuxer.finish());
             }
         }
     }

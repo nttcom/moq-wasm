@@ -374,3 +374,52 @@ pub(crate) fn push_in_chunks<T>(
     }
     Ok(output)
 }
+
+/// A 32-bit length or count, biased toward the values at which a buffer ends
+/// or arithmetic overflows.
+pub(crate) fn boundary_u32() -> impl proptest::strategy::Strategy<Value = u32> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just(0),
+        Just(1),
+        Just(2),
+        Just(0x7FFF_FFFF),
+        Just(0x8000_0000),
+        Just(u32::MAX - 1),
+        Just(u32::MAX),
+        0..64u32,
+        any::<u32>(),
+    ]
+}
+
+/// Where each atom of `kind` starts in `file`, found by its type bytes.
+pub(crate) fn atom_offsets(file: &[u8], kind: &[u8; 4]) -> Vec<usize> {
+    file.windows(4)
+        .enumerate()
+        .filter(|(position, window)| *position >= 4 && window == kind)
+        .map(|(position, _)| position - 4)
+        .collect()
+}
+
+/// The offsets of the 32-bit words of the atom starting at `offset`, its size
+/// first.
+pub(crate) fn atom_words(file: &[u8], offset: usize) -> impl Iterator<Item = usize> {
+    let size = u32::from_be_bytes(file[offset..offset + 4].try_into().unwrap()) as usize;
+    let end = (offset + size).min(file.len());
+    (offset..end.saturating_sub(3)).step_by(4)
+}
+
+/// `file` with each value written big-endian over the 32-bit word at the
+/// offset its index picks from `words`.
+pub(crate) fn overwrite_words(
+    file: &[u8],
+    words: &[usize],
+    writes: &[(proptest::sample::Index, u32)],
+) -> Vec<u8> {
+    let mut file = file.to_vec();
+    for (word, value) in writes {
+        let offset = words[word.index(words.len())];
+        file[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    file
+}

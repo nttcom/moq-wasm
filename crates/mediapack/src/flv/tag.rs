@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::sample::{StreamSet, Timestamp};
@@ -63,7 +63,9 @@ pub fn parse_file_header(data: &[u8]) -> Result<Option<(StreamSet, usize)>> {
         data_offset >= FILE_HEADER_LENGTH,
         "FLV data offset {data_offset} shorter than header"
     );
-    let body_start = data_offset + PREVIOUS_TAG_SIZE_LENGTH;
+    let body_start = data_offset
+        .checked_add(PREVIOUS_TAG_SIZE_LENGTH)
+        .context("FLV data offset overflows")?;
     if data.len() < body_start {
         return Ok(None);
     }
