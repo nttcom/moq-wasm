@@ -6,7 +6,7 @@ use moq_wasm::{
     CertificateVerification, ConnectOptions, SessionEnd, media,
     robotics::{self, ArbiterConfig, Command},
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 /// The control loop's period, at which `state` is published too.
 const TICK: Duration = Duration::from_millis(50);
@@ -62,10 +62,7 @@ impl Body {
     }
 
     fn state(&self) -> Map<String, Value> {
-        let Value::Object(fields) = json!({"x": self.x, "y": self.y}) else {
-            unreachable!("a json! object literal is an object");
-        };
-        fields
+        Map::from_iter([("x".into(), self.x.into()), ("y".into(), self.y.into())])
     }
 }
 
