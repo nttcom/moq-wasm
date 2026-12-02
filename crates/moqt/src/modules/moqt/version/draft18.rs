@@ -438,12 +438,17 @@ impl ControlChannel {
         Some(stream)
     }
 
-    /// Whether this side's SUBSCRIBE `request_id` still counts on its
-    /// SUBSCRIBE_OK; `false` once the peer's PUBLISH of its track replaced it.
-    fn subscribe_answered(&self, request_id: RequestId) -> bool {
-        self.requests()
-            .subscriptions
-            .subscribe_ok_received(request_id)
+    /// Whether the answer to this side's SUBSCRIBE `request_id` counts:
+    /// `false` once the peer's PUBLISH of its track replaced it. A refusal
+    /// ends the SUBSCRIBE here, so a later PUBLISH replaces nothing.
+    fn subscribe_answered(&self, request_id: RequestId, accepted: bool) -> bool {
+        let subscriptions = &mut self.requests().subscriptions;
+        if accepted {
+            return subscriptions.subscribe_ok_received(request_id);
+        }
+        let counts = subscriptions.holds(request_id);
+        subscriptions.ended(request_id);
+        counts
     }
 
     /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's

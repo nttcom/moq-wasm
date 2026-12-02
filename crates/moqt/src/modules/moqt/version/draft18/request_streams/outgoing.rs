@@ -144,17 +144,17 @@ impl OutgoingRequestTask {
         let Some(context) = Scope::of(&connection) else {
             return;
         };
-        let message = match first {
+        let (message, reset) = match first {
             FirstMessage::Cancelled => return,
-            FirstMessage::Received(message) => message,
+            FirstMessage::Received(message) => (message, false),
             // §3.3.2: the peer cancelled the request instead of answering it.
-            FirstMessage::Reset => {
-                Self::end_unanswered(&context, request_id).await;
+            FirstMessage::Reset => (
                 Message::RequestError(messages::RequestErrorMessage {
                     code: RequestErrorCode::InternalError,
                     reason: "request stream reset".to_string(),
-                })
-            }
+                }),
+                true,
+            ),
             FirstMessage::Closed => {
                 Self::end_unanswered(&context, request_id).await;
                 return;
@@ -193,12 +193,18 @@ impl OutgoingRequestTask {
             )),
             _ => None,
         };
-        if subscribed && !context.channel().subscribe_answered(request_id) {
+        if kind == RequestStreamKind::Subscribe
+            && !context.channel().subscribe_answered(request_id, subscribed)
+        {
             // The peer's PUBLISH of the track replaced this SUBSCRIBE, whose
-            // stream `withdraw_replaced_subscribe` reset (§5.1).
+            // stream `withdraw_replaced_subscribe` reset (§5.1), before its
+            // answer, an OK, an error or a reset, was read.
             let _ = response.send(None);
             Self::abandoned(&context, first_response).await;
             return;
+        }
+        if reset {
+            Self::end_unanswered(&context, request_id).await;
         }
         if let Err(Some(abandoned)) = response.send(Some(first_response)) {
             Self::abandoned(&context, abandoned).await;
