@@ -2,11 +2,10 @@ use std::time::Duration;
 
 use anyhow::Context;
 use auth_token::{
-    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, decode_unverified_payload, sign_token,
+    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, decode_unverified_claims, sign_token,
     temporary_app_id, verify_signature,
 };
 use serde::Serialize;
-use serde_json::Value;
 
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// A launch token is signed for one call to `bot-dispatcher`.
@@ -55,9 +54,7 @@ impl TemporaryApps {
     /// Another hour for `token`, which keeps its app and every scope claim.
     pub(crate) fn refresh(&self, token: &str, now: u64) -> Result<IssuedToken, RefreshError> {
         self.verify(token, now)?;
-        let claims = decode_unverified_payload(token)
-            .and_then(|payload| serde_json::from_value(Value::Object(payload)).ok())
-            .ok_or(RefreshError::NotIssuedHere)?;
+        let claims = decode_unverified_claims(token).ok_or(RefreshError::NotIssuedHere)?;
         self.sign(claims, now).map_err(RefreshError::Internal)
     }
 
