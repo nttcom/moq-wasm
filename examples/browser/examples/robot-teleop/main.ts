@@ -59,7 +59,7 @@ async function connect(): Promise<void> {
     const namespace = [...room, ...operator.split('/')]
     // Listed in the catalog, so a room recording keeps the actions too.
     await createBroadcast(session, namespace, {
-      eventTimelines: [{ name: 'action', eventType: ACTION_EVENT_TYPE, priority: ACTION_PRIORITY }]
+      eventTimelines: [{ name: 'action', eventType: ACTION_EVENT_TYPE, priority: ACTION_PRIORITY, retentionMs: 0 }]
     })
     const writer = await session.publishTrack(namespace, 'action', {
       publish: true,

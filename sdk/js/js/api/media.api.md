@@ -173,6 +173,7 @@ export type EventTimelineOffer = {
     name: string;
     eventType: string;
     priority?: number;
+    retentionMs?: number;
 };
 
 // @public (undocumented)

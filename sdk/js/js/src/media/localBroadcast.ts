@@ -35,6 +35,10 @@ export type EventTimelineOffer = {
   /// The track's Publisher Priority (draft-14 §7.1), 0 to 255, 128 by default.
   /// `publishTrack` sets it again, 128 when omitted, so pass it the same.
   priority?: number
+  /// How long the track keeps each object for `FETCH`, as `publishTrack`'s
+  /// `retentionMs` (60000 by default; `0` keeps only the newest object). Pass
+  /// `publishTrack` the same.
+  retentionMs?: number
 }
 
 export type LocalBroadcastOptions = {
@@ -152,7 +156,7 @@ export async function createBroadcast(
     await broadcast.offerChat()
   }
   for (const timeline of options.eventTimelines ?? []) {
-    await broadcast.offerEventTimeline(timeline.name, timeline.eventType, timeline.priority)
+    await broadcast.offerEventTimeline(timeline.name, timeline.eventType, timeline.priority, timeline.retentionMs)
   }
   return new Broadcast(session, namespace, broadcast, reporter(session, options.onError))
 }

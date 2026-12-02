@@ -11,7 +11,7 @@ use moqt::client;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::{anyhow_error, js_error, log_sink::SessionScope};
+use crate::{anyhow_error, js_error, log_sink::SessionScope, session::retention};
 use demand_task::DemandTask;
 use keyframe_request_task::KeyframeRequestTask;
 
@@ -89,15 +89,17 @@ impl MediaBroadcast {
 
     /// Lists `name` in the catalog as a JSON event timeline
     /// (draft-ietf-moq-msf-02 §8) whose records' `data` is of `event_type`.
-    /// Write it with `Session.publishTrack` given the same `priority`, 128
-    /// when absent, since that call sets the track's priority again. Offering
-    /// a name again replaces its entry. Fails once the relay session has ended.
+    /// Write it with `Session.publishTrack` given the same `priority` and
+    /// `retention_ms`, which default as they do there, since that call sets
+    /// the track's priority again. Offering a name again replaces its entry.
+    /// Fails once the relay session has ended.
     #[wasm_bindgen(js_name = offerEventTimeline)]
     pub fn offer_event_timeline(
         &self,
         name: String,
         event_type: String,
         priority: Option<u8>,
+        retention_ms: Option<f64>,
     ) -> Promise {
         let broadcast = self.broadcast.clone();
         let mut track = msf::Track::new(&name, msf::KnownPackaging::EventTimeline, true);
@@ -110,6 +112,7 @@ impl MediaBroadcast {
                 .offer_event_timeline(
                     track,
                     priority.unwrap_or(moqt::client::PublishTrackOptions::default().priority),
+                    retention(retention_ms),
                 )
                 .await
                 .map(|()| JsValue::UNDEFINED)

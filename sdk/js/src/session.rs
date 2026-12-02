@@ -353,11 +353,7 @@ impl Session {
             .scoped(async {
                 let defaults = PublishTrackOptions::default();
                 let options = PublishTrackOptions {
-                    retention: match retention_ms {
-                        None => defaults.retention,
-                        Some(0.0) => Retention::NewestOnly,
-                        Some(ms) => Retention::For(Duration::from_secs_f64(ms / 1000.0)),
-                    },
+                    retention: retention(retention_ms),
                     publish: publish.unwrap_or(false),
                     datagram: datagram.unwrap_or(false),
                     priority: priority.unwrap_or(defaults.priority),
@@ -812,6 +808,16 @@ fn token_source(
             Ok(token)
         }
     })))
+}
+
+/// `retention_ms` as `publishTrack` takes it: 60 s when absent, and only the
+/// newest object when 0.
+pub(crate) fn retention(retention_ms: Option<f64>) -> Retention {
+    match retention_ms {
+        None => PublishTrackOptions::default().retention,
+        Some(0.0) => Retention::NewestOnly,
+        Some(ms) => Retention::For(Duration::from_secs_f64(ms / 1000.0)),
+    }
 }
 
 fn filter_type(filter: Option<&str>) -> Result<FilterType, JsValue> {

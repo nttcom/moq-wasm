@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     arbiter::{ArbiterConfig, HoldReason},
     record::State,
-    tracks::{TrackKind, write_record},
+    tracks::{RETENTION, TrackKind, write_record},
 };
 use robot_task::{Request, RobotLoop, RobotTask};
 
@@ -80,6 +80,7 @@ impl Robot {
                 .offer_event_timeline(
                     kind.catalog_track(Some(namespace_path.clone())),
                     kind.priority(),
+                    RETENTION,
                 )
                 .await
                 .with_context(|| format!("offer {}", kind.name()))?;
