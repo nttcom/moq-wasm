@@ -21,8 +21,10 @@ pub enum RequestFailure {
     #[error("the session closed before the response arrived{}", close_suffix(.0.as_ref()))]
     SessionClosed(Option<TransportClose>),
     /// This side withdrew the request before its response arrived (e.g.
-    /// PUBLISH_NAMESPACE_DONE on a pending PUBLISH_NAMESPACE, draft-18 §3.3.2).
-    /// The session stays open.
+    /// PUBLISH_NAMESPACE_DONE on a pending PUBLISH_NAMESPACE, draft-18 §3.3.2),
+    /// or a SUBSCRIBE was withdrawn because the peer's PUBLISH of its track
+    /// arrived first; that PUBLISH comes as `SessionEvent::Publish` (draft-18
+    /// §5.1). The session stays open.
     #[error("the request was withdrawn before its response arrived")]
     Withdrawn,
     #[error("failed to send the request: {0}")]
@@ -51,6 +53,13 @@ pub enum RequestFailure {
     /// sent.
     #[error("a track namespace element contains '/'")]
     InvalidNamespace,
+    /// The connection has a subscription to the track in this request's role
+    /// that the other kind of request started (a PUBLISH for a SUBSCRIBE, a
+    /// SUBSCRIBE for a PUBLISH), which draft-18 §5.1 forbids (applied to
+    /// draft-14 as well), so the request was not sent. The session stays
+    /// open.
+    #[error("the other kind of request holds the track in this role")]
+    DuplicateSubscription,
 }
 
 fn close_suffix(close: Option<&TransportClose>) -> String {

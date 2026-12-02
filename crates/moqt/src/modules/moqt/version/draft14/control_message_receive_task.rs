@@ -6,6 +6,7 @@ use crate::modules::moqt::domains::join_namespace;
 use crate::{
     SessionEvent,
     modules::executor::{self, JoinHandle},
+    modules::extensions::mutex::lock,
     modules::moqt::{
         control_plane::{
             constants::TerminationErrorCode,
@@ -40,12 +41,17 @@ use crate::{
                 ControlChannel, Entry, ReceivedResponse, RequestIdViolation, error_codes,
                 handle_late_response,
             },
+            track_subscriptions::{
+                Admission, FullTrackName, SubscriptionRequest, refuse_duplicate,
+            },
         },
     },
 };
 
 enum DepacketizeResult {
     SessionEvent(SessionEvent),
+    /// A SUBSCRIBE or PUBLISH, judged by draft-18 §5.1.
+    Subscription(SessionEvent, Admission, FullTrackName),
     ResponseMessage(u64, ResponseMessage),
     /// The message only updated this session's state.
     Handled,
@@ -119,13 +125,25 @@ impl ControlMessageReceiveTask {
                             }
                             match Self::resolve_message(&session, &connection, received_message) {
                                 DepacketizeResult::SessionEvent(event) => {
-                                    session.room_for_event(&connection).await;
-                                    if let SessionEvent::PublishDone(handler) = &event {
-                                        connection.end_subscription(handler.request_id());
-                                        let _ = publish_done_sender.send(handler.clone());
-                                    }
-                                    if let Err(error) = connection.event_sender.send(event) {
-                                        tracing::error!(?error, "failed to send a control message");
+                                    emit(&session, &connection, &publish_done_sender, event).await;
+                                }
+                                DepacketizeResult::Subscription(event, admission, track) => {
+                                    match admission {
+                                        Admission::Duplicate => refuse_duplicate(event).await,
+                                        Admission::Admitted => {
+                                            emit(&session, &connection, &publish_done_sender, event)
+                                                .await;
+                                        }
+                                        Admission::Replaces(replaced) => {
+                                            let channel = ControlChannel::of(&connection);
+                                            for request_id in replaced {
+                                                channel
+                                                    .withdraw_replaced_subscribe(request_id, &track)
+                                                    .await;
+                                            }
+                                            emit(&session, &connection, &publish_done_sender, event)
+                                                .await;
+                                        }
                                     }
                                 }
                                 DepacketizeResult::Handled => {}
@@ -140,18 +158,25 @@ impl ControlMessageReceiveTask {
                                         }) => {
                                             let subscribed =
                                                 matches!(message, ResponseMessage::SubscribeOk(_));
+                                            let channel = ControlChannel::of(&connection);
+                                            if subscribed {
+                                                lock(&channel.subscriptions)
+                                                    .subscribe_ok_received(request_id);
+                                            } else if is_error(&message) {
+                                                channel.subscription_ended(request_id);
+                                            }
                                             let (handed_over, released) =
                                                 tokio::sync::oneshot::channel();
                                             // If the caller stopped waiting, `send` hands the
                                             // response back and dropping it withdraws the request.
-                                            let sent = sender.send(ReceivedResponse::new(
+                                            let sent = sender.send(Some(ReceivedResponse::new(
                                                 message,
                                                 &session,
                                                 &connection,
                                                 request_id,
                                                 on_late_response,
                                                 handed_over,
-                                            ));
+                                            )));
                                             if subscribed && sent.is_ok() {
                                                 // A PUBLISH_DONE right behind waits until the
                                                 // caller registered the receiver and accepted.
@@ -211,11 +236,25 @@ impl ControlMessageReceiveTask {
         }
         match received_message {
             ReceivedMessage::Subscribe(subscribe) => {
+                let track = (
+                    subscribe.track_namespace.clone(),
+                    subscribe.track_name.clone(),
+                );
+                let admission = lock(&ControlChannel::of(connection).subscriptions).received(
+                    SubscriptionRequest::Subscribe,
+                    subscribe.request_id,
+                    track.clone(),
+                );
                 let subscribe_handler =
                     SubscribeHandler::new(session.clone(), connection.clone(), subscribe);
-                DepacketizeResult::SessionEvent(SessionEvent::Subscribe(subscribe_handler))
+                DepacketizeResult::Subscription(
+                    SessionEvent::Subscribe(subscribe_handler),
+                    admission,
+                    track,
+                )
             }
             ReceivedMessage::Unsubscribe(unsubscribe) => {
+                ControlChannel::of(connection).subscription_ended(unsubscribe.request_id);
                 let unsubscribe_handler =
                     UnsubscribeHandler::new(session.clone(), connection, unsubscribe);
                 DepacketizeResult::SessionEvent(SessionEvent::Unsubscribe(unsubscribe_handler))
@@ -231,9 +270,22 @@ impl ControlMessageReceiveTask {
                 ResponseMessage::SubscribeError,
             ),
             ReceivedMessage::Publish(publish) => {
+                let track = (
+                    publish.track_namespace_tuple.clone(),
+                    publish.track_name.clone(),
+                );
+                let admission = lock(&ControlChannel::of(connection).subscriptions).received(
+                    SubscriptionRequest::Publish,
+                    publish.request_id,
+                    track.clone(),
+                );
                 let publish_handler =
                     PublishHandler::new(session.clone(), connection.clone(), publish);
-                DepacketizeResult::SessionEvent(SessionEvent::Publish(publish_handler))
+                DepacketizeResult::Subscription(
+                    SessionEvent::Publish(publish_handler),
+                    admission,
+                    track,
+                )
             }
             ReceivedMessage::PublishOk(publish_ok) => {
                 let request_id = publish_ok.request_id;
@@ -313,6 +365,7 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::PublishDone(publish_done) => {
+                ControlChannel::of(connection).subscription_ended(publish_done.request_id);
                 let publish_done_handler = PublishDoneHandler::new(
                     publish_done.request_id,
                     error_codes::publish_done_code_from_wire(publish_done.status_code)
@@ -406,6 +459,30 @@ impl ControlMessageReceiveTask {
             }
         }
     }
+}
+
+/// Hands `event` to the application.
+async fn emit(
+    session: &SessionContext,
+    connection: &Connection,
+    publish_done_sender: &tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
+    event: SessionEvent,
+) {
+    session.room_for_event(connection).await;
+    if let SessionEvent::PublishDone(handler) = &event {
+        connection.end_subscription(handler.request_id());
+        let _ = publish_done_sender.send(handler.clone());
+    }
+    if let Err(error) = connection.event_sender.send(event) {
+        tracing::error!(?error, "failed to send a control message");
+    }
+}
+
+fn is_error(response: &ResponseMessage) -> bool {
+    matches!(
+        response,
+        ResponseMessage::SubscribeError(..) | ResponseMessage::PublishError(..)
+    )
 }
 
 /// The Request ID of a message that starts a new request (§9.1).

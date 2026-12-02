@@ -12,7 +12,7 @@ use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::join_namespace;
 
 use crate::{
-    Publisher, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
+    Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
@@ -554,7 +554,9 @@ impl Origin {
     }
 
     /// Sends PUBLISH on `session`. A no-op while the peer of `session` takes
-    /// the track. Also a no-op after that peer unsubscribed from a PUBLISH of
+    /// the track, including by a SUBSCRIBE not yet handled here, which the
+    /// connection admits instead of the PUBLISH (draft-18 §5.1). Also a no-op
+    /// after that peer unsubscribed from a PUBLISH of
     /// it, until `session` moves to another connection. A track released after
     /// a SUBSCRIBE is published again. A session that follows GOAWAY sends the
     /// track to every connection it is published on.
@@ -603,8 +605,10 @@ impl Origin {
             published = publisher.publish(namespace.to_string(), track_name.to_string(), option) => published,
             Ok(()) = withdrawn => bail!("PUBLISH of {namespace}/{track_name} withdrawn before its answer"),
         };
-        let subscription =
-            published.with_context(|| format!("publish {namespace}/{track_name}"))?;
+        let subscription = match published {
+            Err(RequestFailure::DuplicateSubscription) => return Ok(()),
+            published => published.with_context(|| format!("publish {namespace}/{track_name}"))?,
+        };
         let request = (key_of_session, subscription.request_id());
         let track_alias = subscription.track_alias();
         let (forward, new_group_request) = match &subscription {
