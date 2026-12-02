@@ -7,7 +7,7 @@
 // Client sessions publish one namespace and subscribe to one prefix. Each
 // session handles its requests one at a time, and the sessions run
 // concurrently. Each action is one step between two awaits: a change of the
-// directory (`InMemoryLocalPubSubDirectory`, a DashMap shard lock) or one
+// directory (`NamespaceState`, under the `NamespaceRegistry` lock) or one
 // reconcile. A reconcile (`NamespaceRoutes::reconcile_publisher` /
 // `reconcile_subscriber`) reads the directory under the route's lock and
 // registers or withdraws the route to match; the lock is held across the
@@ -79,11 +79,12 @@ module namespace {
     else
       { side: { ...side, route: wanted }, ok: true }
 
-  // `register_publish_namespace` / `register_subscribe_namespace`.
+  // `NamespaceState::publish` / `NamespaceState::subscribe`.
   pure def join(side: Side, c: str): Side =
     { ...side, members: side.members.union(Set(c)), phase: side.phase.set(c, Joining) }
 
-  // `unregister_*`; only a last client's departure reconciles the route.
+  // `NamespaceState::unpublish` / `unsubscribe`; only a last client's
+  // departure reconciles the route.
   pure def leave(side: Side, c: str): Side =
     val remaining = side.members.exclude(Set(c))
     { ...side, members: remaining, phase: side.phase.set(c, if (remaining == Set()) Leaving else Idle) }

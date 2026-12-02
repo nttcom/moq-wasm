@@ -12,6 +12,7 @@ use crate::modules::{
     },
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
+    namespace_registry::NamespaceRegistry,
 };
 
 /// The relay's shared state and services. `RelayRuntime` builds one; every
@@ -21,6 +22,7 @@ use crate::modules::{
 pub(crate) struct RelayContext {
     pub(crate) forwarder: ControlMessageForwarder,
     pub(crate) directory: Arc<InMemoryLocalPubSubDirectory>,
+    pub(crate) namespaces: Arc<NamespaceRegistry>,
     pub(crate) cache_store: Arc<TrackCacheStore>,
     pub(crate) upstream_publisher_resolver: Arc<UpstreamPublisherResolver>,
     pub(crate) namespace_routes: Arc<NamespaceRoutes>,

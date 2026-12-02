@@ -168,8 +168,7 @@ impl Subscribe {
         // Waited for in a task of its own so that the session keeps handling
         // its later events, an UNSUBSCRIBE among them (draft-18 §10.2.6).
         let _task = RendezvousTask::run(
-            ctx.directory.clone(),
-            ctx.upstream_publisher_resolver.clone(),
+            ctx.clone(),
             handler,
             waiter,
             requester,
@@ -477,6 +476,7 @@ impl Subscribe {
         let publishers = upstream_publisher_resolver
             .resolve(
                 table,
+                &ctx.namespaces,
                 &track_key.track_namespace,
                 &track_key.track_name,
                 requester,
@@ -720,6 +720,7 @@ mod tests {
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::session_peer::SessionPeer,
+        namespace_registry::NamespaceRegistry,
     };
 
     fn relay_context(
@@ -732,6 +733,19 @@ mod tests {
             cache_store: cache_store.clone(),
             ..RelayContext::for_test(repository)
         }
+    }
+
+    fn namespaces_published_by(
+        session_ids: impl IntoIterator<Item = SessionId>,
+        track_namespace: &str,
+    ) -> Arc<NamespaceRegistry> {
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        for session_id in session_ids {
+            namespaces
+                .state()
+                .publish(session_id, SessionPeer::Client, 0, track_namespace);
+        }
+        namespaces
     }
 
     fn append_one_object(cache: &TrackCache, group_id: u64) {
@@ -793,12 +807,7 @@ mod tests {
         const SUBSCRIBER_SESSION: SessionId = 2;
 
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            PUBLISHER_SESSION,
-            0,
-            track_key.track_namespace.clone(),
-            SessionPeer::Client,
-        );
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], &track_key.track_namespace);
 
         let session = mock_session_answering_subscribe({
             let cache_store = cache_store.clone();
@@ -816,7 +825,10 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let ctx = relay_context(&table, repository, &cache_store);
+        let ctx = RelayContext {
+            namespaces,
+            ..relay_context(&table, repository, &cache_store)
+        };
 
         let mut largest_locations = Vec::new();
         for _ in 0..subscribe_count {
@@ -874,15 +886,11 @@ mod tests {
     ) {
         const SUBSCRIBER_SESSION: SessionId = 2;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        for publisher_session_id in publisher_session_ids {
-            table.register_publish_namespace(
-                publisher_session_id,
-                0,
-                "ns".to_string(),
-                SessionPeer::Client,
-            );
-        }
-        let ctx = relay_context(&table, repository, cache_store);
+        let namespaces = namespaces_published_by(publisher_session_ids, "ns");
+        let ctx = RelayContext {
+            namespaces,
+            ..relay_context(&table, repository, cache_store)
+        };
         let created = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             Subscribe::default().get_or_create_upstream_subscription(
@@ -1078,14 +1086,12 @@ mod tests {
         )
         .await;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            PUBLISHER_SESSION,
-            0,
-            "ns".to_string(),
-            SessionPeer::Client,
-        );
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
         let _ = table_cell.set(table.clone());
-        let ctx = relay_context(&table, repository, &Arc::new(TrackCacheStore::new()));
+        let ctx = RelayContext {
+            namespaces,
+            ..relay_context(&table, repository, &Arc::new(TrackCacheStore::new()))
+        };
 
         // Act
         let created = within(Subscribe::default().get_or_create_upstream_subscription(
@@ -1336,12 +1342,7 @@ mod tests {
     async fn a_subscribe_to_a_latched_track_sends_no_upstream_subscribe() {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            PUBLISHER_SESSION,
-            0,
-            "ns".to_string(),
-            SessionPeer::Client,
-        );
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
         let (publisher, recorded) = recorded_session_answering_subscribe(|| ContentExists::False);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER_SESSION, publisher)],
@@ -1355,7 +1356,10 @@ mod tests {
         // Act
         Subscribe::default()
             .handle(
-                &relay_context(&table, repository, &cache_store),
+                &RelayContext {
+                    namespaces,
+                    ..relay_context(&table, repository, &cache_store)
+                },
                 2,
                 Box::new(handler.clone()),
             )
@@ -1375,12 +1379,7 @@ mod tests {
         before_resume: impl FnOnce(&InMemoryLocalPubSubDirectory),
     ) -> (MockSubscribeHandler, RecordedControlMessages) {
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            PUBLISHER_SESSION,
-            0,
-            "ns".to_string(),
-            SessionPeer::Client,
-        );
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
         let (publisher, recorded) = recorded_session_answering_subscribe(|| ContentExists::False);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER_SESSION, publisher)],
@@ -1398,7 +1397,10 @@ mod tests {
 
         Subscribe::default()
             .resume(
-                &relay_context(&table, repository, &Arc::new(TrackCacheStore::new())),
+                &RelayContext {
+                    namespaces,
+                    ..relay_context(&table, repository, &Arc::new(TrackCacheStore::new()))
+                },
                 2,
                 HeldSubscribe {
                     handler: Box::new(handler.clone()),
@@ -1590,12 +1592,7 @@ mod tests {
         // as when the last other subscriber leaves; the publisher answers a new SUBSCRIBE
         const SUBSCRIBER_SESSION: SessionId = 2;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_publish_namespace(
-            PUBLISHER_SESSION,
-            0,
-            "ns".to_string(),
-            SessionPeer::Client,
-        );
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1632,7 +1629,10 @@ mod tests {
         // Act
         Subscribe::default()
             .handle(
-                &relay_context(&table, repository, &Arc::new(TrackCacheStore::new())),
+                &RelayContext {
+                    namespaces,
+                    ..relay_context(&table, repository, &Arc::new(TrackCacheStore::new()))
+                },
                 SUBSCRIBER_SESSION,
                 Box::new(handler.clone()),
             )

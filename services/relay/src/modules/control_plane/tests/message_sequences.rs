@@ -972,12 +972,8 @@ impl Harness {
             "a track is left after every session disconnected"
         );
         prop_assert!(
-            directory.publisher_namespaces.is_empty(),
-            "a published namespace is left after every session disconnected"
-        );
-        prop_assert!(
-            directory.subscriber_namespaces.is_empty(),
-            "a namespace subscription is left after every session disconnected"
+            self.relay.workers.namespaces.state().is_empty(),
+            "namespace state is left after every session disconnected"
         );
         prop_assert!(
             self.relay
@@ -1137,12 +1133,7 @@ fn a_publish_namespace_whose_route_is_not_registered_is_refused_and_withdrawn() 
             publisher.sent(),
             vec![Sent::PublishNamespaceError("room".to_string())]
         );
-        assert!(
-            !relay
-                .workers
-                .local_pub_sub_directory
-                .has_namespace_publishers("room")
-        );
+        assert!(!relay.workers.namespaces.state().has_publishers("room"));
         assert!(
             relay
                 .route_registry

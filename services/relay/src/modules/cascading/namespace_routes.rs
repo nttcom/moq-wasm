@@ -4,7 +4,7 @@ use dashmap::DashMap;
 
 use crate::modules::{
     cascading::route_registry::RelayRouteRegistry, directory::InMemoryLocalPubSubDirectory,
-    domain::track_key::TrackKey,
+    domain::track_key::TrackKey, namespace_registry::NamespaceRegistry,
 };
 
 /// One lock per route key, held across the route registry call; the value is
@@ -37,18 +37,6 @@ enum Route {
 }
 
 impl Route {
-    fn is_wanted(&self, table: &InMemoryLocalPubSubDirectory) -> bool {
-        match self {
-            Self::Publisher(track_namespace) => {
-                table.has_client_namespace_publisher(track_namespace)
-            }
-            Self::Subscriber(track_namespace_prefix) => {
-                table.has_client_namespace_subscriber(track_namespace_prefix)
-            }
-            Self::Track(track_key) => table.has_client_published_track(track_key),
-        }
-    }
-
     async fn register(&self, route_registry: &dyn RelayRouteRegistry) -> anyhow::Result<()> {
         match self {
             Self::Publisher(track_namespace) => {
@@ -132,10 +120,12 @@ impl NamespaceRoutes {
     pub(crate) async fn reconcile_publisher(
         &self,
         track_namespace: &str,
-        table: &InMemoryLocalPubSubDirectory,
+        namespaces: &NamespaceRegistry,
     ) -> anyhow::Result<ReconciledRoute<'_>> {
-        self.reconcile(Route::Publisher(track_namespace.to_string()), table)
-            .await
+        self.reconcile(Route::Publisher(track_namespace.to_string()), || {
+            namespaces.state().has_client_publisher(track_namespace)
+        })
+        .await
     }
 
     /// `reconcile_publisher` for the prefix's subscriber route, held while a
@@ -143,11 +133,18 @@ impl NamespaceRoutes {
     pub(crate) async fn reconcile_subscriber(
         &self,
         track_namespace_prefix: &str,
-        table: &InMemoryLocalPubSubDirectory,
+        namespaces: &NamespaceRegistry,
     ) -> anyhow::Result<bool> {
-        self.reconcile(Route::Subscriber(track_namespace_prefix.to_string()), table)
-            .await
-            .map(|reconciled| reconciled.withdrawn)
+        self.reconcile(
+            Route::Subscriber(track_namespace_prefix.to_string()),
+            || {
+                namespaces
+                    .state()
+                    .has_client_subscriber(track_namespace_prefix)
+            },
+        )
+        .await
+        .map(|reconciled| reconciled.withdrawn)
     }
 
     /// `reconcile_publisher` for the track's publisher route, held while a
@@ -157,9 +154,11 @@ impl NamespaceRoutes {
         track_key: &TrackKey,
         table: &InMemoryLocalPubSubDirectory,
     ) -> anyhow::Result<bool> {
-        self.reconcile(Route::Track(track_key.clone()), table)
-            .await
-            .map(|reconciled| reconciled.withdrawn)
+        self.reconcile(Route::Track(track_key.clone()), || {
+            table.has_client_published_track(track_key)
+        })
+        .await
+        .map(|reconciled| reconciled.withdrawn)
     }
 
     /// `reconcile_track` for a caller that removed a client's PUBLISH from the
@@ -181,13 +180,15 @@ impl NamespaceRoutes {
         }
     }
 
+    /// `is_wanted` reads whether a client still needs the route, under the
+    /// route's lock.
     async fn reconcile(
         &self,
         route: Route,
-        table: &InMemoryLocalPubSubDirectory,
+        is_wanted: impl FnOnce() -> bool,
     ) -> anyhow::Result<ReconciledRoute<'_>> {
         let mut held = self.held.lock(&route).await;
-        let wanted = route.is_wanted(table);
+        let wanted = is_wanted();
         let withdrawn = match (wanted, *held) {
             (true, false) => route
                 .register(self.route_registry.as_ref())
@@ -241,22 +242,22 @@ mod tests {
         // Arrange
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let routes = NamespaceRoutes::new(registry.clone());
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "ns".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "ns".to_string(), SessionPeer::Client);
+        let namespaces = NamespaceRegistry::default();
+        namespaces.state().publish(1, SessionPeer::Client, 0, "ns");
+        namespaces.state().publish(2, SessionPeer::Client, 0, "ns");
 
         // Act
-        routes.reconcile_publisher("ns", &table).await.unwrap();
+        routes.reconcile_publisher("ns", &namespaces).await.unwrap();
         let registered = registry.routes().namespace_publishers;
-        table.unregister_publish_namespace(1, None, "ns");
+        namespaces.state().unpublish(1, None, "ns");
         let one_left = routes
-            .reconcile_publisher("ns", &table)
+            .reconcile_publisher("ns", &namespaces)
             .await
             .unwrap()
             .withdrawn;
-        table.unregister_publish_namespace(2, None, "ns");
+        namespaces.state().unpublish(2, None, "ns");
         let none_left = routes
-            .reconcile_publisher("ns", &table)
+            .reconcile_publisher("ns", &namespaces)
             .await
             .unwrap()
             .withdrawn;
@@ -273,11 +274,11 @@ mod tests {
         // Arrange
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let routes = NamespaceRoutes::new(registry.clone());
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "ns".to_string(), SessionPeer::Relay);
+        let namespaces = NamespaceRegistry::default();
+        namespaces.state().publish(1, SessionPeer::Relay, 0, "ns");
 
         // Act
-        routes.reconcile_publisher("ns", &table).await.unwrap();
+        routes.reconcile_publisher("ns", &namespaces).await.unwrap();
 
         // Assert
         assert!(registry.routes().namespace_publishers.is_empty());

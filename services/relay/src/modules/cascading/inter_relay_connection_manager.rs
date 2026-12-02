@@ -15,9 +15,7 @@ use crate::{
     logging::relay_hostname,
     modules::{
         auth::verified_token::VerifiedToken,
-        cascading::{
-            relay_namespace_subscriptions::RelayNamespaceSubscriptions, route_registry::RelayInfo,
-        },
+        cascading::route_registry::RelayInfo,
         domain::{
             session_id::{SessionId, generate_session_id},
             session_peer::SessionPeer,
@@ -53,7 +51,6 @@ pub(crate) struct InterRelayConnectionManager {
     client_config: InterRelayClientConfig,
     sessions: DashMap<String, SessionId>,
     dials: DashMap<String, Arc<RelayDial>>,
-    pub(crate) namespace_subscriptions: RelayNamespaceSubscriptions,
 }
 
 impl InterRelayConnectionManager {
@@ -66,7 +63,6 @@ impl InterRelayConnectionManager {
             client_config,
             sessions: DashMap::new(),
             dials: DashMap::new(),
-            namespace_subscriptions: RelayNamespaceSubscriptions::default(),
         }
     }
 

@@ -74,6 +74,7 @@ impl RelayRuntime {
         let ctx = RelayContext {
             forwarder: ControlMessageForwarder { repository: repo },
             directory: local_pub_sub_directory,
+            namespaces: Arc::default(),
             namespace_routes: upstream_publisher_resolver.namespace_routes.clone(),
             upstream_publisher_resolver,
             cache_store,

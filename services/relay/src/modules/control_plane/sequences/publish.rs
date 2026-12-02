@@ -157,7 +157,7 @@ impl Publish {
             request_id,
             PublishDoneReason::publisher_session_closed(),
         );
-        if !table.has_track_publisher(track_key) {
+        if !super::has_track_publisher(ctx, track_key) {
             cache_store.publisher_left(track_key);
         }
         namespace_routes.withdraw_track(track_key, table).await;
@@ -203,8 +203,9 @@ impl Publish {
     )]
     fn notify_local_namespace_subscribers(&self, ctx: &RelayContext, track_key: &TrackKey) {
         let subscribers = ctx
-            .directory
-            .get_namespace_subscribers(&track_key.track_namespace, NamespaceInterest::Tracks);
+            .namespaces
+            .state()
+            .subscribers(&track_key.track_namespace, NamespaceInterest::Tracks);
         for (subscriber_session_id, subscription) in subscribers {
             if !ctx
                 .directory

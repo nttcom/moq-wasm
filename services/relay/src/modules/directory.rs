@@ -1,7 +1,7 @@
 pub(crate) mod track;
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, btree_map},
+    collections::{BTreeSet, HashSet, btree_map},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -14,10 +14,9 @@ use moqt::{namespace::NamespaceInterest, object::Location};
 use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
-        Consumer, CreationFailure, CreationState, DownstreamSubscription, NamespaceSubscription,
-        PendingProducersOutcome, PrefixMatch, Producer, ProducerState,
-        ReleasedUpstreamSubscription, RemovedDownstreamSubscription, RemovedSessionSubscriptions,
-        SubscriptionInitiator, Track, TrackState,
+        Consumer, CreationFailure, CreationState, DownstreamSubscription, PendingProducersOutcome,
+        Producer, ProducerState, ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
+        RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
     },
     domain::{
         delivery_control::DeliveryControl,
@@ -26,11 +25,9 @@ use crate::modules::{
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
-        track_key::{
-            TrackKey, TrackNamespace, TrackNamespacePrefix, namespace_and_prefixes,
-            namespace_has_prefix, namespace_prefixes_overlap,
-        },
+        track_key::{TrackKey, TrackNamespace, namespace_has_prefix},
     },
+    namespace_registry::namespace_state::NamespaceSubscription,
     session::subscription::UpstreamSubscription,
 };
 use tokio::sync::{Notify, oneshot, watch};
@@ -192,120 +189,7 @@ pub(crate) struct DownstreamSubscriptionState {
     pub(crate) delivery: DeliveryCounters,
 }
 
-/// One PUBLISH_NAMESPACE: the session that sent it and its Request ID.
-/// A session's earlier PUBLISH_NAMESPACE of a namespace can be withdrawn
-/// after its later one was accepted.
-type NamespacePublication = (SessionId, u64);
-
-/// A namespace's publications and the peer of each. Client publishers own
-/// the Redis route for their namespace, so the directory tracks the peer to
-/// detect when the last client leaves.
-type NamespacePublishers = DashMap<NamespacePublication, SessionPeer>;
-
-type PeersByNamespace = DashMap<String, NamespacePublishers>;
-
-fn has_client(peers: &NamespacePublishers) -> bool {
-    peers
-        .iter()
-        .any(|peer| *peer.value() == SessionPeer::Client)
-}
-
-/// Returns namespaces whose announcements or Redis routes may need withdrawal.
-fn remove_peer_from_namespaces(
-    namespaces: &PeersByNamespace,
-    session_id: SessionId,
-) -> Vec<String> {
-    let mut withdrawn = Vec::new();
-    namespaces.retain(|namespace, publishers| {
-        let withdraw = match remove_session_publications(publishers, session_id) {
-            Some(SessionPeer::Client) => !has_client(publishers),
-            Some(SessionPeer::Relay) => publishers.is_empty(),
-            None => false,
-        };
-        if withdraw {
-            withdrawn.push(namespace.clone());
-        }
-        !publishers.is_empty()
-    });
-    withdrawn
-}
-
-/// The subscriptions to one prefix, one per session and interest: a draft-18
-/// session holds its SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS apart. As with
-/// publishers, client subscriptions own the prefix's Redis route.
-type NamespaceSubscriptions = DashMap<(SessionId, NamespaceInterest), NamespaceSubscription>;
-
-fn has_client_subscription(subscriptions: &NamespaceSubscriptions) -> bool {
-    subscriptions
-        .iter()
-        .any(|subscription| subscription.peer == SessionPeer::Client)
-}
-
-/// Whether a subscription of `interest` receives any of what `wanted` asks for.
-fn covers(interest: NamespaceInterest, wanted: NamespaceInterest) -> bool {
-    (wanted.includes_namespaces() && interest.includes_namespaces())
-        || (wanted.includes_tracks() && interest.includes_tracks())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PeerRemoval {
-    /// Nothing changed.
-    NotRegistered,
-    ClientsRemain,
-    NoClientsRemain,
-}
-
-/// Removes every publication of the session; returns its peer when it had one.
-fn remove_session_publications(
-    publishers: &NamespacePublishers,
-    session_id: SessionId,
-) -> Option<SessionPeer> {
-    let mut removed = None;
-    publishers.retain(|&(publisher_session_id, _), peer| {
-        if publisher_session_id != session_id {
-            return true;
-        }
-        removed = Some(*peer);
-        false
-    });
-    removed
-}
-
-/// Checks and removes under one lock of the entry's shard, so a
-/// registration made after the caller dropped its guard on the entry keeps
-/// the entry.
-fn remove_if_empty<K: Eq + std::hash::Hash, V>(map: &DashMap<String, DashMap<K, V>>, key: &str) {
-    map.remove_if(key, |_, entries| entries.is_empty());
-}
-
-fn unregister_peer(
-    namespaces: &PeersByNamespace,
-    session_id: SessionId,
-    request_id: Option<u64>,
-    namespace: &str,
-) -> PeerRemoval {
-    let Some(peers) = namespaces.get(namespace) else {
-        return PeerRemoval::NotRegistered;
-    };
-
-    let removed = match request_id {
-        Some(request_id) => peers.remove(&(session_id, request_id)).is_some(),
-        None => remove_session_publications(&peers, session_id).is_some(),
-    };
-    let clients_remain = has_client(&peers);
-    drop(peers);
-    remove_if_empty(namespaces, namespace);
-
-    match (removed, clients_remain) {
-        (false, _) => PeerRemoval::NotRegistered,
-        (true, true) => PeerRemoval::ClientsRemain,
-        (true, false) => PeerRemoval::NoClientsRemain,
-    }
-}
-
 pub(crate) struct InMemoryLocalPubSubDirectory {
-    pub(crate) publisher_namespaces: DashMap<TrackNamespace, NamespacePublishers>,
-    pub(crate) subscriber_namespaces: DashMap<TrackNamespacePrefix, NamespaceSubscriptions>,
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
     /// The track of each consumer, keyed like `Track::consumers`. A track
@@ -321,8 +205,6 @@ pub(crate) struct InMemoryLocalPubSubDirectory {
 impl InMemoryLocalPubSubDirectory {
     pub(crate) fn new() -> Self {
         Self {
-            publisher_namespaces: DashMap::new(),
-            subscriber_namespaces: DashMap::new(),
             upstream_tracks: DashMap::new(),
             next_track_generation: AtomicU64::new(0),
             consumer_tracks: DashMap::new(),
@@ -375,7 +257,7 @@ impl InMemoryLocalPubSubDirectory {
     /// Wakes the SUBSCRIBEs held for a track in `track_namespace` or below it
     /// (a PUBLISH_NAMESPACE, draft-18 §9.5), or, when `track_name` is given,
     /// only for that exact track (a PUBLISH).
-    fn note_publisher_appeared(&self, track_namespace: &str, track_name: Option<&str>) {
+    pub(crate) fn note_publisher_appeared(&self, track_namespace: &str, track_name: Option<&str>) {
         for entry in self.rendezvous_waiters.iter() {
             let held = &entry.value().track_key;
             let matches = match track_name {
@@ -478,14 +360,7 @@ impl InMemoryLocalPubSubDirectory {
     pub(crate) fn remove_session(&self, session_id: SessionId) -> RemovedSessionSubscriptions {
         self.rendezvous_waiters
             .retain(|(waiting_session_id, _), _| *waiting_session_id != session_id);
-        let mut removed = RemovedSessionSubscriptions {
-            publish_namespace_track_namespaces: remove_peer_from_namespaces(
-                &self.publisher_namespaces,
-                session_id,
-            ),
-            subscribe_namespace_prefixes: self.remove_namespace_subscriptions(session_id),
-            ..Default::default()
-        };
+        let mut removed = RemovedSessionSubscriptions::default();
 
         let downstream_keys: Vec<_> = self
             .consumer_tracks
@@ -515,359 +390,16 @@ impl InMemoryLocalPubSubDirectory {
         removed
     }
 
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.register_publish_namespace",
-        skip_all,
-        fields(session_id = %session_id, request_id = request_id, track_namespace = %track_namespace, session_peer = peer.kind())
-    )]
-    pub(crate) fn register_publish_namespace(
-        &self,
-        session_id: SessionId,
-        request_id: u64,
-        track_namespace: String,
-        peer: SessionPeer,
-    ) {
-        self.publisher_namespaces
-            .entry(track_namespace.clone())
-            .or_default()
-            .insert((session_id, request_id), peer);
-        self.note_publisher_appeared(&track_namespace, None);
-    }
-
-    /// Withdraws the session's PUBLISH_NAMESPACE `request_id`, or all of its
-    /// PUBLISH_NAMESPACEs of the namespace when `request_id` is `None`.
-    /// `NoClientsRemain` tells the caller it may clean up the Redis route.
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.unregister_publish_namespace",
-        skip_all,
-        fields(session_id = %session_id, request_id = ?request_id, track_namespace = %track_namespace)
-    )]
-    pub(crate) fn unregister_publish_namespace(
-        &self,
-        session_id: SessionId,
-        request_id: Option<u64>,
-        track_namespace: &str,
-    ) -> PeerRemoval {
-        unregister_peer(
-            &self.publisher_namespaces,
-            session_id,
-            request_id,
-            track_namespace,
-        )
-    }
-
-    /// Returns the withdrawn (namespace, Request ID) pairs.
-    pub(crate) fn unregister_publish_namespaces_under(
-        &self,
-        session_id: SessionId,
-        track_namespace_prefix: &str,
-    ) -> Vec<(String, u64)> {
-        let mut withdrawn = Vec::new();
-        for entry in self.publisher_namespaces.iter() {
-            if !namespace_has_prefix(entry.key(), track_namespace_prefix) {
-                continue;
-            }
-            entry.value().retain(|(publisher, request_id), _| {
-                let kept = *publisher != session_id;
-                if !kept {
-                    withdrawn.push((entry.key().clone(), *request_id));
-                }
-                kept
-            });
-        }
-        for (track_namespace, _) in &withdrawn {
-            remove_if_empty(&self.publisher_namespaces, track_namespace);
-        }
-        withdrawn
-    }
-
-    pub(crate) fn has_namespace_publishers(&self, track_namespace: &str) -> bool {
-        self.publisher_namespaces.contains_key(track_namespace)
-    }
-
-    /// Another relay is told only of namespaces a client publishes here
-    /// (split horizon).
-    pub(crate) fn has_client_namespace_publisher(&self, track_namespace: &str) -> bool {
-        self.publisher_namespaces
-            .get(track_namespace)
-            .is_some_and(|publishers| {
-                publishers
-                    .iter()
-                    .any(|publisher| *publisher.value() == SessionPeer::Client)
-            })
-    }
-
-    /// A client subscriber is told of a namespace while anyone publishes it, a
-    /// relay subscriber while a client does (split horizon).
-    /// `PublishNamespaceDone::notify_local_subscribers` withdraws it under the
-    /// same condition.
-    pub(crate) fn announces_namespace_to(
-        &self,
-        subscriber_peer: SessionPeer,
-        track_namespace: &str,
-    ) -> bool {
-        match subscriber_peer {
-            SessionPeer::Client => self.has_namespace_publishers(track_namespace),
-            SessionPeer::Relay => self.has_client_namespace_publisher(track_namespace),
-        }
-    }
-
-    /// `Client` when a session other than `session_id` publishes the
-    /// namespace as a client, else `Relay` when one does as a relay.
-    pub(crate) fn other_namespace_publisher(
-        &self,
-        track_namespace: &str,
-        session_id: SessionId,
-    ) -> Option<SessionPeer> {
-        let publishers = self.publisher_namespaces.get(track_namespace)?;
-        let mut others = publishers
+    /// The tracks under the prefix that a publisher feeds.
+    pub(crate) fn published_tracks_under(&self, track_namespace_prefix: &str) -> Vec<TrackKey> {
+        self.upstream_tracks
             .iter()
-            .filter(|publication| publication.key().0 != session_id)
-            .map(|publication| *publication.value());
-        let first = others.next()?;
-        if first == SessionPeer::Client || others.any(|peer| peer == SessionPeer::Client) {
-            return Some(SessionPeer::Client);
-        }
-        Some(SessionPeer::Relay)
-    }
-
-    pub(crate) fn session_publishes_namespace(
-        &self,
-        track_namespace: &str,
-        session_id: SessionId,
-    ) -> bool {
-        self.publisher_namespaces
-            .get(track_namespace)
-            .is_some_and(|publishers| {
-                publishers
-                    .iter()
-                    .any(|publication| publication.key().0 == session_id)
+            .filter(|entry| {
+                namespace_has_prefix(&entry.key().track_namespace, track_namespace_prefix)
+                    && entry.value().publishers().next().is_some()
             })
-    }
-
-    /// Whether a client's namespace subscription covers the namespace.
-    pub(crate) fn is_watched_by_client(&self, track_namespace: &str) -> bool {
-        self.subscriber_namespaces.iter().any(|prefix_entry| {
-            namespace_has_prefix(track_namespace, prefix_entry.key())
-                && has_client_subscription(prefix_entry.value())
-        })
-    }
-
-    /// Drops relay-origin publisher namespaces under the prefix once no
-    /// client subscriber covers them anymore. Relay-learned namespaces are
-    /// only withdrawn by a best-effort PUBLISH_NAMESPACE_DONE, which can be
-    /// missed when the remote publisher and the local subscriber leave at the
-    /// same time; purging here lets the next subscriber re-learn them from
-    /// the route registry instead of a stale local copy.
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.purge_relay_publish_namespaces",
-        skip_all,
-        fields(track_namespace_prefix = %track_namespace_prefix)
-    )]
-    pub(crate) fn purge_relay_publish_namespaces(&self, track_namespace_prefix: &str) {
-        let mut empty_namespaces = Vec::new();
-        for entry in self.publisher_namespaces.iter() {
-            if !namespace_has_prefix(entry.key(), track_namespace_prefix) {
-                continue;
-            }
-            if self.is_watched_by_client(entry.key()) {
-                continue;
-            }
-
-            let relay_publications: Vec<NamespacePublication> = entry
-                .value()
-                .iter()
-                .filter(|publication| *publication.value() == SessionPeer::Relay)
-                .map(|publication| *publication.key())
-                .collect();
-            for (relay_session_id, request_id) in relay_publications {
-                tracing::info!(
-                    session_id = %relay_session_id,
-                    request_id,
-                    track_namespace = %entry.key(),
-                    "purged relay-origin publish namespace"
-                );
-                entry.value().remove(&(relay_session_id, request_id));
-            }
-            if entry.value().is_empty() {
-                empty_namespaces.push(entry.key().clone());
-            }
-        }
-        for track_namespace in empty_namespaces {
-            remove_if_empty(&self.publisher_namespaces, &track_namespace);
-        }
-    }
-
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.register_subscribe_namespace",
-        skip_all,
-        fields(session_id = %session_id, track_namespace_prefix = %track_namespace_prefix, subscription = ?subscription)
-    )]
-    pub(crate) fn register_subscribe_namespace(
-        &self,
-        session_id: SessionId,
-        track_namespace_prefix: String,
-        subscription: NamespaceSubscription,
-    ) {
-        let subscriptions = self
-            .subscriber_namespaces
-            .entry(track_namespace_prefix.clone())
-            .or_insert_with(|| {
-                tracing::debug!(
-                    session_id = %session_id,
-                    track_namespace_prefix = %track_namespace_prefix,
-                    "namespace prefix subscribed"
-                );
-                DashMap::new()
-            });
-        subscriptions.insert((session_id, subscription.interest), subscription);
-    }
-
-    /// Whether a client subscribes to exactly this prefix; such a client owns
-    /// the prefix's Redis route.
-    pub(crate) fn has_client_namespace_subscriber(&self, track_namespace_prefix: &str) -> bool {
-        self.subscriber_namespaces
-            .get(track_namespace_prefix)
-            .is_some_and(|subscriptions| has_client_subscription(&subscriptions))
-    }
-
-    /// Whether `session_id` already holds a subscription overlapping this one:
-    /// either prefix is a field-wise prefix of the other and both want
-    /// namespaces or both want tracks (draft-14 §9.28, draft-18 §10.18 /
-    /// §10.19). `moving` is the prefix of the session's subscription of
-    /// `interest` that an update moves to `track_namespace_prefix`, which does
-    /// not count (draft-18 §10.9.2).
-    pub(crate) fn has_overlapping_namespace_subscription(
-        &self,
-        session_id: SessionId,
-        track_namespace_prefix: &str,
-        interest: NamespaceInterest,
-        moving: Option<&str>,
-    ) -> bool {
-        self.subscriber_namespaces.iter().any(|entry| {
-            namespace_prefixes_overlap(entry.key(), track_namespace_prefix)
-                && entry.value().iter().any(|subscription| {
-                    let (subscriber, held) = *subscription.key();
-                    let is_moving = moving == Some(entry.key().as_str()) && held == interest;
-                    subscriber == session_id && covers(held, interest) && !is_moving
-                })
-        })
-    }
-
-    pub(crate) fn namespace_subscription(
-        &self,
-        session_id: SessionId,
-        track_namespace_prefix: &str,
-        interest: NamespaceInterest,
-    ) -> Option<NamespaceSubscription> {
-        let subscriptions = self.subscriber_namespaces.get(track_namespace_prefix)?;
-        subscriptions
-            .get(&(session_id, interest))
-            .map(|subscription| *subscription)
-    }
-
-    /// Returns true when no client subscriber remains for the prefix,
-    /// i.e. the caller may clean up the Redis route.
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.unregister_subscribe_namespace",
-        skip_all,
-        fields(session_id = %session_id, track_namespace_prefix = %track_namespace_prefix, interest = ?interest)
-    )]
-    pub(crate) fn unregister_subscribe_namespace(
-        &self,
-        session_id: SessionId,
-        track_namespace_prefix: &str,
-        interest: NamespaceInterest,
-    ) -> bool {
-        let Some(subscriptions) = self.subscriber_namespaces.get(track_namespace_prefix) else {
-            return true;
-        };
-        subscriptions.remove(&(session_id, interest));
-        let no_clients_remain = !has_client_subscription(&subscriptions);
-        drop(subscriptions);
-        remove_if_empty(&self.subscriber_namespaces, track_namespace_prefix);
-        no_clients_remain
-    }
-
-    /// Returns the prefixes whose last client subscription was the removed
-    /// session's; relay peers don't own Redis routes.
-    fn remove_namespace_subscriptions(&self, session_id: SessionId) -> Vec<String> {
-        let mut last_client_left = Vec::new();
-        let mut empty_prefixes = Vec::new();
-        for entry in self.subscriber_namespaces.iter() {
-            let had_client = has_client_subscription(entry.value());
-            entry
-                .value()
-                .retain(|(subscriber, _), _| *subscriber != session_id);
-            if had_client && !has_client_subscription(entry.value()) {
-                last_client_left.push(entry.key().clone());
-            }
-            if entry.value().is_empty() {
-                empty_prefixes.push(entry.key().clone());
-            }
-        }
-        for prefix in empty_prefixes {
-            remove_if_empty(&self.subscriber_namespaces, &prefix);
-        }
-        last_client_left
-    }
-
-    /// The sessions with a subscription to a prefix of `track_namespace` that
-    /// asks for what `wanted` does, each with that subscription. A session has
-    /// at most one of them, since overlapping ones are refused.
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.get_namespace_subscribers",
-        skip_all,
-        fields(track_namespace = %track_namespace, wanted = ?wanted)
-    )]
-    pub(crate) fn get_namespace_subscribers(
-        &self,
-        track_namespace: &str,
-        wanted: NamespaceInterest,
-    ) -> HashMap<SessionId, NamespaceSubscription> {
-        let mut subscribers = HashMap::new();
-        for entry in self.subscriber_namespaces.iter() {
-            if !namespace_has_prefix(track_namespace, entry.key()) {
-                continue;
-            }
-            for subscription in entry.value().iter() {
-                let (session_id, interest) = *subscription.key();
-                if covers(interest, wanted) {
-                    subscribers.insert(session_id, *subscription.value());
-                }
-            }
-        }
-        subscribers
-    }
-
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.prefix_matches",
-        skip_all,
-        fields(track_namespace_prefix = %track_namespace_prefix)
-    )]
-    pub(crate) fn prefix_matches(&self, track_namespace_prefix: &str) -> HashSet<PrefixMatch> {
-        let mut matching = HashSet::new();
-        for entry in self.publisher_namespaces.iter() {
-            if namespace_has_prefix(entry.key(), track_namespace_prefix) {
-                matching.insert(PrefixMatch::Namespace(entry.key().clone()));
-            }
-        }
-
-        for entry in self.upstream_tracks.iter() {
-            if namespace_has_prefix(&entry.key().track_namespace, track_namespace_prefix)
-                && entry.value().publishers().next().is_some()
-            {
-                matching.insert(PrefixMatch::Track(entry.key().clone()));
-            }
-        }
-        matching
+            .map(|entry| entry.key().clone())
+            .collect()
     }
 
     /// Whether the PUBLISH of the track goes to `session_id`'s namespace
@@ -897,42 +429,18 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.local_pub_sub_directory.find_upstream_publishers",
-        skip_all,
-        fields(track_namespace = %track_namespace, track_name = %track_name)
-    )]
-    /// Local client publishers only, oldest first: publishing relays are
-    /// found in the route registry, which lists each of them once.
-    pub(crate) fn find_upstream_publishers(
-        &self,
-        track_namespace: &str,
-        track_name: &str,
-    ) -> Vec<SessionId> {
-        let mut publishers = BTreeSet::new();
-        for published in namespace_and_prefixes(track_namespace) {
-            if let Some(namespace_publishers) = self.publisher_namespaces.get(published) {
-                publishers.extend(
-                    namespace_publishers
-                        .iter()
-                        .filter(|publication| *publication.value() == SessionPeer::Client)
-                        .map(|publication| publication.key().0),
-                );
-            }
-        }
-        if let Some(track) = self
-            .upstream_tracks
-            .get(&TrackKey::new(track_namespace, track_name))
-        {
-            publishers.extend(
+    /// The client sessions that PUBLISH the track here.
+    pub(crate) fn client_track_publishers(&self, track_key: &TrackKey) -> BTreeSet<SessionId> {
+        self.upstream_tracks
+            .get(track_key)
+            .map(|track| {
                 track
                     .publishers()
                     .filter(|(_, peer)| *peer == SessionPeer::Client)
-                    .map(|(session_id, _)| session_id),
-            );
-        }
-        publishers.into_iter().collect()
+                    .map(|(session_id, _)| session_id)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub(crate) fn tracks_wanting_publisher(
@@ -1026,11 +534,8 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
-    /// Some publisher still serves the track: an upstream subscription or a
-    /// client publishing its namespace.
-    pub(crate) fn has_track_publisher(&self, track_key: &TrackKey) -> bool {
+    pub(crate) fn has_track(&self, track_key: &TrackKey) -> bool {
         self.upstream_tracks.contains_key(track_key)
-            || self.has_client_namespace_publisher(&track_key.track_namespace)
     }
 
     /// `None` for a track no producer feeds yet (see `TrackLookup`).
@@ -1644,24 +1149,11 @@ mod tests {
         register_downstream, table_with_upstream, track_key, upstream_carrying,
     };
     use crate::modules::test_support::directory_fixtures::{
-        client_subscription, delivery_control, downstream_subscription, namespaces_and_tracks,
+        delivery_control, downstream_subscription, namespaces_and_tracks,
     };
     use crate::modules::test_support::mock_session::runner_stopped;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
     use tokio::sync::{mpsc, oneshot::error::TryRecvError};
-
-    #[tokio::test]
-    async fn a_track_keeps_a_publisher_while_another_session_publishes_its_namespace() {
-        // Arrange: session 1 serves the track, session 2 publishes the namespace
-        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        table.register_publish_namespace(2, 0, "ns".to_string(), SessionPeer::Client);
-
-        // Act
-        table.remove_session(PUBLISHER_SESSION);
-
-        // Assert
-        assert!(table.has_track_publisher(&track_key));
-    }
 
     #[tokio::test]
     async fn an_on_demand_relay_publisher_is_forwarded_only_for_a_client_subscriber() {
@@ -1744,23 +1236,8 @@ mod tests {
         assert!(!table.offers_track(3, &namespaces_and_tracks(SessionPeer::Relay), &track_key()));
     }
 
-    #[test]
-    fn a_namespace_is_published_by_a_client_only_while_a_client_session_publishes_it() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "ns".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "ns".to_string(), SessionPeer::Relay);
-
-        // Act
-        table.unregister_publish_namespace(1, None, "ns");
-
-        // Assert
-        assert!(!table.has_client_namespace_publisher("ns"));
-        assert!(table.has_namespace_publishers("ns"));
-    }
-
     #[tokio::test]
-    async fn a_track_has_no_publisher_once_its_only_publisher_left() {
+    async fn a_track_is_gone_once_its_only_publisher_left() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
 
@@ -1768,612 +1245,22 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
 
         // Assert
-        assert!(!table.has_track_publisher(&track_key));
+        assert!(!table.has_track(&track_key));
     }
 
     #[tokio::test]
-    async fn remove_session_cleans_up_all_session_scoped_entries() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-        table.register_subscribe_namespace(
-            1,
-            "solo".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        register_client_publish(&table, 1, &TrackKey::new("room/member", "video"));
-
-        // Act: Remove all state associated with session 1.
-        let removed = table.remove_session(1);
-
-        // Assert: Remove only session 1 state while keeping other publishers in the same namespace.
-        assert_eq!(
-            table.find_upstream_publishers("room/member", "video"),
-            vec![2]
-        );
-
-        let room_subscribers =
-            table.get_namespace_subscribers("room/member", NamespaceInterest::NamespacesAndTracks);
-        assert!(room_subscribers.contains_key(&2));
-        assert!(!room_subscribers.contains_key(&1));
-
-        assert!(table.subscriber_namespaces.get("solo").is_none());
-        assert_eq!(
-            removed.subscribe_namespace_prefixes,
-            vec!["solo".to_string()]
-        );
-        // Client publisher 2 still holds "room/member", so no Redis cleanup is requested.
-        assert!(removed.publish_namespace_track_namespaces.is_empty());
-    }
-
-    #[test]
-    fn a_namespace_prefix_matches_whole_fields_only() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        table.register_publish_namespace(2, 0, "room1/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(3, 0, "room/member".to_string(), SessionPeer::Client);
-
-        // Act
-        let subscribers =
-            table.get_namespace_subscribers("room1/member", NamespaceInterest::NamespacesAndTracks);
-        let matching = table.prefix_matches("room");
-
-        // Assert
-        assert!(subscribers.is_empty());
-        assert_eq!(
-            matching,
-            HashSet::from([PrefixMatch::Namespace("room/member".to_string())])
-        );
-    }
-
-    #[test]
-    fn namespace_subscribers_are_found_by_what_they_ask_for() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            client_subscription(NamespaceInterest::Namespaces),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room".to_string(),
-            client_subscription(NamespaceInterest::Tracks),
-        );
-        table.register_subscribe_namespace(
-            3,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-
-        // Act
-        let namespaces =
-            table.get_namespace_subscribers("room/alice", NamespaceInterest::Namespaces);
-        let tracks = table.get_namespace_subscribers("room/alice", NamespaceInterest::Tracks);
-
-        // Assert
-        assert_eq!(
-            namespaces.into_keys().collect::<BTreeSet<_>>(),
-            [1, 3].into()
-        );
-        assert_eq!(tracks.into_keys().collect::<BTreeSet<_>>(), [2, 3].into());
-    }
-
-    #[test]
-    fn a_session_ends_its_namespace_and_track_subscriptions_apart() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        for interest in [NamespaceInterest::Namespaces, NamespaceInterest::Tracks] {
-            table.register_subscribe_namespace(
-                1,
-                "room".to_string(),
-                client_subscription(interest),
-            );
-        }
-
-        // Act
-        let no_clients_remain =
-            table.unregister_subscribe_namespace(1, "room", NamespaceInterest::Tracks);
-
-        // Assert
-        assert!(!no_clients_remain);
-        assert!(
-            table
-                .get_namespace_subscribers("room/alice", NamespaceInterest::Tracks)
-                .is_empty()
-        );
-        assert!(
-            table
-                .get_namespace_subscribers("room/alice", NamespaceInterest::Namespaces)
-                .contains_key(&1)
-        );
-    }
-
-    #[test]
-    fn a_namespace_subscription_overlaps_the_prefixes_of_its_session_on_either_side() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room/alice".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        let overlaps = |session_id, prefix| {
-            table.has_overlapping_namespace_subscription(
-                session_id,
-                prefix,
-                NamespaceInterest::NamespacesAndTracks,
-                None,
-            )
-        };
-
-        // Act / Assert: draft-14 §9.28
-        assert!(overlaps(1, "room"));
-        assert!(overlaps(1, "room/alice"));
-        assert!(overlaps(1, "room/alice/camera"));
-        assert!(overlaps(1, ""));
-        assert!(!overlaps(1, "room/bob"));
-        assert!(!overlaps(1, "room/alice2"));
-        assert!(!overlaps(2, "room"));
-    }
-
-    #[test]
-    fn a_tuple_suffix_of_a_held_prefix_does_not_overlap_it() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room/alice".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-
-        // Act
-        let overlaps = table.has_overlapping_namespace_subscription(
-            1,
-            "alice",
-            NamespaceInterest::NamespacesAndTracks,
-            None,
-        );
-
-        // Assert: draft-14 §9.28 compares prefixes from the first tuple field
-        assert!(!overlaps);
-    }
-
-    #[test]
-    fn subscribe_namespace_and_subscribe_tracks_overlap_only_their_own_kind() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            client_subscription(NamespaceInterest::Namespaces),
-        );
-        let overlaps = |prefix, interest| {
-            table.has_overlapping_namespace_subscription(1, prefix, interest, None)
-        };
-
-        // Act / Assert: draft-18 §10.18 / §10.19
-        assert!(!overlaps("room", NamespaceInterest::Tracks));
-        assert!(overlaps("room/alice", NamespaceInterest::Namespaces));
-        assert!(overlaps("room", NamespaceInterest::NamespacesAndTracks));
-    }
-
-    #[test]
-    fn only_a_client_subscription_of_the_prefix_makes_a_client_subscriber() {
-        // Arrange: a relay subscribes to the prefix and a client to a longer one
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room/a".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        let before = table.has_client_namespace_subscriber("room");
-
-        // Act
-        table.register_subscribe_namespace(
-            3,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-
-        // Assert
-        assert!(!before);
-        assert!(table.has_client_namespace_subscriber("room"));
-    }
-
-    #[test]
-    fn unregister_subscribe_namespace_reports_when_last_client_leaves() {
-        // Arrange: Register two client subscribers for the same namespace prefix.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-
-        // Act: Remove subscribers one by one.
-        let still_has_clients =
-            table.unregister_subscribe_namespace(1, "room", NamespaceInterest::NamespacesAndTracks);
-        let clients_became_empty =
-            table.unregister_subscribe_namespace(2, "room", NamespaceInterest::NamespacesAndTracks);
-
-        // Assert: Only the final unsubscribe reports that no client remains.
-        assert!(!still_has_clients);
-        assert!(clients_became_empty);
-        assert!(table.subscriber_namespaces.get("room").is_none());
-    }
-
-    #[test]
-    fn unregister_subscribe_namespace_ignores_remaining_relay_subscribers() {
-        // Arrange: Register a client subscriber alongside a relay subscriber.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-
-        // Act: Remove the final client subscriber while the relay subscriber remains.
-        let clients_became_empty =
-            table.unregister_subscribe_namespace(1, "room", NamespaceInterest::NamespacesAndTracks);
-
-        // Assert: The client-origin route can be cleaned up independently of relay subscribers.
-        assert!(clients_became_empty);
-        let room_subscribers =
-            table.get_namespace_subscribers("room/member", NamespaceInterest::NamespacesAndTracks);
-        assert!(room_subscribers.contains_key(&2));
-        assert!(!room_subscribers.contains_key(&1));
-    }
-
-    #[test]
-    fn namespace_subscribers_match_the_prefix_field_by_field() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "APP/site1".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        let subscribers = |track_namespace| {
-            table.get_namespace_subscribers(track_namespace, NamespaceInterest::NamespacesAndTracks)
-        };
-
-        // Act
-        let same_field = subscribers("APP/site1/cam1");
-        let longer_field = subscribers("APP/site10");
-        let under_longer_field = subscribers("APP/site10/cam1");
-
-        // Assert
-        assert!(same_field.contains_key(&1));
-        assert!(longer_field.is_empty());
-        assert!(under_longer_field.is_empty());
-    }
-
-    #[tokio::test]
-    async fn matching_publications_match_the_prefix_field_by_field() {
+    async fn published_tracks_match_the_prefix_field_by_field() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
         for track_namespace in ["APP/site1/cam1", "APP/site10", "APP/site10/cam1"] {
-            table.register_publish_namespace(
-                1,
-                0,
-                track_namespace.to_string(),
-                SessionPeer::Client,
-            );
             register_client_publish(&table, 1, &TrackKey::new(track_namespace, "video"));
         }
 
         // Act
-        let matching = table.prefix_matches("APP/site1");
+        let matching = table.published_tracks_under("APP/site1");
 
         // Assert
-        assert_eq!(
-            matching,
-            HashSet::from([
-                PrefixMatch::Namespace("APP/site1/cam1".to_string()),
-                PrefixMatch::Track(TrackKey::new("APP/site1/cam1", "video")),
-            ])
-        );
-    }
-
-    #[test]
-    fn remove_session_reports_empty_client_prefix_even_when_relay_subscriber_remains() {
-        // Arrange: Register one client-origin subscriber and one relay-origin subscriber.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-
-        // Act: Disconnect the client-origin subscriber.
-        let removed = table.remove_session(1);
-
-        // Assert: Redis cleanup is requested while the relay subscriber stays registered locally.
-        assert_eq!(
-            removed.subscribe_namespace_prefixes,
-            vec!["room".to_string()]
-        );
-        let room_subscribers =
-            table.get_namespace_subscribers("room/member", NamespaceInterest::NamespacesAndTracks);
-        assert!(room_subscribers.contains_key(&2));
-        assert!(!room_subscribers.contains_key(&1));
-    }
-
-    #[test]
-    fn remove_session_does_not_report_relay_only_prefixes() {
-        // Arrange: Register only relay-origin subscribers for the prefix.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-
-        // Act: Disconnect one relay subscriber.
-        let removed = table.remove_session(1);
-
-        // Assert: No Redis cleanup is requested because no client ever owned the route.
-        assert!(removed.subscribe_namespace_prefixes.is_empty());
-        let room_subscribers =
-            table.get_namespace_subscribers("room/member", NamespaceInterest::NamespacesAndTracks);
-        assert!(room_subscribers.contains_key(&2));
-    }
-
-    #[test]
-    fn remove_session_reports_publish_namespace_when_last_client_publisher_leaves() {
-        // Arrange: Register one client-origin publisher and one relay-origin publisher.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Relay);
-
-        // Act: Disconnect the client-origin publisher.
-        let removed = table.remove_session(1);
-
-        // Assert: Redis cleanup is requested while the relay publisher stays registered locally.
-        assert_eq!(
-            removed.publish_namespace_track_namespaces,
-            vec!["room/member".to_string()]
-        );
-        assert!(
-            table
-                .publisher_namespaces
-                .get("room/member")
-                .is_some_and(|publishers| publishers.contains_key(&(2, 0)))
-        );
-    }
-
-    #[test]
-    fn remove_session_reports_a_relay_namespace_when_its_last_publisher_leaves() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Relay);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Relay);
-
-        // Act
-        let first = table.remove_session(1);
-        let last = table.remove_session(2);
-
-        // Assert
-        assert!(first.publish_namespace_track_namespaces.is_empty());
-        assert_eq!(last.publish_namespace_track_namespaces, ["room/member"]);
-    }
-
-    #[test]
-    fn purge_relay_publish_namespaces_drops_uncovered_relay_entries() {
-        // Arrange: A relay-origin namespace learned over an inter-relay session,
-        // alongside a local client publisher in another namespace.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(10, 0, "research/ghost".to_string(), SessionPeer::Relay);
-        table.register_publish_namespace(1, 0, "research/local".to_string(), SessionPeer::Client);
-
-        // Act: The last client subscriber for the prefix is gone.
-        table.purge_relay_publish_namespaces("research");
-
-        // Assert: The relay-origin ghost is dropped, the client publisher stays.
-        assert!(table.publisher_namespaces.get("research/ghost").is_none());
-        assert!(table.publisher_namespaces.get("research/local").is_some());
-    }
-
-    #[test]
-    fn purge_relay_publish_namespaces_keeps_entries_covered_by_client_prefix() {
-        // Arrange: A relay-origin namespace still watched via another client prefix.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(10, 0, "research/ghost".to_string(), SessionPeer::Relay);
-        table.register_subscribe_namespace(
-            2,
-            "research".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-
-        // Act: Purge for the same prefix while the client subscriber remains.
-        table.purge_relay_publish_namespaces("research");
-
-        // Assert: The covered namespace must not be purged.
-        assert!(table.publisher_namespaces.get("research/ghost").is_some());
-    }
-
-    #[test]
-    fn unregister_publish_namespace_reports_when_last_client_leaves() {
-        // Arrange: Register two client publishers for the same namespace.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Client);
-
-        // Act: Remove publishers one by one.
-        let first = table.unregister_publish_namespace(1, None, "room/member");
-        let last = table.unregister_publish_namespace(2, None, "room/member");
-
-        // Assert: Only the final withdrawal reports that no client remains.
-        assert_eq!(first, PeerRemoval::ClientsRemain);
-        assert_eq!(last, PeerRemoval::NoClientsRemain);
-        assert!(table.publisher_namespaces.get("room/member").is_none());
-    }
-
-    #[test]
-    fn a_publication_registered_after_the_last_one_was_withdrawn_keeps_its_namespace() {
-        // Arrange: session 1 emptied the entry and dropped its guard; session 2 publishes into it before the removal
-        let table = InMemoryLocalPubSubDirectory::new();
-        table
-            .publisher_namespaces
-            .insert("room".to_string(), DashMap::new());
-        table.register_publish_namespace(2, 0, "room".to_string(), SessionPeer::Client);
-
-        // Act
-        remove_if_empty(&table.publisher_namespaces, "room");
-
-        // Assert
-        assert!(table.session_publishes_namespace("room", 2));
-    }
-
-    #[test]
-    fn a_namespace_subscription_registered_after_the_last_one_ended_keeps_its_prefix() {
-        // Arrange: session 1 emptied the entry and dropped its guard; session 2 subscribes to it before the removal
-        let table = InMemoryLocalPubSubDirectory::new();
-        table
-            .subscriber_namespaces
-            .insert("room".to_string(), DashMap::new());
-        let subscription = client_subscription(NamespaceInterest::Namespaces);
-        table.register_subscribe_namespace(2, "room".to_string(), subscription);
-
-        // Act
-        remove_if_empty(&table.subscriber_namespaces, "room");
-
-        // Assert
-        assert!(table.is_watched_by_client("room/member"));
-    }
-
-    #[test]
-    fn unregister_publish_namespace_withdraws_only_the_named_request() {
-        // Arrange: one session published the namespace twice
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(1, 2, "room/member".to_string(), SessionPeer::Client);
-
-        // Act
-        let earlier = table.unregister_publish_namespace(1, Some(0), "room/member");
-        let later = table.unregister_publish_namespace(1, Some(2), "room/member");
-
-        // Assert
-        assert_eq!(earlier, PeerRemoval::ClientsRemain);
-        assert_eq!(later, PeerRemoval::NoClientsRemain);
-        assert!(table.publisher_namespaces.get("room/member").is_none());
-    }
-
-    #[test]
-    fn unregister_publish_namespace_without_a_request_withdraws_all_of_the_sessions() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(1, 2, "room/member".to_string(), SessionPeer::Client);
-
-        // Act
-        let removal = table.unregister_publish_namespace(1, None, "room/member");
-
-        // Assert: draft-14's PUBLISH_NAMESPACE_DONE names only the namespace
-        assert_eq!(removal, PeerRemoval::NoClientsRemain);
-        assert!(table.publisher_namespaces.get("room/member").is_none());
-    }
-
-    #[test]
-    fn unregister_publish_namespace_reports_a_session_that_never_published_it() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Relay);
-
-        // Act
-        let unknown_namespace = table.unregister_publish_namespace(2, None, "room/other");
-        let other_publisher = table.unregister_publish_namespace(2, None, "room/member");
-
-        // Assert: the relay publisher is left registered
-        assert_eq!(unknown_namespace, PeerRemoval::NotRegistered);
-        assert_eq!(other_publisher, PeerRemoval::NotRegistered);
-        assert!(
-            table
-                .publisher_namespaces
-                .get("room/member")
-                .is_some_and(|publishers| publishers.contains_key(&(1, 0)))
-        );
-    }
-
-    #[test]
-    fn unregister_publish_namespace_ignores_remaining_relay_publishers() {
-        // Arrange: Register a client publisher alongside a relay publisher.
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Relay);
-
-        // Act: Withdraw the final client publisher while the relay publisher remains.
-        let removal = table.unregister_publish_namespace(1, None, "room/member");
-
-        // Assert: Route cleanup is allowed while the relay publisher stays registered.
-        assert_eq!(removal, PeerRemoval::NoClientsRemain);
-        assert!(
-            table
-                .publisher_namespaces
-                .get("room/member")
-                .is_some_and(|publishers| publishers.contains_key(&(2, 0)))
-        );
-    }
-
-    #[tokio::test]
-    async fn allows_multiple_publishers_for_the_same_namespace_and_track() {
-        // Arrange: Register multiple publishers for the same namespace and track.
-        let table = InMemoryLocalPubSubDirectory::new();
-        let track_key = TrackKey::new("room/member", "video");
-
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Client);
-        register_client_publish(&table, 1, &track_key);
-        register_client_publish(&table, 2, &track_key);
-
-        // Act: Find upstream publishers available for subscribe.
-        let upstream_publishers = table.find_upstream_publishers("room/member", "video");
-
-        // Assert: Keep multiple publishers regardless of whether they came from namespace or track state.
-        assert_eq!(upstream_publishers, vec![1, 2]);
+        assert_eq!(matching, [TrackKey::new("APP/site1/cam1", "video")]);
     }
 
     #[tokio::test]
@@ -3127,22 +2014,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_publisher_of_a_namespace_prefix_publishes_its_tracks() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(2, 0, "room/member".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(3, 0, "room/memberX".to_string(), SessionPeer::Client);
-        table.register_publish_namespace(4, 0, "room/member/cam".to_string(), SessionPeer::Client);
-
-        // Act
-        let publishers = table.find_upstream_publishers("room/member", "video");
-
-        // Assert: draft-18 §9.5 matches whole leading fields, not longer namespaces
-        assert_eq!(publishers, vec![1, 2]);
-    }
-
     #[tokio::test]
     async fn a_namespace_announced_wants_the_tracks_under_it() {
         // Arrange
@@ -3180,7 +2051,6 @@ mod tests {
     async fn finds_the_upstream_track_separately_from_publishers() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
-        table.register_publish_namespace(1, 0, "room/member".to_string(), SessionPeer::Client);
         let track_key = TrackKey::new("room/member", "video");
         table.register_upstream_subscription(
             track_key.clone(),
@@ -3193,14 +2063,14 @@ mod tests {
 
         // Act
         let upstream_track = table.track_state(&track_key);
-        let publisher_subscriptions = table.find_upstream_publishers("room/member", "video");
+        let publishers = table.client_track_publishers(&track_key);
 
-        // Assert
+        // Assert: a SUBSCRIBE-initiated producer is no publisher
         assert_eq!(
             upstream_track.map(|track| track.producers.into_keys().collect::<Vec<_>>()),
             Some(vec![1])
         );
-        assert_eq!(publisher_subscriptions, vec![1]);
+        assert!(publishers.is_empty());
     }
 
     fn creation_failure(reason: &str) -> CreationFailure {
@@ -3495,8 +2365,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_publishers_are_the_clients_publishing_exactly_the_track() {
-        // Arrange: no session publishes the namespace, so only PUBLISHes count
+    async fn track_publishers_are_the_clients_publishing_exactly_the_track() {
+        // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
         register_client_publish(&table, 1, &TrackKey::new("room/member", "video"));
         register_relay_publish(&table, 2, &TrackKey::new("room/member", "video"));
@@ -3504,30 +2374,10 @@ mod tests {
         register_client_publish(&table, 4, &TrackKey::new("room/member", "audio"));
 
         // Act
-        let upstream_publishers = table.find_upstream_publishers("room/member", "video");
+        let publishers = table.client_track_publishers(&TrackKey::new("room/member", "video"));
 
         // Assert: a relay's PUBLISH is found through the route registry instead
-        assert_eq!(upstream_publishers, vec![1]);
-    }
-
-    #[test]
-    fn a_namespace_is_watched_by_a_clients_namespace_subscription_not_a_relays() {
-        // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
-        table.register_subscribe_namespace(
-            1,
-            "room".to_string(),
-            namespaces_and_tracks(SessionPeer::Relay),
-        );
-        table.register_subscribe_namespace(
-            2,
-            "lobby".to_string(),
-            namespaces_and_tracks(SessionPeer::Client),
-        );
-
-        // Act / Assert
-        assert!(!table.is_watched_by_client("room/member"));
-        assert!(table.is_watched_by_client("lobby/member"));
+        assert_eq!(publishers, BTreeSet::from([1]));
     }
 
     #[tokio::test]

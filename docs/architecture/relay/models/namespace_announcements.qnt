@@ -1,11 +1,12 @@
 // A model of what each SUBSCRIBE_NAMESPACE subscriber of one relay is told:
-// the namespaces in the directory (services/relay/src/modules/directory.rs),
+// the namespaces the relay holds ("the directory" below:
+// services/relay/src/modules/namespace_registry/namespace_state.rs),
 // the sequences that announce and withdraw them
 // (control_plane/sequences/subscribe_namespace.rs, publish_namespace.rs,
 // publish_namespace_done.rs, unsubscribe_namespace.rs and
 // session_workers/session_cleanup.rs), the namespaces
-// `ControlMessageForwarder` records as announced on each session
-// (session/session_repository.rs) and what moqt's draft-18 session makes of
+// `NamespaceState::decide` records as announced on each session and what
+// moqt's draft-18 session makes of
 // each NAMESPACE and NAMESPACE_DONE (crates/moqt/src/modules/moqt/version/
 // draft18/namespace_subscriptions.rs: `advertise_namespace`,
 // `accept_namespace_subscription`, `move_namespace_subscription`; draft18.rs:
@@ -20,7 +21,7 @@
 // and the sessions run concurrently. Each action is one step between two
 // awaits: a directory operation, or the decision, record and send of one
 // announcement or withdrawal on a subscriber's session, which
-// `ControlMessageForwarder` holds the session's announcement lock across.
+// `NamespaceRegistry::deliver` makes on the session's announcement turn.
 // The namespace routes (namespace.qnt) appear only as a reconcile that may
 // fail. Publishers and
 // subscribers are separate sessions: the relay tells a session of its own
@@ -78,16 +79,16 @@ module namespace_announcements {
     | URouting      // update: new prefix in the directory; reconcile next
     | UFailing      // update's reconcile failed; error next
     | UReleasing    // update answered; old prefix leaves the directory next
-    | UForgetting   // `forget_announced_namespaces` next
+    | UForgetting   // `NamespaceState::forget_announced` next
     | UnReleasing   // UNSUBSCRIBE_NAMESPACE: leaves the directory next
-    | UnForgetting  // `forget_announced_namespaces` next
+    | UnForgetting  // `NamespaceState::forget_announced` next
 
   type SubTask = { phase: SubPhase, prefix: str, target: str, todo: Set[str] }
 
   type State = {
     pubs: Set[Publication],
     subs: Set[Subscription],
-    // `SessionEntry::announced_namespaces`.
+    // `NamespaceState::announced`.
     rec: str -> Set[str],
     moqt: str -> MoqtSub,
     // NAMESPACEs no subscription of the session covered, which moqt sends as
@@ -125,7 +126,7 @@ module namespace_announcements {
 
   pure def published(st: State, n: str): bool = st.pubs.exists(q => q.ns == n)
 
-  // `get_namespace_subscribers`.
+  // `NamespaceState::subscribers`.
   pure def subscribersOf(st: State, n: str): Set[str] =
     st.subs.filter(sb => under(n, sb.prefix)).map(sb => sb.sub)
 
@@ -136,7 +137,7 @@ module namespace_announcements {
   pure def publishedUnder(st: State, f: str): Set[str] =
     NAMESPACES.filter(n => under(n, f) and published(st, n))
 
-  // --- ControlMessageForwarder ------------------------------------------
+  // --- NamespaceRegistry::deliver --------------------------------------
 
   // The record of `publish_namespace` / `publish_namespace_done`: the send
   // follows when `sent`. moqt's `begin_publish_subscribed_namespace` sends
@@ -331,7 +332,7 @@ module namespace_announcements {
   }
 
   // The route registered, SUBSCRIBE_NAMESPACE_OK (moqt sends the held
-  // NAMESPACEs), then `prefix_matches`.
+  // NAMESPACEs), then `NamespaceState::published_under`.
   action subscribeRouted(x: str): bool = all {
     val t = s.subTasks.get(x)
     val m = s.moqt.get(x)
@@ -415,7 +416,7 @@ module namespace_announcements {
     },
   }
 
-  // `forget_announced_namespaces`, then `prefix_matches` less what the
+  // `NamespaceState::forget_announced`, then `published_under` less what the
   // old prefix covered (`Offer::was_offered`).
   action updateForgot(x: str): bool = all {
     val t = s.subTasks.get(x)

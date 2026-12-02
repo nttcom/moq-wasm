@@ -26,7 +26,8 @@ impl RelayContext {
     }
 
     /// Wired as `RelayRuntime` wires it, over `repository` and
-    /// `route_registry`, with an empty directory and cache. Its inter-relay
+    /// `route_registry`, with an empty directory, namespace registry and
+    /// cache. Its inter-relay
     /// connection manager dials no relay; call `record_dialed` to make it
     /// return a relay session of `repository`. Token refreshes are refused.
     pub(crate) fn for_test_on(
@@ -44,6 +45,7 @@ impl RelayContext {
         Self {
             forwarder: ControlMessageForwarder { repository },
             directory: Arc::new(InMemoryLocalPubSubDirectory::new()),
+            namespaces: Arc::default(),
             cache_store: Arc::new(TrackCacheStore::new()),
             namespace_routes: upstream_publisher_resolver.namespace_routes.clone(),
             upstream_publisher_resolver,

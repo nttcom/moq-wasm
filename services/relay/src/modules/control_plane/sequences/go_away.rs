@@ -40,6 +40,7 @@ impl GoAway {
             let publishers: Vec<UpstreamPublisher> = upstream_publisher_resolver
                 .resolve(
                     table,
+                    &ctx.namespaces,
                     &track_key.track_namespace,
                     &track_key.track_name,
                     SessionPeer::Client,
@@ -110,11 +111,13 @@ mod tests {
             DEPARTING_RELAY,
             producer(SubscriptionInitiator::Subscriber),
         );
-        table.register_publish_namespace(OTHER_PUBLISHER, 0, "ns".to_string(), SessionPeer::Client);
         let ctx = RelayContext {
             directory: table,
             ..RelayContext::for_test(Arc::new(tokio::sync::Mutex::new(repository)))
         };
+        ctx.namespaces
+            .state()
+            .publish(OTHER_PUBLISHER, SessionPeer::Client, 0, "ns");
         (ctx, recorded)
     }
 

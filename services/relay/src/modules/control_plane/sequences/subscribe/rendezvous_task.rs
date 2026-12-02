@@ -1,10 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
 use crate::modules::{
-    control_plane::upstream_publisher_resolver::UpstreamPublisherResolver,
-    directory::{InMemoryLocalPubSubDirectory, RendezvousEvent, RendezvousWaiter},
+    control_plane::relay_context::RelayContext,
+    directory::{RendezvousEvent, RendezvousWaiter},
     domain::{session_peer::SessionPeer, track_key::TrackKey},
     session::{handler::subscribe::SubscribeHandler, session_event::SessionEvent},
 };
@@ -37,8 +37,7 @@ impl RendezvousTask {
     /// Register `waiter` in the session's worker before calling, so an
     /// UNSUBSCRIBE the worker handles afterwards finds it.
     pub(super) fn run(
-        table: Arc<InMemoryLocalPubSubDirectory>,
-        resolver: Arc<UpstreamPublisherResolver>,
+        ctx: RelayContext,
         handler: Box<dyn SubscribeHandler>,
         mut waiter: RendezvousWaiter,
         requester: SessionPeer,
@@ -47,15 +46,7 @@ impl RendezvousTask {
     ) -> Self {
         let join_handle = tokio::spawn(async move {
             let track_key = TrackKey::new(handler.track_namespace(), handler.track_name());
-            let wait = wait_for_publisher(
-                &table,
-                &resolver,
-                &track_key,
-                requester,
-                timeout,
-                &mut waiter,
-            )
-            .await;
+            let wait = wait_for_publisher(&ctx, &track_key, requester, timeout, &mut waiter).await;
             let publisher_appeared = match wait {
                 Wait::PublisherAppeared => true,
                 Wait::TimedOut => false,
@@ -95,8 +86,7 @@ enum Wait {
 /// another relay is announced here (PUBLISH_NAMESPACE or PUBLISH) and
 /// wakes the waiter; one that appeared before is found by the lookup.
 async fn wait_for_publisher(
-    table: &InMemoryLocalPubSubDirectory,
-    resolver: &UpstreamPublisherResolver,
+    ctx: &RelayContext,
     track_key: &TrackKey,
     requester: SessionPeer,
     timeout: Duration,
@@ -104,15 +94,17 @@ async fn wait_for_publisher(
 ) -> Wait {
     let deadline = Instant::now() + timeout;
     if requester == SessionPeer::Client {
-        resolver
+        ctx.upstream_publisher_resolver
             .watched_namespace_routes
             .watch(&track_key.track_namespace)
             .await;
     }
     loop {
-        let publishers = resolver
+        let publishers = ctx
+            .upstream_publisher_resolver
             .resolve(
-                table,
+                &ctx.directory,
+                &ctx.namespaces,
                 &track_key.track_namespace,
                 &track_key.track_name,
                 requester,
@@ -140,8 +132,7 @@ mod tests {
         cascading::route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
         domain::session_id::SessionId,
         test_support::{
-            directory_fixtures::publisher_resolver_on,
-            mock_session::MockSubscribeHandler,
+            mock_session::{MockSubscribeHandler, detached_session_repository},
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
         },
     };
@@ -153,30 +144,25 @@ mod tests {
         TrackKey::new("ns", "track")
     }
 
-    type Deps = (
-        Arc<InMemoryLocalPubSubDirectory>,
-        Arc<UpstreamPublisherResolver>,
-    );
-
-    fn deps() -> Deps {
-        deps_on(Arc::new(NoopRelayRouteRegistry))
+    fn context() -> RelayContext {
+        context_on(Arc::new(NoopRelayRouteRegistry))
     }
 
-    fn deps_on(route_registry: Arc<dyn RelayRouteRegistry>) -> Deps {
-        (
-            Arc::new(InMemoryLocalPubSubDirectory::new()),
-            Arc::new(publisher_resolver_on(route_registry)),
+    fn context_on(route_registry: Arc<dyn RelayRouteRegistry>) -> RelayContext {
+        RelayContext::for_test_on(
+            Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
+            route_registry,
         )
     }
 
     /// Holds a client's SUBSCRIBE of `track_key()` in a task, handing it back
     /// on the returned mailbox.
     fn run_held(
-        (table, resolver): Deps,
+        ctx: RelayContext,
         handler: MockSubscribeHandler,
         timeout: Duration,
     ) -> (RendezvousTask, mpsc::UnboundedReceiver<SessionEvent>) {
-        let waiter = table.register_rendezvous_waiter(
+        let waiter = ctx.directory.register_rendezvous_waiter(
             SUBSCRIBER_SESSION,
             REQUEST_ID,
             track_key(),
@@ -184,8 +170,7 @@ mod tests {
         );
         let (mailbox_sender, mailbox_receiver) = mpsc::unbounded_channel();
         let task = RendezvousTask::run(
-            table,
-            resolver,
+            ctx,
             Box::new(handler),
             waiter,
             SessionPeer::Client,
@@ -198,18 +183,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_publisher_appearing_ends_the_wait() {
         // Arrange
-        let (table, resolver) = deps();
-        let publisher = table.clone();
+        let ctx = context();
+        let publisher = ctx.clone();
         let waiting = tokio::spawn(async move {
-            let mut waiter = table.register_rendezvous_waiter(
+            let mut waiter = ctx.directory.register_rendezvous_waiter(
                 SUBSCRIBER_SESSION,
                 REQUEST_ID,
                 track_key(),
                 SessionPeer::Client,
             );
             wait_for_publisher(
-                &table,
-                &resolver,
+                &ctx,
                 &track_key(),
                 SessionPeer::Client,
                 Duration::from_secs(10),
@@ -219,13 +203,12 @@ mod tests {
         });
         tokio::task::yield_now().await;
 
-        // Act
-        publisher.register_publish_namespace(
-            SUBSCRIBER_SESSION,
-            0,
-            "ns".to_string(),
-            SessionPeer::Client,
-        );
+        // Act: a PUBLISH_NAMESPACE of the track's namespace
+        publisher
+            .namespaces
+            .state()
+            .publish(SUBSCRIBER_SESSION, SessionPeer::Client, 0, "ns");
+        publisher.directory.note_publisher_appeared("ns", None);
 
         // Assert: the notification ends the wait without waiting out the deadline
         let outcome = tokio::time::timeout(Duration::from_secs(1), waiting)
@@ -239,8 +222,8 @@ mod tests {
     async fn a_client_wait_is_announced_to_other_relays_before_it_looks() {
         // Arrange
         let registry = Arc::new(StubRouteRegistry::new(PublisherLookup::NotFound));
-        let (table, resolver) = deps_on(registry.clone());
-        let mut waiter = table.register_rendezvous_waiter(
+        let ctx = context_on(registry.clone());
+        let mut waiter = ctx.directory.register_rendezvous_waiter(
             SUBSCRIBER_SESSION,
             REQUEST_ID,
             track_key(),
@@ -249,8 +232,7 @@ mod tests {
 
         // Act
         wait_for_publisher(
-            &table,
-            &resolver,
+            &ctx,
             &track_key(),
             SessionPeer::Client,
             Duration::from_millis(200),
@@ -265,12 +247,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_unsubscribed_hold_is_left_unanswered() {
         // Arrange
-        let deps = deps();
-        let table = deps.0.clone();
+        let ctx = context();
+        let table = ctx.directory.clone();
         let handler = MockSubscribeHandler::default();
         let cancelled = handler.cancelled.clone();
         let errors = handler.subscribe_errors.clone();
-        let (_task, mut mailbox) = run_held(deps, handler, Duration::from_secs(10));
+        let (_task, mut mailbox) = run_held(ctx, handler, Duration::from_secs(10));
         tokio::task::yield_now().await;
 
         // Act
@@ -286,10 +268,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_ended_hold_is_handed_back_to_the_session_still_registered() {
         // Arrange
-        let deps = deps();
-        let table = deps.0.clone();
+        let ctx = context();
+        let table = ctx.directory.clone();
         let (_task, mut mailbox) = run_held(
-            deps,
+            ctx,
             MockSubscribeHandler::default(),
             Duration::from_millis(200),
         );

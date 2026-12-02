@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use tokio::sync::{mpsc, watch};
 use tracing::Span;
@@ -9,7 +6,7 @@ use tracing::Span;
 use crate::modules::{
     auth::{session_expiry_task::SessionExpiryTask, verified_token::VerifiedToken},
     data_plane::egress::preemptible_streams::PreemptibleStreams,
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::namespace_has_prefix},
+    domain::{session_id::SessionId, session_peer::SessionPeer},
     session::{
         Session, publisher::Publisher, remote_address_watch_task::RemoteAddressWatchTask,
         session_event::SessionEvent, subscriber::Subscriber,
@@ -39,13 +36,6 @@ struct SessionEntry {
     expiry_task: Option<SessionExpiryTask>,
     _remote_address_watch_task: RemoteAddressWatchTask,
     mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
-    /// Namespaces this relay sent PUBLISH_NAMESPACE for on the session and
-    /// has not withdrawn yet.
-    announced_namespaces: HashSet<String>,
-    /// Held across the decision, the record and the send of each
-    /// PUBLISH_NAMESPACE and PUBLISH_NAMESPACE_DONE on the session, so the
-    /// session gets them in the order they were recorded.
-    announcement_lock: Arc<tokio::sync::Mutex<()>>,
     preemptible_streams: Arc<PreemptibleStreams>,
 }
 
@@ -124,8 +114,6 @@ impl SessionRepository {
                 expiry_task,
                 _remote_address_watch_task: remote_address_watch_task,
                 mailbox_sender,
-                announced_namespaces: HashSet::new(),
-                announcement_lock: Arc::default(),
                 preemptible_streams: Arc::default(),
             },
         );
@@ -238,61 +226,6 @@ impl SessionRepository {
                 entry.preemptible_streams.clone(),
             )
         })
-    }
-
-    /// See `SessionEntry::announcement_lock`; `None` once the session is
-    /// gone.
-    pub(crate) fn announcement_lock(
-        &self,
-        session_id: SessionId,
-    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
-        self.sessions
-            .get(&session_id)
-            .map(|entry| entry.announcement_lock.clone())
-    }
-
-    /// Returns false when the session is gone or the namespace is already
-    /// announced on it, i.e. no PUBLISH_NAMESPACE is to be sent.
-    pub(crate) fn record_namespace_announced(
-        &mut self,
-        session_id: SessionId,
-        track_namespace: &str,
-    ) -> bool {
-        self.sessions.get_mut(&session_id).is_some_and(|entry| {
-            entry
-                .announced_namespaces
-                .insert(track_namespace.to_string())
-        })
-    }
-
-    /// Returns false when the session is gone or the namespace was not
-    /// announced on it, i.e. no PUBLISH_NAMESPACE_DONE is to be sent.
-    pub(crate) fn record_namespace_withdrawn(
-        &mut self,
-        session_id: SessionId,
-        track_namespace: &str,
-    ) -> bool {
-        self.sessions
-            .get_mut(&session_id)
-            .is_some_and(|entry| entry.announced_namespaces.remove(track_namespace))
-    }
-
-    /// Call after UNSUBSCRIBE_NAMESPACE, or after a prefix update with the
-    /// prefix it moved away from and `kept_prefix` the one it moved to;
-    /// otherwise a later SUBSCRIBE_NAMESPACE for the prefix gets no
-    /// PUBLISH_NAMESPACE for these namespaces.
-    pub(crate) fn forget_announced_namespaces(
-        &mut self,
-        session_id: SessionId,
-        track_namespace_prefix: &str,
-        kept_prefix: Option<&str>,
-    ) {
-        if let Some(entry) = self.sessions.get_mut(&session_id) {
-            entry.announced_namespaces.retain(|track_namespace| {
-                !namespace_has_prefix(track_namespace, track_namespace_prefix)
-                    || kept_prefix.is_some_and(|kept| namespace_has_prefix(track_namespace, kept))
-            });
-        }
     }
 
     pub(crate) fn session_states(&self) -> Vec<SessionState> {
@@ -492,23 +425,5 @@ mod tests {
             .close_with_protocol_violation(8, "late");
         // Assert
         assert!(recorded.closes().is_empty());
-    }
-
-    #[tokio::test]
-    async fn namespaces_forgotten_under_a_prefix_can_be_announced_again() {
-        // Arrange
-        let (repository, _recorded) = session_repository_with_upstream_session(7).await;
-        let mut repository = repository.lock().await;
-        repository.record_namespace_announced(7, "room/alice");
-        repository.record_namespace_announced(7, "lobby/bob");
-        repository.record_namespace_announced(7, "rooms/carol");
-
-        // Act
-        repository.forget_announced_namespaces(7, "room", None);
-
-        // Assert: `rooms` is another field, not under `room`
-        assert!(repository.record_namespace_announced(7, "room/alice"));
-        assert!(!repository.record_namespace_announced(7, "lobby/bob"));
-        assert!(!repository.record_namespace_announced(7, "rooms/carol"));
     }
 }

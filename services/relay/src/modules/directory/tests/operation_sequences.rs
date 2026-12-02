@@ -22,8 +22,8 @@ use crate::modules::{
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
         track::{
-            CreationFailure, CreationState, NamespaceSubscription, ProducerState,
-            RemovedDownstreamSubscription, SubscriptionInitiator,
+            CreationFailure, CreationState, ProducerState, RemovedDownstreamSubscription,
+            SubscriptionInitiator,
         },
     },
     domain::{
@@ -32,6 +32,7 @@ use crate::modules::{
         session_peer::SessionPeer,
         track_key::{TrackKey, namespace_has_prefix},
     },
+    namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription},
     test_support::{
         directory_fixtures::{
             active_upstream, delivery_control, downstream_subscription, producer_with,
@@ -63,12 +64,6 @@ fn track_of(track_key: &TrackKey) -> usize {
     (0..TRACKS.len())
         .find(|track| self::track_key(*track) == *track_key)
         .unwrap_or_else(|| unreachable!("the directory holds only the tracks the test made"))
-}
-
-fn interest_index(interest: NamespaceInterest) -> usize {
-    (0..INTERESTS.len())
-        .find(|index| INTERESTS[*index] == interest)
-        .unwrap_or_else(|| unreachable!("INTERESTS lists every interest"))
 }
 
 fn creation_failure() -> CreationFailure {
@@ -240,6 +235,7 @@ impl SilentEnd {
 
 struct Harness {
     directory: Arc<InMemoryLocalPubSubDirectory>,
+    namespaces: NamespaceState,
     slots: Vec<Slot>,
     next_session_id: SessionId,
     next_request_id: u64,
@@ -258,6 +254,7 @@ impl Harness {
     fn new() -> Self {
         Self {
             directory: Arc::new(InMemoryLocalPubSubDirectory::new()),
+            namespaces: NamespaceState::default(),
             slots: SLOT_PEERS
                 .iter()
                 .enumerate()
@@ -367,6 +364,17 @@ impl Harness {
             .collect()
     }
 
+    /// The clients publishing the track's namespace or PUBLISHing the track,
+    /// as `UpstreamPublisherResolver::resolve` finds them.
+    fn upstream_publishers(&self, track: usize) -> BTreeSet<SessionId> {
+        let track_key = track_key(track);
+        let mut publishers = self
+            .namespaces
+            .client_publishers_of(&track_key.track_namespace);
+        publishers.extend(self.directory.client_track_publishers(&track_key));
+        publishers
+    }
+
     fn peer_of(&self, session_id: SessionId) -> Option<SessionPeer> {
         self.slots
             .iter()
@@ -402,12 +410,10 @@ impl Harness {
                 let Some((session_id, peer)) = self.idle_session(slot) else {
                     return Ok(Vec::new());
                 };
-                self.directory.register_publish_namespace(
-                    session_id,
-                    0,
-                    NAMESPACES[namespace].to_string(),
-                    peer,
-                );
+                self.namespaces
+                    .publish(session_id, peer, 0, NAMESPACES[namespace]);
+                self.directory
+                    .note_publisher_appeared(NAMESPACES[namespace], None);
                 self.publish_namespaces
                     .insert((session_id, namespace), peer);
                 // `join_tracks_wanting_publishers`
@@ -433,11 +439,8 @@ impl Harness {
                 {
                     return Ok(Vec::new());
                 }
-                self.directory.unregister_publish_namespace(
-                    session_id,
-                    None,
-                    NAMESPACES[namespace],
-                );
+                self.namespaces
+                    .unpublish(session_id, None, NAMESPACES[namespace]);
             }
             Operation::SubscribeNamespace {
                 slot,
@@ -447,23 +450,17 @@ impl Harness {
                 let Some((session_id, peer)) = self.idle_session(slot) else {
                     return Ok(Vec::new());
                 };
-                if self.directory.has_overlapping_namespace_subscription(
-                    session_id,
-                    PREFIXES[prefix],
-                    INTERESTS[interest],
-                    None,
-                ) {
+                let subscription = NamespaceSubscription {
+                    interest: INTERESTS[interest],
+                    peer,
+                    forward: true,
+                };
+                if !self
+                    .namespaces
+                    .subscribe(session_id, PREFIXES[prefix], subscription)
+                {
                     return Ok(Vec::new());
                 }
-                self.directory.register_subscribe_namespace(
-                    session_id,
-                    PREFIXES[prefix].to_string(),
-                    NamespaceSubscription {
-                        interest: INTERESTS[interest],
-                        peer,
-                        forward: true,
-                    },
-                );
                 self.namespace_subscriptions
                     .insert((session_id, prefix, interest), peer);
             }
@@ -478,16 +475,13 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 let ((session_id, prefix, interest), peer) = held[pick.index(held.len())];
-                let no_clients_remain = self.directory.unregister_subscribe_namespace(
-                    session_id,
-                    PREFIXES[prefix],
-                    INTERESTS[interest],
-                );
+                let no_clients_remain =
+                    self.namespaces
+                        .unsubscribe(session_id, PREFIXES[prefix], INTERESTS[interest]);
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));
                 if peer == SessionPeer::Client && no_clients_remain {
-                    self.directory
-                        .purge_relay_publish_namespaces(PREFIXES[prefix]);
+                    self.namespaces.purge_relay_publications(PREFIXES[prefix]);
                     let watched_by_client = |namespace: usize| {
                         self.namespace_subscriptions
                             .iter()
@@ -661,6 +655,7 @@ impl Harness {
                 let Some((session_id, _)) = self.idle_session(slot) else {
                     return Ok(Vec::new());
                 };
+                self.namespaces.remove_session(session_id);
                 let removed = self.directory.remove_session(session_id);
                 self.remove_released(&removed.downstream_subscriptions)?;
                 self.producers
@@ -735,10 +730,9 @@ impl Harness {
         pending.stage = match pending.stage {
             // `create_upstream_subscription`
             SubscribeStage::Starting(creation, reservation) => {
-                let (namespace, name) = TRACKS[track];
+                let (namespace, _) = TRACKS[track];
                 let mut publishers: Vec<_> = self
-                    .directory
-                    .find_upstream_publishers(NAMESPACES[namespace], name)
+                    .upstream_publishers(track)
                     .into_iter()
                     .rev()
                     .map(|publisher| (publisher, SessionPeer::Client))
@@ -869,8 +863,8 @@ impl Harness {
         } = self.slots[slot];
         let track_key = track_key(track);
         let Some(subscription) = self
-            .directory
-            .get_namespace_subscribers(&track_key.track_namespace, NamespaceInterest::Tracks)
+            .namespaces
+            .subscribers(&track_key.track_namespace, NamespaceInterest::Tracks)
             .remove(&session_id)
         else {
             return;
@@ -937,21 +931,19 @@ impl Harness {
             !indexed,
             "removed session {session_id} still indexes a consumer"
         );
-        let publishes_namespace = directory.publisher_namespaces.iter().any(|entry| {
-            entry
-                .value()
-                .iter()
-                .any(|publication| publication.key().0 == session_id)
-        });
+        let publishes_namespace = NAMESPACES
+            .iter()
+            .any(|namespace| self.namespaces.session_publishes(namespace, session_id));
         prop_assert!(
             !publishes_namespace,
             "removed session {session_id} still publishes a namespace"
         );
-        let subscribes_namespace = directory.subscriber_namespaces.iter().any(|entry| {
-            entry
-                .value()
-                .iter()
-                .any(|subscription| subscription.key().0 == session_id)
+        let subscribes_namespace = PREFIXES.iter().any(|prefix| {
+            INTERESTS.iter().any(|interest| {
+                self.namespaces
+                    .subscription(session_id, prefix, *interest)
+                    .is_some()
+            })
         });
         prop_assert!(
             !subscribes_namespace,
@@ -1007,7 +999,7 @@ impl Harness {
 
         // The upstream publishers of a track are the clients publishing its
         // namespace or PUBLISHing it.
-        for (track, (namespace, name)) in TRACKS.into_iter().enumerate() {
+        for (track, (namespace, _)) in TRACKS.into_iter().enumerate() {
             let expected: BTreeSet<_> = self
                 .publish_namespaces
                 .iter()
@@ -1027,49 +1019,44 @@ impl Harness {
                 )
                 .collect();
             prop_assert_eq!(
-                directory.find_upstream_publishers(NAMESPACES[namespace], name),
-                expected.into_iter().collect::<Vec<_>>(),
+                self.upstream_publishers(track),
+                expected,
                 "upstream publishers of {}",
                 track_key(track)
             );
         }
 
-        let publish_namespaces: BTreeMap<_, _> = directory
-            .publisher_namespaces
+        let sessions: BTreeSet<SessionId> = self.slots.iter().map(|slot| slot.session_id).collect();
+        let publish_namespaces: BTreeSet<_> = sessions
             .iter()
-            .flat_map(|entry| {
-                let namespace = NAMESPACES
-                    .iter()
-                    .position(|namespace| namespace == entry.key())
-                    .unwrap_or_else(|| unreachable!("only NAMESPACES are published"));
-                entry
-                    .value()
-                    .iter()
-                    .map(|publisher| ((publisher.key().0, namespace), *publisher.value()))
-                    .collect::<Vec<_>>()
+            .flat_map(|session_id| {
+                (0..NAMESPACES.len())
+                    .filter(|namespace| {
+                        self.namespaces
+                            .session_publishes(NAMESPACES[*namespace], *session_id)
+                    })
+                    .map(|namespace| (*session_id, namespace))
             })
             .collect();
-        prop_assert_eq!(&publish_namespaces, &self.publish_namespaces);
+        prop_assert_eq!(
+            publish_namespaces,
+            self.publish_namespaces
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>()
+        );
 
-        let namespace_subscriptions: BTreeMap<_, _> = directory
-            .subscriber_namespaces
+        let namespace_subscriptions: BTreeMap<_, _> = sessions
             .iter()
-            .flat_map(|entry| {
-                let prefix = PREFIXES
-                    .iter()
-                    .position(|prefix| prefix == entry.key())
-                    .unwrap_or_else(|| unreachable!("only PREFIXES are subscribed"));
-                entry
-                    .value()
-                    .iter()
-                    .map(|subscription| {
-                        let (session_id, interest) = *subscription.key();
-                        (
-                            (session_id, prefix, interest_index(interest)),
-                            subscription.value().peer,
-                        )
-                    })
-                    .collect::<Vec<_>>()
+            .flat_map(|session_id| {
+                (0..PREFIXES.len()).flat_map(move |prefix| {
+                    (0..INTERESTS.len()).map(move |interest| (*session_id, prefix, interest))
+                })
+            })
+            .filter_map(|(session_id, prefix, interest)| {
+                self.namespaces
+                    .subscription(session_id, PREFIXES[prefix], INTERESTS[interest])
+                    .map(|subscription| ((session_id, prefix, interest), subscription.peer))
             })
             .collect();
         prop_assert_eq!(&namespace_subscriptions, &self.namespace_subscriptions);
