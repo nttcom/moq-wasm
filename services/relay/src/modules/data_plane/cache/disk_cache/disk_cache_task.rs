@@ -257,7 +257,7 @@ impl DiskState {
         self.stored_bytes.fetch_sub(segment.len, Ordering::Relaxed);
         drop(segment.file);
         if let Err(error) = tokio::fs::remove_file(&segment.segment.path).await {
-            tracing::warn!(?error, path = %segment.segment.path.display(), "failed to delete disk cache segment");
+            tracing::warn!(?error, file_path = %segment.segment.path.display(), "failed to delete disk cache segment");
         }
     }
 

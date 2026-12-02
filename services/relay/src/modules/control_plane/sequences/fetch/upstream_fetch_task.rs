@@ -58,8 +58,9 @@ impl UpstreamFetchTask {
             Ok(prepared) => prepared,
             Err(NoUpstreamFetch::MalformedTrack(publisher_session_id)) => {
                 tracing::warn!(
-                    pub_session_id = publisher_session_id,
-                    track_key = %start.target.track_key,
+                    publisher_session_id,
+                    track_namespace = %start.target.track_key.track_namespace,
+                    track_name = %start.target.track_key.track_name,
                     "upstream FETCH refused the track as malformed; latching it"
                 );
                 // draft-18 §2.4.2: the latch ends every downstream

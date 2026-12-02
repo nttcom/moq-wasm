@@ -34,7 +34,7 @@ pub(crate) async fn send(
     let status = response.status().as_u16();
     let body = response.text().await.unwrap_or_default();
     if status >= 400 {
-        tracing::warn!("SOAP response ({operation}): {endpoint} -> HTTP {status} (NG)");
+        tracing::warn!(soap_operation = operation, url = %endpoint, http_status = status, "SOAP request failed");
         bail!("{operation} failed with HTTP {status}");
     }
     Ok(body)

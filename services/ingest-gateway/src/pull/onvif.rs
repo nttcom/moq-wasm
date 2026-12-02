@@ -72,8 +72,9 @@ pub(super) async fn fetch_profiles(target: &Target) -> Result<Vec<CameraProfile>
             Ok(uri) => uri,
             Err(err) => {
                 tracing::warn!(
-                    "GetStreamUri failed for profile_token={}: {err}",
-                    profile.token
+                    profile_token = %profile.token,
+                    error = %err,
+                    "GetStreamUri failed"
                 );
                 continue;
             }

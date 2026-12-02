@@ -74,7 +74,7 @@ impl OnvifClient {
     async fn init_ptz(&mut self, token_hint: Option<&str>) {
         match self.fetch_ptz_range(token_hint).await {
             Ok(range) => self.ptz_range = range,
-            Err(err) => tracing::warn!("PTZ error: ptz init error: {err}"),
+            Err(err) => tracing::warn!(error = %err, "PTZ range not read"),
         }
     }
 

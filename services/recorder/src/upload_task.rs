@@ -28,11 +28,11 @@ impl UploadTask {
             let mut failed = Vec::new();
             while let Some(upload) = upload_receiver.recv().await {
                 match upload_file(&store, &upload).await {
-                    Ok(()) => tracing::info!(key = %upload.key, "uploaded"),
+                    Ok(()) => tracing::info!(object_key = %upload.key, "uploaded"),
                     Err(error) => {
                         tracing::error!(
-                            path = %upload.path.display(),
-                            key = %upload.key,
+                            file_path = %upload.path.display(),
+                            object_key = %upload.key,
                             error = format!("{error:#}"),
                             "upload failed; the file stays on disk"
                         );
@@ -73,7 +73,7 @@ pub(crate) struct UploadQueue(mpsc::UnboundedSender<Upload>);
 impl UploadQueue {
     pub(crate) fn upload(&self, upload: Upload) {
         if let Err(error) = self.0.send(upload) {
-            tracing::error!(path = %error.0.path.display(), "upload task gone; the file stays on disk");
+            tracing::error!(file_path = %error.0.path.display(), "upload task gone; the file stays on disk");
         }
     }
 }
@@ -90,7 +90,7 @@ async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()
     .await;
     if let Err(error) = written {
         if let Err(abort) = writer.abort().await {
-            tracing::warn!(key = %upload.key, %abort, "cannot abort the partial upload");
+            tracing::warn!(object_key = %upload.key, error = %abort, "cannot abort the partial upload");
         }
         return Err(error).with_context(|| format!("cannot upload {}", upload.key));
     }

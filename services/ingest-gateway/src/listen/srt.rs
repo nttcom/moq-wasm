@@ -36,9 +36,9 @@ async fn handle_request(request: ConnectionRequest, options: IngestOptions) {
     let stream_id = request.stream_id().map(ToString::to_string);
     let stream = StreamRequest::parse(stream_id.as_deref());
     let remote = request.remote();
-    tracing::info!(%remote, namespace = %stream.namespace.join("/"), "SRT publisher connected");
+    tracing::info!(remote_address = %remote, track_namespace = %stream.namespace.join("/"), "SRT publisher connected");
     if let Err(err) = publish(request, &options, stream).await {
-        tracing::warn!(%remote, ?err, "SRT publisher failed");
+        tracing::warn!(remote_address = %remote, error = ?err, "SRT publisher failed");
     }
 }
 
@@ -79,7 +79,7 @@ async fn publish(
     }
     let statistics = socket.statistics().next().now_or_never().flatten();
     tracing::info!(
-        %remote,
+        remote_address = %remote,
         packets,
         discontinuities,
         rx_loss = statistics.as_ref().map_or(0, |stats| stats.rx_loss_data),

@@ -111,7 +111,7 @@ pub(crate) async fn record(
     connection.close().await;
     // The queues the options hold have to go before the upload task can end.
     drop(options);
-    tracing::info!(prefix = %config.namespace_prefix, "waiting for the uploads to finish");
+    tracing::info!(track_namespace_prefix = %config.namespace_prefix, "waiting for the uploads to finish");
     let failed_uploads = upload_task.finish().await;
     let members = result?;
     if config.format == RecordingFormat::Moq {
@@ -174,7 +174,10 @@ async fn follow_members(
         .publish_namespace(config.presence.clone())
         .await?;
     joined(status);
-    tracing::info!(prefix = namespace_prefix, "room recording started");
+    tracing::info!(
+        track_namespace_prefix = namespace_prefix,
+        "room recording started"
+    );
     let (member_stop_sender, member_stop) = watch::channel(false);
     let mut members: JoinSet<MemberFiles> = JoinSet::new();
     let mut recorded_files = Vec::new();
@@ -187,7 +190,7 @@ async fn follow_members(
         let event = tokio::select! {
             _ = stop.wait_for(|stop| *stop) => break,
             _ = tokio::time::sleep_until(deadline) => {
-                tracing::info!(prefix = namespace_prefix, reason, "stopping the room recording");
+                tracing::info!(track_namespace_prefix = namespace_prefix, stop_reason = reason, "stopping the room recording");
                 stopping(status);
                 break;
             }
@@ -510,12 +513,12 @@ fn record_member(
         let member = &mut status.members[index];
         member.finished = true;
         let files = camera.unwrap_or_else(|error| {
-            tracing::warn!(%namespace, error = format!("{error:#}"), "participant recording failed");
+            tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "participant recording failed");
             member.error = Some(format!("{error:#}"));
             Vec::new()
         });
         let screen_share = screen_share.unwrap_or_else(|error| {
-            tracing::warn!(%namespace, error = format!("{error:#}"), "screen share recording failed");
+            tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "screen share recording failed");
             if is_archive && member.error.is_none() { member.error = Some(format!("screen share: {error:#}")); }
             Vec::new()
         });

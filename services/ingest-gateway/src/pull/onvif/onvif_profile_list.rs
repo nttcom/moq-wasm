@@ -73,7 +73,7 @@ fn extract_profiles(body: &str) -> Result<Vec<ProfileSummary>> {
 }
 
 fn log_profiles(profiles: &[ProfileSummary]) {
-    tracing::info!("[GetProfiles] profiles={}", profiles.len());
+    tracing::debug!(profiles = profiles.len(), "GetProfiles returned profiles");
     for (index, profile) in profiles.iter().enumerate() {
         let name = profile.name.as_deref().unwrap_or("-");
         let video_source = profile.video_source.as_deref().unwrap_or("-");
@@ -87,7 +87,7 @@ fn log_profiles(profiles: &[ProfileSummary]) {
             .video_framerate
             .map(|value| format!("{value:.2}"))
             .unwrap_or_else(|| "-".to_string());
-        tracing::info!(
+        tracing::debug!(
             "  [{}] token={} name={} video_source={} video_encoder={} ptz_config={} resolution={} framerate={}",
             index,
             profile.token,

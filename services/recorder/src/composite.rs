@@ -196,7 +196,7 @@ impl FileEvents {
             // A recorder killed mid-way leaves a fragment cut short; the
             // fragments before it are complete.
             let events = current.demuxer.finish().unwrap_or_else(|error| {
-                tracing::warn!(path = %current.path.display(), %error, "recorded file ends early");
+                tracing::warn!(file_path = %current.path.display(), %error, "recorded file ends early");
                 Vec::new()
             });
             self.current = None;

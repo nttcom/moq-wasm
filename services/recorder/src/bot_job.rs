@@ -106,7 +106,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         .await?;
     tracing::info!(
         bot_id = %args.bot_id,
-        id = %record_state.id,
+        recording_id = %record_state.id,
         track_namespace_prefix = %record_state.namespace_prefix,
         "recording bot started"
     );
@@ -221,7 +221,7 @@ impl RecordingJob {
                 "cannot report the end to bot-dispatcher"
             );
         }
-        tracing::info!(%id, state = ?finished.state, "recording job finished");
+        tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
         if self.record_state.composite {
             let composite = match &result {
                 Ok(()) => {
@@ -255,7 +255,7 @@ async fn launch_composite(
     ];
     match launcher.launch(command, Vec::new()).await {
         Ok(()) => {
-            tracing::info!(id, "composite job launched");
+            tracing::info!(recording_id = id, "composite job launched");
             None
         }
         Err(error) => {

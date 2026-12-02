@@ -64,7 +64,7 @@ pub async fn run_rtp_listener(
                 None => break,
             },
         };
-        tracing::info!(namespace = %label, "RTP stream started");
+        tracing::info!(track_namespace = %label, "RTP stream started");
         match publish(
             first,
             demuxer,
@@ -75,7 +75,7 @@ pub async fn run_rtp_listener(
         .await
         {
             Ok(restarted_sender) => carried = restarted_sender,
-            Err(err) => tracing::warn!(namespace = %label, ?err, "RTP stream failed"),
+            Err(err) => tracing::warn!(track_namespace = %label, error = ?err, "RTP stream failed"),
         }
     }
     Ok(())
@@ -132,7 +132,7 @@ async fn publish(
         publisher.push(event)?;
     }
     tracing::info!(
-        namespace = %label,
+        track_namespace = %label,
         packets,
         discontinuities,
         sender_restarted = restarted_sender.is_some(),

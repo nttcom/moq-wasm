@@ -11,7 +11,7 @@ pub(super) async fn receive_datagrams(socket: UdpSocket, packet_sender: mpsc::Se
         let length = match socket.recv(&mut buffer).await {
             Ok(length) => length,
             Err(err) => {
-                tracing::warn!(?err, "RTP socket read failed");
+                tracing::warn!(error = ?err, "RTP socket read failed");
                 break;
             }
         };

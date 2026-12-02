@@ -127,7 +127,7 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
         return PtzRange::default();
     };
     let node_token = find_text(config, "NodeToken").unwrap_or_else(|| "-".to_string());
-    tracing::info!("token={token} node_token={node_token}");
+    tracing::debug!("token={token} node_token={node_token}");
 
     let mut spaces = Vec::new();
     push_kv(
@@ -146,12 +146,12 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
         find_text(config, "DefaultContinuousPanTiltVelocitySpace"),
     );
     if !spaces.is_empty() {
-        tracing::info!("spaces: {}", spaces.join(", "));
+        tracing::debug!("spaces: {}", spaces.join(", "));
     }
 
     let mut range = PtzRange::default();
     if let Some(limits) = pan_tilt_limits(config) {
-        tracing::info!(
+        tracing::debug!(
             "pan/tilt limits: space={} x=[{:.3}..{:.3}] y=[{:.3}..{:.3}]",
             limits.uri.as_deref().unwrap_or("-"),
             limits.x.min,
@@ -162,7 +162,7 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
         range.abs_pan_tilt = Some(limits);
     }
     if let Some((space, x, y)) = default_pan_tilt_speed(config) {
-        tracing::info!(
+        tracing::debug!(
             "default speed: pan_tilt x={:.3} y={:.3} space={}",
             x,
             y,
@@ -170,7 +170,7 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
         );
     }
     if let Some(timeout) = find_text(config, "DefaultPTZTimeout") {
-        tracing::info!("timeout: {timeout}");
+        tracing::debug!("timeout: {timeout}");
     }
     range
 }

@@ -364,7 +364,7 @@ async fn recording_file(
         Err(error) => {
             tracing::warn!(
                 app_id,
-                id,
+                recording_id = id,
                 error = format!("{error:#}"),
                 "file URL not read"
             );
