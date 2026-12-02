@@ -150,6 +150,24 @@ test('addSource rejects and releases the camera when the broadcast closes while 
   expect(broadcast.source('camera')).toBeUndefined()
 })
 
+test('close withdraws the namespace once, after the sources are removed', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  const finishRemoval = holdRemoval()
+
+  // Act
+  const closing = broadcast.close()
+  await settle()
+  const withdrawalsDuringRemoval = environment.broadcast.withdrawals
+  finishRemoval()
+  await closing
+  await broadcast.close()
+
+  // Assert
+  expect([withdrawalsDuringRemoval, environment.broadcast.withdrawals]).toEqual([0, 1])
+})
+
 test('createBroadcast offers each event timeline it is given, in order', async () => {
   // Act
   await createBroadcast(environment.session, ['room'], {

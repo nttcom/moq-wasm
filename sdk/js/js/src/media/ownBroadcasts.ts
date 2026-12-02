@@ -1,6 +1,7 @@
 import type { MoqSession } from '../core/session'
 
-/// A namespace stays announced until its session closes, so it is never removed.
+/// Kept after the broadcast closes, since the session's watch may hear of the
+/// namespace only after that.
 const announced = new WeakMap<MoqSession, Set<string>>()
 
 export function noteOwnBroadcast(session: MoqSession, namespace: string[]): void {

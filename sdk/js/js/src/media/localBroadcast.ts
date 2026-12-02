@@ -130,8 +130,8 @@ export interface LocalBroadcast {
   source(name: string): LocalSource | undefined
   /// Ends the source's tracks with PUBLISH_DONE and stops the devices the SDK captured.
   removeSource(name: string): Promise<void>
-  /// `removeSource` for every source. The namespace stays announced until the
-  /// session closes.
+  /// `removeSource` for every source, then withdraws the namespace with
+  /// PUBLISH_NAMESPACE_DONE. The session stays open.
   close(): Promise<void>
 }
 
@@ -287,10 +287,14 @@ class Broadcast implements LocalBroadcast {
   }
 
   async close(): Promise<void> {
+    if (this.closed) {
+      return
+    }
     this.closed = true
     const sources = [...this.sources.values()]
     this.sources.clear()
     await Promise.all(sources.map((source) => source.close()))
+    await this.broadcast.withdraw()
   }
 
   private checkName(name: string, trackNames: string[]): void {
