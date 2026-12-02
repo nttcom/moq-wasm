@@ -74,7 +74,7 @@ async with moq_wasm.connect(url, token=await dispatcher.token(), refresh_token=d
 
 #### Requests, Ownership & Cancellation Safety
 - **Request API** (snake_case mirror of `MoqSession`): `subscribe`, `subscribe_current_group`, `subscribe_group_start`, `fetch`, `track_status`, `watch_namespaces`, `publish_track` (`retention_seconds`, `publish`, `datagram`, `priority` default 128), `announce`, `transport_stats()`.
-- **Track origin immutability**: Native `OriginalPublisher` pins a track's initial `retention_seconds` (re-registering with another raises `ValueError` before native call) and locks `datagram` mode once any object is written. Media broadcasts verify compatible delivery/retention on `add_media_source`/`add_rendition` and enter.
+- **Track origin immutability**: Native `OriginalPublisher` pins a track's initial `retention_seconds` and refuses another, which the SDK raises as `ValueError`; `datagram` mode locks once any object is written. Media broadcasts verify compatible delivery/retention on `add_media_source`/`add_rendition` and enter, because the native origin reports a conflict only once the media broadcast registers the track.
 - **Single owner per track & namespace**: `publish_track`, `announce`, and `LocalBroadcast` reject concurrent duplicate owners with `RuntimeError` until prior `close()`/withdrawal completes. Namespace lists are defensively copied (`name` is read-only).
 
 **Cancellation-safe cleanup**

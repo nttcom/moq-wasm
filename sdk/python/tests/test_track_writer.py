@@ -115,7 +115,7 @@ async def test_a_closed_track_registered_again_with_another_retention_is_refused
     await within(track.close())
 
     # Act / Assert: the native origin keeps the retention of the first registration
-    with pytest.raises(ValueError, match="register it again with retention_seconds=60"):
+    with pytest.raises(ValueError, match="keeps its objects for 60 s"):
         await within(publisher.publish_track(namespace, TRACK, retention_seconds=0))
 
     # Assert: the refusal left the track free for its own retention
