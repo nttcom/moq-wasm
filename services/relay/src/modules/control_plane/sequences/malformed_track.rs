@@ -1,8 +1,4 @@
-use crate::modules::{
-    cascading::namespace_routes::NamespaceRoutes,
-    control_plane::control_message_forwarder::ControlMessageForwarder,
-    directory::InMemoryLocalPubSubDirectory, domain::track_key::TrackKey,
-};
+use crate::modules::{control_plane::relay_context::RelayContext, domain::track_key::TrackKey};
 
 pub(crate) struct MalformedTrackCleanup;
 
@@ -21,13 +17,13 @@ pub(crate) fn refused_as_malformed(error: &anyhow::Error) -> bool {
 }
 
 impl MalformedTrackCleanup {
-    pub(crate) async fn handle(
-        &self,
-        track_key: &TrackKey,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        namespace_routes: &NamespaceRoutes,
-    ) {
+    pub(crate) async fn handle(&self, ctx: &RelayContext, track_key: &TrackKey) {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            namespace_routes,
+            ..
+        } = ctx;
         let released = table.remove_upstream_track(track_key);
         // draft-14 §2.5: the cache latch makes the whole track malformed, so
         // every publisher's subscription is ended, not only the reporting one.
@@ -48,6 +44,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::modules::cascading::namespace_routes::NamespaceRoutes;
     use crate::modules::{
         directory::track::ProducerOrigin,
         domain::session_id::SessionId,
@@ -60,12 +57,15 @@ mod tests {
     };
 
     async fn run_cleanup(ctx: &UpstreamReleaseContext) {
-        run_cleanup_with(ctx, &NamespaceRoutes::unregistered()).await;
+        run_cleanup_with(ctx, Arc::new(NamespaceRoutes::unregistered())).await;
     }
 
-    async fn run_cleanup_with(ctx: &UpstreamReleaseContext, namespace_routes: &NamespaceRoutes) {
+    async fn run_cleanup_with(
+        ctx: &UpstreamReleaseContext,
+        namespace_routes: Arc<NamespaceRoutes>,
+    ) {
         MalformedTrackCleanup
-            .handle(&track_key(), &ctx.table, &ctx.forwarder, namespace_routes)
+            .handle(&ctx.relay_context(namespace_routes), &track_key())
             .await;
     }
 
@@ -136,14 +136,14 @@ mod tests {
         // Arrange
         let ctx = upstream_release_context(ProducerOrigin::Publish).await;
         let route_registry = Arc::new(StubRouteRegistry::new(PublisherLookup::MustNotBeCalled));
-        let namespace_routes = NamespaceRoutes::new(route_registry.clone());
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         namespace_routes
             .reconcile_track(&track_key(), &ctx.table)
             .await
             .unwrap();
 
         // Act
-        run_cleanup_with(&ctx, &namespace_routes).await;
+        run_cleanup_with(&ctx, namespace_routes.clone()).await;
 
         // Assert
         assert!(!ctx.table.has_client_published_track(&track_key()));

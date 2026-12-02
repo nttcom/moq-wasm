@@ -1,8 +1,10 @@
-use super::WorkerDeps;
 use crate::modules::{
-    control_plane::sequences::{
-        publish_namespace_done::PublishNamespaceDone, unsubscribe_namespace::UnsubscribeNamespace,
-        withdraw_released_track_route,
+    control_plane::{
+        relay_context::RelayContext,
+        sequences::{
+            publish_namespace_done::PublishNamespaceDone,
+            unsubscribe_namespace::UnsubscribeNamespace, withdraw_released_track_route,
+        },
     },
     directory::track::RemovedSessionSubscriptions,
     domain::session_id::SessionId,
@@ -11,34 +13,34 @@ use crate::modules::{
 /// Idempotent: safe to call when the session is already absent. The session
 /// leaves the repository before the directory, so a publisher joining a track
 /// concurrently either is found by `remove_session` or finds its session gone.
-pub(super) async fn cleanup_session(session_id: SessionId, deps: &WorkerDeps) {
+pub(super) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
     let was_client = {
-        let mut repository = deps.control_message_forwarder.repository.lock().await;
+        let mut repository = ctx.forwarder.repository.lock().await;
         let was_client = repository.is_client_session(session_id);
         repository.remove(session_id);
         was_client
     };
-    let removed = deps.local_pub_sub_directory.remove_session(session_id);
-    deps.cache_store.forget_downstream_session(session_id);
-    deps.inter_relay_connection_manager
+    let removed = ctx.directory.remove_session(session_id);
+    ctx.cache_store.forget_downstream_session(session_id);
+    ctx.inter_relay_connection_manager
         .namespace_subscriptions
         .forget_session(session_id);
-    cleanup_removed_session(session_id, was_client, removed, deps).await;
+    cleanup_removed_session(session_id, was_client, removed, ctx).await;
 }
 
 async fn cleanup_removed_session(
     removed_session_id: SessionId,
     was_client: bool,
     removed: RemovedSessionSubscriptions,
-    deps: &WorkerDeps,
+    ctx: &RelayContext,
 ) {
-    let table = deps.local_pub_sub_directory.as_ref();
-    let forwarder = &deps.control_message_forwarder;
+    let table = ctx.directory.as_ref();
+    let forwarder = &ctx.forwarder;
 
     for removed_downstream in removed.downstream_subscriptions {
         withdraw_released_track_route(
             table,
-            deps.namespace_routes.as_ref(),
+            ctx.namespace_routes.as_ref(),
             &removed_downstream.track_key,
             &removed_downstream.released_upstream_subscriptions,
         )
@@ -61,22 +63,18 @@ async fn cleanup_removed_session(
 
     for track_key in removed.upstream_track_keys {
         if !table.has_track_publisher(&track_key) {
-            deps.cache_store.publisher_left(&track_key);
+            ctx.cache_store.publisher_left(&track_key);
         }
         if was_client {
-            deps.namespace_routes
-                .withdraw_track(&track_key, table)
-                .await;
+            ctx.namespace_routes.withdraw_track(&track_key, table).await;
         }
     }
 
     if was_client {
         for track_namespace_prefix in removed.subscribe_namespace_prefixes {
             UnsubscribeNamespace::cleanup_empty_namespace_subscription(
+                ctx,
                 &track_namespace_prefix,
-                table,
-                forwarder,
-                deps.cascading_relay_context(),
             )
             .await;
         }
@@ -92,13 +90,7 @@ async fn cleanup_removed_session(
         )
         .await;
         if was_client {
-            PublishNamespaceDone::withdraw_namespace_publication(
-                &track_namespace,
-                table,
-                forwarder,
-                deps.cascading_relay_context(),
-            )
-            .await;
+            PublishNamespaceDone::withdraw_namespace_publication(ctx, &track_namespace).await;
         }
     }
 }

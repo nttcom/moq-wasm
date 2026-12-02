@@ -33,7 +33,7 @@ flowchart TB
 | `modules/domain/` | Shared vocabulary: `TrackKey`, `SessionId`, `SessionPeer`, `DeliveryControl`, `DeliveryStats`, `NewGroupRequestGate`, `PublishDoneReason`, `DownstreamRunnerSignals` |
 | `modules/directory/` | `InMemoryLocalPubSubDirectory` (namespace tables, tracks, consumer index) and `Track` (`Producer`s + `Consumer`s) |
 | `modules/auth/` | Token verification, claim checks, request gate, in-session refresh, expiry task |
-| `modules/control_plane/` | `SessionWorkers`, per-session `SessionWorker`, `sequences/*`, `ControlMessageForwarder`, `UpstreamPublisherResolver`, `PendingProducerTask` |
+| `modules/control_plane/` | `RelayContext`, `SessionWorkers`, per-session `SessionWorker`, `sequences/*`, `ControlMessageForwarder`, `UpstreamPublisherResolver`, `PendingProducerTask` |
 | `modules/data_plane/` | `ingress/` (`IngestTask`), `cache/` (`TrackCacheStore`, `TrackCache`, disk cache), `egress/` (`EgressTask`, `FetchDeliveryTask`) |
 | `modules/cascading/` | `RelayRouteRegistry` (Redis / no-op), `NamespaceRoutes`, `WatchedNamespaceRoutes`, `InterRelayConnectionManager` |
 | `modules/observability/` | `StatsCollector`, `StatsExportTask` (1 Hz OTLP snapshot + process gauges) |
@@ -56,7 +56,7 @@ flowchart TB
 | `RELAY_CACHE_TTL_SECS`, `RELAY_CACHE_EVICT_INTERVAL_SECS`, `RELAY_DISK_CACHE_DIR`, `RELAY_DISK_CACHE_BYTES`, `MOQT_FETCH_FILL_TIMEOUT_SECS` | `60` / `5` / off / — / `20` | Cache retention, eviction cadence, disk spill, FETCH fill cap |
 | `RELAY_RENDEZVOUS_TIMEOUT_SECS` | `10` | Longest wait for a publisher when a draft-18 `SUBSCRIBE` asks to rendezvous (§10.2.6) |
 
-4. `RelayServer::new_with_config` starts `SessionRepository` (shared `Arc<Mutex<_>>` emitting `SessionAdded` per session), `RelayRuntime` (`TrackCacheStore`, directory, `InterRelayConnectionManager`, `UpstreamPublisherResolver`, `SessionWorkers`, cache eviction job), both transports, and `StatsExportTask` (when OTLP is on).
+4. `RelayServer::new_with_config` starts `SessionRepository` (shared `Arc<Mutex<_>>` emitting `SessionAdded` per session), `RelayRuntime` (builds one `RelayContext` holding `TrackCacheStore`, directory, `InterRelayConnectionManager`, `UpstreamPublisherResolver` and the other shared handles; each `SessionWorker` holds a clone and passes it to the sequences, which clone it into the tasks they spawn; plus `SessionWorkers` and the cache eviction job), both transports, and `StatsExportTask` (when OTLP is on).
 
 ## Shutdown (Drain & GOAWAY)
 Implements draft-14 §3.5 (`relay_server/drain.rs`). On first `SIGINT`/`SIGTERM` (second signal exits immediately):

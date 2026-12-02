@@ -11,7 +11,8 @@ use crate::modules::{
     },
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
-        sequences::{IngestRequest, downstream_publish::DownstreamPublish, start_ingest},
+        relay_context::RelayContext,
+        sequences::{IngestRequest, start_ingest},
         upstream_publisher_resolver::UpstreamPublisherResolver,
     },
     data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::IngestTask},
@@ -162,7 +163,7 @@ pub(crate) fn table_with_upstream(
 }
 
 pub(crate) struct UpstreamReleaseContext {
-    pub(crate) table: InMemoryLocalPubSubDirectory,
+    pub(crate) table: Arc<InMemoryLocalPubSubDirectory>,
     pub(crate) forwarder: ControlMessageForwarder,
     pub(crate) cache_store: Arc<TrackCacheStore>,
     pub(crate) recorded: RecordedControlMessages,
@@ -173,7 +174,7 @@ pub(crate) struct UpstreamReleaseContext {
 pub(crate) async fn upstream_release_context(origin: ProducerOrigin) -> UpstreamReleaseContext {
     let (repository, recorded) = session_repository_with_upstream_session(PUBLISHER_SESSION).await;
     let ctx = UpstreamReleaseContext {
-        table: InMemoryLocalPubSubDirectory::new(),
+        table: Arc::new(InMemoryLocalPubSubDirectory::new()),
         forwarder: ControlMessageForwarder { repository },
         cache_store: Arc::new(TrackCacheStore::new()),
         recorded,
@@ -184,6 +185,16 @@ pub(crate) async fn upstream_release_context(origin: ProducerOrigin) -> Upstream
 }
 
 impl UpstreamReleaseContext {
+    /// A relay context over this directory, cache and repository.
+    pub(crate) fn relay_context(&self, namespace_routes: Arc<NamespaceRoutes>) -> RelayContext {
+        RelayContext {
+            directory: self.table.clone(),
+            cache_store: self.cache_store.clone(),
+            namespace_routes,
+            ..RelayContext::for_test(self.forwarder.repository.clone())
+        }
+    }
+
     /// Adds a mock publisher session feeding the track through its own ingest.
     pub(crate) async fn add_publisher(
         &self,
@@ -246,8 +257,11 @@ pub(crate) fn unused_inter_relay_client_config() -> InterRelayClientConfig {
 /// it return a relay session of `repository`.
 pub(crate) fn inter_relay_connection_manager(
     repository: Arc<tokio::sync::Mutex<SessionRepository>>,
-) -> InterRelayConnectionManager {
-    InterRelayConnectionManager::new(repository, unused_inter_relay_client_config())
+) -> Arc<InterRelayConnectionManager> {
+    Arc::new(InterRelayConnectionManager::new(
+        repository,
+        unused_inter_relay_client_config(),
+    ))
 }
 
 pub(crate) fn local_publisher_resolver() -> UpstreamPublisherResolver {
@@ -276,12 +290,12 @@ pub(crate) struct DownstreamPublishContext {
 }
 
 impl DownstreamPublishContext {
-    pub(crate) fn downstream_publish(&self) -> DownstreamPublish {
-        DownstreamPublish {
-            table: self.table.clone(),
-            forwarder: self.forwarder.clone(),
+    /// A relay context over this directory, cache and repository.
+    pub(crate) fn relay_context(&self) -> RelayContext {
+        RelayContext {
+            directory: self.table.clone(),
             cache_store: self.cache_store.clone(),
-            namespace_routes: Arc::new(NamespaceRoutes::unregistered()),
+            ..RelayContext::for_test(self.forwarder.repository.clone())
         }
     }
 

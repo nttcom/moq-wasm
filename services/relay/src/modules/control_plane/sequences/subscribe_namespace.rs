@@ -1,15 +1,10 @@
 use crate::modules::{
-    cascading::{
-        inter_relay_connection_manager::InterRelayConnectionManager,
-        namespace_routes::NamespaceRoutes,
-    },
+    cascading::namespace_routes::NamespaceRoutes,
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
+        relay_context::RelayContext,
         sequences::{
-            CascadingRelayContext,
-            downstream_publish::{
-                DownstreamPublish, downstream_publish_task::DownstreamPublishTask,
-            },
+            downstream_publish::downstream_publish_task::DownstreamPublishTask,
             unsubscribe_namespace::UnsubscribeNamespace,
         },
     },
@@ -52,14 +47,15 @@ impl Offer<'_> {
 impl SubscribeNameSpace {
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        downstream_publish: &DownstreamPublish,
-        cascading_relay_context: CascadingRelayContext<'_>,
         handler: &dyn SubscribeNamespaceHandler,
     ) {
-        let DownstreamPublish {
-            table, forwarder, ..
-        } = downstream_publish;
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
         let track_namespace_prefix = handler.track_namespace_prefix();
         let subscription = NamespaceSubscription {
             interest: handler.interest(),
@@ -105,7 +101,7 @@ impl SubscribeNameSpace {
                 track_namespace_prefix,
                 subscription,
                 table,
-                cascading_relay_context.namespace_routes,
+                &ctx.namespace_routes,
             )
             .await
         {
@@ -136,18 +132,10 @@ impl SubscribeNameSpace {
             already_offered: None,
         };
         let local_namespaces = self
-            .forward_matching_publications(session_id, offer, subscription, downstream_publish)
+            .forward_matching_publications(ctx, session_id, offer, subscription)
             .await;
-        self.subscribe_remote_namespaces(
-            session_id,
-            offer,
-            subscription,
-            &local_namespaces,
-            table,
-            forwarder,
-            cascading_relay_context,
-        )
-        .await;
+        self.subscribe_remote_namespaces(ctx, session_id, offer, subscription, &local_namespaces)
+            .await;
     }
 
     /// draft-18 §10.9.2: moves the session's subscription of the handler's
@@ -158,14 +146,15 @@ impl SubscribeNameSpace {
     /// UNSUBSCRIBE_NAMESPACE.
     pub(crate) async fn handle_update(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        downstream_publish: &DownstreamPublish,
-        cascading_relay_context: CascadingRelayContext<'_>,
         handler: &dyn SubscribeNamespaceUpdateHandler,
     ) {
-        let DownstreamPublish {
-            table, forwarder, ..
-        } = downstream_publish;
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
         let track_namespace_prefix = handler.track_namespace_prefix();
         let new_track_namespace_prefix = handler.new_track_namespace_prefix();
         let interest = handler.interest();
@@ -219,7 +208,7 @@ impl SubscribeNameSpace {
                 new_track_namespace_prefix,
                 subscription,
                 table,
-                cascading_relay_context.namespace_routes,
+                &ctx.namespace_routes,
             )
             .await
         {
@@ -249,13 +238,7 @@ impl SubscribeNameSpace {
         let no_clients_remain =
             table.unregister_subscribe_namespace(session_id, released_prefix, interest);
         if no_clients_remain && subscription.peer == SessionPeer::Client {
-            UnsubscribeNamespace::cleanup_empty_namespace_subscription(
-                released_prefix,
-                table,
-                forwarder,
-                cascading_relay_context,
-            )
-            .await;
+            UnsubscribeNamespace::cleanup_empty_namespace_subscription(ctx, released_prefix).await;
         }
         if failed {
             tracing::info!("namespace prefix update failed; not applied");
@@ -275,18 +258,10 @@ impl SubscribeNameSpace {
             already_offered: Some(track_namespace_prefix),
         };
         let local_namespaces = self
-            .forward_matching_publications(session_id, offer, subscription, downstream_publish)
+            .forward_matching_publications(ctx, session_id, offer, subscription)
             .await;
-        self.subscribe_remote_namespaces(
-            session_id,
-            offer,
-            subscription,
-            &local_namespaces,
-            table,
-            forwarder,
-            cascading_relay_context,
-        )
-        .await;
+        self.subscribe_remote_namespaces(ctx, session_id, offer, subscription, &local_namespaces)
+            .await;
     }
 
     /// Registers the prefix's route for a client subscription; withdraws the
@@ -338,12 +313,12 @@ impl SubscribeNameSpace {
     /// Returns the namespaces it sent PUBLISH_NAMESPACE for.
     async fn forward_matching_publications(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         offer: Offer<'_>,
         subscription: NamespaceSubscription,
-        downstream_publish: &DownstreamPublish,
     ) -> HashSet<String> {
-        let matches = downstream_publish.table.prefix_matches(offer.prefix);
+        let matches = ctx.directory.prefix_matches(offer.prefix);
         let mut namespaces = HashSet::new();
         for matched in matches {
             let track_namespace = match &matched {
@@ -355,14 +330,12 @@ impl SubscribeNameSpace {
             }
             match matched {
                 PrefixMatch::Track(track_key)
-                    if downstream_publish.table.offers_track(
-                        session_id,
-                        &subscription,
-                        &track_key,
-                    ) =>
+                    if ctx
+                        .directory
+                        .offers_track(session_id, &subscription, &track_key) =>
                 {
                     let _publish_task = DownstreamPublishTask::run(
-                        downstream_publish.clone(),
+                        ctx.clone(),
                         session_id,
                         track_key,
                         subscription.forward,
@@ -371,11 +344,10 @@ impl SubscribeNameSpace {
                 PrefixMatch::Namespace(track_namespace)
                     if subscription.interest.includes_namespaces() =>
                 {
-                    let table = &downstream_publish.table;
+                    let table = &ctx.directory;
                     let announced =
                         || table.announces_namespace_to(subscription.peer, &track_namespace);
-                    downstream_publish
-                        .forwarder
+                    ctx.forwarder
                         .publish_namespace(session_id, track_namespace.clone(), announced)
                         .await;
                     if announced() {
@@ -397,22 +369,19 @@ impl SubscribeNameSpace {
         skip_all,
         fields(session_id = %session_id, track_namespace_prefix = %offer.prefix)
     )]
-    #[allow(clippy::too_many_arguments)]
     async fn subscribe_remote_namespaces(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         offer: Offer<'_>,
         subscription: NamespaceSubscription,
         local_namespaces: &HashSet<String>,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cascading_relay_context: CascadingRelayContext<'_>,
     ) {
         if subscription.peer != SessionPeer::Client || !subscription.interest.includes_namespaces()
         {
             return;
         }
-        let mut track_namespaces = match cascading_relay_context
+        let mut track_namespaces = match ctx
             .route_registry
             .find_namespace_publishers_by_prefix(offer.prefix)
             .await
@@ -439,13 +408,7 @@ impl SubscribeNameSpace {
             if offer.was_offered(&track_namespace) || local_namespaces.contains(&track_namespace) {
                 continue;
             }
-            subscribe_at_publisher_relays(
-                &track_namespace,
-                table,
-                forwarder,
-                cascading_relay_context,
-            )
-            .await;
+            subscribe_at_publisher_relays(ctx, &track_namespace).await;
         }
     }
 }
@@ -466,13 +429,8 @@ async fn forget_refused_announcements(
     }
 }
 
-async fn subscribe_at_publisher_relays(
-    track_namespace: &str,
-    table: &InMemoryLocalPubSubDirectory,
-    forwarder: &ControlMessageForwarder,
-    cascading_relay_context: CascadingRelayContext<'_>,
-) {
-    let relays = match cascading_relay_context
+async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &str) {
+    let relays = match ctx
         .route_registry
         .find_active_namespace_publishers(track_namespace)
         .await
@@ -483,7 +441,7 @@ async fn subscribe_at_publisher_relays(
             return;
         }
     };
-    let manager = cascading_relay_context.inter_relay_connection_manager;
+    let manager = &ctx.inter_relay_connection_manager;
     for relay in relays {
         let Some(session_id) = super::connect_relay(manager, &relay).await else {
             continue;
@@ -498,9 +456,9 @@ async fn subscribe_at_publisher_relays(
         else {
             continue;
         };
-        let superseded =
-            end_replaced_subscriptions(session_id, &replaced, table, forwarder, manager).await;
-        let subscribed = forwarder
+        let superseded = end_replaced_subscriptions(ctx, session_id, &replaced).await;
+        let subscribed = ctx
+            .forwarder
             .subscribe_namespace(session_id, track_namespace.to_string())
             .await;
         if let Err(error) = &subscribed {
@@ -524,15 +482,7 @@ async fn subscribe_at_publisher_relays(
             );
             withdrawn.sort_unstable();
             withdrawn.dedup();
-            withdraw_unpublished(
-                track_namespace,
-                withdrawn,
-                subscribed.is_ok(),
-                table,
-                forwarder,
-                cascading_relay_context,
-            )
-            .await;
+            withdraw_unpublished(ctx, track_namespace, withdrawn, subscribed.is_ok()).await;
         }
     }
 }
@@ -545,12 +495,16 @@ async fn subscribe_at_publisher_relays(
 /// wider subscription announces again; any other PUBLISH_NAMESPACE_DONE
 /// under them waits for `RelayNamespaceSubscriptions::finish_replacement`.
 async fn end_replaced_subscriptions(
+    ctx: &RelayContext,
     session_id: SessionId,
     replaced: &[String],
-    table: &InMemoryLocalPubSubDirectory,
-    forwarder: &ControlMessageForwarder,
-    manager: &InterRelayConnectionManager,
 ) -> Vec<String> {
+    let RelayContext {
+        directory: table,
+        forwarder,
+        inter_relay_connection_manager: manager,
+        ..
+    } = ctx;
     let mut superseded = Vec::new();
     for track_namespace_prefix in replaced {
         let publications =
@@ -583,16 +537,18 @@ async fn end_replaced_subscriptions(
 /// `replacement`; a listed one is kept because `replacement` announces it
 /// again after its answer. When `replacement` was refused, withdraws all.
 async fn withdraw_unpublished(
+    ctx: &RelayContext,
     replacement: &str,
     track_namespaces: Vec<String>,
     replacement_accepted: bool,
-    table: &InMemoryLocalPubSubDirectory,
-    forwarder: &ControlMessageForwarder,
-    cascading_relay_context: CascadingRelayContext<'_>,
 ) {
+    let RelayContext {
+        directory: table,
+        forwarder,
+        ..
+    } = ctx;
     let published: HashSet<String> = if replacement_accepted {
-        cascading_relay_context
-            .route_registry
+        ctx.route_registry
             .find_namespace_publishers_by_prefix(replacement)
             .await
             .unwrap_or_else(|error| {
@@ -625,7 +581,6 @@ async fn withdraw_unpublished(
 
 #[cfg(test)]
 mod tests {
-    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
     use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
     use super::*;
@@ -636,8 +591,7 @@ mod tests {
             route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
         },
         control_plane::sequences::{
-            CascadingRelayContext, publish_namespace::PublishNamespace,
-            publish_namespace_done::PublishNamespaceDone,
+            publish_namespace::PublishNamespace, publish_namespace_done::PublishNamespaceDone,
         },
         directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
         domain::{session_peer::SessionPeer, track_key::TrackKey},
@@ -646,14 +600,14 @@ mod tests {
                 DownstreamPublishContext, NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION,
                 active_upstream, client_subscription, downstream_publish_context,
                 downstream_publish_context_for, downstream_publish_context_with_session,
-                inter_relay_connection_manager, local_publisher_resolver, namespaces_and_tracks,
-                producer, producer_with, table_with_upstream, track_key,
+                inter_relay_connection_manager, namespaces_and_tracks, producer, producer_with,
+                table_with_upstream, track_key,
             },
             in_memory_route_registry::InMemoryRouteRegistry,
             mock_session::{
                 MockPublishNamespaceHandler, MockSubscribeNamespaceHandler,
                 MockSubscribeNamespaceUpdateHandler, PUBLISH_REQUEST_ID, RecordedControlMessages,
-                SentMessages, add_recorded_relay_session, detached_session_repository,
+                SentMessages, add_recorded_relay_session,
                 recorded_session_holding_publish_namespace, wait_until,
             },
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
@@ -688,22 +642,10 @@ mod tests {
         }
 
         async fn ok(&self) -> Result<(), moqt::TransportSendError> {
-            let inter_relay_connection_manager = InterRelayConnectionManager::new(
-                Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
-                unused_inter_relay_client_config(),
-            );
             PublishNamespace
                 .handle(
+                    &self.ctx.relay_context(),
                     PUBLISHER_SESSION,
-                    &self.ctx.table,
-                    &self.ctx.forwarder,
-                    &self.ctx.cache_store,
-                    &Arc::new(local_publisher_resolver()),
-                    CascadingRelayContext {
-                        route_registry: &NoopRelayRouteRegistry,
-                        namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                        inter_relay_connection_manager: &inter_relay_connection_manager,
-                    },
                     &MockPublishNamespaceHandler::new("ns/alice"),
                 )
                 .await;
@@ -828,20 +770,17 @@ mod tests {
     async fn handle_subscribe_namespace_with(
         ctx: &DownstreamPublishContext,
         route_registry: Arc<dyn RelayRouteRegistry>,
-        inter_relay_connection_manager: &InterRelayConnectionManager,
+        inter_relay_connection_manager: &Arc<InterRelayConnectionManager>,
         handler: &dyn SubscribeNamespaceHandler,
     ) {
+        let relay_context = RelayContext {
+            namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
+            route_registry,
+            inter_relay_connection_manager: inter_relay_connection_manager.clone(),
+            ..ctx.relay_context()
+        };
         SubscribeNameSpace
-            .handle(
-                NAMESPACE_SUBSCRIBER_SESSION,
-                &ctx.downstream_publish(),
-                CascadingRelayContext {
-                    route_registry: route_registry.as_ref(),
-                    namespace_routes: &NamespaceRoutes::new(route_registry.clone()),
-                    inter_relay_connection_manager,
-                },
-                handler,
-            )
+            .handle(&relay_context, NAMESPACE_SUBSCRIBER_SESSION, handler)
             .await;
     }
 
@@ -927,7 +866,7 @@ mod tests {
     /// Adds the session this relay dialed to `relay-b`.
     async fn dial_publisher_relay(
         ctx: &DownstreamPublishContext,
-        inter_relay_connection_manager: &InterRelayConnectionManager,
+        inter_relay_connection_manager: &Arc<InterRelayConnectionManager>,
     ) -> RecordedControlMessages {
         let recorded =
             add_recorded_relay_session(&ctx.forwarder.repository, PUBLISHER_RELAY_SESSION).await;
@@ -1038,7 +977,7 @@ mod tests {
         refuse_replacement: bool,
     ) -> (
         DownstreamPublishContext,
-        InterRelayConnectionManager,
+        Arc<InterRelayConnectionManager>,
         RecordedControlMessages,
     ) {
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
@@ -1072,24 +1011,27 @@ mod tests {
         (ctx, manager, publisher_relay)
     }
 
+    /// `ctx` reaching other relays through `manager`.
+    fn relay_context_on(
+        ctx: &DownstreamPublishContext,
+        manager: &Arc<InterRelayConnectionManager>,
+    ) -> RelayContext {
+        RelayContext {
+            inter_relay_connection_manager: manager.clone(),
+            ..ctx.relay_context()
+        }
+    }
+
     async fn announce_from_publisher_relay(
         ctx: &DownstreamPublishContext,
-        manager: &InterRelayConnectionManager,
+        manager: &Arc<InterRelayConnectionManager>,
         track_namespace: &str,
         request_id: u64,
     ) {
         PublishNamespace
             .handle(
+                &relay_context_on(ctx, manager),
                 PUBLISHER_RELAY_SESSION,
-                &ctx.table,
-                &ctx.forwarder,
-                &ctx.cache_store,
-                &Arc::new(local_publisher_resolver()),
-                CascadingRelayContext {
-                    route_registry: &NoopRelayRouteRegistry,
-                    namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                    inter_relay_connection_manager: manager,
-                },
                 &MockPublishNamespaceHandler::new(track_namespace).with_request_id(request_id),
             )
             .await;
@@ -1097,20 +1039,14 @@ mod tests {
 
     async fn withdraw_from_publisher_relay(
         ctx: &DownstreamPublishContext,
-        manager: &InterRelayConnectionManager,
+        manager: &Arc<InterRelayConnectionManager>,
         track_namespace: &str,
         request_id: u64,
     ) {
         PublishNamespaceDone
             .handle(
+                &relay_context_on(ctx, manager),
                 PUBLISHER_RELAY_SESSION,
-                &ctx.table,
-                &ctx.forwarder,
-                CascadingRelayContext {
-                    route_registry: &NoopRelayRouteRegistry,
-                    namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                    inter_relay_connection_manager: manager,
-                },
                 &moqt::namespace::PublishNamespaceDoneHandler {
                     track_namespace: track_namespace.to_string(),
                     track_namespace_tuple: track_namespace.split('/').map(str::to_string).collect(),
@@ -1125,7 +1061,7 @@ mod tests {
     /// wider subscription.
     async fn end_narrower_request(
         ctx: &DownstreamPublishContext,
-        manager: &InterRelayConnectionManager,
+        manager: &Arc<InterRelayConnectionManager>,
         reannounced: bool,
     ) {
         withdraw_from_publisher_relay(ctx, manager, "ns/bob/transcript", NARROWER_REQUEST_ID).await;
@@ -1231,9 +1167,7 @@ mod tests {
             downstream_publish_context(Arc::new(InMemoryLocalPubSubDirectory::new()), || Ok(true))
                 .await,
         );
-        let manager = Arc::new(inter_relay_connection_manager(
-            ctx.forwarder.repository.clone(),
-        ));
+        let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         manager
             .namespace_subscriptions
@@ -1331,9 +1265,7 @@ mod tests {
             downstream_publish_context(Arc::new(InMemoryLocalPubSubDirectory::new()), || Ok(true))
                 .await,
         );
-        let manager = Arc::new(inter_relay_connection_manager(
-            ctx.forwarder.repository.clone(),
-        ));
+        let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         let gate = publisher_relay.hold_namespace_subscriptions();
         let subscribe = |track_namespace: &'static str| {
@@ -1342,17 +1274,12 @@ mod tests {
                 let route_registry: Arc<dyn RelayRouteRegistry> = Arc::new(
                     StubRouteRegistry::with_remote_namespaces(&[], vec!["relay-b"]),
                 );
-                subscribe_at_publisher_relays(
-                    track_namespace,
-                    &ctx.table,
-                    &ctx.forwarder,
-                    CascadingRelayContext {
-                        route_registry: route_registry.as_ref(),
-                        namespace_routes: &NamespaceRoutes::new(route_registry.clone()),
-                        inter_relay_connection_manager: &manager,
-                    },
-                )
-                .await;
+                let relay_context = RelayContext {
+                    namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
+                    route_registry,
+                    ..relay_context_on(&ctx, &manager)
+                };
+                subscribe_at_publisher_relays(&relay_context, track_namespace).await;
             })
         };
         let narrower = subscribe("ns/bob/transcript");
@@ -1591,7 +1518,7 @@ mod tests {
         update_namespace_subscription_with(
             ctx,
             handler,
-            &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
+            Arc::new(NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry))),
         )
         .await;
     }
@@ -1599,23 +1526,14 @@ mod tests {
     async fn update_namespace_subscription_with(
         ctx: &DownstreamPublishContext,
         handler: &MockSubscribeNamespaceUpdateHandler,
-        namespace_routes: &NamespaceRoutes,
+        namespace_routes: Arc<NamespaceRoutes>,
     ) {
-        let inter_relay_connection_manager = InterRelayConnectionManager::new(
-            Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
-            unused_inter_relay_client_config(),
-        );
+        let relay_context = RelayContext {
+            namespace_routes,
+            ..ctx.relay_context()
+        };
         SubscribeNameSpace
-            .handle_update(
-                NAMESPACE_SUBSCRIBER_SESSION,
-                &ctx.downstream_publish(),
-                CascadingRelayContext {
-                    route_registry: &NoopRelayRouteRegistry,
-                    namespace_routes,
-                    inter_relay_connection_manager: &inter_relay_connection_manager,
-                },
-                handler,
-            )
+            .handle_update(&relay_context, NAMESPACE_SUBSCRIBER_SESSION, handler)
             .await;
     }
 
@@ -1625,7 +1543,7 @@ mod tests {
         ctx: &DownstreamPublishContext,
     ) -> Arc<InMemoryRouteRegistry> {
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
-        let namespace_routes = NamespaceRoutes::new(route_registry.clone());
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         ctx.table.register_subscribe_namespace(
             NAMESPACE_SUBSCRIBER_SESSION,
             "ns/old".to_string(),
@@ -1640,7 +1558,7 @@ mod tests {
             "ns/new",
             NamespaceInterest::Namespaces,
         );
-        update_namespace_subscription_with(ctx, &handler, &namespace_routes).await;
+        update_namespace_subscription_with(ctx, &handler, namespace_routes).await;
         route_registry
     }
 
