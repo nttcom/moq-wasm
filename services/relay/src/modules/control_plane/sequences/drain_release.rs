@@ -1,8 +1,4 @@
-use crate::modules::{
-    cascading::namespace_routes::NamespaceRoutes,
-    control_plane::control_message_forwarder::ControlMessageForwarder,
-    directory::InMemoryLocalPubSubDirectory, domain::session_id::SessionId,
-};
+use crate::modules::{control_plane::relay_context::RelayContext, domain::session_id::SessionId};
 
 /// Unsubscribes the tracks a publisher announced with PUBLISH that nobody on
 /// this draining relay subscribes to, so a publisher that also publishes on
@@ -11,24 +7,13 @@ use crate::modules::{
 pub(crate) struct ReleaseUnwatchedPublishes;
 
 impl ReleaseUnwatchedPublishes {
-    pub(crate) async fn handle(
-        &self,
-        publisher_session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        namespace_routes: &NamespaceRoutes,
-    ) {
-        for (track_key, released) in
-            table.release_unwatched_published_subscriptions(publisher_session_id)
+    pub(crate) async fn handle(&self, ctx: &RelayContext, publisher_session_id: SessionId) {
+        for (track_key, released) in ctx
+            .directory
+            .release_unwatched_published_subscriptions(publisher_session_id)
         {
-            super::release_upstream_subscriptions(
-                table,
-                forwarder,
-                namespace_routes,
-                &track_key,
-                std::slice::from_ref(&released),
-            )
-            .await;
+            super::release_upstream_subscriptions(ctx, &track_key, std::slice::from_ref(&released))
+                .await;
         }
     }
 }
@@ -39,6 +24,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::modules::cascading::namespace_routes::NamespaceRoutes;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::{
         directory::track::ProducerOrigin,
@@ -53,17 +39,12 @@ mod tests {
     };
 
     async fn release(ctx: &UpstreamReleaseContext) {
-        release_with(ctx, &NamespaceRoutes::unregistered()).await;
+        release_with(ctx, Arc::new(NamespaceRoutes::unregistered())).await;
     }
 
-    async fn release_with(ctx: &UpstreamReleaseContext, namespace_routes: &NamespaceRoutes) {
+    async fn release_with(ctx: &UpstreamReleaseContext, namespace_routes: Arc<NamespaceRoutes>) {
         ReleaseUnwatchedPublishes
-            .handle(
-                PUBLISHER_SESSION,
-                &ctx.table,
-                &ctx.forwarder,
-                namespace_routes,
-            )
+            .handle(&ctx.relay_context(namespace_routes), PUBLISHER_SESSION)
             .await;
     }
 
@@ -89,14 +70,14 @@ mod tests {
         // Arrange
         let ctx = upstream_release_context(ProducerOrigin::Publish).await;
         let route_registry = Arc::new(StubRouteRegistry::new(PublisherLookup::MustNotBeCalled));
-        let namespace_routes = NamespaceRoutes::new(route_registry.clone());
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         namespace_routes
             .reconcile_track(&track_key(), &ctx.table)
             .await
             .unwrap();
 
         // Act
-        release_with(&ctx, &namespace_routes).await;
+        release_with(&ctx, namespace_routes.clone()).await;
 
         // Assert
         assert!(!ctx.table.has_client_published_track(&track_key()));

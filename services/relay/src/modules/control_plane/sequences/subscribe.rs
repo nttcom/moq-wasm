@@ -1,19 +1,16 @@
 use moqt::RequestErrorCode;
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use crate::modules::directory::track::DownstreamSubscription;
 use crate::{
     config::DEFAULT_RENDEZVOUS_TIMEOUT,
     modules::{
-        cascading::namespace_routes::NamespaceRoutes,
         control_plane::{
-            control_message_forwarder::ControlMessageForwarder,
-            sequences::new_group_request::NewGroupRequest,
-            upstream_publisher_resolver::UpstreamPublisherResolver,
+            relay_context::RelayContext, sequences::new_group_request::NewGroupRequest,
         },
         data_plane::cache::store::TrackCacheStore,
         directory::{
-            InMemoryLocalPubSubDirectory, TrackEntry, TrackLookup, TrackReservation,
+            TrackEntry, TrackLookup, TrackReservation,
             track::{CreationFailure, CreationState, TrackState},
         },
         domain::{
@@ -29,7 +26,7 @@ use moqt::object::ContentExists;
 pub(crate) mod pending_producer_task;
 mod rendezvous_task;
 
-use pending_producer_task::{PendingProducerDeps, subscribe_publishers};
+use pending_producer_task::subscribe_publishers;
 
 pub(crate) use self::rendezvous_task::HeldSubscribe;
 use self::rendezvous_task::RendezvousTask;
@@ -136,39 +133,25 @@ impl UpstreamSubscriptionError {
 }
 
 impl Subscribe {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-        cache_store: &Arc<TrackCacheStore>,
-        namespace_routes: &NamespaceRoutes,
         handler: Box<dyn SubscribeHandler>,
     ) {
         let Some(timeout) = self.hold(&*handler) else {
-            self.serve(
-                session_id,
-                table,
-                forwarder,
-                upstream_publisher_resolver,
-                cache_store,
-                namespace_routes,
-                &*handler,
-            )
-            .await;
+            self.serve(ctx, session_id, &*handler).await;
             return;
         };
-        let Some(mailbox_sender) = forwarder.repository.lock().await.mailbox(session_id) else {
+        let Some(mailbox_sender) = ctx.forwarder.repository.lock().await.mailbox(session_id) else {
             // The session left; nobody awaits an answer.
             handler.cancelled();
             return;
         };
-        let requester = super::session_peer(session_id, forwarder).await;
+        let requester = super::session_peer(session_id, &ctx.forwarder).await;
         // Registered here, in the session's order, so that its later
         // UNSUBSCRIBE finds the hold.
-        let waiter = table.register_rendezvous_waiter(
+        let waiter = ctx.directory.register_rendezvous_waiter(
             session_id,
             handler.subscribe_id(),
             TrackKey::new(handler.track_namespace(), handler.track_name()),
@@ -185,8 +168,8 @@ impl Subscribe {
         // Waited for in a task of its own so that the session keeps handling
         // its later events, an UNSUBSCRIBE among them (draft-18 §10.2.6).
         let _task = RendezvousTask::run(
-            table.clone(),
-            upstream_publisher_resolver.clone(),
+            ctx.directory.clone(),
+            ctx.upstream_publisher_resolver.clone(),
             handler,
             waiter,
             requester,
@@ -197,15 +180,10 @@ impl Subscribe {
 
     /// Serves or refuses a SUBSCRIBE whose hold ended, unless its subscriber
     /// cancelled it while the hold was being handed back.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resume(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-        cache_store: &Arc<TrackCacheStore>,
-        namespace_routes: &NamespaceRoutes,
         held: HeldSubscribe,
     ) {
         let HeldSubscribe {
@@ -223,16 +201,7 @@ impl Subscribe {
             self.timeout(session_id, &*handler).await;
             return;
         }
-        self.serve(
-            session_id,
-            table,
-            forwarder,
-            upstream_publisher_resolver,
-            cache_store,
-            namespace_routes,
-            &*handler,
-        )
-        .await;
+        self.serve(ctx, session_id, &*handler).await;
     }
 
     /// How long to hold the SUBSCRIBE for a publisher, capped at the relay's
@@ -266,15 +235,10 @@ impl Subscribe {
 
     /// Serves the SUBSCRIBE with the track's publishers, or refuses it with
     /// DOES_NOT_EXIST when there is none.
-    #[allow(clippy::too_many_arguments)]
     async fn serve(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-        cache_store: &Arc<TrackCacheStore>,
-        namespace_routes: &NamespaceRoutes,
         handler: &dyn SubscribeHandler,
     ) {
         let track_namespace = handler.track_namespace();
@@ -285,24 +249,24 @@ impl Subscribe {
             track_name = %track_name,
             "SUBSCRIBE received"
         );
-        if is_latched_malformed(cache_store, &TrackKey::new(track_namespace, track_name)) {
+        if is_latched_malformed(
+            &ctx.cache_store,
+            &TrackKey::new(track_namespace, track_name),
+        ) {
             self.response_malformed(session_id, handler).await;
             return;
         }
-        let requester = super::session_peer(session_id, forwarder).await;
+        let requester = super::session_peer(session_id, &ctx.forwarder).await;
 
         for _ in 0..UPSTREAM_ATTEMPTS {
             let access = match self
                 .get_or_create_upstream_subscription(
+                    ctx,
                     session_id,
                     requester,
                     track_namespace,
                     track_name,
                     handler.new_group_request(),
-                    table,
-                    forwarder,
-                    upstream_publisher_resolver,
-                    cache_store,
                 )
                 .await
             {
@@ -332,7 +296,7 @@ impl Subscribe {
                 .find(|(_, producer)| producer.peer == SessionPeer::Relay)
             {
                 super::record_upstream_relay(
-                    forwarder,
+                    &ctx.forwarder,
                     *publisher_session_id,
                     upstream.subscription.request_id(),
                 )
@@ -340,15 +304,12 @@ impl Subscribe {
             }
             let acceptance = self
                 .accept_downstream_subscription(
+                    ctx,
                     session_id,
                     requester,
                     access.reservation.entry(),
                     access.upstream_track,
                     access.largest_location,
-                    table,
-                    forwarder,
-                    cache_store,
-                    namespace_routes,
                     handler,
                 )
                 .await;
@@ -357,9 +318,7 @@ impl Subscribe {
                 Acceptance::Refused => {
                     if let Some(removed) = access.reservation.release() {
                         super::release_upstream_subscriptions(
-                            table,
-                            forwarder,
-                            namespace_routes,
+                            ctx,
                             &removed.track_key,
                             &removed.released_upstream_subscriptions,
                         )
@@ -383,7 +342,6 @@ impl Subscribe {
     /// the upstream SUBSCRIBEs, with its `new_group_request` (draft-18
     /// §10.2.13), and every SUBSCRIBE for it waits for the first producer, or
     /// for the creation to fail (draft-14 §8.4).
-    #[allow(clippy::too_many_arguments)]
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.subscribe.get_or_create_upstream_subscription",
@@ -396,16 +354,18 @@ impl Subscribe {
     )]
     async fn get_or_create_upstream_subscription(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         requester: SessionPeer,
         track_namespace: &str,
         track_name: &str,
         new_group_request: Option<u64>,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-        cache_store: &Arc<TrackCacheStore>,
     ) -> Result<UpstreamTrackAccess, CreationFailure> {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            ..
+        } = ctx;
         let track_key = TrackKey::new(track_namespace, track_name);
         loop {
             // A refusal as malformed removes the track, so a SUBSCRIBE that
@@ -437,14 +397,11 @@ impl Subscribe {
                             table.record_new_group_request(reservation.entry(), new_group_request);
                         }
                         self.create_upstream_subscription(
+                            ctx,
                             session_id,
                             requester,
                             reservation.entry(),
                             new_group_request,
-                            table,
-                            forwarder,
-                            upstream_publisher_resolver,
-                            cache_store,
                         )
                         .await;
                         (receiver, reservation, Some(cache_before_subscribe))
@@ -486,7 +443,6 @@ impl Subscribe {
     /// `PendingProducerTask`, then ends the creator's pending producer.
     /// With no publisher found, the creation fails unless a producer feeds
     /// the track or another upstream SUBSCRIBE for it is in flight.
-    #[allow(clippy::too_many_arguments)]
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.subscribe.create_upstream_subscription",
@@ -499,15 +455,18 @@ impl Subscribe {
     )]
     async fn create_upstream_subscription(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         requester: SessionPeer,
         entry: &TrackEntry,
         new_group_request: Option<u64>,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-        cache_store: &Arc<TrackCacheStore>,
     ) {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            upstream_publisher_resolver,
+            ..
+        } = ctx;
         let track_key = &entry.track_key;
         if requester == SessionPeer::Client {
             upstream_publisher_resolver
@@ -526,18 +485,7 @@ impl Subscribe {
         let failure = publishers
             .is_empty()
             .then(|| UpstreamSubscriptionError::PublisherNotFound.failure());
-        subscribe_publishers(
-            &PendingProducerDeps {
-                table: table.clone(),
-                forwarder: forwarder.clone(),
-                cache_store: cache_store.clone(),
-                resolver: upstream_publisher_resolver.clone(),
-            },
-            entry,
-            session_id,
-            publishers,
-            new_group_request,
-        );
+        subscribe_publishers(ctx, entry, session_id, publishers, new_group_request);
         if table.pending_producer_ended(entry, failure) {
             cache_store.publisher_left(track_key);
         }
@@ -554,21 +502,18 @@ impl Subscribe {
     )]
     async fn accept_downstream_subscription(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         subscriber_peer: SessionPeer,
         entry: &TrackEntry,
         upstream_track: TrackState,
         largest_location: Option<moqt::object::Location>,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cache_store: &Arc<TrackCacheStore>,
-        namespace_routes: &NamespaceRoutes,
         handler: &dyn SubscribeHandler,
     ) -> Acceptance {
         let track_key = entry.track_key.clone();
         // The track may have been latched while the upstream SUBSCRIBE was
         // in flight.
-        if is_latched_malformed(cache_store, &track_key) {
+        if is_latched_malformed(&ctx.cache_store, &track_key) {
             self.response_malformed(session_id, handler).await;
             return Acceptance::Refused;
         }
@@ -594,7 +539,7 @@ impl Subscribe {
 
         let downstream_subscription = handler.to_downstream_subscription(subscriber_track_alias);
         let filter_type = downstream_subscription.filter_type();
-        let Some(runner_signals) = table.register_downstream_subscription(
+        let Some(runner_signals) = ctx.directory.register_downstream_subscription(
             entry,
             session_id,
             handler.subscribe_id(),
@@ -624,10 +569,7 @@ impl Subscribe {
         let (ready_sender, ready_receiver) = tokio::sync::oneshot::channel();
         let (subscribe_ok_sender, subscribe_ok_receiver) = tokio::sync::oneshot::channel();
         if !super::start_egress(
-            table,
-            forwarder,
-            namespace_routes,
-            cache_store,
+            ctx,
             super::EgressRequest {
                 subscriber_session_id: session_id,
                 request_id: handler.subscribe_id(),
@@ -677,14 +619,7 @@ impl Subscribe {
                 track_alias = subscriber_track_alias,
                 "failed to send SUBSCRIBE_OK"
             );
-            super::remove_downstream_subscription(
-                table,
-                forwarder,
-                namespace_routes,
-                session_id,
-                handler.subscribe_id(),
-            )
-            .await;
+            super::remove_downstream_subscription(ctx, session_id, handler.subscribe_id()).await;
             return Acceptance::Refused;
         }
         let _ = subscribe_ok_sender.send(());
@@ -698,14 +633,7 @@ impl Subscribe {
         );
         if let Some(new_group_request) = handler.new_group_request() {
             NewGroupRequest
-                .handle(
-                    session_id,
-                    &track_key,
-                    new_group_request,
-                    table,
-                    cache_store,
-                    forwarder,
-                )
+                .handle(ctx, session_id, &track_key, new_group_request)
                 .await;
         }
         Acceptance::Answered
@@ -763,22 +691,20 @@ impl Subscribe {
 #[cfg(test)]
 mod tests {
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
-    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
     use std::sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     };
 
     use super::*;
     use crate::modules::auth::verified_token::VerifiedToken;
-    use crate::modules::cascading::inter_relay_connection_manager::InterRelayConnectionManager;
-    use crate::modules::cascading::route_registry::NoopRelayRouteRegistry;
+    use crate::modules::data_plane::cache::store::TrackCacheStore;
     use crate::modules::data_plane::cache::track_cache::TrackCache;
     use crate::modules::session::session_repository::SessionRepository;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::{
-        PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, local_publisher_resolver, producer, producer_with,
-        register_downstream, table_with_upstream, track_key, upstream_carrying, upstream_track,
+        PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, producer, producer_with, register_downstream,
+        table_with_upstream, track_key, upstream_carrying, upstream_track,
     };
     use crate::modules::test_support::mock_session::{
         MockSubscribeHandler, MockUpstreamSession, RecordedControlMessages,
@@ -795,6 +721,18 @@ mod tests {
         directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
         domain::session_peer::SessionPeer,
     };
+
+    fn relay_context(
+        table: &Arc<InMemoryLocalPubSubDirectory>,
+        repository: Arc<tokio::sync::Mutex<SessionRepository>>,
+        cache_store: &Arc<TrackCacheStore>,
+    ) -> RelayContext {
+        RelayContext {
+            directory: table.clone(),
+            cache_store: cache_store.clone(),
+            ..RelayContext::for_test(repository)
+        }
+    }
 
     fn append_one_object(cache: &TrackCache, group_id: u64) {
         insert_closed_group(cache, group_id, &[0]);
@@ -878,23 +816,19 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let forwarder = ControlMessageForwarder { repository };
-        let resolver = Arc::new(local_publisher_resolver());
+        let ctx = relay_context(&table, repository, &cache_store);
 
         let mut largest_locations = Vec::new();
         for _ in 0..subscribe_count {
             let Ok(UpstreamTrackAccess {
                 largest_location, ..
             }) = within(Subscribe::default().get_or_create_upstream_subscription(
+                &ctx,
                 SUBSCRIBER_SESSION,
                 SessionPeer::Client,
                 &track_key.track_namespace,
                 &track_key.track_name,
                 None,
-                &table,
-                &forwarder,
-                &resolver,
-                &cache_store,
             ))
             .await
             else {
@@ -948,20 +882,16 @@ mod tests {
                 SessionPeer::Client,
             );
         }
-        let forwarder = ControlMessageForwarder { repository };
-        let resolver = Arc::new(local_publisher_resolver());
+        let ctx = relay_context(&table, repository, cache_store);
         let created = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             Subscribe::default().get_or_create_upstream_subscription(
+                &ctx,
                 SUBSCRIBER_SESSION,
                 SessionPeer::Client,
                 "ns",
                 "track",
                 None,
-                &table,
-                &forwarder,
-                &resolver,
-                cache_store,
             ),
         )
         .await
@@ -1155,19 +1085,16 @@ mod tests {
             SessionPeer::Client,
         );
         let _ = table_cell.set(table.clone());
-        let forwarder = ControlMessageForwarder { repository };
+        let ctx = relay_context(&table, repository, &Arc::new(TrackCacheStore::new()));
 
         // Act
         let created = within(Subscribe::default().get_or_create_upstream_subscription(
+            &ctx,
             2,
             SessionPeer::Client,
             "ns",
             "track",
             None,
-            &table,
-            &forwarder,
-            &Arc::new(local_publisher_resolver()),
-            &Arc::new(TrackCacheStore::new()),
         ))
         .await;
 
@@ -1318,14 +1245,14 @@ mod tests {
     }
 
     async fn accept_downstream(
-        table: &InMemoryLocalPubSubDirectory,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         handler: &MockSubscribeHandler,
     ) -> Acceptance {
         accept_downstream_with_cache(table, handler, &Arc::new(TrackCacheStore::new())).await
     }
 
     async fn accept_downstream_with_cache(
-        table: &InMemoryLocalPubSubDirectory,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         handler: &MockSubscribeHandler,
         cache_store: &Arc<TrackCacheStore>,
     ) -> Acceptance {
@@ -1335,7 +1262,7 @@ mod tests {
 
     async fn accept_downstream_on(
         entry: &TrackEntry,
-        table: &InMemoryLocalPubSubDirectory,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         handler: &MockSubscribeHandler,
         cache_store: &Arc<TrackCacheStore>,
     ) -> Acceptance {
@@ -1343,15 +1270,12 @@ mod tests {
             session_repository_with_upstream_session_and_mailbox(2);
         Subscribe::default()
             .accept_downstream_subscription(
+                &relay_context(table, repository, cache_store),
                 2,
                 SessionPeer::Client,
                 entry,
                 upstream_track(ProducerOrigin::Subscribe),
                 None,
-                table,
-                &ControlMessageForwarder { repository },
-                cache_store,
-                &NamespaceRoutes::unregistered(),
                 handler,
             )
             .await
@@ -1360,7 +1284,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_to_a_latched_track_is_answered_malformed_track() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1385,7 +1309,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_ok_that_cannot_be_encoded_leaves_no_downstream_subscription() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1431,12 +1355,8 @@ mod tests {
         // Act
         Subscribe::default()
             .handle(
+                &relay_context(&table, repository, &cache_store),
                 2,
-                &table,
-                &ControlMessageForwarder { repository },
-                &Arc::new(local_publisher_resolver()),
-                &cache_store,
-                &NamespaceRoutes::unregistered(),
                 Box::new(handler.clone()),
             )
             .await;
@@ -1478,12 +1398,8 @@ mod tests {
 
         Subscribe::default()
             .resume(
+                &relay_context(&table, repository, &Arc::new(TrackCacheStore::new())),
                 2,
-                &table,
-                &ControlMessageForwarder { repository },
-                &Arc::new(local_publisher_resolver()),
-                &Arc::new(TrackCacheStore::new()),
-                &NamespaceRoutes::unregistered(),
                 HeldSubscribe {
                     handler: Box::new(handler.clone()),
                     waiter,
@@ -1527,6 +1443,7 @@ mod tests {
     async fn upstream_removed_before_registration_leaves_the_subscribe_unanswered() {
         // Arrange
         let (table, track_key) = table_with_upstream(ProducerOrigin::Subscribe);
+        let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
         table.remove_upstream_track(&track_key);
         let handler = MockSubscribeHandler::default();
@@ -1545,7 +1462,7 @@ mod tests {
         // Arrange
         let mut track_properties = unknown_track_properties(1);
         track_properties.set_max_cache_duration(Some(2_000));
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1556,22 +1473,21 @@ mod tests {
         // Act
         Subscribe::default()
             .accept_downstream_subscription(
-                2,
-                SessionPeer::Client,
-                &table.track_entry(&track_key()).unwrap(),
-                table.track_state(&track_key()).unwrap(),
-                None,
-                &table,
-                &ControlMessageForwarder {
-                    repository: session_repository_with_session(
+                &relay_context(
+                    &table,
+                    session_repository_with_session(
                         2,
                         Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
                         VerifiedToken::full_access(),
                     )
                     .await,
-                },
-                &Arc::new(TrackCacheStore::new()),
-                &NamespaceRoutes::unregistered(),
+                    &Arc::new(TrackCacheStore::new()),
+                ),
+                2,
+                SessionPeer::Client,
+                &table.track_entry(&track_key()).unwrap(),
+                table.track_state(&track_key()).unwrap(),
+                None,
                 &handler,
             )
             .await;
@@ -1586,7 +1502,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscriber_that_cannot_carry_the_track_is_refused_before_it_is_registered() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1616,7 +1532,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_whose_session_left_before_its_egress_started_keeps_no_subscription() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1626,17 +1542,16 @@ mod tests {
         // Act
         Subscribe::default()
             .accept_downstream_subscription(
+                &relay_context(
+                    &table,
+                    Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
+                    &Arc::new(TrackCacheStore::new()),
+                ),
                 2,
                 SessionPeer::Client,
                 &table.track_entry(&track_key()).unwrap(),
                 upstream_track(ProducerOrigin::Subscribe),
                 None,
-                &table,
-                &ControlMessageForwarder {
-                    repository: Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
-                },
-                &Arc::new(TrackCacheStore::new()),
-                &NamespaceRoutes::unregistered(),
                 &MockSubscribeHandler::default(),
             )
             .await;
@@ -1648,7 +1563,7 @@ mod tests {
     #[tokio::test]
     async fn a_subscribe_with_forward_off_registers_its_downstream_subscription_with_forward_off() {
         // Arrange
-        let table = InMemoryLocalPubSubDirectory::new();
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1700,13 +1615,6 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let resolver = UpstreamPublisherResolver::new(
-            Arc::new(NoopRelayRouteRegistry),
-            Arc::new(InterRelayConnectionManager::new(
-                repository.clone(),
-                unused_inter_relay_client_config(),
-            )),
-        );
         let upstream_ended = Arc::new(AtomicBool::new(false));
         let handler = MockSubscribeHandler {
             on_allocate_track_alias: Some(Arc::new({
@@ -1724,12 +1632,8 @@ mod tests {
         // Act
         Subscribe::default()
             .handle(
+                &relay_context(&table, repository, &Arc::new(TrackCacheStore::new())),
                 SUBSCRIBER_SESSION,
-                &table,
-                &ControlMessageForwarder { repository },
-                &Arc::new(resolver),
-                &Arc::new(TrackCacheStore::new()),
-                &NamespaceRoutes::unregistered(),
                 Box::new(handler.clone()),
             )
             .await;
@@ -1818,7 +1722,7 @@ mod rendezvous_tests {
 
     use moqt::{
         RequestErrorCode, RequestFailure,
-        publish::{Origin, PublishOption, Retention},
+        publish::{OriginalPublisher, PublishOption, Retention},
         subscribe::SubscribeOption,
     };
 
@@ -2043,7 +1947,7 @@ mod rendezvous_tests {
         // Arrange: the publisher wrote its only object before it appears
         let relay = relay_capping(Duration::from_secs(5));
         let subscriber = connect_draft18_client(&relay).await;
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
             .await;
@@ -2146,7 +2050,7 @@ mod rendezvous_tests {
 #[cfg(test)]
 mod prefix_matching_tests {
     use moqt::{
-        publish::{Origin, Retention},
+        publish::{OriginalPublisher, Retention},
         subscribe::SubscribeOption,
     };
 
@@ -2165,7 +2069,7 @@ mod prefix_matching_tests {
         let (relay, subscriber) =
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
         let publisher = connect_client(&relay).await;
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(&track_namespace, TRACK, 0, Retention::NewestOnly)
             .await;

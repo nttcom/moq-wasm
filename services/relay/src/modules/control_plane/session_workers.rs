@@ -3,25 +3,12 @@ mod session_cleanup;
 mod session_event_span;
 mod session_worker;
 
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::mpsc;
 
 use self::session_worker::SessionWorker;
 use crate::modules::{
-    auth::token_verifier::TokenVerifier,
-    cascading::{
-        inter_relay_connection_manager::InterRelayConnectionManager,
-        namespace_routes::NamespaceRoutes, route_registry::RelayRouteRegistry,
-    },
-    control_plane::{
-        control_message_forwarder::ControlMessageForwarder, sequences::CascadingRelayContext,
-        upstream_publisher_resolver::UpstreamPublisherResolver,
-    },
-    data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
-    domain::session_id::SessionId,
-    session::session_repository::{SessionAdded, SessionRepository},
+    control_plane::relay_context::RelayContext, domain::session_id::SessionId,
+    session::session_repository::SessionAdded,
 };
 
 /// Runs one `SessionWorker` per session added to the repository and reaps
@@ -30,36 +17,10 @@ pub(crate) struct SessionWorkers {
     join_handle: tokio::task::JoinHandle<()>,
 }
 
-#[derive(Clone)]
-pub(crate) struct WorkerDeps {
-    pub(crate) repo: Arc<tokio::sync::Mutex<SessionRepository>>,
-    pub(crate) control_message_forwarder: ControlMessageForwarder,
-    pub(crate) local_pub_sub_directory: Arc<InMemoryLocalPubSubDirectory>,
-    pub(crate) route_registry: Arc<dyn RelayRouteRegistry>,
-    pub(crate) namespace_routes: Arc<NamespaceRoutes>,
-    pub(crate) inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
-    pub(crate) upstream_publisher_resolver: Arc<UpstreamPublisherResolver>,
-    pub(crate) cache_store: Arc<TrackCacheStore>,
-    pub(crate) token_verifier: Arc<dyn TokenVerifier>,
-    pub(crate) fetch_fill_timeout: Duration,
-    /// The most the relay holds a SUBSCRIBE for a publisher (draft-18 §10.2.6).
-    pub(crate) rendezvous_timeout: Duration,
-}
-
-impl WorkerDeps {
-    pub(super) fn cascading_relay_context(&self) -> CascadingRelayContext<'_> {
-        CascadingRelayContext {
-            route_registry: self.route_registry.as_ref(),
-            namespace_routes: self.namespace_routes.as_ref(),
-            inter_relay_connection_manager: self.inter_relay_connection_manager.as_ref(),
-        }
-    }
-}
-
 impl SessionWorkers {
     pub(crate) fn run(
         mut session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
-        deps: WorkerDeps,
+        ctx: RelayContext,
     ) -> Self {
         let join_handle = tokio::task::Builder::new()
             .name("Relay Session Workers")
@@ -83,7 +44,7 @@ impl SessionWorkers {
                                 tracing::debug!("session registration channel closed; awaiting the workers");
                                 break;
                             };
-                            workers.spawn(SessionWorker::run(session_id, mailbox_receiver, deps.clone()));
+                            workers.spawn(SessionWorker::run(session_id, mailbox_receiver, ctx.clone()));
                         }
                     }
                 }
@@ -195,7 +156,7 @@ mod tests {
                 .expect("the session should leave after its earlier events");
         }
 
-        /// Every worker holds a clone of `WorkerDeps`, so the cache store's
+        /// Every worker holds a clone of `RelayContext`, so the cache store's
         /// extra references count the live workers.
         fn live_worker_count(&self) -> usize {
             Arc::strong_count(&self.cache_store) - self.cache_store_references_without_workers

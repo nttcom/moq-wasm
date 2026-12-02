@@ -1,8 +1,6 @@
 use super::subscribe::existing_track_largest;
 use crate::modules::{
-    control_plane::control_message_forwarder::ControlMessageForwarder,
-    data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
+    control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, track_key::TrackKey},
 };
 
@@ -16,13 +14,17 @@ impl NewGroupRequest {
     /// `NewGroupRequestGate` does not admit.
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         track_key: &TrackKey,
         new_group_request: u64,
-        table: &InMemoryLocalPubSubDirectory,
-        cache_store: &TrackCacheStore,
-        forwarder: &ControlMessageForwarder,
     ) {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            forwarder,
+            ..
+        } = ctx;
         let Some(track) = table.track_state(track_key) else {
             return;
         };
@@ -84,7 +86,7 @@ mod tests {
     use moqt::{
         Session, SessionEvent,
         namespace::NamespaceInterest,
-        publish::{GroupBoundary, MIN_GROUP_OBJECTS, Origin, OutgoingObject, Retention},
+        publish::{GroupBoundary, MIN_GROUP_OBJECTS, OriginalPublisher, OutgoingObject, Retention},
         subscribe::{FilterType, SubscribeOption},
     };
     use tokio::{sync::Notify, task::JoinHandle};
@@ -103,7 +105,7 @@ mod tests {
     /// the REQUEST_UPDATEs it receives, each of which carries such a request.
     struct DynamicGroupPublisher {
         session: Arc<Session>,
-        origin: Origin,
+        origin: OriginalPublisher,
         requested: Arc<Notify>,
         request_updates: Arc<AtomicUsize>,
         events: JoinHandle<()>,
@@ -112,7 +114,7 @@ mod tests {
     impl DynamicGroupPublisher {
         async fn run(session: Session) -> Self {
             let session = Arc::new(session);
-            let origin = Origin::default();
+            let origin = OriginalPublisher::default();
             origin
                 .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
                 .await;

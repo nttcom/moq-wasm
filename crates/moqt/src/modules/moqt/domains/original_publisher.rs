@@ -49,7 +49,7 @@ use object_cache::{CachedObject, FetchRange, ObjectCache};
 use object_numbering::ObjectNumbering;
 use outlet_send_task::{OutletSendTask, Payload};
 
-/// An Origin never ends a subscription on a timer (draft-ietf-moq-transport-14
+/// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-14
 /// §9.8). Relays forward this value, and some subscribers (moq-ffi before
 /// 0.4.5) reject a non-zero one.
 const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
@@ -88,11 +88,12 @@ pub enum WriteOutcome {
     NotSent,
 }
 
+/// The Original Publisher (draft-ietf-moq-transport-14 §2) of the tracks it registers; relays do not use it.
 /// Manages published tracks, numbering and caching objects from the first write (even with no subscribers) so cache and live streams share IDs.
 /// Each subscription (`SUBSCRIBE` or `PUBLISH`) gets an outlet and writes fan out to every outlet (during migration, old and new servers subscribe independently).
 /// Each subscription starts at its filter's Start Location (`SUBSCRIBE` or `PUBLISH_OK`, draft-14 §9.7, §9.14; Largest Object takes the remainder of the open group), and `Content Exists` reports the largest cached object (`FETCH`able).
 #[derive(Clone, Default)]
-pub struct Origin {
+pub struct OriginalPublisher {
     state: Arc<Mutex<OriginState>>,
     /// Serializes `publish` across the `PUBLISH_OK` await while `state` is unlocked; also awaited by `lock_state_knowing` and `end_track`. Taken before `state`, never while holding it.
     publishing: Arc<Mutex<()>>,
@@ -229,7 +230,7 @@ pub enum PublishTrackError {
 }
 
 /// Whether a subscription to a track published on demand is in Forward State
-/// 1, as `Origin::publish_on_demand` reports it.
+/// 1, as `OriginalPublisher::publish_on_demand` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackDemand {
     pub track_name: String,
@@ -420,7 +421,7 @@ impl Outlet {
     }
 }
 
-impl Origin {
+impl OriginalPublisher {
     /// Registers the track, or makes a track that `end_track` ended
     /// subscribable again, keeping its numbering and cache.
     pub async fn ensure_track(
@@ -1263,7 +1264,7 @@ mod tests {
     const RETENTION: Retention = Retention::For(Duration::from_secs(60));
 
     struct Peers {
-        origin: Origin,
+        origin: OriginalPublisher,
         client: Arc<Session>,
         server: Session,
     }
@@ -1271,7 +1272,7 @@ mod tests {
     async fn origin_with_track(name: &str, retention: Retention, version: Version) -> Peers {
         let (client, server) = connected_sessions(name, version).await;
         let client = Arc::new(client);
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, retention)
             .await;
@@ -1644,7 +1645,7 @@ mod tests {
             // Arrange
             let (client, server) = connected_sessions("origin-subscribed-early", version).await;
             let peers = Peers {
-                origin: Origin::default(),
+                origin: OriginalPublisher::default(),
                 client: Arc::new(client),
                 server,
             };

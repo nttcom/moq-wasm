@@ -1,11 +1,11 @@
 // A model of the group state of one `TrackWriter`
-// (crates/moqt/src/modules/moqt/domains/track_writer.rs) as an Origin outlet
-// drives it (origin/outlet_send_task.rs), and of the Prior Group ID Gap
+// (crates/moqt/src/modules/moqt/domains/track_writer.rs) as an OriginalPublisher outlet
+// drives it (original_publisher/outlet_send_task.rs), and of the Prior Group ID Gap
 // (draft-ietf-moq-transport-14 §11.1, draft-18 §12.8) it puts on objects.
 //
-// One action is one `Origin::write` / `Origin::write_group` (origin.rs
-// :504-570): the numbering places the object (origin/object_numbering.rs
-// `place`), `queue_sends` (origin.rs :986-1000) queues it on the outlet, and
+// One action is one `OriginalPublisher::write` / `OriginalPublisher::write_group` (original_publisher.rs
+// :504-570): the numbering places the object (original_publisher/object_numbering.rs
+// `place`), `queue_sends` (original_publisher.rs :986-1000) queues it on the outlet, and
 // the outlet's task runs the command to completion. The task is sequential
 // and gets commands in numbering order, so running each command at once
 // loses no interleaving that matters to the writer; the Forward State only
@@ -18,7 +18,7 @@
 // - Forward State 0: `LeaveGroup` → `abandon_group`.
 // - `open_group` may fail (no stream, or setting priority / the header
 //   fails); a write may fail (STOP_SENDING, reset). The outlet's writer is
-//   created with first group id 0 (origin.rs `outlet_send_task` :208-221).
+//   created with first group id 0 (original_publisher.rs `outlet_send_task` :208-221).
 //
 // Prior Group ID Gap = N on an object of group G says groups G-N..G-1 "do
 // not and will never exist"; a receiver treats the track as malformed when a
@@ -204,7 +204,7 @@ module track_writer {
     },
   }
 
-  // `Origin::write` with `GroupBoundary::Within`.
+  // `OriginalPublisher::write` with `GroupBoundary::Within`.
   action writeWithin(openFails: bool, writeFails: bool): bool = all {
     numbered != NoObject,
     largestObject(numbered) < MAX_OBJECT,
@@ -213,14 +213,14 @@ module track_writer {
       false, openFails, writeFails),
   }
 
-  // `Origin::write` with `GroupBoundary::At(g)` (`Next` is `At(largest + 1)`).
+  // `OriginalPublisher::write` with `GroupBoundary::At(g)` (`Next` is `At(largest + 1)`).
   action writeAt(g: int, openFails: bool, writeFails: bool): bool = all {
     g > largestGroup(numbered),
     val gap = if (numbered == NoObject) 0 else g - largestGroup(numbered) - 1
     deliver({ group: g, object: 0, startsGroup: true, gap: gap }, false, openFails, writeFails),
   }
 
-  // `Origin::write_group`: `GroupBoundary::Next`, sent as a whole group.
+  // `OriginalPublisher::write_group`: `GroupBoundary::Next`, sent as a whole group.
   action writeGroup(openFails: bool, writeFails: bool): bool = all {
     largestGroup(numbered) < MAX_GROUP,
     deliver(
@@ -281,7 +281,7 @@ module track_writer {
 }
 
 // expect: ok
-// mbt: modules::moqt::domains::origin::outlet_send_task::model_based_tests::the_code_follows_every_trace_of_the_model
+// mbt: modules::moqt::domains::original_publisher::outlet_send_task::model_based_tests::the_code_follows_every_trace_of_the_model
 module track_writer_current {
   import track_writer(
     MAX_GROUP = 3,

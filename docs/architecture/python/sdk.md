@@ -60,7 +60,7 @@ async with moq_wasm.connect(url, token=await dispatcher.token(), refresh_token=d
 
 #### Connection, Reconnection & Token Refresh
 - **First connect**: Raises if transport or `CLIENT_SETUP` fails within `moqt`'s 30 s deadline (`SERVER_SETUP_TIMEOUT` / transport idle timeout).
-- **Reconnection**: Owned by `moqt` ([`moqt/session-migration.md`](../moqt/session-migration.md)): follows GOAWAY and replaces unexpected drops (or `EXPIRED_AUTH_TOKEN` when `refresh_token` is supplied) with 0.5 s → 10 s backoff up to 60 s. Re-sends namespaces/subscriptions (resuming from next group start without gap fill) and preserves `Origin`. After 60 s (or at `exp` without `refresh_token`), ends with `ConnectionLost`.
+- **Reconnection**: Owned by `moqt` ([`moqt/session-migration.md`](../moqt/session-migration.md)): follows GOAWAY and replaces unexpected drops (or `EXPIRED_AUTH_TOKEN` when `refresh_token` is supplied) with 0.5 s → 10 s backoff up to 60 s. Re-sends namespaces/subscriptions (resuming from next group start without gap fill) and preserves `OriginalPublisher`. After 60 s (or at `exp` without `refresh_token`), ends with `ConnectionLost`.
 - **Token refresh (`refresh_token(current) -> new_token`)**:
   - Reads `app_id` and `exp`, triggers 5 min before `exp` (or halfway for shorter tokens), retries every 30 s (or half remaining time) until `exp`, and hands off via `_native.Session.refresh_token`.
   - Enforces a 30 s (or `exp`) deadline per call + handover in isolated tasks (cancelling slow cleanups without delaying retries or `TokenExpired`). Rejects mismatched `app_id`, non-increasing `exp`, or relay refusals (retaining last accepted token for retry while native session presents the latest token on reconnect). External cancellations of a shared future count as failed attempts and retry.
@@ -74,7 +74,7 @@ async with moq_wasm.connect(url, token=await dispatcher.token(), refresh_token=d
 
 #### Requests, Ownership & Cancellation Safety
 - **Request API** (snake_case mirror of `MoqSession`): `subscribe`, `subscribe_current_group`, `subscribe_group_start`, `fetch`, `track_status`, `watch_namespaces`, `publish_track` (`retention_seconds`, `publish`, `datagram`, `priority` default 128), `announce`, `transport_stats()`.
-- **Track origin immutability**: Native `Origin` pins a track's initial `retention_seconds` (re-registering with another raises `ValueError` before native call) and locks `datagram` mode once any object is written. Media broadcasts verify compatible delivery/retention on `add_media_source`/`add_rendition` and enter.
+- **Track origin immutability**: Native `OriginalPublisher` pins a track's initial `retention_seconds` (re-registering with another raises `ValueError` before native call) and locks `datagram` mode once any object is written. Media broadcasts verify compatible delivery/retention on `add_media_source`/`add_rendition` and enter.
 - **Single owner per track & namespace**: `publish_track`, `announce`, and `LocalBroadcast` reject concurrent duplicate owners with `RuntimeError` until prior `close()`/withdrawal completes. Namespace lists are defensively copied (`name` is read-only).
 
 **Cancellation-safe cleanup**
@@ -163,7 +163,7 @@ async with create_broadcast(session, [*room, "bot"]) as bot:
     await media.keyframe_request()
 ```
 
-- Shares `crates/broadcast` (`RelayConnection::with_client_session` + shared `Origin`, registered ahead of `Origin` in the event loop). Raw `publish_track`/`event_timeline` tracks remain unlisted in the catalog; all broadcast tracks (catalog, video, audio, `<video>_timeline`, renditions, `_cmaf` siblings, default `chat`/`audio` placeholder) participate in single-owner enforcement (read-only names).
+- Shares `crates/broadcast` (`RelayConnection::with_client_session` + shared `OriginalPublisher`, registered ahead of `OriginalPublisher` in the event loop). Raw `publish_track`/`event_timeline` tracks remain unlisted in the catalog; all broadcast tracks (catalog, video, audio, `<video>_timeline`, renditions, `_cmaf` siblings, default `chat`/`audio` placeholder) participate in single-owner enforcement (read-only names).
 - Uses `MediaBroadcast.announce` (single namespace announcement). Leaving removes tracks after queued media (`PUBLISH_DONE`), ends catalog, and drops `RelayConnection` so `CatalogRefreshTask` stops. Invalid options raise `ValueError`/`TypeError` upfront before native construction.
 - `push_video` / `push_audio` return `bool` (`False` if dropped pre-publish, post-close, non-picture AU, or bounded-queue overflow; raises `RuntimeError` permanently on live native publish failure).
 - `add_rendition(name, label, bitrate)` returns a `Rendition` object (supports multi-codec `altGroup` e.g. VP8 alongside H.264). `cmaf=True` enables `_cmaf` siblings; `on_demand=True` (default) exposes `await media.demand_change() -> Demand(track_name, wanted)` (coalesced to 1 unread per track); `await media.remove_track("video" | "audio")` runs to completion even if cancelled.

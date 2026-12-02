@@ -1,36 +1,25 @@
 pub(crate) mod downstream_publish_task;
 
-use std::sync::Arc;
-
 use anyhow::bail;
 use moqt::{object::ContentExists, publish::PublishDoneCode};
 use tokio::sync::oneshot;
 
 use crate::modules::directory::track::DownstreamSubscription;
 use crate::modules::{
-    cascading::namespace_routes::NamespaceRoutes,
     control_plane::{
-        control_message_forwarder::ControlMessageForwarder,
+        relay_context::RelayContext,
         sequences::{
             EgressRequest, new_group_request::NewGroupRequest, start_egress,
             subscribe::existing_track_largest,
         },
     },
-    data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
     domain::{
         delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
         session_id::SessionId, track_key::TrackKey,
     },
 };
 
-#[derive(Clone)]
-pub(crate) struct DownstreamPublish {
-    pub(crate) table: Arc<InMemoryLocalPubSubDirectory>,
-    pub(crate) forwarder: ControlMessageForwarder,
-    pub(crate) cache_store: Arc<TrackCacheStore>,
-    pub(crate) namespace_routes: Arc<NamespaceRoutes>,
-}
+pub(crate) struct DownstreamPublish;
 
 impl DownstreamPublish {
     /// A subscriber that already receives the track, e.g. from an earlier
@@ -46,26 +35,26 @@ impl DownstreamPublish {
     )]
     pub(crate) async fn send(
         &self,
+        ctx: &RelayContext,
         subscriber_session_id: SessionId,
         track_key: &TrackKey,
         forward: bool,
     ) -> anyhow::Result<()> {
-        let Some(upstream_track) = self.table.track_state(track_key) else {
+        let Some(upstream_track) = ctx.directory.track_state(track_key) else {
             bail!("upstream track ended before PUBLISH was sent");
         };
-        let Some(forwarding) = self
-            .table
+        let Some(forwarding) = ctx
+            .directory
             .begin_forwarded_publish(track_key, subscriber_session_id)
         else {
             return Ok(());
         };
-        let largest_location =
-            existing_track_largest(&self.cache_store, track_key, &upstream_track);
+        let largest_location = existing_track_largest(&ctx.cache_store, track_key, &upstream_track);
         let content_exists = largest_location.map_or(ContentExists::False, |location| {
             ContentExists::True { location }
         });
 
-        let published = self
+        let published = ctx
             .forwarder
             .publish(
                 subscriber_session_id,
@@ -93,11 +82,11 @@ impl DownstreamPublish {
         let Some(forward) = downstream_subscription.publish_ok_forward() else {
             bail!("PUBLISH answered without a publisher-initiated subscription");
         };
-        let subscriber_peer = super::session_peer(subscriber_session_id, &self.forwarder).await;
+        let subscriber_peer = super::session_peer(subscriber_session_id, &ctx.forwarder).await;
 
         let new_group_request = downstream_subscription.publish_ok_new_group_request();
         let filter_type = downstream_subscription.filter_type();
-        let Some(runner_signals) = self.table.register_downstream_subscription(
+        let Some(runner_signals) = ctx.directory.register_downstream_subscription(
             forwarding.entry(),
             subscriber_session_id,
             request_id,
@@ -119,7 +108,7 @@ impl DownstreamPublish {
                 status_code: PublishDoneCode::TrackEnded,
                 error_reason: "track ended before PUBLISH_OK".to_string(),
             };
-            return self
+            return ctx
                 .forwarder
                 .publish_done(subscriber_session_id, &downstream_subscription, track_ended)
                 .await;
@@ -129,10 +118,7 @@ impl DownstreamPublish {
         let (publish_ok_sender, publish_ok_receiver) = oneshot::channel();
         let _ = publish_ok_sender.send(());
         if !start_egress(
-            &self.table,
-            &self.forwarder,
-            self.namespace_routes.as_ref(),
-            &self.cache_store,
+            ctx,
             EgressRequest {
                 subscriber_session_id,
                 request_id,
@@ -150,14 +136,7 @@ impl DownstreamPublish {
         }
         if let Some(new_group_request) = new_group_request {
             NewGroupRequest
-                .handle(
-                    subscriber_session_id,
-                    track_key,
-                    new_group_request,
-                    &self.table,
-                    &self.cache_store,
-                    &self.forwarder,
-                )
+                .handle(ctx, subscriber_session_id, track_key, new_group_request)
                 .await;
         }
         Ok(())
@@ -166,10 +145,12 @@ impl DownstreamPublish {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     use crate::modules::{
-        directory::track::ProducerOrigin,
+        directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
         session::session_repository::SessionRepository,
         test_support::{
             directory_fixtures::{
@@ -195,8 +176,13 @@ mod tests {
     }
 
     async fn send_publish(ctx: &DownstreamPublishContext) -> anyhow::Result<()> {
-        ctx.downstream_publish()
-            .send(NAMESPACE_SUBSCRIBER_SESSION, &track_key(), true)
+        DownstreamPublish
+            .send(
+                &ctx.relay_context(),
+                NAMESPACE_SUBSCRIBER_SESSION,
+                &track_key(),
+                true,
+            )
             .await
     }
 

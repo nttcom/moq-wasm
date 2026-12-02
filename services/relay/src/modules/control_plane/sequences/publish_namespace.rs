@@ -1,22 +1,16 @@
 use moqt::{RequestErrorCode, namespace::NamespaceInterest};
-use std::sync::Arc;
 
 use crate::modules::{
-    cascading::{
-        inter_relay_connection_manager::InterRelayConnectionManager,
-        namespace_routes::{NamespaceRoutes, ReconciledRoute},
-        route_registry::RelayRouteRegistry,
-    },
+    cascading::namespace_routes::ReconciledRoute,
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
+        relay_context::RelayContext,
         sequences::{
-            CascadingRelayContext,
             publish_namespace_done::PublishNamespaceDone,
-            subscribe::pending_producer_task::{PendingProducerDeps, subscribe_publishers},
+            subscribe::pending_producer_task::subscribe_publishers,
         },
-        upstream_publisher_resolver::{UpstreamPublisher, UpstreamPublisherResolver},
+        upstream_publisher_resolver::UpstreamPublisher,
     },
-    data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, session_peer::SessionPeer},
     session::handler::publish_namespace::PublishNamespaceHandler,
@@ -25,17 +19,17 @@ use crate::modules::{
 pub(crate) struct PublishNamespace;
 
 impl PublishNamespace {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        cache_store: &Arc<TrackCacheStore>,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-        cascading_relay_context: CascadingRelayContext<'_>,
         handler: &dyn PublishNamespaceHandler,
     ) {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            ..
+        } = ctx;
         let track_namespace = handler.track_namespace();
         tracing::info!(
             session_id = %session_id,
@@ -49,7 +43,7 @@ impl PublishNamespace {
         // Announced on a replaced subscription that ended before this was
         // heard; the wider subscription announces it again.
         if !is_origin
-            && cascading_relay_context
+            && ctx
                 .inter_relay_connection_manager
                 .namespace_subscriptions
                 .is_superseded(session_id, handler.request_id())
@@ -67,16 +61,7 @@ impl PublishNamespace {
         // Held until remote subscriber relays are told, so they get this
         // PUBLISH_NAMESPACE after the DONE of an earlier withdrawal.
         let _reconciled = if is_origin {
-            let Some(reconciled) = self
-                .register_route(
-                    session_id,
-                    table,
-                    forwarder,
-                    cascading_relay_context.namespace_routes,
-                    handler,
-                )
-                .await
-            else {
+            let Some(reconciled) = self.register_route(ctx, session_id, handler).await else {
                 return;
             };
             Some(reconciled)
@@ -92,12 +77,6 @@ impl PublishNamespace {
         self.notify_to_subscribers(track_namespace, peer, table, forwarder)
             .await;
 
-        let join_deps = PendingProducerDeps {
-            table: table.clone(),
-            forwarder: forwarder.clone(),
-            cache_store: cache_store.clone(),
-            resolver: upstream_publisher_resolver.clone(),
-        };
         if is_origin {
             Self::join_tracks_wanting_publishers(
                 session_id,
@@ -105,23 +84,11 @@ impl PublishNamespace {
                 SessionPeer::Client,
                 Some(session_id),
                 vec![UpstreamPublisher::Session(session_id)],
-                &join_deps,
+                ctx,
             );
-            self.notify_remote_subscribers(
-                track_namespace,
-                forwarder,
-                cascading_relay_context.route_registry,
-                cascading_relay_context.inter_relay_connection_manager,
-            )
-            .await;
+            self.notify_remote_subscribers(ctx, track_namespace).await;
         } else {
-            Self::join_tracks_wanting_publisher_relays(
-                session_id,
-                track_namespace,
-                &join_deps,
-                cascading_relay_context,
-            )
-            .await;
+            Self::join_tracks_wanting_publisher_relays(ctx, session_id, track_namespace).await;
         }
     }
 
@@ -130,12 +97,11 @@ impl PublishNamespace {
     /// registry and reached over the sessions this relay keeps per relay;
     /// subscribing over the announcing session could duplicate one of them.
     async fn join_tracks_wanting_publisher_relays(
+        ctx: &RelayContext,
         announcing_session_id: SessionId,
         track_namespace: &str,
-        join_deps: &PendingProducerDeps,
-        cascading_relay_context: CascadingRelayContext<'_>,
     ) {
-        let relays = match cascading_relay_context
+        let relays = match ctx
             .route_registry
             .find_active_namespace_publishers(track_namespace)
             .await
@@ -152,7 +118,7 @@ impl PublishNamespace {
             SessionPeer::Relay,
             None,
             relays.into_iter().map(UpstreamPublisher::Relay).collect(),
-            join_deps,
+            ctx,
         );
     }
 
@@ -164,12 +130,12 @@ impl PublishNamespace {
         publisher_peer: SessionPeer,
         publisher_session_id: Option<SessionId>,
         publishers: Vec<UpstreamPublisher>,
-        join_deps: &PendingProducerDeps,
+        ctx: &RelayContext,
     ) {
         if publishers.is_empty() {
             return;
         }
-        for entry in join_deps.table.tracks_wanting_publisher(
+        for entry in ctx.directory.tracks_wanting_publisher(
             track_namespace,
             publisher_peer,
             publisher_session_id,
@@ -179,13 +145,7 @@ impl PublishNamespace {
                 track_name = %entry.track_key.track_name,
                 "subscribing newly announced publishers to an active track"
             );
-            subscribe_publishers(
-                join_deps,
-                &entry,
-                announcing_session_id,
-                publishers.clone(),
-                None,
-            );
+            subscribe_publishers(ctx, &entry, announcing_session_id, publishers.clone(), None);
         }
     }
 
@@ -230,12 +190,16 @@ impl PublishNamespace {
     )]
     async fn register_route<'a>(
         &self,
+        ctx: &'a RelayContext,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        namespace_routes: &'a NamespaceRoutes,
         handler: &dyn PublishNamespaceHandler,
     ) -> Option<ReconciledRoute<'a>> {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            namespace_routes,
+            ..
+        } = ctx;
         let track_namespace = handler.track_namespace();
         let err = match namespace_routes
             .reconcile_publisher(track_namespace, table)
@@ -279,14 +243,9 @@ impl PublishNamespace {
         skip_all,
         fields(track_namespace = %track_namespace)
     )]
-    async fn notify_remote_subscribers(
-        &self,
-        track_namespace: &str,
-        forwarder: &ControlMessageForwarder,
-        route_registry: &dyn RelayRouteRegistry,
-        inter_relay_connection_manager: &InterRelayConnectionManager,
-    ) {
-        let routes = match route_registry
+    async fn notify_remote_subscribers(&self, ctx: &RelayContext, track_namespace: &str) {
+        let routes = match ctx
+            .route_registry
             .find_namespace_subscribers(track_namespace)
             .await
         {
@@ -302,12 +261,12 @@ impl PublishNamespace {
         };
         for relay in routes {
             let Some(session_id) =
-                super::connect_relay(inter_relay_connection_manager, &relay).await
+                super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
             else {
                 continue;
             };
 
-            forwarder
+            ctx.forwarder
                 .publish_namespace_to_relay(session_id, track_namespace.to_string())
                 .await;
         }
@@ -318,8 +277,7 @@ impl PublishNamespace {
 mod tests {
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
-    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use moqt::{SessionEvent, namespace::join_namespace};
 
@@ -329,16 +287,12 @@ mod tests {
             test_support::{app_token, connect_client, spawn_relay_with_verifier},
             verified_token::VerifiedToken,
         },
-        cascading::{namespace_routes::NamespaceRoutes, route_registry::NoopRelayRouteRegistry},
         directory::track::ProducerOrigin,
         domain::track_key::TrackKey,
         test_support::{
-            directory_fixtures::{
-                PUBLISHER_SESSION, local_publisher_resolver, register_downstream,
-                table_with_upstream,
-            },
+            directory_fixtures::{PUBLISHER_SESSION, register_downstream, table_with_upstream},
             mock_session::{
-                MockPublishNamespaceHandler, RecordedControlMessages, detached_session_repository,
+                MockPublishNamespaceHandler, RecordedControlMessages,
                 recorded_session_answering_subscribe, session_repository_with_session, wait_until,
             },
             relay_clients::{next_event, publish_namespace, subscribe_namespace},
@@ -358,22 +312,14 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let inter_relay_connection_manager = InterRelayConnectionManager::new(
-            Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
-            unused_inter_relay_client_config(),
-        );
+        let ctx = RelayContext {
+            directory: table.clone(),
+            ..RelayContext::for_test(repository)
+        };
         PublishNamespace
             .handle(
+                &ctx,
                 ANNOUNCING_PUBLISHER,
-                table,
-                &ControlMessageForwarder { repository },
-                &Arc::new(TrackCacheStore::new()),
-                &Arc::new(local_publisher_resolver()),
-                CascadingRelayContext {
-                    route_registry: &NoopRelayRouteRegistry,
-                    namespace_routes: &NamespaceRoutes::new(Arc::new(NoopRelayRouteRegistry)),
-                    inter_relay_connection_manager: &inter_relay_connection_manager,
-                },
                 &MockPublishNamespaceHandler::new("ns"),
             )
             .await;

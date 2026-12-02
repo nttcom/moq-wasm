@@ -7,7 +7,7 @@ Accepted (2026-10-20)
 
 ## Scope
 - `sdk/python` (Cargo package `python`) builds the PyO3 `cdylib` `moq_wasm._native`.
-- Reuses `moqt::client::Session` and `publish::Origin` so Python bots, the browser SDK, and Rust clients share one protocol implementation.
+- Reuses `moqt::client::Session` and `publish::OriginalPublisher` so Python bots, the browser SDK, and Rust clients share one protocol implementation.
 - Used by the Meeting transcriber and AI demo bots under `examples/python/`.
 
 ## Context
@@ -17,7 +17,7 @@ Previously, Python bots used `moq-rs` 0.4.7 (via pipecat), which broke against t
 - **No LOC extension headers**: Used its own payload layout instead of exposing draft-ietf-moq-loc-04 extension headers (Timestamp).
 - **Breaking upstream drift**: `moq-rs` 0.5 replaced announcements with routes, leaving the pinned 0.4.7 behind.
 
-`moqt` solves all four via `Subscriber::subscribe_current_group`, extension-header exposure, and `publish::Origin`.
+`moqt` solves all four via `Subscriber::subscribe_current_group`, extension-header exposure, and `publish::OriginalPublisher`.
 
 ## Decision
 
@@ -28,7 +28,7 @@ flowchart LR
     Py["Python asyncio (moq_wasm)"] <-->|"pyo3-async-runtimes (abi3-py311)"| Native["moq_wasm._native (cdylib)"]
     Native --> Client["moqt::client::Session (Tokio runtime)"]
     Client --> Handlers["1. MediaBroadcast RelayConnection (add_handler)"]
-    Client --> Origin["2. Origin (publish_track cache)"]
+    Client --> OriginalPublisher["2. OriginalPublisher (publish_track cache)"]
     Client --> Watchers["3. NamespaceWatchers"]
 ```
 
@@ -78,7 +78,7 @@ await session.refresh_token(later_jwt)
 ### One Event Loop per Session
 The native `Session` wraps `moqt::client::Session` ([`moqt/architecture.md`](../moqt/architecture.md) "`client` — the client session"), dispatching events in strict priority order:
 1. Active `MediaBroadcast` `RelayConnection` handlers (registered via `add_handler`, removed on `MediaBroadcast.close`).
-2. `Origin` — answers `SUBSCRIBE`, `FETCH`, and `TRACK_STATUS` for `publish_track` tracks.
+2. `OriginalPublisher` — answers `SUBSCRIBE`, `FETCH`, and `TRACK_STATUS` for `publish_track` tracks.
 3. `NamespaceWatchers` — forwards `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` to matching `watch_namespaces` iterators.
 4. Fallback — unknown `SUBSCRIBE` gets `TRACK_DOES_NOT_EXIST`; `PUBLISH` gets `UNINTERESTED`.
 5. Teardown — session close ends every iterator.

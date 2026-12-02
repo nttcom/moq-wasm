@@ -805,7 +805,7 @@ mod tests {
                 // Act
                 let published = publish(&steps);
 
-                // Assert: `Origin` rejects a group id that does not increase
+                // Assert: `OriginalPublisher` rejects a group id that does not increase
                 let source_ids: BTreeSet<u64> = group_ids(&published.video).into_iter().collect();
                 for (track, boundaries) in [
                     ("video", &published.video),

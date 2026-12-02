@@ -14,8 +14,8 @@ flowchart TB
     JS["JS SDK (sdk/js: moq-wasm)"] --> Client["moqt::client::Session (Routes + Event Loop)"]
     PY["Python SDK (sdk/python: moq_wasm)"] --> Client
     RS["Rust SDK (sdk/rust: moq-wasm)"] --> Client
-    Client -->|"add_handler (Origin より前)"| BC["broadcast::RelayConnection"]
-    Client --> Origin["Origin / NamespaceWatchers"]
+    Client -->|"add_handler (OriginalPublisher より前)"| BC["broadcast::RelayConnection"]
+    Client --> OriginalPublisher["OriginalPublisher / NamespaceWatchers"]
     Client --> Session["moqt::Session (transport / GOAWAY / 再接続)"]
 ```
 
@@ -90,14 +90,14 @@ session.close().await;
 
 | `moqt::client` | JS | 役割 |
 | --- | --- | --- |
-| `Session` | `MoqSession` | `Arc<moqt::Session>`・`Origin`・`NamespaceWatchers`・イベントループの `JoinHandle` を保持。`close` でループ停止と `moqt::Session::close` |
+| `Session` | `MoqSession` | `Arc<moqt::Session>`・`OriginalPublisher`・`NamespaceWatchers`・イベントループの `JoinHandle` を保持。`close` でループ停止と `moqt::Session::close` |
 | `Subscription` | `MoqSubscription` | `next` / `next_group` / `largest` / `done` / `set_forward` / `set_priority` / `request_new_group` / `end_before_group` / `close` |
 | `Group` | `MoqGroup` | 1本の subgroup stream |
 | `Fetch` | `MoqFetch` | 1つの `FETCH` 応答 |
 | `NamespaceWatch` | `MoqNamespaceWatch` | `next` と `close`（`UNSUBSCRIBE_NAMESPACE`） |
 | `TrackFollower` | なし | `follow_track` の戻り値。publisher が入れ替わる1本のトラック（視聴者の操作トラック等）を追い、`FollowEvent` を返す。ネイティブブリッジ専用 |
 | `Announcement` | `Announcement` | `close`（`PUBLISH_NAMESPACE_DONE`） |
-| `TrackWriter` | `TrackWriter` | `Origin` への `write`（`ExtensionHeaders` 対応）・`write_group`・`next_subscriber`・`demand_change`（`PublishTrackOptions::on_demand` のトラックで Forward State 1 の購読があるか）・`end`（`PUBLISH_DONE` で終了、再度の `publish_track` で購読可能に戻る） |
+| `TrackWriter` | `TrackWriter` | `OriginalPublisher` への `write`（`ExtensionHeaders` 対応）・`write_group`・`next_subscriber`・`demand_change`（`PublishTrackOptions::on_demand` のトラックで Forward State 1 の購読があるか）・`end`（`PUBLISH_DONE` で終了、再度の `publish_track` で購読可能に戻る） |
 | `EventHandler` | なし | `broadcast` 等のイベントフック（下記） |
 | `RequestError` | `RequestError` | `kind` (`RequestKind`)、`failure` (`RequestFailure`)、`code()`、`reason()` |
 | `PublishTrackError` | なし（`Error` 文字列） | `publish_track` の `anyhow::Error` 内包型。`OtherDelivery`: 異なる `datagram` 方式で再登録 |
@@ -110,7 +110,7 @@ session.close().await;
 - **再接続と GOAWAY**: `moqt::Session` に委譲し、`client` 層では追加しない。
 
 ### `broadcast` への振り分け
-`broadcast` は `moqt` に依存するため、`moqt::client` から直接参照できない。代わりに `client::EventHandler` trait（`async fn handle(&self, SessionEvent) -> Option<SessionEvent>`）を用意し、`Session::add_handler` で `Origin` より前に登録・`remove_handler(HandlerId)` で解除する。`broadcast::RelayConnection` がこれを実装し、`with_client_session` で接続する。
+`broadcast` は `moqt` に依存するため、`moqt::client` から直接参照できない。代わりに `client::EventHandler` trait（`async fn handle(&self, SessionEvent) -> Option<SessionEvent>`）を用意し、`Session::add_handler` で `OriginalPublisher` より前に登録・`remove_handler(HandlerId)` で解除する。`broadcast::RelayConnection` がこれを実装し、`with_client_session` で接続する。
 
 ### `moqt` 内に置く理由
 

@@ -19,10 +19,11 @@ pub(crate) mod upstream_publish_done;
 use crate::modules::{
     cascading::{
         inter_relay_connection_manager::InterRelayConnectionManager,
-        namespace_routes::NamespaceRoutes,
-        route_registry::{RelayInfo, RelayRouteRegistry},
+        namespace_routes::NamespaceRoutes, route_registry::RelayInfo,
     },
-    control_plane::control_message_forwarder::ControlMessageForwarder,
+    control_plane::{
+        control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
+    },
     data_plane::{
         cache::{cached_object::CacheStamp, store::TrackCacheStore},
         egress::{
@@ -43,13 +44,6 @@ use crate::modules::{
 };
 use tokio::sync::oneshot;
 use tracing::Span;
-
-#[derive(Clone, Copy)]
-pub(crate) struct CascadingRelayContext<'a> {
-    pub(crate) route_registry: &'a dyn RelayRouteRegistry,
-    pub(crate) namespace_routes: &'a NamespaceRoutes,
-    pub(crate) inter_relay_connection_manager: &'a InterRelayConnectionManager,
-}
 
 /// Records `upstream_relay_id` and `upstream_request_id` on the current
 /// span, which must declare both fields; the upstream relay records the same
@@ -111,20 +105,18 @@ pub(crate) async fn connect_relay(
 /// Removes a downstream subscription its subscriber was never told of, and
 /// releases the upstream subscriptions it leaves unneeded.
 pub(crate) async fn remove_downstream_subscription(
-    table: &InMemoryLocalPubSubDirectory,
-    forwarder: &ControlMessageForwarder,
-    namespace_routes: &NamespaceRoutes,
+    ctx: &RelayContext,
     subscriber_session_id: SessionId,
     request_id: u64,
 ) {
-    let Some(removed) = table.remove_downstream_subscription(subscriber_session_id, request_id)
+    let Some(removed) = ctx
+        .directory
+        .remove_downstream_subscription(subscriber_session_id, request_id)
     else {
         return;
     };
     release_upstream_subscriptions(
-        table,
-        forwarder,
-        namespace_routes,
+        ctx,
         &removed.track_key,
         &removed.released_upstream_subscriptions,
     )
@@ -132,21 +124,19 @@ pub(crate) async fn remove_downstream_subscription(
 }
 
 pub(crate) async fn release_upstream_subscriptions(
-    table: &InMemoryLocalPubSubDirectory,
-    forwarder: &ControlMessageForwarder,
-    namespace_routes: &NamespaceRoutes,
+    ctx: &RelayContext,
     track_key: &TrackKey,
     released: &[ReleasedUpstreamSubscription],
 ) {
     for released in released {
         release_upstream(
-            forwarder,
+            &ctx.forwarder,
             released.publisher_session_id,
             &released.subscription,
         )
         .await;
     }
-    withdraw_released_track_route(table, namespace_routes, track_key, released).await;
+    withdraw_released_track_route(&ctx.directory, &ctx.namespace_routes, track_key, released).await;
 }
 
 /// Withdraws the route of `track_key` when the directory released a PUBLISH
@@ -301,15 +291,9 @@ pub(crate) struct EgressRequest {
 /// when the subscriber session already left the repository; its cleanup may
 /// have run before the registration, so the registration is removed and its
 /// upstream subscriptions released here.
-pub(crate) async fn start_egress(
-    table: &InMemoryLocalPubSubDirectory,
-    forwarder: &ControlMessageForwarder,
-    namespace_routes: &NamespaceRoutes,
-    cache_store: &TrackCacheStore,
-    request: EgressRequest,
-) -> bool {
+pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
     let (publisher, subscriber_mailbox_sender) = {
-        let repository = forwarder.repository.lock().await;
+        let repository = ctx.forwarder.repository.lock().await;
         (
             repository.egress_publisher(request.subscriber_session_id),
             repository.mailbox(request.subscriber_session_id),
@@ -323,20 +307,14 @@ pub(crate) async fn start_egress(
             request_id = request.request_id,
             "subscriber session not found; egress not started"
         );
-        remove_downstream_subscription(
-            table,
-            forwarder,
-            namespace_routes,
-            request.subscriber_session_id,
-            request.request_id,
-        )
-        .await;
+        remove_downstream_subscription(ctx, request.subscriber_session_id, request.request_id)
+            .await;
         return false;
     };
     let _egress = EgressTask::run(EgressStart {
         subscriber_session_id: request.subscriber_session_id,
         request_id: request.request_id,
-        cache: cache_store.get_or_create(&request.track_key),
+        cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
         publisher,

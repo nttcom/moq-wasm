@@ -1,24 +1,13 @@
 use moqt::{RequestErrorCode, namespace::NamespaceInterest};
 
 use crate::modules::{
-    cascading::{
-        inter_relay_connection_manager::InterRelayConnectionManager,
-        namespace_routes::NamespaceRoutes, route_registry::RelayRouteRegistry,
-    },
     control_plane::{
-        control_message_forwarder::ControlMessageForwarder,
+        relay_context::RelayContext,
         sequences::{
-            CascadingRelayContext, IngestRequest,
-            downstream_publish::{
-                DownstreamPublish, downstream_publish_task::DownstreamPublishTask,
-            },
+            IngestRequest, downstream_publish::downstream_publish_task::DownstreamPublishTask,
         },
     },
-    data_plane::cache::store::TrackCacheStore,
-    directory::{
-        InMemoryLocalPubSubDirectory,
-        track::{Producer, ProducerOrigin, ProducerState},
-    },
+    directory::track::{Producer, ProducerOrigin, ProducerState},
     domain::{
         publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
@@ -31,17 +20,13 @@ use moqt::subscribe::FilterType;
 pub(crate) struct Publish;
 
 impl Publish {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cache_store: &TrackCacheStore,
-        downstream_publish: &DownstreamPublish,
-        cascading_relay_context: CascadingRelayContext<'_>,
         handler: Box<dyn PublishHandler>,
     ) {
+        let forwarder = &ctx.forwarder;
         let upstream_subscription = handler.subscription(0, FilterType::LargestObject);
         tracing::debug!(
             session_id = %session_id,
@@ -59,11 +44,9 @@ impl Publish {
 
         let forward = match self
             .register_upstream_subscription(
+                ctx,
                 session_id,
                 publisher_peer,
-                table,
-                forwarder,
-                cache_store,
                 handler.as_ref(),
                 &upstream_subscription,
             )
@@ -95,11 +78,9 @@ impl Publish {
         if is_origin_client
             && !self
                 .register_route(
+                    ctx,
                     session_id,
                     upstream_subscription.request_id(),
-                    table,
-                    cache_store,
-                    cascading_relay_context.namespace_routes,
                     &track_key,
                     handler.as_ref(),
                 )
@@ -108,14 +89,8 @@ impl Publish {
             return;
         }
 
-        self.notify_namespace_subscribers(
-            downstream_publish,
-            cascading_relay_context,
-            &track_key,
-            is_origin_client,
-            handler._forward(),
-        )
-        .await;
+        self.notify_namespace_subscribers(ctx, &track_key, is_origin_client, handler._forward())
+            .await;
 
         let subscribe_kept = forward.is_none();
         let forward = forward.unwrap_or(false);
@@ -154,17 +129,20 @@ impl Publish {
         skip_all,
         fields(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name)
     )]
-    #[allow(clippy::too_many_arguments)]
     async fn register_route(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         request_id: u64,
-        table: &InMemoryLocalPubSubDirectory,
-        cache_store: &TrackCacheStore,
-        namespace_routes: &NamespaceRoutes,
         track_key: &TrackKey,
         handler: &dyn PublishHandler,
     ) -> bool {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            namespace_routes,
+            ..
+        } = ctx;
         let Err(err) = namespace_routes.reconcile_track(track_key, table).await else {
             return true;
         };
@@ -204,23 +182,16 @@ impl Publish {
     )]
     async fn notify_namespace_subscribers(
         &self,
-        downstream_publish: &DownstreamPublish,
-        cascading_relay_context: CascadingRelayContext<'_>,
+        ctx: &RelayContext,
         track_key: &TrackKey,
         is_origin_client: bool,
         published_forward: bool,
     ) {
-        self.notify_local_namespace_subscribers(downstream_publish, track_key);
+        self.notify_local_namespace_subscribers(ctx, track_key);
 
         if is_origin_client {
-            self.notify_remote_subscribers(
-                downstream_publish,
-                track_key,
-                published_forward,
-                cascading_relay_context.route_registry,
-                cascading_relay_context.inter_relay_connection_manager,
-            )
-            .await;
+            self.notify_remote_subscribers(ctx, track_key, published_forward)
+                .await;
         }
     }
 
@@ -230,24 +201,19 @@ impl Publish {
         skip_all,
         fields(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name)
     )]
-    fn notify_local_namespace_subscribers(
-        &self,
-        downstream_publish: &DownstreamPublish,
-        track_key: &TrackKey,
-    ) {
-        let subscribers = downstream_publish
-            .table
+    fn notify_local_namespace_subscribers(&self, ctx: &RelayContext, track_key: &TrackKey) {
+        let subscribers = ctx
+            .directory
             .get_namespace_subscribers(&track_key.track_namespace, NamespaceInterest::Tracks);
         for (subscriber_session_id, subscription) in subscribers {
-            if !downstream_publish.table.offers_track(
-                subscriber_session_id,
-                &subscription,
-                track_key,
-            ) {
+            if !ctx
+                .directory
+                .offers_track(subscriber_session_id, &subscription, track_key)
+            {
                 continue;
             }
             let _publish_task = DownstreamPublishTask::run(
-                downstream_publish.clone(),
+                ctx.clone(),
                 subscriber_session_id,
                 track_key.clone(),
                 subscription.forward,
@@ -261,14 +227,11 @@ impl Publish {
         skip_all,
         fields(session_id = %session_id)
     )]
-    #[allow(clippy::too_many_arguments)]
     async fn register_upstream_subscription(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
         publisher_peer: SessionPeer,
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        cache_store: &TrackCacheStore,
         handler: &dyn PublishHandler,
         subscription: &UpstreamSubscription,
     ) -> anyhow::Result<Option<bool>> {
@@ -286,8 +249,8 @@ impl Publish {
         handler.accept_data_receiver().await;
 
         let Some(ingest) = super::start_ingest(
-            forwarder,
-            cache_store,
+            &ctx.forwarder,
+            &ctx.cache_store,
             IngestRequest {
                 subscriber_session_id: session_id,
                 publisher_session_id: session_id,
@@ -301,8 +264,8 @@ impl Publish {
         };
 
         Ok(super::register_published_subscription(
-            table,
-            forwarder,
+            &ctx.directory,
+            &ctx.forwarder,
             track_key,
             session_id,
             Producer::new(state, ingest),
@@ -318,13 +281,12 @@ impl Publish {
     )]
     async fn notify_remote_subscribers(
         &self,
-        downstream_publish: &DownstreamPublish,
+        ctx: &RelayContext,
         track_key: &TrackKey,
         published_forward: bool,
-        route_registry: &dyn RelayRouteRegistry,
-        inter_relay_connection_manager: &InterRelayConnectionManager,
     ) {
-        let routes = match route_registry
+        let routes = match ctx
+            .route_registry
             .find_namespace_subscribers(&track_key.track_namespace)
             .await
         {
@@ -337,7 +299,7 @@ impl Publish {
 
         for relay in routes {
             let Some(session_id) =
-                super::connect_relay(inter_relay_connection_manager, &relay).await
+                super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
             else {
                 continue;
             };
@@ -350,7 +312,7 @@ impl Publish {
             // A track published on demand stays on demand on the remote
             // relay, which asks for it only while a client there takes it.
             let _publish_task = DownstreamPublishTask::run(
-                downstream_publish.clone(),
+                ctx.clone(),
                 session_id,
                 track_key.clone(),
                 published_forward,
@@ -364,7 +326,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use moqt::{
-        publish::{GroupBoundary, Origin, OutgoingObject, PublishOption, Retention},
+        publish::{GroupBoundary, OriginalPublisher, OutgoingObject, PublishOption, Retention},
         subscribe::SubscribeOption,
     };
 
@@ -381,7 +343,7 @@ mod tests {
         // Arrange: the relay's SUBSCRIBE carries group 0 to the subscriber
         let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
         let publisher = Arc::new(connect_client(&relay).await);
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
             .await;

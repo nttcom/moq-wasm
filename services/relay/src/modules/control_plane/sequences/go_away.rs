@@ -1,16 +1,9 @@
-use std::sync::Arc;
-
 use crate::modules::{
     control_plane::{
-        control_message_forwarder::ControlMessageForwarder,
-        sequences::{
-            session_peer,
-            subscribe::pending_producer_task::{PendingProducerDeps, subscribe_publishers},
-        },
-        upstream_publisher_resolver::{UpstreamPublisher, UpstreamPublisherResolver},
+        relay_context::RelayContext,
+        sequences::{session_peer, subscribe::pending_producer_task::subscribe_publishers},
+        upstream_publisher_resolver::UpstreamPublisher,
     },
-    data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, session_peer::SessionPeer},
 };
 
@@ -23,15 +16,13 @@ impl GoAway {
     /// relays still active in the route registry); a publisher that already
     /// feeds the track is left alone. A client sending GOAWAY only announces
     /// that it leaves; nothing is resolved for it.
-    pub(crate) async fn handle(
-        &self,
-        session_id: SessionId,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        forwarder: &ControlMessageForwarder,
-        cache_store: &Arc<TrackCacheStore>,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
-    ) {
-        if session_peer(session_id, forwarder).await == SessionPeer::Client {
+    pub(crate) async fn handle(&self, ctx: &RelayContext, session_id: SessionId) {
+        let RelayContext {
+            directory: table,
+            upstream_publisher_resolver,
+            ..
+        } = ctx;
+        if session_peer(session_id, &ctx.forwarder).await == SessionPeer::Client {
             tracing::info!("client announced that it is leaving");
             return;
         }
@@ -40,12 +31,6 @@ impl GoAway {
             tracks = fed_tracks.len(),
             "upstream relay is going away; subscribing the other publishers of its tracks"
         );
-        let join_deps = PendingProducerDeps {
-            table: table.clone(),
-            forwarder: forwarder.clone(),
-            cache_store: cache_store.clone(),
-            resolver: upstream_publisher_resolver.clone(),
-        };
         for entry in fed_tracks {
             let track_key = &entry.track_key;
             let feeding = table
@@ -75,7 +60,7 @@ impl GoAway {
                 publishers = publishers.len(),
                 "subscribing other publishers"
             );
-            subscribe_publishers(&join_deps, &entry, session_id, publishers, None);
+            subscribe_publishers(ctx, &entry, session_id, publishers, None);
         }
     }
 }
@@ -87,13 +72,12 @@ mod tests {
     use super::GoAway;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        control_plane::control_message_forwarder::ControlMessageForwarder,
-        data_plane::cache::store::TrackCacheStore,
+        control_plane::relay_context::RelayContext,
         directory::{InMemoryLocalPubSubDirectory, track::ProducerOrigin},
         domain::{session_id::SessionId, session_peer::SessionPeer},
         session::session_repository::NewSession,
         test_support::{
-            directory_fixtures::{local_publisher_resolver, producer, track_key},
+            directory_fixtures::{producer, track_key},
             mock_session::{
                 RecordedControlMessages, detached_session_repository, mock_new_session,
                 recorded_session_answering_subscribe,
@@ -106,13 +90,7 @@ mod tests {
 
     /// `DEPARTING_RELAY` with the given peer feeding `ns/track`, and client
     /// `OTHER_PUBLISHER` publishing the namespace and answering SUBSCRIBE.
-    async fn context(
-        departing_peer: SessionPeer,
-    ) -> (
-        Arc<InMemoryLocalPubSubDirectory>,
-        ControlMessageForwarder,
-        RecordedControlMessages,
-    ) {
+    async fn context(departing_peer: SessionPeer) -> (RelayContext, RecordedControlMessages) {
         let mut repository = detached_session_repository();
         let (mut departing, _) = mock_new_session(DEPARTING_RELAY, VerifiedToken::full_access());
         departing.peer = departing_peer;
@@ -133,10 +111,11 @@ mod tests {
             producer(ProducerOrigin::Subscribe),
         );
         table.register_publish_namespace(OTHER_PUBLISHER, 0, "ns".to_string(), SessionPeer::Client);
-        let forwarder = ControlMessageForwarder {
-            repository: Arc::new(tokio::sync::Mutex::new(repository)),
+        let ctx = RelayContext {
+            directory: table,
+            ..RelayContext::for_test(Arc::new(tokio::sync::Mutex::new(repository)))
         };
-        (table, forwarder, recorded)
+        (ctx, recorded)
     }
 
     async fn wait_for_unsubscribe(recorded: &RecordedControlMessages) -> bool {
@@ -152,14 +131,10 @@ mod tests {
     #[tokio::test]
     async fn go_away_from_an_upstream_relay_subscribes_the_other_publishers_of_its_tracks() {
         // Arrange
-        let (table, forwarder, recorded) = context(SessionPeer::Relay).await;
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let resolver = Arc::new(local_publisher_resolver());
+        let (ctx, recorded) = context(SessionPeer::Relay).await;
 
         // Act
-        GoAway
-            .handle(DEPARTING_RELAY, &table, &forwarder, &cache_store, &resolver)
-            .await;
+        GoAway.handle(&ctx, DEPARTING_RELAY).await;
 
         // Assert: the other publisher was subscribed; nobody watches the track,
         // so the join released that subscription again
@@ -169,14 +144,10 @@ mod tests {
     #[tokio::test]
     async fn go_away_from_a_client_resolves_nothing() {
         // Arrange
-        let (table, forwarder, recorded) = context(SessionPeer::Client).await;
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let resolver = Arc::new(local_publisher_resolver());
+        let (ctx, recorded) = context(SessionPeer::Client).await;
 
         // Act
-        GoAway
-            .handle(DEPARTING_RELAY, &table, &forwarder, &cache_store, &resolver)
-            .await;
+        GoAway.handle(&ctx, DEPARTING_RELAY).await;
 
         // Assert
         assert!(!wait_for_unsubscribe(&recorded).await);

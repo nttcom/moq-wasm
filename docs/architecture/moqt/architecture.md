@@ -13,7 +13,7 @@ Core Media over QUIC Transport implementation (`draft-ietf-moq-transport-14`, pl
 ```mermaid
 flowchart TB
     Pub["Public re-exports (lib.rs, subscribe, publish, fetch, namespace, object, server, client, wire)"] --> Client["modules/client (Session, Routes, EventHandler)"]
-    Pub --> Domains["modules/moqt/domains (Endpoint, Session, Publisher, Subscriber, Origin)"]
+    Pub --> Domains["modules/moqt/domains (Endpoint, Session, Publisher, Subscriber, OriginalPublisher)"]
     Client --> Domains
     Domains --> Runtime["modules/moqt/runtime (ConnectionTasks, incoming dispatch)"]
     Domains --> Control["modules/moqt/control_plane (messages, handlers, TrackProperties, error codes)"]
@@ -111,7 +111,7 @@ All 5 tasks abort when `ConnectionTasks` drops (`ControlReceiver` and `PublishDo
 `StreamDataSenderFactory::next(priority)` opens through its `Connection`'s `StreamOpenQueue`. One transport `open_uni` is in flight per connection. The stream it yields goes to the waiter with the highest `StreamPriority::transport_priority`, earliest first among equals. quinn wakes every waiting open when the peer returns stream credit, and they race; the queue stops a track that queues many groups from taking that credit ahead of a higher-priority one. The in-flight open outlives the waiter that started it, so no opened stream is lost when that waiter is outranked or dropped. FETCH streams open directly.
 
 ### `TrackWriter` / `TrackReader`
-- **`TrackWriter`**: Wraps `StreamDataSenderFactory` (1 payload/object, 1 subgroup/group, `SubgroupId::None`, default priority 128). `start_group()` sends `EndOfGroup` + FIN; `start_group_at(id)` aligns switching sets and emits Prior Group ID Gap for the ids it skips. An Origin outlet's writer instead carries the gap its `Placement` got from the numbering (a `GroupBoundary::At` past the next id), so groups it passed in Forward State 0 or failed to open are never announced as nonexistent.
+- **`TrackWriter`**: Wraps `StreamDataSenderFactory` (1 payload/object, 1 subgroup/group, `SubgroupId::None`, default priority 128). `start_group()` sends `EndOfGroup` + FIN; `start_group_at(id)` aligns switching sets and emits Prior Group ID Gap for the ids it skips. An OriginalPublisher outlet's writer instead carries the gap its `Placement` got from the numbering (a `GroupBoundary::At` past the next id), so groups it passed in Forward State 0 or failed to open are never announced as nonexistent.
 - **`TrackReader`**: Wraps `DataReceiver`, reading subgroup streams concurrently into a 64-object bounded channel (applying QUIC backpressure; ordering guaranteed per subgroup only). Skips status objects other than End of Group, which `next_event` reports as `TrackEvent::EndOfGroup`; a per-stream reset ends only that stream and `next_event` reports it as `TrackEvent::Reset` with the decoded `DataStreamResetCode` (`next_object` skips both); only `MalformedTrackError` returns `Err`.
 
 **Late-join helpers**
@@ -119,7 +119,7 @@ All 5 tasks abort when `ConnectionTasks` drops (`ControlReceiver` and `PublishDo
 - `subscribe_group_start(ns, name, new_group_after)` (draft-18 §5.1.3.1): Joins via FETCH if non-dynamic or `Largest Object ID < new_group_after`; otherwise sends `request_new_group` and waits up to 1 s (`NEW_GROUP_WAIT`) before falling back to Joining FETCH.
 - `request_new_group(&sub, largest_group)`: Sends `REQUEST_UPDATE(NEW_GROUP_REQUEST)` on dynamic draft-18 tracks (`false` otherwise).
 
-### `Origin` (`domains/origin.rs`)
+### `OriginalPublisher` (`domains/original_publisher.rs`)
 Opt-in original-publisher state (`Arc<tokio::sync::Mutex<_>>`, not used by relays).
 
 **Track state & writes**
@@ -150,7 +150,7 @@ Language-independent client entry point (`modules/client/`, API mapping in [`sdk
 | `track_watch.rs` | `TrackWatch` (`watch_tracks`): single `SUBSCRIBE_NAMESPACE` streaming ordered namespaces + `PublishRequest`s (`accept_current_group`) |
 | `request_error.rs` | `RequestError` (`RequestKind`, `RequestFailure`, wire code), `FetchError` |
 
-**Event dispatch order**: custom `EventHandler`s (in `add_handler` order, e.g., `broadcast::RelayConnection`) → `Origin` (also notifies `TrackWriter::next_subscriber`) → `NamespaceWatchers` → `Routes::answer` (acks `SUBSCRIBE_NAMESPACE`, rejects unknown `SUBSCRIBE` with `TRACK_DOES_NOT_EXIST` and `PUBLISH` with `UNINTERESTED` under `moqt.client.*` root spans joining peer trace).
+**Event dispatch order**: custom `EventHandler`s (in `add_handler` order, e.g., `broadcast::RelayConnection`) → `OriginalPublisher` (also notifies `TrackWriter::next_subscriber`) → `NamespaceWatchers` → `Routes::answer` (acks `SUBSCRIBE_NAMESPACE`, rejects unknown `SUBSCRIBE` with `TRACK_DOES_NOT_EXIST` and `PUBLISH` with `UNINTERESTED` under `moqt.client.*` root spans joining peer trace).
 
 **Invariants**: `Send + Sync` natively (`MaybeSend`/`MaybeSync` on `wasm32`; `std::sync::Mutex` tables never held across `.await`); session end terminates all watches/`done`/`next_subscriber`/`demand_change`; `Subscription` locks into `next`/`next_event` or `next_group` on first call; a reset subgroup stream surfaces as `SubscriptionEvent::Reset` or `GroupReadError::Reset` with its `DataStreamResetCode`; GOAWAY/reconnect stay in `moqt::Session`.
 

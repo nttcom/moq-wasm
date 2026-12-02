@@ -12,9 +12,8 @@ use moqt::fetch::{
 
 use crate::modules::{
     control_plane::{
-        control_message_forwarder::ControlMessageForwarder,
+        control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
         sequences::malformed_track::refused_as_malformed,
-        upstream_publisher_resolver::UpstreamPublisherResolver,
     },
     data_plane::{
         cache::{
@@ -123,16 +122,18 @@ impl From<JoiningFetchRefusal> for FetchError {
 }
 
 impl Fetch {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn handle(
         &self,
+        ctx: &RelayContext,
         session_id: SessionId,
-        table: &Arc<InMemoryLocalPubSubDirectory>,
-        cache_store: &Arc<TrackCacheStore>,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &Arc<UpstreamPublisherResolver>,
         handler: Box<dyn FetchHandler>,
     ) {
+        let RelayContext {
+            directory: table,
+            cache_store,
+            forwarder,
+            ..
+        } = ctx;
         let request_id = handler.request_id();
         let fill_budget = FillBudget::new(handler.fill_timeout(), self.fill_timeout);
 
@@ -220,10 +221,7 @@ impl Fetch {
                     session_id,
                     handler,
                     target,
-                    table: table.clone(),
-                    forwarder: forwarder.clone(),
-                    upstream_publisher_resolver: upstream_publisher_resolver.clone(),
-                    cache_store: cache_store.clone(),
+                    ctx: ctx.clone(),
                     fill_budget,
                 });
             }
@@ -235,13 +233,17 @@ impl Fetch {
     /// known to be alive, so they are tried first, newest first, and only when
     /// all of them fail are the other publishers of the track looked up.
     async fn create_upstream_fetch(
-        table: &InMemoryLocalPubSubDirectory,
-        forwarder: &ControlMessageForwarder,
-        upstream_publisher_resolver: &UpstreamPublisherResolver,
+        ctx: &RelayContext,
         requester: SessionPeer,
         handler: &dyn FetchHandler,
         target: &FetchTarget,
     ) -> Result<PreparedUpstreamFetch, NoUpstreamFetch> {
+        let RelayContext {
+            directory: table,
+            forwarder,
+            upstream_publisher_resolver,
+            ..
+        } = ctx;
         let mut tried = Vec::new();
         let mut last_error = None;
         for publisher_session_id in Self::subscribed_publishers(table, requester, target) {
@@ -589,9 +591,8 @@ mod tests {
         domain::session_peer::SessionPeer,
         test_support::{
             directory_fixtures::{
-                PUBLISHER_SESSION, active_upstream, local_publisher_resolver, producer,
-                producer_with, register_downstream, table_with_upstream, track_key,
-                upstream_carrying,
+                PUBLISHER_SESSION, active_upstream, producer, producer_with, register_downstream,
+                table_with_upstream, track_key, upstream_carrying,
             },
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
@@ -725,9 +726,10 @@ mod tests {
 
         // Act
         let prepared = Fetch::create_upstream_fetch(
-            &table,
-            &ControlMessageForwarder { repository },
-            &local_publisher_resolver(),
+            &RelayContext {
+                directory: Arc::new(table),
+                ..RelayContext::for_test(repository)
+            },
             SessionPeer::Client,
             &MockFetchHandler::default(),
             &target,
@@ -784,9 +786,10 @@ mod tests {
 
         // Act
         let prepared = Fetch::create_upstream_fetch(
-            &table,
-            &ControlMessageForwarder { repository },
-            &local_publisher_resolver(),
+            &RelayContext {
+                directory: Arc::new(table),
+                ..RelayContext::for_test(repository)
+            },
             SessionPeer::Client,
             &MockFetchHandler::default(),
             &target,
@@ -848,11 +851,12 @@ mod tests {
         let oks = handler.oks.clone();
         FETCH
             .handle(
+                &RelayContext {
+                    directory: table,
+                    cache_store,
+                    ..RelayContext::for_test(repository)
+                },
                 SUBSCRIBER,
-                &table,
-                &cache_store,
-                &ControlMessageForwarder { repository },
-                &Arc::new(local_publisher_resolver()),
                 Box::new(handler),
             )
             .await;
@@ -1307,11 +1311,12 @@ mod tests {
             MockFetchHandler::fetching(standalone_fetch_params(location(1, 2), location(1, 4)));
         FETCH
             .handle(
+                &RelayContext {
+                    directory: Arc::new(table),
+                    cache_store,
+                    ..RelayContext::for_test(repository)
+                },
                 2,
-                &Arc::new(table),
-                &cache_store,
-                &ControlMessageForwarder { repository },
-                &Arc::new(local_publisher_resolver()),
                 Box::new(handler.clone()),
             )
             .await;
@@ -1526,7 +1531,7 @@ mod tests {
         // Arrange: a publisher serves one object through the relay
         let (relay, publisher) =
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
-        let origin = moqt::publish::Origin::default();
+        let origin = moqt::publish::OriginalPublisher::default();
         origin
             .ensure_track("APP/ns", "track", 0, moqt::publish::Retention::NewestOnly)
             .await;

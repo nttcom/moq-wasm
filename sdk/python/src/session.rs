@@ -331,7 +331,7 @@ impl Session {
         let session = self.session.clone();
         self.scope.future_into_py(py, async move {
             session
-                .origin()
+                .original_publisher()
                 .end_track(&namespace.join("/"), &name)
                 .await?;
             Ok(())

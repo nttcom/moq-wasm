@@ -3,7 +3,10 @@ use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use super::DownstreamPublish;
-use crate::modules::domain::{session_id::SessionId, track_key::TrackKey};
+use crate::modules::{
+    control_plane::relay_context::RelayContext,
+    domain::{session_id::SessionId, track_key::TrackKey},
+};
 
 /// Off the session worker so a namespace subscriber that answers PUBLISH late or never does not
 /// stall the session.
@@ -13,15 +16,15 @@ pub(crate) struct DownstreamPublishTask {
 
 impl DownstreamPublishTask {
     pub(crate) fn run(
-        downstream_publish: DownstreamPublish,
+        ctx: RelayContext,
         subscriber_session_id: SessionId,
         track_key: TrackKey,
         forward: bool,
     ) -> Self {
         let join_handle = tokio::spawn(
             async move {
-                match downstream_publish
-                    .send(subscriber_session_id, &track_key, forward)
+                match DownstreamPublish
+                    .send(&ctx, subscriber_session_id, &track_key, forward)
                     .await
                 {
                     // moqt logs the PUBLISH_OK or PUBLISH_ERROR at INFO.

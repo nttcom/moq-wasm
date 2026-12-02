@@ -15,7 +15,7 @@ use moqt::{
     SessionEvent, TokenKeeper, TransportStats,
     client::{self, EventHandler},
     executor::{self, AbortOnDrop, JoinHandle},
-    publish::{Origin, OutgoingObject, Retention, TrackDemand, WriteOutcome},
+    publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
     subscribe::SubscribeHandler,
 };
 use msf::{CATALOG_TRACK_NAME, Track};
@@ -136,7 +136,7 @@ impl RelayState {
 pub(crate) struct ConnectedRelay {
     owned: Option<OwnedSession>,
     session: Arc<Session>,
-    origin: Origin,
+    origin: OriginalPublisher,
     state: Arc<Mutex<RelayState>>,
     /// Held from checking `announced_namespaces` until the answer, so
     /// concurrent announces share one PUBLISH_NAMESPACE.
@@ -163,7 +163,7 @@ impl EventHandler for RelayConnection {
 
 #[derive(Clone)]
 struct RelayEvents {
-    origin: Origin,
+    origin: OriginalPublisher,
     state: Arc<Mutex<RelayState>>,
     ledger: StreamLedger,
 }
@@ -184,7 +184,7 @@ impl RelayConnection {
     /// each to `handle` first. The broadcasts write into `origin`, which the
     /// owner may share with tracks of its own. `close` leaves the session open.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn with_session(session: Arc<Session>, origin: Origin) -> Self {
+    pub fn with_session(session: Arc<Session>, origin: OriginalPublisher) -> Self {
         let ledger = StreamLedger::default();
         let relay = ConnectedRelay::new(false, session, origin, ledger.clone());
         Self {
@@ -194,11 +194,14 @@ impl RelayConnection {
         }
     }
 
-    /// `with_session` on `session`'s connection and `Origin`. Add it to
+    /// `with_session` on `session`'s connection and `OriginalPublisher`. Add it to
     /// `session` with `add_handler` before a broadcast on it announces, so it
-    /// takes the broadcasts' requests before the `Origin` does.
+    /// takes the broadcasts' requests before the `OriginalPublisher` does.
     pub fn with_client_session(session: &client::Session) -> Self {
-        Self::with_session(session.moqt_session().clone(), session.origin().clone())
+        Self::with_session(
+            session.moqt_session().clone(),
+            session.original_publisher().clone(),
+        )
     }
 
     /// Answers SUBSCRIBE, UNSUBSCRIBE, FETCH, FETCH_CANCEL and TRACK_STATUS
@@ -239,7 +242,7 @@ impl RelayConnection {
         Some(connected.session.transport_stats())
     }
 
-    /// Runs `Origin::withdraw_publish` for each of `track_names`; never
+    /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`; never
     /// connects.
     pub(crate) async fn withdraw_publishes(&self, namespace: &[String], track_names: &[String]) {
         let Some(relay) = self.connected.lock().await.clone() else {
@@ -298,7 +301,7 @@ impl ConnectedRelay {
         };
         Ok(Self {
             _token_keeper: token_keeper,
-            ..Self::new(true, session, Origin::default(), ledger)
+            ..Self::new(true, session, OriginalPublisher::default(), ledger)
         })
     }
 
@@ -306,7 +309,7 @@ impl ConnectedRelay {
     fn new(
         owns_session: bool,
         session: Arc<Session>,
-        origin: Origin,
+        origin: OriginalPublisher,
         ledger: StreamLedger,
     ) -> Self {
         let state = Arc::new(Mutex::new(RelayState::default()));
@@ -512,7 +515,7 @@ impl ConnectedRelay {
     /// track no broadcast here has published and for one that ends before
     /// `accept_subscribe` serves it.
     async fn serve_subscribe(
-        origin: &Origin,
+        origin: &OriginalPublisher,
         state: &Mutex<RelayState>,
         handler: SubscribeHandler,
     ) -> Option<SubscribeHandler> {
@@ -718,7 +721,7 @@ fn catalog_track_names(
 /// The catalog is kept for as long as the publisher runs, because a viewer
 /// that joins a subscription the relay already holds can only obtain it by
 /// FETCH, however long ago it was published.
-async fn ensure_origin_track(origin: &Origin, key: &TrackKey) {
+async fn ensure_origin_track(origin: &OriginalPublisher, key: &TrackKey) {
     let retention = if key.1 == CATALOG_TRACK_NAME {
         Retention::NewestOnly
     } else {
@@ -1219,7 +1222,8 @@ mod tests {
         })
         .unwrap();
         let session = Arc::new(endpoint.connect(&relay.url).await.unwrap().await.unwrap());
-        let connection = RelayConnection::with_session(session.clone(), Origin::default());
+        let connection =
+            RelayConnection::with_session(session.clone(), OriginalPublisher::default());
         let (returned_sender, returned) = mpsc::unbounded_channel();
         let owner_loop = tokio::spawn({
             let session = session.clone();
@@ -1367,7 +1371,7 @@ mod tests {
         let prompt_subscribed = relay_subscribe(&relay_session, "live/cam", "prompt").await;
 
         // Assert: only the connection raises the broadcast's subscriber signal;
-        // the session's own track is answered by the Origin
+        // the session's own track is answered by the OriginalPublisher
         assert!(catalog_subscribed);
         assert!(
             tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber())

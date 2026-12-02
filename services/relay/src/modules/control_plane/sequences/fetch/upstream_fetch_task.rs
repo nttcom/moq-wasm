@@ -1,20 +1,13 @@
-use std::sync::Arc;
-
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use super::{Fetch, FetchTarget, NoUpstreamFetch};
 use crate::modules::{
-    control_plane::{
-        control_message_forwarder::ControlMessageForwarder, sequences::session_peer,
-        upstream_publisher_resolver::UpstreamPublisherResolver,
-    },
+    control_plane::{relay_context::RelayContext, sequences::session_peer},
     data_plane::{
-        cache::store::TrackCacheStore,
         egress::fetch_delivery::{EgressFetchRequest, FetchWait},
         ingress::fetch_ingest::{FetchIngest, FetchIngestStart, FillBudget},
     },
-    directory::InMemoryLocalPubSubDirectory,
     domain::session_id::SessionId,
     session::{handler::fetch::FetchHandler, session_event::SessionEvent},
 };
@@ -23,10 +16,7 @@ pub(super) struct UpstreamFetchStart {
     pub(super) session_id: SessionId,
     pub(super) handler: Box<dyn FetchHandler>,
     pub(super) target: FetchTarget,
-    pub(super) table: Arc<InMemoryLocalPubSubDirectory>,
-    pub(super) forwarder: ControlMessageForwarder,
-    pub(super) upstream_publisher_resolver: Arc<UpstreamPublisherResolver>,
-    pub(super) cache_store: Arc<TrackCacheStore>,
+    pub(super) ctx: RelayContext,
     pub(super) fill_budget: FillBudget,
 }
 
@@ -44,11 +34,9 @@ impl UpstreamFetchTask {
     }
 
     async fn forward(start: UpstreamFetchStart) {
-        let requester = session_peer(start.session_id, &start.forwarder).await;
+        let requester = session_peer(start.session_id, &start.ctx.forwarder).await;
         let prepared = match Fetch::create_upstream_fetch(
-            &start.table,
-            &start.forwarder,
-            &start.upstream_publisher_resolver,
+            &start.ctx,
             requester,
             start.handler.as_ref(),
             &start.target,
@@ -66,10 +54,12 @@ impl UpstreamFetchTask {
                 // draft-18 §2.4.2: the latch ends every downstream
                 // subscription and FETCH of the track with MALFORMED_TRACK.
                 start
+                    .ctx
                     .cache_store
                     .get_or_create(&start.target.track_key)
                     .mark_malformed();
                 let publisher_mailbox_sender = start
+                    .ctx
                     .forwarder
                     .repository
                     .lock()
@@ -95,7 +85,7 @@ impl UpstreamFetchTask {
         {
             tracing::error!(error = ?e, "Failed to send FETCH_OK to downstream");
             FetchIngest::cancel_upstream_fetch(
-                start.forwarder.repository,
+                start.ctx.forwarder.repository,
                 prepared.upstream_publisher_session_id,
                 &prepared.handle,
             )
@@ -106,14 +96,14 @@ impl UpstreamFetchTask {
         let egress_start = EgressFetchRequest {
             subscriber_session_id: start.session_id,
             request_id: start.handler.request_id(),
-            cache: start.cache_store.get_or_create(&start.target.track_key),
+            cache: start.ctx.cache_store.get_or_create(&start.target.track_key),
             start_location: start.target.start_location,
             end_location: prepared.handle.end_location,
             group_order: start.handler.group_order(),
             wait: FetchWait::Unlimited,
         };
         let _fetch_ingest = FetchIngest::run(
-            start.forwarder.repository.clone(),
+            start.ctx.forwarder.repository.clone(),
             FetchIngestStart {
                 track_key: start.target.track_key,
                 upstream_publisher_session_id: prepared.upstream_publisher_session_id,
@@ -127,7 +117,7 @@ impl UpstreamFetchTask {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use moqt::RequestErrorCode;
 
@@ -136,6 +126,8 @@ mod tests {
         config::DEFAULT_FETCH_FILL_TIMEOUT,
         modules::{
             auth::verified_token::VerifiedToken,
+            data_plane::cache::store::TrackCacheStore,
+            directory::InMemoryLocalPubSubDirectory,
             domain::{session_peer::SessionPeer, track_key::TrackKey},
             session::session_repository::SessionRepository,
             test_support::{
@@ -168,10 +160,12 @@ mod tests {
                 start_location: location(0, 0),
                 end_location: location(1, 0),
             },
-            table,
-            forwarder: ControlMessageForwarder { repository },
-            upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
-            cache_store,
+            ctx: RelayContext {
+                directory: table,
+                cache_store,
+                upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
+                ..RelayContext::for_test(repository)
+            },
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
         });
         tokio::time::timeout(Duration::from_secs(1), task._join_handle)

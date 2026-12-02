@@ -7,7 +7,7 @@ use mediapack::{
 };
 use moqt::{
     Endpoint, NATIVE, SessionEvent, TrackObject,
-    publish::Origin,
+    publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
 use tokio::sync::mpsc;
@@ -378,7 +378,7 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
 /// session that connects to `url`, as a relay would.
 pub(crate) struct FakePublisher {
     pub(crate) url: String,
-    pub(crate) origin: Origin,
+    pub(crate) origin: OriginalPublisher,
     /// The track name of each SUBSCRIBE, sent once `origin` serves it.
     pub(crate) served: mpsc::UnboundedReceiver<String>,
 }
@@ -439,7 +439,7 @@ impl FakePublisher {
         })
         .unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
         let serving = origin.clone();
         tokio::spawn(async move {

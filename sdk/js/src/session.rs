@@ -410,7 +410,7 @@ impl Session {
 }
 
 impl Session {
-    /// Answers the session's events before its `Origin` does; the handler is
+    /// Answers the session's events before its `OriginalPublisher` does; the handler is
     /// never removed, so it lives as long as the session.
     // The browser's RelayConnection is !Send, but wasm32 runs on one thread.
     #[allow(clippy::arc_with_non_send_sync)]

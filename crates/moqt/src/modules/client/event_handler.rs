@@ -5,7 +5,7 @@ use crate::{
     modules::executor::{MaybeSend, MaybeSync},
 };
 
-/// Takes some of the peer's requests before the session's `Origin` does, as
+/// Takes some of the peer's requests before the session's `OriginalPublisher` does, as
 /// a media broadcast answers the tracks it publishes.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]

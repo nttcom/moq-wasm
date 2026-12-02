@@ -5,7 +5,7 @@ Accepted (2026-11-19)
 
 ## What
 Dev-dependency of `broadcast` (`default-features = false`, `std` only). Tests `GroupAlignment` across arbitrary interleavings of source video, rendition video, and audio (including repeated timestamps):
-- Every track's group IDs strictly increase (always accepted by `Origin`).
+- Every track's group IDs strictly increase (always accepted by `OriginalPublisher`).
 - All tracks use only source-assigned group IDs, and rendition keyframes matching a remembered source keyframe reuse its ID.
 - Each CMAF fragment starts the exact group its LOC sibling started (draft-ietf-moq-cmsf-01 §3.2).
 
