@@ -782,7 +782,6 @@ impl Harness {
     /// One step of a `PendingProducerTask`.
     fn answer_upstream(&mut self, index: usize, accepted: bool) {
         let upstream = &mut self.upstream_subscribes[index];
-        let track_key = track_key(upstream.track);
         let publisher_session_id = upstream.publisher_session_id;
         if !upstream.claimed {
             if self
@@ -799,16 +798,11 @@ impl Harness {
         let upstream = self.upstream_subscribes.remove(index);
         // A removed session answers no SUBSCRIBE.
         let failure = if accepted && self.peer_of(publisher_session_id).is_some() {
-            if self
-                .directory
-                .published_upstream_subscription(&track_key, publisher_session_id)
-                .is_none()
-                && self.directory.track_takes_publisher(
-                    &upstream.entry,
-                    publisher_session_id,
-                    upstream.publisher_peer,
-                )
-            {
+            if self.directory.track_takes_publisher(
+                &upstream.entry,
+                publisher_session_id,
+                upstream.publisher_peer,
+            ) {
                 let request_id = self.request_id();
                 let producer = producer_with(ProducerState {
                     subscription: upstream_subscription(request_id),

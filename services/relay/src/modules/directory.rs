@@ -15,7 +15,7 @@ use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
         Consumer, CreationFailure, CreationState, DownstreamSubscription, NamespaceSubscription,
-        PendingProducersOutcome, PrefixMatch, Producer, ProducerOrigin, ProducerState,
+        PendingProducersOutcome, PrefixMatch, Producer, ProducerOrigin,
         ReleasedUpstreamSubscription, RemovedDownstreamSubscription, RemovedSessionSubscriptions,
         Track, TrackState,
     },
@@ -1358,19 +1358,6 @@ impl InMemoryLocalPubSubDirectory {
             .take_upstream_forward_update(publisher_session_id)
     }
 
-    pub(crate) fn published_upstream_subscription(
-        &self,
-        track_key: &TrackKey,
-        publisher_session_id: SessionId,
-    ) -> Option<ProducerState> {
-        self.upstream_tracks
-            .get(track_key)?
-            .producers
-            .get(&publisher_session_id)
-            .filter(|producer| producer.state.origin == ProducerOrigin::Publish)
-            .map(|producer| producer.state.clone())
-    }
-
     /// Whether `add_upstream_subscription_to_track` would take a producer
     /// from this publisher now.
     pub(crate) fn track_takes_publisher(
@@ -1692,6 +1679,7 @@ mod tests {
 
     use super::*;
     use crate::modules::data_plane::ingress::ingest_task::IngestTask;
+    use crate::modules::directory::track::ProducerState;
     use crate::modules::session::session_event::SessionEvent;
     use crate::modules::test_support::directory_fixtures::{
         PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, producer, producer_with,
@@ -3611,28 +3599,6 @@ mod tests {
 
         // Assert
         assert!(after_end);
-    }
-
-    #[tokio::test]
-    async fn published_upstream_subscription_ignores_a_subscribe_initiated_producer() {
-        // Arrange
-        let (table, published_track_key) = table_with_upstream(ProducerOrigin::Publish);
-        let subscribed_track_key = TrackKey::new("ns", "subscribed");
-        table.register_upstream_subscription(
-            subscribed_track_key.clone(),
-            PUBLISHER_SESSION,
-            producer(ProducerOrigin::Subscribe),
-        );
-
-        // Act
-        let published =
-            table.published_upstream_subscription(&published_track_key, PUBLISHER_SESSION);
-        let subscribed =
-            table.published_upstream_subscription(&subscribed_track_key, PUBLISHER_SESSION);
-
-        // Assert
-        assert!(published.is_some_and(|state| state.origin == ProducerOrigin::Publish));
-        assert!(subscribed.is_none());
     }
 
     #[tokio::test]

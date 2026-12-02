@@ -264,22 +264,6 @@ impl PendingProducerTask {
                 .new_group_request_subscribe_answered(entry, largest_group);
         }
 
-        // The publisher sent PUBLISH for the track while the SUBSCRIBE was
-        // pending: unsubscribing that PUBLISH would fail the publisher's writes.
-        if deps
-            .table
-            .published_upstream_subscription(track_key, publisher_session_id)
-            .is_some()
-        {
-            unsubscribe(
-                &deps.forwarder,
-                publisher_session_id,
-                &subscription,
-                "the SUBSCRIBE a PUBLISH overtook",
-            )
-            .await;
-            return Outcome::Ended(None);
-        }
         let upstream_request_id = subscription.request_id();
         let join = if deps
             .table
