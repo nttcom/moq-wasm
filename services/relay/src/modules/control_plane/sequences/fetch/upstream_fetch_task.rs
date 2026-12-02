@@ -130,16 +130,48 @@ mod tests {
         modules::{
             auth::verified_token::VerifiedToken,
             domain::{session_peer::SessionPeer, track_key::TrackKey},
+            session::session_repository::SessionRepository,
             test_support::{
                 directory_fixtures::local_publisher_resolver,
                 mock_session::{
                     FetchAnswer, MockFetchHandler, mock_session_answering_fetch,
+                    recorded_session_answering_fetch, session_repository_with_sessions,
                     session_repository_with_sessions_and_mailboxes,
                 },
                 relay_harness::fixtures::location,
             },
         },
     };
+
+    /// Runs to its end the upstream FETCH of `ns/track` from {0,0} to {1,0}
+    /// that session 2 asked for with `handler`.
+    async fn forward_fetch(
+        table: Arc<InMemoryLocalPubSubDirectory>,
+        repository: Arc<tokio::sync::Mutex<SessionRepository>>,
+        handler: MockFetchHandler,
+        cache_store: Arc<TrackCacheStore>,
+    ) {
+        let task = UpstreamFetchTask::run(UpstreamFetchStart {
+            session_id: 2,
+            handler: Box::new(handler),
+            target: FetchTarget {
+                track_key: TrackKey::new("ns", "track"),
+                track_namespace: "ns".to_string(),
+                track_name: "track".to_string(),
+                start_location: location(0, 0),
+                end_location: location(1, 0),
+            },
+            table,
+            forwarder: ControlMessageForwarder { repository },
+            upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
+            cache_store,
+            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
+        });
+        tokio::time::timeout(Duration::from_secs(1), task._join_handle)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn an_upstream_fetch_refused_as_malformed_latches_the_track_and_answers_malformed_track()
@@ -178,26 +210,7 @@ mod tests {
         let cache_store = Arc::new(TrackCacheStore::new());
 
         // Act
-        let task = UpstreamFetchTask::run(UpstreamFetchStart {
-            session_id: 2,
-            handler: Box::new(handler),
-            target: FetchTarget {
-                track_key: track_key.clone(),
-                track_namespace: "ns".to_string(),
-                track_name: "track".to_string(),
-                start_location: location(0, 0),
-                end_location: location(1, 0),
-            },
-            table,
-            forwarder: ControlMessageForwarder { repository },
-            upstream_publisher_resolver: Arc::new(local_publisher_resolver()),
-            cache_store: cache_store.clone(),
-            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
-        });
-        tokio::time::timeout(Duration::from_secs(1), task._join_handle)
-            .await
-            .unwrap()
-            .unwrap();
+        forward_fetch(table, repository, handler, cache_store.clone()).await;
 
         // Assert: draft-18 §2.4.2, §12.7; the detection ends the track's
         // upstream subscriptions
@@ -217,5 +230,32 @@ mod tests {
             event,
             SessionEvent::MalformedTrackDetected(reported) if reported == track_key
         ));
+    }
+
+    #[tokio::test]
+    async fn an_upstream_fetch_is_cancelled_when_its_fetch_ok_cannot_be_sent_downstream() {
+        // Arrange: the fetcher's draft cannot carry the track's properties
+        const PUBLISHER: SessionId = 5;
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_publish_namespace(PUBLISHER, 0, "ns".to_string(), SessionPeer::Client);
+        let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
+        let repository = session_repository_with_sessions(
+            vec![(PUBLISHER, publisher)],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let handler = MockFetchHandler {
+            understands_track_properties: false,
+            ..MockFetchHandler::default()
+        };
+
+        // Act
+        forward_fetch(table, repository, handler, Arc::new(TrackCacheStore::new())).await;
+
+        // Assert: draft-14 §9.19; the publisher stops sending a response nobody reads
+        assert_eq!(
+            *upstream.fetch_cancelled_request_ids.lock().unwrap(),
+            vec![0]
+        );
     }
 }
