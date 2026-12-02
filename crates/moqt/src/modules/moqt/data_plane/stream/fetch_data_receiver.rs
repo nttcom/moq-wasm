@@ -15,7 +15,7 @@ use crate::{
             connection::generation_of, fetch_handle::FetchRemainder,
             session_context::SessionContext,
         },
-        version::{FetchReader, draft18::sent_requests::FetchRequestEnd},
+        version::{FetchReader, Version, draft18::sent_requests::FetchRequestEnd},
     },
     object::{GroupOrder, Location},
 };
@@ -146,6 +146,10 @@ impl FetchDataReceiver {
         self.reader.set_group_order(group_order);
     }
 
+    pub(crate) fn version(&self) -> Version {
+        self.reader.version()
+    }
+
     /// Stops the stream with STOP_SENDING (CANCELLED) instead of leaving it
     /// to `Drop`, which does not stop a browser transport's stream.
     pub(crate) fn stop(&mut self) {
@@ -170,7 +174,8 @@ impl FetchDataReceiver {
 
     /// The next object or range of the response. An object that repeats one
     /// the session received before with other properties fails with a
-    /// `MalformedTrackError` and is not returned.
+    /// `MalformedTrackError` and is not returned; a stream that cannot be
+    /// read on, a reset one included, fails with its `StreamReceiveError`.
     pub async fn receive(&mut self) -> anyhow::Result<Fetch> {
         loop {
             let error = match self.reader.next().await {
@@ -223,7 +228,7 @@ impl FetchDataReceiver {
                 }
             }
             self.ledger = None;
-            anyhow::bail!("Failed to receive data from fetch stream: {error}")
+            return Err(error.into());
         }
     }
 
@@ -304,7 +309,6 @@ mod tests {
         // Arrange
         let mut stream = fetched_stream("fetch-object-reset").await;
         let expected = object_with_extensions();
-        let reset_error = StreamReceiveError::Closed(ReadError::Reset(0)).to_string();
         within(stream.sender.send_object(&expected)).await.unwrap();
         let Fetch::Object(_) = within(stream.receiver.receive()).await.unwrap() else {
             panic!("expected an object before RESET");
@@ -320,9 +324,14 @@ mod tests {
         .unwrap();
         let result = within(stream.receiver.receive()).await;
 
-        // Assert
+        // Assert: the reset stays typed so `client::Fetch` can name its code
         assert!(
-            matches!(&result, Err(error) if error.to_string().contains(&reset_error)),
+            matches!(
+                result
+                    .as_ref()
+                    .map_err(|error| error.downcast_ref::<StreamReceiveError>()),
+                Err(Some(StreamReceiveError::Closed(ReadError::Reset(0))))
+            ),
             "{result:?}"
         );
     }

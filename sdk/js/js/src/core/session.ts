@@ -53,7 +53,7 @@ export type SubscriptionEvent =
   | { readonly kind: 'object'; readonly object: ReceivedObject }
   | { readonly kind: 'reset'; readonly groupId: bigint; readonly code: StreamResetCode }
 
-/// Thrown by a `MoqGroup` whose stream the publisher reset.
+/// Thrown by a `MoqGroup` or `MoqFetch` whose stream the publisher reset.
 export class StreamResetError extends Error {
   constructor(
     readonly code: StreamResetCode,
@@ -490,15 +490,15 @@ export class MoqGroup implements AsyncIterable<ReceivedObject> {
     try {
       yield* objects(() => this.inner.next())
     } catch (error) {
-      const code = (error as { streamResetCode?: StreamResetCode } | undefined)?.streamResetCode
-      throw code ? new StreamResetError(code, (error as Error).message) : error
+      throw streamResetError(error)
     } finally {
       this.inner.free()
     }
   }
 }
 
-/// The objects of one FETCH response; throws when the publisher resets it.
+/// The objects of one FETCH response; throws a `StreamResetError` when the
+/// publisher reset its stream.
 export class MoqFetch implements AsyncIterable<ReceivedObject> {
   /** @internal */
   constructor(private readonly inner: WasmStream) {}
@@ -506,10 +506,17 @@ export class MoqFetch implements AsyncIterable<ReceivedObject> {
   async *[Symbol.asyncIterator](): AsyncIterator<ReceivedObject> {
     try {
       yield* objects(() => this.inner.next())
+    } catch (error) {
+      throw streamResetError(error)
     } finally {
       this.inner.free()
     }
   }
+}
+
+function streamResetError(error: unknown): unknown {
+  const code = (error as { streamResetCode?: StreamResetCode } | undefined)?.streamResetCode
+  return code ? new StreamResetError(code, (error as Error).message) : error
 }
 
 async function* objects(next: () => Promise<WasmObject | undefined>): AsyncGenerator<ReceivedObject> {

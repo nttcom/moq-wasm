@@ -31,7 +31,7 @@ impl Fetch {
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let fetch = self.fetch.clone();
         self.scope.future_into_py(py, async move {
-            match fetch.next().await? {
+            match fetch.next().await.map_err(anyhow::Error::from)? {
                 Some(object) => Ok(Object::from(object)),
                 None => Err(PyStopAsyncIteration::new_err("the response ended")),
             }

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { setSdkLogSink } from './log'
 import { RequestError } from './requestError'
-import { MoqNamespaceWatch, MoqSession, MoqSubscription, StreamResetError } from './session'
+import { MoqFetch, MoqNamespaceWatch, MoqSession, MoqSubscription, StreamResetError } from './session'
 
 type Freed = { freed: number }
 
@@ -337,4 +337,37 @@ test('a group the publisher reset throws a StreamResetError with the code', asyn
   // Assert
   expect(error).toBeInstanceOf(StreamResetError)
   expect((error as StreamResetError).code).toBe('CANCELLED')
+})
+
+test('a fetch the publisher reset throws a StreamResetError with the code after its objects', async () => {
+  // Arrange
+  const freed = { freed: 0 }
+  const rejection = Object.assign(new Error('fetch stream reset with INTERNAL_ERROR'), {
+    streamResetCode: 'INTERNAL_ERROR'
+  })
+  const objects = [wasmObject(0n, [1], freed)]
+  const stream = {
+    next: async () => {
+      const object = objects.shift()
+      if (object) {
+        return object
+      }
+      throw rejection
+    },
+    free: () => {}
+  }
+  const fetch = new MoqFetch(stream as unknown as ConstructorParameters<typeof MoqFetch>[0])
+
+  // Act
+  const received: bigint[] = []
+  const error = await (async () => {
+    for await (const object of fetch) {
+      received.push(object.objectId)
+    }
+  })().catch((error: unknown) => error)
+
+  // Assert
+  expect(received).toEqual([0n])
+  expect(error).toBeInstanceOf(StreamResetError)
+  expect((error as StreamResetError).code).toBe('INTERNAL_ERROR')
 })
