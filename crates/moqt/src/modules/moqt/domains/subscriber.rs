@@ -65,11 +65,10 @@ impl Subscriber {
         track_name: String,
         authorization_tokens: Vec<AuthorizationToken>,
     ) -> Result<TrackStatusOk, RequestFailure> {
-        let result = self
-            .track_status_answered(track_namespace, track_name, authorization_tokens)
-            .await;
-        record_outcome(&result);
-        result
+        record_outcome(
+            self.track_status_answered(track_namespace, track_name, authorization_tokens)
+                .await,
+        )
     }
 
     async fn track_status_answered(

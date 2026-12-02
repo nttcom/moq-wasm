@@ -62,17 +62,16 @@ impl Subscriber {
             start_location,
             end_location,
         };
-        let result = self
-            .send_fetch(
+        record_outcome(
+            self.send_fetch(
                 self.session.connection(),
                 fetch_params,
                 option,
                 Some(remainder),
                 (track_namespace, track_name),
             )
-            .await;
-        record_outcome(&result);
-        result
+            .await,
+        )
     }
 
     #[tracing::instrument(

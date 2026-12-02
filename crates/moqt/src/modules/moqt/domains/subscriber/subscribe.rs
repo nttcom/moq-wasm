@@ -47,12 +47,11 @@ impl Subscriber {
         track_name: String,
         option: SubscribeOption,
     ) -> Result<Subscription, RequestFailure> {
-        let result = self
-            .subscribe_joining(track_namespace, track_name, option, false)
-            .await
-            .map(|(subscription, _)| subscription);
-        record_outcome(&result);
-        result
+        record_outcome(
+            self.subscribe_joining(track_namespace, track_name, option, false)
+                .await
+                .map(|(subscription, _)| subscription),
+        )
     }
 
     /// With `joining`, a Relative Joining FETCH of the current group is written

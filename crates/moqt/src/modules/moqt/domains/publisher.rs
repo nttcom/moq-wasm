@@ -56,9 +56,7 @@ impl Publisher {
         )
     )]
     pub async fn publish_namespace(&self, namespace: String) -> Result<(), RequestFailure> {
-        let result = self.publish_namespace_answered(namespace).await;
-        record_outcome(&result);
-        result
+        record_outcome(self.publish_namespace_answered(namespace).await)
     }
 
     async fn publish_namespace_answered(&self, namespace: String) -> Result<(), RequestFailure> {
@@ -234,11 +232,10 @@ impl Publisher {
         track_name: String,
         option: PublishOption,
     ) -> Result<Subscription, RequestFailure> {
-        let result = self
-            .publish_answered(track_namespace, track_name, option)
-            .await;
-        record_outcome(&result);
-        result
+        record_outcome(
+            self.publish_answered(track_namespace, track_name, option)
+                .await,
+        )
     }
 
     async fn publish_answered(
