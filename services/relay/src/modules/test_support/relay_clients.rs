@@ -3,7 +3,7 @@ use moqt::{
     fetch::{Fetch, FetchOption},
     namespace::NamespaceInterest,
     object::Object,
-    publish::{Origin, Retention},
+    publish::{OriginalPublisher, Retention},
     subscribe::SubscribeOption,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -65,18 +65,18 @@ pub(crate) async fn fetch_current_group(
 /// A client that announces `NAMESPACE` and serves `TRACK` from `origin`,
 /// reporting the Request ID of every UNSUBSCRIBE the relay sends it.
 pub(crate) struct TrackPublisher {
-    pub(crate) origin: Origin,
+    pub(crate) origin: OriginalPublisher,
     unsubscribe_receiver: mpsc::UnboundedReceiver<u64>,
     events: JoinHandle<()>,
 }
 
 impl TrackPublisher {
     pub(crate) async fn run(relay: &RunningRelay) -> Self {
-        Self::serve(relay, Origin::default()).await
+        Self::serve(relay, OriginalPublisher::default()).await
     }
 
     /// Serves `origin`, whose `TRACK` may already hold objects.
-    pub(crate) async fn serve(relay: &RunningRelay, origin: Origin) -> Self {
+    pub(crate) async fn serve(relay: &RunningRelay, origin: OriginalPublisher) -> Self {
         let session = connect_client(relay).await;
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)

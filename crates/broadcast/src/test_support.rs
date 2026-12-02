@@ -5,7 +5,7 @@ use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, mp4::Demuxer, v
 
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, SessionEvent,
-    publish::Origin,
+    publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
 use tokio::sync::mpsc;
@@ -97,7 +97,7 @@ pub(crate) async fn connect(url: &str) -> Arc<Session> {
 /// session that connects to `url`, as a relay would.
 pub(crate) struct FakePublisher {
     pub(crate) url: String,
-    pub(crate) origin: Origin,
+    pub(crate) origin: OriginalPublisher,
     /// The track name of each SUBSCRIBE, sent once `origin` serves it.
     served: mpsc::UnboundedReceiver<String>,
 }
@@ -107,7 +107,7 @@ impl FakePublisher {
     pub(crate) fn spawn(name: &str) -> Self {
         let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
         let serving = origin.clone();
         tokio::spawn(async move {

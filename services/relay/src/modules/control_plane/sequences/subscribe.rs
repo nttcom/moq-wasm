@@ -1818,7 +1818,7 @@ mod rendezvous_tests {
 
     use moqt::{
         RequestErrorCode, RequestFailure,
-        publish::{Origin, PublishOption, Retention},
+        publish::{OriginalPublisher, PublishOption, Retention},
         subscribe::SubscribeOption,
     };
 
@@ -2043,7 +2043,7 @@ mod rendezvous_tests {
         // Arrange: the publisher wrote its only object before it appears
         let relay = relay_capping(Duration::from_secs(5));
         let subscriber = connect_draft18_client(&relay).await;
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
             .await;
@@ -2146,7 +2146,7 @@ mod rendezvous_tests {
 #[cfg(test)]
 mod prefix_matching_tests {
     use moqt::{
-        publish::{Origin, Retention},
+        publish::{OriginalPublisher, Retention},
         subscribe::SubscribeOption,
     };
 
@@ -2165,7 +2165,7 @@ mod prefix_matching_tests {
         let (relay, subscriber) =
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
         let publisher = connect_client(&relay).await;
-        let origin = Origin::default();
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track(&track_namespace, TRACK, 0, Retention::NewestOnly)
             .await;

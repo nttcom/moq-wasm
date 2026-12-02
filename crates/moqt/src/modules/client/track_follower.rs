@@ -463,9 +463,13 @@ mod tests {
         within(follower.next()).await;
 
         // Act
-        within(publisher.origin().end_track(&NAMESPACE.join("/"), TRACK))
-            .await
-            .unwrap();
+        within(
+            publisher
+                .original_publisher()
+                .end_track(&NAMESPACE.join("/"), TRACK),
+        )
+        .await
+        .unwrap();
         let event = within(follower.next()).await;
 
         // Assert
@@ -644,9 +648,13 @@ mod tests {
         let _second = within(publisher.announce(NAMESPACE)).await.unwrap();
         let early_subscribe =
             tokio::time::timeout(Duration::from_millis(200), subscribes.recv()).await;
-        within(publisher.origin().end_track(&NAMESPACE.join("/"), TRACK))
-            .await
-            .unwrap();
+        within(
+            publisher
+                .original_publisher()
+                .end_track(&NAMESPACE.join("/"), TRACK),
+        )
+        .await
+        .unwrap();
         let writer = publisher
             .publish_track(NAMESPACE, TRACK, PublishTrackOptions::default())
             .await

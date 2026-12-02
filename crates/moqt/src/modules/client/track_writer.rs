@@ -13,7 +13,7 @@ use crate::{
     publish::{GroupBoundary, OutgoingObject, TrackDemand, WriteOutcome},
 };
 
-/// A track `Session::publish_track` registered with the session's `Origin`,
+/// A track `Session::publish_track` registered with the session's `OriginalPublisher`,
 /// which numbers and caches what is written and answers the track's
 /// SUBSCRIBE, FETCH and TRACK_STATUS.
 pub struct TrackWriter {

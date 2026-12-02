@@ -1051,7 +1051,7 @@ mod tests {
         }
     }
 
-    async fn publish_rendition_catalog(origin: &moqt::publish::Origin, heights: &[u32]) {
+    async fn publish_rendition_catalog(origin: &moqt::publish::OriginalPublisher, heights: &[u32]) {
         let tracks = heights
             .iter()
             .map(|height| {

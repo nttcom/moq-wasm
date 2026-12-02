@@ -61,7 +61,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 
 ### Transcript Track & Meeting UI
 - **Namespace**: `{root}/{room}/bots/transcriber` (`botNamespace(room, 'transcriber')` in `moq-wasm/media`, 4 elements — ignored by participant logic, collision-free). No MSF catalog (fixed track names `transcript` and `status`).
-- **`transcript` track**: Single-group MSF event timeline (draft-ietf-moq-msf-02 §8.4 incremental updates; first object empty list, each subsequent object appends one record) via `Origin` (1 h retention; initial Group ID = Unix µs so publisher restarts never reuse locations):
+- **`transcript` track**: Single-group MSF event timeline (draft-ietf-moq-msf-02 §8.4 incremental updates; first object empty list, each subsequent object appends one record) via `OriginalPublisher` (1 h retention; initial Group ID = Unix µs so publisher restarts never reuse locations):
 
 ```json
 [{ "T": 1792399956554, "data": { "speaker": "alice", "text": "今日は良い天気ですね" } }]

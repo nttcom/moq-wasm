@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use moqt::{
     Session,
-    publish::{Origin, WriteOutcome},
+    publish::{OriginalPublisher, WriteOutcome},
 };
 use msf::CATALOG_TRACK_NAME;
 use tokio::sync::Mutex;
@@ -19,7 +19,7 @@ use crate::{
 /// when `CatalogRefreshTask` resends it.
 pub(super) struct CatalogTrack {
     pub(super) session: Arc<Session>,
-    origin: Origin,
+    origin: OriginalPublisher,
     pub(super) state: Arc<Mutex<RelayState>>,
     ledger: StreamLedger,
     sending: Mutex<()>,
@@ -28,7 +28,7 @@ pub(super) struct CatalogTrack {
 impl CatalogTrack {
     pub(super) fn new(
         session: Arc<Session>,
-        origin: Origin,
+        origin: OriginalPublisher,
         state: Arc<Mutex<RelayState>>,
         ledger: StreamLedger,
     ) -> Self {

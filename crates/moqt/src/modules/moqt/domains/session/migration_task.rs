@@ -914,7 +914,7 @@ mod tests {
             ContentExists, ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError,
             Object, ObjectStatus, StreamDataSenderFactory, TrackData,
         },
-        publish::{Origin, PublishDoneCode, PublishOption, Retention},
+        publish::{OriginalPublisher, PublishDoneCode, PublishOption, Retention},
         server::ServerConfig,
         subscribe::{FilterType, SubscribeHandler, SubscribeOption},
     };
@@ -3101,8 +3101,8 @@ mod tests {
         assert!(matches!(subscribed, Err(RequestFailure::SessionClosed(_))));
     }
 
-    async fn origin_unsubscribed_by(client: &Session, server: &Session) -> Origin {
-        let origin = Origin::default();
+    async fn origin_unsubscribed_by(client: &Session, server: &Session) -> OriginalPublisher {
+        let origin = OriginalPublisher::default();
         origin
             .ensure_track("ns", "track", 0, Retention::NewestOnly)
             .await;
@@ -3119,7 +3119,7 @@ mod tests {
     }
 
     async fn unsubscribe_released(
-        origin: &Origin,
+        origin: &OriginalPublisher,
         client: &Session,
         server: &Session,
         accepted: &Subscription,
@@ -3133,7 +3133,7 @@ mod tests {
     /// the payload of the group written after it, `None` when `server` gets no
     /// PUBLISH.
     async fn published_group(
-        origin: &Origin,
+        origin: &OriginalPublisher,
         client: &Session,
         server: &Session,
     ) -> Option<(Subscription, Bytes)> {

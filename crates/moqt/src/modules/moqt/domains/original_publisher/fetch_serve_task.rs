@@ -24,7 +24,7 @@ impl FetchServeTask {
         end_location: Location,
         publisher_priority: u8,
     ) -> Self {
-        let handle = executor::spawn("Origin FETCH Serve", async move {
+        let handle = executor::spawn("OriginalPublisher FETCH Serve", async move {
             let request_id = handler.request_id;
             let publisher = Publisher {
                 session: handler.session_context.clone(),

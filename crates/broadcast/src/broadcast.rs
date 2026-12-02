@@ -145,7 +145,7 @@ impl Broadcast {
             .await
     }
 
-    /// Follows whether the relay takes the track, as `Origin::subscribed`
+    /// Follows whether the relay takes the track, as `OriginalPublisher::subscribed`
     /// says. Without a target it never does.
     pub(crate) async fn subscribed(&self, track_name: &str) -> Result<watch::Receiver<bool>> {
         let Some(relay) = self.connection.connected().await? else {

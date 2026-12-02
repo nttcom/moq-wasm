@@ -5,7 +5,7 @@
 //! match the model's state.
 //! `docs/architecture/moqt/models/mbt.sh` generates the traces and runs this.
 //!
-//! One model action is what one `Origin::write` / `Origin::write_group` does
+//! One model action is what one `OriginalPublisher::write` / `OriginalPublisher::write_group` does
 //! to one outlet: `queue_sends` either leaves the group (Forward State 0) or
 //! has the task `send` the placed object. The client publishes the track over
 //! a transport that fails opening streams or writing objects on the model's
@@ -241,7 +241,7 @@ impl Driver {
             )
         })
         .await;
-        // The outlet's writer starts at group 0 (origin.rs `outlet_send_task`).
+        // The outlet's writer starts at group 0 (original_publisher.rs `outlet_send_task`).
         let writer = TrackWriter::new(publisher.create_stream(&published.unwrap()), 0);
         let arrivals = Arrivals::default();
         tokio::spawn(collect(

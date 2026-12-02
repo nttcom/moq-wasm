@@ -84,7 +84,7 @@ mod tests {
     use moqt::{
         Session, SessionEvent,
         namespace::NamespaceInterest,
-        publish::{GroupBoundary, MIN_GROUP_OBJECTS, Origin, OutgoingObject, Retention},
+        publish::{GroupBoundary, MIN_GROUP_OBJECTS, OriginalPublisher, OutgoingObject, Retention},
         subscribe::{FilterType, SubscribeOption},
     };
     use tokio::{sync::Notify, task::JoinHandle};
@@ -103,7 +103,7 @@ mod tests {
     /// the REQUEST_UPDATEs it receives, each of which carries such a request.
     struct DynamicGroupPublisher {
         session: Arc<Session>,
-        origin: Origin,
+        origin: OriginalPublisher,
         requested: Arc<Notify>,
         request_updates: Arc<AtomicUsize>,
         events: JoinHandle<()>,
@@ -112,7 +112,7 @@ mod tests {
     impl DynamicGroupPublisher {
         async fn run(session: Session) -> Self {
             let session = Arc::new(session);
-            let origin = Origin::default();
+            let origin = OriginalPublisher::default();
             origin
                 .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
                 .await;
