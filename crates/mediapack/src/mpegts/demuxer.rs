@@ -31,7 +31,7 @@ pub struct Demuxer {
     /// The sum of every stream's `pending` length.
     pending_bytes: usize,
     video: VideoTrack,
-    audio_config: Option<AudioSpecificConfig>,
+    audio: AudioTrack,
     /// The last `StreamSet` reported, so a repeated PMT reports none.
     announced_streams: Option<StreamSet>,
     timestamps: TimestampExtender,
@@ -61,6 +61,14 @@ struct VideoTrack {
     /// A frame was lost, so the frames that predict from it are withheld
     /// until a keyframe starts a decodable sequence again.
     awaiting_keyframe: bool,
+}
+
+#[derive(Default)]
+struct AudioTrack {
+    config: Option<AudioSpecificConfig>,
+    /// Where the frame after the last one emitted starts. A PES packet may
+    /// omit its PTS, which ISO 13818-1 §2.7.4 requires only every 0.7 s.
+    next_pts: Timestamp,
 }
 
 impl Demuxer {
@@ -224,13 +232,9 @@ impl Demuxer {
             .map(|ticks| Timestamp::from_ticks(self.timestamps.extend(ticks), CLOCK_RATE));
         match stream.kind {
             StreamKind::H264 => emit_video(&mut self.video, payload, pts, dts, events),
-            StreamKind::AacAdts => emit_audio(
-                &mut stream.adts,
-                &mut self.audio_config,
-                payload,
-                pts,
-                events,
-            ),
+            StreamKind::AacAdts => {
+                emit_audio(&mut stream.adts, &mut self.audio, payload, pts, events)
+            }
         }
     }
 }
@@ -321,18 +325,18 @@ fn emit_video(
 
 fn emit_audio(
     adts: &mut AdtsReader,
-    audio_config: &mut Option<AudioSpecificConfig>,
+    audio: &mut AudioTrack,
     payload: &[u8],
     pts: Option<Timestamp>,
     events: &mut Vec<MediaEvent>,
 ) -> Result<()> {
-    let mut pts = pts.unwrap_or_default();
+    let mut pts = pts.unwrap_or(audio.next_pts);
     for frame in adts.push(payload)? {
-        if audio_config.as_ref() != Some(&frame.config) {
+        if audio.config.as_ref() != Some(&frame.config) {
             events.push(MediaEvent::AudioConfig(AudioConfig::Aac(
                 frame.config.clone(),
             )));
-            *audio_config = Some(frame.config.clone());
+            audio.config = Some(frame.config.clone());
         }
         events.push(MediaEvent::Audio(AudioSample {
             data: frame.data,
@@ -341,6 +345,7 @@ fn emit_audio(
         }));
         pts = pts.saturating_add(frame.config.frame_duration());
     }
+    audio.next_pts = pts;
     Ok(())
 }
 
@@ -489,6 +494,29 @@ mod tests {
         assert_eq!(audio[0].data.as_ref(), [1, 2, 3]);
         assert_eq!(audio[0].pts, Timestamp::from_micros(1_000_000));
         assert_eq!(audio[1].pts, Timestamp::from_micros(1_021_333));
+    }
+
+    #[test]
+    fn an_audio_pes_packet_without_a_pts_starts_after_the_frames_before_it() {
+        // Arrange: the second PES packet has no PTS
+        let mut stream = program_tables();
+        let mut audio = adts_frame(&[1, 2, 3]);
+        audio.extend(adts_frame(&[4, 5, 6]));
+        stream.push(AUDIO_PID, &pes_packet(0xC0, 90_000, None, &audio));
+        let without_pts = [
+            &[0, 0, 1, 0xC0, 0, 0, 0x80, 0x00, 0x00][..],
+            &adts_frame(&[7, 8, 9]),
+        ];
+        stream.push(AUDIO_PID, &without_pts.concat());
+
+        // Act
+        let (_, events) = demux_all(&stream.build());
+
+        // Assert: two 1024-sample frames at 48 kHz after 1 s
+        let audio = audio_samples(&events);
+        assert_eq!(audio.len(), 3);
+        assert_eq!(audio[2].data.as_ref(), [7, 8, 9]);
+        assert_eq!(audio[2].pts, Timestamp::from_micros(1_042_666));
     }
 
     #[test]
