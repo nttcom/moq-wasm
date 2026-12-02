@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 
 use crate::{
     aac::AudioSpecificConfig,
-    flv::tag::{Tag, TagType, parse_file_header, parse_tag},
+    flv::tag::{Tag, TagType, complete_tag_length, parse_file_header, parse_tag},
     h264::{AvcDecoderConfigurationRecord, avcc::avcc_to_annexb},
     parameter_sets::NalDecoderConfig,
     sample::{AudioConfig, AudioSample, MediaEvent, Timestamp, VideoConfig, VideoSample},
@@ -40,19 +40,16 @@ impl Demuxer {
             self.header_parsed = true;
             events.push(MediaEvent::Streams(streams));
         }
-        // Tags read from a frozen buffer slice it for their data instead of
-        // copying it; the bytes of an incomplete tag go back to the buffer.
-        let mut pending = self.buffer.split().freeze();
-        let tags = self.push_tags(&mut pending);
-        self.buffer = BytesMut::from(pending);
-        events.extend(tags?);
-        Ok(events)
-    }
-
-    fn push_tags(&mut self, pending: &mut Bytes) -> Result<Vec<MediaEvent>> {
-        let mut events = Vec::new();
-        while let Some((tag, consumed)) = parse_tag(pending)? {
-            pending.advance(consumed);
+        // Each complete tag is split off the buffer and frozen, so the tag's
+        // data slices those bytes instead of copying them. Only the incomplete
+        // tail stays in the buffer, and appending to it never copies the tag
+        // being accumulated.
+        while let Some(consumed) = complete_tag_length(&self.buffer) {
+            let tag_bytes = self.buffer.split_to(consumed).freeze();
+            let Some((tag, _)) = parse_tag(&tag_bytes)? else {
+                // `complete_tag_length` only returns a length for a whole tag.
+                unreachable!("complete FLV tag parsed as incomplete");
+            };
             events.extend(self.push_tag(&tag)?);
         }
         Ok(events)
@@ -283,6 +280,23 @@ mod tests {
             count_events(&events, |event| matches!(event, MediaEvent::AudioConfig(_))),
             1
         );
+    }
+
+    #[test]
+    fn passes_the_same_events_when_fed_one_byte_at_a_time() {
+        // Arrange
+        let mut whole = Demuxer::new();
+        let mut byte_at_a_time = Demuxer::new();
+
+        // Act
+        let whole_events = whole.push(FIXTURE_FLV).unwrap();
+        let mut chunked_events = Vec::new();
+        for byte in FIXTURE_FLV {
+            chunked_events.extend(byte_at_a_time.push(std::slice::from_ref(byte)).unwrap());
+        }
+
+        // Assert
+        assert_eq!(chunked_events, whole_events);
     }
 
     mod properties {

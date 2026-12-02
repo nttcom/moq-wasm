@@ -78,15 +78,22 @@ pub fn parse_file_header(data: &[u8]) -> Result<Option<(StreamSet, usize)>> {
     )))
 }
 
-pub fn parse_tag(data: &Bytes) -> Result<Option<(Tag, usize)>> {
+/// Length of the tag starting at `data`, or `None` while its header or body is
+/// still incomplete.
+pub(crate) fn complete_tag_length(data: &[u8]) -> Option<usize> {
     if data.len() < TAG_HEADER_LENGTH {
-        return Ok(None);
+        return None;
     }
     let data_size = u32::from_be_bytes([0, data[1], data[2], data[3]]) as usize;
     let consumed = TAG_HEADER_LENGTH + data_size + PREVIOUS_TAG_SIZE_LENGTH;
-    if data.len() < consumed {
+    (data.len() >= consumed).then_some(consumed)
+}
+
+pub fn parse_tag(data: &Bytes) -> Result<Option<(Tag, usize)>> {
+    let Some(consumed) = complete_tag_length(data) else {
         return Ok(None);
-    }
+    };
+    let data_size = consumed - TAG_HEADER_LENGTH - PREVIOUS_TAG_SIZE_LENGTH;
     let timestamp_ms = u32::from_be_bytes([data[7], data[4], data[5], data[6]]);
     Ok(Some((
         Tag {
