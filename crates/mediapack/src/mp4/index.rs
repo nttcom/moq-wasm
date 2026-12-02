@@ -145,10 +145,6 @@ struct SampleTable {
 
 impl SampleTable {
     fn expand(&self, kind: SampleKind, timescale: u32, edit_shift: i64) -> Result<Vec<RawSample>> {
-        ensure!(
-            self.durations.len() == self.sizes.len(),
-            "stts and stsz disagree on the sample count"
-        );
         let mut samples = Vec::with_capacity(self.sizes.len());
         let mut decode_time = 0_i64;
         let mut next_sample = 0_usize;
@@ -185,7 +181,9 @@ impl SampleTable {
                             sync.binary_search(&(next_sample as u32 + 1)).is_ok()
                         }),
                     });
-                    offset += size as u64;
+                    offset = offset
+                        .checked_add(u64::from(size))
+                        .context("sample offset overflow")?;
                     decode_time += duration;
                     next_sample += 1;
                 }
@@ -289,26 +287,16 @@ fn read_edit_shift(trak: &[u8], movie_timescale: u32, media_timescale: u32) -> R
 }
 
 fn read_sample_table(stbl: &[u8]) -> Result<SampleTable> {
-    let stts = find_full_atom(stbl, "stts")?.context("stbl has no stts")?;
-    let mut durations = Vec::new();
-    for entry in entries(stts.body, 8)? {
-        let count = read_u32(entry, 0)?;
-        let delta = read_u32(entry, 4)?;
-        durations.extend(std::iter::repeat_n(delta, count as usize));
-    }
-
-    let mut composition_offsets = Vec::new();
-    if let Some(ctts) = find_full_atom(stbl, "ctts")? {
-        for entry in entries(ctts.body, 8)? {
-            let count = read_u32(entry, 0)?;
-            let composition = read_u32(entry, 4)? as i32;
-            composition_offsets.extend(std::iter::repeat_n(composition, count as usize));
-        }
-    }
-
     let stsz = find_full_atom(stbl, "stsz")?.context("stbl has no stsz")?;
     let uniform_size = read_u32(stsz.body, 0)?;
     let sample_count = read_u32(stsz.body, 4)? as usize;
+    let stts = find_full_atom(stbl, "stts")?.context("stbl has no stts")?;
+    let stts = run_lengths(stts.body)?;
+    ensure!(
+        stts.iter().map(|&(count, _)| u64::from(count)).sum::<u64>() == sample_count as u64,
+        "stts and stsz disagree on the sample count"
+    );
+
     let sizes = if uniform_size != 0 {
         vec![uniform_size; sample_count]
     } else {
@@ -321,6 +309,15 @@ fn read_sample_table(stbl: &[u8]) -> Result<SampleTable> {
         sizes.len() == sample_count,
         "stsz lists fewer sizes than samples"
     );
+    let durations = expand_run_lengths(&stts, sample_count);
+
+    let composition_offsets = match find_full_atom(stbl, "ctts")? {
+        Some(ctts) => expand_run_lengths(&run_lengths(ctts.body)?, sample_count)
+            .into_iter()
+            .map(|offset| offset as i32)
+            .collect(),
+        None => Vec::new(),
+    };
 
     let sync_samples = match find(stbl, b"stss") {
         Some(stss) => {
@@ -348,6 +345,12 @@ fn read_sample_table(stbl: &[u8]) -> Result<SampleTable> {
         chunk_runs.first().is_some_and(|run| run.first_chunk == 1),
         "stsc does not start at the first chunk"
     );
+    ensure!(
+        chunk_runs
+            .windows(2)
+            .all(|pair| pair[0].first_chunk < pair[1].first_chunk),
+        "stsc first chunks do not increase"
+    );
 
     let chunk_offsets = if let Some(stco) = find(stbl, b"stco") {
         entries(full_atom(stco.payload, "stco")?.body, 4)?
@@ -373,10 +376,28 @@ fn read_sample_table(stbl: &[u8]) -> Result<SampleTable> {
 /// A counted table: an entry count followed by fixed-size entries.
 fn entries(body: &[u8], entry_size: usize) -> Result<impl Iterator<Item = &[u8]>> {
     let count = read_u32(body, 0)? as usize;
-    let table = body
-        .get(4..4 + count * entry_size)
+    let table = count
+        .checked_mul(entry_size)
+        .and_then(|length| body[4..].get(..length))
         .context("sample table is shorter than its entry count")?;
     Ok(table.chunks_exact(entry_size))
+}
+
+/// The `(sample count, value)` entries of `stts` or `ctts`.
+fn run_lengths(body: &[u8]) -> Result<Vec<(u32, u32)>> {
+    entries(body, 8)?
+        .map(|entry| Ok((read_u32(entry, 0)?, read_u32(entry, 4)?)))
+        .collect()
+}
+
+/// One value per sample, for at most `sample_count` samples.
+fn expand_run_lengths(runs: &[(u32, u32)], sample_count: usize) -> Vec<u32> {
+    let mut values = Vec::new();
+    for &(count, value) in runs {
+        let count = (count as usize).min(sample_count - values.len());
+        values.extend(std::iter::repeat_n(value, count));
+    }
+    values
 }
 
 #[cfg(test)]
@@ -541,9 +562,30 @@ mod tests {
     }
 
     mod properties {
-        use proptest::{collection::vec, prelude::*};
+        use proptest::{collection::vec, prelude::*, sample::Index};
 
-        use super::super::{ChunkRun, SampleKind, SampleTable, micros, rebase};
+        use super::{
+            super::{ChunkRun, Mp4Index, SampleKind, SampleTable, micros, rebase},
+            moov,
+        };
+        use crate::test_support::{
+            FIXTURE_PROGRESSIVE_MP4, atom_offsets, atom_words, boundary_u32, overwrite_words,
+        };
+
+        /// The size of every atom on the way to a sample table, and every
+        /// field of the atoms that time and place the samples.
+        fn sample_table_words(moov: &[u8]) -> Vec<usize> {
+            let sizes = [b"trak", b"mdia", b"minf", b"stbl", b"edts"]
+                .into_iter()
+                .flat_map(|kind| atom_offsets(moov, kind));
+            let fields = [
+                b"mvhd", b"mdhd", b"elst", b"stts", b"ctts", b"stss", b"stsc", b"stsz", b"stco",
+            ]
+            .into_iter()
+            .flat_map(|kind| atom_offsets(moov, kind))
+            .flat_map(|offset| atom_words(moov, offset));
+            sizes.chain(fields).collect()
+        }
 
         /// A track as its `stbl` and edit list describe it, with each sample's
         /// `(duration, composition offset, size)` and the number of samples in
@@ -657,6 +699,18 @@ mod tests {
                     prop_assert!(offset.is_none_or(|offset| sample.offset >= offset));
                     offset = Some(sample.offset + u64::from(sample.size));
                 }
+            }
+
+            #[test]
+            fn a_malformed_sample_table_is_an_error_not_a_panic(
+                writes in vec((any::<Index>(), boundary_u32()), 1..4),
+            ) {
+                // Arrange
+                let moov = moov(FIXTURE_PROGRESSIVE_MP4);
+                let moov = overwrite_words(moov, &sample_table_words(moov), &writes);
+
+                // Act / Assert: any result but a panic holds
+                let _ = Mp4Index::parse(&moov);
             }
         }
     }
