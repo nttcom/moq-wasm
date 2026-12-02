@@ -320,24 +320,23 @@ async fn expect_refreshed_session_outlives_short_token(
 ) -> anyhow::Result<()> {
     let session = connect(&url, Some(&tokens.short)).await?;
     let connected_at = tokio::time::Instant::now();
-    let subscriber = session.subscriber();
 
-    let error = subscriber
-        .refresh_authorization_token(tokens.app_id.clone(), &tokens.relay)
+    let error = session
+        .refresh_token(tokens.relay.clone())
         .await
         .err()
         .context("TRACK_STATUS with a relay token unexpectedly refreshed the session")?;
-    expect_unauthorized(error, "TRACK_STATUS with a relay token")?;
+    expect_unauthorized(error.downcast()?, "TRACK_STATUS with a relay token")?;
 
-    let error = subscriber
-        .refresh_authorization_token(tokens.app_id.clone(), &tokens.other_app)
+    let error = session
+        .refresh_token(tokens.other_app.clone())
         .await
         .err()
         .context("TRACK_STATUS with another app's token unexpectedly refreshed the session")?;
-    expect_unauthorized(error, "TRACK_STATUS with another app's token")?;
+    expect_unauthorized(error.downcast()?, "TRACK_STATUS with another app's token")?;
 
-    subscriber
-        .refresh_authorization_token(tokens.app_id.clone(), &tokens.app)
+    session
+        .refresh_token(tokens.app.clone())
         .await
         .context("TRACK_STATUS with the long-lived app token was not answered with OK")?;
 

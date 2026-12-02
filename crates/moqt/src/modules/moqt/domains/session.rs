@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use anyhow::bail;
+use anyhow::{Context, bail};
+use auth_token::decode_unverified_claims;
 use tokio::sync::watch;
 use tracing::Span;
 
@@ -10,6 +11,7 @@ use crate::modules::executor;
 use crate::modules::moqt::control_plane::constants::TerminationErrorCode;
 use crate::modules::moqt::control_plane::control_messages::messages::go_away::GoAway;
 use crate::modules::moqt::control_plane::enums::SessionEvent;
+use crate::modules::moqt::domains::endpoint::AuthorizationTokenSource;
 use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::domains::session_creator::ClientEndpoint;
 use crate::modules::moqt::domains::session_events::SessionEventReceiver;
@@ -214,6 +216,40 @@ impl Session {
             NegotiatedProtocol::WebTransport { .. } => "https",
             NegotiatedProtocol::WebSocket { .. } => "wss",
         }
+    }
+
+    /// Sends `token` to the relay as this session's new token
+    /// (docs/architecture/relay/architecture.md "Token refresh"): a
+    /// TRACK_STATUS for namespace `[appId]` carrying it as an AUTHORIZATION
+    /// TOKEN. The session's later connections present `token`, even when the
+    /// relay refuses it, which leaves the connection's token in force until it
+    /// expires. Fails, sending nothing, when `token` is not a JWT with an
+    /// `appId` claim or the session was connected without a token or with
+    /// `AuthorizationTokenSource::provider`.
+    pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
+        let app_id = decode_unverified_claims(&token)
+            .context("the token is not a JWT with an appId claim")?
+            .app_id;
+        self.authorization_token()?.replace(token.clone())?;
+        self.subscriber()
+            .refresh_authorization_token(app_id, &token)
+            .await?;
+        Ok(())
+    }
+
+    /// The token the session's next connection presents; fails as
+    /// `refresh_token` does for a session it cannot refresh.
+    pub(crate) fn current_token(&self) -> anyhow::Result<String> {
+        self.authorization_token()?
+            .current()
+            .context("the session's token comes from a provider")
+    }
+
+    fn authorization_token(&self) -> anyhow::Result<&AuthorizationTokenSource> {
+        self.endpoint
+            .as_deref()
+            .and_then(|endpoint| endpoint.authorization_token())
+            .context("the session was connected without a token")
     }
 
     /// draft-14 §9.4. A client sends an empty URI; only a server names a new

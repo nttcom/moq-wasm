@@ -85,15 +85,15 @@ pub(crate) struct SessionCreator<T: TransportProtocol> {
 
 /// The endpoint a client session was opened on, with its transport erased.
 pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
-    fn refreshes_token(&self) -> bool;
+    fn authorization_token(&self) -> Option<&AuthorizationTokenSource>;
 
-    /// Opens another connection of a session that follows GOAWAY, on the same
-    /// endpoint and transport as the first.
-    /// Whether the token provider would send a token other than the one the
+    /// Whether the token source would send a token other than the one the
     /// connection being replaced sent, which a reconnect for an expired token
     /// needs.
     fn yields_new_token(self: Arc<Self>) -> BoxFuture<bool>;
 
+    /// Opens another connection of a session that follows GOAWAY, on the same
+    /// endpoint and transport as the first.
     fn connect(
         self: Arc<Self>,
         url: String,
@@ -106,10 +106,8 @@ pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
 }
 
 impl<T: TransportProtocol> ClientEndpoint for SessionCreator<T> {
-    fn refreshes_token(&self) -> bool {
-        self.authorization_token
-            .as_ref()
-            .is_some_and(AuthorizationTokenSource::is_provider)
+    fn authorization_token(&self) -> Option<&AuthorizationTokenSource> {
+        self.authorization_token.as_ref()
     }
 
     fn yields_new_token(self: Arc<Self>) -> BoxFuture<bool> {

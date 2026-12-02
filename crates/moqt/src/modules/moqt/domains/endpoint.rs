@@ -27,17 +27,18 @@ pub type Accepting = BoxFuture<anyhow::Result<Handshake>>;
 
 /// The AUTHORIZATION TOKEN a client sends in CLIENT_SETUP (draft-14 §9.2.1.1).
 #[derive(Clone)]
-pub struct AuthorizationTokenSource(TokenSource);
+pub struct AuthorizationTokenSource {
+    source: TokenSource,
+    /// The token the latest CLIENT_SETUP sent, so a reconnect for an expired
+    /// token can tell whether it would send a token the server refused.
+    last: Arc<std::sync::Mutex<Option<String>>>,
+}
 
 #[derive(Clone)]
 enum TokenSource {
-    Fixed(String),
-    Provider {
-        provider: Arc<TokenProvider>,
-        /// The token `provider` last gave, so a reconnect for an expired token
-        /// can tell whether it would send a token the server refused.
-        last: Arc<tokio::sync::Mutex<Option<String>>>,
-    },
+    /// The token given, or the one `Session::refresh_token` last stored.
+    Current(Arc<std::sync::Mutex<String>>),
+    Provider(Arc<TokenProvider>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,10 +47,18 @@ type TokenProvider = dyn Fn() -> BoxFuture<anyhow::Result<String>> + Send + Sync
 type TokenProvider = dyn Fn() -> BoxFuture<anyhow::Result<String>>;
 
 impl AuthorizationTokenSource {
+    fn new(source: TokenSource) -> Self {
+        Self {
+            source,
+            last: Arc::default(),
+        }
+    }
+
     /// `provider` is called before every CLIENT_SETUP, including on connections
     /// opened to follow GOAWAY. An `Err` fails that connection. `provider` runs
     /// once the transport is open, and a moqt server closes a connection whose
-    /// CLIENT_SETUP has not arrived 10 s after that.
+    /// CLIENT_SETUP has not arrived 10 s after that. `Session::refresh_token`
+    /// fails for a session whose token comes from a provider.
     pub fn provider<F, Fut>(provider: F) -> Self
     where
         F: Fn() -> Fut + MaybeSend + MaybeSync + 'static,
@@ -57,51 +66,59 @@ impl AuthorizationTokenSource {
     {
         let provider: Arc<TokenProvider> =
             Arc::new(move || -> BoxFuture<anyhow::Result<String>> { Box::pin(provider()) });
-        Self(TokenSource::Provider {
-            provider,
-            last: Arc::new(tokio::sync::Mutex::new(None)),
-        })
+        Self::new(TokenSource::Provider(provider))
     }
 
-    /// Reads `current` on every CLIENT_SETUP, so a connection opened after
-    /// GOAWAY sends the token the caller last stored here.
-    pub fn shared(current: Arc<tokio::sync::Mutex<String>>) -> Self {
-        Self::provider(move || {
-            let current = Arc::clone(&current);
-            async move { Ok(current.lock().await.clone()) }
-        })
-    }
-
-    pub(crate) fn is_provider(&self) -> bool {
-        matches!(self.0, TokenSource::Provider { .. })
+    /// Sends what `current` holds on every CLIENT_SETUP, as a token given with
+    /// `From<String>` does; `Session::refresh_token` stores each new token in
+    /// `current`, so the caller can read the latest one there.
+    pub fn shared(current: Arc<std::sync::Mutex<String>>) -> Self {
+        Self::new(TokenSource::Current(current))
     }
 
     pub(crate) async fn token(&self) -> anyhow::Result<String> {
-        match &self.0 {
-            TokenSource::Fixed(token) => Ok(token.clone()),
-            TokenSource::Provider { provider, last } => {
-                let token = provider().await?;
-                *last.lock().await = Some(token.clone());
-                Ok(token)
-            }
+        let token = match &self.source {
+            TokenSource::Current(current) => current.lock().unwrap().clone(),
+            TokenSource::Provider(provider) => provider().await?,
+        };
+        *self.last.lock().unwrap() = Some(token.clone());
+        Ok(token)
+    }
+
+    /// The token later CLIENT_SETUPs send; `None` for a provider.
+    pub(crate) fn current(&self) -> Option<String> {
+        match &self.source {
+            TokenSource::Current(current) => Some(current.lock().unwrap().clone()),
+            TokenSource::Provider(_) => None,
         }
     }
 
-    /// Whether `provider` would send a token other than the one the connection
-    /// being replaced sent; a reconnect for an expired token gains nothing
-    /// otherwise. `false` when `provider` fails.
-    pub(crate) async fn yields_new_token(&self) -> bool {
-        let TokenSource::Provider { provider, last } = &self.0 else {
-            return false;
+    /// Makes later CLIENT_SETUPs send `token`; fails for a provider.
+    pub(crate) fn replace(&self, token: String) -> anyhow::Result<()> {
+        let TokenSource::Current(current) = &self.source else {
+            anyhow::bail!("the session's token comes from a provider");
         };
-        let last = last.lock().await.clone();
-        provider().await.is_ok_and(|token| Some(token) != last)
+        *current.lock().unwrap() = token;
+        Ok(())
+    }
+
+    /// Whether the next CLIENT_SETUP would send a token other than the one
+    /// the connection being replaced sent; a reconnect for an expired token
+    /// gains nothing otherwise. A given token differs only once
+    /// `Session::refresh_token` replaced it. `false` when `provider` fails.
+    pub(crate) async fn yields_new_token(&self) -> bool {
+        let next = match &self.source {
+            TokenSource::Current(current) => Ok(current.lock().unwrap().clone()),
+            TokenSource::Provider(provider) => provider().await,
+        };
+        let last = self.last.lock().unwrap().clone();
+        next.is_ok_and(|token| Some(token) != last)
     }
 }
 
 impl From<String> for AuthorizationTokenSource {
     fn from(token: String) -> Self {
-        Self(TokenSource::Fixed(token))
+        Self::shared(Arc::new(std::sync::Mutex::new(token)))
     }
 }
 
@@ -136,8 +153,8 @@ pub struct ClientConfig {
     /// to its URL, the same way, when its connection ends without a termination
     /// code, when the server closes it after a GOAWAY with GOAWAY_TIMEOUT or
     /// NO_ERROR, or when the server closes it for an expired token and
-    /// `authorization_token` is a provider. With `false`, GOAWAY arrives as a
-    /// `SessionEvent` and the session stays on its connection.
+    /// `authorization_token` has another token to send. With `false`, GOAWAY
+    /// arrives as a `SessionEvent` and the session stays on its connection.
     pub follow_go_away: bool,
     /// The drafts offered to the server, most preferred first; the server
     /// picks one of them. `create_client` fails when it is empty.

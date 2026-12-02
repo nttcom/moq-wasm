@@ -82,5 +82,5 @@ One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrid
 ## Token Renewal
 `token_renewal::TokenRenewal` renews the token in force when it is an unexpired temporary app token and `--temporary-apps-url` is set, via `auth_token::renew_temporary_app_token` (renews within 5 min of expiry, as `recorder` does). Other tokens are presented unchanged until they expire.
 
-- **`listen`**: `broadcast::TokenRefreshTask` on each stream's `RelayConnection` (covering a stream token and `--auth-token`).
-- **`pull`**: `broadcast::TokenRefreshTask::run_for_session` on the session shared by the broadcast and the PTZ command subscription, which no `RelayConnection` owns; the session's `AuthorizationTokenSource` reads the same token, so a reconnect after GOAWAY presents the renewed one.
+- **`listen`**: `MoqtTarget::refresh_token` on each stream's `RelayConnection` (covering a stream token and `--auth-token`).
+- **`pull`**: `client::Session::keep_token_fresh` on the session shared by the broadcast and the PTZ command subscription, which no `RelayConnection` owns; a reconnect after GOAWAY presents the renewed token.

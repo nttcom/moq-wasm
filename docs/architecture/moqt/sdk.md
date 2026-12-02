@@ -26,6 +26,7 @@ flowchart TB
 | JS (`MoqSession`) | Python (`moq_wasm.Session`) | Rust (`moqt::client::Session`) |
 | --- | --- | --- |
 | `MoqSession.connect(url, { token, versions })` | `moq_wasm.connect(url, token=, refresh_token=, verify_certificate=, versions=)` | `Session::connect(url, &ClientConfig)` |
+| なし（todo `wasm-in-session-token-refresh`） | `refresh_token=`（`_token.py` の keeper が `refresh_token` を呼ぶ） | `keep_token_fresh(RefreshToken)` → `TokenKeeper` / `refresh_token(token)` |
 | `closed` → `CloseInfo` | `closed()`（失敗時は例外） | `closed` → `TransportClose` |
 | `close()` | `close()` | `close`（`NO_ERROR` で閉じ `Endpoint::wait_idle` まで待機） |
 | `broadcast(ns)` → `MediaBroadcast` | `moq_wasm.media.create_broadcast` | `moq_wasm::media::create_broadcast` |

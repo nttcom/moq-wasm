@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub use jwt::{
-    SignatureError, decode_unverified_payload, expires_within, sign_token, verify_signature,
-};
+#[cfg(feature = "hmac")]
+pub use jwt::{SignatureError, sign_token, verify_signature};
+pub use jwt::{decode_unverified_claims, decode_unverified_payload};
 pub use signed_token::{Access, ClaimError, ClaimPolicy, SignedToken};
 pub use temporary_app::{TemporaryAppTokenError, temporary_app_id};
 #[cfg(feature = "temporary-apps-client")]

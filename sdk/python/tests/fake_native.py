@@ -385,7 +385,7 @@ class FakeNativeSession:
     async def unannounce(self, namespace: list[str]) -> None:
         self.calls.append(("unannounce", list(namespace)))
 
-    async def refresh_token(self, token: str, *, app_id: str) -> None:
+    async def refresh_token(self, token: str) -> None:
         self.refreshed.append(token)
 
     async def closed(self):

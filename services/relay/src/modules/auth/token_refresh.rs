@@ -261,13 +261,19 @@ mod tests {
     async fn track_status_carrying_a_token_is_answered_with_ok() {
         // Arrange
         let (_relay, client) = spawn_relay_and_connect_client(app_token(Some(""), None)).await;
+        let renewed = auth_token::Claims::issued(
+            "APP".to_string(),
+            Some(String::new()),
+            None,
+            0,
+            std::time::Duration::from_secs(60),
+        );
+        let renewed = auth_token::sign_token(&renewed, "secret").unwrap();
 
         // Act
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            client
-                .subscriber()
-                .refresh_authorization_token("APP".to_string(), "renewed-jwt"),
+            client.refresh_token(renewed),
         )
         .await
         .unwrap();

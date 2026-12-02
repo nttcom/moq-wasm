@@ -153,14 +153,14 @@ while let Some(command) = robot.next_command().await {
 
 ## Authentication & session lifecycle
 
-Pass a JWT in `ConnectOptions::token`. With `refresh_token`, the SDK requests a fresh token 5 minutes before `exp` (retrying every 30 s on error):
+Pass a JWT in `ConnectOptions::token`. With `refresh_token`, the SDK requests a fresh token 5 minutes before `exp`, or halfway through a shorter lifetime, and gives each request 30 s. A failed request, a token of another app or one that does not expire later, or a token the relay refuses is retried every 30 s (sooner near `exp`) until the token expires:
 
 ```rust,no_run
 use moq_wasm::{ConnectOptions, RefreshToken, SessionEnd};
 
 async fn later_token(current: String) -> anyhow::Result<String> {
     // Request a fresh JWT with a later `exp` for the same app from your app server.
-    // Returning an unchanged token near `exp` will retry immediately; returning Err backs off for 30 s.
+    // Returning the unchanged token or Err counts as a failed refresh.
     let _ = current;
     anyhow::bail!("replace with a call to your token endpoint")
 }

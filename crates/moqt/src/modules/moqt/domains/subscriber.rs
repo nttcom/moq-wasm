@@ -31,11 +31,10 @@ pub struct Subscriber {
 }
 
 impl Subscriber {
-    /// Sends `token` to the relay as a refresh of this session's token: a
-    /// TRACK_STATUS for namespace `[app_id]` carrying it as an AUTHORIZATION
-    /// TOKEN. The relay reads neither the namespace nor the track name. A
-    /// refused token fails with `RequestFailure::Rejected`.
-    pub async fn refresh_authorization_token(
+    /// `Session::refresh_token`'s TRACK_STATUS. The relay reads neither the
+    /// namespace nor the track name. A refused token fails with
+    /// `RequestFailure::Rejected`.
+    pub(crate) async fn refresh_authorization_token(
         &self,
         app_id: String,
         token: &str,

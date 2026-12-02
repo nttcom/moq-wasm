@@ -6,8 +6,8 @@ mod session;
 pub mod telemetry;
 #[cfg(test)]
 mod test_support;
-mod token;
 
+pub use moqt::RefreshToken;
 pub use moqt::client::{
     Announcement, Fetch, FetchError, FollowEvent, Group, GroupStartOptions, NamespaceWatch,
     PublishDone, PublishTrackOptions, ReceivedObject, RequestError, SubscribeOptions, Subscription,
@@ -23,4 +23,3 @@ pub use moqt::{
     Version,
 };
 pub use session::{ConnectOptions, Session, SessionEnd, connect};
-pub use token::RefreshToken;

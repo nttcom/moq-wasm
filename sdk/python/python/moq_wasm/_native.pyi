@@ -130,8 +130,8 @@ class Session:
         """
     def end_track(self, namespace: list[str], name: str) -> asyncio.Future[None]:
         """End all subscriptions to the track with `PUBLISH_DONE` while preserving its numbering and cache."""
-    def refresh_token(self, token: str, *, app_id: str) -> asyncio.Future[None]:
-        """Hand the relay a later JWT for the same app before the current one expires (via `TRACK_STATUS` on `[app_id]`), and use it on future reconnects.
+    def refresh_token(self, token: str) -> asyncio.Future[None]:
+        """Hand the relay a later JWT for the same app before the current one expires (via `TRACK_STATUS` on the token's `[appId]`), and use it on future reconnects.
 
         Raises `RuntimeError` if connected without `token`/`refreshes_token` or if rejected by the relay (the relay then keeps the connection's current token until it expires).
         """

@@ -314,7 +314,7 @@ impl Router {
     /// - no termination code: the connection was lost;
     /// - GOAWAY_TIMEOUT or NO_ERROR after a GOAWAY: the close the GOAWAY
     ///   announced (draft-14 §3.5, draft-18 §3.6);
-    /// - EXPIRED_AUTH_TOKEN, and the token provider has a new token.
+    /// - EXPIRED_AUTH_TOKEN, and the token source has a new token.
     async fn reconnects(&self, connection: &Connection, close: &TransportClose) -> bool {
         if connection.closed_locally() {
             return false;
@@ -331,8 +331,7 @@ impl Router {
         {
             return true;
         }
-        self.reconnect.refreshes_token()
-            && closed_with(TerminationErrorCode::ExpiredAuthToken)
+        closed_with(TerminationErrorCode::ExpiredAuthToken)
             && self.reconnect.clone().yields_new_token().await
     }
 
@@ -2822,6 +2821,26 @@ mod tests {
         assert!(after.sent >= before.sent);
         assert!(after.sent > current.sent_bytes);
         assert!(after.received > current.received_bytes);
+    }
+
+    #[tokio::test]
+    async fn a_close_for_an_expired_token_reconnects_with_the_token_a_refresh_stored() {
+        // Arrange
+        let (port, mut sessions, _accept) = spawn_reconnectable_server("session-refreshed-token");
+        let client = connect_with(port, "jwt".to_string().into()).await;
+        let (_, first) = next_session(&mut sessions).await;
+        client
+            .authorization_token()
+            .unwrap()
+            .replace("refreshed".to_string())
+            .unwrap();
+
+        // Act
+        first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+        let (tokens, _second) = next_session(&mut sessions).await;
+
+        // Assert
+        assert_eq!(tokens, [AuthorizationToken::use_value_utf8("refreshed")]);
     }
 
     #[tokio::test]

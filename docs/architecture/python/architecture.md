@@ -67,12 +67,13 @@ Bots serving temporary apps must outlive the initial token ([`on-demand-rooms.md
 
 ```python
 session = await moq_wasm._native.connect(url, token=jwt, refreshes_token=True)
-await session.refresh_token(later_jwt, app_id="temp-3f9a…")
+await session.refresh_token(later_jwt)
 ```
 
-- **`refreshes_token=True`**: Passes an `AuthorizationTokenSource::provider` reading the session's latest token, so GOAWAY migrations and `EXPIRED_AUTH_TOKEN` reconnects present the refreshed token.
-- **`refreshes_token=False`**: Passes a static token; GOAWAY reuses it, `EXPIRED_AUTH_TOKEN` closes the session, and `refresh_token()` raises.
-- **`refresh_token()` behavior**: Sends the relay's in-session `TRACK_STATUS` refresh for `[app_id]` ([`relay/architecture.md`](../relay/architecture.md) "Token refresh") and updates the stored current token regardless of relay acceptance (if refused, the active connection keeps the old token until expiry and the next connection presents the new one). Fetching new tokens belongs to callers (`moq_wasm.connect` in [sdk.md](sdk.md) "Core").
+- **Token cell**: Both modes pass `AuthorizationTokenSource::shared` over the cell the session's log scope reads, so GOAWAY migrations present the latest token.
+- **`refreshes_token=True`**: `refresh_token()` is allowed, and an `EXPIRED_AUTH_TOKEN` close reconnects once it stored a new token.
+- **`refreshes_token=False`**: `EXPIRED_AUTH_TOKEN` closes the session, and `refresh_token()` raises.
+- **`refresh_token()` behavior**: `moqt::client::Session::refresh_token`: sends the relay's in-session `TRACK_STATUS` refresh for the token's `[appId]` ([`relay/architecture.md`](../relay/architecture.md) "Token refresh") and stores the token regardless of relay acceptance (if refused, the active connection keeps the old token until expiry and the next connection presents the new one). Fetching new tokens belongs to callers (`moq_wasm.connect` in [sdk.md](sdk.md) "Core").
 
 ### One Event Loop per Session
 The native `Session` wraps `moqt::client::Session` ([`moqt/architecture.md`](../moqt/architecture.md) "`client` — the client session"), dispatching events in strict priority order:

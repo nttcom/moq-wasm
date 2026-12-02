@@ -1,15 +1,13 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use broadcast::TokenRefreshTask;
 use moqt::{
-    AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, Session,
-    Subscription, TrackReader,
+    CertificateVerification, ClientConfig, Endpoint, NATIVE, RefreshToken, Session, Subscription,
+    TokenKeeper, TrackReader,
     fetch::{FetchDataReceiver, FetchOption},
     object::{ContentExists, Location},
     subscribe::{FilterType, SubscribeOption},
 };
-use tokio::sync::Mutex;
 
 use crate::token_renewal::TokenRenewal;
 
@@ -27,7 +25,7 @@ pub(crate) struct ServiceToken {
 /// a relay drain.
 pub(crate) struct RelayConnection {
     pub(crate) session: Arc<Session>,
-    _token_refresh: Option<TokenRefreshTask>,
+    _token_keeper: Option<TokenKeeper>,
 }
 
 impl RelayConnection {
@@ -36,20 +34,11 @@ impl RelayConnection {
         verify_certificate: bool,
         authorization_token: Option<String>,
     ) -> Result<Self> {
-        Self::connect_with_source(url, verify_certificate, authorization_token.map(Into::into))
-            .await
-    }
-
-    async fn connect_with_source(
-        url: &str,
-        verify_certificate: bool,
-        authorization_token: Option<AuthorizationTokenSource>,
-    ) -> Result<Self> {
         let endpoint = Endpoint::<NATIVE>::create_client(&ClientConfig {
             certificate_verification: CertificateVerification::native_roots_or_disabled(
                 verify_certificate,
             ),
-            authorization_token,
+            authorization_token: authorization_token.map(Into::into),
             ..ClientConfig::default()
         })?;
         tracing::info!(relay = url, "connecting to relay");
@@ -60,7 +49,7 @@ impl RelayConnection {
         let session = Arc::new(connecting.await?);
         Ok(Self {
             session,
-            _token_refresh: None,
+            _token_keeper: None,
         })
     }
 
@@ -69,28 +58,21 @@ impl RelayConnection {
         verify_certificate: bool,
         token: &ServiceToken,
     ) -> Result<Self> {
-        let ServiceToken { token, renewal } = token.clone();
-        let Some(initial) = token else {
-            return Self::connect(url, verify_certificate, None).await;
+        let mut connection = Self::connect(url, verify_certificate, token.token.clone()).await?;
+        let (Some(_), Some(renewal)) = (&token.token, token.renewal.clone()) else {
+            return Ok(connection);
         };
-        let Some(renewal) = renewal else {
-            return Self::connect(url, verify_certificate, Some(initial)).await;
-        };
-        let current = Arc::new(Mutex::new(initial));
-        let mut connection = Self::connect_with_source(
-            url,
-            verify_certificate,
-            Some(AuthorizationTokenSource::shared(Arc::clone(&current))),
-        )
-        .await?;
-        connection._token_refresh = Some(TokenRefreshTask::run_for_session(
-            connection.session.clone(),
-            current,
-            move |current| {
-                let renewal = renewal.clone();
-                async move { renewal.next(current).await }
-            },
-        ));
+        let refresh = RefreshToken::new(move |current| {
+            let renewal = renewal.clone();
+            async move { renewal.next(current).await }
+        });
+        match TokenKeeper::run(connection.session.clone(), refresh) {
+            Ok(keeper) => connection._token_keeper = Some(keeper),
+            Err(error) => {
+                connection.close().await;
+                return Err(error.context("refresh the service token"));
+            }
+        }
         Ok(connection)
     }
 

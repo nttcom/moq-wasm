@@ -89,7 +89,7 @@ tokio::select! {
 - **Reconnection & GOAWAY**: Handled by `moqt` up to 60 s ([`moqt/session-migration.md`](../moqt/session-migration.md)); SDK does not re-dial afterward.
 
 **Lifecycle & logging**
-- **Token refresh**: Reads `app_id`/`exp`, calls `RefreshToken` (`Fn(String) -> Future<Output = anyhow::Result<String>>`) 5 min before expiry, retries every 30 s until `exp`, and sends in-session `TRACK_STATUS` refresh ([`relay/architecture.md`](../relay/architecture.md) "Token refresh"). New connections use the latest token.
+- **Token refresh**: `moqt::client::Session::keep_token_fresh` with the caller's `RefreshToken` (`moqt::RefreshToken`, re-exported); the policy lives in `moqt::TokenKeeper` ([`moqt/architecture.md`](../moqt/architecture.md) "Token refresh"). The SDK session ends with `TokenExpired` once the keeper reports the token expired. New connections use the latest token.
 - **`closed()`**: Resolves once with `ConnectionLost(TransportClose)`, `TokenExpired`, or `Closed`. Callers race their work against `closed()` with `tokio::select!`.
 - **Logs**: Emits `tracing` events using `AGENTS.md` fields without installing a subscriber (no `init`/`on_log`/`on_span`); `moq_wasm::telemetry` forwards them to client telemetry (below).
 

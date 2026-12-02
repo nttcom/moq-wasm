@@ -176,6 +176,7 @@ mod tests {
         let target = MoqtTarget {
             url: "ftp://relay.invalid".to_string(),
             auth_token: None,
+            refresh_token: None,
             verify_certificate: true,
         };
         let broadcast = Broadcast::new(RelayConnection::new(Some(target)), vec!["ns".to_string()]);
