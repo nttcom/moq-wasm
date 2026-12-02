@@ -303,7 +303,8 @@ module track {
   }
 
   // `UpstreamPublisherResolver::resolve`: the namespace's client publishers
-  // and the track's client PUBLISHers (`find_upstream_publishers`), and for
+  // and the track's client PUBLISHers (`client_publishers_of` and
+  // `client_track_publishers`), and for
   // a client the relays the route registry lists too.
   action resolve(x: str): bool = all {
     st.subs.get(x).phase == Resolving,
