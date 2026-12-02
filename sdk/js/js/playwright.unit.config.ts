@@ -14,6 +14,19 @@ registerHooks({
   }
 })
 
+// The wasm package is `--target web` ESM under a `package.json` without `type: module`, which Node
+// refuses to require; a unit test that imports the player only needs the module to resolve.
+const WASM_STUB = `data:text/javascript,${encodeURIComponent('export function parseCatalog() { throw new Error("the wasm package is not loaded in unit tests") }')}`
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('pkg/moqt')) {
+      return { url: WASM_STUB, shortCircuit: true }
+    }
+    return nextResolve(specifier, context)
+  }
+})
+
 export default defineConfig({
   testDir: 'src',
   testMatch: /\.test\.ts$/,

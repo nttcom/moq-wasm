@@ -85,7 +85,9 @@ export class MoqPlayerElement extends HTMLElement {
   }
 
   attributeChangedCallback(name: string, oldValue: string | null, newValue: string | null): void {
-    if (oldValue === newValue) {
+    // A source attribute set to the same value still restarts, so a session that ended opens a
+    // new one; `restart` keeps the playing session when the target did not change.
+    if (oldValue === newValue && (name === 'controls' || name === 'packaging')) {
       return
     }
     if (name === 'controls') {
