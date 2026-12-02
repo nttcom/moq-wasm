@@ -510,7 +510,10 @@ fn demux(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{
+        hint,
+        time::{Duration, Instant},
+    };
 
     use moqt::{Subscription, Version};
 
@@ -901,6 +904,34 @@ mod tests {
         assert!(position("PUBLISH_DONE live/screen_audio") < catalog_done);
         let payloads: Vec<&[u8]> = audio.iter().map(|object| object.payload.as_ref()).collect();
         assert_eq!(payloads, [[0], [1], [2]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_withdraws_the_namespace_a_dropped_source_announces_meanwhile() {
+        for delay_micros in (0..400).step_by(4) {
+            // Arrange: the publish task of a dropped source announces the namespace for the
+            // audio it queued, and the close starts `delay_micros` later
+            let relay = FakeRelay::spawn_draft18("close-dropped-source");
+            let broadcast = relay.broadcast(&["live"]).await;
+            let mut source = source_on(broadcast.clone(), false);
+            source.configure_audio("opus", 48_000, 1, None).unwrap();
+            drop(source);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_micros(delay_micros) {
+                hint::spin_loop();
+            }
+
+            // Act: the sleep lets an announce the close did not wait for record its namespace
+            let closed = broadcast.close().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            // Assert
+            assert!(closed.is_ok(), "{closed:?}");
+            assert!(
+                !broadcast.session().announces(broadcast.namespace()),
+                "the namespace stays published when the close starts {delay_micros} µs late"
+            );
+        }
     }
 
     #[tokio::test]
