@@ -1461,6 +1461,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refresh_whose_send_fails_keeps_refreshing() {
+        // Arrange: the catalog lists the video, whose first PUBLISH the relay refuses
+        let mut relay =
+            FakeRelay::spawn_refusing_publish("refresh-after-refusal", VIDEO_TRACK_NAME);
+        let broadcast = live_cam(&relay).await;
+        broadcast.announce().await.unwrap();
+        let connected = broadcast.relay().clone();
+        connected
+            .state
+            .lock()
+            .await
+            .catalog
+            .get_or_insert_default()
+            .video_tracks
+            .insert(VIDEO_TRACK_NAME.to_string(), video_track_info());
+
+        // Act
+        let after_refusal = CatalogRefreshTask::resend(&connected.catalog).await;
+        let after_retry = CatalogRefreshTask::resend(&connected.catalog).await;
+        let catalog = relay.newest_catalog().await;
+        let video_publishes = relay
+            .received_requests()
+            .into_iter()
+            .filter(|request| *request == format!("PUBLISH live/cam/{VIDEO_TRACK_NAME}"))
+            .count();
+
+        // Assert: the second refresh publishes the video again and sends the catalog
+        assert!(after_refusal);
+        assert!(after_retry);
+        assert_eq!(video_publishes, 2);
+        assert!(
+            catalog
+                .tracks
+                .iter()
+                .any(|track| track.name == VIDEO_TRACK_NAME)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_refresh_ends_once_the_broadcast_closed() {
+        // Arrange
+        let relay = FakeRelay::spawn("refresh-after-close");
+        let broadcast = connected_broadcast(&relay).await;
+        broadcast.close().await.unwrap();
+
+        // Act
+        let refreshing = CatalogRefreshTask::resend(&broadcast.relay().catalog).await;
+
+        // Assert
+        assert!(!refreshing);
+    }
+
+    #[tokio::test]
     async fn removing_the_default_audio_ends_it_without_a_placeholder_while_video_stays() {
         // Arrange
         let mut relay = FakeRelay::spawn("remove-default-audio");

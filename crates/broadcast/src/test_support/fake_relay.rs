@@ -5,8 +5,8 @@ use std::{
 };
 
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, SessionEvent, Subscription,
-    TrackObject, TrackReader, Version, client,
+    CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestErrorCode, Session,
+    SessionEvent, Subscription, TrackObject, TrackReader, Version, client,
     object::{DataReceiver, Subgroup, SubgroupStart, TrackData},
     server::ServerConfig,
     subscribe::{FilterType, SubscribeOption},
@@ -16,6 +16,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{TEST_TIMEOUT, self_signed_server_config};
 use crate::broadcast::{Broadcast, VIDEO_TRACK_NAME};
+
+/// What a `FakeRelay` does with the first PUBLISH of one track.
+enum FirstPublish {
+    /// Answers it once the gate fires.
+    Held(oneshot::Receiver<()>),
+    /// Answers it with PUBLISH_ERROR.
+    Refused,
+}
 
 /// A relay that accepts one publisher session and answers its
 /// PUBLISH_NAMESPACE and PUBLISH.
@@ -48,7 +56,24 @@ impl FakeRelay {
         track_name: &'static str,
         publish_gate: oneshot::Receiver<()>,
     ) -> Self {
-        Self::spawn_with(name, version, None, None, Some((track_name, publish_gate)))
+        Self::spawn_with(
+            name,
+            version,
+            None,
+            None,
+            Some((track_name, FirstPublish::Held(publish_gate))),
+        )
+    }
+
+    /// Refuses the first PUBLISH of `track_name`.
+    pub(crate) fn spawn_refusing_publish(name: &str, track_name: &'static str) -> Self {
+        Self::spawn_with(
+            name,
+            Version::Draft14,
+            None,
+            None,
+            Some((track_name, FirstPublish::Refused)),
+        )
     }
 
     /// PUBLISH_NAMESPACE is answered only once `namespace_gate` fires;
@@ -66,7 +91,7 @@ impl FakeRelay {
         version: Version,
         namespace_gate: Option<oneshot::Receiver<()>>,
         catalog_gate: Option<oneshot::Receiver<()>>,
-        held_publish: Option<(&'static str, oneshot::Receiver<()>)>,
+        first_publish: Option<(&'static str, FirstPublish)>,
     ) -> Self {
         let config = ServerConfig {
             versions: vec![version],
@@ -81,8 +106,8 @@ impl FakeRelay {
         let (catalog_object_sender, catalog_objects) = mpsc::unbounded_channel();
         let (track_data_sender, track_data) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            let (mut namespace_gate, mut catalog_gate, mut held_publish) =
-                (namespace_gate, catalog_gate, held_publish);
+            let (mut namespace_gate, mut catalog_gate, mut first_publish) =
+                (namespace_gate, catalog_gate, first_publish);
             let mut published_tracks = HashMap::new();
             let handshake = endpoint.accept().await.unwrap().await.unwrap();
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
@@ -106,20 +131,32 @@ impl FakeRelay {
                             "PUBLISH {}/{}",
                             handler.track_namespace, handler.track_name
                         ));
-                        if let Some((track_name, _)) = &held_publish
+                        if let Some((track_name, _)) = &first_publish
                             && *track_name == handler.track_name
-                            && let Some((_, gate)) = held_publish.take()
+                            && let Some((_, first)) = first_publish.take()
                         {
-                            published_tracks.insert(
-                                handler.request_id,
-                                format!("{}/{}", handler.track_namespace, handler.track_name),
-                            );
-                            tokio::spawn(async move {
-                                let _ = gate.await;
-                                let _ = handler
-                                    .ok(0, FilterType::LargestObject, handler.forward)
-                                    .await;
-                            });
+                            match first {
+                                FirstPublish::Held(gate) => {
+                                    published_tracks.insert(
+                                        handler.request_id,
+                                        format!(
+                                            "{}/{}",
+                                            handler.track_namespace, handler.track_name
+                                        ),
+                                    );
+                                    tokio::spawn(async move {
+                                        let _ = gate.await;
+                                        let _ = handler
+                                            .ok(0, FilterType::LargestObject, handler.forward)
+                                            .await;
+                                    });
+                                }
+                                FirstPublish::Refused => {
+                                    let _ = handler
+                                        .error(RequestErrorCode::InternalError, String::new())
+                                        .await;
+                                }
+                            }
                             continue;
                         }
                         let object_sender = match handler.track_name.as_str() {

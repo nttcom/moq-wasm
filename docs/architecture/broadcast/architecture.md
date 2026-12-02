@@ -56,7 +56,7 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 ### FETCH Cache (`moqt::OriginalPublisher`)
 - All produced objects are numbered and retained for **60 s** regardless of subscribers, answering standalone `FETCH` (draft-14 §9.16) so viewers can rewind CMAF before the relay's first subscriber. Tracks joining mid-group start live delivery at the next group so live and cached IDs match.
 - `OriginalPublisher::handle` serves `FETCH`, `FETCH_CANCEL`, and `TRACK_STATUS`; `broadcast` handles `SUBSCRIBE`/`UNSUBSCRIBE` itself to drive subscriber signals and the stream ledger.
-- **Catalog exception**: Newest catalog object stays cached for publisher lifetime and is refreshed by `CatalogRefreshTask` at least every **30 s** (half default relay cache TTL, msf-02 §5), even when no media flows.
+- **Catalog exception**: Newest catalog object stays cached for publisher lifetime and is refreshed by the broadcast's `CatalogRefreshTask` at least every **30 s** (half default relay cache TTL, msf-02 §5), even when no media flows. A failed resend (e.g., a refused `PUBLISH`) is logged and retried at a later tick; the refresh ends only with the session or `Broadcast::close`.
 
 ### Sharing a Session
 - **`Broadcast::new(&session, namespace)`**: Adds a `moqt::client::EventHandler` to the session ahead of its `OriginalPublisher` and spawns the catalog refresh. The handler answers `SUBSCRIBE`/`UNSUBSCRIBE` for the broadcast's tracks and `FETCH`/`FETCH_CANCEL`/`TRACK_STATUS` through the shared `OriginalPublisher`; requests for other tracks pass on, so the session's `publish_track` tracks and other broadcasts on it are still answered, and `client::Session` answers the rest (`PUBLISH` with `UNINTERESTED`).
