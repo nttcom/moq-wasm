@@ -204,7 +204,7 @@ function renderStreams(): void {
     return
   }
   const reviewing = state.mode === 'review'
-  const { liveVideoAlias, liveAudioAlias, mediaTimelineTrackName, reviewFetchWindows } = state.delivery
+  const { liveVideoDeliveryId, liveAudioDeliveryId, mediaTimelineTrackName, reviewFetchWindows } = state.delivery
   const now = Date.now()
   const records = streamMonitor.snapshot()
   const liveRecords = records.filter(
@@ -243,8 +243,8 @@ function renderStreams(): void {
       liveGrid,
       records,
       [
-        { label: 'audio', kind: 'subscribe', trackAlias: liveAudioAlias },
-        { label: 'video', kind: 'subscribe', trackAlias: liveVideoAlias }
+        { label: 'audio', kind: 'subscribe', deliveryId: liveAudioDeliveryId },
+        { label: 'video', kind: 'subscribe', deliveryId: liveVideoDeliveryId }
       ],
       streamMonitor.slotsPerTrack(),
       livePlayhead
@@ -253,13 +253,13 @@ function renderStreams(): void {
   reviewGrid.style.display = reviewing ? '' : 'none'
   if (reviewing) {
     const fetchIds =
-      reviewFetchWindows.find((window) => window.video === reviewPlayhead?.trackAlias) ?? reviewFetchWindows[0] ?? {}
+      reviewFetchWindows.find((window) => window.video === reviewPlayhead?.deliveryId) ?? reviewFetchWindows[0] ?? {}
     renderDeliveryGrid(
       reviewGrid,
       records,
       [
-        { label: 'fetch audio', kind: 'fetch', trackAlias: fetchIds.audio, cadenceAlias: liveAudioAlias },
-        { label: 'fetch video', kind: 'fetch', trackAlias: fetchIds.video, cadenceAlias: liveVideoAlias }
+        { label: 'fetch audio', kind: 'fetch', deliveryId: fetchIds.audio, cadenceDeliveryId: liveAudioDeliveryId },
+        { label: 'fetch video', kind: 'fetch', deliveryId: fetchIds.video, cadenceDeliveryId: liveVideoDeliveryId }
       ],
       streamMonitor.slotsPerTrack(),
       reviewPlayhead

@@ -33,19 +33,12 @@ fn row(track: &Track) -> [String; 6] {
         .map(|(width, height)| format!("{width}x{height}"));
     [
         track.name.clone(),
-        or_dash(track.role.as_ref().and_then(role_label)),
+        or_dash(track.role.as_ref().map(TrackRole::as_str)),
         or_dash(track.codec.as_ref()),
         or_dash(size),
         or_dash(track.bitrate),
         or_dash(track.sample_rate),
     ]
-}
-
-fn role_label(role: &TrackRole) -> Option<String> {
-    match serde_json::to_value(role).ok()? {
-        serde_json::Value::String(label) => Some(label),
-        _ => None,
-    }
 }
 
 fn or_dash(value: Option<impl ToString>) -> String {

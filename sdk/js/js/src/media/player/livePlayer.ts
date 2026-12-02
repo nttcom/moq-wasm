@@ -154,8 +154,8 @@ export type LivePlayerState = {
     shownSeconds: number | undefined
   }
   delivery: {
-    liveVideoAlias: bigint | undefined
-    liveAudioAlias: bigint | undefined
+    liveVideoDeliveryId: bigint | undefined
+    liveAudioDeliveryId: bigint | undefined
     mediaTimelineTrackName: string | undefined
     reviewFetchWindows: ReviewFetchWindow[]
   }
@@ -272,9 +272,9 @@ export class LivePlayer {
             this.awaitingLiveFrame = false
             this.stage.show(this.livePicture())
           }
-          const trackAlias = this.subscriptions.get('video')?.id
-          if (ids && trackAlias !== undefined) {
-            this.context.observer.setPlayhead({ kind: 'subscribe', trackAlias, ...ids, captureMicros })
+          const deliveryId = this.subscriptions.get('video')?.deliveryId
+          if (ids && deliveryId !== undefined) {
+            this.context.observer.setPlayhead({ kind: 'subscribe', deliveryId, ...ids, captureMicros })
           }
           callPage(() => this.callbacks.onLiveFrame?.())
         },
@@ -355,8 +355,8 @@ export class LivePlayer {
         shownSeconds: review?.shownMicros === undefined ? undefined : review.shownMicros / MICROS_PER_SECOND
       },
       delivery: {
-        liveVideoAlias: this.subscriptions.get('video')?.id,
-        liveAudioAlias: this.subscriptions.get('audio')?.id,
+        liveVideoDeliveryId: this.subscriptions.get('video')?.deliveryId,
+        liveAudioDeliveryId: this.subscriptions.get('audio')?.deliveryId,
         mediaTimelineTrackName: this.timeline.mediaTimelineTrackName,
         reviewFetchWindows: review?.fetchWindows ?? []
       }

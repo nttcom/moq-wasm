@@ -50,11 +50,14 @@ use crate::{
                 stream_receiver::StreamReceiveError, stream_sender::StreamSender,
             },
             domains::connection::Connection,
-            version::draft18::{
-                RequestStream, RequestStreamKind, Scope, cancelled,
-                message_stream::MessageReceiver,
-                messages::{self, Message},
-                parameters::Parameter,
+            version::{
+                draft18::{
+                    RequestStream, RequestStreamKind, Scope, cancelled,
+                    message_stream::MessageReceiver,
+                    messages::{self, Message},
+                    parameters::Parameter,
+                },
+                track_subscriptions::{Admission, SubscriptionRequest, refuse_duplicate},
             },
         },
         transport::read_error::ReadError,
@@ -264,6 +267,23 @@ impl IncomingRequestTask {
         if !accept_request_id(scope, request_id) {
             return None;
         }
+        let subscription = match &message {
+            Message::Subscribe(subscribe) => Some((
+                SubscriptionRequest::Subscribe,
+                (
+                    subscribe.track_namespace.clone(),
+                    subscribe.track_name.clone(),
+                ),
+            )),
+            Message::Publish { publish } => Some((
+                SubscriptionRequest::Publish,
+                (
+                    publish.track_namespace_tuple.clone(),
+                    publish.track_name.clone(),
+                ),
+            )),
+            _ => None,
+        };
         let mut baseline = None;
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         let (kind, event) = match message {
@@ -366,6 +386,29 @@ impl IncomingRequestTask {
             default_publisher_priority,
             ..RequestStream::new(kind, sender.clone())
         };
+        if let Some((request, track)) = subscription {
+            let admission =
+                channel
+                    .requests()
+                    .subscriptions
+                    .received(request, request_id, track.clone());
+            match admission {
+                Admission::Admitted => {}
+                Admission::Duplicate => {
+                    // Registered so that the handler's REQUEST_ERROR finds its stream.
+                    channel.deliver_request(request_id, stream, || {});
+                    refuse_duplicate(event).await;
+                    return None;
+                }
+                Admission::Replaces(replaced) => {
+                    for subscribe_id in replaced {
+                        channel
+                            .withdraw_replaced_subscribe(subscribe_id, &track)
+                            .await;
+                    }
+                }
+            }
+        }
         // Registered before the event, so a handler can answer at once.
         channel.deliver_request(request_id, stream.clone(), || emit(scope, event));
         Some((request_id, stream, baseline))

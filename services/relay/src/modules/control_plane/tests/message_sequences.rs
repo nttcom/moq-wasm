@@ -20,12 +20,16 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
+    time::Duration,
 };
 
 use moqt::{RequestErrorCode, namespace::NamespaceInterest};
 use proptest::{collection::vec, prelude::*, sample::Index};
 
+use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
 use crate::modules::{
+    auth::verified_token::VerifiedToken,
+    data_plane::PUBLISH_DONE_GRACE_PERIOD,
     domain::{
         session_id::SessionId,
         track_key::{TrackKey, namespace_has_prefix, namespace_prefixes_overlap},
@@ -158,9 +162,13 @@ enum Operation {
     UnsubscribeNamespace {
         pick: Index,
     },
+    /// A peer PUBLISHes a track. The relay's unanswered SUBSCRIBEs of it to
+    /// the peer end first: moqt withdraws them, or with `refused` the peer
+    /// has refused them with DUPLICATE_SUBSCRIPTION (draft-18 §5.1).
     Publish {
         slot: usize,
         track: usize,
+        refused: bool,
     },
     /// A peer ends an upstream subscription it serves: a PUBLISH of its own
     /// or a SUBSCRIBE of the relay it accepted.
@@ -203,7 +211,8 @@ fn operation() -> impl Strategy<Value = Operation> {
             |(slot, prefix, interest)| Operation::SubscribeNamespace { slot, prefix, interest }
         ),
         1 => any::<Index>().prop_map(|pick| Operation::UnsubscribeNamespace { pick }),
-        3 => (slot(), track()).prop_map(|(slot, track)| Operation::Publish { slot, track }),
+        3 => (slot(), track(), any::<bool>())
+            .prop_map(|(slot, track, refused)| Operation::Publish { slot, track, refused }),
         2 => any::<Index>().prop_map(|pick| Operation::PublishDone { pick }),
         5 => (slot(), track()).prop_map(|(slot, track)| Operation::Subscribe { slot, track }),
         2 => any::<Index>().prop_map(|pick| Operation::Unsubscribe { pick }),
@@ -233,9 +242,6 @@ enum State {
 struct Subscription {
     track: usize,
     state: State,
-    /// Set on the relay's SUBSCRIBE when the relay kept it over the peer's
-    /// later PUBLISH of the track; it then serves the track as that PUBLISH.
-    published: bool,
 }
 
 impl Subscription {
@@ -243,7 +249,6 @@ impl Subscription {
         Self {
             track,
             state: State::Pending,
-            published: false,
         }
     }
 }
@@ -319,9 +324,19 @@ impl Slot {
     }
 
     fn publishes(&self, track: usize) -> bool {
-        self.upstreams.iter().any(|(request_id, upstream)| {
-            (request_id % 2 == 0 || upstream.published) && upstream.track == track
-        })
+        self.upstreams
+            .iter()
+            .any(|(request_id, upstream)| request_id % 2 == 0 && upstream.track == track)
+    }
+
+    /// The peer's PUBLISH of the track or the relay's accepted SUBSCRIBE of
+    /// it holds the track on the connection, so moqt refuses another PUBLISH
+    /// of it (draft-18 §5.1).
+    fn holds(&self, track: usize) -> bool {
+        self.publishes(track)
+            || self.upstreams.iter().any(|(request_id, upstream)| {
+                request_id % 2 == 1 && upstream.track == track && upstream.state == State::Live
+            })
     }
 
     /// The interest of the peer's subscription that is offered the track.
@@ -446,9 +461,32 @@ impl Harness {
                 slot.peer
                     .unsubscribe_namespace(PREFIXES[prefix], INTERESTS[interest]);
             }
-            Operation::Publish { slot, track } => {
-                if self.slots[slot].idle() && !self.slots[slot].publishes(track) {
+            Operation::Publish {
+                slot,
+                track,
+                refused,
+            } => {
+                if self.slots[slot].idle() && !self.slots[slot].holds(track) {
                     let slot = &mut self.slots[slot];
+                    let answer = if refused {
+                        SubscribeAnswer::RefusedAsDuplicate
+                    } else {
+                        SubscribeAnswer::Withdrawn
+                    };
+                    let crossed: Vec<_> = slot
+                        .upstreams
+                        .iter()
+                        .filter(|(request_id, upstream)| {
+                            *request_id % 2 == 1
+                                && upstream.track == track
+                                && upstream.state == State::Pending
+                        })
+                        .map(|(request_id, _)| *request_id)
+                        .collect();
+                    for request_id in crossed {
+                        slot.upstreams.remove(&request_id);
+                        slot.peer.answer_subscribe(request_id, answer);
+                    }
                     let request_id = slot.peer.publish(&track_key(track));
                     slot.upstreams
                         .insert(request_id, Subscription::pending(track));
@@ -684,29 +722,15 @@ impl Harness {
                     .insert(*request_id, Subscription::pending(track));
             }
             Sent::Unsubscribe { request_id } => {
-                let slot = &mut self.slots[slot];
-                let ended = slot.upstreams.remove(request_id);
+                let ended = self.slots[slot].upstreams.remove(request_id);
                 prop_assert!(
                     ended.is_some_and(|ended| ended.state == State::Live),
                     "session {session_id} got UNSUBSCRIBE for {request_id}, which it does not serve"
                 );
-                // The relay UNSUBSCRIBEs a peer's PUBLISH only when its own
-                // SUBSCRIBE of the track went live first; that SUBSCRIBE then
-                // serves the track as published.
-                if let Some(ended) = ended.filter(|_| request_id % 2 == 0) {
-                    let kept = slot.upstreams.iter_mut().find(|(request_id, upstream)| {
-                        *request_id % 2 == 1
-                            && upstream.track == ended.track
-                            && upstream.state == State::Live
-                    });
-                    prop_assert!(
-                        kept.is_some(),
-                        "session {session_id} got UNSUBSCRIBE for its PUBLISH {request_id}, whose track it serves no SUBSCRIBE of"
-                    );
-                    if let Some((_, kept)) = kept {
-                        kept.published = true;
-                    }
-                }
+                prop_assert!(
+                    request_id % 2 == 1,
+                    "session {session_id} got UNSUBSCRIBE for its PUBLISH {request_id}"
+                );
             }
             Sent::Publish {
                 request_id,
@@ -814,10 +838,7 @@ impl Harness {
             );
             let subscribed = self.slots.iter().find(|slot| {
                 slot.upstreams.iter().any(|(request_id, upstream)| {
-                    request_id % 2 == 1
-                        && !upstream.published
-                        && upstream.track == track
-                        && upstream.state == State::Live
+                    request_id % 2 == 1 && upstream.track == track && upstream.state == State::Live
                 })
             });
             prop_assert!(
@@ -854,9 +875,7 @@ impl Harness {
             .slots
             .iter()
             .flat_map(|slot| slot.upstreams.iter())
-            .filter(|(request_id, upstream)| {
-                (*request_id % 2 == 0 || upstream.published) && upstream.state == State::Live
-            })
+            .filter(|(request_id, upstream)| *request_id % 2 == 0 && upstream.state == State::Live)
             .map(|(_, upstream)| track_key(upstream.track))
             .collect();
         prop_assert_eq!(routes.track_publishers, track_publishers, "track routes");
@@ -1276,6 +1295,266 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_r
                 request_id,
                 code: RequestErrorCode::TrackDoesNotExist,
             }]
+        );
+    });
+}
+
+/// A relay whose SUBSCRIBE of `room/video` to `publisher` a subscriber's
+/// SUBSCRIBE of it waits for; returns the subscriber's Request ID and the
+/// relay's.
+async fn subscribe_through_publisher(
+    publisher: &ScriptedPeer,
+    subscriber: &ScriptedPeer,
+) -> (u64, u64) {
+    publisher.publish_namespace("room");
+    settle().await.unwrap();
+    let request_id = subscriber.subscribe(&TrackKey::new("room", "video"));
+    settle().await.unwrap();
+    (request_id, publisher.pending_subscribes()[0])
+}
+
+/// How the relay's SUBSCRIBE ends for the publisher's PUBLISH of its track
+/// (draft-18 §5.1).
+const ENDS_FOR_A_PUBLISH: [(&str, SubscribeAnswer); 3] = [
+    ("withdrawn", SubscribeAnswer::Withdrawn),
+    ("refused unsent", SubscribeAnswer::Duplicate),
+    (
+        "refused as a duplicate",
+        SubscribeAnswer::RefusedAsDuplicate,
+    ),
+];
+
+#[test]
+fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_waiting_for_it() {
+    for (case, answer) in ENDS_FOR_A_PUBLISH {
+        for answer_first in [true, false] {
+            runtime().block_on(async {
+                // Arrange
+                let relay = Relay::start();
+                let publisher = relay.connect(1).await;
+                let subscriber = relay.connect(2).await;
+                let (request_id, upstream_subscribe) =
+                    subscribe_through_publisher(&publisher, &subscriber).await;
+
+                // Act: the SUBSCRIBE ends for the publisher's PUBLISH of the
+                // track, and the relay handles that end before or after the
+                // PUBLISH
+                if answer_first {
+                    publisher.answer_subscribe(upstream_subscribe, answer);
+                    settle().await.unwrap();
+                }
+                let publish = publisher.publish(&TrackKey::new("room", "video"));
+                settle().await.unwrap();
+                if !answer_first {
+                    publisher.answer_subscribe(upstream_subscribe, answer);
+                    settle().await.unwrap();
+                }
+
+                // Assert: the PUBLISH serves the subscriber
+                assert_eq!(
+                    subscriber.sent(),
+                    vec![Sent::SubscribeOk { request_id }],
+                    "{case}, answer first: {answer_first}"
+                );
+                assert!(
+                    publisher.sent().contains(&Sent::PublishOk {
+                        request_id: publish
+                    }),
+                    "{case}, answer first: {answer_first}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_subscriber_served_by_the_publish_that_took_the_relay_s_subscribe_is_told_when_it_ends() {
+    runtime().block_on(async {
+        // Arrange: the PUBLISH that took the place of the withdrawn SUBSCRIBE serves the subscriber
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        let (request_id, upstream_subscribe) =
+            subscribe_through_publisher(&publisher, &subscriber).await;
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
+        settle().await.unwrap();
+        let publish = publisher.publish(&TrackKey::new("room", "video"));
+        settle().await.unwrap();
+
+        // Act
+        publisher.publish_done(publish);
+        settle().await.unwrap();
+
+        // Assert: nothing else is awaited to serve the track
+        assert_eq!(
+            subscriber.sent(),
+            vec![
+                Sent::SubscribeOk { request_id },
+                Sent::PublishDone { request_id },
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_subscriber_is_refused_once_the_publish_that_took_the_relay_s_subscribe_is_refused() {
+    for (case, answer) in ENDS_FOR_A_PUBLISH {
+        for answer_first in [true, false] {
+            runtime().block_on(async {
+                // Arrange: the publisher may no longer publish
+                let relay = Relay::start();
+                let publisher = relay.connect(1).await;
+                let subscriber = relay.connect(2).await;
+                let (request_id, upstream_subscribe) =
+                    subscribe_through_publisher(&publisher, &subscriber).await;
+                relay.workers.repo.lock().await.replace_verified_token(
+                    1,
+                    VerifiedToken {
+                        publish: None,
+                        ..VerifiedToken::full_access()
+                    },
+                );
+
+                // Act: the SUBSCRIBE ends for the publisher's PUBLISH of the
+                // track, and the relay handles that end before or after it
+                // refuses the PUBLISH
+                if answer_first {
+                    publisher.answer_subscribe(upstream_subscribe, answer);
+                    settle().await.unwrap();
+                }
+                let publish = publisher.publish(&TrackKey::new("room", "video"));
+                settle().await.unwrap();
+                if !answer_first {
+                    publisher.answer_subscribe(upstream_subscribe, answer);
+                    settle().await.unwrap();
+                }
+
+                // Assert: no publisher is left for the subscriber
+                assert_eq!(
+                    publisher.sent(),
+                    vec![
+                        Sent::PublishNamespaceOk {
+                            request_id: 0,
+                            track_namespace: "room".to_string(),
+                        },
+                        Sent::Subscribe {
+                            request_id: upstream_subscribe,
+                            track_key: TrackKey::new("room", "video"),
+                        },
+                        Sent::PublishError {
+                            request_id: publish
+                        },
+                    ],
+                    "{case}, answer first: {answer_first}"
+                );
+                assert_eq!(
+                    subscriber.sent(),
+                    vec![Sent::SubscribeError {
+                        request_id,
+                        code: RequestErrorCode::TrackDoesNotExist,
+                    }],
+                    "{case}, answer first: {answer_first}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_subscriber_is_refused_once_the_publisher_whose_publish_took_the_relay_s_subscribe_leaves() {
+    for (case, answer) in ENDS_FOR_A_PUBLISH {
+        runtime().block_on(async {
+            // Arrange: the SUBSCRIBE ended for the publisher's PUBLISH of the track
+            let relay = Relay::start();
+            let publisher = relay.connect(1).await;
+            let subscriber = relay.connect(2).await;
+            let (request_id, upstream_subscribe) =
+                subscribe_through_publisher(&publisher, &subscriber).await;
+            publisher.answer_subscribe(upstream_subscribe, answer);
+            settle().await.unwrap();
+
+            // Act: the session closes before the relay handles the PUBLISH
+            publisher.disconnect();
+            settle().await.unwrap();
+
+            // Assert
+            assert_eq!(
+                subscriber.sent(),
+                vec![Sent::SubscribeError {
+                    request_id,
+                    code: RequestErrorCode::TrackDoesNotExist,
+                }],
+                "{case}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_subscriber_waiting_for_a_publish_that_never_follows_its_duplicate_refusal_hears_a_timeout() {
+    runtime().block_on(async {
+        // Arrange: the publisher refuses the SUBSCRIBE as a duplicate, as it does while its PUBLISH of the track is Pending
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        let (request_id, upstream_subscribe) =
+            subscribe_through_publisher(&publisher, &subscriber).await;
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::RefusedAsDuplicate);
+        settle().await.unwrap();
+
+        // Act: no PUBLISH follows
+        tokio::time::sleep(DEFAULT_RENDEZVOUS_TIMEOUT - Duration::from_millis(1)).await;
+        settle().await.unwrap();
+        let before_the_bound = subscriber.sent();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        settle().await.unwrap();
+
+        // Assert: the subscriber waits for the PUBLISH until the bound, then hears that the upstream SUBSCRIBE timed out, never DUPLICATE_SUBSCRIPTION
+        assert_eq!(before_the_bound, vec![]);
+        assert_eq!(
+            subscriber.sent(),
+            vec![Sent::SubscribeError {
+                request_id,
+                code: RequestErrorCode::Timeout,
+            }]
+        );
+    });
+}
+
+#[test]
+fn a_publish_sent_while_the_relay_reads_the_streams_of_its_ended_subscribe_serves_the_track() {
+    runtime().block_on(async {
+        // Arrange: the publisher ends the relay's SUBSCRIBE with PUBLISH_DONE counting a stream the relay has yet to read
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        let (request_id, upstream_subscribe) =
+            subscribe_through_publisher(&publisher, &subscriber).await;
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Accept);
+        settle().await.unwrap();
+        publisher.publish_done_counting(upstream_subscribe, 1);
+        settle().await.unwrap();
+
+        // Act: moqt frees the track at PUBLISH_DONE, so it admits the publisher's PUBLISH of it; the relay then gives up on the counted stream
+        let publish = publisher.publish(&TrackKey::new("room", "video"));
+        settle().await.unwrap();
+        tokio::time::sleep(PUBLISH_DONE_GRACE_PERIOD + Duration::from_secs(1)).await;
+        settle().await.unwrap();
+
+        // Assert: the PUBLISH goes on serving the subscriber
+        assert_eq!(subscriber.sent(), vec![Sent::SubscribeOk { request_id }]);
+        let sent = publisher.sent();
+        assert!(
+            sent.contains(&Sent::PublishOk {
+                request_id: publish
+            }),
+            "{sent:?}"
+        );
+        assert!(
+            !sent.contains(&Sent::Unsubscribe {
+                request_id: publish
+            }),
+            "{sent:?}"
         );
     });
 }

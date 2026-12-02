@@ -112,7 +112,7 @@ export class ReviewSession {
         this.recover(pending)
         return
       }
-      this.fetchWindows.push({ video: pending.frames[0]?.requestId, audio: pending.audio[0]?.requestId })
+      this.fetchWindows.push({ video: pending.frames[0]?.deliveryId, audio: pending.audio[0]?.deliveryId })
       const stepped = this.host.paused()
       const upcoming = stepped ? undefined : this.fetchWindow(pending.nextGroup)
       if (stepped) {

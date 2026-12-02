@@ -1,6 +1,7 @@
 import { RequestError, RequestErrorCode } from '../../core/requestError'
+import { StreamResetError, type StreamResetCode } from '../../core/session'
 import { type ReviewFrame, toReviewFrame } from './rewind'
-import { type TrackContext, sessionOf, streamId } from './trackContext'
+import { type TrackContext, nextDeliveryId, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
 
 const FETCH_DEADLINE_MS = 8_000
@@ -13,12 +14,14 @@ const EVICTED_RANGE_CODES: bigint[] = [
   RequestErrorCode.UnknownStatusInRange
 ]
 
+const EVICTED_RANGE_RESETS: StreamResetCode[] = ['INTERNAL_ERROR', 'UNKNOWN_OBJECT_STATUS']
+
 export type FetchFailure = {
   evicted: boolean
   description: string
 }
 
-type FetchStreamEnd = { kind: 'fin' } | { kind: 'reset'; description: string } | { kind: 'deadline' }
+type FetchStreamEnd = { kind: 'fin' } | { kind: 'failed'; error: unknown } | { kind: 'deadline' }
 
 export function isFetchFailure(result: ReviewFrame[] | FetchFailure): result is FetchFailure {
   return !Array.isArray(result)
@@ -32,7 +35,7 @@ export async function fetchFrames(
   isCurrent: () => boolean
 ): Promise<ReviewFrame[] | FetchFailure | undefined> {
   const frames: ReviewFrame[] = []
-  const requestId = streamId()
+  const deliveryId = nextDeliveryId()
   let response
   try {
     response = await sessionOf(context).fetch(
@@ -56,7 +59,7 @@ export async function fetchFrames(
       for await (const object of response) {
         const frame = toReviewFrame(object)
         context.observer.fetchObject(
-          requestId,
+          deliveryId,
           trackName,
           object.groupId,
           object.objectId,
@@ -64,22 +67,26 @@ export async function fetchFrames(
           frame?.captureMicros
         )
         if (frame && isCurrent()) {
-          frame.requestId = requestId
+          frame.deliveryId = deliveryId
           frames.push(frame)
         }
       }
       return { kind: 'fin' }
     } catch (error) {
-      return { kind: 'reset', description: getErrorMessage(error) }
+      return { kind: 'failed', error }
     }
   })()
   const outcome = await waitForFetchStreamEnd(streamEnd)
-  context.observer.fetchFinished(requestId)
+  context.observer.fetchFinished(deliveryId)
   if (!isCurrent()) {
     return undefined
   }
-  if (outcome.kind === 'reset') {
-    return { evicted: true, description: `fetch stream reset: ${outcome.description}` }
+  if (outcome.kind === 'failed') {
+    const { error } = outcome
+    return {
+      evicted: error instanceof StreamResetError && EVICTED_RANGE_RESETS.includes(error.code),
+      description: getErrorMessage(error)
+    }
   }
   if (outcome.kind === 'deadline') {
     context.log(

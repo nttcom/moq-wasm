@@ -237,6 +237,23 @@ async def test_reading_with_end_of_group_after_a_read_without_timed_out_raises_a
     await close_all(subscriber, publisher)
 
 
+async def test_reading_with_end_of_group_after_a_refused_read_by_object_raises_read_by_group(relay_url):
+    # Arrange: a read of groups timed out with nothing published, then a read by object was refused
+    namespace = [*room(), "alice"]
+    publisher, _ = await publisher_with_track(relay_url, namespace)
+    subscriber = await connect(relay_url)
+    subscription = await within(subscriber.subscribe(namespace, TRACK))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(anext(subscription.groups()), NOTHING_ARRIVES_SECONDS)
+    with pytest.raises(RuntimeError, match="read by group"):
+        await asyncio.wait_for(anext(subscription), NOTHING_ARRIVES_SECONDS)
+
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="read by group"):
+        await asyncio.wait_for(anext(subscription.with_end_of_group()), NOTHING_ARRIVES_SECONDS)
+    await close_all(subscriber, publisher)
+
+
 @pytest.mark.parametrize("subscribe", ["subscribe_current_group", "subscribe_group_start"])
 async def test_a_joining_subscription_refuses_groups_and_stays_readable_by_object(relay_url, subscribe):
     # Arrange

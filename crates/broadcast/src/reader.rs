@@ -203,7 +203,7 @@ mod tests {
         video.bitrate = Some(1_000_000);
         video.framerate = Some(30.0);
         let catalog = catalog_with(vec![video, audio]);
-        Bytes::from(serde_json::to_vec(&catalog).unwrap())
+        Bytes::from(catalog.to_json())
     }
 
     async fn next_matching<T>(

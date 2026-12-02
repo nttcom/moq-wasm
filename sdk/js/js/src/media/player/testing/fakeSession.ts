@@ -31,6 +31,8 @@ export class FakeSession {
   failedClose: Error | undefined
   drained: Promise<void> = Promise.resolve()
   resets = new Map<bigint, StreamResetCode>()
+  /// Thrown by the fetch whose call `fetches` records as the key, after its objects.
+  fetchFailures = new Map<string, Error>()
 
   constructor(
     private readonly largest: MoqLocation | undefined,
@@ -76,13 +78,18 @@ export class FakeSession {
   }
 
   async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
-    this.fetches.push(`${track} ${start.groupId}-${end.groupId}`)
+    const call = `${track} ${start.groupId}-${end.groupId}`
+    this.fetches.push(call)
     const objects = (this.fetchable[track] ?? []).filter(
       ({ groupId }) => groupId >= start.groupId && groupId <= end.groupId
     )
+    const failure = this.fetchFailures.get(call)
     return {
       async *[Symbol.asyncIterator]() {
         yield* objects
+        if (failure) {
+          throw failure
+        }
       }
     } as unknown as MoqFetch
   }
