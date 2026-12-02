@@ -2,6 +2,7 @@ import { expect, test, type Locator } from '@playwright/test'
 import {
   MP4_FIXTURE,
   arrangeLiveViewerE2ESession,
+  bufferMs,
   closeLiveViewerE2ESession,
   ensureMp4Fixture,
   expectVideoDecoded,
@@ -18,11 +19,16 @@ import { expectPlayerStatus } from './player-status-e2e-arrange'
 const resolution = `${MP4_FIXTURE.width}x${MP4_FIXTURE.height}`
 /// Well under the 10 s the relay waits for a FETCH response the browser publisher never sends.
 const FIRST_VIDEO_TIMEOUT_MS = 5_000
-/// Two seconds of samples cover two 1 s audio groups of the fixture; an AAC frame
-/// is 21 ms, so a whole group is 47 cells and the playout buffer stays well under 30.
+/// Two seconds of samples cover two 1 s audio groups of the fixture.
 const AUDIO_AHEAD_SAMPLES = 20
 const AUDIO_AHEAD_SAMPLE_INTERVAL_MS = 100
-const AUDIO_CELLS_AHEAD_LIMIT = 30
+/// 1024 samples at 48 kHz.
+const AAC_FRAME_MS = 1024 / 48
+/// Received audio plays at most the playout buffer after it arrives, so the cells from the frame on
+/// screen exceed the buffer only by how far that frame trails the sound heard: one 15 fps frame,
+/// the A/V offset checked before, and a partly played cell. Starting the row at the first object of
+/// the group, as the overlay once did, adds up to a whole 1 s group.
+const AUDIO_AHEAD_ALLOWANCE_MS = 150
 const LARGEST_VARINT = '4611686018427387903'
 /// The MP3 test closes its page without stopping the publish, so the relay keeps that publisher's
 /// upstream subscriptions on the shared namespace until the QUIC idle timeout.
@@ -93,12 +99,13 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
 
     // Assert: the audio row of the delivery overlay starts at the audio being heard, so only the
     // playout buffer is ahead of it rather than the whole group played so far
-    const audioCellsAhead: number[] = []
+    const audioAheadOfBufferMs: number[] = []
     for (let sample = 0; sample < AUDIO_AHEAD_SAMPLES; sample++) {
-      audioCellsAhead.push(await receivedCellsAhead(viewer, 'audio'))
+      const [cells, buffer] = await Promise.all([receivedCellsAhead(viewer, 'audio'), bufferMs(viewer)])
+      audioAheadOfBufferMs.push(cells * AAC_FRAME_MS - buffer)
       await viewer.page.waitForTimeout(AUDIO_AHEAD_SAMPLE_INTERVAL_MS)
     }
-    expect(Math.max(...audioCellsAhead)).toBeLessThan(AUDIO_CELLS_AHEAD_LIMIT)
+    expect(Math.max(...audioAheadOfBufferMs)).toBeLessThan(AUDIO_AHEAD_ALLOWANCE_MS)
 
     // Act: rewind into the groups the relay has cached from the browser publisher
     await expect.poll(async () => rewindableSeconds(viewer), { timeout: 30_000 }).toBeGreaterThan(3)

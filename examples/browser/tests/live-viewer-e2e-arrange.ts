@@ -178,6 +178,12 @@ export async function syncOffsetMs(viewer: LiveViewerPageModel): Promise<number>
   return offset === null ? Number.POSITIVE_INFINITY : Math.abs(Number(offset))
 }
 
+/// How long the live playout buffer holds the fastest arrival, from the stats line.
+export async function bufferMs(viewer: LiveViewerPageModel): Promise<number> {
+  const buffer = await viewer.videoStats.getAttribute('data-buffer-ms')
+  return buffer === null ? Number.NaN : Number(buffer)
+}
+
 export async function rewindableSeconds(viewer: LiveViewerPageModel): Promise<number> {
   return Number.parseFloat((await viewer.seekAvailableWindow.getAttribute('data-seconds')) ?? '0')
 }
