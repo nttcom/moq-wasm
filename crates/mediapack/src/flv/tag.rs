@@ -78,7 +78,7 @@ pub fn parse_file_header(data: &[u8]) -> Result<Option<(StreamSet, usize)>> {
     )))
 }
 
-pub fn parse_tag(data: &[u8]) -> Result<Option<(Tag, usize)>> {
+pub fn parse_tag(data: &Bytes) -> Result<Option<(Tag, usize)>> {
     if data.len() < TAG_HEADER_LENGTH {
         return Ok(None);
     }
@@ -92,7 +92,7 @@ pub fn parse_tag(data: &[u8]) -> Result<Option<(Tag, usize)>> {
         Tag {
             tag_type: TagType::from_u8(data[0]),
             timestamp: Timestamp::from_millis(timestamp_ms as u64),
-            data: Bytes::copy_from_slice(&data[TAG_HEADER_LENGTH..TAG_HEADER_LENGTH + data_size]),
+            data: data.slice(TAG_HEADER_LENGTH..TAG_HEADER_LENGTH + data_size),
         },
         consumed,
     )))

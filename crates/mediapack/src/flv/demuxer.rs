@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 
 use crate::{
     aac::AudioSpecificConfig,
@@ -40,8 +40,19 @@ impl Demuxer {
             self.header_parsed = true;
             events.push(MediaEvent::Streams(streams));
         }
-        while let Some((tag, consumed)) = parse_tag(&self.buffer)? {
-            let _ = self.buffer.split_to(consumed);
+        // Tags read from a frozen buffer slice it for their data instead of
+        // copying it; the bytes of an incomplete tag go back to the buffer.
+        let mut pending = self.buffer.split().freeze();
+        let tags = self.push_tags(&mut pending);
+        self.buffer = BytesMut::from(pending);
+        events.extend(tags?);
+        Ok(events)
+    }
+
+    fn push_tags(&mut self, pending: &mut Bytes) -> Result<Vec<MediaEvent>> {
+        let mut events = Vec::new();
+        while let Some((tag, consumed)) = parse_tag(pending)? {
+            pending.advance(consumed);
             events.extend(self.push_tag(&tag)?);
         }
         Ok(events)
@@ -97,23 +108,23 @@ impl Demuxer {
         }
     }
 
-    fn push_audio_tag(&mut self, timestamp: Timestamp, data: &[u8]) -> Result<Vec<MediaEvent>> {
+    fn push_audio_tag(&mut self, timestamp: Timestamp, data: &Bytes) -> Result<Vec<MediaEvent>> {
         let Some((&flags, rest)) = data.split_first() else {
             return Ok(Vec::new());
         };
         if flags >> 4 != AUDIO_FORMAT_AAC || rest.is_empty() {
             return Ok(Vec::new());
         }
-        let body = &rest[1..];
+        let body = data.slice(2..);
         match rest[0] {
             PACKET_TYPE_SEQUENCE_HEADER => {
                 let config =
-                    AudioSpecificConfig::parse(body).context("parse FLV AAC sequence header")?;
+                    AudioSpecificConfig::parse(&body).context("parse FLV AAC sequence header")?;
                 self.audio_config = Some(config.clone());
                 Ok(vec![MediaEvent::AudioConfig(AudioConfig::Aac(config))])
             }
             PACKET_TYPE_PAYLOAD => Ok(vec![MediaEvent::Audio(AudioSample {
-                data: Bytes::copy_from_slice(body),
+                data: body,
                 pts: timestamp,
                 audio_level: None,
             })]),
