@@ -496,8 +496,11 @@ async def test_an_av1_track_decodes_in_software():
 
 
 # Decodes the first objects of a low-delay 720p AV1 group, as a live track sends them, and drops the
-# decoder, again and again, as `decode_pictures` closed mid-group does.
+# decoder, again and again, as `decode_pictures` closed mid-group does. A step, the encode or a
+# teardown, still running after 60 s is deadlocked: the process then prints its threads' stacks and
+# exits with status 1, while the steps together take as long as the machine's load makes them.
 AV1_TEARDOWNS = """
+import faulthandler
 import sys
 from fractions import Fraction
 
@@ -507,7 +510,8 @@ import numpy as np
 from moq_wasm import Location
 from moq_wasm.codecs import VideoDecoder
 
-WIDTH, HEIGHT, PICTURES, TEARDOWNS = 1280, 720, 30, 150
+WIDTH, HEIGHT, PICTURES, TEARDOWNS, STEP_SECONDS = 1280, 720, 30, 150, 60
+faulthandler.dump_traceback_later(STEP_SECONDS, exit=True)
 name = sys.argv[1]
 encoder = av.CodecContext.create(name, "w")
 encoder.width, encoder.height, encoder.pix_fmt = WIDTH, HEIGHT, "yuv420p"
@@ -527,28 +531,27 @@ for index in range(PICTURES):
 payloads.extend(bytes(packet) for packet in encoder.encode(None))
 decoded = np.random.default_rng(1).integers(1, len(payloads) + 1, TEARDOWNS)
 for count in decoded:
+    faulthandler.dump_traceback_later(STEP_SECONDS, exit=True)
     decoder = VideoDecoder("av01.0.08M.08")
     for object_id, payload in enumerate(payloads[:count]):
         decoder.decode(payload, Location(0, object_id))
     del decoder
+faulthandler.cancel_dump_traceback_later()
 """
 
 
 @pytest.mark.skipif(not AV1_ENCODERS, reason="this PyAV build has no AV1 encoder to make the track with")
 @pytest.mark.skipif(codecs._decoder_name("av01") != "libdav1d", reason="this PyAV build decodes AV1 without dav1d")
+@pytest.mark.timeout(0)
 def test_dropping_an_av1_decoder_mid_group_does_not_deadlock():
     # Arrange: a process that may deadlock, so it runs apart from the tests
     command = [sys.executable, "-c", AV1_TEARDOWNS, "libsvtav1" if "libsvtav1" in AV1_ENCODERS else AV1_ENCODERS[0]]
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(codecs.__file__).parents[1]), os.environ.get("PYTHONPATH", "")])}
 
     # Act
-    try:
-        finished = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired:
-        finished = None
+    finished = subprocess.run(command, env=environment, capture_output=True, text=True)
 
-    # Assert
-    assert finished is not None, "the decoder's teardown deadlocked"
+    # Assert: no step deadlocked
     assert finished.returncode == 0, finished.stderr
 
 
