@@ -9,12 +9,11 @@ use std::{
 
 use moqt::{
     AuthorizationTokenSource, CertificateVerification, ClientConfig, DEFAULT_VERSIONS,
-    TransportClose, Version, client,
+    RefreshToken, TransportClose, Version, client,
 };
 use tokio::sync::watch;
 
 use crate::telemetry::SessionScope;
-use crate::token::{RefreshToken, TokenKeeper};
 use connection_watch_task::ConnectionWatchTask;
 use token_refresh_task::TokenRefreshTask;
 
@@ -22,8 +21,9 @@ use token_refresh_task::TokenRefreshTask;
 pub struct ConnectOptions {
     /// The JWT presented in CLIENT_SETUP.
     pub token: Option<String>,
-    /// Called with the current token five minutes before its `exp`, and
-    /// every 30 s while it fails, until the token expires; needs `token`.
+    /// Called with the current token five minutes before its `exp`, or
+    /// halfway through a shorter lifetime, and again while a refresh fails,
+    /// until the token expires; see `moqt::TokenKeeper`. Needs `token`.
     pub refresh_token: Option<RefreshToken>,
     pub certificate_verification: CertificateVerification,
     /// The drafts offered, most preferred first; draft-18, then draft-14,
@@ -45,20 +45,14 @@ pub enum SessionEnd {
 /// Connect to a relay (`moqt://` QUIC, `https://` WebTransport, `wss://` WebSocket).
 /// Fails if unreachable/rejected, if `refresh_token` is set without `token`, or if `token` lacks an `appId` claim.
 pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Session> {
-    let keeper = match (&options.token, options.refresh_token) {
-        (Some(token), Some(refresh)) => Some(TokenKeeper::new(token.clone(), refresh)?),
-        (None, Some(_)) => anyhow::bail!("refresh_token needs a token"),
-        _ => None,
-    };
+    let refresh = options.refresh_token;
+    if refresh.is_some() && options.token.is_none() {
+        anyhow::bail!("refresh_token needs a token");
+    }
     let current_token = options.token.map(|token| Arc::new(Mutex::new(token)));
     let config = ClientConfig {
         certificate_verification: options.certificate_verification,
-        authorization_token: current_token.clone().map(|current| {
-            AuthorizationTokenSource::provider(move || {
-                let token = current.lock().unwrap().clone();
-                async move { Ok(token) }
-            })
-        }),
+        authorization_token: current_token.clone().map(AuthorizationTokenSource::shared),
         versions: if options.versions.is_empty() {
             DEFAULT_VERSIONS.to_vec()
         } else {
@@ -71,9 +65,18 @@ pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Sessi
         .scoped(async move {
             let client = Arc::new(client::Session::connect(url, &config).await?);
             let (end_sender, _) = watch::channel(None);
-            let token_refresh = keeper.zip(current_token).map(|(keeper, current_token)| {
-                TokenRefreshTask::run(keeper, current_token, client.clone(), end_sender.clone())
-            });
+            let token_refresh = match refresh.map(|refresh| client.keep_token_fresh(refresh)) {
+                Some(Ok(keeper)) => Some(TokenRefreshTask::run(
+                    keeper,
+                    client.clone(),
+                    end_sender.clone(),
+                )),
+                Some(Err(error)) => {
+                    client.close().await;
+                    return Err(error);
+                }
+                None => None,
+            };
             Ok(Session {
                 _connection_watch: ConnectionWatchTask::run(client.clone(), end_sender.clone()),
                 _token_refresh: token_refresh,
@@ -153,8 +156,8 @@ mod tests {
     use crate::{
         PublishTrackOptions,
         test_support::{TEST_TIMEOUT, TestRelay, signed_token},
-        token::unix_now,
     };
+    use auth_token::unix_now;
 
     async fn within<F: Future>(future: F) -> F::Output {
         tokio::time::timeout(TEST_TIMEOUT, future)
@@ -232,12 +235,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_refreshed_token_is_sent_to_the_relay() {
-        // Arrange: the first token is due for refresh now, the second never expires
+        // Arrange: the first token is refreshed halfway through its 2 s, the second never expires
         let mut relay = TestRelay::spawn("token-refresh");
         let refreshed = signed_token("app", None);
         let returned = refreshed.clone();
         let options = ConnectOptions {
-            token: Some(signed_token("app", Some(unix_now() + 60))),
+            token: Some(signed_token("app", Some(unix_now() + 2))),
             refresh_token: Some(RefreshToken::new(move |_| {
                 let returned = returned.clone();
                 async move { Ok(returned) }
@@ -257,10 +260,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_that_expires_while_refreshing_fails_ends_the_session() {
-        // Arrange: the token expires within the retry interval
+        // Arrange
         let relay = TestRelay::spawn("token-expired");
         let options = ConnectOptions {
-            token: Some(signed_token("app", Some(unix_now() + 10))),
+            token: Some(signed_token("app", Some(unix_now() + 2))),
             refresh_token: Some(RefreshToken::new(|_| async {
                 anyhow::bail!("app server down")
             })),
