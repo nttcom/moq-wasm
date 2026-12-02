@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "hmac")]
 pub use jwt::{SignatureError, sign_token, verify_signature};
-pub use jwt::{decode_unverified_claims, decode_unverified_payload, expires_within};
+pub use jwt::{decode_unverified_claims, decode_unverified_payload};
 pub use signed_token::{Access, ClaimError, ClaimPolicy, SignedToken};
 pub use temporary_app::{TemporaryAppTokenError, temporary_app_id};
 #[cfg(feature = "temporary-apps-client")]

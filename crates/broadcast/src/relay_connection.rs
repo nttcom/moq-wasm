@@ -1,6 +1,5 @@
 mod catalog_refresh_task;
 mod catalog_track;
-mod token_refresh_task;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -10,11 +9,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use moqt::{
-    AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, RequestErrorCode,
-    Session, SessionEvent, TransportStats,
+    CertificateVerification, ClientConfig, Endpoint, RefreshToken, RequestErrorCode, Session,
+    SessionEvent, TokenKeeper, TransportStats,
     client::{self, EventHandler},
     executor::{self, AbortOnDrop, JoinHandle},
     publish::{Origin, OutgoingObject, Retention, TrackDemand, WriteOutcome},
@@ -29,7 +27,6 @@ use crate::{
 };
 use catalog_refresh_task::CatalogRefreshTask;
 use catalog_track::CatalogTrack;
-pub use token_refresh_task::TokenRefreshTask;
 
 /// Matches the relay's default RELAY_CACHE_TTL_SECS, so a FETCH the relay
 /// forwards for a range it never cached can still be answered here.
@@ -44,6 +41,9 @@ type RelayTransport = moqt::BROWSER;
 pub struct MoqtTarget {
     pub url: String,
     pub auth_token: Option<String>,
+    /// Refreshes `auth_token` before it expires once the session is open; see
+    /// `moqt::TokenKeeper`. The relay closes a session whose token expired.
+    pub refresh_token: Option<RefreshToken>,
     pub verify_certificate: bool,
 }
 
@@ -52,8 +52,6 @@ pub struct MoqtTarget {
 #[derive(Clone)]
 pub struct RelayConnection {
     target: Option<MoqtTarget>,
-    /// Read by every CLIENT_SETUP.
-    auth_token: Option<Arc<Mutex<String>>>,
     connected: Arc<Mutex<Option<Arc<ConnectedRelay>>>>,
     ledger: StreamLedger,
 }
@@ -147,6 +145,8 @@ pub(crate) struct ConnectedRelay {
     _catalog_refresh: CatalogRefreshTask,
     ledger: StreamLedger,
     events: RelayEvents,
+    /// Set on a session this relay opened with `MoqtTarget::refresh_token`.
+    _token_keeper: Option<TokenKeeper>,
 }
 
 struct OwnedSession {
@@ -173,13 +173,8 @@ impl RelayConnection {
     // the Arc is shared across tokio worker threads.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn new(target: Option<MoqtTarget>) -> Self {
-        let auth_token = target
-            .as_ref()
-            .and_then(|target| target.auth_token.clone())
-            .map(|token| Arc::new(Mutex::new(token)));
         Self {
             target,
-            auth_token,
             connected: Arc::new(Mutex::new(None)),
             ledger: StreamLedger::default(),
         }
@@ -194,7 +189,6 @@ impl RelayConnection {
         let relay = ConnectedRelay::new(false, session, origin, ledger.clone());
         Self {
             target: None,
-            auth_token: None,
             connected: Arc::new(Mutex::new(Some(Arc::new(relay)))),
             ledger,
         }
@@ -238,31 +232,6 @@ impl RelayConnection {
         }
     }
 
-    /// Sends `token` to the relay on an open session and uses it for every
-    /// later CLIENT_SETUP. Fails, keeping the previous token, when `token` is
-    /// not a JWT with an `appId` claim, the relay refuses it, the session has
-    /// ended, or the connection was given no token.
-    pub async fn refresh_auth_token(&self, token: String) -> Result<()> {
-        let Some(current) = &self.auth_token else {
-            bail!("the relay connection has no token to refresh");
-        };
-        let app_id = token_app_id(&token)?;
-        let connected = self.connected.lock().await;
-        if let Some(relay) = connected.clone() {
-            // Sends wait for this lock, so the relay's answer is awaited without it.
-            drop(connected);
-            relay
-                .session
-                .subscriber()
-                .refresh_authorization_token(app_id, &token)
-                .await
-                .context("refresh the authorization token")?;
-        }
-        // Without a session the lock is still held, so a connect starting now sends `token`.
-        *current.lock().await = token;
-        Ok(())
-    }
-
     /// `None` until the relay session exists; the lock is also held for the
     /// whole connect, so a caller during it sees `None` as well.
     pub fn transport_stats(&self) -> Option<TransportStats> {
@@ -296,41 +265,20 @@ impl RelayConnection {
         let Some(target) = &self.target else {
             return Ok(None);
         };
-        let relay = Arc::new(
-            ConnectedRelay::connect(target, self.auth_token.clone(), self.ledger.clone()).await?,
-        );
+        let relay = Arc::new(ConnectedRelay::connect(target, self.ledger.clone()).await?);
         *connected = Some(relay.clone());
         Ok(Some(relay))
     }
 }
 
-/// The `appId` claim of a JWT, read without verifying the token: the relay
-/// verifies it. Fails when `token` is not a JWT or has no `appId` claim.
-fn token_app_id(token: &str) -> Result<String> {
-    let claims = token
-        .split('.')
-        .nth(1)
-        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
-        .and_then(|payload| serde_json::from_slice::<serde_json::Value>(&payload).ok())
-        .context("the token is not a JWT")?;
-    claims["appId"]
-        .as_str()
-        .map(str::to_owned)
-        .context("the token has no appId claim")
-}
-
 impl ConnectedRelay {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    async fn connect(
-        target: &MoqtTarget,
-        auth_token: Option<Arc<Mutex<String>>>,
-        ledger: StreamLedger,
-    ) -> Result<Self> {
+    async fn connect(target: &MoqtTarget, ledger: StreamLedger) -> Result<Self> {
         let endpoint = Endpoint::<RelayTransport>::create_client(&ClientConfig {
             certificate_verification: CertificateVerification::native_roots_or_disabled(
                 target.verify_certificate,
             ),
-            authorization_token: auth_token.map(AuthorizationTokenSource::shared),
+            authorization_token: target.auth_token.clone().map(Into::into),
             ..ClientConfig::default()
         })?;
         let connecting = endpoint
@@ -338,7 +286,20 @@ impl ConnectedRelay {
             .await
             .context("connect moqt transport")?;
         let session = Arc::new(connecting.await.context("establish moqt session")?);
-        Ok(Self::new(true, session, Origin::default(), ledger))
+        let token_keeper = match target.refresh_token.clone() {
+            Some(refresh) => match TokenKeeper::run(session.clone(), refresh) {
+                Ok(keeper) => Some(keeper),
+                Err(error) => {
+                    session.close().await;
+                    return Err(error.context("refresh the authorization token"));
+                }
+            },
+            None => None,
+        };
+        Ok(Self {
+            _token_keeper: token_keeper,
+            ..Self::new(true, session, Origin::default(), ledger)
+        })
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
@@ -373,6 +334,7 @@ impl ConnectedRelay {
             catalog,
             ledger,
             events,
+            _token_keeper: None,
         }
     }
 
@@ -790,7 +752,7 @@ mod tests {
     use mediapack::{AudioConfig, VideoConfig, vp8::Vp8Config};
 
     use crate::broadcast::{AudioTrackInfo, Broadcast, VIDEO_TRACK_NAME, VideoTrackInfo};
-    use crate::test_support::{FakeRelay, REFUSED_TOKEN, TEST_TIMEOUT, token};
+    use crate::test_support::{FakeRelay, TEST_TIMEOUT, expiring_token, token};
 
     fn video_track_info() -> VideoTrackInfo {
         VideoTrackInfo {
@@ -1789,6 +1751,7 @@ mod tests {
         let broadcast = live_cam(RelayConnection::new(Some(MoqtTarget {
             url: relay.url.clone(),
             auth_token: Some("secret".to_string()),
+            refresh_token: None,
             verify_certificate: false,
         })));
 
@@ -1810,26 +1773,23 @@ mod tests {
         );
     }
 
-    fn connection_with_token(relay: &FakeRelay, token: &str) -> RelayConnection {
-        RelayConnection::new(Some(MoqtTarget {
-            url: relay.url.clone(),
-            auth_token: Some(token.to_string()),
-            verify_certificate: false,
-        }))
-    }
-
     #[tokio::test]
-    async fn a_refreshed_token_is_sent_to_the_relay_on_the_open_session() {
-        // Arrange
-        let mut relay = FakeRelay::spawn("refresh-open-session");
-        let connection = connection_with_token(&relay, "secret");
-        live_cam(connection.clone()).announce().await.unwrap();
+    async fn an_opened_session_refreshes_its_token_before_it_expires() {
+        // Arrange: a token refreshed halfway through its 2 s
+        let mut relay = FakeRelay::spawn("refresh-token");
+        let connection = RelayConnection::new(Some(MoqtTarget {
+            url: relay.url.clone(),
+            auth_token: Some(expiring_token(
+                "first",
+                executor::system_time().as_secs() + 2,
+            )),
+            refresh_token: Some(RefreshToken::new(|_| async { Ok(token("renewed")) })),
+            verify_certificate: false,
+        }));
+        let broadcast = live_cam(connection);
 
         // Act
-        connection
-            .refresh_auth_token(token("renewed"))
-            .await
-            .unwrap();
+        broadcast.announce().await.unwrap();
 
         // Assert
         relay
@@ -1838,84 +1798,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_refreshed_before_the_session_opens_is_the_one_client_setup_carries() {
+    async fn a_session_whose_token_cannot_be_refreshed_is_not_opened() {
         // Arrange
-        let mut relay = FakeRelay::spawn("refresh-before-connect");
-        let connection = connection_with_token(&relay, "secret");
+        let relay = FakeRelay::spawn("refresh-opaque-token");
+        let connection = RelayConnection::new(Some(MoqtTarget {
+            url: relay.url.clone(),
+            auth_token: Some("opaque".to_string()),
+            refresh_token: Some(RefreshToken::new(|_| async { Ok(token("renewed")) })),
+            verify_certificate: false,
+        }));
 
         // Act
-        connection
-            .refresh_auth_token(token("renewed"))
-            .await
-            .unwrap();
-        live_cam(connection).announce().await.unwrap();
-        let tokens = tokio::time::timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
-            .await
-            .expect("the publisher must connect")
-            .unwrap();
+        let announced = live_cam(connection).announce().await;
 
         // Assert
-        let renewed = token("renewed");
-        assert!(
-            tokens.iter().any(|sent| matches!(
-                sent,
-                AuthorizationToken::UseValue { token_value, .. }
-                    if token_value.as_ref() == renewed.as_bytes()
-            )),
-            "{tokens:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_token_the_relay_refuses_fails_and_leaves_the_previous_one_in_force() {
-        // Arrange
-        let relay = FakeRelay::spawn("refresh-refused");
-        let connection = connection_with_token(&relay, "secret");
-        live_cam(connection.clone()).announce().await.unwrap();
-
-        // Act
-        let refreshed = connection.refresh_auth_token(token(REFUSED_TOKEN)).await;
-
-        // Assert
-        assert!(refreshed.is_err());
-        assert_eq!(
-            *connection.auth_token.as_ref().unwrap().lock().await,
-            "secret"
-        );
-    }
-
-    #[tokio::test]
-    async fn refreshing_fails_for_a_token_without_an_app_id() {
-        // Arrange
-        let relay = FakeRelay::spawn("refresh-without-app-id");
-        let connection = connection_with_token(&relay, "secret");
-        let without_app_id = format!("e30.{}.signature", URL_SAFE_NO_PAD.encode("{}"));
-
-        // Act / Assert
-        assert!(
-            connection
-                .refresh_auth_token("opaque".to_string())
-                .await
-                .is_err()
-        );
-        assert!(connection.refresh_auth_token(without_app_id).await.is_err());
-        assert_eq!(
-            *connection.auth_token.as_ref().unwrap().lock().await,
-            "secret"
-        );
-    }
-
-    #[tokio::test]
-    async fn refreshing_fails_on_a_connection_that_was_given_no_token() {
-        // Arrange
-        let relay = FakeRelay::spawn("refresh-without-token");
-        let connection = relay.connection();
-
-        // Act
-        let refreshed = connection.refresh_auth_token(token("renewed")).await;
-
-        // Assert
-        assert!(refreshed.is_err());
+        assert!(announced.is_err());
     }
 
     #[tokio::test]

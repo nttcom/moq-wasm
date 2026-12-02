@@ -3,21 +3,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use crate::{expires_within, unix_now};
-
-/// A temporary app's token is renewed this long before it expires, so a
-/// reconnect never presents an expired one.
-const RENEWAL_MARGIN: Duration = Duration::from_secs(5 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Returns `token` while it expires more than 5 minutes from now; otherwise
-/// the token that `POST /tokens/refresh` at `temporary_apps_url` signs for
-/// another hour. Fails when the service is unreachable, refuses the token, or
-/// answers without one.
+/// The token that `POST /tokens/refresh` at `temporary_apps_url` signs for
+/// another hour in place of `token`. Fails when the service is unreachable,
+/// refuses the token, or answers without one.
 pub async fn renew_temporary_app_token(temporary_apps_url: &str, token: &str) -> Result<String> {
-    if !expires_within(token, RENEWAL_MARGIN, unix_now()) {
-        return Ok(token.to_string());
-    }
     let response = reqwest::Client::new()
         .post(format!(
             "{}/tokens/refresh",
@@ -48,7 +39,7 @@ mod tests {
     use hyper::StatusCode;
 
     use super::*;
-    use crate::sign_token;
+    use crate::{sign_token, unix_now};
 
     fn token_expiring_in(secs: u64) -> String {
         let claims = serde_json::json!({ "appId": "temp-a", "exp": unix_now() + secs });
@@ -56,21 +47,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_far_from_expiry_is_kept_without_calling_the_service() {
-        // Arrange
-        let server = StubServer::run(StatusCode::OK, r#"{"token":"renewed"}"#).await;
-        let token = token_expiring_in(3600);
-
-        // Act
-        let renewed = renew_temporary_app_token(server.url(), &token).await;
-
-        // Assert
-        assert_eq!(renewed.unwrap(), token);
-        assert!(server.requests().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_token_near_expiry_is_replaced_by_the_one_the_service_signs() {
+    async fn a_token_is_replaced_by_the_one_the_service_signs() {
         // Arrange
         let server = StubServer::run(StatusCode::OK, r#"{"token":"renewed"}"#).await;
         let token = token_expiring_in(60);

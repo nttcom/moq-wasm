@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 #[cfg(feature = "hmac")]
 use aws_lc_rs::hmac;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -47,15 +45,6 @@ pub fn decode_unverified_claims(token: &str) -> Option<Claims> {
     serde_json::from_value(Value::Object(decode_unverified_payload(token)?)).ok()
 }
 
-/// Whether `token`'s `exp` is at most `margin` after `now` (Unix seconds),
-/// read without verifying the signature. A token without a readable `exp`
-/// counts as expiring.
-pub fn expires_within(token: &str, margin: Duration, now: u64) -> bool {
-    decode_unverified_payload(token)
-        .and_then(|claims| claims.get("exp").and_then(Value::as_u64))
-        .is_none_or(|exp| exp <= now + margin.as_secs())
-}
-
 /// Fails with `MalformedToken` when the token, its header, its `alg` or its signature cannot be read,
 /// and with `InvalidSignature` when `alg` is not `HS256` or the HMAC does not match.
 #[cfg(feature = "hmac")]
@@ -97,18 +86,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn a_token_expires_within_the_margin_only_once_exp_is_that_close() {
-        // Arrange
-        let margin = Duration::from_secs(300);
-        let token = sign_token(&json!({ "appId": "APP", "exp": 1_000 }), "s").unwrap();
-
-        // Act / Assert
-        assert!(!expires_within(&token, margin, 600));
-        assert!(expires_within(&token, margin, 700));
-        assert!(expires_within("not-a-jwt", margin, 0));
-    }
 
     #[test]
     fn signed_token_verifies_with_the_same_secret() {

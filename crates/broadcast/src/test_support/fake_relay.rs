@@ -6,8 +6,8 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use moqt::{
-    AuthorizationToken, Endpoint, NATIVE, RequestErrorCode, Session, SessionEvent, Subscription,
-    TrackObject, TrackProperties, TrackReader, Version,
+    AuthorizationToken, Endpoint, NATIVE, Session, SessionEvent, Subscription, TrackObject,
+    TrackProperties, TrackReader, Version,
     object::{ContentExists, DataReceiver, Subgroup, SubgroupStart, TrackData},
     server::ServerConfig,
     subscribe::{FilterType, SubscribeOption},
@@ -21,13 +21,18 @@ use crate::{
     relay_connection::{MoqtTarget, RelayConnection},
 };
 
-/// The name of the token `FakeRelay` refuses as a refresh.
-pub(crate) const REFUSED_TOKEN: &str = "refused";
-
 /// A JWT of the app `app`; `name`, its signature segment, tells tokens apart.
 pub(crate) fn token(name: &str) -> String {
-    let payload = URL_SAFE_NO_PAD.encode(br#"{"appId":"app"}"#);
-    format!("e30.{payload}.{name}")
+    jwt(r#"{"appId":"app"}"#, name)
+}
+
+/// `token` that expires at `exp`, in Unix seconds.
+pub(crate) fn expiring_token(name: &str, exp: u64) -> String {
+    jwt(&format!(r#"{{"appId":"app","exp":{exp}}}"#), name)
+}
+
+fn jwt(payload: &str, name: &str) -> String {
+    format!("e30.{}.{name}", URL_SAFE_NO_PAD.encode(payload))
 }
 
 /// A relay that accepts one publisher session and answers its
@@ -206,17 +211,10 @@ impl FakeRelay {
                             handler.track_namespace(),
                             handler.track_name()
                         ));
-                        if name == REFUSED_TOKEN {
-                            handler
-                                .error(RequestErrorCode::Unauthorized, "refused".to_string())
-                                .await
-                                .unwrap();
-                        } else {
-                            handler
-                                .ok(0, ContentExists::False, TrackProperties::default())
-                                .await
-                                .unwrap();
-                        }
+                        handler
+                            .ok(0, ContentExists::False, TrackProperties::default())
+                            .await
+                            .unwrap();
                     }
                     SessionEvent::Disconnected() | SessionEvent::ProtocolViolation() => break,
                     _ => {}
@@ -241,6 +239,7 @@ impl FakeRelay {
         RelayConnection::new(Some(MoqtTarget {
             url: self.url.clone(),
             auth_token: None,
+            refresh_token: None,
             verify_certificate: false,
         }))
     }

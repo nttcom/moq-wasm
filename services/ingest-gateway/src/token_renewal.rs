@@ -1,9 +1,5 @@
-use std::sync::Arc;
-
 use auth_token::{renew_temporary_app_token, temporary_app_id, unix_now};
-use broadcast::{RelayConnection, TokenRefreshTask};
-use moqt::Session;
-use tokio::sync::Mutex;
+use moqt::RefreshToken;
 
 /// Renews temporary app tokens at the temporary-apps service when its URL is
 /// configured; other tokens are presented unchanged until they expire.
@@ -22,38 +18,14 @@ impl TokenRenewal {
         self.temporary_apps_url.clone()
     }
 
-    /// Renews `token` for `connection` until the returned task is dropped;
+    /// Renews `token` and its successors at the temporary-apps service;
     /// `None` when `token` is not renewable.
-    pub(crate) fn run_for_connection(
-        &self,
-        connection: &RelayConnection,
-        token: &str,
-    ) -> Option<TokenRefreshTask> {
+    pub(crate) fn refresh_for(&self, token: &str) -> Option<RefreshToken> {
         let url = self.url_for(token)?;
-        Some(TokenRefreshTask::run(connection.clone(), move |current| {
+        Some(RefreshToken::new(move |current| {
             let url = url.clone();
             async move { renew_temporary_app_token(&url, &current).await }
         }))
-    }
-
-    /// Renews `token` for `session` and stores each renewed token in `current`,
-    /// which the session's CLIENT_SETUP reads; `None` when `token` is not
-    /// renewable.
-    pub(crate) fn run_for_session(
-        &self,
-        session: Arc<Session>,
-        token: &str,
-        current: Arc<Mutex<String>>,
-    ) -> Option<TokenRefreshTask> {
-        let url = self.url_for(token)?;
-        Some(TokenRefreshTask::run_for_session(
-            session,
-            current,
-            move |current| {
-                let url = url.clone();
-                async move { renew_temporary_app_token(&url, &current).await }
-            },
-        ))
     }
 }
 

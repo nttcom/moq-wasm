@@ -8,12 +8,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use broadcast::{Broadcast, BroadcastWriter, RelayConnection, SourceTracks};
 use clap::ArgGroup;
 use mediapack::MediaEvent;
-use moqt::{AuthorizationTokenSource, CertificateVerification, ClientConfig, client::Session};
+use moqt::{CertificateVerification, ClientConfig, client::Session};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::{
-    sync::{Mutex, mpsc, oneshot},
+    sync::{mpsc, oneshot},
     task::JoinSet,
 };
 
@@ -83,29 +82,22 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         (None, None) => unreachable!("clap requires --rtsp-url or --onvif-ip"),
     };
 
-    // A reconnect after the relay's GOAWAY presents the token in force.
-    let current_token = relay
-        .auth_token
-        .clone()
-        .map(|token| Arc::new(Mutex::new(token)));
     let client_config = ClientConfig {
         certificate_verification: CertificateVerification::native_roots_or_disabled(
             relay.verify_certificate,
         ),
-        authorization_token: current_token.clone().map(AuthorizationTokenSource::shared),
+        authorization_token: relay.auth_token.clone().map(Into::into),
         ..ClientConfig::default()
     };
     let session = Session::connect(&relay.url, &client_config)
         .await
         .context("connect to relay")?;
-    let _token_refresh =
-        relay
-            .auth_token
-            .as_deref()
-            .zip(current_token)
-            .and_then(|(token, current)| {
-                token_renewal.run_for_session(session.moqt_session().clone(), token, current)
-            });
+    let _token_keeper = relay
+        .auth_token
+        .as_deref()
+        .and_then(|token| token_renewal.refresh_for(token))
+        .map(|refresh| session.keep_token_fresh(refresh))
+        .transpose()?;
     let mut commands = match camera {
         Some(camera) => Some(onvif::follow_commands(&session, &args.onvif, camera).await?),
         None => None,

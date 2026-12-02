@@ -51,6 +51,7 @@ impl RelayArgs {
         self.moqt_url.clone().map(|url| MoqtTarget {
             url,
             auth_token: self.auth_token.clone(),
+            refresh_token: None,
             verify_certificate: !self.insecure_skip_tls_verify,
         })
     }

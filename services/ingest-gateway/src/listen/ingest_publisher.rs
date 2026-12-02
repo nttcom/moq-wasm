@@ -1,7 +1,6 @@
 use anyhow::Result;
 use broadcast::{
-    Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks, TokenRefreshTask,
-    VideoTrackInfo,
+    Broadcast, BroadcastWriter, MoqtTarget, RelayConnection, SourceTracks, VideoTrackInfo,
 };
 use mediapack::MediaEvent;
 
@@ -21,12 +20,10 @@ pub struct IngestOptions {
     pub stats: Option<ConnectionRegistry>,
 }
 
-/// A relay connection kept together with its stats panel entry and token
-/// renewal task.
+/// A relay connection kept together with its stats panel entry.
 pub struct IngestConnection {
     pub connection: RelayConnection,
     _registration: Option<Registration>,
-    _token_refresh: Option<TokenRefreshTask>,
 }
 
 impl IngestOptions {
@@ -35,22 +32,24 @@ impl IngestOptions {
     /// use is renewed when it is a temporary app's and `--temporary-apps-url`
     /// is set.
     pub fn connect(&self, label: String, token: Option<String>) -> IngestConnection {
-        let target = self.moqt.clone().map(|target| MoqtTarget {
-            auth_token: token.or(target.auth_token),
-            ..target
+        let target = self.moqt.clone().map(|target| {
+            let auth_token = token.or(target.auth_token);
+            MoqtTarget {
+                refresh_token: auth_token
+                    .as_deref()
+                    .and_then(|token| self.token_renewal.refresh_for(token)),
+                auth_token,
+                ..target
+            }
         });
-        let token = target.as_ref().and_then(|target| target.auth_token.clone());
         let connection = RelayConnection::new(target);
         let registration = self
             .stats
             .as_ref()
             .map(|registry| registry.register(label, &connection));
-        let token_refresh =
-            token.and_then(|token| self.token_renewal.run_for_connection(&connection, &token));
         IngestConnection {
             connection,
             _registration: registration,
-            _token_refresh: token_refresh,
         }
     }
 }

@@ -1,40 +1,32 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
-use auth_token::{expires_within, renew_temporary_app_token};
+use auth_token::renew_temporary_app_token;
 
-use crate::{bot_dispatcher_client::BotDispatcherClient, state_sync_task::now_ms};
+use crate::bot_dispatcher_client::BotDispatcherClient;
 
-/// A token from `bot-dispatcher` is renewed this long before it expires.
-const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
-
-/// Where the next token comes from.
+/// Where the next token comes from, asked by `moqt::TokenKeeper` shortly
+/// before the current one expires.
 #[derive(Clone)]
 pub(crate) enum TokenRenewal {
-    /// Whatever the file holds, re-read on every poll.
+    /// Whatever the file holds.
     File(PathBuf),
     /// A temporary app's token, renewed by `POST /tokens/refresh` on the
-    /// temporary-apps service at this URL shortly before it expires.
+    /// temporary-apps service at this URL.
     Issuer(String),
-    /// The token `bot-dispatcher` signs for the recording it started, renewed shortly
-    /// before it expires.
+    /// The token `bot-dispatcher` signs for the recording it started.
     BotDispatcher(Arc<BotDispatcherClient>),
 }
 
 impl TokenRenewal {
-    /// Returns `current` when no renewal is due.
     pub(crate) async fn next(&self, current: String) -> Result<String> {
         match self {
             Self::File(path) => read_token_file(path).await,
             Self::Issuer(url) => renew_temporary_app_token(url, &current).await,
             Self::BotDispatcher(dispatcher) => {
-                if !expires_within(&current, REFRESH_MARGIN, now_ms() / 1000) {
-                    return Ok(current);
-                }
                 // A `bot-dispatcher` without authorization signs none, and the relay asks for none.
                 Ok(dispatcher.token().await?.unwrap_or(current))
             }
