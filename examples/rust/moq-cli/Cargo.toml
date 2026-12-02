@@ -19,3 +19,6 @@ anyhow = { workspace = true, features = ["backtrace"] }
 url = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 reqwest = { workspace = true, features = ["json", "rustls"] }
+
+[dev-dependencies]
+moqt = { path = "../../../crates/moqt", features = ["self-signed-cert"] }
