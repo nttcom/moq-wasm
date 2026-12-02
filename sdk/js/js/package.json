@@ -32,7 +32,7 @@
   "scripts": {
     "wasm": "wasm-pack build ../ --target web --out-name moqt --out-dir=js/pkg -- --config profile.release.lto=true --config profile.release.codegen-units=1 --config 'profile.release.opt-level=\"s\"' && node scripts/build-noise-suppressor.mjs",
     "wasm:dev": "wasm-pack build --dev ../ --target web --out-name moqt --out-dir=js/pkg && node scripts/build-noise-suppressor.mjs",
-    "build": "vite build && tsc -p tsconfig.build.json",
+    "build": "vite build && tsc -p tsconfig.build.json && node scripts/third-party-notices.mjs",
     "lint": "tsc --noEmit",
     "lint:promises": "oxlint --type-aware src",
     "api:check": "api-extractor run --config api-extractor.core.json && api-extractor run --config api-extractor.media.json && api-extractor run --config api-extractor.recording.json && api-extractor run --config api-extractor.element.json",

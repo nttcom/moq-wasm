@@ -26,4 +26,4 @@ Use `nnnoiseless` without default features (which only add its command-line tool
 
 - **Positive:** Pages switch noise suppression on, off or to another library during a call; pages that do not call `rnnoise` download none of it. A 10 ms frame takes about 0.1 ms (1% of a core).
 - **Negative:** The worklet runs a 48 kHz `AudioContext`, so the browser resamples other microphone rates, and the output is a frame (10 ms) behind the input. RNNoise removes steady noise, not other voices.
-- **Neutral:** The licenses of the crates in `noise_suppressor.wasm` are in `sdk/js/js/THIRD_PARTY_NOTICES.md`, which the tarball includes.
+- **Neutral:** The licenses of the crates in `noise_suppressor.wasm` are in `sdk/js/js/THIRD_PARTY_NOTICES.md`, which `npm run build` generates and the tarball includes.

@@ -20,6 +20,7 @@ sdk/js/js/test-results/
 sdk/js/js/dist/
 sdk/js/js/types/
 sdk/js/js/temp/
+sdk/js/js/THIRD_PARTY_NOTICES.md
 examples/browser/examples/*/dist/*
 
 *.log

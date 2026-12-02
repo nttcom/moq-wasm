@@ -1,0 +1,144 @@
+// Writes THIRD_PARTY_NOTICES.md with the license of every crate built into
+// moqt_bg.wasm and noise_suppressor.wasm and every npm package Vite bundles
+// into dist, the workers included.
+// Run `npm run wasm` first. check-pack.mjs imports the lists to check the
+// packed notices.
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { build } from 'vite'
+
+const packageDir = resolve(import.meta.dirname, '..')
+const cargo = (args) =>
+  execFileSync('cargo', args, {
+    cwd: packageDir,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'inherit']
+  })
+
+// Registry crates in the normal dependencies of the two wasm builds, with the
+// features each build resolves. Path crates are this repository's own.
+export function bundledCrates() {
+  const listed = new Set(
+    ['wasm', 'noise-suppressor'].flatMap((crate) =>
+      cargo(['tree', '-p', crate, '--target', 'wasm32-unknown-unknown', '-e', 'normal', '--prefix', 'none'])
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => line.split(' ').slice(0, 2).join(' '))
+    )
+  )
+  // The metadata resolves the whole workspace, so it only locates the crates.
+  const { packages } = JSON.parse(
+    cargo(['metadata', '--format-version', '1', '--filter-platform', 'wasm32-unknown-unknown'])
+  )
+  return packages
+    .filter(({ name, version, source }) => source && listed.has(`${name} v${version}`))
+    .map(({ name, version, license, repository, manifest_path }) => ({
+      name,
+      version,
+      license,
+      url: repository ?? `https://crates.io/crates/${name}`,
+      dir: dirname(manifest_path)
+    }))
+}
+
+// npm packages whose modules end up in a chunk of the SDK's own Vite build,
+// built again in memory. Vite's `build.license` skips the worker bundles.
+export async function bundledPackages() {
+  const dirs = new Set()
+  const collect = {
+    name: 'collect-bundled-packages',
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        for (const id of output.type === 'chunk' ? output.moduleIds : []) {
+          const at = id.lastIndexOf('/node_modules/')
+          if (at >= 0) {
+            const [first, second] = id.slice(at + '/node_modules/'.length).split('/')
+            const name = first.startsWith('@') ? `${first}/${second}` : first
+            dirs.add(join(id.slice(0, at), 'node_modules', name))
+          }
+        }
+      }
+    }
+  }
+  await build({
+    root: packageDir,
+    logLevel: 'warn',
+    build: { write: false },
+    plugins: [collect],
+    worker: { plugins: () => [collect] }
+  })
+  return [...dirs].map((dir) => {
+    const { name, version, license } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    return { name, version, license, url: `https://www.npmjs.com/package/${name}`, dir }
+  })
+}
+
+// The license each `AND` term needs, taking MIT where a term offers a choice.
+function chosenLicenses(expression) {
+  return expression.split(' AND ').map((term) => {
+    const choices = term.replace(/[()]/g, '').split(/ OR |\//)
+    if (choices.includes('MIT')) {
+      return 'MIT'
+    }
+    if (choices.length === 1) {
+      return choices[0]
+    }
+    throw new Error(`${expression} offers no MIT choice`)
+  })
+}
+
+const ownLicense = readFileSync(join(packageDir, 'LICENSE'), 'utf8')
+const mitPermission = ownLicense.slice(ownLicense.indexOf('Permission is hereby granted'))
+
+// The text of each license `chosenLicenses` picks: the file named after it
+// (LICENSE-MIT), else the package's only LICENSE or COPYING.
+function licenseTexts({ name, license, dir }) {
+  const files = readdirSync(dir).filter((file) => /^(licen[cs]e|copying)/i.test(file))
+  const unnamed = files.filter((file) => /^(licen[cs]e|copying)(\.(md|txt))?$/i.test(file))
+  return chosenLicenses(license).map((chosen) => {
+    const family = chosen.split(/[-.]/)[0].toLowerCase()
+    const file =
+      files.find((file) => file.toLowerCase().split(/[-_.]/)[1] === family) ??
+      (unnamed.length === 1 ? unnamed[0] : undefined)
+    if (!file) {
+      throw new Error(`${name} has no ${chosen} text among ${files.join(', ')}`)
+    }
+    const text = readFileSync(join(dir, file), 'utf8').replaceAll('\r\n', '\n').trim()
+    if (chosen !== 'MIT' || text.includes('Permission is hereby granted')) {
+      return text
+    }
+    // A text that offers MIT without its permission notice, such as anymap3's COPYING.
+    const copyright = text.split('\n').filter((line) => line.startsWith('Copyright'))
+    if (copyright.length === 0) {
+      throw new Error(`${name}'s ${file} names no copyright holder`)
+    }
+    return `${copyright.join('\n')}\n\n${mitPermission}`.trim()
+  })
+}
+
+const entry = (dependency) =>
+  [
+    `## ${dependency.name} ${dependency.version}`,
+    `${dependency.url} (${dependency.license})`,
+    ...licenseTexts(dependency).map((text) => `\`\`\`text\n${text}\n\`\`\``)
+  ].join('\n\n')
+
+const byName = (a, b) =>
+  a.name.localeCompare(b.name) || a.version.localeCompare(b.version, undefined, { numeric: true })
+
+if (process.argv[1] === import.meta.filename) {
+  const crates = bundledCrates().sort(byName)
+  const packages = (await bundledPackages()).sort(byName)
+  const bundles = packages.length > 0 ? ', and dist bundles the following npm packages' : ''
+  writeFileSync(
+    join(packageDir, 'THIRD_PARTY_NOTICES.md'),
+    `# Third-party notices
+
+\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates${bundles}. A crate or package offered under several licenses is used under the MIT License.
+
+${[...crates, ...packages].map(entry).join('\n\n')}
+`
+  )
+}
