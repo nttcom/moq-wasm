@@ -192,7 +192,7 @@ export function publishSource(
       kinds.set(kind, { track, muted: false, encoder: encode(kind, track) })
     }
   }
-  let queue: Promise<void> = kinds.has('audio') ? Promise.resolve() : source.removeTrack('audio').catch(report)
+  let queue: Promise<void> = Promise.resolve()
   const serialized = (operation: () => Promise<void>) => (queue = queue.then(operation, operation))
   const stop = async (kind: MediaKind) => {
     const encoding = kinds.get(kind)
