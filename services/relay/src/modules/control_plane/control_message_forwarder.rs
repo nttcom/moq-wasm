@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use moqt::{
-    TrackProperties,
+    RequestFailure, TrackProperties,
     object::{ContentExists, GroupOrder},
     subscribe::{FilterType, SubscribeOption},
 };
@@ -22,14 +22,19 @@ pub(crate) struct ControlMessageForwarder {
 }
 
 impl ControlMessageForwarder {
-    async fn publisher(&self, session_id: SessionId) -> anyhow::Result<Box<dyn Publisher>> {
+    /// The repository drops a session once it closes, so a missing one
+    /// fails as closed.
+    async fn publisher(&self, session_id: SessionId) -> Result<Box<dyn Publisher>, RequestFailure> {
         let publisher = self.repository.lock().await.publisher(session_id);
-        publisher.ok_or_else(|| anyhow::anyhow!("No publisher"))
+        publisher.ok_or(RequestFailure::SessionClosed(None))
     }
 
-    async fn subscriber(&self, session_id: SessionId) -> anyhow::Result<Box<dyn Subscriber>> {
+    async fn subscriber(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Box<dyn Subscriber>, RequestFailure> {
         let subscriber = self.repository.lock().await.subscriber(session_id);
-        subscriber.ok_or_else(|| anyhow::anyhow!("No subscriber"))
+        subscriber.ok_or(RequestFailure::SessionClosed(None))
     }
 
     #[tracing::instrument(
@@ -46,7 +51,7 @@ impl ControlMessageForwarder {
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
-    ) -> anyhow::Result<DownstreamSubscription> {
+    ) -> Result<DownstreamSubscription, RequestFailure> {
         let publisher = self.publisher(session_id).await?;
         publisher
             .send_publish(
@@ -89,7 +94,7 @@ impl ControlMessageForwarder {
         track_namespace: String,
         track_name: String,
         new_group_request: Option<u64>,
-    ) -> anyhow::Result<UpstreamSubscription> {
+    ) -> Result<UpstreamSubscription, RequestFailure> {
         let mut subscriber = self.subscriber(session_id).await?;
         let option = SubscribeOption {
             subscriber_priority: 128,
@@ -151,10 +156,10 @@ impl ControlMessageForwarder {
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> anyhow::Result<moqt::fetch::FetchHandle> {
+    ) -> Result<moqt::fetch::FetchHandle, RequestFailure> {
         let mut subscriber = self.subscriber(session_id).await?;
         tracing::debug!("forwarding FETCH");
-        let handle = subscriber
+        subscriber
             .send_fetch(
                 track_namespace,
                 track_name,
@@ -162,8 +167,7 @@ impl ControlMessageForwarder {
                 end_location,
                 option,
             )
-            .await?;
-        Ok(handle)
+            .await
     }
 
     #[tracing::instrument(

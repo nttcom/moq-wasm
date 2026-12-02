@@ -2,7 +2,7 @@ use moqt::publish::PublishDoneCode;
 use std::{future::Future, pin::Pin};
 
 use async_trait::async_trait;
-use moqt::{TrackProperties, object::ContentExists};
+use moqt::{RequestFailure, TrackProperties, object::ContentExists};
 
 use crate::modules::session::{
     data_sender::{
@@ -35,7 +35,7 @@ pub(crate) trait Publisher: 'static + Send + Sync {
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
-    ) -> anyhow::Result<DownstreamSubscription>;
+    ) -> Result<DownstreamSubscription, RequestFailure>;
     async fn send_publish_done(
         &self,
         subscription: &DownstreamSubscription,
@@ -90,7 +90,7 @@ impl Publisher for moqt::Publisher {
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
-    ) -> anyhow::Result<DownstreamSubscription> {
+    ) -> Result<DownstreamSubscription, RequestFailure> {
         let option = moqt::publish::PublishOption {
             content_exists,
             track_properties,

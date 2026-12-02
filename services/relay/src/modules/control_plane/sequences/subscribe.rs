@@ -97,7 +97,7 @@ struct UpstreamTrackAccess {
 
 pub(crate) enum UpstreamSubscriptionError {
     PublisherNotFound,
-    SubscribeFailed(anyhow::Error),
+    SubscribeFailed(moqt::RequestFailure),
 }
 
 impl UpstreamSubscriptionError {
@@ -115,19 +115,7 @@ impl UpstreamSubscriptionError {
                 RequestErrorCode::TrackDoesNotExist,
                 "Designated namespace and track name do not exist.".to_string(),
             ),
-            Self::SubscribeFailed(error) => match error.downcast_ref::<moqt::RequestFailure>() {
-                Some(moqt::RequestFailure::Rejected { code, reason, .. }) => {
-                    (*code, reason.clone())
-                }
-                Some(moqt::RequestFailure::Timeout) => (
-                    RequestErrorCode::Timeout,
-                    "Upstream subscribe timed out".to_string(),
-                ),
-                _ => (
-                    RequestErrorCode::InternalError,
-                    "Failed to create upstream subscription.".to_string(),
-                ),
-            },
+            Self::SubscribeFailed(failure) => (failure.code(), failure.reason()),
         }
     }
 }
@@ -754,21 +742,18 @@ mod tests {
 
     #[test]
     fn upstream_timeout_maps_to_subscribe_error_timeout() {
-        let error =
-            UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout.into());
+        let error = UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout);
         let (code, _reason) = error.subscribe_error_response();
         assert_eq!(code, RequestErrorCode::Timeout);
     }
 
     #[test]
     fn upstream_subscribe_error_code_is_relayed_verbatim() {
-        let error = UpstreamSubscriptionError::SubscribeFailed(anyhow::Error::new(
-            moqt::RequestFailure::Rejected {
-                request_id: 7,
-                code: RequestErrorCode::Unauthorized,
-                reason: "unauthorized".to_string(),
-            },
-        ));
+        let error = UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Rejected {
+            request_id: 7,
+            code: RequestErrorCode::Unauthorized,
+            reason: "unauthorized".to_string(),
+        });
         let (code, reason) = error.subscribe_error_response();
         assert_eq!(code, RequestErrorCode::Unauthorized);
         assert_eq!(reason, "unauthorized");

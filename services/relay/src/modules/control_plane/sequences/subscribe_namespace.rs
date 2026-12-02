@@ -1637,7 +1637,14 @@ mod tests {
             PUBLISHER_SESSION,
             producer_with(active_upstream(SubscriptionInitiator::Publisher)),
         );
-        let ctx = downstream_publish_context(table, || anyhow::bail!("PUBLISH refused")).await;
+        let ctx = downstream_publish_context(table, || {
+            Err(moqt::RequestFailure::Rejected {
+                request_id: 1,
+                code: moqt::RequestErrorCode::InternalError,
+                reason: "PUBLISH refused".to_string(),
+            })
+        })
+        .await;
         ctx.namespaces
             .state()
             .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, "room/alice");

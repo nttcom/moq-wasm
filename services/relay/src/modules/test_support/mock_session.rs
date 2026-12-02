@@ -279,7 +279,7 @@ pub(crate) enum FetchAnswer {
     Malformed(moqt::object::MalformedTrackError),
 }
 
-type PublishAnswer = Arc<dyn Fn() -> anyhow::Result<bool> + Send + Sync>;
+type PublishAnswer = Arc<dyn Fn() -> Result<bool, moqt::RequestFailure> + Send + Sync>;
 
 pub(crate) struct MockUpstreamSession {
     recorded: RecordedControlMessages,
@@ -436,7 +436,7 @@ pub(crate) fn mock_session_answering_fetch(answer_fetch: FetchAnswer) -> Box<dyn
 /// `answer_publish` runs when PUBLISH arrives; `Ok(forward)` answers PUBLISH_OK
 /// with that Forward State and `Err` stands for PUBLISH_ERROR.
 pub(crate) fn mock_session_answering_publish(
-    answer_publish: impl Fn() -> anyhow::Result<bool> + Send + Sync + 'static,
+    answer_publish: impl Fn() -> Result<bool, moqt::RequestFailure> + Send + Sync + 'static,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
     let recorded = RecordedControlMessages::default();
     let session = Box::new(MockUpstreamSession {
@@ -746,7 +746,7 @@ impl Publisher for MockUpstreamPublisher {
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
-    ) -> anyhow::Result<DownstreamSubscription> {
+    ) -> Result<DownstreamSubscription, moqt::RequestFailure> {
         self.recorded.publishes.lock().unwrap().push(SentPublish {
             track_namespace: track_namespace.clone(),
             track_name: track_name.clone(),
@@ -824,12 +824,12 @@ impl Publisher for MockUpstreamPublisher {
     }
 }
 
-fn refused(code: RequestErrorCode) -> anyhow::Error {
-    anyhow::Error::new(moqt::RequestFailure::Rejected {
+fn refused(code: RequestErrorCode) -> moqt::RequestFailure {
+    moqt::RequestFailure::Rejected {
         request_id: 1,
         code,
         reason: "refused".to_string(),
-    })
+    }
 }
 
 struct MockUpstreamSubscriber {
@@ -845,7 +845,7 @@ impl Subscriber for MockUpstreamSubscriber {
         track_namespace: String,
         track_name: String,
         _option: moqt::subscribe::SubscribeOption,
-    ) -> anyhow::Result<UpstreamSubscription> {
+    ) -> Result<UpstreamSubscription, moqt::RequestFailure> {
         self.recorded
             .subscribed_track_names
             .lock()
@@ -974,7 +974,7 @@ impl Subscriber for MockUpstreamSubscriber {
         _start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> anyhow::Result<moqt::fetch::FetchHandle> {
+    ) -> Result<moqt::fetch::FetchHandle, moqt::RequestFailure> {
         self.recorded
             .fetch_fill_timeouts
             .lock()
@@ -982,11 +982,11 @@ impl Subscriber for MockUpstreamSubscriber {
             .push(option.fill_timeout);
         match self.answer_fetch {
             FetchAnswer::Never => std::future::pending().await,
-            FetchAnswer::Refuse(code) => Err(anyhow::Error::new(moqt::RequestFailure::Rejected {
+            FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
                 request_id: 0,
                 code,
                 reason: "refused".to_string(),
-            })),
+            }),
             FetchAnswer::FetchOk
             | FetchAnswer::Respond(_)
             | FetchAnswer::RespondWithPreference(_)

@@ -250,10 +250,12 @@ impl Fetch {
             tried.push(publisher_session_id);
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
                 Ok(prepared) => return Ok(prepared),
-                Err(err) if refused_as_malformed(&err) => {
-                    return Err(Self::malformed_refusal(handler, publisher_session_id, &err).await);
+                Err(failure) if refused_as_malformed(&failure) => {
+                    return Err(
+                        Self::malformed_refusal(handler, publisher_session_id, &failure).await,
+                    );
                 }
-                Err(err) => last_error = Some(err),
+                Err(failure) => last_error = Some(failure),
             }
         }
         for publisher in upstream_publisher_resolver
@@ -277,15 +279,17 @@ impl Fetch {
             tried.push(publisher_session_id);
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
                 Ok(prepared) => return Ok(prepared),
-                Err(err) if refused_as_malformed(&err) => {
-                    return Err(Self::malformed_refusal(handler, publisher_session_id, &err).await);
+                Err(failure) if refused_as_malformed(&failure) => {
+                    return Err(
+                        Self::malformed_refusal(handler, publisher_session_id, &failure).await,
+                    );
                 }
-                Err(err) => last_error = Some(err),
+                Err(failure) => last_error = Some(failure),
             }
         }
 
         let (error_code, reason) = match last_error {
-            Some(err) => Self::upstream_fetch_error_response(&err),
+            Some(failure) => (failure.code(), failure.reason()),
             None => {
                 tracing::warn!(
                     track_namespace = %target.track_namespace,
@@ -307,10 +311,9 @@ impl Fetch {
     async fn malformed_refusal(
         handler: &dyn FetchHandler,
         publisher_session_id: SessionId,
-        error: &anyhow::Error,
+        failure: &moqt::RequestFailure,
     ) -> NoUpstreamFetch {
-        let (error_code, reason) = Self::upstream_fetch_error_response(error);
-        let _ = handler.error(error_code, reason).await;
+        let _ = handler.error(failure.code(), failure.reason()).await;
         NoUpstreamFetch::MalformedTrack(publisher_session_id)
     }
 
@@ -339,7 +342,7 @@ impl Fetch {
         forwarder: &ControlMessageForwarder,
         publisher_session_id: SessionId,
         target: &FetchTarget,
-    ) -> anyhow::Result<PreparedUpstreamFetch> {
+    ) -> Result<PreparedUpstreamFetch, moqt::RequestFailure> {
         let fetched = forwarder
             .fetch(
                 publisher_session_id,
@@ -372,30 +375,16 @@ impl Fetch {
                     upstream_publisher_session_id: publisher_session_id,
                 })
             }
-            Err(err) => {
+            Err(failure) => {
                 tracing::warn!(
-                    error = %format!("{err:#}"),
+                    error = %failure,
                     publisher_session_id = publisher_session_id,
                     track_namespace = %target.track_namespace,
                     track_name = %target.track_name,
                     "Upstream FETCH failed"
                 );
-                Err(err)
+                Err(failure)
             }
-        }
-    }
-
-    fn upstream_fetch_error_response(error: &anyhow::Error) -> (RequestErrorCode, String) {
-        match error.downcast_ref::<moqt::RequestFailure>() {
-            Some(moqt::RequestFailure::Rejected { code, reason, .. }) => (*code, reason.clone()),
-            Some(moqt::RequestFailure::Timeout) => (
-                RequestErrorCode::Timeout,
-                "Upstream fetch timed out".to_string(),
-            ),
-            _ => (
-                RequestErrorCode::InternalError,
-                "Internal relay error".to_string(),
-            ),
         }
     }
 
@@ -1021,35 +1010,6 @@ mod tests {
         // Assert: draft-18 §10.2.5, the FILL_TIMEOUT bounds this relay's wait;
         // an upstream relay waits as long as it decides itself
         assert_eq!(handled.upstream.fetch_fill_timeouts(), vec![None]);
-    }
-
-    #[test]
-    fn upstream_timeout_maps_to_fetch_error_timeout() {
-        // Arrange
-        let error = anyhow::Error::new(moqt::RequestFailure::Timeout);
-
-        // Act
-        let (code, _reason) = Fetch::upstream_fetch_error_response(&error);
-
-        // Assert
-        assert_eq!(code, RequestErrorCode::Timeout);
-    }
-
-    #[test]
-    fn upstream_request_error_code_is_relayed_verbatim() {
-        // Arrange
-        let error = anyhow::Error::new(moqt::RequestFailure::Rejected {
-            request_id: 7,
-            code: RequestErrorCode::NotSupported,
-            reason: "not supported".to_string(),
-        });
-
-        // Act
-        let (code, reason) = Fetch::upstream_fetch_error_response(&error);
-
-        // Assert
-        assert_eq!(code, RequestErrorCode::NotSupported);
-        assert_eq!(reason, "not supported");
     }
 
     #[test]
