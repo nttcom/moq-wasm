@@ -6,7 +6,6 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
-    WorkerDeps,
     held_joining_fetches::{HeldJoiningFetch, HeldJoiningFetches},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
@@ -19,24 +18,27 @@ use crate::modules::{
         token_refresh::refresh_token,
         verified_token::VerifiedToken,
     },
-    control_plane::sequences::{
-        downstream_publish::DownstreamPublish,
-        drain_release::ReleaseUnwatchedPublishes,
-        fetch::Fetch,
-        go_away::GoAway,
-        malformed_track::MalformedTrackCleanup,
-        new_group_request::NewGroupRequest,
-        publish::Publish,
-        publish_namespace::PublishNamespace,
-        publish_namespace_done::PublishNamespaceDone,
-        subscribe::Subscribe,
-        subscribe_namespace::SubscribeNameSpace,
-        subscribe_update::{SubscribeUpdate, UpdateVerdict},
-        track_status::TrackStatus,
-        unsubscribe::Unsubscribe,
-        unsubscribe_namespace::UnsubscribeNamespace,
-        upstream_forward::UpstreamForward,
-        upstream_publish_done::UpstreamPublishDone,
+    control_plane::{
+        relay_context::RelayContext,
+        sequences::{
+            downstream_publish::DownstreamPublish,
+            drain_release::ReleaseUnwatchedPublishes,
+            fetch::Fetch,
+            go_away::GoAway,
+            malformed_track::MalformedTrackCleanup,
+            new_group_request::NewGroupRequest,
+            publish::Publish,
+            publish_namespace::PublishNamespace,
+            publish_namespace_done::PublishNamespaceDone,
+            subscribe::Subscribe,
+            subscribe_namespace::SubscribeNameSpace,
+            subscribe_update::{SubscribeUpdate, UpdateVerdict},
+            track_status::TrackStatus,
+            unsubscribe::Unsubscribe,
+            unsubscribe_namespace::UnsubscribeNamespace,
+            upstream_forward::UpstreamForward,
+            upstream_publish_done::UpstreamPublishDone,
+        },
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
     domain::session_id::SessionId,
@@ -51,7 +53,7 @@ use crate::modules::{
 pub(super) struct SessionWorker {
     session_id: SessionId,
     session_span: Span,
-    deps: WorkerDeps,
+    ctx: RelayContext,
     held_joining_fetches: HeldJoiningFetches,
 }
 
@@ -59,10 +61,10 @@ impl SessionWorker {
     pub(super) async fn run(
         session_id: SessionId,
         mut mailbox_receiver: mpsc::UnboundedReceiver<SessionEvent>,
-        deps: WorkerDeps,
+        ctx: RelayContext,
     ) -> SessionId {
         let (session, session_span) = {
-            let repo = deps.repo.lock().await;
+            let repo = ctx.forwarder.repository.lock().await;
             (repo.session(session_id), repo.session_span(session_id))
         };
         // The entry is inserted before SessionAdded is sent and removed only
@@ -74,7 +76,7 @@ impl SessionWorker {
         let mut worker = Self {
             session_id,
             session_span,
-            deps,
+            ctx,
             held_joining_fetches: HeldJoiningFetches::default(),
         };
 
@@ -105,7 +107,7 @@ impl SessionWorker {
                                 "session event stream ended without a close; cleaning up"
                             );
                         });
-                        cleanup_session(session_id, &worker.deps)
+                        cleanup_session(session_id, &worker.ctx)
                             .instrument(worker.session_span.clone())
                             .await;
                         break;
@@ -119,10 +121,10 @@ impl SessionWorker {
 
     fn downstream_publish(&self) -> DownstreamPublish {
         DownstreamPublish {
-            table: self.deps.local_pub_sub_directory.clone(),
-            forwarder: self.deps.control_message_forwarder.clone(),
-            cache_store: self.deps.cache_store.clone(),
-            namespace_routes: self.deps.namespace_routes.clone(),
+            table: self.ctx.directory.clone(),
+            forwarder: self.ctx.forwarder.clone(),
+            cache_store: self.ctx.cache_store.clone(),
+            namespace_routes: self.ctx.namespace_routes.clone(),
         }
     }
 
@@ -141,9 +143,9 @@ impl SessionWorker {
                 MalformedTrackCleanup {}
                     .handle(
                         &track_key,
-                        self.deps.local_pub_sub_directory.as_ref(),
-                        &self.deps.control_message_forwarder,
-                        self.deps.namespace_routes.as_ref(),
+                        self.ctx.directory.as_ref(),
+                        &self.ctx.forwarder,
+                        self.ctx.namespace_routes.as_ref(),
                     )
                     .instrument(event_span)
                     .await;
@@ -153,8 +155,8 @@ impl SessionWorker {
                     .handle(
                         session_id,
                         &track_key,
-                        self.deps.local_pub_sub_directory.as_ref(),
-                        &self.deps.control_message_forwarder,
+                        self.ctx.directory.as_ref(),
+                        &self.ctx.forwarder,
                     )
                     .instrument(self.session_span.clone())
                     .await;
@@ -163,9 +165,9 @@ impl SessionWorker {
                 ReleaseUnwatchedPublishes
                     .handle(
                         session_id,
-                        self.deps.local_pub_sub_directory.as_ref(),
-                        &self.deps.control_message_forwarder,
-                        self.deps.namespace_routes.as_ref(),
+                        self.ctx.directory.as_ref(),
+                        &self.ctx.forwarder,
+                        self.ctx.namespace_routes.as_ref(),
                     )
                     .instrument(self.session_span.clone())
                     .await;
@@ -182,9 +184,9 @@ impl SessionWorker {
                 Unsubscribe {}
                     .handle(
                         session_id,
-                        self.deps.local_pub_sub_directory.as_ref(),
-                        &self.deps.control_message_forwarder,
-                        self.deps.namespace_routes.as_ref(),
+                        self.ctx.directory.as_ref(),
+                        &self.ctx.forwarder,
+                        self.ctx.namespace_routes.as_ref(),
                         request_id,
                         None,
                     )
@@ -202,15 +204,15 @@ impl SessionWorker {
                 );
                 link_span(&event_span, &self.session_span);
                 Subscribe {
-                    rendezvous_timeout: self.deps.rendezvous_timeout,
+                    rendezvous_timeout: self.ctx.rendezvous_timeout,
                 }
                 .resume(
                     session_id,
-                    &self.deps.local_pub_sub_directory,
-                    &self.deps.control_message_forwarder,
-                    &self.deps.upstream_publisher_resolver,
-                    &self.deps.cache_store,
-                    self.deps.namespace_routes.as_ref(),
+                    &self.ctx.directory,
+                    &self.ctx.forwarder,
+                    &self.ctx.upstream_publisher_resolver,
+                    &self.ctx.cache_store,
+                    self.ctx.namespace_routes.as_ref(),
                     held,
                 )
                 .instrument(event_span)
@@ -231,9 +233,9 @@ impl SessionWorker {
                         session_id,
                         request_id,
                         reason,
-                        self.deps.local_pub_sub_directory.as_ref(),
-                        &self.deps.cache_store,
-                        self.deps.namespace_routes.as_ref(),
+                        self.ctx.directory.as_ref(),
+                        &self.ctx.cache_store,
+                        self.ctx.namespace_routes.as_ref(),
                     )
                     .instrument(event_span)
                     .await;
@@ -242,8 +244,9 @@ impl SessionWorker {
                 self.session_span.in_scope(|| {
                     tracing::error!(session_id, %reason, "protocol violation detected; closing session");
                 });
-                self.deps
-                    .repo
+                self.ctx
+                    .forwarder
+                    .repository
                     .lock()
                     .await
                     .close_with_protocol_violation(session_id, &reason);
@@ -254,8 +257,13 @@ impl SessionWorker {
     async fn handle_moqt_event(&mut self, event: MoqtSessionEvent) {
         let session_id = self.session_id;
         let session_span = self.session_span.clone();
-        let deps = &self.deps;
-        let verified_token = deps.repo.lock().await.verified_token(session_id);
+        let ctx = &self.ctx;
+        let verified_token = ctx
+            .forwarder
+            .repository
+            .lock()
+            .await
+            .verified_token(session_id);
         let verified_token = verified_token.as_deref();
         let event = scope_anonymous_root_subscription(verified_token, event);
         let event_span = session_event_span(session_id, &session_span, verified_token, &event);
@@ -277,11 +285,11 @@ impl SessionWorker {
                 PublishNamespace {}
                     .handle(
                         session_id,
-                        &deps.local_pub_sub_directory,
-                        &deps.control_message_forwarder,
-                        &deps.cache_store,
-                        &deps.upstream_publisher_resolver,
-                        self.deps.cascading_relay_context(),
+                        &ctx.directory,
+                        &ctx.forwarder,
+                        &ctx.cache_store,
+                        &ctx.upstream_publisher_resolver,
+                        self.ctx.cascading_relay_context(),
                         handler.as_ref(),
                     )
                     .instrument(event_span)
@@ -291,9 +299,9 @@ impl SessionWorker {
                 PublishNamespaceDone {}
                     .handle(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.control_message_forwarder,
-                        self.deps.cascading_relay_context(),
+                        ctx.directory.as_ref(),
+                        &ctx.forwarder,
+                        self.ctx.cascading_relay_context(),
                         &handler,
                     )
                     .instrument(event_span)
@@ -304,7 +312,7 @@ impl SessionWorker {
                     .handle(
                         session_id,
                         &self.downstream_publish(),
-                        self.deps.cascading_relay_context(),
+                        self.ctx.cascading_relay_context(),
                         handler.as_ref(),
                     )
                     .instrument(event_span)
@@ -315,7 +323,7 @@ impl SessionWorker {
                     .handle_update(
                         session_id,
                         &self.downstream_publish(),
-                        self.deps.cascading_relay_context(),
+                        self.ctx.cascading_relay_context(),
                         handler.as_ref(),
                     )
                     .instrument(event_span)
@@ -325,9 +333,9 @@ impl SessionWorker {
                 UnsubscribeNamespace {}
                     .handle(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.control_message_forwarder,
-                        self.deps.cascading_relay_context(),
+                        ctx.directory.as_ref(),
+                        &ctx.forwarder,
+                        self.ctx.cascading_relay_context(),
                         scope_anonymous_root_prefix(
                             verified_token,
                             &handler.track_namespace_prefix,
@@ -341,11 +349,11 @@ impl SessionWorker {
                 Publish {}
                     .handle(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.control_message_forwarder,
-                        &deps.cache_store,
+                        ctx.directory.as_ref(),
+                        &ctx.forwarder,
+                        &ctx.cache_store,
                         &self.downstream_publish(),
-                        self.deps.cascading_relay_context(),
+                        self.ctx.cascading_relay_context(),
                         handler,
                     )
                     .instrument(event_span)
@@ -353,15 +361,15 @@ impl SessionWorker {
             }
             MoqtSessionEvent::Subscribe(handler) => {
                 Subscribe {
-                    rendezvous_timeout: deps.rendezvous_timeout,
+                    rendezvous_timeout: ctx.rendezvous_timeout,
                 }
                 .handle(
                     session_id,
-                    &deps.local_pub_sub_directory,
-                    &deps.control_message_forwarder,
-                    &deps.upstream_publisher_resolver,
-                    &deps.cache_store,
-                    deps.namespace_routes.as_ref(),
+                    &ctx.directory,
+                    &ctx.forwarder,
+                    &ctx.upstream_publisher_resolver,
+                    &ctx.cache_store,
+                    ctx.namespace_routes.as_ref(),
                     handler,
                 )
                 .instrument(event_span)
@@ -371,9 +379,9 @@ impl SessionWorker {
                 Unsubscribe {}
                     .handle(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.control_message_forwarder,
-                        deps.namespace_routes.as_ref(),
+                        ctx.directory.as_ref(),
+                        &ctx.forwarder,
+                        ctx.namespace_routes.as_ref(),
                         request_id,
                         None,
                     )
@@ -388,7 +396,7 @@ impl SessionWorker {
                 };
                 if let Some(fetch) = self.held_joining_fetches.hold_if_joining_held(
                     session_id,
-                    &deps.local_pub_sub_directory,
+                    &ctx.directory,
                     fetch,
                 ) {
                     self.fetch(fetch).await;
@@ -396,11 +404,7 @@ impl SessionWorker {
             }
             MoqtSessionEvent::TrackStatus(handler) if handler.authorization_tokens().is_empty() => {
                 TrackStatus {}
-                    .handle(
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.cache_store,
-                        handler.as_ref(),
-                    )
+                    .handle(ctx.directory.as_ref(), &ctx.cache_store, handler.as_ref())
                     .instrument(event_span)
                     .await;
             }
@@ -413,15 +417,15 @@ impl SessionWorker {
                 let verdict = event_span.in_scope(|| {
                     SubscribeUpdate {}.handle(
                         session_id,
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.cache_store,
+                        ctx.directory.as_ref(),
+                        &ctx.cache_store,
                         handler.as_ref(),
                     )
                 });
                 match verdict {
                     UpdateVerdict::Done => {
                         let requested = handler.new_group_request().zip(
-                            deps.local_pub_sub_directory.get_downstream_subscription(
+                            ctx.directory.get_downstream_subscription(
                                 session_id,
                                 handler.subscription_request_id(),
                             ),
@@ -432,9 +436,9 @@ impl SessionWorker {
                                     session_id,
                                     &subscription.track_key,
                                     new_group_request,
-                                    deps.local_pub_sub_directory.as_ref(),
-                                    &deps.cache_store,
-                                    &deps.control_message_forwarder,
+                                    ctx.directory.as_ref(),
+                                    &ctx.cache_store,
+                                    &ctx.forwarder,
                                 )
                                 .instrument(event_span)
                                 .await;
@@ -444,9 +448,9 @@ impl SessionWorker {
                         Unsubscribe {}
                             .handle(
                                 session_id,
-                                deps.local_pub_sub_directory.as_ref(),
-                                &deps.control_message_forwarder,
-                                deps.namespace_routes.as_ref(),
+                                ctx.directory.as_ref(),
+                                &ctx.forwarder,
+                                ctx.namespace_routes.as_ref(),
                                 handler.subscription_request_id(),
                                 Some(end),
                             )
@@ -461,7 +465,8 @@ impl SessionWorker {
                                 "protocol violation detected; closing session"
                             );
                         });
-                        deps.repo
+                        ctx.forwarder
+                            .repository
                             .lock()
                             .await
                             .close_with_protocol_violation(session_id, reason);
@@ -481,9 +486,9 @@ impl SessionWorker {
                             reason,
                             stream_count,
                         },
-                        deps.local_pub_sub_directory.as_ref(),
-                        &deps.cache_store,
-                        deps.namespace_routes.as_ref(),
+                        ctx.directory.as_ref(),
+                        &ctx.cache_store,
+                        ctx.namespace_routes.as_ref(),
                     )
                     .instrument(event_span)
                     .await;
@@ -492,10 +497,10 @@ impl SessionWorker {
                 GoAway
                     .handle(
                         session_id,
-                        &deps.local_pub_sub_directory,
-                        &deps.control_message_forwarder,
-                        &deps.cache_store,
-                        &deps.upstream_publisher_resolver,
+                        &ctx.directory,
+                        &ctx.forwarder,
+                        &ctx.cache_store,
+                        &ctx.upstream_publisher_resolver,
                     )
                     .instrument(event_span)
                     .await;
@@ -520,7 +525,7 @@ impl SessionWorker {
                         tracing::info!(session_id, "session closed for a protocol violation");
                     }
                 });
-                cleanup_session(session_id, deps)
+                cleanup_session(session_id, ctx)
                     .instrument(event_span)
                     .await;
             }
@@ -529,14 +534,14 @@ impl SessionWorker {
 
     async fn fetch(&self, HeldJoiningFetch { handler, span }: HeldJoiningFetch) {
         Fetch {
-            fill_timeout: self.deps.fetch_fill_timeout,
+            fill_timeout: self.ctx.fetch_fill_timeout,
         }
         .handle(
             self.session_id,
-            &self.deps.local_pub_sub_directory,
-            &self.deps.cache_store,
-            &self.deps.control_message_forwarder,
-            &self.deps.upstream_publisher_resolver,
+            &self.ctx.directory,
+            &self.ctx.cache_store,
+            &self.ctx.forwarder,
+            &self.ctx.upstream_publisher_resolver,
             handler,
         )
         .instrument(span)
@@ -558,7 +563,7 @@ impl SessionWorker {
         handler: &dyn TrackStatusHandler,
     ) {
         let refreshed = refresh_token(
-            self.deps.token_verifier.as_ref(),
+            self.ctx.token_verifier.as_ref(),
             current,
             handler.authorization_tokens(),
         )
@@ -566,8 +571,9 @@ impl SessionWorker {
         let response = match refreshed {
             Ok(token) => {
                 let replaced = self
-                    .deps
-                    .repo
+                    .ctx
+                    .forwarder
+                    .repository
                     .lock()
                     .await
                     .replace_verified_token(self.session_id, token);

@@ -12,8 +12,8 @@ use crate::{
             watched_namespace_job::WatchedNamespaceJob,
         },
         control_plane::{
-            control_message_forwarder::ControlMessageForwarder,
-            session_workers::{SessionWorkers, WorkerDeps},
+            control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
+            session_workers::SessionWorkers,
             upstream_publisher_resolver::UpstreamPublisherResolver,
         },
         data_plane::cache::{
@@ -37,10 +37,7 @@ pub(crate) struct DataPlaneConfig {
 }
 
 pub(crate) struct RelayRuntime {
-    repo: Arc<tokio::sync::Mutex<SessionRepository>>,
-    local_pub_sub_directory: Arc<InMemoryLocalPubSubDirectory>,
-    cache_store: Arc<TrackCacheStore>,
-    inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
+    ctx: RelayContext,
     _session_workers: SessionWorkers,
     _evict_job: tokio::task::JoinHandle<()>,
     _watched_namespace_job: WatchedNamespaceJob,
@@ -74,30 +71,22 @@ impl RelayRuntime {
             upstream_publisher_resolver.watched_namespace_routes.clone(),
             local_pub_sub_directory.clone(),
         );
-        let session_workers = SessionWorkers::run(
-            session_added_receiver,
-            WorkerDeps {
-                control_message_forwarder: ControlMessageForwarder {
-                    repository: repo.clone(),
-                },
-                repo: repo.clone(),
-                local_pub_sub_directory: local_pub_sub_directory.clone(),
-                namespace_routes: upstream_publisher_resolver.namespace_routes.clone(),
-                route_registry,
-                inter_relay_connection_manager: inter_relay_connection_manager.clone(),
-                upstream_publisher_resolver,
-                cache_store: cache_store.clone(),
-                token_verifier,
-                fetch_fill_timeout: data_plane.fetch_fill_timeout,
-                rendezvous_timeout,
-            },
-        );
-        let evict_job = spawn_cache_eviction_job(cache_store.clone(), data_plane.cache);
-        Self {
-            repo,
-            local_pub_sub_directory,
+        let ctx = RelayContext {
+            forwarder: ControlMessageForwarder { repository: repo },
+            directory: local_pub_sub_directory,
+            namespace_routes: upstream_publisher_resolver.namespace_routes.clone(),
+            upstream_publisher_resolver,
             cache_store,
+            route_registry,
             inter_relay_connection_manager,
+            token_verifier,
+            fetch_fill_timeout: data_plane.fetch_fill_timeout,
+            rendezvous_timeout,
+        };
+        let session_workers = SessionWorkers::run(session_added_receiver, ctx.clone());
+        let evict_job = spawn_cache_eviction_job(ctx.cache_store.clone(), data_plane.cache);
+        Self {
+            ctx,
             _session_workers: session_workers,
             _evict_job: evict_job,
             _watched_namespace_job: watched_namespace_job,
@@ -107,22 +96,21 @@ impl RelayRuntime {
 
     #[cfg(test)]
     pub(crate) fn cache_store(&self) -> &Arc<TrackCacheStore> {
-        &self.cache_store
+        &self.ctx.cache_store
     }
 
     pub(crate) fn begin_draining(&self) {
-        self.local_pub_sub_directory
-            .begin_draining(unix_millis_now());
+        self.ctx.directory.begin_draining(unix_millis_now());
     }
 
     pub(crate) fn stats_collector(&self, relay_id: String) -> StatsCollector {
         StatsCollector::new(
             relay_id,
             StatsSources {
-                repo: self.repo.clone(),
-                directory: self.local_pub_sub_directory.clone(),
-                cache_store: self.cache_store.clone(),
-                inter_relay_connection_manager: self.inter_relay_connection_manager.clone(),
+                repo: self.ctx.forwarder.repository.clone(),
+                directory: self.ctx.directory.clone(),
+                cache_store: self.ctx.cache_store.clone(),
+                inter_relay_connection_manager: self.ctx.inter_relay_connection_manager.clone(),
             },
         )
     }
