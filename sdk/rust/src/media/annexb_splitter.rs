@@ -1,8 +1,8 @@
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use mediapack::{
-    MediaEvent, Timestamp, elementary_stream::ElementaryStreamDemuxer,
-    h264::AvcDecoderConfigurationRecord, hevc::HevcDecoderConfigurationRecord, loc::VideoCodec,
+    elementary_stream::ElementaryStreamDemuxer, h264::AvcDecoderConfigurationRecord,
+    hevc::HevcDecoderConfigurationRecord, loc::VideoCodec,
 };
 
 /// Splits an H.264 or H.265 Annex B stream, read in chunks of any size, into
@@ -31,32 +31,20 @@ impl AnnexBSplitter {
     /// The access units `chunk` completes. Fails when 16 MiB arrive without a
     /// start code, or on a NAL unit of another codec.
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Bytes>> {
-        let events = match &mut self.0 {
-            Demuxer::H264(demuxer) => demuxer.push(chunk, Timestamp::ZERO)?,
-            Demuxer::H265(demuxer) => demuxer.push(chunk, Timestamp::ZERO)?,
-        };
-        Ok(access_units(events))
+        match &mut self.0 {
+            Demuxer::H264(demuxer) => demuxer.push(chunk),
+            Demuxer::H265(demuxer) => demuxer.push(chunk),
+        }
     }
 
     /// The last access unit, which no further start code completes; call at
     /// the end of the stream.
     pub fn finish(&mut self) -> Result<Vec<Bytes>> {
-        let events = match &mut self.0 {
-            Demuxer::H264(demuxer) => demuxer.finish(Timestamp::ZERO)?,
-            Demuxer::H265(demuxer) => demuxer.finish(Timestamp::ZERO)?,
-        };
-        Ok(access_units(events))
+        match &mut self.0 {
+            Demuxer::H264(demuxer) => demuxer.finish(),
+            Demuxer::H265(demuxer) => demuxer.finish(),
+        }
     }
-}
-
-fn access_units(events: Vec<MediaEvent>) -> Vec<Bytes> {
-    events
-        .into_iter()
-        .filter_map(|event| match event {
-            MediaEvent::Video(sample) => Some(sample.data),
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]
