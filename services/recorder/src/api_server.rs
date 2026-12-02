@@ -196,7 +196,7 @@ fn non_empty(namespace: &str, message: &'static str) -> Result<Option<String>, R
 
 fn internal_error(error: &anyhow::Error) -> ApiResponse {
     tracing::error!(error = format!("{error:#}"), "recording API request failed");
-    error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("{error:#}"))
+    error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
 }
 
 fn allowed_origin(headers: &HeaderMap, allowed: &[String]) -> Option<HeaderValue> {
@@ -254,6 +254,8 @@ fn error_response(status: StatusCode, message: &str) -> ApiResponse {
 
 #[cfg(test)]
 mod tests {
+    use http_body_util::BodyExt;
+
     use super::*;
     use crate::test_support::recordings;
 
@@ -295,6 +297,17 @@ mod tests {
             Ok(Some("app".to_string()))
         );
         assert_eq!(scope(&["healthz"], &no_query).await, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn an_internal_error_answers_500_without_its_detail() {
+        // Act
+        let response = internal_error(&anyhow::anyhow!("gs://recordings/app/room unreadable"));
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, r#"{"error":"internal_error"}"#);
     }
 
     #[test]
