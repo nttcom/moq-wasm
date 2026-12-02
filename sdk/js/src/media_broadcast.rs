@@ -91,8 +91,8 @@ impl MediaBroadcast {
     /// (draft-ietf-moq-msf-02 §8) whose records' `data` is of `event_type`.
     /// Write it with `Session.publishTrack` given the same `priority` and
     /// `retention_ms`, which default as they do there, since that call sets
-    /// the track's priority again. Offering a name again replaces its entry.
-    /// Fails once the relay session has ended.
+    /// the track's priority again and rejects another retention. Offering a
+    /// name again replaces its entry. Fails once the relay session has ended.
     #[wasm_bindgen(js_name = offerEventTimeline)]
     pub fn offer_event_timeline(
         &self,

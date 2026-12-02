@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, fmt, time::Duration};
 
 use bytes::Bytes;
 
@@ -29,6 +29,19 @@ pub enum Retention {
     NewestOnly,
 }
 
+/// What a track keeps, as `PublishTrackError::OtherRetention` words it:
+/// `its objects for 60 s` or `its newest object only`.
+impl fmt::Display for Retention {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::For(duration) => {
+                write!(formatter, "its objects for {} s", duration.as_secs_f64())
+            }
+            Self::NewestOnly => formatter.write_str("its newest object only"),
+        }
+    }
+}
+
 pub(super) struct ObjectCache {
     retention: Retention,
     /// In the order written, so the oldest expires first.
@@ -51,6 +64,10 @@ impl ObjectCache {
             retention,
             entries: VecDeque::new(),
         }
+    }
+
+    pub(super) fn retention(&self) -> Retention {
+        self.retention
     }
 
     /// `now` must not be before the `now` of an earlier insert.
@@ -139,6 +156,27 @@ mod tests {
             extension_headers: ExtensionHeaders::default(),
             payload: Bytes::from(format!("g{group_id}o{object_id}")),
         }
+    }
+
+    #[test]
+    fn a_retention_reads_as_what_the_track_keeps() {
+        // Act
+        let words = [
+            Retention::For(Duration::from_secs(60)),
+            Retention::For(Duration::from_millis(1_500)),
+            Retention::NewestOnly,
+        ]
+        .map(|retention| retention.to_string());
+
+        // Assert
+        assert_eq!(
+            words,
+            [
+                "its objects for 60 s",
+                "its objects for 1.5 s",
+                "its newest object only",
+            ]
+        );
     }
 
     fn cache_with_two_closed_groups_and_an_open_one() -> ObjectCache {

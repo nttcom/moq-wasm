@@ -121,7 +121,8 @@ mod tests {
         let origin = publisher.origin.clone();
         origin
             .ensure_track(NAMESPACE, msf::CATALOG_TRACK_NAME, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let write = |group, payload| {
             origin.write(
                 NAMESPACE,
@@ -152,7 +153,8 @@ mod tests {
         let origin = publisher.origin.clone();
         origin
             .ensure_track(NAMESPACE, msf::CATALOG_TRACK_NAME, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let write = |group, payload| {
             origin.write(
                 NAMESPACE,
@@ -190,7 +192,8 @@ mod tests {
         let origin = publisher.origin.clone();
         origin
             .ensure_track(NAMESPACE, msf::CATALOG_TRACK_NAME, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let write = |group, payload| {
             origin.write(
                 NAMESPACE,

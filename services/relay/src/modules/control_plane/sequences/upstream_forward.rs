@@ -242,7 +242,8 @@ mod tests {
         let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
         origin
             .publish_on_demand(NAMESPACE, TRACK, demand_sender)

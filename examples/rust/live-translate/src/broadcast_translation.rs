@@ -2,7 +2,7 @@ use std::{collections::HashMap, future::pending, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use moq_wasm::{
-    PublishTrackOptions, Session, TrackWriter,
+    PublishTrackOptions, Retention, Session, TrackWriter,
     media::{Catalog, RemoteBroadcast, create_broadcast},
 };
 use tokio::{
@@ -152,7 +152,13 @@ pub(crate) async fn serve(
     // follows it at once finds its track.
     let builder = create_broadcast(&session, &translated_namespace);
     let catalog_writer = builder
-        .publish_track(CATALOG_TRACK_NAME, PublishTrackOptions::default())
+        .publish_track(
+            CATALOG_TRACK_NAME,
+            PublishTrackOptions {
+                retention: Retention::NewestOnly,
+                ..PublishTrackOptions::default()
+            },
+        )
         .await?;
     let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
     let mut tracks = HashMap::new();

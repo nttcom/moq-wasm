@@ -1936,7 +1936,8 @@ mod rendezvous_tests {
         let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         origin
             .write_group(NAMESPACE, TRACK, bytes::Bytes::from_static(b"catalog"))
             .await
@@ -2058,7 +2059,8 @@ mod prefix_matching_tests {
         let origin = OriginalPublisher::default();
         origin
             .ensure_track(&track_namespace, TRACK, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         publish_namespace(&publisher, NAMESPACE).await;
         let serving = origin.clone();
         let _events = tokio::spawn(async move {

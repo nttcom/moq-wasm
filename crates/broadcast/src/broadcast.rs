@@ -313,8 +313,9 @@ impl Broadcast {
     /// begins, so offering the track again with another priority reaches only
     /// the later subscriptions. Offering a track of the same name again
     /// replaces its entry. Fails for a track whose packaging is not
-    /// `eventtimeline`, once `close` was called, and when the relay session
-    /// has ended.
+    /// `eventtimeline`, once `close` was called, when the relay session has
+    /// ended, and with `PublishTrackError::OtherRetention` for a track
+    /// registered before with another retention.
     pub async fn offer_event_timeline(
         &self,
         track: Track,

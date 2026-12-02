@@ -334,7 +334,8 @@ mod tests {
         let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
-            .await;
+            .await
+            .unwrap();
         publish_namespace(&publisher, NAMESPACE).await;
         let events = tokio::spawn({
             let (publisher, origin) = (publisher.clone(), origin.clone());

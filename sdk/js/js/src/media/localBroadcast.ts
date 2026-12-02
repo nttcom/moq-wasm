@@ -36,8 +36,8 @@ export type EventTimelineOffer = {
   /// `publishTrack` sets it again, 128 when omitted, so pass it the same.
   priority?: number
   /// How long the track keeps each object for `FETCH`, as `publishTrack`'s
-  /// `retentionMs` (60000 by default; `0` keeps only the newest object). Pass
-  /// `publishTrack` the same.
+  /// `retentionMs` (60000 by default; `0` keeps only the newest object).
+  /// `publishTrack` rejects another, so pass it the same.
   retentionMs?: number
 }
 

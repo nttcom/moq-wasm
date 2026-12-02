@@ -176,7 +176,8 @@ impl TestRelay {
     ) {
         self.origin
             .ensure_track(namespace, track_name, 0, Retention::For(TEST_TIMEOUT))
-            .await;
+            .await
+            .unwrap();
         let object = OutgoingObject {
             group: if new_group {
                 GroupBoundary::Next

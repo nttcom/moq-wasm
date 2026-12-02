@@ -100,7 +100,7 @@ session.close().await;
 | `TrackWriter` | `TrackWriter` | `OriginalPublisher` への `write`（`ExtensionHeaders` 対応）・`write_group`・`next_subscriber`・`demand_change`（`PublishTrackOptions::on_demand` のトラックで Forward State 1 の購読があるか）・`end`（`PUBLISH_DONE` で終了、再度の `publish_track` で購読可能に戻る） |
 | `EventHandler` | なし | `broadcast` 等のイベントフック（下記） |
 | `RequestError` | `RequestError` | `kind` (`RequestKind`)、`failure` (`RequestFailure`)、`code()`、`reason()` |
-| `PublishTrackError` | なし（`Error` 文字列） | `publish_track` の失敗。`OtherDelivery`: 異なる `datagram` 方式で再登録、`Request`: `PUBLISH` の失敗（`RequestFailure`）、`Other`: それ以外 |
+| `PublishTrackError` | なし（`Error` 文字列） | `publish_track` の失敗。`OtherDelivery`: 異なる `datagram` 方式で再登録、`OtherRetention`: 異なる retention で再登録、`Request`: `PUBLISH` の失敗（`RequestFailure`）、`Other`: それ以外 |
 
 ### 設計ルール
 - **2つの生成口**: `Session::new(moqt::Session)` は既存セッションを引き取る（wasm/Python が独自 endpoint・トークン・span で接続後に使用）。`Session::connect(url, &ClientConfig)` は自前 endpoint で接続（native: `NATIVE`、wasm32: `BROWSER`）。

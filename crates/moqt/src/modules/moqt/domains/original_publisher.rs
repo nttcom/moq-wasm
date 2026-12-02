@@ -227,6 +227,13 @@ pub enum PublishTrackError {
         track: String,
         datagram: bool,
     },
+    /// The track was registered with another retention, which its cache keeps.
+    #[error("track {namespace}/{track} keeps {retention}")]
+    OtherRetention {
+        namespace: String,
+        track: String,
+        retention: Retention,
+    },
     /// The PUBLISH failed, or a Track Namespace element passed to
     /// `client::Session::publish_track` contains `/`.
     #[error("publish {namespace}/{track}")]
@@ -436,22 +443,32 @@ impl Outlet {
 
 impl OriginalPublisher {
     /// Registers the track, or makes a track that `end_track` ended
-    /// subscribable again, keeping its numbering and cache.
+    /// subscribable again, keeping its numbering and cache. A registered
+    /// track keeps its retention, so asking for another one fails with
+    /// `PublishTrackError::OtherRetention` and changes nothing.
     pub async fn ensure_track(
         &self,
         namespace: &str,
         track_name: &str,
         first_group_id: u64,
         retention: Retention,
-    ) {
+    ) -> Result<(), PublishTrackError> {
         let key = track_key(namespace, track_name);
         let mut state = self.state.lock().await;
         let subscribed = state.subscribed_sender(&key).clone();
-        state
+        let track = state
             .tracks
             .entry(key)
-            .or_insert_with(|| OriginTrack::new(first_group_id, retention, subscribed))
-            .lifecycle = Lifecycle::Live;
+            .or_insert_with(|| OriginTrack::new(first_group_id, retention, subscribed));
+        if track.cache.retention() != retention {
+            return Err(PublishTrackError::OtherRetention {
+                namespace: namespace.to_string(),
+                track: track_name.to_string(),
+                retention: track.cache.retention(),
+            });
+        }
+        track.lifecycle = Lifecycle::Live;
+        Ok(())
     }
 
     /// Follows whether a peer takes the track: a SUBSCRIBE served, or a
@@ -505,7 +522,7 @@ impl OriginalPublisher {
     /// the track has an object, asking for the other one fails with
     /// `PublishTrackError::OtherDelivery`. Also fails for a track that is not
     /// registered. A FETCH is answered on a stream either way (§9.16).
-    pub(crate) async fn set_delivery(
+    pub async fn set_delivery(
         &self,
         namespace: &str,
         track_name: &str,
@@ -1302,7 +1319,8 @@ mod tests {
         let origin = OriginalPublisher::default();
         origin
             .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, retention)
-            .await;
+            .await
+            .unwrap();
         Peers {
             origin,
             client,
@@ -1612,7 +1630,8 @@ mod tests {
             end_track(&peers).await;
             origin
                 .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
-                .await;
+                .await
+                .unwrap();
             let early = subscribe(&peers, FilterType::LargestObject).await;
             unsubscribe(&peers, &early).await;
             let ended_reports = std::iter::from_fn(|| demand_receiver.try_recv().ok()).count();
@@ -1680,7 +1699,8 @@ mod tests {
             peers
                 .origin
                 .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
-                .await;
+                .await
+                .unwrap();
             let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
             peers
                 .origin
@@ -2482,7 +2502,8 @@ mod tests {
             peers
                 .origin
                 .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
-                .await;
+                .await
+                .unwrap();
 
             // Act
             let again = peers.origin.set_delivery(NAMESPACE, TRACK, true).await;
@@ -2781,7 +2802,8 @@ mod tests {
             }
             origin
                 .ensure_track(NAMESPACE, "empty", FIRST_GROUP_ID, RETENTION)
-                .await;
+                .await
+                .unwrap();
 
             // Act
             let (ascending, ascending_objects) = fetch(
@@ -3813,7 +3835,8 @@ mod tests {
         peers
             .origin
             .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
-            .await;
+            .await
+            .unwrap();
         let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
         peers
             .origin
