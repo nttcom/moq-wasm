@@ -1,18 +1,24 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    convert::Infallible,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use moq_wasm::{
     Session,
-    media::{self, AnnexBSplitter, MediaSourceOptions, TrackKind},
+    media::{self, AnnexBSplitter, MediaSource, MediaSourceOptions, TrackKind},
 };
 use tokio::{io::AsyncReadExt, time::Instant};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::cli::{Codec, PublishArgs};
 use crate::track::Namespace;
 use crate::transport::{connect_relay, run_until_closed};
 
 const READ_BUFFER_BYTES: usize = 64 * 1024;
+/// The session's reconnect limit. Past it the publisher exits, so that its
+/// supervisor restarts it on a new session that publishes the video again.
+const UNSUBSCRIBED_LIMIT: Duration = Duration::from_secs(60);
 
 pub async fn run(args: PublishArgs) -> Result<()> {
     let session = connect_relay(&args.relay).await?;
@@ -57,6 +63,8 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
     // drops a SIGINT that arrives while none is registered.
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
+    let unsubscribed = fail_once_unsubscribed_for(&source, namespace, UNSUBSCRIBED_LIMIT);
+    tokio::pin!(unsubscribed);
 
     loop {
         let read = tokio::select! {
@@ -65,6 +73,7 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
                 info!("received ctrl-c, shutting down");
                 break;
             }
+            Err(error) = &mut unsubscribed, if video_started => return Err(error),
         };
         let access_units = if read == 0 {
             splitter.finish()
@@ -87,6 +96,26 @@ async fn publish_stdin(session: &Session, namespace: &Namespace, codec: Codec) -
         }
     }
     broadcast.close().await
+}
+
+/// Fails once the relay has held no subscription to the video for `limit`:
+/// the frames pushed meanwhile reach nobody.
+async fn fail_once_unsubscribed_for(
+    source: &MediaSource,
+    namespace: &Namespace,
+    limit: Duration,
+) -> Result<Infallible> {
+    let track_namespace = namespace.0.join("/");
+    loop {
+        tokio::time::timeout(limit, source.subscribed(TrackKind::Video))
+            .await
+            .map_err(|_| {
+                anyhow!("the relay held no subscription to {track_namespace}/video for {limit:?}")
+            })??;
+        info!(%track_namespace, track_name = "video", "relay holds a subscription to the track");
+        source.unsubscribed(TrackKind::Video).await?;
+        warn!(%track_namespace, track_name = "video", "relay holds no subscription to the track");
+    }
 }
 
 /// The stream has no timestamps, so an access unit takes the time its first bytes arrived (LOC
@@ -120,7 +149,106 @@ impl ArrivalStamps {
 
 #[cfg(test)]
 mod tests {
+    use moq_wasm::{CertificateVerification, ConnectOptions};
+    use moqt::{
+        Endpoint, NATIVE, SessionEvent, Version,
+        server::{CertificateFiles, ServerConfig, write_self_signed_cert},
+        subscribe::FilterType,
+    };
+
     use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(300);
+
+    /// Connects to a relay that takes the namespace and, when
+    /// `takes_publishes`, every PUBLISH; otherwise it leaves each PUBLISH
+    /// unanswered.
+    async fn connect_to_fake_relay(name: &str, takes_publishes: bool) -> Session {
+        let dir = std::env::temp_dir().join(format!("moq-cli-{name}-{}", std::process::id()));
+        let CertificateFiles {
+            cert_path,
+            key_path,
+        } = write_self_signed_cert(&dir, &["localhost", "127.0.0.1"]).unwrap();
+        let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
+            port: 0,
+            cert_path,
+            key_path,
+            keep_alive_interval_sec: 5,
+            versions: vec![Version::Draft14],
+        })
+        .unwrap();
+        let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+        tokio::spawn(async move {
+            let handshake = endpoint.accept().await.unwrap().await.unwrap();
+            let session = handshake.accept(&tracing::Span::current()).await.unwrap();
+            let mut unanswered = Vec::new();
+            while let Ok(event) = session.receive_event().await {
+                match event {
+                    SessionEvent::PublishNamespace(handler) => handler.ok().await.unwrap(),
+                    SessionEvent::Publish(handler) if takes_publishes => {
+                        handler.accept_data_receiver().await;
+                        handler
+                            .ok(0, FilterType::LargestObject, handler.forward)
+                            .await
+                            .unwrap();
+                    }
+                    SessionEvent::Publish(handler) => unanswered.push(handler),
+                    _ => {}
+                }
+            }
+        });
+        let options = ConnectOptions {
+            certificate_verification: CertificateVerification::Disabled,
+            ..ConnectOptions::default()
+        };
+        moq_wasm::connect(&url, options).await.unwrap()
+    }
+
+    /// Runs the check on a video whose first keyframe was pushed to `session`.
+    async fn check_pushed_video(session: &Session) -> Option<Result<Infallible>> {
+        let namespace: Namespace = "anon/cam".parse().unwrap();
+        let broadcast = media::create_broadcast(session, &namespace.0)
+            .announce()
+            .await
+            .unwrap();
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            on_demand: false,
+            ..MediaSourceOptions::new("Video")
+        });
+        source.configure_video("vp8").unwrap();
+        let vp8_keyframe: &[u8] = &[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 48, 0];
+        source.push_video(vp8_keyframe.to_vec(), 0).unwrap();
+        let checked = fail_once_unsubscribed_for(&source, &namespace, LIMIT);
+        tokio::time::timeout(LIMIT * 4, checked).await.ok()
+    }
+
+    #[tokio::test]
+    async fn a_video_the_relay_never_takes_fails_the_publisher_after_the_limit() {
+        // Arrange
+        let session = connect_to_fake_relay("unanswered", false).await;
+
+        // Act
+        let checked = check_pushed_video(&session).await;
+
+        // Assert
+        let error = checked.expect("the check must end").unwrap_err();
+        assert!(
+            error.to_string().contains("held no subscription"),
+            "got {error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_video_the_relay_takes_keeps_the_publisher_running() {
+        // Arrange
+        let session = connect_to_fake_relay("taken", true).await;
+
+        // Act
+        let checked = check_pushed_video(&session).await;
+
+        // Assert
+        assert!(checked.is_none());
+    }
 
     #[test]
     fn an_access_unit_is_stamped_with_the_read_its_first_bytes_arrived_in() {
