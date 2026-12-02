@@ -1,6 +1,6 @@
 use broadcast::AnnounceError;
 use moqt::{
-    RequestErrorCode, RequestFailure, TransportClose,
+    RequestFailure, TransportClose,
     client::{PublishTrackError, RequestError as ClientRequestError},
     wire::{RequestKind, request_error_code_to_wire},
 };
@@ -43,19 +43,14 @@ pub(crate) fn publish_track_error(error: PublishTrackError) -> PyErr {
 }
 
 fn failed_request(kind: RequestKind, failure: &RequestFailure) -> PyErr {
-    let (code, reason) = match failure {
-        RequestFailure::Rejected { code, reason, .. } => (*code, reason.clone()),
-        RequestFailure::Timeout => (RequestErrorCode::Timeout, failure.to_string()),
-        failure => (RequestErrorCode::InternalError, failure.to_string()),
-    };
-    let code = request_error_code_to_wire(code, kind);
+    let code = request_error_code_to_wire(failure.code(), kind);
     let message_type = message_type(kind);
     let exception = RequestError::new_err(failure.to_string());
     Python::attach(|py| {
         let value = exception.value(py);
         value.setattr("message_type", message_type)?;
         value.setattr("code", code)?;
-        value.setattr("reason", reason)?;
+        value.setattr("reason", failure.reason())?;
         PyResult::Ok(())
     })
     .err()
