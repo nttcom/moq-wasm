@@ -1,11 +1,17 @@
 use std::time::Duration;
 
+#[cfg(feature = "hmac")]
 use aws_lc_rs::hmac;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+#[cfg(feature = "hmac")]
 use serde::Serialize;
 use serde_json::{Map, Value};
+#[cfg(feature = "hmac")]
 use thiserror::Error;
 
+use crate::Claims;
+
+#[cfg(feature = "hmac")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum SignatureError {
@@ -15,6 +21,7 @@ pub enum SignatureError {
     InvalidSignature,
 }
 
+#[cfg(feature = "hmac")]
 pub fn sign_token(claims: &impl Serialize, secret: &str) -> anyhow::Result<String> {
     let payload = serde_json::to_vec(claims)?;
     let signing_input = format!(
@@ -34,6 +41,12 @@ pub fn decode_unverified_payload(token: &str) -> Option<Map<String, Value>> {
     decode_json_object(payload)
 }
 
+/// `token`'s claims, read without verifying its signature; `None` for what is
+/// not a JWT with an `appId` claim.
+pub fn decode_unverified_claims(token: &str) -> Option<Claims> {
+    serde_json::from_value(Value::Object(decode_unverified_payload(token)?)).ok()
+}
+
 /// Whether `token`'s `exp` is at most `margin` after `now` (Unix seconds),
 /// read without verifying the signature. A token without a readable `exp`
 /// counts as expiring.
@@ -45,6 +58,7 @@ pub fn expires_within(token: &str, margin: Duration, now: u64) -> bool {
 
 /// Fails with `MalformedToken` when the token, its header, its `alg` or its signature cannot be read,
 /// and with `InvalidSignature` when `alg` is not `HS256` or the HMAC does not match.
+#[cfg(feature = "hmac")]
 pub fn verify_signature(token: &str, secret: &str) -> Result<(), SignatureError> {
     let [header_segment, payload_segment, signature_segment] =
         split_compact(token).ok_or(SignatureError::MalformedToken)?;
@@ -64,6 +78,7 @@ pub fn verify_signature(token: &str, secret: &str) -> Result<(), SignatureError>
         .map_err(|_| SignatureError::InvalidSignature)
 }
 
+#[cfg(feature = "hmac")]
 fn hmac_key(secret: &str) -> hmac::Key {
     hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes())
 }
@@ -114,6 +129,24 @@ mod tests {
 
         // Assert
         assert_eq!(Value::Object(payload), json!({ "appId": "APP", "iat": 1 }));
+    }
+
+    #[test]
+    fn decoded_unverified_claims_need_an_app_id() {
+        // Arrange
+        let token = sign_token(&json!({ "appId": "APP", "exp": 2 }), "secret").unwrap();
+        let without_app_id = sign_token(&json!({ "exp": 2 }), "secret").unwrap();
+
+        // Act
+        let claims = decode_unverified_claims(&token);
+
+        // Assert
+        assert_eq!(
+            claims.map(|claims| (claims.app_id, claims.exp)),
+            Some(("APP".to_string(), Some(2)))
+        );
+        assert_eq!(decode_unverified_claims(&without_app_id), None);
+        assert_eq!(decode_unverified_claims("not-a-jwt"), None);
     }
 
     #[test]
