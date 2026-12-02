@@ -232,7 +232,8 @@ export class AudioPlayout {
     return context !== undefined && isRendering(context) && context.outputLatency > 0
   }
 
-  /// How long before it is heard a chunk has to be scheduled.
+  /// How long before it is heard a chunk has to be scheduled; 0 until
+  /// `prepare` or `play` has opened the output.
   outputLatencyMs(): number {
     return (this.output?.context.outputLatency || 0) * MILLIS_PER_SECOND
   }

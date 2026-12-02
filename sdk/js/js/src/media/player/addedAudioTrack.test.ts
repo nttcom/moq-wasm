@@ -181,6 +181,23 @@ test('a chunk of an added audio track due sooner than the audio output can play 
   expect(environment.sourceStarts.length - startsBefore).toBe(0)
 })
 
+test('the first chunk of an added audio track due sooner than the audio output can play it is dropped and counted late', async () => {
+  // Arrange
+  const live = playingPlayout()
+  const scheduled: number[] = []
+  const { added, decoder } = await openOnPlayout(live, { onFirstScheduled: (dueMs) => scheduled.push(dueMs) })
+  environment.advanceTo(live.dueAt(LIVE_CAPTURE_MICROS)! - 20)
+  const startsBefore = environment.sourceStarts.length
+
+  // Act
+  decode(decoder, LIVE_CAPTURE_MICROS)
+
+  // Assert
+  expect(added.droppedLate).toBe(1)
+  expect(environment.sourceStarts.length - startsBefore).toBe(0)
+  expect(scheduled).toEqual([])
+})
+
 test("a late chunk of an added audio track from the relay's cache of the joined group is not counted late", async () => {
   // Arrange: objects 0 and 1 of the joined group are cached; object 2 is live
   const session = new FakeSession({ groupId: 3n, objectId: 1n }, [
