@@ -104,6 +104,14 @@ export type MoqSubscribeOptions = {
 /// `subscribeGroupStart` chooses the filter itself and always asks for Forward 1.
 export type MoqSubscribeGroupStartOptions = Omit<MoqSubscribeOptions, 'filter' | 'forward'>
 
+/// wasm takes `deliveryTimeoutMs` as `Option<u32>`, which wraps a fraction, a
+/// negative number or `2 ** 32` and above instead of refusing it.
+export function checkDeliveryTimeout(timeout: number | undefined): void {
+  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1 || timeout > 0xffff_ffff)) {
+    throw new RangeError(`delivery timeout ${timeout} is not an integer from 1 to 4294967295`)
+  }
+}
+
 /// `withdrawn` follows PUBLISH_NAMESPACE_DONE.
 export type NamespaceEvent = { readonly kind: 'announced' | 'withdrawn'; readonly namespace: string[] }
 
@@ -192,6 +200,7 @@ export class MoqSession {
   }
 
   async subscribe(namespace: string[], track: string, options: MoqSubscribeOptions = {}): Promise<MoqSubscription> {
+    checkDeliveryTimeout(options.deliveryTimeoutMs)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribe(
         namespace,
@@ -214,6 +223,7 @@ export class MoqSession {
     track: string,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
+    checkDeliveryTimeout(options.deliveryTimeoutMs)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeCurrentGroup(
         namespace,
@@ -235,6 +245,7 @@ export class MoqSession {
     newGroupAfter: number,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
+    checkDeliveryTimeout(options.deliveryTimeoutMs)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeGroupStart(
         namespace,
