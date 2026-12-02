@@ -592,6 +592,10 @@ impl Connection {
         self.check_go_away_uri(new_session_uri)
     }
 
+    pub(crate) fn go_away_received(&self) -> bool {
+        self.go_away_received.load(Ordering::SeqCst)
+    }
+
     /// A GOAWAY sent to a server carries no New Session URI (draft-14 §9.4,
     /// draft-18 §10.4), on the control stream or on a request stream.
     pub(crate) fn check_go_away_uri(&self, new_session_uri: &str) -> Result<(), &'static str> {

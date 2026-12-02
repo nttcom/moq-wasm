@@ -4,12 +4,12 @@
 // connection.
 //
 // Code mapping (paths under crates/moqt/src/modules/moqt/):
-// - `Router::route` (domains/session/migration_task.rs:202-324): locals
-//   `previous` and `migration: Migration` (:141-191) are `router.previous`
-//   and `router.migration` (`Migration::{None, Following, Reconnecting}`);
-//   `router.currentRead` is `CurrentRead` inside `Migration::Following`
-//   (`Migration::None` reads the current connection, `Reconnecting` has seen
-//   it closed).
+// - `Router::route` (domains/session/migration_task.rs): locals `previous`
+//   and `moving: Option<Move>` are `router.previous` and `router.migration`
+//   (`None` is `NoMigration`; a `Move` started on GOAWAY is `Following`, one
+//   started after the current connection closed is `Reconnecting`);
+//   `router.currentRead` is whether `Move::deadline` is set (`None` reads
+//   the current connection).
 // - `Router::reconnects` (migration_task.rs:326-341), `Router::retire`
 //   (:364-385), `Router::finish` (:388-393).
 // - `migrate` (migration_task.rs:487-633): `session.move_to` (:597) and the
@@ -320,7 +320,8 @@ module migration {
     }
     if (s.migration != NoMigration) s' = read
     // `reconnects`: not after a local close; a peer close reconnects when it
-    // carries no termination code (or a refreshable token expiry).
+    // carries no termination code (or GOAWAY_TIMEOUT / NO_ERROR after a
+    // GOAWAY, or a refreshable token expiry).
     else if (not(s.closedLocally.contains(s.current)) and reconnectable
              and CONNECTIONS.contains(nextConnection))
       s' = { ...read, migration: Reconnecting(nextConnection) }

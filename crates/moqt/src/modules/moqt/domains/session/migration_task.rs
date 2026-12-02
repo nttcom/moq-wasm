@@ -139,63 +139,22 @@ struct Previous {
 
 struct Migrated {
     live: Live,
-    url: String,
     released: BoxFuture<()>,
     staying: Vec<u64>,
 }
 
-/// The move of the session to a new connection, together with whether the
-/// router still reads the current connection: it stops at the current
-/// connection's Disconnected, which ends the session unless a move runs.
-enum Migration {
-    /// No move in flight; the current connection is read.
-    None,
-    /// Following a GOAWAY to the connection it names.
-    Following {
-        migrated: BoxFuture<anyhow::Result<Migrated>>,
-        current: CurrentRead,
-    },
-    /// Connecting again after the current connection was lost; its
-    /// Disconnected was read.
-    Reconnecting(BoxFuture<anyhow::Result<Migrated>>),
+/// The session connecting again: to the connection a GOAWAY named, or
+/// after the current connection was lost.
+struct Move {
+    migrated: BoxFuture<anyhow::Result<Migrated>>,
+    /// When attempts stop. Unset while the current connection lasts; the
+    /// router reads the current connection until it is set.
+    deadline: watch::Sender<Option<Duration>>,
 }
 
-/// Whether the router has read the current connection's Disconnected.
-enum CurrentRead {
-    Reading,
-    ClosedSeen,
-}
-
-impl Migration {
+impl Move {
     fn reads_current(&self) -> bool {
-        matches!(
-            self,
-            Self::None
-                | Self::Following {
-                    current: CurrentRead::Reading,
-                    ..
-                }
-        )
-    }
-
-    /// Notes the current connection's Disconnected; `false` when no move
-    /// runs, so the session ends or reconnects.
-    fn current_closed(&mut self) -> bool {
-        match self {
-            Self::None => false,
-            Self::Following { current, .. } => {
-                *current = CurrentRead::ClosedSeen;
-                true
-            }
-            Self::Reconnecting(_) => true,
-        }
-    }
-
-    fn in_flight(&mut self) -> Option<&mut BoxFuture<anyhow::Result<Migrated>>> {
-        match self {
-            Self::None => None,
-            Self::Following { migrated, .. } | Self::Reconnecting(migrated) => Some(migrated),
-        }
+        self.deadline.borrow().is_none()
     }
 }
 
@@ -210,50 +169,43 @@ struct Router {
 impl Router {
     async fn route(mut self, mut current: Live) {
         let mut previous: Option<Previous> = None;
-        let mut migration = Migration::None;
+        let mut moving: Option<Move> = None;
         loop {
             tokio::select! {
-                event = current.events.recv(), if migration.reads_current() => match event {
+                event = current.events.recv(), if moving.as_ref().is_none_or(Move::reads_current) => match event {
                     Some(SessionEvent::GoAway(go_away)) => {
-                        if matches!(migration, Migration::None) {
-                            let url = match go_away.new_session_uri() {
-                                "" => self.url.clone(),
-                                uri => uri.to_string(),
-                            };
-                            tracing::info!(%url, "GOAWAY received; migrating the session");
-                            let (event_sender, events) = session_events::channel();
-                            let connecting = self.reconnect.clone().connect(
-                                url.clone(),
-                                current.connection.generation + 1,
-                                event_sender,
-                            );
-                            migration = Migration::Following {
-                                migrated: Box::pin(migrate(
-                                    self.session.clone(),
-                                    connecting,
-                                    events,
-                                    url,
-                                    self.session_span.clone(),
-                                )),
-                                current: CurrentRead::Reading,
-                            };
+                        if moving.is_none() {
+                            // The client MUST use the URI for the new session
+                            // if provided (draft-14 §9.4, draft-18 §10.4).
+                            if !go_away.new_session_uri().is_empty() {
+                                self.url = go_away.new_session_uri().to_string();
+                            }
+                            tracing::info!(url = %self.url, "GOAWAY received; migrating the session");
+                            moving = Some(self.start_move(&current, None));
                         }
                     }
                     Some(SessionEvent::Disconnected()) | None => {
-                        if !migration.current_closed() {
-                            let close = current.connection.transport.closed().await;
-                            if !self.reconnects(&current.connection, &close).await {
+                        let close = current.connection.transport.closed().await;
+                        let reconnects = self.reconnects(&current.connection, &close).await;
+                        match &moving {
+                            None if !reconnects => {
                                 self.finish(&current, previous.take()).await;
                                 return;
                             }
-                            tracing::info!(%close, url = %self.url, "connection lost; reconnecting");
-                            migration = Migration::Reconnecting(Box::pin(reconnect(
-                                self.session.clone(),
-                                self.reconnect.clone(),
-                                self.url.clone(),
-                                current.connection.generation + 1,
-                                self.session_span.clone(),
-                            )));
+                            None => {
+                                tracing::info!(%close, url = %self.url, "connection lost; reconnecting");
+                                moving = Some(self.start_move(&current, Some(RECONNECT_LIMIT)));
+                            }
+                            Some(following) => {
+                                let limit = if reconnects {
+                                    tracing::info!(url = %self.url, "connection closed after GOAWAY; reconnecting");
+                                    RECONNECT_LIMIT
+                                } else {
+                                    // Only the attempt in flight finishes.
+                                    Duration::ZERO
+                                };
+                                following.deadline.send_replace(Some(executor::now() + limit));
+                            }
                         }
                     }
                     Some(SessionEvent::PublishDone(handler)) => {
@@ -297,14 +249,13 @@ impl Router {
                     }
                     PreviousSignal::Event(Some(event)) => self.forward(event),
                 },
-                migrated = optional(migration.in_flight()) => {
-                    let ended = std::mem::replace(&mut migration, Migration::None);
+                migrated = optional(moving.as_mut().map(|moving| &mut moving.migrated)) => {
+                    let read_current = moving.take().is_some_and(|ended| ended.reads_current());
                     match migrated {
                         Ok(migrated) => {
                             if let Some(older) = previous.take() {
                                 self.retire(older).await;
                             }
-                            self.url = migrated.url;
                             let moved_from = Previous {
                                 live: std::mem::replace(&mut current, migrated.live),
                                 released: migrated.released,
@@ -317,21 +268,18 @@ impl Router {
                                 self.finish(&current, None).await;
                                 return;
                             }
-                            if ended.reads_current() {
+                            if read_current {
                                 previous = Some(moved_from);
+                                tracing::info!("moved to the new connection");
                             } else {
                                 // A closed connection delivers nothing more.
                                 self.retire(moved_from).await;
-                            }
-                            if let Migration::Reconnecting(_) = ended {
                                 tracing::info!("reconnected");
-                            } else {
-                                tracing::info!("moved to the new connection");
                             }
                         }
                         Err(error) => {
                             tracing::warn!(error = format!("{error:#}"), "migration failed; staying on the current connection");
-                            if !ended.reads_current() {
+                            if !read_current {
                                 self.finish(&current, previous.take()).await;
                                 return;
                             }
@@ -342,22 +290,50 @@ impl Router {
         }
     }
 
+    /// Starts connecting again to `self.url`. `limit` stops the attempts
+    /// that long from now; `None` keeps them going until the move's deadline
+    /// is set.
+    fn start_move(&self, current: &Live, limit: Option<Duration>) -> Move {
+        let (deadline, deadline_receiver) =
+            watch::channel(limit.map(|limit| executor::now() + limit));
+        Move {
+            migrated: Box::pin(reconnect(
+                self.session.clone(),
+                self.reconnect.clone(),
+                self.url.clone(),
+                current.connection.generation + 1,
+                self.session_span.clone(),
+                deadline_receiver,
+            )),
+            deadline,
+        }
+    }
+
+    /// Whether the session connects again after `connection` closed. Never
+    /// after a local close; otherwise when the close carries
+    /// - no termination code: the connection was lost;
+    /// - GOAWAY_TIMEOUT or NO_ERROR after a GOAWAY: the close the GOAWAY
+    ///   announced (draft-14 §3.5, draft-18 §3.6);
+    /// - EXPIRED_AUTH_TOKEN, and the token provider has a new token.
     async fn reconnects(&self, connection: &Connection, close: &TransportClose) -> bool {
         if connection.closed_locally() {
             return false;
         }
-        match close.code {
-            None => true,
-            Some(code) => {
-                self.reconnect.refreshes_token()
-                    && code
-                        == connection
-                            .control
-                            .version()
-                            .termination_code(TerminationErrorCode::ExpiredAuthToken)
-                    && self.reconnect.clone().yields_new_token().await
-            }
+        let Some(code) = close.code else {
+            return true;
+        };
+        let version = connection.control.version();
+        let closed_with =
+            |termination: TerminationErrorCode| version.termination_code(termination) == code;
+        if connection.go_away_received()
+            && (closed_with(TerminationErrorCode::GoawayTimeout)
+                || closed_with(TerminationErrorCode::NoError))
+        {
+            return true;
         }
+        self.reconnect.refreshes_token()
+            && closed_with(TerminationErrorCode::ExpiredAuthToken)
+            && self.reconnect.clone().yields_new_token().await
     }
 
     fn forward(&self, event: SessionEvent) {
@@ -464,14 +440,18 @@ async fn optional<F: Future + Unpin>(future: Option<&mut F>) -> F::Output {
     }
 }
 
+/// Connects to `url` and moves the session there, attempt after attempt
+/// with backoff, until one succeeds or the next would start past
+/// `deadline`; while the deadline is unset, attempts go on. A SETUP token
+/// rejection allows one more attempt.
 async fn reconnect(
     session: Arc<SessionContext>,
     reconnect: Arc<dyn ClientEndpoint>,
     url: String,
     generation: u64,
     session_span: Span,
+    mut deadline: watch::Receiver<Option<Duration>>,
 ) -> anyhow::Result<Migrated> {
-    let deadline = executor::now() + RECONNECT_LIMIT;
     let mut delay = RECONNECT_FIRST_DELAY;
     let mut token_retried = false;
     loop {
@@ -483,14 +463,20 @@ async fn reconnect(
             session.clone(),
             connecting,
             events,
-            url.clone(),
+            &url,
             session_span.clone(),
         );
-        let remaining = deadline.saturating_sub(executor::now());
-        let error = match executor::timeout(remaining, attempt).await {
-            Ok(Ok(migrated)) => return Ok(migrated),
-            Ok(Err(error)) => error,
-            Err(()) => anyhow::anyhow!("gave up reconnecting to {url}"),
+        // Copied out: a borrow held across the await blocks `send_replace`.
+        let limit = *deadline.borrow();
+        let attempted = match limit {
+            Some(limit) => executor::timeout(limit.saturating_sub(executor::now()), attempt)
+                .await
+                .unwrap_or_else(|()| Err(anyhow::anyhow!("gave up reconnecting to {url}"))),
+            None => attempt.await,
+        };
+        let error = match attempted {
+            Ok(migrated) => return Ok(migrated),
+            Err(error) => error,
         };
         if rejects_token(&session, &error) {
             if token_retried {
@@ -498,11 +484,16 @@ async fn reconnect(
             }
             token_retried = true;
         }
-        if executor::now() + delay >= deadline {
+        tracing::debug!(error = format!("{error:#}"), "reconnect attempt failed");
+        let retry_at = executor::now() + delay;
+        tokio::select! {
+            () = executor::sleep(delay) => {}
+            _ = deadline.wait_for(Option::is_some) => {}
+        }
+        if deadline.borrow().is_some_and(|limit| retry_at >= limit) {
             return Err(error.context("gave up reconnecting"));
         }
-        tracing::debug!(error = format!("{error:#}"), "reconnect attempt failed");
-        executor::sleep(delay).await;
+        executor::sleep(retry_at.saturating_sub(executor::now())).await;
         delay = (delay * 2).min(RECONNECT_MAX_DELAY);
     }
 }
@@ -529,7 +520,7 @@ async fn migrate(
     session: Arc<SessionContext>,
     connecting: BoxFuture<anyhow::Result<(Connection, ControlReceiver)>>,
     events: SessionEventReceiver,
-    url: String,
+    url: &str,
     session_span: Span,
 ) -> anyhow::Result<Migrated> {
     let (connection, control_receiver) = executor::timeout(MIGRATION_TIMEOUT, connecting)
@@ -647,7 +638,6 @@ async fn migrate(
             events,
             _tasks: tasks,
         },
-        url,
         staying,
         released: Box::pin(async move {
             let grace = async {
@@ -925,6 +915,7 @@ mod tests {
             Object, ObjectStatus, StreamDataSenderFactory, TrackData,
         },
         publish::{Origin, PublishDoneCode, PublishOption, Retention},
+        server::ServerConfig,
         subscribe::{FilterType, SubscribeHandler, SubscribeOption},
     };
 
@@ -2532,7 +2523,8 @@ mod tests {
             let object = next_payload(&mut reader).await;
             let still_open = tokio::time::timeout(NO_EVENT_TIMEOUT, client.closed()).await;
             server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
-            let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed()).await;
+            let close =
+                tokio::time::timeout(RECONNECT_LIMIT + DISCONNECT_TIMEOUT, client.closed()).await;
             let event = tokio::time::timeout(DISCONNECT_TIMEOUT, client.receive_event()).await;
 
             // Assert
@@ -2544,6 +2536,101 @@ mod tests {
                 SessionEvent::Disconnected()
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn a_go_away_target_that_refuses_is_tried_again_while_the_old_connection_lasts() {
+        // Arrange
+        let (port_a, accept_a) = spawn_server("migration-target-refuses-a", Version::Draft14);
+        let client = connect(port_a, Version::Draft14).await;
+        let server_a = accept_a.await.unwrap();
+        subscribe(&client, &server_a).await;
+        let target =
+            RestartingServer::start(self_signed_server_config("migration-target-refuses-b")).await;
+        target.endpoint.refuse_new_connections();
+
+        // Act
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{}", target.config.port))
+            .await
+            .unwrap();
+        let still_open = tokio::time::timeout(NO_EVENT_TIMEOUT, client.closed()).await;
+        let mut target = target.restart().await;
+        let (_, server_b) = next_session(&mut target.sessions).await;
+        let (_, filter_type, _) = serve_subscribe(&server_b).await;
+        let moved = within(client.moved_past(0)).await;
+
+        // Assert
+        assert!(still_open.is_err(), "the session must stay open");
+        assert_eq!(filter_type, FilterType::NextGroupStart);
+        assert!(moved);
+    }
+
+    /// The client of a server that refuses connections, sends GOAWAY with no
+    /// URI, closes with `code` and restarts on the same port: whether the
+    /// session stayed open while the server refused, and the payload the
+    /// client reads from the restarted server.
+    async fn read_after_a_restart_in_place(
+        name: &str,
+        version: Version,
+        code: TerminationErrorCode,
+    ) -> (bool, (u64, Bytes)) {
+        let mut server = RestartingServer::start(ServerConfig {
+            versions: vec![version],
+            ..self_signed_server_config(name)
+        })
+        .await;
+        let client = connect(server.config.port, version).await;
+        let (_, first) = next_session(&mut server.sessions).await;
+        let (subscription, _, _) = subscribe(&client, &first).await;
+        let mut reader = client.subscriber().track_reader(&subscription);
+        server.endpoint.refuse_new_connections();
+        first.go_away(String::new()).await.unwrap();
+        let stayed_open = tokio::time::timeout(NO_EVENT_TIMEOUT, client.closed())
+            .await
+            .is_err();
+        first.close_with_error(code, "restarting");
+        drop(first);
+        let mut server = server.restart().await;
+        let (_, second) = next_session(&mut server.sessions).await;
+        let (sender, _, _) = serve_subscribe(&second).await;
+        let mut group_5 = open_subgroup(&sender, 5).await;
+        send_payload(&mut group_5, b"b5-0").await;
+        (stayed_open, next_payload(&mut reader).await)
+    }
+
+    #[tokio::test]
+    async fn a_client_of_a_server_restarted_in_place_reads_from_it_after_goaway_timeout() {
+        for version in DRAFTS {
+            // Act
+            let (stayed_open, delivered) = read_after_a_restart_in_place(
+                "migration-restart-goaway-timeout",
+                version,
+                TerminationErrorCode::GoawayTimeout,
+            )
+            .await;
+
+            // Assert
+            assert!(
+                stayed_open,
+                "the session must stay open while the server refuses"
+            );
+            assert_eq!(delivered, payload(5, b"b5-0"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_close_with_no_error_after_go_away_reconnects() {
+        // Act
+        let (_, delivered) = read_after_a_restart_in_place(
+            "migration-restart-no-error",
+            Version::Draft18,
+            TerminationErrorCode::NoError,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(delivered, payload(5, b"b5-0"));
     }
 
     #[tokio::test]
@@ -2593,6 +2680,13 @@ mod tests {
     ) -> (u16, AcceptedSessions, tokio::task::JoinHandle<()>) {
         let server = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
         let port = server.local_port().unwrap();
+        let (sessions, accept) = accept_sessions(Arc::new(server));
+        (port, sessions, accept)
+    }
+
+    fn accept_sessions(
+        server: Arc<Endpoint<NATIVE>>,
+    ) -> (AcceptedSessions, tokio::task::JoinHandle<()>) {
         let (session_sender, sessions) = mpsc::unbounded_channel();
         let accept = tokio::spawn(async move {
             while let Ok(accepting) = server.accept().await {
@@ -2605,7 +2699,52 @@ mod tests {
                 }
             }
         });
-        (port, sessions, accept)
+        (sessions, accept)
+    }
+
+    /// A server on one port that can refuse connections, as a draining relay
+    /// does, and start again on that port, as a relay restarted in place does.
+    struct RestartingServer {
+        config: ServerConfig,
+        endpoint: Arc<Endpoint<NATIVE>>,
+        sessions: AcceptedSessions,
+        accept: tokio::task::JoinHandle<()>,
+    }
+
+    impl RestartingServer {
+        async fn start(config: ServerConfig) -> Self {
+            // The port is free once the previous endpoint's task has ended.
+            let endpoint = within(async {
+                loop {
+                    if let Ok(endpoint) = Endpoint::<NATIVE>::create_server(&config) {
+                        return Arc::new(endpoint);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            let config = ServerConfig {
+                port: endpoint.local_port().unwrap(),
+                ..config
+            };
+            let (sessions, accept) = accept_sessions(endpoint.clone());
+            Self {
+                config,
+                endpoint,
+                sessions,
+                accept,
+            }
+        }
+
+        /// Starts again on the same port once the sessions it accepted have
+        /// closed.
+        async fn restart(self) -> Self {
+            self.accept.abort();
+            let _ = self.accept.await;
+            within(self.endpoint.wait_idle()).await;
+            drop(self.endpoint);
+            Self::start(self.config).await
+        }
     }
 
     fn numbered_tokens(calls: Arc<AtomicU64>) -> AuthorizationTokenSource {
@@ -2720,6 +2859,23 @@ mod tests {
 
         // Assert: the same token the server just refused would only be refused again
         assert!(close.expect("session closed").code.is_some());
+        assert!(reconnected.is_err(), "the session must not reconnect");
+    }
+
+    #[tokio::test]
+    async fn a_close_with_no_error_without_go_away_ends_the_session() {
+        // Arrange
+        let (port, mut sessions, _accept) = spawn_reconnectable_server("session-no-error-close");
+        let client = connect_with(port, "jwt".to_string().into()).await;
+        let (_, first) = next_session(&mut sessions).await;
+
+        // Act
+        first.close_with_error(TerminationErrorCode::NoError, "");
+        let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed()).await;
+        let reconnected = tokio::time::timeout(NO_EVENT_TIMEOUT, sessions.recv()).await;
+
+        // Assert
+        assert_eq!(close.expect("session closed").code, Some(0));
         assert!(reconnected.is_err(), "the session must not reconnect");
     }
 
