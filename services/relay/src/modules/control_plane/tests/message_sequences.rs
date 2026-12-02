@@ -20,6 +20,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
+    time::Duration,
 };
 
 use moqt::{RequestErrorCode, namespace::NamespaceInterest};
@@ -27,6 +28,7 @@ use proptest::{collection::vec, prelude::*, sample::Index};
 
 use crate::modules::{
     auth::verified_token::VerifiedToken,
+    data_plane::PUBLISH_DONE_GRACE_PERIOD,
     domain::{
         session_id::SessionId,
         track_key::{TrackKey, namespace_has_prefix, namespace_prefixes_overlap},
@@ -1464,6 +1466,44 @@ fn a_subscriber_is_refused_once_the_publisher_whose_publish_took_the_relay_s_sub
                 request_id,
                 code: RequestErrorCode::TrackDoesNotExist,
             }]
+        );
+    });
+}
+
+#[test]
+fn a_publish_sent_while_the_relay_reads_the_streams_of_its_ended_subscribe_serves_the_track() {
+    runtime().block_on(async {
+        // Arrange: the publisher ends the relay's SUBSCRIBE with PUBLISH_DONE counting a stream the relay has yet to read
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        let (request_id, upstream_subscribe) =
+            subscribe_through_publisher(&publisher, &subscriber).await;
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Accept);
+        settle().await.unwrap();
+        publisher.publish_done_counting(upstream_subscribe, 1);
+        settle().await.unwrap();
+
+        // Act: moqt frees the track at PUBLISH_DONE, so it admits the publisher's PUBLISH of it; the relay then gives up on the counted stream
+        let publish = publisher.publish(&TrackKey::new("room", "video"));
+        settle().await.unwrap();
+        tokio::time::sleep(PUBLISH_DONE_GRACE_PERIOD + Duration::from_secs(1)).await;
+        settle().await.unwrap();
+
+        // Assert: the PUBLISH goes on serving the subscriber
+        assert_eq!(subscriber.sent(), vec![Sent::SubscribeOk { request_id }]);
+        let sent = publisher.sent();
+        assert!(
+            sent.contains(&Sent::PublishOk {
+                request_id: publish
+            }),
+            "{sent:?}"
+        );
+        assert!(
+            !sent.contains(&Sent::Unsubscribe {
+                request_id: publish
+            }),
+            "{sent:?}"
         );
     });
 }

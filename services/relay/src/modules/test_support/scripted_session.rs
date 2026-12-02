@@ -304,13 +304,20 @@ impl ScriptedPeer {
     /// Ends the upstream subscription `request_id`, the peer's PUBLISH or a
     /// SUBSCRIBE of the relay it accepted.
     pub(crate) fn publish_done(&self, request_id: u64) {
+        self.publish_done_counting(request_id, 0);
+    }
+
+    /// `publish_done` counting `stream_count` streams the relay has yet to
+    /// read: the scripted data receiver never delivers them, so the relay
+    /// reads until its PUBLISH_DONE grace period ends.
+    pub(crate) fn publish_done_counting(&self, request_id: u64, stream_count: u64) {
         self.send(MoqtSessionEvent::PublishDone {
             request_id,
             reason: PublishDoneReason {
                 status_code: PublishDoneCode::TrackEnded,
                 error_reason: "track ended".to_string(),
             },
-            stream_count: 0,
+            stream_count,
         });
     }
 
