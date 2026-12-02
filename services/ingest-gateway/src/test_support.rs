@@ -7,7 +7,7 @@ use moqt::{
 };
 use tokio::sync::oneshot;
 
-use crate::{relay_target::RelayTarget, token_renewal::TokenRenewal};
+use crate::relay_target::RelayTarget;
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -74,7 +74,7 @@ impl TestRelay {
             url: self.url.clone(),
             auth_token: None,
             verify_certificate: false,
-            token_renewal: TokenRenewal::new(None),
+            temporary_apps_url: None,
         }
     }
 }
