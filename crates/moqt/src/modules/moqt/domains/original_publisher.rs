@@ -235,7 +235,7 @@ pub enum PublishTrackError {
         retention: Retention,
     },
     /// The PUBLISH failed, or a Track Namespace element passed to
-    /// `client::Session::publish_track` contains `/`.
+    /// `client::Session::publish_track` or `publish` contains `/`.
     #[error("publish {namespace}/{track}")]
     Request {
         namespace: String,

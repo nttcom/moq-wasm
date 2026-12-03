@@ -25,19 +25,19 @@ impl CatalogRefreshTask {
     }
 
     async fn refresh(catalog: Arc<CatalogTrack>) {
-        let mut generation = catalog.session.connection_generation();
+        let mut generation = catalog.client.connection_generation();
         let mut may_move = true;
         loop {
             let due = tokio::select! {
                 _ = executor::sleep(CATALOG_REFRESH_TICK) => {
                     catalog.state.lock().await.take_refresh_due()
                 }
-                moved = catalog.session.moved_past(generation), if may_move => {
+                moved = catalog.client.moved_past(generation), if may_move => {
                     if !moved {
                         may_move = false;
                         continue;
                     }
-                    generation = catalog.session.connection_generation();
+                    generation = catalog.client.connection_generation();
                     catalog.state.lock().await.catalog_sent()
                 }
             };

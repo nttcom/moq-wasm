@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 use crate::{
     ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscription as MoqtSubscription,
     TerminationErrorCode, TokenKeeper, TrackReader, TransferredBytes, TransportClose,
+    TransportStats,
     fetch::FetchOption,
     modules::{
         client::{
@@ -468,12 +469,7 @@ impl Session {
         track: &str,
         options: PublishTrackOptions,
     ) -> Result<TrackWriter, PublishTrackError> {
-        let namespace =
-            join_namespace(namespace).map_err(|failure| PublishTrackError::Request {
-                namespace: domains::join_namespace(namespace),
-                track: track.to_string(),
-                failure,
-            })?;
+        let namespace = join_track_namespace(namespace, track)?;
         let origin = &self.routes.origin;
         origin
             .ensure_track(
@@ -511,6 +507,21 @@ impl Session {
         ))
     }
 
+    /// PUBLISH (draft-14 §9.13) of a track the `original_publisher` holds,
+    /// as `PublishTrackOptions::publish` sends; see
+    /// `OriginalPublisher::publish`.
+    pub async fn publish(
+        &self,
+        namespace: &[impl AsRef<str>],
+        track: &str,
+    ) -> Result<(), PublishTrackError> {
+        let namespace = join_track_namespace(namespace, track)?;
+        self.routes
+            .origin
+            .publish(&self.session, &namespace, track)
+            .await
+    }
+
     /// See `moqt::Session::refresh_token`.
     pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
         self.session.refresh_token(token).await
@@ -524,6 +535,25 @@ impl Session {
 
     pub fn transferred_bytes(&self) -> TransferredBytes {
         self.session.transferred_bytes()
+    }
+
+    /// The current connection's path; a migration starts it over.
+    pub fn transport_stats(&self) -> TransportStats {
+        self.session.transport_stats()
+    }
+
+    /// 0 on the first connection, then one more each time the session moved
+    /// to the connection a GOAWAY named.
+    pub fn connection_generation(&self) -> u64 {
+        self.session.connection_generation()
+    }
+
+    /// Resolves `true` once the session runs on a connection later than
+    /// `generation` (from `connection_generation`), and `false` once it will
+    /// not move again. Stays pending on a session that does not follow
+    /// GOAWAY (`ClientConfig::follow_go_away`).
+    pub async fn moved_past(&self, generation: u64) -> bool {
+        self.session.moved_past(generation).await
     }
 
     /// The URL scheme of the session's transport; see
@@ -555,6 +585,18 @@ impl Session {
         self.routes.end();
         self.session.close_with_error(code, reason);
     }
+}
+
+/// `join_namespace` for a track of `publish_track` or `publish`.
+fn join_track_namespace(
+    namespace: &[impl AsRef<str>],
+    track: &str,
+) -> Result<String, PublishTrackError> {
+    join_namespace(namespace).map_err(|failure| PublishTrackError::Request {
+        namespace: domains::join_namespace(namespace),
+        track: track.to_string(),
+        failure,
+    })
 }
 
 #[cfg(test)]
