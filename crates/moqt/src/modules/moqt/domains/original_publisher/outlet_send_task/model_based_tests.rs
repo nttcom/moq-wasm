@@ -41,7 +41,7 @@ use crate::{
     modules::{
         test_support::{
             accept_publish, data_receiver, in_memory_draft18_sessions_wrapping,
-            model_traces::{Trace, action, boolean, int, nondet, set, tag, traces, tuple, var},
+            model_traces::{Trace, action, boolean, nondet, set, tag, traces, tuple, uint, var},
             within,
         },
         transport::{
@@ -357,10 +357,6 @@ async fn collect_stream(mut stream: StreamDataReceiver, arrivals: Arrivals) {
             ));
         }
     }
-}
-
-fn uint(value: &Value) -> u64 {
-    u64::try_from(int(value)).unwrap()
 }
 
 fn picked(state: &Value, name: &str) -> bool {

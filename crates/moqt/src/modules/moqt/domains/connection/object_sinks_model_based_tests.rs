@@ -29,7 +29,7 @@ use crate::modules::{
     },
     test_support::{
         datagram_object,
-        model_traces::{Trace, action, boolean, int, map, nondet, tag, traces, var},
+        model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
     },
 };
 
@@ -216,10 +216,6 @@ fn model_objects(objects: usize) -> usize {
         0 | 1 => objects,
         _ => panic!("{objects} objects have no model count"),
     }
-}
-
-fn uint(value: &Value) -> u64 {
-    u64::try_from(int(value)).unwrap()
 }
 
 /// The model's aliases `a1`, `a2` are the code's track aliases 1, 2.

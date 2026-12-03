@@ -98,14 +98,15 @@ fn close_suffix(close: Option<&TransportClose>) -> String {
     }
 }
 
-pub(crate) fn record_outcome<T>(result: &Result<T, RequestFailure>) {
-    let outcome = match result {
+pub(crate) fn record_outcome<T>(result: Result<T, RequestFailure>) -> Result<T, RequestFailure> {
+    let outcome = match &result {
         Ok(_) => "ok",
         Err(RequestFailure::Rejected { .. }) => "rejected",
         Err(RequestFailure::Timeout) => "timeout",
         Err(_) => "failed",
     };
     tracing::Span::current().record("outcome", outcome);
+    result
 }
 
 #[cfg(test)]

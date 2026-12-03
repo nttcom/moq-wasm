@@ -43,9 +43,7 @@ impl Subscriber {
         namespace: String,
         interest: NamespaceInterest,
     ) -> Result<(), RequestFailure> {
-        let result = self.subscribe_namespace_answered(namespace, interest).await;
-        record_outcome(&result);
-        result
+        record_outcome(self.subscribe_namespace_answered(namespace, interest).await)
     }
 
     /// Sends the requests `interest` takes on the current connection's draft
