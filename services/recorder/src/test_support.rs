@@ -374,6 +374,52 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
     Recordings::new(config, RecordingStore::open(&store_url).unwrap())
 }
 
+/// A server endpoint on a free port with a self-signed certificate, and its
+/// URL.
+fn test_server() -> (Endpoint<NATIVE>, String) {
+    let CertificateFiles {
+        cert_path,
+        key_path,
+    } = write_self_signed_cert(&scratch_dir(), &["localhost", "127.0.0.1"]).unwrap();
+    let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
+        port: 0,
+        cert_path,
+        key_path,
+        keep_alive_interval_sec: 5,
+        versions: TEST_VERSIONS.to_vec(),
+    })
+    .unwrap();
+    let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+    (endpoint, url)
+}
+
+async fn accept_session(endpoint: &Endpoint<NATIVE>) -> moqt::Session {
+    endpoint
+        .accept()
+        .await
+        .unwrap()
+        .await
+        .unwrap()
+        .accept(&tracing::Span::current())
+        .await
+        .unwrap()
+}
+
+/// Accepts the session's first SUBSCRIBE; `None` when the session ends
+/// before one.
+async fn first_subscription(session: &moqt::Session) -> Option<moqt::Subscription> {
+    while let Ok(event) = session.receive_event().await {
+        if let SessionEvent::Subscribe(handler) = event {
+            let alias = handler
+                .ok(0, moqt::object::ContentExists::False)
+                .await
+                .unwrap();
+            return Some(handler.into_subscription(alias));
+        }
+    }
+    None
+}
+
 /// A publisher that serves the tracks registered with `origin` to the one
 /// session that connects to `url`, as a relay would.
 pub(crate) struct FakePublisher {
@@ -390,32 +436,10 @@ pub(crate) struct ConnectedSessions {
 }
 
 pub(crate) async fn connected_sessions() -> ConnectedSessions {
-    let CertificateFiles {
-        cert_path,
-        key_path,
-    } = write_self_signed_cert(&scratch_dir(), &["localhost", "127.0.0.1"]).unwrap();
-    let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
-        port: 0,
-        cert_path,
-        key_path,
-        keep_alive_interval_sec: 5,
-        versions: TEST_VERSIONS.to_vec(),
-    })
-    .unwrap();
-    let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+    let (endpoint, url) = test_server();
     let (client, server) = tokio::join!(
         crate::relay::RelayConnection::connect(&url, false, None),
-        async {
-            endpoint
-                .accept()
-                .await
-                .unwrap()
-                .await
-                .unwrap()
-                .accept(&tracing::Span::current())
-                .await
-                .unwrap()
-        }
+        accept_session(&endpoint)
     );
     ConnectedSessions {
         client: client.unwrap(),
@@ -426,25 +450,12 @@ pub(crate) async fn connected_sessions() -> ConnectedSessions {
 
 impl FakePublisher {
     pub(crate) fn spawn() -> Self {
-        let CertificateFiles {
-            cert_path,
-            key_path,
-        } = write_self_signed_cert(&scratch_dir(), &["localhost", "127.0.0.1"]).unwrap();
-        let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
-            port: 0,
-            cert_path,
-            key_path,
-            keep_alive_interval_sec: 5,
-            versions: TEST_VERSIONS.to_vec(),
-        })
-        .unwrap();
-        let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+        let (endpoint, url) = test_server();
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
         let serving = origin.clone();
         tokio::spawn(async move {
-            let handshake = endpoint.accept().await.unwrap().await.unwrap();
-            let session = handshake.accept(&tracing::Span::current()).await.unwrap();
+            let session = accept_session(&endpoint).await;
             while let Ok(event) = session.receive_event().await {
                 let subscribed = match &event {
                     SessionEvent::Subscribe(handler) => Some(handler.track_name.clone()),
@@ -466,44 +477,17 @@ impl FakePublisher {
 
 /// A publisher that sends the supplied datagrams after accepting a SUBSCRIBE.
 pub(crate) fn datagram_publisher(objects: Vec<moqt::object::Object>) -> String {
-    let CertificateFiles {
-        cert_path,
-        key_path,
-    } = write_self_signed_cert(&scratch_dir(), &["localhost", "127.0.0.1"]).unwrap();
-    let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
-        port: 0,
-        cert_path,
-        key_path,
-        keep_alive_interval_sec: 5,
-        versions: TEST_VERSIONS.to_vec(),
-    })
-    .unwrap();
-    let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+    let (endpoint, url) = test_server();
     tokio::spawn(async move {
-        let session = endpoint
-            .accept()
-            .await
-            .unwrap()
-            .await
-            .unwrap()
-            .accept(&tracing::Span::current())
-            .await
-            .unwrap();
-        while let Ok(event) = session.receive_event().await {
-            if let SessionEvent::Subscribe(handler) = event {
-                let alias = handler
-                    .ok(0, moqt::object::ContentExists::False)
-                    .await
-                    .unwrap();
-                let subscription = handler.into_subscription(alias);
-                let mut sender = session.publisher().create_datagram(&subscription);
-                for object in &objects {
-                    sender.send_object(object).await.unwrap();
-                }
-                let _ = session.closed().await;
-                break;
-            }
+        let session = accept_session(&endpoint).await;
+        let Some(subscription) = first_subscription(&session).await else {
+            return;
+        };
+        let mut sender = session.publisher().create_datagram(&subscription);
+        for object in &objects {
+            sender.send_object(object).await.unwrap();
         }
+        let _ = session.closed().await;
     });
     url
 }
@@ -516,69 +500,42 @@ pub(crate) fn reset_stream_publisher(
     object: moqt::object::Object,
 ) -> (String, tokio::sync::oneshot::Sender<()>) {
     let (proceed_sender, proceed_receiver) = tokio::sync::oneshot::channel();
-    let CertificateFiles {
-        cert_path,
-        key_path,
-    } = write_self_signed_cert(&scratch_dir(), &["localhost", "127.0.0.1"]).unwrap();
-    let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
-        port: 0,
-        cert_path,
-        key_path,
-        keep_alive_interval_sec: 5,
-        versions: TEST_VERSIONS.to_vec(),
-    })
-    .unwrap();
-    let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+    let (endpoint, url) = test_server();
     tokio::spawn(async move {
-        let session = endpoint
-            .accept()
+        let session = accept_session(&endpoint).await;
+        let Some(subscription) = first_subscription(&session).await else {
+            return;
+        };
+        let factory = session.publisher().create_stream(&subscription);
+        let start = |object: &moqt::object::Object| moqt::object::SubgroupStart {
+            group_id: object.location.group_id,
+            subgroup_id: 0,
+            publisher_priority: object.publisher_priority,
+            ends_group: false,
+        };
+        let mut first = factory
+            .next(moqt::object::StreamPriority::NEUTRAL)
             .await
             .unwrap()
-            .await
-            .unwrap()
-            .accept(&tracing::Span::current())
+            .start(start(&reset))
             .await
             .unwrap();
-        while let Ok(event) = session.receive_event().await {
-            if let SessionEvent::Subscribe(handler) = event {
-                let alias = handler
-                    .ok(0, moqt::object::ContentExists::False)
-                    .await
-                    .unwrap();
-                let subscription = handler.into_subscription(alias);
-                let factory = session.publisher().create_stream(&subscription);
-                let start = |object: &moqt::object::Object| moqt::object::SubgroupStart {
-                    group_id: object.location.group_id,
-                    subgroup_id: 0,
-                    publisher_priority: object.publisher_priority,
-                    ends_group: false,
-                };
-                let mut first = factory
-                    .next(moqt::object::StreamPriority::NEUTRAL)
-                    .await
-                    .unwrap()
-                    .start(start(&reset))
-                    .await
-                    .unwrap();
-                first.send_object(&reset).await.unwrap();
-                let _ = proceed_receiver.await;
-                first
-                    .reset(moqt::object::DataStreamResetCode::Cancelled)
-                    .await
-                    .unwrap();
-                let mut second = factory
-                    .next(moqt::object::StreamPriority::NEUTRAL)
-                    .await
-                    .unwrap()
-                    .start(start(&object))
-                    .await
-                    .unwrap();
-                second.send_object(&object).await.unwrap();
-                second.close().await.unwrap();
-                let _ = session.closed().await;
-                break;
-            }
-        }
+        first.send_object(&reset).await.unwrap();
+        let _ = proceed_receiver.await;
+        first
+            .reset(moqt::object::DataStreamResetCode::Cancelled)
+            .await
+            .unwrap();
+        let mut second = factory
+            .next(moqt::object::StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(start(&object))
+            .await
+            .unwrap();
+        second.send_object(&object).await.unwrap();
+        second.close().await.unwrap();
+        let _ = session.closed().await;
     });
     (url, proceed_sender)
 }

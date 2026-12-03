@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
-use http_body_util::Full;
-use http_server::{HttpServer, error_response, json_response, read_json};
-use hyper::{
-    HeaderMap, Method, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
+use http_server::{
+    HttpServer, JsonResponse, error_response, healthz_response, json_response, read_json,
 };
+use hyper::{HeaderMap, Method, Request, StatusCode, body::Incoming};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tracing::Instrument;
@@ -14,8 +12,6 @@ use crate::{
     call_auth::CallAuth,
     calls::{CallRequest, Calls, PlaceError},
 };
-
-type JsonResponse = Response<Full<Bytes>>;
 
 /// The HTTP API app servers place calls with.
 pub(crate) struct GatewayServer {
@@ -49,7 +45,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
     telemetry_otlp::continue_trace_from(&span, &head.headers);
     let response = async {
         match (&head.method, head.uri.path()) {
-            (&Method::GET, "/healthz") => json_response(StatusCode::OK, &json!({ "status": "ok" })),
+            (&Method::GET, "/healthz") => healthz_response(),
             (&Method::POST, "/calls") => place(&state, &head.headers, body).await,
             _ => error_response(StatusCode::NOT_FOUND, "not_found"),
         }

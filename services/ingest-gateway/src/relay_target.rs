@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use moqt::{CertificateVerification, ClientConfig, TokenKeeper, client::Session};
-
-use crate::token_renewal::TokenRenewal;
+use auth_token::{renew_temporary_app_token, temporary_app_id, unix_now};
+use moqt::{CertificateVerification, ClientConfig, RefreshToken, TokenKeeper, client::Session};
 
 /// The relay that streams and cameras publish to.
 #[derive(Clone, Debug)]
@@ -11,7 +10,9 @@ pub(crate) struct RelayTarget {
     pub(crate) url: String,
     pub(crate) auth_token: Option<String>,
     pub(crate) verify_certificate: bool,
-    pub(crate) token_renewal: TokenRenewal,
+    /// Renews temporary app tokens; other tokens are presented unchanged
+    /// until they expire.
+    pub(crate) temporary_apps_url: Option<String>,
 }
 
 /// A relay session, with the keeper renewing its token while it lives.
@@ -22,7 +23,7 @@ pub(crate) struct RelaySession {
 
 impl RelayTarget {
     /// Connects presenting `token`, or `--auth-token` without one, and keeps
-    /// the token fresh when `TokenRenewal` renews it.
+    /// the token fresh when the temporary-apps service renews it.
     pub(crate) async fn connect(&self, token: Option<String>) -> Result<RelaySession> {
         let token = token.or_else(|| self.auth_token.clone());
         let config = ClientConfig {
@@ -37,7 +38,7 @@ impl RelayTarget {
             .context("connect to relay")?;
         let token_keeper = token
             .as_deref()
-            .and_then(|token| self.token_renewal.refresh_for(token))
+            .and_then(|token| self.refresh_for(token))
             .map(|refresh| session.keep_token_fresh(refresh))
             .transpose()?;
         Ok(RelaySession {
@@ -45,14 +46,58 @@ impl RelayTarget {
             _token_keeper: token_keeper,
         })
     }
+
+    /// Renews `token` and its successors at the temporary-apps service;
+    /// `None` when `token` is not renewable.
+    fn refresh_for(&self, token: &str) -> Option<RefreshToken> {
+        let url = self.renewal_url(token)?.to_string();
+        Some(RefreshToken::new(move |current| {
+            let url = url.clone();
+            async move { renew_temporary_app_token(&url, &current).await }
+        }))
+    }
+
+    fn renewal_url(&self, token: &str) -> Option<&str> {
+        temporary_app_id(token, unix_now()).ok()?;
+        self.temporary_apps_url.as_deref()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use auth_token::sign_token;
     use moqt::AuthorizationToken;
 
     use super::*;
     use crate::test_support::{TEST_TIMEOUT, TestRelay};
+
+    const TEMPORARY_APPS_URL: &str = "http://temporary-apps.invalid";
+
+    fn token(app_id: &str) -> String {
+        let claims = serde_json::json!({ "appId": app_id, "exp": unix_now() + 3600 });
+        sign_token(&claims, "s").unwrap()
+    }
+
+    #[test]
+    fn only_a_temporary_app_token_is_renewed_and_only_with_a_url() {
+        // Arrange
+        let target = |temporary_apps_url: Option<&str>| RelayTarget {
+            url: String::new(),
+            auth_token: None,
+            verify_certificate: false,
+            temporary_apps_url: temporary_apps_url.map(str::to_string),
+        };
+        let renewing = target(Some(TEMPORARY_APPS_URL));
+
+        // Act / Assert
+        assert_eq!(
+            renewing.renewal_url(&token("temp-a")),
+            Some(TEMPORARY_APPS_URL)
+        );
+        assert_eq!(renewing.renewal_url(&token("app-1")), None);
+        assert_eq!(renewing.renewal_url("not-a-jwt"), None);
+        assert_eq!(target(None).renewal_url(&token("temp-a")), None);
+    }
 
     fn token_values(tokens: &[AuthorizationToken]) -> Vec<&[u8]> {
         tokens

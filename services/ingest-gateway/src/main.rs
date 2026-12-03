@@ -3,12 +3,10 @@ mod pull;
 mod relay_target;
 #[cfg(test)]
 mod test_support;
-mod token_renewal;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use relay_target::RelayTarget;
-use token_renewal::TokenRenewal;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -55,7 +53,7 @@ impl RelayArgs {
             url,
             auth_token: self.auth_token.clone(),
             verify_certificate: !self.insecure_skip_tls_verify,
-            token_renewal: TokenRenewal::new(self.temporary_apps_url.clone()),
+            temporary_apps_url: self.temporary_apps_url.clone(),
         })
     }
 }

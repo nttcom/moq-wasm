@@ -223,9 +223,7 @@ mod tests {
     use auth_token::sign_token;
 
     use super::*;
-    use crate::{
-        listen::rtmp::test_options, relay_target::RelayTarget, token_renewal::TokenRenewal,
-    };
+    use crate::{listen::rtmp::test_options, relay_target::RelayTarget};
 
     fn audio_tag() -> Tag {
         Tag {
@@ -269,7 +267,7 @@ mod tests {
             url: "http://127.0.0.1:4433".to_string(),
             auth_token: None,
             verify_certificate: false,
-            token_renewal: TokenRenewal::new(None),
+            temporary_apps_url: None,
         };
         let mut state = RtmpState::new(&test_options(Some(relay)), "test".to_string());
 

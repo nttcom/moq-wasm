@@ -80,6 +80,6 @@ One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrid
 - **Exit**: Process exits when the relay ends all profile tracks or the command subscription closes.
 
 ## Token Renewal
-`token_renewal::TokenRenewal` renews the token in force when it is an unexpired temporary app token and `--temporary-apps-url` is set, via `auth_token::renew_temporary_app_token` (renews within 5 min of expiry, as `recorder` does). Other tokens are presented unchanged until they expire.
+`RelayTarget` renews the token in force when it is an unexpired temporary app token and `--temporary-apps-url` is set, via `auth_token::renew_temporary_app_token` (renews within 5 min of expiry, as `recorder` does). Other tokens are presented unchanged until they expire.
 
 `RelayTarget::connect` opens every relay session, one per `listen` stream and the one `pull` shares between its broadcast and PTZ command subscription, and keeps its token, a stream token or `--auth-token`, fresh with `client::Session::keep_token_fresh` when it is renewable; a reconnect after GOAWAY presents the renewed token.
