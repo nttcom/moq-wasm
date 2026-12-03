@@ -134,15 +134,19 @@ async fn receive_unless_cancelled(
     reader_stop: &tokio::sync::Notify,
     room: impl Future<Output = ()>,
 ) -> Option<Result<Option<Message>, StreamReceiveError>> {
+    // The cancellation goes first: what the peer's half shows by then, such
+    // as the FIN that answers this side's reset, belongs to the withdrawn
+    // request.
     tokio::select! {
-        received = async {
-            room.await;
-            receiver.receive().await
-        } => Some(received),
+        biased;
         () = reader_stop.notified() => {
             receiver.stop(super::cancelled());
             None
         }
+        received = async {
+            room.await;
+            receiver.receive().await
+        } => Some(received),
     }
 }
 
