@@ -83,11 +83,9 @@ async fn main() -> ExitCode {
     let relay = Arc::new(Relay::new(
         args.relay.clone(),
         ClientConfig {
-            certificate_verification: if args.tls_disable_verify {
-                CertificateVerification::Disabled
-            } else {
-                CertificateVerification::NativeRoots
-            },
+            certificate_verification: CertificateVerification::native_roots_or_disabled(
+                !args.tls_disable_verify,
+            ),
             follow_go_away: false,
             ..ClientConfig::default()
         },
