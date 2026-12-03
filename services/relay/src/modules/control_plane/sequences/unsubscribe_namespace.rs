@@ -1,6 +1,9 @@
 use moqt::namespace::NamespaceInterest;
 
-use crate::modules::{control_plane::relay_context::RelayContext, domain::session_id::SessionId};
+use crate::modules::{
+    control_plane::relay_context::RelayContext,
+    domain::{session_id::SessionId, session_peer::SessionPeer},
+};
 
 pub(crate) struct UnsubscribeNamespace;
 
@@ -27,14 +30,11 @@ impl UnsubscribeNamespace {
             }
             no_clients_remain
         };
-        if !super::is_client_session(session_id, &ctx.forwarder).await {
-            return;
+        if no_clients_remain
+            && super::session_peer(session_id, &ctx.forwarder).await == SessionPeer::Client
+        {
+            Self::cleanup_empty_namespace_subscription(ctx, track_namespace_prefix).await;
         }
-        if !no_clients_remain {
-            return;
-        }
-
-        Self::cleanup_empty_namespace_subscription(ctx, track_namespace_prefix).await;
     }
 
     #[tracing::instrument(

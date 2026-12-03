@@ -40,6 +40,7 @@ use crate::modules::{
         runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
     },
+    namespace_registry::announcement::{Announcement, AnnouncementKind},
     session::subscription::{DownstreamSubscription, UpstreamSubscription},
 };
 use tokio::sync::oneshot;
@@ -67,22 +68,16 @@ pub(crate) async fn record_upstream_relay(
     }
 }
 
-pub(crate) async fn is_client_session(
-    session_id: SessionId,
-    forwarder: &ControlMessageForwarder,
-) -> bool {
-    forwarder
-        .repository
-        .lock()
-        .await
-        .is_client_session(session_id)
-}
-
 pub(crate) async fn session_peer(
     session_id: SessionId,
     forwarder: &ControlMessageForwarder,
 ) -> SessionPeer {
-    if is_client_session(session_id, forwarder).await {
+    if forwarder
+        .repository
+        .lock()
+        .await
+        .is_client_session(session_id)
+    {
         SessionPeer::Client
     } else {
         SessionPeer::Relay
@@ -100,6 +95,46 @@ pub(crate) async fn connect_relay(
             |err| tracing::warn!(error = ?err, relay_id = %relay.relay_id, "failed to connect relay"),
         )
         .ok()
+}
+
+/// Delivers an announcement of `kind` to every relay whose clients subscribe
+/// to or watch the namespace.
+#[tracing::instrument(
+    level = "debug",
+    name = "relay.sequence.announce_to_subscriber_relays",
+    skip_all,
+    fields(track_namespace = %track_namespace)
+)]
+pub(crate) async fn announce_to_subscriber_relays(
+    ctx: &RelayContext,
+    track_namespace: &str,
+    kind: AnnouncementKind,
+) {
+    let relays = match ctx
+        .route_registry
+        .find_namespace_subscribers(track_namespace)
+        .await
+    {
+        Ok(relays) => relays,
+        Err(error) => {
+            tracing::warn!(?error, %track_namespace, "failed to find remote namespace subscribers");
+            return;
+        }
+    };
+    for relay in relays {
+        let Some(session_id) = connect_relay(&ctx.inter_relay_connection_manager, &relay).await
+        else {
+            continue;
+        };
+        let announcement = Announcement {
+            session_id,
+            track_namespace: track_namespace.to_string(),
+            kind,
+        };
+        ctx.namespaces
+            .deliver(&ctx.forwarder.repository, announcement)
+            .await;
+    }
 }
 
 /// Removes a downstream subscription its subscriber was never told of, and

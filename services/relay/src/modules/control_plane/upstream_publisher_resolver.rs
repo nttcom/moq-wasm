@@ -3,9 +3,7 @@ use std::sync::Arc;
 use crate::modules::{
     cascading::{
         inter_relay_connection_manager::InterRelayConnectionManager,
-        namespace_routes::NamespaceRoutes,
         route_registry::{RelayInfo, RelayRouteRegistry},
-        watched_namespace_routes::WatchedNamespaceRoutes,
     },
     control_plane::sequences::connect_relay,
     directory::InMemoryLocalPubSubDirectory,
@@ -28,10 +26,6 @@ pub(crate) enum UpstreamPublisher {
 pub(crate) struct UpstreamPublisherResolver {
     route_registry: Arc<dyn RelayRouteRegistry>,
     inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
-    pub(crate) watched_namespace_routes: Arc<WatchedNamespaceRoutes>,
-    /// The same instance as `RelayContext::namespace_routes`, so each track
-    /// route has one turn.
-    pub(crate) namespace_routes: Arc<NamespaceRoutes>,
 }
 
 impl UpstreamPublisherResolver {
@@ -40,8 +34,6 @@ impl UpstreamPublisherResolver {
         inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
     ) -> Self {
         Self {
-            watched_namespace_routes: Arc::new(WatchedNamespaceRoutes::new(route_registry.clone())),
-            namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
             route_registry,
             inter_relay_connection_manager,
         }

@@ -94,8 +94,7 @@ async fn wait_for_publisher(
 ) -> Wait {
     let deadline = Instant::now() + timeout;
     if requester == SessionPeer::Client {
-        ctx.upstream_publisher_resolver
-            .watched_namespace_routes
+        ctx.watched_namespace_routes
             .watch(&track_key.track_namespace, &ctx.namespaces)
             .await;
     }

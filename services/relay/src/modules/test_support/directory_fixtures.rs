@@ -7,13 +7,11 @@ use crate::modules::{
     cascading::{
         inter_relay_connection_manager::{InterRelayClientConfig, InterRelayConnectionManager},
         namespace_routes::NamespaceRoutes,
-        route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
     },
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
         relay_context::RelayContext,
         sequences::{IngestRequest, start_ingest},
-        upstream_publisher_resolver::UpstreamPublisherResolver,
     },
     data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::IngestTask},
     directory::{
@@ -33,9 +31,8 @@ use crate::modules::{
     },
     test_support::{
         mock_session::{
-            MockUpstreamSession, RecordedControlMessages, detached_session_repository,
-            mock_session_answering_publish, session_repository,
-            session_repository_with_upstream_session, wait_until,
+            MockUpstreamSession, RecordedControlMessages, mock_session_answering_publish,
+            session_repository, session_repository_with_upstream_session, wait_until,
         },
         relay_harness::fixtures::subscription::{
             upstream_subscription, upstream_subscription_with_track_properties,
@@ -264,24 +261,6 @@ pub(crate) fn inter_relay_connection_manager(
         repository,
         unused_inter_relay_client_config(),
     ))
-}
-
-pub(crate) fn local_publisher_resolver() -> UpstreamPublisherResolver {
-    publisher_resolver_on(Arc::new(NoopRelayRouteRegistry))
-}
-
-/// A resolver whose relay routes come from `route_registry`; it dials no
-/// relay.
-pub(crate) fn publisher_resolver_on(
-    route_registry: Arc<dyn RelayRouteRegistry>,
-) -> UpstreamPublisherResolver {
-    UpstreamPublisherResolver::new(
-        route_registry,
-        Arc::new(InterRelayConnectionManager::new(
-            Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
-            unused_inter_relay_client_config(),
-        )),
-    )
 }
 
 pub(crate) struct DownstreamPublishContext {

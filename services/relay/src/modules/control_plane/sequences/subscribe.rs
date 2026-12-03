@@ -95,31 +95,6 @@ struct UpstreamTrackAccess {
     reservation: TrackReservation,
 }
 
-pub(crate) enum UpstreamSubscriptionError {
-    PublisherNotFound,
-    SubscribeFailed(moqt::RequestFailure),
-}
-
-impl UpstreamSubscriptionError {
-    pub(crate) fn failure(&self) -> CreationFailure {
-        let (code, reason) = self.subscribe_error_response();
-        CreationFailure { code, reason }
-    }
-
-    /// SUBSCRIBE_ERROR (code, reason) for the downstream subscriber. An
-    /// upstream SUBSCRIBE_ERROR is relayed verbatim; an upstream timeout maps
-    /// to TIMEOUT so one slow upstream request stays a request-scoped failure.
-    fn subscribe_error_response(&self) -> (RequestErrorCode, String) {
-        match self {
-            Self::PublisherNotFound => (
-                RequestErrorCode::TrackDoesNotExist,
-                "Designated namespace and track name do not exist.".to_string(),
-            ),
-            Self::SubscribeFailed(failure) => (failure.code(), failure.reason()),
-        }
-    }
-}
-
 impl Subscribe {
     pub(crate) async fn handle(
         &self,
@@ -456,8 +431,7 @@ impl Subscribe {
         } = ctx;
         let track_key = &entry.track_key;
         if requester == SessionPeer::Client {
-            upstream_publisher_resolver
-                .watched_namespace_routes
+            ctx.watched_namespace_routes
                 .watch(&track_key.track_namespace, &ctx.namespaces)
                 .await;
         }
@@ -472,7 +446,7 @@ impl Subscribe {
             .await;
         let failure = publishers
             .is_empty()
-            .then(|| UpstreamSubscriptionError::PublisherNotFound.failure());
+            .then(CreationFailure::publisher_not_found);
         subscribe_publishers(ctx, entry, session_id, publishers, new_group_request);
         if table.pending_producer_ended(entry, failure) {
             cache_store.publisher_left(track_key);
@@ -738,32 +712,6 @@ mod tests {
 
     fn append_one_object(cache: &TrackCache, group_id: u64) {
         insert_closed_group(cache, group_id, &[0]);
-    }
-
-    #[test]
-    fn upstream_timeout_maps_to_subscribe_error_timeout() {
-        let error = UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout);
-        let (code, _reason) = error.subscribe_error_response();
-        assert_eq!(code, RequestErrorCode::Timeout);
-    }
-
-    #[test]
-    fn upstream_subscribe_error_code_is_relayed_verbatim() {
-        let error = UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Rejected {
-            request_id: 7,
-            code: RequestErrorCode::Unauthorized,
-            reason: "unauthorized".to_string(),
-        });
-        let (code, reason) = error.subscribe_error_response();
-        assert_eq!(code, RequestErrorCode::Unauthorized);
-        assert_eq!(reason, "unauthorized");
-    }
-
-    #[test]
-    fn publisher_not_found_maps_to_track_does_not_exist() {
-        let (code, _reason) =
-            UpstreamSubscriptionError::PublisherNotFound.subscribe_error_response();
-        assert_eq!(code, RequestErrorCode::TrackDoesNotExist);
     }
 
     async fn create_upstream_and_resolve_largest(

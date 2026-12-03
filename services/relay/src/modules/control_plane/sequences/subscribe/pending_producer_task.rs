@@ -11,7 +11,6 @@ use crate::modules::{
             IngestRequest,
             malformed_track::{MalformedTrackCleanup, refused_as_malformed},
             session_peer, start_ingest,
-            subscribe::UpstreamSubscriptionError,
         },
         upstream_publisher_resolver::UpstreamPublisher,
     },
@@ -193,9 +192,7 @@ impl PendingProducerTask {
                 track_name = %track_key.track_name,
                 "no PUBLISH took the place of the upstream SUBSCRIBE in time"
             );
-            return Outcome::Ended(Some(
-                UpstreamSubscriptionError::SubscribeFailed(moqt::RequestFailure::Timeout).failure(),
-            ));
+            return Outcome::Ended(Some(moqt::RequestFailure::Timeout.into()));
         }
         Outcome::HandedToPublish
     }
@@ -243,9 +240,7 @@ impl PendingProducerTask {
                 if malformed {
                     ctx.cache_store.get_or_create(track_key).mark_malformed();
                 }
-                return Outcome::Ended(Some(
-                    UpstreamSubscriptionError::SubscribeFailed(error).failure(),
-                ));
+                return Outcome::Ended(Some(error.into()));
             }
         };
         tracing::info!(
@@ -283,9 +278,7 @@ impl PendingProducerTask {
                 )
                 .await
                 else {
-                    return Outcome::Ended(Some(
-                        UpstreamSubscriptionError::PublisherNotFound.failure(),
-                    ));
+                    return Outcome::Ended(Some(CreationFailure::publisher_not_found()));
                 };
                 ctx.directory.add_upstream_subscription_to_track(
                     entry,
@@ -313,9 +306,7 @@ impl PendingProducerTask {
                     request_id = upstream_request_id,
                     "publisher ended the upstream subscription before it joined the track"
                 );
-                return Outcome::Ended(Some(
-                    UpstreamSubscriptionError::PublisherNotFound.failure(),
-                ));
+                return Outcome::Ended(Some(CreationFailure::publisher_not_found()));
             }
         }
         if end_if_publisher_gone(
@@ -326,7 +317,7 @@ impl PendingProducerTask {
         )
         .await
         {
-            return Outcome::Ended(Some(UpstreamSubscriptionError::PublisherNotFound.failure()));
+            return Outcome::Ended(Some(CreationFailure::publisher_not_found()));
         }
         tracing::info!(
             publisher_session_id = %publisher_session_id,

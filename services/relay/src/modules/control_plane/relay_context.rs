@@ -5,6 +5,7 @@ use crate::modules::{
     cascading::{
         inter_relay_connection_manager::InterRelayConnectionManager,
         namespace_routes::NamespaceRoutes, route_registry::RelayRouteRegistry,
+        watched_namespace_routes::WatchedNamespaceRoutes,
     },
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
@@ -26,6 +27,7 @@ pub(crate) struct RelayContext {
     pub(crate) cache_store: Arc<TrackCacheStore>,
     pub(crate) upstream_publisher_resolver: Arc<UpstreamPublisherResolver>,
     pub(crate) namespace_routes: Arc<NamespaceRoutes>,
+    pub(crate) watched_namespace_routes: Arc<WatchedNamespaceRoutes>,
     pub(crate) route_registry: Arc<dyn RelayRouteRegistry>,
     pub(crate) inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
     pub(crate) token_verifier: Arc<dyn TokenVerifier>,

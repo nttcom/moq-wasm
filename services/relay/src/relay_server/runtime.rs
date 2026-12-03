@@ -8,8 +8,10 @@ use crate::{
         auth::token_verifier::TokenVerifier,
         cascading::{
             inter_relay_connection_manager::{InterRelayClientConfig, InterRelayConnectionManager},
+            namespace_routes::NamespaceRoutes,
             route_registry::RelayRouteRegistry,
             watched_namespace_job::WatchedNamespaceJob,
+            watched_namespace_routes::WatchedNamespaceRoutes,
         },
         control_plane::{
             control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -69,8 +71,10 @@ impl RelayRuntime {
         ));
         let local_pub_sub_directory = Arc::new(InMemoryLocalPubSubDirectory::new());
         let namespaces = Arc::new(NamespaceRegistry::default());
+        let watched_namespace_routes =
+            Arc::new(WatchedNamespaceRoutes::new(route_registry.clone()));
         let watched_namespace_job = WatchedNamespaceJob::run(
-            upstream_publisher_resolver.watched_namespace_routes.clone(),
+            watched_namespace_routes.clone(),
             local_pub_sub_directory.clone(),
             namespaces.clone(),
         );
@@ -78,7 +82,8 @@ impl RelayRuntime {
             forwarder: ControlMessageForwarder { repository: repo },
             directory: local_pub_sub_directory,
             namespaces,
-            namespace_routes: upstream_publisher_resolver.namespace_routes.clone(),
+            namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
+            watched_namespace_routes,
             upstream_publisher_resolver,
             cache_store,
             route_registry,
