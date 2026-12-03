@@ -895,7 +895,7 @@ impl Drop for TrackClaim<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, atomic::Ordering};
 
     use bytes::{Bytes, BytesMut};
     use futures::FutureExt;
@@ -931,8 +931,12 @@ mod tests {
             moqt::{data_plane::stream::stream_sender::StreamSender, version::Version},
             test_support::{
                 DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, StallingSendStream, accept_namespace,
-                accept_publish, data_receiver, datagram_object, in_memory_draft18_sessions,
-                location, mandatory_track_properties, next_datagram, next_event, next_subgroup,
+                accept_publish,
+                answer_at_withdrawal::{
+                    for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
+                },
+                data_receiver, datagram_object, in_memory_draft18_sessions, location,
+                mandatory_track_properties, next_datagram, next_event, next_subgroup,
                 notify_datagram, published_track_between, read_fetch_objects, sent_update,
                 spawn_connected_draft18_sessions, subscribed_track_reader,
                 unread_events_at_the_limit, use_up_bidi_streams, within,
@@ -4583,6 +4587,43 @@ mod tests {
             matches!(answer, Err(RequestFailure::Rejected { .. })),
             "{answer:?}"
         );
+    }
+
+    #[test]
+    fn the_peer_ending_a_publish_stream_unanswered_as_it_is_withdrawn_keeps_the_session_open() {
+        for_each_select_seed(|seed| async move {
+            // Arrange: the server ends its half of an unanswered PUBLISH, which the client reads only as it withdraws the PUBLISH, as a FIN answering the withdrawal
+            let (client, server, armed) =
+                in_memory_draft18_sessions_answering_at_withdrawal().await;
+            let publisher = client.publisher();
+            let publishing = tokio::spawn(async move {
+                publisher
+                    .publish("ns".into(), "track".into(), PublishOption::default())
+                    .await
+            });
+            let SessionEvent::Publish(handler) = next_event(&server).await else {
+                panic!("expected PUBLISH");
+            };
+            armed.store(false, Ordering::SeqCst);
+            let stream = incoming_stream(&server, handler.request_id);
+            stream.sender.close().await.unwrap();
+            // The paused clock advances only once the runtime idles, after the FIN is delivered.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+
+            // Act
+            publishing.abort();
+            let publisher = client.publisher();
+            let (announced, ()) = within(async {
+                tokio::join!(
+                    publisher.publish_namespace("live".into()),
+                    accept_namespace(&server)
+                )
+            })
+            .await;
+
+            // Assert
+            assert!(announced.is_ok(), "seed {seed}: {announced:?}");
+        });
     }
 
     #[tokio::test]
