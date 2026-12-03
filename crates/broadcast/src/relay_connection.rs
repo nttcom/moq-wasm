@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
 use moqt::{
-    RequestErrorCode, Session, SessionEvent, TransportStats,
+    RequestErrorCode, SessionEvent, TransportStats,
     client::{self, EventHandler, HandlerId},
     executor,
     publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
@@ -172,7 +172,6 @@ impl NamespaceState {
 pub(crate) struct ConnectedRelay {
     client: Arc<client::Session>,
     handler: HandlerId,
-    session: Arc<Session>,
     origin: OriginalPublisher,
     namespace: Vec<String>,
     namespace_path: String,
@@ -209,7 +208,6 @@ impl ConnectedRelay {
     // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
-        let session = client.moqt_session().clone();
         let origin = client.original_publisher().clone();
         let namespace_path = namespace.join("/");
         let ledger = StreamLedger::default();
@@ -220,8 +218,9 @@ impl ConnectedRelay {
             ledger: ledger.clone(),
         }));
         let catalog = Arc::new(CatalogTrack::new(
-            session.clone(),
+            client.clone(),
             origin.clone(),
+            namespace.clone(),
             namespace_path.clone(),
             state.clone(),
             ledger.clone(),
@@ -229,7 +228,6 @@ impl ConnectedRelay {
         Self {
             client: client.clone(),
             handler,
-            session,
             origin,
             namespace,
             namespace_path,
@@ -254,7 +252,7 @@ impl ConnectedRelay {
     }
 
     pub(crate) fn transport_stats(&self) -> TransportStats {
-        self.session.transport_stats()
+        self.client.transport_stats()
     }
 
     /// Later requests for the tracks reach the session's `OriginalPublisher`.
@@ -321,13 +319,12 @@ impl ConnectedRelay {
         };
 
         if announce_needed {
-            self.session
-                .publisher()
-                .publish_namespace(self.namespace_path.clone())
+            self.client
+                .announce(&self.namespace)
                 .await
-                .map_err(|failure| AnnounceError::Request {
+                .map_err(|error| AnnounceError::Request {
                     namespace: self.namespace_path.clone(),
-                    failure,
+                    failure: error.failure,
                 })?;
             self.state.lock().await.announced = true;
         }
@@ -663,7 +660,7 @@ async fn ensure_origin_track(
 mod tests {
     use bytes::Bytes;
     use moqt::{
-        Subscription,
+        Session, Subscription,
         fetch::{Fetch, FetchOption},
         object::Location,
         publish::{GroupBoundary, PublishOption},

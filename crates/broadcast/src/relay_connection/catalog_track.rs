@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use moqt::{
-    Session,
+    client,
     publish::{OriginalPublisher, WriteOutcome},
 };
 use msf::CATALOG_TRACK_NAME;
@@ -18,8 +18,9 @@ use crate::{
 /// Writes a namespace's catalog as a new group, when the catalog changes and
 /// when `CatalogRefreshTask` resends it.
 pub(super) struct CatalogTrack {
-    pub(super) session: Arc<Session>,
+    pub(super) client: Arc<client::Session>,
     origin: OriginalPublisher,
+    namespace: Vec<String>,
     pub(super) namespace_path: String,
     pub(super) state: Arc<Mutex<NamespaceState>>,
     ledger: StreamLedger,
@@ -28,15 +29,17 @@ pub(super) struct CatalogTrack {
 
 impl CatalogTrack {
     pub(super) fn new(
-        session: Arc<Session>,
+        client: Arc<client::Session>,
         origin: OriginalPublisher,
+        namespace: Vec<String>,
         namespace_path: String,
         state: Arc<Mutex<NamespaceState>>,
         ledger: StreamLedger,
     ) -> Self {
         Self {
-            session,
+            client,
             origin,
+            namespace,
             namespace_path,
             state,
             ledger,
@@ -127,9 +130,6 @@ impl CatalogTrack {
             .await
             .published_tracks
             .insert(track_name.to_string());
-        Ok(self
-            .origin
-            .publish(&self.session, &self.namespace_path, track_name)
-            .await?)
+        Ok(self.client.publish(&self.namespace, track_name).await?)
     }
 }
