@@ -180,17 +180,13 @@ impl Session {
             })
     }
 
-    /// 0 on the first connection, then one more each time the session moved
-    /// to the connection a GOAWAY named.
-    pub fn connection_generation(&self) -> u64 {
+    /// See `client::Session::connection_generation`.
+    pub(crate) fn connection_generation(&self) -> u64 {
         self.inner.connection().generation
     }
 
-    /// Resolves `true` once the session runs on a connection later than
-    /// `generation` (from `connection_generation`), and `false` once it will
-    /// not move again. Stays pending on a session that does not follow
-    /// GOAWAY (`ClientConfig::follow_go_away`).
-    pub async fn moved_past(&self, generation: u64) -> bool {
+    /// See `client::Session::moved_past`.
+    pub(crate) async fn moved_past(&self, generation: u64) -> bool {
         self.inner.moved_past(generation).await
     }
 
