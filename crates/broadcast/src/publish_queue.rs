@@ -152,21 +152,12 @@ impl PublishQueue {
         &self,
         track_name: String,
     ) -> impl Future<Output = Result<()>> + use<> {
-        let removal = self.queue_removal(track_name);
+        let removal = queue_removal(Some(self.event_sender.clone()), track_name);
         async move {
             removal
                 .await
                 .ok_or_else(|| anyhow!("media publishing stopped"))?
         }
-    }
-
-    /// `remove_track`, resolving to `None` when the publish task has stopped
-    /// and so never takes the removal.
-    pub(crate) fn queue_removal(
-        &self,
-        track_name: String,
-    ) -> impl Future<Output = Option<Result<()>>> + use<> {
-        queue_removal(Some(self.event_sender.clone()), track_name)
     }
 
     pub(crate) fn removal_sender(&self) -> mpsc::WeakSender<Queued> {
@@ -232,8 +223,9 @@ impl PublishQueue {
     }
 }
 
-/// `PublishQueue::queue_removal` on the queue `event_sender` sends to;
-/// `None` without a sender too.
+/// `PublishQueue::remove_track` on the queue `event_sender` sends to,
+/// resolving to `None` when the publish task has stopped and so never takes
+/// the removal, and without a sender.
 pub(crate) async fn queue_removal(
     event_sender: Option<mpsc::Sender<Queued>>,
     track_name: String,
