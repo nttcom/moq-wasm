@@ -15,37 +15,17 @@ pub(crate) struct Target {
 
 impl Target {
     pub(crate) fn from_args(args: &OnvifArgs) -> Result<Self> {
-        let host = args
-            .onvif_ip
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if host.is_empty() {
-            bail!("--onvif-ip is required");
-        }
-        let username = args
-            .onvif_username
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if username.is_empty() {
-            bail!("--onvif-username is required");
-        }
-        let password = args
-            .onvif_password
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if password.is_empty() {
-            bail!("--onvif-password is required");
-        }
+        let required = |value: &Option<String>, flag: &str| {
+            let value = value.as_deref().unwrap_or_default().trim();
+            if value.is_empty() {
+                bail!("--{flag} is required");
+            }
+            Ok(value.to_string())
+        };
         Ok(Self {
-            host,
-            username,
-            password,
+            host: required(&args.onvif_ip, "onvif-ip")?,
+            username: required(&args.onvif_username, "onvif-username")?,
+            password: required(&args.onvif_password, "onvif-password")?,
             timeout: Duration::from_millis(args.onvif_timeout_ms),
         })
     }
