@@ -1,8 +1,6 @@
-use std::sync::Arc;
-
 use broadcast::Broadcast;
 use moqt::{
-    client::{self, PublishTrackOptions, TrackWriter},
+    client::{PublishTrackOptions, TrackWriter},
     executor,
     publish::Retention,
 };
@@ -15,22 +13,18 @@ use crate::Session;
 
 /// A broadcast in `namespace`, published by `BroadcastBuilder::announce`.
 pub fn create_broadcast(session: &Session, namespace: &[impl AsRef<str>]) -> BroadcastBuilder {
-    let client = session.client().clone();
     let namespace = namespace
         .iter()
         .map(|part| part.as_ref().to_string())
         .collect();
     BroadcastBuilder {
-        tracks: BroadcastTracks {
-            broadcast: Broadcast::new(&client, namespace),
-            client,
-        },
+        broadcast: Broadcast::new(session.client(), namespace),
     }
 }
 
 /// Builder for registering tracks before `PUBLISH_NAMESPACE` so immediate `SUBSCRIBE`s succeed.
 pub struct BroadcastBuilder {
-    tracks: BroadcastTracks,
+    broadcast: Broadcast,
 }
 
 impl BroadcastBuilder {
@@ -45,7 +39,7 @@ impl BroadcastBuilder {
             !options.publish,
             "a PUBLISH follows the namespace: publish the track after announce"
         );
-        self.tracks.publish_track(name, options).await
+        publish_track(&self.broadcast, name, options).await
     }
 
     pub async fn event_timeline(
@@ -53,14 +47,14 @@ impl BroadcastBuilder {
         name: &str,
         retention: Retention,
     ) -> anyhow::Result<EventTimeline> {
-        self.tracks.event_timeline(name, retention).await
+        event_timeline(&self.broadcast, name, retention).await
     }
 
     /// PUBLISH_NAMESPACE (draft-14 §9.23). Fails when the relay refuses it.
     pub async fn announce(self) -> anyhow::Result<LocalBroadcast> {
-        self.tracks.broadcast.announce().await?;
+        self.broadcast.announce().await?;
         Ok(LocalBroadcast {
-            tracks: self.tracks,
+            broadcast: self.broadcast,
         })
     }
 }
@@ -69,7 +63,7 @@ impl BroadcastBuilder {
 /// spawn tasks (the latter closes the broadcast as `close` does), so call both inside the tokio
 /// runtime.
 pub struct LocalBroadcast {
-    tracks: BroadcastTracks,
+    broadcast: Broadcast,
 }
 
 impl LocalBroadcast {
@@ -79,7 +73,7 @@ impl LocalBroadcast {
         name: &str,
         options: PublishTrackOptions,
     ) -> anyhow::Result<TrackWriter> {
-        self.tracks.publish_track(name, options).await
+        publish_track(&self.broadcast, name, options).await
     }
 
     pub async fn event_timeline(
@@ -87,11 +81,11 @@ impl LocalBroadcast {
         name: &str,
         retention: Retention,
     ) -> anyhow::Result<EventTimeline> {
-        self.tracks.event_timeline(name, retention).await
+        event_timeline(&self.broadcast, name, retention).await
     }
 
     pub fn add_media_source(&self, options: MediaSourceOptions) -> MediaSource {
-        MediaSource::new(&self.tracks.broadcast, options)
+        MediaSource::new(&self.broadcast, options)
     }
 
     /// Ends the broadcast as MSF draft-02 §11.4 does
@@ -101,17 +95,21 @@ impl LocalBroadcast {
     /// sources' pushes fail from the call on. Every step runs even when one
     /// fails, as once the session ended; the first failure is returned.
     pub async fn close(self) -> anyhow::Result<()> {
-        self.tracks.broadcast.close().await
+        self.broadcast.close().await
+    }
+
+    pub(crate) fn broadcast(&self) -> &Broadcast {
+        &self.broadcast
     }
 }
 
 impl Drop for LocalBroadcast {
     fn drop(&mut self) {
-        if self.tracks.broadcast.is_closed() {
+        if self.broadcast.is_closed() {
             return;
         }
-        let closing = self.tracks.broadcast.close();
-        let track_namespace = self.tracks.broadcast.namespace().join("/");
+        let closing = self.broadcast.close();
+        let track_namespace = self.broadcast.namespace().join("/");
         executor::spawn("moq-wasm-broadcast-close", async move {
             if let Err(error) = closing.await {
                 tracing::warn!(error = %format!("{error:#}"), track_namespace, "broadcast close failed");
@@ -120,41 +118,27 @@ impl Drop for LocalBroadcast {
     }
 }
 
-/// What the builder and the broadcast share.
-struct BroadcastTracks {
-    client: Arc<client::Session>,
-    broadcast: Broadcast,
+async fn publish_track(
+    broadcast: &Broadcast,
+    name: &str,
+    options: PublishTrackOptions,
+) -> anyhow::Result<TrackWriter> {
+    Ok(broadcast
+        .session()
+        .publish_track(broadcast.namespace(), name, options)
+        .await?)
 }
 
-impl LocalBroadcast {
-    pub(crate) fn broadcast(&self) -> &Broadcast {
-        &self.tracks.broadcast
-    }
-}
-
-impl BroadcastTracks {
-    async fn publish_track(
-        &self,
-        name: &str,
-        options: PublishTrackOptions,
-    ) -> anyhow::Result<TrackWriter> {
-        Ok(self
-            .client
-            .publish_track(self.broadcast.namespace(), name, options)
-            .await?)
-    }
-
-    async fn event_timeline(
-        &self,
-        name: &str,
-        retention: Retention,
-    ) -> anyhow::Result<EventTimeline> {
-        let options = PublishTrackOptions {
-            retention,
-            ..PublishTrackOptions::default()
-        };
-        EventTimeline::open(self.publish_track(name, options).await?).await
-    }
+async fn event_timeline(
+    broadcast: &Broadcast,
+    name: &str,
+    retention: Retention,
+) -> anyhow::Result<EventTimeline> {
+    let options = PublishTrackOptions {
+        retention,
+        ..PublishTrackOptions::default()
+    };
+    EventTimeline::open(publish_track(broadcast, name, options).await?).await
 }
 
 #[cfg(test)]
