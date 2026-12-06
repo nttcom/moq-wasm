@@ -15,7 +15,7 @@ use moqt::{
     client::{self, EventHandler, HandlerId},
     executor,
     namespace::join_namespace,
-    publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
+    publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand},
     subscribe::SubscribeHandler,
 };
 use msf::{CATALOG_TRACK_NAME, Track};
@@ -339,27 +339,11 @@ impl ConnectedRelay {
     ) -> Result<bool> {
         self.origin_track(track_name).await?;
         let bytes = object.payload.len();
-        match self
+        let outcome = self
             .origin
             .write(&self.namespace_path, track_name, object)
-            .await?
-        {
-            WriteOutcome::Sent(placement) => {
-                if placement.starts_group {
-                    self.ledger.open(track_name, placement.location.group_id);
-                }
-                self.ledger.add_object(track_name, bytes);
-                Ok(true)
-            }
-            WriteOutcome::Stopped(placement) => {
-                if placement.starts_group {
-                    self.ledger.open(track_name, placement.location.group_id);
-                }
-                self.ledger.finish(track_name);
-                Ok(false)
-            }
-            WriteOutcome::NotSent => Ok(false),
-        }
+            .await?;
+        Ok(self.ledger.record_object(track_name, &outcome, bytes))
     }
 
     pub(crate) async fn send_group(&self, track_name: &str, payload: Bytes) -> Result<bool> {
