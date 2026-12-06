@@ -57,6 +57,20 @@ async fn ingest_group(harness: &RelayHarness, group_id: u64, payload: &'static [
     harness.wait_group_closed(group_id).await;
 }
 
+/// Group `group_id` with one object holding `payload`, then an End of
+/// Group status object, which has no payload.
+async fn ingest_group_ended_by_end_of_group(
+    harness: &RelayHarness,
+    group_id: u64,
+    payload: &'static [u8],
+) {
+    let stream = harness.open_upstream_stream();
+    stream.header(group_id);
+    stream.object_with_payload(Bytes::from_static(payload));
+    stream.send(make_status_object(group_id, 1, ObjectStatus::EndOfGroup));
+    harness.wait_group_closed(group_id).await;
+}
+
 /// Lets the objects age past a zero memory TTL, then evicts.
 async fn evict_past_memory_ttl(harness: &RelayHarness) {
     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -99,11 +113,7 @@ async fn a_track_not_stamped_to_persist_leaves_at_the_memory_ttl() {
 async fn the_end_of_group_of_a_persisted_track_stays_without_a_disk_copy() {
     // Arrange: an empty End of Group status object closes the group
     let track = disk_backed_track("end-of-group", u64::MAX, PERSIST);
-    let stream = track.harness.open_upstream_stream();
-    stream.header(0);
-    stream.object_with_payload(Bytes::from_static(b"object"));
-    stream.send(make_status_object(0, 1, ObjectStatus::EndOfGroup));
-    track.harness.wait_group_closed(0).await;
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"object").await;
     wait_until_stored(track.harness.cache(), location(0, 0)).await;
 
     // Act
@@ -113,6 +123,22 @@ async fn the_end_of_group_of_a_persisted_track_stays_without_a_disk_copy() {
     let mut fetch = track.harness.start_fetch(location(0, 0), location(0, 0));
     fetch.expect_objects(&[(0, 0), (0, 1)]).await;
     assert!(matches!(fetch.expect_end().await, FetchSent::Closed));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persisted_group_holding_no_payload_leaves_at_the_memory_ttl() {
+    // Arrange: a group closed by its End of Group alone
+    let track = disk_backed_track("end-of-group-alone", u64::MAX, PERSIST);
+    let stream = track.harness.open_upstream_stream();
+    stream.header(0);
+    stream.send(make_status_object(0, 0, ObjectStatus::EndOfGroup));
+    track.harness.wait_group_closed(0).await;
+
+    // Act
+    evict_past_memory_ttl(&track.harness).await;
+
+    // Assert
+    assert!(track.harness.cache().is_empty());
 }
 
 /// Two groups whose payloads share one segment, which the byte cap deleted
@@ -171,6 +197,111 @@ async fn a_persisted_object_leaves_the_cache_at_the_retention_limit() {
 
     // Assert
     assert!(track.harness.cache().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_group_leaves_with_the_segment_the_byte_cap_deleted() {
+    // Arrange: both groups' payloads share the deleted segment
+    let track = disk_backed_track("byte-cap-end-of-group", 6, PERSIST);
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"first!").await;
+    ingest_group_ended_by_end_of_group(&track.harness, 1, b"second").await;
+    wait_until_stored(track.harness.cache(), location(1, 0)).await;
+    track.dir.wait_until_no_segments().await;
+
+    // Act
+    track.harness.cache().evict(Duration::from_secs(60));
+
+    // Assert
+    assert!(track.harness.cache().is_empty());
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn the_end_of_group_of_a_persisted_group_leaves_with_it_at_the_retention_limit() {
+    // Arrange
+    let track = disk_backed_track("retention-limit-end-of-group", u64::MAX, PERSIST);
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"an hour").await;
+    wait_until_stored(track.harness.cache(), location(0, 0)).await;
+    evict_past_memory_ttl(&track.harness).await;
+    tokio::time::pause();
+    tokio::time::advance(RETENTION_LIMIT).await;
+
+    // Act
+    track.harness.cache().evict(Duration::ZERO);
+
+    // Assert
+    assert!(track.harness.cache().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_tracks_newest_end_of_group_stays_when_its_group_payload_never_reached_disk() {
+    // Arrange: the missing directory fails the write, which leaves the payload
+    // in memory only, as a write dropped from a full disk cache queue does
+    let track = disk_backed_track("unstored-newest-end-of-group", u64::MAX, PERSIST);
+    std::fs::remove_dir(track.dir.path()).unwrap();
+    track.harness.cache().begin_live_ingest();
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"memory only").await;
+
+    // Act
+    evict_past_memory_ttl(&track.harness).await;
+
+    // Assert: the payload left at the memory TTL; the End of Group stays for Content Exists
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(0, 1))
+    );
+}
+
+/// A live track that sent group 0, ended by an End of Group, then nothing
+/// for the retention limit, as a catalog that does not change.
+async fn idle_live_track_for_the_retention_limit(track: &DiskBackedTrack) {
+    track.harness.cache().begin_live_ingest();
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"an hour").await;
+    wait_until_stored(track.harness.cache(), location(0, 0)).await;
+    evict_past_memory_ttl(&track.harness).await;
+    tokio::time::pause();
+    tokio::time::advance(RETENTION_LIMIT).await;
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn a_live_tracks_newest_end_of_group_outlives_its_group_payload_at_the_retention_limit() {
+    // Arrange
+    let track = disk_backed_track("retention-limit-newest-end-of-group", u64::MAX, PERSIST);
+    idle_live_track_for_the_retention_limit(&track).await;
+
+    // Act
+    track.harness.cache().evict(Duration::ZERO);
+
+    // Assert: the payload left; the End of Group stays for Content Exists
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(0, 1))
+    );
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn the_kept_end_of_group_leaves_once_a_newer_object_arrives() {
+    // Arrange: group 0's End of Group was kept as the newest object past its payload
+    let track = disk_backed_track("newer-than-kept-end-of-group", u64::MAX, PERSIST);
+    idle_live_track_for_the_retention_limit(&track).await;
+    track.harness.cache().evict(Duration::ZERO);
+    tokio::time::resume();
+    ingest_group(&track.harness, 1, b"newer").await;
+    wait_until_stored(track.harness.cache(), location(1, 0)).await;
+
+    // Act
+    evict_past_memory_ttl(&track.harness).await;
+
+    // Assert
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(1, 0))
+    );
 }
 
 // current_thread: `tokio::time::pause` needs it.

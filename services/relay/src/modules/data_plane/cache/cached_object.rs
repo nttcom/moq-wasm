@@ -45,7 +45,7 @@ pub(crate) struct CachedObject {
     pub(crate) expires_at: Option<Instant>,
     /// From a client publisher on a relay with a disk cache: the payload goes
     /// to disk on insert. A status object of such a track outlives the memory
-    /// TTL without a disk copy.
+    /// TTL without a disk copy while its group holds a payload.
     pub(crate) persisted: bool,
     /// Where the disk cache wrote the payload. Past the memory TTL
     /// `object.payload` is emptied and `load` reads it from here.

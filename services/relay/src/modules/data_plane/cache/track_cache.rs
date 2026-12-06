@@ -409,8 +409,8 @@ impl TrackCache {
     }
 
     /// Visits only the objects that expired, lost their disk copy or passed
-    /// the memory TTL since the last call. The end-of-broadcast purge walks
-    /// every object once.
+    /// the memory TTL since the last call, and the rest of their groups. The
+    /// end-of-broadcast purge walks every object once.
     pub(crate) fn evict(&self, ttl: Duration) {
         let removed_count = {
             let mut guard = self.write();
@@ -456,7 +456,7 @@ impl TrackCache {
                 .map(|deadline| ledger.eviction_queues.take_arrived_before(deadline))
                 .unwrap_or_default();
             for (received_at, at) in arrived {
-                let Some(object) = ledger.objects.get_mut(&at) else {
+                let Some(object) = ledger.objects.get(&at) else {
                     continue;
                 };
                 if object.received_at != received_at {
@@ -466,11 +466,15 @@ impl TrackCache {
                     // Past the memory TTL only the disk copy is kept.
                     if !object.object.payload.is_empty() {
                         swapped_payload_bytes += object.object.payload.len() as u64;
-                        *object = Arc::new(object.without_memory_payload());
+                        let swapped = Arc::new(object.without_memory_payload());
+                        ledger.objects.insert(at, swapped);
                     }
-                } else if object.persisted && object.object.payload.is_empty() {
-                    // A status object needs no disk copy to stay with its
-                    // neighbours on disk.
+                } else if object.persisted
+                    && object.object.payload.is_empty()
+                    && ledger.group_holds_payload(at.group_id)
+                {
+                    // A status object needs no disk copy to stay beside the
+                    // payloads of its group; it leaves with the last of them.
                 } else if object.expires_at.is_some() {
                     // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
                     // longer or shorter, and the newest-object exception does
@@ -481,6 +485,7 @@ impl TrackCache {
                     remove(ledger, at);
                 }
             }
+            ledger.remove_status_objects_of_emptied_groups(&mut removed, newest_of_live_track);
             self.payload_bytes.fetch_sub(
                 removed_payload_bytes + swapped_payload_bytes,
                 AtomicOrdering::Relaxed,
