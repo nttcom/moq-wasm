@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use mediapack::MediaEvent;
-use moqt::executor::{self, AbortOnDrop};
+use moqt::{
+    executor::{self, AbortOnDrop},
+    namespace::join_namespace,
+};
 use tokio::sync::{
     Notify,
     mpsc::{self, error::TrySendError},
@@ -53,7 +56,7 @@ impl RenditionTask {
         keyframe_requests: Arc<Notify>,
     ) -> Self {
         let (command_sender, mut command_receiver) = mpsc::channel(CAPACITY);
-        let track_namespace = broadcast.namespace().join("/");
+        let track_namespace = join_namespace(broadcast.namespace());
         let join_handle = executor::spawn("media-source-rendition", {
             let track_namespace = track_namespace.clone();
             let track_name = track_name.clone();

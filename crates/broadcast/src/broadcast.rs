@@ -188,7 +188,9 @@ impl Broadcast {
         Ok(())
     }
 
-    /// Fails once `close` was called.
+    /// Fails once `close` was called, and with
+    /// `RequestFailure::InvalidNamespace` when a namespace field holds `/`, as
+    /// `client::Session::announce` does.
     pub async fn announce(&self) -> Result<(), AnnounceError> {
         self.ensure_open().map_err(AnnounceError::Other)?;
         self.relay.announce().await

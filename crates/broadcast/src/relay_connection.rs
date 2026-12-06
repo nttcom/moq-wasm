@@ -14,6 +14,7 @@ use moqt::{
     RequestErrorCode, SessionEvent, TransportStats,
     client::{self, EventHandler, HandlerId},
     executor,
+    namespace::join_namespace,
     publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
     subscribe::SubscribeHandler,
 };
@@ -34,7 +35,7 @@ const FETCH_CACHE_RETENTION: Duration = Duration::from_secs(60);
 /// What one broadcast publishes in its namespace.
 #[derive(Default)]
 struct NamespaceState {
-    /// The namespace joined with `/`, as the origin keys its tracks.
+    /// The namespace as the origin keys its tracks: `join_namespace`.
     namespace_path: String,
     announced: bool,
     /// From the announce on, until `CatalogTrack::end`.
@@ -209,7 +210,7 @@ impl ConnectedRelay {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         let origin = client.original_publisher().clone();
-        let namespace_path = namespace.join("/");
+        let namespace_path = join_namespace(&namespace);
         let ledger = StreamLedger::default();
         let state = Arc::new(Mutex::new(NamespaceState::new(namespace_path.clone())));
         let handler = client.add_handler(Arc::new(RelayEvents {
@@ -2015,5 +2016,67 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn a_namespace_field_with_a_percent_sign_publishes_its_catalog() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("percent-namespace");
+        let broadcast = relay.broadcast(&["live", "100%"]).await;
+
+        // Act
+        let updated = broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await;
+
+        // Assert: the catalog names the fields as they are (MSF draft-02 §5.2.2)
+        updated.unwrap();
+        relay
+            .wait_for_request(&format!("PUBLISH live/100%25/{CATALOG_TRACK_NAME}"))
+            .await;
+        let catalog = relay.newest_catalog().await;
+        let namespaces: BTreeSet<_> = catalog
+            .tracks
+            .iter()
+            .map(|track| track.namespace.as_deref())
+            .collect();
+        assert_eq!(namespaces, BTreeSet::from([Some("live/100%")]));
+    }
+
+    #[tokio::test]
+    async fn a_namespace_field_with_a_percent_sign_takes_a_subscribe_for_a_declared_track() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("percent-namespace-subscribe");
+        let broadcast = relay.broadcast(&["live", "100%"]).await;
+        broadcast
+            .declare_tracks(&[VIDEO_TRACK_NAME.to_string()])
+            .await
+            .unwrap();
+        let relay_session = relay.session().await;
+
+        // Act
+        let subscribed = relay_subscribe(&relay_session, "live/100%25", VIDEO_TRACK_NAME).await;
+
+        // Assert
+        assert!(subscribed);
+    }
+
+    #[tokio::test]
+    async fn a_namespace_field_with_a_slash_fails_the_announce_as_an_invalid_namespace() {
+        // Arrange
+        let relay = FakeRelay::spawn("slash-namespace");
+        let broadcast = relay.broadcast(&["live", "a/b"]).await;
+
+        // Act
+        let announced = broadcast.announce().await;
+
+        // Assert
+        assert!(matches!(
+            announced,
+            Err(AnnounceError::Request {
+                failure: moqt::RequestFailure::InvalidNamespace,
+                ..
+            })
+        ));
     }
 }
