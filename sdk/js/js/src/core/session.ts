@@ -105,12 +105,24 @@ export type MoqSubscribeOptions = {
 /// `subscribeGroupStart` chooses the filter itself and always asks for Forward 1.
 export type MoqSubscribeGroupStartOptions = Omit<MoqSubscribeOptions, 'filter' | 'forward'>
 
-/// wasm takes `deliveryTimeoutMs` as `Option<u32>`, which wraps a fraction, a
-/// negative number or `2 ** 32` and above instead of refusing it.
-export function checkDeliveryTimeout(timeout: number | undefined): void {
-  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1 || timeout > 0xffff_ffff)) {
-    throw new RangeError(`delivery timeout ${timeout} is not an integer from 1 to 4294967295`)
+/// wasm takes these numbers as `Option<u32>` or `Option<u8>`, which wrap a
+/// fraction, a negative number or a value past the maximum instead of
+/// refusing it. `undefined` sends none.
+export function checkInteger(name: string, value: number | undefined, min: number, max: number): void {
+  if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) {
+    throw new RangeError(`${name} ${value} is not an integer from ${min} to ${max}`)
   }
+}
+
+export function checkDeliveryTimeout(timeout: number | undefined): void {
+  checkInteger('delivery timeout', timeout, 1, 0xffff_ffff)
+}
+
+/// The numbers a `SUBSCRIBE` carries stay within the wasm argument types.
+function checkSubscribeNumbers(options: MoqSubscribeOptions): void {
+  checkDeliveryTimeout(options.deliveryTimeoutMs)
+  checkInteger('rendezvous timeout', options.rendezvousTimeoutMs, 0, 0xffff_ffff)
+  checkInteger('subscriber priority', options.priority, 0, 0xff)
 }
 
 /// `withdrawn` follows PUBLISH_NAMESPACE_DONE.
@@ -201,7 +213,7 @@ export class MoqSession {
   }
 
   async subscribe(namespace: string[], track: string, options: MoqSubscribeOptions = {}): Promise<MoqSubscription> {
-    checkDeliveryTimeout(options.deliveryTimeoutMs)
+    checkSubscribeNumbers(options)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribe(
         namespace,
@@ -224,7 +236,7 @@ export class MoqSession {
     track: string,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
-    checkDeliveryTimeout(options.deliveryTimeoutMs)
+    checkSubscribeNumbers(options)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeCurrentGroup(
         namespace,
@@ -246,7 +258,8 @@ export class MoqSession {
     newGroupAfter: number,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
-    checkDeliveryTimeout(options.deliveryTimeoutMs)
+    checkSubscribeNumbers(options)
+    checkInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeGroupStart(
         namespace,
@@ -289,7 +302,8 @@ export class MoqSession {
 
   /// Numbers, caches and sends what the writer writes, and answers the track's
   /// SUBSCRIBE and FETCH.
-  publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
+  async publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
+    checkInteger('publisher priority', options.priority, 0, 0xff)
     return this.inner.publishTrack(
       namespace,
       track,
@@ -390,6 +404,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   /// Changes the Subscriber Priority (draft-14 §7.1): the relay sends a lower
   /// value first, and orders what it has not sent yet by the new value.
   async setPriority(priority: number): Promise<void> {
+    checkInteger('subscriber priority', priority, 0, 0xff)
     await this.call(() => this.inner.setPriority(priority))
   }
 

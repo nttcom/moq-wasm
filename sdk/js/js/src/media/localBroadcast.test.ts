@@ -233,6 +233,17 @@ test('createBroadcast offers each event timeline it is given, in order', async (
   ])
 })
 
+test('createBroadcast refuses an event timeline priority past 255 without offering it', async () => {
+  // Act
+  const created = createBroadcast(environment.session, ['room'], {
+    eventTimelines: [{ name: 'action', eventType: 'io.example.action.v1', priority: 256 }]
+  })
+
+  // Assert
+  await expect(created).rejects.toBeInstanceOf(RangeError)
+  expect(environment.broadcast.eventTimelines).toEqual([])
+})
+
 test('an onTrackEnded that throws is reported, the other listener is told and the source is still removed', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])

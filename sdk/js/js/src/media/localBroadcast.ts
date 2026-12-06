@@ -1,4 +1,4 @@
-import type { MoqSession } from '../core/session'
+import { checkInteger, type MoqSession } from '../core/session'
 import type { MediaBroadcast } from '../../pkg/moqt'
 import { forwardSdkLog, sdkLog } from '../core/log'
 import { registerPublisherStats } from '../core/telemetry'
@@ -149,6 +149,9 @@ export async function createBroadcast(
   namespace: string[],
   options: LocalBroadcastOptions = {}
 ): Promise<LocalBroadcast> {
+  for (const timeline of options.eventTimelines ?? []) {
+    checkInteger('publisher priority', timeline.priority, 0, 0xff)
+  }
   const broadcast = session.broadcast(namespace)
   await broadcast.announce()
   noteOwnBroadcast(session, namespace)
