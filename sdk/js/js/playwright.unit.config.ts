@@ -14,8 +14,9 @@ registerHooks({
 })
 
 // The wasm package is `--target web` ESM under a `package.json` without `type: module`, which Node
-// refuses to require; a unit test that imports the player only needs the module to resolve.
-const WASM_STUB = `data:text/javascript,${encodeURIComponent('export function parseCatalog() { throw new Error("the wasm package is not loaded in unit tests") }')}`
+// refuses to require; a unit test that imports the player only needs the module to resolve and a
+// valid catalog read as JSON, which is what the wasm parser returns for one.
+const WASM_STUB = `data:text/javascript,${encodeURIComponent('export function parseCatalog(text) { return JSON.parse(text) }')}`
 
 registerHooks({
   resolve(specifier, context, nextResolve) {

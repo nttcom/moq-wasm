@@ -434,9 +434,11 @@ export class LivePlayer {
     }
   }
 
-  /// Resolves even when an UNSUBSCRIBE fails, which is logged, so the caller
-  /// can go on to close the session.
+  /// Sends no SUBSCRIBE once called, but waits for the answer to one already
+  /// sent. Resolves even when an UNSUBSCRIBE fails, which is logged, so the
+  /// caller can go on to close the session.
   stop(): Promise<void> {
+    this.started = false
     return this.queueTrackChange(() => this.stopWatching())
   }
 
@@ -446,6 +448,7 @@ export class LivePlayer {
   /// The player cannot start again.
   dispose(): Promise<void> {
     this.disposed = true
+    this.started = false
     this.unregisterStats()
     return this.queueTrackChange(async () => {
       await this.stopWatching()
@@ -1099,7 +1102,7 @@ export class LivePlayer {
       catalog,
       [...this.tracks.video, ...this.tracks.audio].map(({ name }) => name)
     )
-    if (!track || !this.timeline.followMediaTimeline(track)) {
+    if (!track || !this.started || !this.timeline.followMediaTimeline(track)) {
       return
     }
     let newestGroup: bigint | undefined
@@ -1131,6 +1134,9 @@ export class LivePlayer {
   }
 
   private async resubscribe(kind: MediaKind): Promise<void> {
+    if (!this.started) {
+      return
+    }
     const played = kind === 'video' ? this.playedVideo() : this.selectedTrack(kind)
     if (!this.timeline.live) {
       return
