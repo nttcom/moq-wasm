@@ -1676,12 +1676,8 @@ pub(crate) fn provide_trace_context() {
 }
 
 thread_local! {
-    static SERVER_DECLARES_TRACE_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
-/// Whether a server on this thread puts TRACE_CONTEXT in its SERVER_SETUP.
-pub(crate) fn server_declares_trace_context() -> bool {
-    SERVER_DECLARES_TRACE_CONTEXT.get()
+    /// Whether a server on this thread puts TRACE_CONTEXT in its SERVER_SETUP.
+    pub(crate) static SERVER_DECLARES_TRACE_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Makes the servers of this thread's current-thread runtime answer with a
