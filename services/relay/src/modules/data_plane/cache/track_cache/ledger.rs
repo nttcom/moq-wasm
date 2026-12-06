@@ -141,6 +141,39 @@ impl Ledger {
         }
     }
 
+    /// Whether an object of the group still holds a payload, in memory or on
+    /// disk.
+    pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {
+        self.group_objects(group_id, ObjectCursor::At(0))
+            .any(|object| object.payload_len() > 0)
+    }
+
+    /// A persisted track's status object outlives the memory TTL only beside
+    /// a payload of its group: removes those of the groups whose last payload
+    /// left with `removed`, and adds them to it.
+    pub(super) fn remove_status_objects_of_emptied_groups(
+        &mut self,
+        removed: &mut Vec<moqt::object::Location>,
+    ) {
+        let mut group_ids: Vec<u64> = removed.iter().map(|at| at.group_id).collect();
+        group_ids.sort_unstable();
+        group_ids.dedup();
+        for group_id in group_ids {
+            if self.group_holds_payload(group_id) {
+                continue;
+            }
+            let status_objects: Vec<_> = self
+                .group_objects(group_id, ObjectCursor::At(0))
+                .filter(|object| object.persisted)
+                .map(|object| object.object.location)
+                .collect();
+            for at in status_objects {
+                self.objects.remove(&at);
+                removed.push(at);
+            }
+        }
+    }
+
     /// The run a reopened stream starts begins past every cached object of the
     /// subgroup, so the object ids below it belong to the superseded runs.
     pub(super) fn start_run_if_reopening_aborted(&mut self, key: SubgroupKey) {
