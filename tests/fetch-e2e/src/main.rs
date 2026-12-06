@@ -99,18 +99,23 @@ fn subgroup_zero(group_id: u64, priority: u8) -> SubgroupStart {
     }
 }
 
-async fn send_group(factory: &StreamDataSenderFactory, group_id: u64) -> anyhow::Result<()> {
+async fn send_group(
+    factory: &StreamDataSenderFactory,
+    label: &str,
+    group_id: u64,
+) -> anyhow::Result<()> {
     let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
     let mut stream = sender
         .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
         .await?;
     for obj_id in 0..OBJECTS_PER_GROUP {
-        let payload = format!("g{}:o{}", group_id, obj_id);
+        let payload = format!("{}-g{}:o{}", label, group_id, obj_id);
         let object = payload_object(group_id, obj_id, PUBLISHER_PRIORITY, payload);
         stream.send_object(&object).await?;
-        tracing::info!("[alice] sent g{}:o{}", group_id, obj_id);
     }
-    stream.close().await
+    stream.close().await?;
+    tracing::info!("[{}] published group {}", label, group_id);
+    Ok(())
 }
 
 /// Runs one standalone FETCH and returns the received (group_id, object_id) in
@@ -282,7 +287,7 @@ async fn alice(namespace: String) -> anyhow::Result<()> {
                 let publication = handler.into_subscription(track_alias);
                 let factory = session.publisher().create_stream(&publication);
                 for group_id in 0..GROUPS {
-                    send_group(&factory, group_id).await?;
+                    send_group(&factory, "alice", group_id).await?;
                 }
                 tracing::info!("[alice] all groups published");
             }
@@ -434,48 +439,36 @@ async fn bob(
     Ok(())
 }
 
-/// Run a publisher event loop: accept SUBSCRIBE events and publish all groups for each.
-/// Exits on Disconnected or after serving `max_subscribes` subscriptions.
-/// Returns the session so the caller can keep it alive (keeping the namespace registered).
-async fn publisher_event_loop(
-    session: Session,
-    label: &'static str,
-    max_subscribes: usize,
-) -> anyhow::Result<Session> {
-    let mut served = 0;
-    loop {
-        match session.receive_event().await {
-            Ok(moqt::SessionEvent::Subscribe(handler)) => {
-                tracing::info!("[{}] received Subscribe", label);
-                let track_alias = handler.ok(0, ContentExists::False).await?;
-                let publication = handler.into_subscription(track_alias);
-                let factory = session.publisher().create_stream(&publication);
-                for group_id in 0..GROUPS {
-                    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-                    let mut stream = sender
-                        .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
-                        .await?;
-                    for obj_id in 0..OBJECTS_PER_GROUP {
-                        let payload = format!("{}-g{}:o{}", label, group_id, obj_id);
-                        let object = payload_object(group_id, obj_id, PUBLISHER_PRIORITY, payload);
-                        stream.send_object(&object).await?;
-                    }
-                    stream.close().await?;
-                    tracing::info!("[{}] published group {}", label, group_id);
-                }
-                served += 1;
-                if served >= max_subscribes {
-                    break;
-                }
+/// Serves the first SUBSCRIBE on `session` with groups 0..GROUPS and returns
+/// its stream factory. Other events are dropped, so a forwarded FETCH is
+/// auto-rejected.
+async fn serve_subscribe(
+    session: &Session,
+    label: &str,
+) -> anyhow::Result<StreamDataSenderFactory> {
+    let handler = loop {
+        match session.receive_event().await? {
+            moqt::SessionEvent::Subscribe(handler) => break handler,
+            moqt::SessionEvent::Disconnected() => {
+                anyhow::bail!("[{}] disconnected before Subscribe", label)
             }
-            Ok(moqt::SessionEvent::Disconnected()) => break,
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!("[{}] session error: {}", label, e);
-                break;
-            }
+            _ => {}
         }
+    };
+    tracing::info!("[{}] received Subscribe", label);
+    let track_alias = handler.ok(0, ContentExists::False).await?;
+    let publication = handler.into_subscription(track_alias);
+    let factory = session.publisher().create_stream(&publication);
+    for group_id in 0..GROUPS {
+        send_group(&factory, label, group_id).await?;
     }
+    Ok(factory)
+}
+
+/// `serve_subscribe`, returning the session so the caller can keep it alive
+/// (keeping the namespace registered).
+async fn publisher_event_loop(session: Session, label: &'static str) -> anyhow::Result<Session> {
+    serve_subscribe(&session, label).await?;
     Ok(session)
 }
 
@@ -540,7 +533,7 @@ async fn run_cross_relay_standalone_fetch(
 
     // Spawn Dave's event loop concurrently so it can respond to SUBSCRIBE while
     // the local subscriber is connecting.
-    let dave_handle = tokio::spawn(publisher_event_loop(dave_session, "dave", 1));
+    let dave_handle = tokio::spawn(publisher_event_loop(dave_session, "dave"));
 
     // A local subscriber on relay-A triggers the SUBSCRIBE→publish chain, populating
     // relay-A's cache. This subscriber is intentionally on relay-A, not relay-B, so
@@ -624,7 +617,7 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
         )
         .await?;
     let frank_factory = frank_publisher.create_stream(&frank_publication);
-    send_group(&frank_factory, 0).await?;
+    send_group(&frank_factory, "frank", 0).await?;
 
     let warm_session = connect_to_relay(relay_b_url).await?;
     let mut warm_sub = warm_session.subscriber();
@@ -636,8 +629,8 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
         )
         .await?;
 
-    send_group(&frank_factory, 1).await?;
-    send_group(&frank_factory, 2).await?;
+    send_group(&frank_factory, "frank", 1).await?;
+    send_group(&frank_factory, "frank", 2).await?;
     drain_until_group_complete(&mut warm_sub, &warm_subscription, GROUPS - 1, "warm").await?;
 
     // Grace connects to relay-B and subscribes (triggers cross-relay SUBSCRIBE → relay-A).
@@ -691,7 +684,7 @@ async fn run_cross_relay_leading_gap_fetch(
         .publish_namespace(namespace.clone())
         .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "heidi", 1));
+    let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "heidi"));
 
     let local_sub_session = connect_to_relay(relay_a_url).await?;
     let mut local_sub = local_sub_session.subscriber();
@@ -802,7 +795,7 @@ async fn run_upstream_fetch_forwarding_data_not_found(
         .publisher()
         .publish_namespace(namespace.clone())
         .await?;
-    let publisher_handle = tokio::spawn(publisher_event_loop(pub_session, "nf-pub", 1));
+    let publisher_handle = tokio::spawn(publisher_event_loop(pub_session, "nf-pub"));
 
     // Give the namespace route time to propagate through Redis to relay-B.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -883,7 +876,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
         .publish_namespace(namespace.clone())
         .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "ivan", 1));
+    let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "ivan"));
 
     let local_sub_session = connect_to_relay(relay_a_url).await?;
     let mut local_sub = local_sub_session.subscriber();
@@ -954,23 +947,7 @@ async fn live_publisher_event_loop(
     label: &'static str,
     group_signal_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> anyhow::Result<Session> {
-    let handler = loop {
-        match session.receive_event().await {
-            Ok(moqt::SessionEvent::Subscribe(handler)) => break handler,
-            Ok(moqt::SessionEvent::Disconnected()) => {
-                anyhow::bail!("[{}] disconnected before Subscribe", label)
-            }
-            Ok(_) => {}
-            Err(e) => anyhow::bail!("[{}] session error: {}", label, e),
-        }
-    };
-    tracing::info!("[{}] received Subscribe", label);
-    let track_alias = handler.ok(0, ContentExists::False).await?;
-    let publication = handler.into_subscription(track_alias);
-    let factory = session.publisher().create_stream(&publication);
-    for group_id in 0..GROUPS {
-        send_group(&factory, group_id).await?;
-    }
+    let factory = serve_subscribe(&session, label).await?;
     tracing::info!(
         "[{}] groups 0..={} published, holding group {}",
         label,
@@ -980,8 +957,7 @@ async fn live_publisher_event_loop(
     group_signal_rx
         .await
         .map_err(|_| anyhow::anyhow!("[{}] group-{} signal sender dropped", label, GROUPS))?;
-    send_group(&factory, GROUPS).await?;
-    tracing::info!("[{}] group {} published", label, GROUPS);
+    send_group(&factory, label, GROUPS).await?;
     Ok(session)
 }
 

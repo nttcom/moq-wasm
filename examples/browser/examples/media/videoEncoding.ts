@@ -1,5 +1,5 @@
 import type { VideoEncodingOptions } from 'moq-wasm/media'
-import { getMediaVideoCodecOverride, getMediaVideoHardwareAcceleration } from './common'
+import { firstSearchParam } from '../../utils/relayPresets'
 
 const DEFAULT_CODEC = 'avc1.640028' // H.264 High Profile Level 4.0
 const DEFAULT_WIDTH = 1280
@@ -11,8 +11,8 @@ export function buildVideoEncoding(stream: MediaStream): VideoEncodingOptions {
   const settings = stream.getVideoTracks()[0]?.getSettings() ?? {}
   return {
     encoding: {
-      codec: getMediaVideoCodecOverride() ?? DEFAULT_CODEC,
-      hardwareAcceleration: getMediaVideoHardwareAcceleration()
+      codec: firstSearchParam(['videoCodec']) ?? DEFAULT_CODEC,
+      hardwareAcceleration: hardwareAccelerationParam()
     },
     main: {
       width: typeof settings.width === 'number' ? settings.width : DEFAULT_WIDTH,
@@ -21,4 +21,9 @@ export function buildVideoEncoding(stream: MediaStream): VideoEncodingOptions {
       framerate: typeof settings.frameRate === 'number' ? settings.frameRate : DEFAULT_FRAMERATE
     }
   }
+}
+
+function hardwareAccelerationParam(): HardwareAcceleration | undefined {
+  const value = firstSearchParam(['videoEncoderHardwareAcceleration', 'videoHardwareAcceleration'])
+  return value === 'prefer-hardware' || value === 'prefer-software' || value === 'no-preference' ? value : undefined
 }
