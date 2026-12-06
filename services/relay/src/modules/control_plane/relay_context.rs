@@ -16,7 +16,7 @@ use crate::modules::{
     namespace_registry::NamespaceRegistry,
 };
 
-/// The relay's shared state and services. `RelayRuntime` builds one; every
+/// The relay's shared state and services. `RelayServer` builds one; every
 /// session worker holds a clone and hands it to the sequences, which clone it
 /// into the tasks they spawn.
 #[derive(Clone)]

@@ -3,30 +3,51 @@ use std::{sync::Arc, time::Duration};
 use moqt::server::ServerConfig;
 use tokio::sync::mpsc;
 
-#[cfg(test)]
-use crate::modules::data_plane::cache::store::TrackCacheStore;
-
 use crate::{
     RelayConfig,
+    config::{CacheConfig, DiskCacheConfig},
     modules::{
         auth::session_authenticator::SessionAuthenticator,
         cascading::{
-            inter_relay_connection_manager::InterRelayClientConfig,
+            inter_relay_connection_manager::{InterRelayClientConfig, InterRelayConnectionManager},
+            namespace_routes::NamespaceRoutes,
             route_registry::{
                 NoopRelayRouteRegistry, RedisRelayRouteRegistry, RelayInfo, RelayRouteRegistry,
             },
+            watched_namespace_job::WatchedNamespaceJob,
+            watched_namespace_routes::WatchedNamespaceRoutes,
         },
-        data_plane::cache::disk_cache::prepare_directory,
+        control_plane::{
+            control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
+            session_workers::SessionWorkers,
+            upstream_publisher_resolver::UpstreamPublisherResolver,
+        },
+        data_plane::cache::{
+            disk_cache::{DiskCacheTask, prepare_directory},
+            eviction_job::spawn_cache_eviction_job,
+            store::TrackCacheStore,
+        },
+        directory::InMemoryLocalPubSubDirectory,
         domain::session_peer::SessionPeer,
-        observability::stats_export_task::StatsExportTask,
+        namespace_registry::NamespaceRegistry,
+        observability::{
+            stats_collector::{StatsCollector, StatsSources},
+            stats_export_task::{StatsExportTask, unix_millis_now},
+        },
         session::session_repository::{SessionAdded, SessionRepository},
     },
     relay_server::{
         drain::drain_client_sessions,
-        runtime::{DataPlaneConfig, RelayRuntime},
         session_handler::{SessionHandler, SessionIntake},
     },
 };
+
+pub(crate) struct DataPlaneConfig {
+    pub(crate) cache: CacheConfig,
+    /// `config.dir` must have gone through `prepare_directory`.
+    pub(crate) disk_cache: Option<DiskCacheConfig>,
+    pub(crate) fetch_fill_timeout: Duration,
+}
 
 pub(crate) struct RelayServerDeps {
     pub(crate) repo: SessionRepository,
@@ -42,13 +63,15 @@ pub(crate) struct RelayServerDeps {
 }
 
 pub struct RelayServer {
-    repo: Arc<tokio::sync::Mutex<SessionRepository>>,
+    ctx: RelayContext,
     authenticator: Arc<SessionAuthenticator>,
-    route_registry: Arc<dyn RelayRouteRegistry>,
-    runtime: RelayRuntime,
     key_path: String,
     cert_path: String,
     versions: Vec<moqt::Version>,
+    _session_workers: SessionWorkers,
+    _evict_job: tokio::task::JoinHandle<()>,
+    _watched_namespace_job: WatchedNamespaceJob,
+    _disk_cache: Option<DiskCacheTask>,
 }
 
 impl RelayServer {
@@ -120,24 +143,53 @@ impl RelayServer {
             rendezvous_timeout,
         } = deps;
         let repo = Arc::new(tokio::sync::Mutex::new(repo));
-        let runtime = RelayRuntime::new(
+        let disk_cache = data_plane.disk_cache.map(DiskCacheTask::run);
+        let cache_store = Arc::new(TrackCacheStore::with_disk(
+            disk_cache.as_ref().map(DiskCacheTask::handle),
+        ));
+        let inter_relay_connection_manager = Arc::new(InterRelayConnectionManager::new(
             repo.clone(),
-            route_registry.clone(),
             inter_relay_client,
-            authenticator.verifier.clone(),
-            data_plane,
-            rendezvous_timeout,
-            session_added_receiver,
+        ));
+        let upstream_publisher_resolver = Arc::new(UpstreamPublisherResolver::new(
+            route_registry.clone(),
+            inter_relay_connection_manager.clone(),
+        ));
+        let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        let watched_namespace_routes =
+            Arc::new(WatchedNamespaceRoutes::new(route_registry.clone()));
+        let watched_namespace_job = WatchedNamespaceJob::run(
+            watched_namespace_routes.clone(),
+            directory.clone(),
+            namespaces.clone(),
         );
-
-        Self {
-            repo,
-            authenticator: Arc::new(authenticator),
+        let ctx = RelayContext {
+            forwarder: ControlMessageForwarder { repository: repo },
+            directory,
+            namespaces,
+            namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
+            watched_namespace_routes,
+            upstream_publisher_resolver,
+            cache_store,
             route_registry,
-            runtime,
+            inter_relay_connection_manager,
+            token_verifier: authenticator.verifier.clone(),
+            fetch_fill_timeout: data_plane.fetch_fill_timeout,
+            rendezvous_timeout,
+        };
+        let session_workers = SessionWorkers::run(session_added_receiver, ctx.clone());
+        let evict_job = spawn_cache_eviction_job(ctx.cache_store.clone(), data_plane.cache);
+        Self {
+            ctx,
+            authenticator: Arc::new(authenticator),
             key_path: key_path.to_string(),
             cert_path: cert_path.to_string(),
             versions,
+            _session_workers: session_workers,
+            _evict_job: evict_job,
+            _watched_namespace_job: watched_namespace_job,
+            _disk_cache: disk_cache,
         }
     }
 
@@ -163,7 +215,7 @@ impl RelayServer {
         SessionHandler::run::<T>(
             server_config,
             SessionIntake {
-                repo: self.repo.clone(),
+                repo: self.ctx.forwarder.repository.clone(),
                 accepted_peer,
                 authenticator: self.authenticator.clone(),
             },
@@ -191,13 +243,18 @@ impl RelayServer {
     /// Stop the client transport's accept loop first, so that no session
     /// arrives after the GOAWAYs were sent.
     pub async fn drain(&self, timeout: Duration) {
-        self.runtime.begin_draining();
-        drain_client_sessions(&self.repo, self.route_registry.as_ref(), timeout).await;
+        self.ctx.directory.begin_draining(unix_millis_now());
+        drain_client_sessions(
+            &self.ctx.forwarder.repository,
+            self.ctx.route_registry.as_ref(),
+            timeout,
+        )
+        .await;
     }
 
     #[cfg(test)]
     pub(crate) fn cache_store(&self) -> &Arc<TrackCacheStore> {
-        self.runtime.cache_store()
+        &self.ctx.cache_store
     }
 
     pub fn spawn_stats_exporter(
@@ -206,11 +263,16 @@ impl RelayServer {
         event_logger: telemetry_otlp::EventLogger,
         process_gauges: crate::ProcessGauges,
     ) -> StatsExportTask {
-        StatsExportTask::run(
-            self.runtime.stats_collector(relay_id),
-            event_logger,
-            process_gauges,
-        )
+        let collector = StatsCollector::new(
+            relay_id,
+            StatsSources {
+                repo: self.ctx.forwarder.repository.clone(),
+                directory: self.ctx.directory.clone(),
+                cache_store: self.ctx.cache_store.clone(),
+                inter_relay_connection_manager: self.ctx.inter_relay_connection_manager.clone(),
+            },
+        );
+        StatsExportTask::run(collector, event_logger, process_gauges)
     }
 }
 
