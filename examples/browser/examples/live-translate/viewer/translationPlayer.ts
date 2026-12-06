@@ -227,10 +227,6 @@ export class TranslationPlayer {
     if (!this.broadcast) {
       return
     }
-    // The broadcast reports a source that came back before it reports the old one gone.
-    if (this.view) {
-      this.reset()
-    }
     this.view = view
     this.container.replaceChildren(view.element)
     view.player.setBufferPolicy({ minimumMs: this.playbackDelayMs, maximumMs: this.playbackDelayMs })
