@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use telemetry::relay_stats;
 use telemetry_otlp::EventLogger;
@@ -15,11 +15,7 @@ pub struct StatsExportTask {
 }
 
 pub(crate) fn unix_millis_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
+    u64::try_from(moqt::executor::system_time().as_millis()).unwrap_or(u64::MAX)
 }
 
 impl StatsExportTask {
