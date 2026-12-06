@@ -52,7 +52,7 @@ pub(crate) fn server_declares_trace_context() -> bool {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn server_declares_trace_context() -> bool {
-    crate::modules::test_support::server_declares_trace_context()
+    crate::modules::test_support::SERVER_DECLARES_TRACE_CONTEXT.get()
 }
 
 pub(crate) fn current_traceparent() -> Option<TraceContext> {
