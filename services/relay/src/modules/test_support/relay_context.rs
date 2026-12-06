@@ -27,7 +27,7 @@ impl RelayContext {
         Self::for_test_on(repository, Arc::new(NoopRelayRouteRegistry))
     }
 
-    /// Wired as `RelayRuntime` wires it, over `repository` and
+    /// Wired as `RelayServer` wires it, over `repository` and
     /// `route_registry`, with an empty directory, namespace registry and
     /// cache. Its inter-relay
     /// connection manager dials no relay; call `record_dialed` to make it

@@ -24,7 +24,8 @@ use crate::{
         },
     },
     relay_server::{
-        runtime::DataPlaneConfig, server::RelayServerDeps, session_handler::SessionHandler,
+        server::{DataPlaneConfig, RelayServerDeps},
+        session_handler::SessionHandler,
     },
 };
 
