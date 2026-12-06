@@ -338,20 +338,11 @@ impl Session {
         &self,
         prefix: &[impl AsRef<str>],
     ) -> Result<NamespaceWatch, RequestError> {
-        let joined =
-            join_namespace(prefix).map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
-        let elements = prefix
-            .iter()
-            .map(|element| element.as_ref().to_string())
-            .collect();
-        self.routes.wait_unsubscribed(&joined).await;
+        let (joined, elements) = self.prefix_to_subscribe(prefix).await?;
         // Register before sending the request so immediate peer announcements aren't missed.
         let events = self.routes.watchers.watch(elements);
-        self.session
-            .subscriber()
-            .subscribe_namespace(joined.clone(), NamespaceInterest::Namespaces)
-            .await
-            .map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
+        self.subscribe_namespace(joined.clone(), NamespaceInterest::Namespaces)
+            .await?;
         Ok(NamespaceWatch::new(
             self.session.clone(),
             self.routes.clone(),
@@ -366,21 +357,12 @@ impl Session {
         &self,
         prefix: &[impl AsRef<str>],
     ) -> Result<TrackWatch, RequestError> {
-        let joined =
-            join_namespace(prefix).map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
-        let elements = prefix
-            .iter()
-            .map(|element| element.as_ref().to_string())
-            .collect();
-        self.routes.wait_unsubscribed(&joined).await;
+        let (joined, elements) = self.prefix_to_subscribe(prefix).await?;
         // Watched before the request: the peer publishes the namespaces and
         // tracks it knows right away.
         let watch = TrackWatch::new(self.session.clone(), self.routes.clone(), elements);
-        self.session
-            .subscriber()
-            .subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
-            .await
-            .map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
+        self.subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
+            .await?;
         Ok(watch)
     }
 
@@ -396,13 +378,7 @@ impl Session {
         namespace: &[impl AsRef<str>],
         track: &str,
     ) -> Result<TrackFollower, RequestError> {
-        let joined =
-            join_namespace(namespace).map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
-        let elements: Vec<String> = namespace
-            .iter()
-            .map(|element| element.as_ref().to_string())
-            .collect();
-        self.routes.wait_unsubscribed(&joined).await;
+        let (joined, elements) = self.prefix_to_subscribe(namespace).await?;
         // Watch before sending SUBSCRIBE_NAMESPACE: the peer sends the
         // namespaces it already knows right away.
         let announcements = self.routes.watchers.watch(elements.clone());
@@ -413,12 +389,37 @@ impl Session {
             track.to_string(),
             announcements,
         );
+        self.subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
+            .await?;
+        Ok(follower)
+    }
+
+    /// `prefix` joined and as elements, once no UNSUBSCRIBE_NAMESPACE of it
+    /// is left to send, since that would end the new subscription.
+    async fn prefix_to_subscribe(
+        &self,
+        prefix: &[impl AsRef<str>],
+    ) -> Result<(String, Vec<String>), RequestError> {
+        let joined =
+            join_namespace(prefix).map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
+        self.routes.wait_unsubscribed(&joined).await;
+        let elements = prefix
+            .iter()
+            .map(|element| element.as_ref().to_string())
+            .collect();
+        Ok((joined, elements))
+    }
+
+    async fn subscribe_namespace(
+        &self,
+        prefix: String,
+        interest: NamespaceInterest,
+    ) -> Result<(), RequestError> {
         self.session
             .subscriber()
-            .subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
+            .subscribe_namespace(prefix, interest)
             .await
-            .map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
-        Ok(follower)
+            .map_err(RequestError::of(RequestKind::SubscribeNamespace))
     }
 
     /// PUBLISH_NAMESPACE (draft-14 §9.23).
