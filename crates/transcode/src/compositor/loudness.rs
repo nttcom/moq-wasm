@@ -2,7 +2,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSink;
 
-use super::{EventSource, app_source, feed_audio, source_properties, with_samples};
+use super::{EventSource, feed_audio, source_properties, with_samples};
+use crate::pipeline::{app_sink, app_source, launch};
 
 /// Length of the windows the level is measured over.
 pub(super) const WINDOW: gst::ClockTime = gst::ClockTime::from_mseconds(100);
@@ -27,22 +28,17 @@ impl Loudness {
         let Some(events) = with_samples(events)? else {
             return Ok(Self { rms: Vec::new() });
         };
-        gst::init()?;
-        let pipeline = gst::parse::launch(&format!(
-            "appsrc name=audio {} ! decodebin3 ! audioconvert ! audioresample ! \
-             audio/x-raw,format=F32LE,layout=interleaved,channels=1,rate={ANALYSIS_RATE} ! \
-             appsink name=sink sync=false",
-            source_properties()
-        ))
-        .context("build loudness pipeline")?
-        .downcast::<gst::Pipeline>()
-        .map_err(|_| anyhow!("loudness description did not produce a pipeline"))?;
+        let pipeline = launch(
+            &format!(
+                "appsrc name=audio {} ! decodebin3 ! audioconvert ! audioresample ! \
+                 audio/x-raw,format=F32LE,layout=interleaved,channels=1,rate={ANALYSIS_RATE} ! \
+                 appsink name=sink sync=false",
+                source_properties()
+            ),
+            "loudness",
+        )?;
         let source = app_source(&pipeline, "audio")?;
-        let sink = pipeline
-            .by_name("sink")
-            .context("missing appsink")?
-            .downcast::<AppSink>()
-            .map_err(|_| anyhow!("sink is not an appsink"))?;
+        let sink = app_sink(&pipeline, "sink")?;
         let bus = pipeline.bus().context("loudness pipeline has no bus")?;
         pipeline
             .set_state(gst::State::Playing)

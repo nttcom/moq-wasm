@@ -9,7 +9,10 @@ use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
 use mediapack::{MediaEvent, Timestamp, VideoSample, h264::ParameterSetTracker};
 use tokio::sync::mpsc;
 
-use crate::{buffer::video_buffer, ladder::Rendition};
+use crate::{
+    ladder::Rendition,
+    pipeline::{app_sink, app_source, end_of_stream, launch, video_buffer},
+};
 
 /// Renditions key only where the source does: the encoder's own keyframe
 /// interval is pushed out of reach and a key unit is requested for the frame
@@ -71,34 +74,19 @@ impl TranscodeInput {
     }
 
     pub fn finish(&self) -> Result<()> {
-        self.source
-            .end_of_stream()
-            .map(|_| ())
-            .map_err(|error| anyhow!("signal end of stream: {error:?}"))
+        end_of_stream(&self.source)
     }
 }
 
 impl Transcoder {
     pub fn new(renditions: &[Rendition]) -> Result<Self> {
         ensure!(!renditions.is_empty(), "at least one rendition is required");
-        gst::init()?;
-        let pipeline = gst::parse::launch(&pipeline_description(renditions))
-            .context("build transcode pipeline")?
-            .downcast::<gst::Pipeline>()
-            .map_err(|_| anyhow!("transcode description did not produce a pipeline"))?;
-        let source = pipeline
-            .by_name("source")
-            .context("missing appsrc")?
-            .downcast::<AppSrc>()
-            .map_err(|_| anyhow!("source is not an appsrc"))?;
+        let pipeline = launch(&pipeline_description(renditions), "transcode")?;
+        let source = app_source(&pipeline, "source")?;
         let (message_sender, message_receiver) = mpsc::unbounded_channel();
         let mut keyframe_times = Vec::with_capacity(renditions.len());
         for index in 0..renditions.len() {
-            let sink = pipeline
-                .by_name(&format!("sink{index}"))
-                .context("missing appsink")?
-                .downcast::<AppSink>()
-                .map_err(|_| anyhow!("sink{index} is not an appsink"))?;
+            let sink = app_sink(&pipeline, &format!("sink{index}"))?;
             install_sink_callbacks(&sink, index, message_sender.clone());
             let encoder = pipeline
                 .by_name(&format!("enc{index}"))
