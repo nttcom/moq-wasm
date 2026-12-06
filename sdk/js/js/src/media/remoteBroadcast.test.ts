@@ -1,0 +1,101 @@
+import { expect, test } from '@playwright/test'
+import { RemoteBroadcast } from './remoteBroadcast'
+import type { CatalogSource } from './sourceNames'
+import { FakePictureElement } from './player/testing/fakePictureDocument'
+import { FakeTextTrackSession } from './player/testing/fakeTextTrackSession'
+import { collectFakeWorkers } from './player/testing/fakeWorker'
+import { settle } from '../testing/settle'
+
+const CAMERA: CatalogSource = { name: 'camera', label: 'Camera', video: 'camera' }
+const FAKED_GLOBALS = ['document', 'ResizeObserver', 'HTMLMediaElement'] as const
+
+/// The element members a view and its player use; connected while appended to a parent.
+class FakeElement extends FakePictureElement {
+  private parent: FakeElement | undefined
+
+  get isConnected(): boolean {
+    return this.parent !== undefined
+  }
+
+  append(child: FakeElement): void {
+    child.parent = this
+  }
+
+  prepend(): void {}
+
+  override remove(): void {
+    this.parent = undefined
+  }
+
+  getContext(): null {
+    return null
+  }
+
+  requestVideoFrameCallback(): number {
+    return 0
+  }
+}
+
+/// The unit tests run without the wasm package, so a test hands the broadcast
+/// its sources as a parsed catalog would.
+type Internals = { applySources(sources: CatalogSource[]): void }
+
+collectFakeWorkers()
+
+const originals = new Map<string, PropertyDescriptor | undefined>()
+
+test.beforeEach(() => {
+  const fakes: Record<(typeof FAKED_GLOBALS)[number], unknown> = {
+    document: { createElement: () => new FakeElement() },
+    ResizeObserver: class {
+      observe(): void {}
+      disconnect(): void {}
+    },
+    HTMLMediaElement: class {}
+  }
+  for (const name of FAKED_GLOBALS) {
+    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+    Object.defineProperty(globalThis, name, { value: fakes[name], configurable: true, writable: true })
+  }
+})
+
+test.afterEach(() => {
+  for (const [name, descriptor] of originals) {
+    if (descriptor) {
+      Object.defineProperty(globalThis, name, descriptor)
+    } else {
+      Reflect.deleteProperty(globalThis, name)
+    }
+  }
+})
+
+test('a source that leaves and returns is removed before it is added again, its element off the page', async () => {
+  // Arrange
+  const remote = new RemoteBroadcast(new FakeTextTrackSession().session, ['room', 'alice'], {
+    pauseHiddenVideo: false,
+    onLog: () => {}
+  })
+  const page = new FakeElement()
+  const events: string[] = []
+  remote.listen({
+    onSourceAdd: (view) => {
+      events.push(`add ${view.name}`)
+      page.append(view.element as unknown as FakeElement)
+    },
+    onSourceRemove: (view) => events.push(`remove ${view.name} attached=${view.element.isConnected}`)
+  })
+  const internals = remote as unknown as Internals
+  internals.applySources([CAMERA])
+
+  try {
+    // Act: the publisher goes absent and its next catalog lists the source again
+    internals.applySources([])
+    internals.applySources([CAMERA])
+    await settle()
+
+    // Assert
+    expect(events).toEqual(['add camera', 'remove camera attached=false', 'add camera'])
+  } finally {
+    await remote.dispose()
+  }
+})
