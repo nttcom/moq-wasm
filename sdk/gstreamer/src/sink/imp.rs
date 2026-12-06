@@ -57,7 +57,6 @@ impl Settings {
 
 struct Started {
     writer: BroadcastWriter,
-    session: Arc<Session>,
     runtime: Runtime,
     video: VideoInput,
 }
@@ -288,7 +287,7 @@ impl ElementImpl for MoqtSink {
 impl MoqtSink {
     fn start(&self, (url, config): (String, ClientConfig), namespace: Vec<String>) -> Result<()> {
         let runtime = Runtime::new().context("start the tokio runtime")?;
-        let (session, writer) = runtime.block_on(async {
+        let writer = runtime.block_on(async {
             let session = Arc::new(
                 Session::connect(&url, &config)
                     .await
@@ -300,14 +299,10 @@ impl MoqtSink {
                 .await
                 .context("publish the namespace")?;
             tracing::info!(namespace = %broadcast.namespace().join("/"), "moqtsink connected");
-            anyhow::Ok((
-                session,
-                BroadcastWriter::run(broadcast, SourceTracks::default()),
-            ))
+            anyhow::Ok(BroadcastWriter::run(broadcast, SourceTracks::default()))
         })?;
         *self.started.lock().expect("started lock") = Some(Started {
             writer,
-            session,
             runtime,
             video: VideoInput::default(),
         });
@@ -316,7 +311,9 @@ impl MoqtSink {
 
     fn stop(&self) {
         if let Some(started) = self.started.lock().expect("started lock").take() {
-            started.runtime.block_on(started.session.close());
+            started
+                .runtime
+                .block_on(started.writer.broadcast().session().close());
         }
         self.pads.lock().expect("pads lock").ended.clear();
     }
