@@ -547,6 +547,18 @@ mod tests {
     }
 
     #[test]
+    fn run_lengths_listing_more_samples_than_the_track_stop_at_its_sample_count() {
+        // Arrange: a malformed ctts whose runs list 6 samples for a 4-sample track
+        let runs = [(3, 10), (3, 20)];
+
+        // Act
+        let values = expand_run_lengths(&runs, 4);
+
+        // Assert
+        assert_eq!(values, [10, 10, 10, 20]);
+    }
+
+    #[test]
     fn fragment_demuxer_describes_mp3_audio() {
         // Arrange
         let mut demuxer = Demuxer::new();
