@@ -6,7 +6,7 @@ use gstreamer_app::AppSrc;
 use mediapack::{AudioConfig, MediaEvent, VideoConfig, VideoSample};
 use tokio::sync::mpsc;
 
-use crate::buffer::video_buffer;
+use crate::pipeline::{app_source, end_of_stream, launch, video_buffer};
 
 mod layout;
 mod loudness;
@@ -100,14 +100,10 @@ impl Compositor {
             !video_sources.is_empty() || !audio_sources.is_empty(),
             "no input carries media"
         );
-        gst::init()?;
-        let pipeline = gst::parse::launch(&pipeline_description(
-            video_sources.len(),
-            audio_sources.len(),
-        ))
-        .context("build composite pipeline")?
-        .downcast::<gst::Pipeline>()
-        .map_err(|_| anyhow!("composite description did not produce a pipeline"))?;
+        let pipeline = launch(
+            &pipeline_description(video_sources.len(), audio_sources.len()),
+            "composite",
+        )?;
         pipeline
             .by_name("sink")
             .context("missing filesink")?
@@ -245,14 +241,6 @@ fn source_properties() -> String {
     format!("format=time block=true max-bytes={INPUT_QUEUE_BYTES}")
 }
 
-fn app_source(pipeline: &gst::Pipeline, name: &str) -> Result<AppSrc> {
-    pipeline
-        .by_name(name)
-        .with_context(|| format!("missing appsrc {name}"))?
-        .downcast::<AppSrc>()
-        .map_err(|_| anyhow!("{name} is not an appsrc"))
-}
-
 /// Each source gets its own thread: compositor and audiomixer wait for a
 /// buffer on every pad, so one thread interleaving two sources blocks on the
 /// first full queue while the mixer waits for the other.
@@ -350,13 +338,6 @@ fn push(source: &AppSrc, buffer: gst::Buffer) -> Result<()> {
         .push_buffer(buffer)
         .map(|_| ())
         .map_err(|error| anyhow!("push sample into compositor: {error:?}"))
-}
-
-fn end_of_stream(source: &AppSrc) -> Result<()> {
-    source
-        .end_of_stream()
-        .map(|_| ())
-        .map_err(|error| anyhow!("signal end of stream: {error:?}"))
 }
 
 /// H.264 and H.265 samples are Annex-B with in-band parameter sets, so a

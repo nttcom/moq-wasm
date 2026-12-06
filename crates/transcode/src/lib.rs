@@ -1,6 +1,6 @@
-mod buffer;
 mod compositor;
 mod ladder;
+mod pipeline;
 #[cfg(test)]
 mod test_support;
 mod transcoder;

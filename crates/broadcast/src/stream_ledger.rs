@@ -79,9 +79,10 @@ impl StreamLedger {
         }
     }
 
-    /// Records a group `OriginalPublisher::write_group` wrote: opened and finished at
-    /// once. `true` only for `WriteOutcome::Sent`.
-    pub(crate) fn record_group(
+    /// Records an object `OriginalPublisher::write` wrote: the stream of a
+    /// group it starts opens, and a stream the peer stopped is finished.
+    /// `true` only for `WriteOutcome::Sent`.
+    pub(crate) fn record_object(
         &self,
         track_name: &str,
         outcome: &WriteOutcome,
@@ -90,12 +91,30 @@ impl StreamLedger {
         let (WriteOutcome::Sent(placement) | WriteOutcome::Stopped(placement)) = outcome else {
             return false;
         };
-        self.open(track_name, placement.location.group_id);
+        if placement.starts_group {
+            self.open(track_name, placement.location.group_id);
+        }
         let sent = matches!(outcome, WriteOutcome::Sent(_));
         if sent {
             self.add_object(track_name, bytes);
+        } else {
+            self.finish(track_name);
         }
-        self.finish(track_name);
+        sent
+    }
+
+    /// Records a group `OriginalPublisher::write_group` wrote, whose stream
+    /// opens and finishes at once. `true` only for `WriteOutcome::Sent`.
+    pub(crate) fn record_group(
+        &self,
+        track_name: &str,
+        outcome: &WriteOutcome,
+        bytes: usize,
+    ) -> bool {
+        let sent = self.record_object(track_name, outcome, bytes);
+        if sent {
+            self.finish(track_name);
+        }
         sent
     }
 
