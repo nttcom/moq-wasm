@@ -243,7 +243,7 @@ export class TranslationPlayer {
     await this.showCaptions(ORIGINAL_LANGUAGE)
   }
 
-  /// The publisher left, and its player closed what was added to it.
+  /// The publisher left, and disposing of its player closes what was added to it.
   private async forget(view: SourceView): Promise<void> {
     if (this.view !== view) {
       return
