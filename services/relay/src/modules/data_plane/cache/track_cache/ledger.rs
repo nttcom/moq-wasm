@@ -150,10 +150,12 @@ impl Ledger {
 
     /// A persisted track's status object outlives the memory TTL only beside
     /// a payload of its group: removes those of the groups whose last payload
-    /// left with `removed`, and adds them to it.
+    /// left with `removed`, and adds them to it. `newest_of_live_track` stays,
+    /// back in the arrivals so that a later pass judges it again.
     pub(super) fn remove_status_objects_of_emptied_groups(
         &mut self,
         removed: &mut Vec<moqt::object::Location>,
+        newest_of_live_track: Option<moqt::object::Location>,
     ) {
         let mut group_ids: Vec<u64> = removed.iter().map(|at| at.group_id).collect();
         group_ids.sort_unstable();
@@ -165,11 +167,15 @@ impl Ledger {
             let status_objects: Vec<_> = self
                 .group_objects(group_id, ObjectCursor::At(0))
                 .filter(|object| object.persisted)
-                .map(|object| object.object.location)
+                .map(|object| (object.received_at, object.object.location))
                 .collect();
-            for at in status_objects {
-                self.objects.remove(&at);
-                removed.push(at);
+            for (received_at, at) in status_objects {
+                if Some(at) == newest_of_live_track {
+                    self.eviction_queues.return_arrival((received_at, at));
+                } else {
+                    self.objects.remove(&at);
+                    removed.push(at);
+                }
             }
         }
     }

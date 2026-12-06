@@ -233,6 +233,77 @@ async fn the_end_of_group_of_a_persisted_group_leaves_with_it_at_the_retention_l
     assert!(track.harness.cache().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_tracks_newest_end_of_group_stays_when_its_group_payload_never_reached_disk() {
+    // Arrange: the missing directory fails the write, which leaves the payload
+    // in memory only, as a write dropped from a full disk cache queue does
+    let track = disk_backed_track("unstored-newest-end-of-group", u64::MAX, PERSIST);
+    std::fs::remove_dir(track.dir.path()).unwrap();
+    track.harness.cache().begin_live_ingest();
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"memory only").await;
+
+    // Act
+    evict_past_memory_ttl(&track.harness).await;
+
+    // Assert: the payload left at the memory TTL; the End of Group stays for Content Exists
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(0, 1))
+    );
+}
+
+/// A live track that sent group 0, ended by an End of Group, then nothing
+/// for the retention limit, as a catalog that does not change.
+async fn idle_live_track_for_the_retention_limit(track: &DiskBackedTrack) {
+    track.harness.cache().begin_live_ingest();
+    ingest_group_ended_by_end_of_group(&track.harness, 0, b"an hour").await;
+    wait_until_stored(track.harness.cache(), location(0, 0)).await;
+    evict_past_memory_ttl(&track.harness).await;
+    tokio::time::pause();
+    tokio::time::advance(RETENTION_LIMIT).await;
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn a_live_tracks_newest_end_of_group_outlives_its_group_payload_at_the_retention_limit() {
+    // Arrange
+    let track = disk_backed_track("retention-limit-newest-end-of-group", u64::MAX, PERSIST);
+    idle_live_track_for_the_retention_limit(&track).await;
+
+    // Act
+    track.harness.cache().evict(Duration::ZERO);
+
+    // Assert: the payload left; the End of Group stays for Content Exists
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(0, 1))
+    );
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn the_kept_end_of_group_leaves_once_a_newer_object_arrives() {
+    // Arrange: group 0's End of Group was kept as the newest object past its payload
+    let track = disk_backed_track("newer-than-kept-end-of-group", u64::MAX, PERSIST);
+    idle_live_track_for_the_retention_limit(&track).await;
+    track.harness.cache().evict(Duration::ZERO);
+    tokio::time::resume();
+    ingest_group(&track.harness, 1, b"newer").await;
+    wait_until_stored(track.harness.cache(), location(1, 0)).await;
+
+    // Act
+    evict_past_memory_ttl(&track.harness).await;
+
+    // Assert
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(1, 0))
+    );
+}
+
 // current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_track_whose_publisher_left_loses_its_persisted_objects_after_the_grace_period() {

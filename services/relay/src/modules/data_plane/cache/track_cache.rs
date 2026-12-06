@@ -485,7 +485,7 @@ impl TrackCache {
                     remove(ledger, at);
                 }
             }
-            ledger.remove_status_objects_of_emptied_groups(&mut removed);
+            ledger.remove_status_objects_of_emptied_groups(&mut removed, newest_of_live_track);
             self.payload_bytes.fetch_sub(
                 removed_payload_bytes + swapped_payload_bytes,
                 AtomicOrdering::Relaxed,
