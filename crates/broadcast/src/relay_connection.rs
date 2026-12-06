@@ -619,9 +619,6 @@ fn catalog_track_names(
         .collect())
 }
 
-/// The catalog is kept for as long as the publisher runs, because a viewer
-/// that joins a subscription the relay already holds can only obtain it by
-/// FETCH, however long ago it was published.
 /// Fails with `PublishTrackError::OtherRetention` for a track a
 /// `client::Session` registered under the same name with another retention.
 async fn ensure_origin_track(
