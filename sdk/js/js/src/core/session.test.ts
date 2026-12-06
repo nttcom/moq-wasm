@@ -457,9 +457,7 @@ test('a publisher priority that is not a whole number from 0 to 255 is refused b
       return {}
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
-  const publish = async (priority: number) => {
-    await session.publishTrack(['live'], 'video', { priority })
-  }
+  const publish = (priority: number) => session.publishTrack(['live'], 'video', { priority })
 
   // Act
   const errors: unknown[] = []

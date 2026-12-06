@@ -108,7 +108,7 @@ export type MoqSubscribeGroupStartOptions = Omit<MoqSubscribeOptions, 'filter' |
 /// wasm takes these numbers as `Option<u32>` or `Option<u8>`, which wrap a
 /// fraction, a negative number or a value past the maximum instead of
 /// refusing it. `undefined` sends none.
-function checkInteger(name: string, value: number | undefined, min: number, max: number): void {
+export function checkInteger(name: string, value: number | undefined, min: number, max: number): void {
   if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) {
     throw new RangeError(`${name} ${value} is not an integer from ${min} to ${max}`)
   }
@@ -302,7 +302,7 @@ export class MoqSession {
 
   /// Numbers, caches and sends what the writer writes, and answers the track's
   /// SUBSCRIBE and FETCH.
-  publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
+  async publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
     checkInteger('publisher priority', options.priority, 0, 0xff)
     return this.inner.publishTrack(
       namespace,
