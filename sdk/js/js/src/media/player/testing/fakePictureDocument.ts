@@ -10,9 +10,19 @@ export class FakePictureElement extends EventTarget {
     this.playCalls += 1
     return Promise.resolve()
   }
+
+  getContext(): null {
+    return null
+  }
+
+  requestVideoFrameCallback(): number {
+    return 0
+  }
 }
 
 export class FakePictureContainer {
+  readonly clientHeight = 360
+
   prepend(): void {}
 }
 
