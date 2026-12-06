@@ -67,7 +67,8 @@ impl CatalogTrack {
             let Some(metadata) = &guard.catalog else {
                 return Ok(());
             };
-            build_catalog(namespace_path, metadata)?
+            // MSF draft-02 §5.2.2 lists the fields as they are, split at `/`.
+            build_catalog(&self.namespace.join("/"), metadata)?
         };
         let published_tracks = catalog
             .tracks
