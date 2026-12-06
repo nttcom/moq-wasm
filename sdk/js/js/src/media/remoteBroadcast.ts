@@ -57,7 +57,9 @@ export interface SourceView {
 /// other sources are still created and removed, and the other listeners told.
 export type RemoteBroadcastListener = {
   onSourceAdd?(view: SourceView): void
-  /// After the SDK disposed of the view's player and removed its element.
+  /// The source left `sources` and its element left the page; the SDK goes on
+  /// disposing of its player in the background. Told before `onSourceAdd` of a
+  /// source of the same name that returns.
   onSourceRemove?(view: SourceView): void
   /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of each live audio
   /// object that carries one.
@@ -165,11 +167,10 @@ export class RemoteBroadcast {
     for (const [name, view] of this.views) {
       if (!listed.has(name)) {
         this.views.delete(name)
-        void view.dispose().then(() => {
-          for (const listener of this.listeners) {
-            callPage(() => listener.onSourceRemove?.(view))
-          }
-        })
+        view.dispose().catch((error: unknown) => this.log('error', `source ${name}: ${getErrorMessage(error)}`))
+        for (const listener of this.listeners) {
+          callPage(() => listener.onSourceRemove?.(view))
+        }
       }
     }
     for (const source of sources) {
@@ -290,8 +291,8 @@ class View implements SourceView {
   async dispose(): Promise<void> {
     this.listeners.clear()
     this.visibility?.disconnect()
-    await this.player.dispose()
     this.element.remove()
+    await this.player.dispose()
   }
 
   private refresh(): void {

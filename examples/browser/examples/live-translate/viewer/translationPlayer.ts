@@ -227,10 +227,6 @@ export class TranslationPlayer {
     if (!this.broadcast) {
       return
     }
-    // The broadcast reports a source that came back before it reports the old one gone.
-    if (this.view) {
-      this.reset()
-    }
     this.view = view
     this.container.replaceChildren(view.element)
     view.player.setBufferPolicy({ minimumMs: this.playbackDelayMs, maximumMs: this.playbackDelayMs })
@@ -243,7 +239,7 @@ export class TranslationPlayer {
     await this.showCaptions(ORIGINAL_LANGUAGE)
   }
 
-  /// The publisher left, and its player closed what was added to it.
+  /// The publisher left, and disposing of its player closes what was added to it.
   private async forget(view: SourceView): Promise<void> {
     if (this.view !== view) {
       return

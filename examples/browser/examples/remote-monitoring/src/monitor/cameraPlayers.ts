@@ -85,7 +85,6 @@ export class CameraPlayers {
               show(view)
             }
           },
-          // A source that replaced this one was added before this one finished leaving.
           onSourceRemove: (view) => {
             if (this.views.get(camId) !== view) {
               return
