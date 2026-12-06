@@ -439,9 +439,6 @@ async fn bob(
     Ok(())
 }
 
-/// Run a publisher event loop: accept SUBSCRIBE events and publish all groups for each.
-/// Exits on Disconnected or after serving `max_subscribes` subscriptions.
-/// Returns the session so the caller can keep it alive (keeping the namespace registered).
 /// Serves the first SUBSCRIBE on `session` with groups 0..GROUPS and returns
 /// its stream factory. Other events are dropped, so a forwarded FETCH is
 /// auto-rejected.
@@ -468,6 +465,8 @@ async fn serve_subscribe(
     Ok(factory)
 }
 
+/// `serve_subscribe`, returning the session so the caller can keep it alive
+/// (keeping the namespace registered).
 async fn publisher_event_loop(session: Session, label: &'static str) -> anyhow::Result<Session> {
     serve_subscribe(&session, label).await?;
     Ok(session)
