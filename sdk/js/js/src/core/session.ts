@@ -259,6 +259,7 @@ export class MoqSession {
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
+    checkInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeGroupStart(
         namespace,
@@ -302,6 +303,7 @@ export class MoqSession {
   /// Numbers, caches and sends what the writer writes, and answers the track's
   /// SUBSCRIBE and FETCH.
   publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
+    checkInteger('publisher priority', options.priority, 0, 0xff)
     return this.inner.publishTrack(
       namespace,
       track,
@@ -402,6 +404,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   /// Changes the Subscriber Priority (draft-14 §7.1): the relay sends a lower
   /// value first, and orders what it has not sent yet by the new value.
   async setPriority(priority: number): Promise<void> {
+    checkInteger('subscriber priority', priority, 0, 0xff)
     await this.call(() => this.inner.setPriority(priority))
   }
 

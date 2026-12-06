@@ -447,6 +447,142 @@ test('a subscribe passes its highest subscriber priority to the wasm session', a
   expect(priorities).toEqual([255])
 })
 
+test('a publisher priority that is not a whole number from 0 to 255 is refused before the wasm call', async () => {
+  // Arrange
+  const priorities: unknown[] = []
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    publishTrack: async (...args: unknown[]) => {
+      priorities.push(args[5])
+      return {}
+    }
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+  const publish = async (priority: number) => {
+    await session.publishTrack(['live'], 'video', { priority })
+  }
+
+  // Act
+  const errors: unknown[] = []
+  for (const priority of [1.5, -1, Number.NaN, 256]) {
+    errors.push(
+      await publish(priority).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    )
+  }
+
+  // Assert: every value is refused, and none reaches the wasm session
+  expect(errors).toHaveLength(4)
+  for (const error of errors) {
+    expect(error).toBeInstanceOf(RangeError)
+  }
+  expect(priorities).toEqual([])
+})
+
+test('a publish track passes its publisher priority to the wasm session', async () => {
+  // Arrange
+  const priorities: unknown[] = []
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    publishTrack: async (...args: unknown[]) => {
+      priorities.push(args[5])
+      return {}
+    }
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+
+  // Act
+  await session.publishTrack(['room', 'alice'], 'video', { priority: 0 })
+  await session.publishTrack(['room', 'alice'], 'video', { priority: 255 })
+
+  // Assert
+  expect(priorities).toEqual([0, 255])
+})
+
+test('a subscription priority that is not a whole number from 0 to 255 is refused before the wasm call', async () => {
+  // Arrange
+  const priorities: unknown[] = []
+  const subscription = new MoqSubscription(
+    wasmSubscription({
+      setPriority: async (priority: unknown) => {
+        priorities.push(priority)
+      }
+    })
+  )
+
+  // Act
+  const errors: unknown[] = []
+  for (const priority of [1.5, -1, Number.NaN, 256]) {
+    errors.push(
+      await subscription.setPriority(priority).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    )
+  }
+
+  // Assert: every value is refused, and none reaches the wasm subscription
+  expect(errors).toHaveLength(4)
+  for (const error of errors) {
+    expect(error).toBeInstanceOf(RangeError)
+  }
+  expect(priorities).toEqual([])
+})
+
+test('a subscription passes its subscriber priority to the wasm subscription', async () => {
+  // Arrange
+  const priorities: unknown[] = []
+  const subscription = new MoqSubscription(
+    wasmSubscription({
+      setPriority: async (priority: unknown) => {
+        priorities.push(priority)
+      }
+    })
+  )
+
+  // Act
+  await subscription.setPriority(0)
+  await subscription.setPriority(255)
+
+  // Assert
+  expect(priorities).toEqual([0, 255])
+})
+
+test('a new group after that is not a whole number from 0 to 4294967295 is refused before the wasm call', async () => {
+  // Arrange
+  const { session, calls } = recordingSubscribeSession()
+
+  // Act
+  const errors: unknown[] = []
+  for (const newGroupAfter of [1.5, -1, Number.NaN, 2 ** 32]) {
+    errors.push(
+      await session.subscribeGroupStart(['live'], 'video', newGroupAfter).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    )
+  }
+
+  // Assert: every value is refused, and none reaches the wasm session
+  expect(errors).toHaveLength(4)
+  for (const error of errors) {
+    expect(error).toBeInstanceOf(RangeError)
+  }
+  expect(calls).toEqual([])
+})
+
+test('a subscribe group start passes its new group after to the wasm session', async () => {
+  // Arrange
+  const { session, calls } = recordingSubscribeSession()
+
+  // Act
+  await session.subscribeGroupStart(['room', 'alice'], 'video', 0)
+  await session.subscribeGroupStart(['room', 'alice'], 'video', 2 ** 32 - 1)
+
+  // Assert
+  expect(calls.map((args) => args[2])).toEqual([0, 2 ** 32 - 1])
+})
+
 test('the events of a subscription are its objects and the streams the publisher reset', async () => {
   // Arrange
   const freed = { freed: 0 }
