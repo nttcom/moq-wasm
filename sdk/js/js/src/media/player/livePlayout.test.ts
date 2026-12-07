@@ -53,6 +53,7 @@ test('audio without capture timestamps leaves the delay of timed video unchanged
 const AUDIO_DELAY_MS = 100
 const VIDEO_DELAY_MS = 300
 const LIVE_VIDEO_DELAY_MS = 50
+const CATCH_UP_EXCESS_MS = 20
 const WARMUP_LIMIT_MS = 400
 const SETTLE_MS = 12_000
 
@@ -205,6 +206,36 @@ function streamLiveVideo(playout: LivePlayout, durationMs: number): void {
   }
 }
 
+test('a picture without sound sheds the frame gap its opening buffer held once the buffer settles', () => {
+  // Arrange: the opening buffer covers the gap between frames, which steady arrivals no longer need
+  const { playout, shownDelaysMs } = recordingPlayout()
+
+  // Act
+  streamLiveVideo(playout, SETTLE_MS)
+
+  // Assert
+  expect(shownDelaysMs[0] - LIVE_VIDEO_DELAY_MS).toBeGreaterThanOrEqual(VIDEO_FRAME_MS)
+  expect(shownDelaysMs.at(-1)! - LIVE_VIDEO_DELAY_MS).toBeCloseTo(playout.targetBufferMs())
+  expect(playout.shedMs()).toBeCloseTo(shownDelaysMs[0] - shownDelaysMs.at(-1)!)
+})
+
+test('a picture without sound speeding up sheds its excess a little with each frame', () => {
+  // Arrange
+  const { playout, shownDelaysMs } = recordingPlayout()
+  playout.setCatchUp('speed-up')
+
+  // Act
+  streamLiveVideo(playout, SETTLE_MS + 2_000)
+
+  // Assert
+  const stepsMs = shownDelaysMs.slice(1).map((delayMs, i) => shownDelaysMs[i] - delayMs)
+  expect(Math.max(...stepsMs)).toBeLessThanOrEqual(VIDEO_FRAME_MS * (1 - 1 / 1.1) + 1e-9)
+  expect(shownDelaysMs.at(-1)!).toBeLessThan(shownDelaysMs[0])
+  expect(shownDelaysMs.at(-1)! - LIVE_VIDEO_DELAY_MS - playout.targetBufferMs()).toBeLessThanOrEqual(
+    CATCH_UP_EXCESS_MS + 1e-9
+  )
+})
+
 test('a cached frame of a still picture is shown at once and the live frames after it are not held back', () => {
   // Arrange: the relay cached the keyframe of a screen that has not changed for two minutes
   const shownDelaysMs: number[] = []
@@ -292,8 +323,8 @@ test('with the video ahead, the frames held for the audio output open ahead of t
   expect(aheadOfSoundMs[0]).toBeCloseTo(SCHEDULE_AHEAD_MS)
 })
 
-test('with the video ahead, a picture whose sound has stopped keeps its pace and is not shed', () => {
-  // Arrange: the lead is longer than the excess a picture alone sheds
+test('with the video ahead, a picture whose sound has stopped sheds the buffer its sound needed but not the lead', () => {
+  // Arrange: the lead is longer than the excess a picture alone sheds at once in any catch-up mode
   reinstallWithOutputLatency(LONG_OUTPUT_LATENCY_MS)
   const { playout, shownDelaysMs } = recordingPlayout()
   playout.setAudioVideoSync('video-ahead')
@@ -303,10 +334,10 @@ test('with the video ahead, a picture whose sound has stopped keeps its pace and
   // Act
   streamLiveVideo(playout, SETTLE_MS)
 
-  // Assert
+  // Assert: what was shed is what the shown delay dropped by, so no clock pushed back after shedding the lead
   const delaysMs = shownDelaysMs.slice(shownWithSound - 1)
-  expect(Math.max(...delaysMs) - Math.min(...delaysMs)).toBeCloseTo(0)
-  expect(playout.shedMs()).toBe(0)
+  expect(delaysMs.at(-1)! - LIVE_VIDEO_DELAY_MS).toBeCloseTo(playout.targetBufferMs())
+  expect(playout.shedMs()).toBeCloseTo(delaysMs[0] - delaysMs.at(-1)!)
 })
 
 test('with the video ahead and late samples dropped, a frame past its earlier time is discarded', () => {
