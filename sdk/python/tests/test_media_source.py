@@ -924,7 +924,7 @@ async def test_demand_changes_a_producer_has_not_read_are_kept_as_each_tracks_la
             audio = await within(subscriber.subscribe(namespace, "audio"))
             await audio.close()
             await asyncio.sleep(0.2)
-        await within(subscriber.subscribe(namespace, "audio"))
+        audio = await within(subscriber.subscribe(namespace, "audio"))
         await asyncio.sleep(0.2)
 
         # Assert: one unread change, the latest
@@ -932,6 +932,7 @@ async def test_demand_changes_a_producer_has_not_read_are_kept_as_each_tracks_la
         assert (first.track_name, first.wanted) == ("audio", True)
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(media.demand_change(), 0.3)
+        await audio.close()
     for session in (subscriber, publisher):
         await session.close()
 
