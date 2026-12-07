@@ -20,3 +20,17 @@ test('pieces build a line until a final one, and closing clears the line', () =>
   // Assert
   expect(captions).toEqual(['こん', 'こんにちは', '次', ''])
 })
+
+test('a line past its limit drops the oldest text in one step', () => {
+  // Arrange
+  const captions: string[] = []
+  const lane = new CaptionLane((text) => captions.push(text))
+
+  // Act
+  lane.push(piece('a'.repeat(600)))
+  lane.push(piece('b'))
+  lane.close()
+
+  // Assert
+  expect(captions).toEqual(['a'.repeat(600), 'a'.repeat(299) + 'b', ''])
+})

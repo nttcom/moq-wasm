@@ -1,5 +1,6 @@
 const CAPTION_HOLD_MS = 4_000
-const MAX_LINE_CHARS = 120
+const MAX_LINE_CHARS = 600
+const TRIMMED_LINE_CHARS = 300
 
 type Piece = { text: string; final: boolean }
 
@@ -18,7 +19,11 @@ export class CaptionLane {
     if (!piece || this.closed) {
       return
     }
-    this.line = (this.line + piece.text).slice(-MAX_LINE_CHARS)
+    this.line += piece.text
+    if (this.line.length > MAX_LINE_CHARS) {
+      // Cutting the front moves every line break, so it is done rarely and well above what is shown.
+      this.line = this.line.slice(-TRIMMED_LINE_CHARS)
+    }
     this.onCaption(this.line)
     clearTimeout(this.clearTimer)
     this.clearTimer = setTimeout(() => {
