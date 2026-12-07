@@ -106,9 +106,8 @@ function renderOverlay(): void {
 }
 
 function renderCaption(text: string): void {
-  const captions = element<HTMLElement>('captions')
-  captions.textContent = text
-  captions.hidden = text.length === 0
+  element<HTMLElement>('caption-text').textContent = text
+  element<HTMLElement>('captions').hidden = text.length === 0
 }
 
 function renderTitle(): void {

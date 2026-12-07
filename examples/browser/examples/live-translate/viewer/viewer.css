@@ -241,19 +241,27 @@
   font-size: 0.8rem;
 }
 
-/* Captions sit above the language bar, in the band broadcast subtitles use. */
+/* Captions sit above the language bar, in the band broadcast subtitles use.
+   The line fills from the left so that the text already shown stays put. */
 .viewer-captions {
   position: absolute;
   left: 8%;
-  right: 8%;
   bottom: 84px;
+  max-width: 84%;
   margin: 0;
-  text-align: center;
+  padding: 0.25em 0.6em;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.72);
   font-size: clamp(1rem, 2.2vw, 1.5rem);
-  line-height: 1.4;
+  line-height: 1.5;
   color: #fff;
-  text-shadow:
-    0 0 6px rgba(0, 0, 0, 0.9),
-    0 2px 2px rgba(0, 0, 0, 0.8);
   pointer-events: none;
+}
+
+/* A window of two lines: a third line pushes the first out of the top. */
+.viewer-captions-text {
+  display: flex;
+  align-items: flex-end;
+  max-height: 2lh;
+  overflow: hidden;
 }
