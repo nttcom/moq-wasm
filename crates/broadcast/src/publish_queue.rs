@@ -251,7 +251,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::unwatched_broadcast;
+    use crate::test_support::{TEST_TIMEOUT, unwatched_broadcast};
 
     const SAMPLE_SLOTS: usize = CAPACITY - CONFIG_HEADROOM;
 
@@ -335,11 +335,11 @@ mod tests {
 
         // Act
         let removal = tokio::spawn(queue.remove_track("audio".to_string()));
-        let first = consumer.event_receiver.recv().await;
-        let Some(Queued::RemoveTrack {
+        let first = tokio::time::timeout(TEST_TIMEOUT, consumer.event_receiver.recv()).await;
+        let Ok(Some(Queued::RemoveTrack {
             track_name,
             done_sender,
-        }) = consumer.event_receiver.recv().await
+        })) = tokio::time::timeout(TEST_TIMEOUT, consumer.event_receiver.recv()).await
         else {
             panic!("expected the removal after the audio configuration");
         };
@@ -348,7 +348,7 @@ mod tests {
         // Assert
         assert!(matches!(
             first,
-            Some(Queued::Event(MediaEvent::AudioConfig(_)))
+            Ok(Some(Queued::Event(MediaEvent::AudioConfig(_))))
         ));
         assert_eq!(track_name, "audio");
         removal.await.unwrap().unwrap();
