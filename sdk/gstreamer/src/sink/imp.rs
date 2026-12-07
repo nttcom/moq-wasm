@@ -5,7 +5,7 @@ use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use bytes::Bytes;
 use gstreamer as gst;
 use gstreamer::{glib, prelude::*, subclass::prelude::*};
-use mediapack::{AudioSample, MediaEvent, Timestamp};
+use mediapack::{AudioConfig, AudioSample, MediaEvent, Timestamp};
 use moqt::{CertificateVerification, ClientConfig, client::Session};
 use tokio::runtime::Runtime;
 
@@ -167,7 +167,7 @@ impl ElementImpl for MoqtSink {
             gst::subclass::ElementMetadata::new(
                 "MoQT sink",
                 "Sink/Network",
-                "Publishes H.264 video and AAC audio into a MoQT relay as LOC and CMAF tracks",
+                "Publishes H.264 video and AAC or Opus audio into a MoQT relay as LOC and CMAF tracks",
                 "NTT Communications",
             )
         });
@@ -180,9 +180,18 @@ impl ElementImpl for MoqtSink {
                 .field("stream-format", "byte-stream")
                 .field("alignment", "au")
                 .build();
-            let audio = gst::Caps::builder("audio/mpeg")
-                .field("mpegversion", 4i32)
-                .field("stream-format", "raw")
+            let audio = gst::Caps::builder_full()
+                .structure(
+                    gst::Structure::builder("audio/mpeg")
+                        .field("mpegversion", 4i32)
+                        .field("stream-format", "raw")
+                        .build(),
+                )
+                .structure(
+                    gst::Structure::builder("audio/x-opus")
+                        .field("channel-mapping-family", 0i32)
+                        .build(),
+                )
                 .build();
             vec![
                 gst::PadTemplate::new(
@@ -405,9 +414,24 @@ impl MoqtSink {
 }
 
 fn audio_caps_config(caps: &gst::CapsRef) -> Result<MediaEvent> {
-    let codec_data = caps
-        .structure(0)
-        .and_then(|structure| structure.get::<gst::Buffer>("codec_data").ok())
+    let structure = caps.structure(0).context("audio caps are empty")?;
+    if structure.name() == "audio/x-opus" {
+        let sample_rate = structure
+            .get::<i32>("rate")
+            .context("Opus caps carry no rate")?;
+        let sample_rate = u32::try_from(sample_rate).context("Opus rate is out of range")?;
+        let channels = structure
+            .get::<i32>("channels")
+            .context("Opus caps carry no channels")?;
+        let channels = u8::try_from(channels).context("Opus channels are out of range")?;
+        return Ok(MediaEvent::AudioConfig(AudioConfig::Opus {
+            sample_rate,
+            channels,
+        }));
+    }
+    let codec_data = structure
+        .get::<gst::Buffer>("codec_data")
+        .ok()
         .context("audio caps carry no codec_data (AudioSpecificConfig)")?;
     let codec_data = codec_data
         .map_readable()
@@ -433,6 +457,14 @@ mod tests {
 
     use super::*;
 
+    fn init_gst() {
+        static REGISTER: Once = Once::new();
+        REGISTER.call_once(|| {
+            gst::init().expect("initialize GStreamer");
+            crate::plugin_register_static().expect("register the moqt plugin");
+        });
+    }
+
     struct TestSink {
         element: gst::Element,
         bus: gst::Bus,
@@ -440,11 +472,7 @@ mod tests {
 
     impl TestSink {
         fn new() -> Self {
-            static REGISTER: Once = Once::new();
-            REGISTER.call_once(|| {
-                gst::init().expect("initialize GStreamer");
-                crate::plugin_register_static().expect("register the moqt plugin");
-            });
+            init_gst();
             let element = gst::ElementFactory::make("moqtsink")
                 .build()
                 .expect("make moqtsink");
@@ -507,6 +535,14 @@ mod tests {
             .build()
     }
 
+    fn opus_caps(family: i32) -> gst::Caps {
+        gst::Caps::builder("audio/x-opus")
+            .field("channel-mapping-family", family)
+            .field("rate", 48_000i32)
+            .field("channels", 2i32)
+            .build()
+    }
+
     fn is_only_error(errors: &[glib::Error], expected: impl glib::error::ErrorDomain) -> bool {
         matches!(errors, [error] if error.matches(expected))
     }
@@ -565,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn the_audio_pad_accepts_only_raw_aac() {
+    fn the_audio_pad_accepts_only_raw_aac_and_family_0_opus() {
         // Arrange
         let sink = TestSink::new();
         let audio = sink.element.request_pad_simple(AUDIO_PAD).unwrap();
@@ -573,6 +609,43 @@ mod tests {
         // Act / Assert
         assert!(audio.query_accept_caps(&aac_caps("raw")));
         assert!(!audio.query_accept_caps(&aac_caps("adts")));
+        assert!(audio.query_accept_caps(&opus_caps(0)));
+        assert!(!audio.query_accept_caps(&opus_caps(1)));
+    }
+
+    #[test]
+    fn audio_caps_config_reads_opus_rate_and_channels() {
+        // Arrange
+        init_gst();
+        let caps = opus_caps(0);
+
+        // Act
+        let event = audio_caps_config(&caps).unwrap();
+
+        // Assert
+        assert_eq!(
+            event,
+            MediaEvent::AudioConfig(AudioConfig::Opus {
+                sample_rate: 48_000,
+                channels: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn opus_caps_without_a_rate_fail() {
+        // Arrange
+        init_gst();
+        let caps = gst::Caps::builder("audio/x-opus")
+            .field("channel-mapping-family", 0i32)
+            .field("channels", 2i32)
+            .build();
+
+        // Act
+        let result = audio_caps_config(&caps);
+
+        // Assert
+        assert!(result.is_err());
     }
 
     #[test]

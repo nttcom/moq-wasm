@@ -1,6 +1,6 @@
 # gst-plugin-moqt
 
-GStreamer sink plugin (`moqtsink`) that publishes H.264 video and AAC audio from a GStreamer pipeline to a MoQT relay as an MSF broadcast (LOC + CMAF tracks via [`crates/broadcast`](../../crates/broadcast/README.md)).
+GStreamer sink plugin (`moqtsink`) that publishes H.264 video and AAC or Opus audio from a GStreamer pipeline to a MoQT relay as an MSF broadcast (LOC + CMAF tracks via [`crates/broadcast`](../../crates/broadcast/README.md)).
 
 ## Requirements
 
@@ -71,7 +71,7 @@ Each pad may be requested at most once:
 | Pad | Required caps | Recommended upstream element |
 | --- | --- | --- |
 | `video` | `video/x-h264, stream-format=byte-stream, alignment=au` | `h264parse config-interval=-1` (in-band SPS/PPS on keyframes) |
-| `audio` | `audio/mpeg, mpegversion=4, stream-format=raw` (with `codec_data`) | `aacparse` (attaches `AudioSpecificConfig` in caps) |
+| `audio` | `audio/mpeg, mpegversion=4, stream-format=raw` (with `codec_data`), or `audio/x-opus, channel-mapping-family=0` | `aacparse` (attaches `AudioSpecificConfig` in caps), or `opusenc` |
 
 ## Properties
 
