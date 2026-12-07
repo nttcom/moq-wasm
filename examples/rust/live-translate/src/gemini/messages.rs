@@ -160,11 +160,12 @@ pub(crate) fn setup_message(
     serde_json::to_string(&message).expect("setup message is always serializable")
 }
 
-fn transcript(transcription: Transcription) -> Transcript {
-    Transcript {
+/// Gemini keeps sending transcriptions without text while nobody speaks.
+fn transcript(transcription: Transcription) -> Option<Transcript> {
+    (!transcription.text.is_empty() || transcription.finished).then_some(Transcript {
         text: transcription.text,
         finished: transcription.finished,
-    }
+    })
 }
 
 pub(crate) fn audio_message(samples: &[i16]) -> String {
@@ -201,11 +202,11 @@ pub(crate) fn parse_server_message(text: &str) -> Result<Vec<ServerEvent>> {
         ),
         None => (Vec::new(), None, None),
     };
-    if let Some(transcription) = input_transcription {
-        events.push(ServerEvent::InputTranscript(transcript(transcription)));
+    if let Some(transcript) = input_transcription.and_then(transcript) {
+        events.push(ServerEvent::InputTranscript(transcript));
     }
-    if let Some(transcription) = output_transcription {
-        events.push(ServerEvent::OutputTranscript(transcript(transcription)));
+    if let Some(transcript) = output_transcription.and_then(transcript) {
+        events.push(ServerEvent::OutputTranscript(transcript));
     }
     for inline_data in parts.into_iter().filter_map(|part| part.inline_data) {
         let bytes = STANDARD
@@ -327,6 +328,28 @@ mod tests {
                     finished: false
                 }),
             ]
+        );
+    }
+
+    #[test]
+    fn a_transcript_without_text_becomes_no_event_unless_it_ends_an_utterance() {
+        // Arrange
+        let silence =
+            r#"{"serverContent":{"inputTranscription":{},"outputTranscription":{"text":""}}}"#;
+        let end = r#"{"serverContent":{"inputTranscription":{"finished":true}}}"#;
+
+        // Act
+        let silence = parse_server_message(silence).expect("parsed");
+        let end = parse_server_message(end).expect("parsed");
+
+        // Assert
+        assert_eq!(silence, vec![]);
+        assert_eq!(
+            end,
+            vec![ServerEvent::InputTranscript(Transcript {
+                text: String::new(),
+                finished: true
+            })]
         );
     }
 
