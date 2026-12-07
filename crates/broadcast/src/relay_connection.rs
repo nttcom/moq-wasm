@@ -1668,6 +1668,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transport_stats_count_what_the_session_sent() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("transport-stats");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.newest_catalog().await;
+
+        // Act
+        let stats = broadcast.transport_stats();
+
+        // Assert
+        assert!(stats.sent_bytes > 0, "{stats:?}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_catalog_is_resent_at_every_second_tick() {
+        // Arrange: the catalog is sent once, after the refresh started
+        let mut relay = FakeRelay::spawn("refresh-idle-catalog");
+        let _broadcast = connected_broadcast(&relay).await;
+        assert_eq!(relay.received_catalogs().await.len(), 1);
+
+        // Act: four 15 s ticks pass
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        let resent = relay.received_catalogs().await;
+
+        // Assert: the second and fourth ticks resend; the first and third follow a send
+        assert_eq!(resent.len(), 2);
+    }
+
+    #[tokio::test]
     async fn removing_the_default_audio_ends_it_without_a_placeholder_while_video_stays() {
         // Arrange
         let mut relay = FakeRelay::spawn("remove-default-audio");
@@ -2055,6 +2086,24 @@ mod tests {
                 failure: moqt::RequestFailure::InvalidNamespace,
                 ..
             })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_announce_names_the_request_failure_as_its_source() {
+        // Arrange
+        let relay = FakeRelay::spawn("slash-namespace-source");
+        let broadcast = relay.broadcast(&["live", "a/b"]).await;
+
+        // Act
+        let error = broadcast.announce().await.unwrap_err();
+
+        // Assert
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<moqt::RequestFailure>());
+        assert!(matches!(
+            source,
+            Some(moqt::RequestFailure::InvalidNamespace)
         ));
     }
 }

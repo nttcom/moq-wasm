@@ -694,6 +694,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removing_the_video_ends_the_source_s_video_track() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("media-source-remove-video");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+
+        // Act
+        let removed = source.remove_track(TrackKind::Video).await;
+
+        // Assert
+        assert!(removed.is_ok(), "{removed:?}");
+        relay.wait_for_publish_done("live", &["video"]).await;
+    }
+
+    #[tokio::test]
     async fn aac_accepts_mp4a_40_with_a_valid_audio_specific_config() {
         // Arrange
         let mut source = source("aac-accepts-mp4a-40-with-a-valid-audio-s").await;
@@ -883,6 +899,42 @@ mod tests {
             assert!(matches!(ended, Ok(Ok(()))), "{version:?}: {ended:?}");
             relay.wait_for_publish_done("live", &["audio"]).await;
         }
+    }
+
+    #[tokio::test]
+    async fn closing_sends_the_media_a_source_made_before_another_queued() {
+        // Arrange: the relay holds its PUBLISH_NAMESPACE answer while the first of two sources
+        // queues audio
+        let (answer_namespace, namespace_gate) = oneshot::channel();
+        let mut relay = FakeRelay::spawn_gated("close-earlier-source", Some(namespace_gate), None);
+        let broadcast = relay.broadcast(&["live"]).await;
+        let mut camera = source_on(broadcast.clone(), false);
+        camera.configure_audio("opus", 48_000, 1, None).unwrap();
+        for index in 0..3u8 {
+            camera
+                .push_audio(Bytes::from(vec![index]), u64::from(index) * 20_000, None)
+                .unwrap();
+        }
+        let _screen = MediaSource::new(
+            broadcast.clone(),
+            MediaSourceConfig {
+                video: "screen".to_string(),
+                audio: None,
+                ..config(false)
+            },
+        );
+        relay.wait_for_request("PUBLISH_NAMESPACE live").await;
+
+        // Act
+        let closing = tokio::spawn(broadcast.close());
+        let _ = answer_namespace.send(());
+        let closed = tokio::time::timeout(TEST_TIMEOUT, closing).await;
+        let audio = relay.track_objects("audio", 3).await;
+
+        // Assert
+        assert!(matches!(closed, Ok(Ok(Ok(())))), "{closed:?}");
+        let payloads: Vec<&[u8]> = audio.iter().map(|object| object.payload.as_ref()).collect();
+        assert_eq!(payloads, [[0], [1], [2]]);
     }
 
     #[tokio::test]
