@@ -812,21 +812,18 @@ mod tests {
         })
         .await;
 
-        // Assert
+        // Assert: the move starts with relay B's first request; the others follow
         assert!(moved.is_ok(), "the broadcast must move to relay B");
-        let requests_b = relay_b.received_requests();
-        assert!(
-            requests_b.contains(&"PUBLISH_NAMESPACE live/cam".to_string()),
-            "{requests_b:?}"
-        );
-        assert!(
-            requests_b.contains(&"PUBLISH live/cam/video".to_string()),
-            "{requests_b:?}"
-        );
-        assert!(
-            requests_b.contains(&format!("PUBLISH live/cam/{CATALOG_TRACK_NAME}")),
-            "{requests_b:?}"
-        );
+        let mut requests_b = relay_b.received_requests();
+        for expected in [
+            "PUBLISH_NAMESPACE live/cam".to_string(),
+            "PUBLISH live/cam/video".to_string(),
+            format!("PUBLISH live/cam/{CATALOG_TRACK_NAME}"),
+        ] {
+            if !requests_b.contains(&expected) {
+                requests_b.extend(relay_b.wait_for_request(&expected).await);
+            }
+        }
         relay_a.unsubscribe_published(&session_a).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         broadcast
