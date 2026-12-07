@@ -402,3 +402,49 @@ test('live audio plays through the given context, which pausing and closing leav
   expect(context.bufferSampleRates).toEqual([SAMPLE_RATE])
   expect(context.lifecycleCalls).toEqual([])
 })
+
+test('with independent sync, each frame is shown as it arrives however late its sound is', () => {
+  // Arrange: the picture arrives sooner than the sound, as from a game
+  const { playout, shownDelaysMs } = recordingPlayout()
+  playout.setAudioVideoSync('independent')
+
+  // Act
+  streamLive(playout, SETTLE_MS, LIVE_VIDEO_DELAY_MS)
+  environment.advanceTo(environment.nowMs + 1)
+
+  // Assert
+  expect(shownDelaysMs).toHaveLength(SETTLE_MS / VIDEO_FRAME_MS)
+  expect(Math.max(...shownDelaysMs)).toBeCloseTo(LIVE_VIDEO_DELAY_MS)
+  expect(playout.audioConcealedMs()).toBe(0)
+})
+
+test('with independent sync, video arriving later than the audio leaves the buffer target alone', () => {
+  // Arrange
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setAudioVideoSync('independent')
+
+  // Act
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+
+  // Assert
+  expect(playout.targetBufferMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
+})
+
+test('with independent sync, a clock moved later by stalled audio leaves the frame waiting to be shown', () => {
+  // Arrange: the sound stalls for a second, and a frame is queued for the next tick
+  const { playout, shownDelaysMs } = recordingPlayout()
+  playout.setAudioVideoSync('independent')
+  streamLive(playout, SETTLE_MS, LIVE_VIDEO_DELAY_MS)
+  const nextAudioCaptureMicros = (environment.nowMs - AUDIO_DELAY_MS + AUDIO_CHUNK_MS) * MICROS_PER_MILLI
+  environment.advanceTo(environment.nowMs + 1_000)
+  playout.presentVideo(fakeVideoFrame((environment.nowMs - LIVE_VIDEO_DELAY_MS) * MICROS_PER_MILLI), environment.nowMs)
+  const shownBefore = shownDelaysMs.length
+
+  // Act
+  playout.playAudio(fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000), nextAudioCaptureMicros)
+  environment.advanceTo(environment.nowMs + 1)
+
+  // Assert
+  expect(shownDelaysMs).toHaveLength(shownBefore + 1)
+  expect(shownDelaysMs.at(-1)).toBeCloseTo(LIVE_VIDEO_DELAY_MS)
+})

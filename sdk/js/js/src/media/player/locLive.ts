@@ -3,7 +3,7 @@ import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { createBitrateLogger } from '../internal/bitrate'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../internal/jitterBufferTypes'
 import type { BufferPolicy } from './jitterBuffer'
-import { LivePlayout } from './livePlayout'
+import { type AudioVideoSync, LivePlayout } from './livePlayout'
 import { type LivePictureKind, type LivePictureSink, createLivePictureSink } from './livePictureSink'
 import type { MediaKind } from './trackContext'
 import type { MediaCatalogTrack } from '../catalog'
@@ -63,6 +63,7 @@ export class LocLive {
   private readonly audioWorker = new Worker(new URL('../internal/decoders/audioDecoder.ts', import.meta.url), {
     type: 'module'
   })
+  private audioVideoSync: AudioVideoSync = 'synced'
   private readonly decodedFrameIds = new Map<number, DecodedFrameIds>()
   private readonly cachedFrameKeys = new Set<string>()
   private readonly arrivalsMs: Record<MediaKind, number[]> = { video: [], audio: [] }
@@ -171,6 +172,12 @@ export class LocLive {
     this.applyDecoderConfig()
   }
 
+  setAudioVideoSync(audioVideoSync: AudioVideoSync): void {
+    this.audioVideoSync = audioVideoSync
+    this.playout.setAudioVideoSync(audioVideoSync)
+    this.applyDecoderConfig()
+  }
+
   reset(): void {
     this.shownCaptureMicros = undefined
     this.picture.detach()
@@ -223,7 +230,10 @@ export class LocLive {
   }
 
   private applyDecoderConfig(): void {
-    const holdMs = Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
+    const holdMs =
+      this.audioVideoSync === 'independent'
+        ? 0
+        : Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
     this.videoWorker.postMessage({ type: 'config', holdMs, releaseMarginMs: PRESENTATION_MARGIN_MS })
   }
 }

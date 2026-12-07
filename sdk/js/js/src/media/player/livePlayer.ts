@@ -89,6 +89,8 @@ export type LivePlayerOptions = {
   audioContext?: AudioContext
   /// Tolerance before ABR steps down on lag (`'low'` default; use `'high'` for screen shares). See `setLatencyTolerance`.
   latencyTolerance?: LatencyTolerance
+  /// How live LOC video is timed against the audio (`'synced'` default; `'independent'` shows each frame as soon as it is decoded, for games and remote control). See `setAudioVideoSync`.
+  audioVideoSync?: AudioVideoSync
 }
 
 /// What a `PlayerStatus` reports, as a `key` and the values its text is made of,
@@ -283,6 +285,9 @@ export class LivePlayer {
       () => this.context.session,
       options.audioContext
     )
+    if (options.audioVideoSync !== undefined) {
+      this.locLive.setAudioVideoSync(options.audioVideoSync)
+    }
     this.unregisterStats = registerPlayerStats(() => this.statsSample())
     this.reviewClock.usePageContext(options.audioContext)
     this.locReview = new LocReview(
@@ -743,9 +748,13 @@ export class LivePlayer {
     this.locLive.playout.setLateSamples(lateSamples)
   }
 
-  /// For live LOC playback; `'synced'` by default.
+  /// For live LOC playback; `'synced'` by default. With `'independent'`,
+  /// `setBufferPolicy`, `setCatchUp` and `setLateSamples` apply to the audio
+  /// only, `LiveStats.syncOffsetMs` reports how far the sound trails, and the
+  /// picture does not follow a `PlaybackGroup`'s clock. Switching to or from it
+  /// restarts the live clock.
   setAudioVideoSync(audioVideoSync: AudioVideoSync): void {
-    this.locLive.playout.setAudioVideoSync(audioVideoSync)
+    this.locLive.setAudioVideoSync(audioVideoSync)
   }
 
   /// Skips from the position on screen: the review playhead, the live frame
