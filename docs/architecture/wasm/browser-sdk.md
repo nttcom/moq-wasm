@@ -131,6 +131,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 | 優先度 | 固定 Subscriber Priority: catalog `0`, text `16`, audio `32`, video `128`。映像間は `setVideoPriority(0..255)` で動的変更（`SUBSCRIBE_UPDATE`） | 下り輻輳時に小 track やピン留め映像がブロックされるのを防ぐ |
 | `DELIVERY TIMEOUT` | `deliveryTimeoutMs`（既定 `2000`, `null` 無効、範囲外 `RangeError`）。映像・音声・media timeline・`addAudioTrack` に適用（catalog/字幕/`addTextTrack` 除外）。`LivePlayer.setDeliveryTimeout` で再生中に変えると選択中の映像・音声を購読し直す（media timeline と追加済みの `addAudioTrack` は元の値のまま） | 遅れた Group を relay でリセットさせ送信バッファ詰まりを防ぐ |
 | `Group Order` | `groupOrder`: `'ascending'`（既定） / `'descending'`（`SUBSCRIBE` 後の変更不可） | 遅延増大よりフレーム飛びを許容するライブ視聴 |
+| 映像と音声の同期 | `audioVideoSync` option / `setAudioVideoSync`: `'synced'`（既定、音声 clock に合わせて表示）、`'video-ahead'`（音声出力に渡す時刻に表示）、`'independent'`（decode され次第表示し、clock・jitter buffer・decoder worker の hold を通さない。clock と `BufferPolicy`・`catchUp`・`lateSamples` は音声だけに効き、音の遅れは `syncOffsetMs` で見る。`PlaybackGroup` の clock には乗らない）。`'independent'` への出入りで live clock と到着履歴を作り直す | ゲーム・遠隔操作で、音声の遅着と出力遅延を映像の遅延に載せない |
 
 ### keyframe の間隔と NEW_GROUP_REQUEST
 - **配信側**: 既定 keyframe 間隔 30 s（`encoding.keyframeIntervalSeconds`、timestamp 基準で全 rendition 同期）。`onKeyframeRequest` で `DYNAMIC_GROUPS` (§12.6) を付け、`NEW_GROUP_REQUEST` (§10.2.13) で `forceKeyframe` を発行。`OriginalPublisher` は現 group が 2 s または 60 object に達するまで要求を保留し最短長を保証する。

@@ -67,7 +67,7 @@ export type AudioPublishStats = EncodedRateStats & {
 };
 
 // @public (undocumented)
-export type AudioVideoSync = 'synced' | 'video-ahead';
+export type AudioVideoSync = 'synced' | 'video-ahead' | 'independent';
 
 // @public (undocumented)
 export function botNamespace(room: string[], botType: string): string[];
@@ -268,6 +268,7 @@ export type LivePlayerOptions = {
     source?: LiveSource;
     audioContext?: AudioContext;
     latencyTolerance?: LatencyTolerance;
+    audioVideoSync?: AudioVideoSync;
 };
 
 // @public (undocumented)

@@ -12,8 +12,10 @@ export type LateSamples = 'move-clock' | 'drop'
 /// When a frame is presented: `synced` as the sound captured with it is
 /// heard, `video-ahead` as that sound is handed to the audio output, which is
 /// the output's latency and 20 ms sooner. The sound follows the picture by
-/// that much.
-export type AudioVideoSync = 'synced' | 'video-ahead'
+/// that much. `independent` as soon as it is decoded, on no clock: the sound
+/// keeps its own buffer and follows the picture by its later arrival, that
+/// buffer and the output latency.
+export type AudioVideoSync = 'synced' | 'video-ahead' | 'independent'
 const WARMUP_MS = 400
 const CATCH_UP_COMPRESSION_RATE = 1.1
 const CATCH_UP_EXCESS_MS = 20
@@ -61,7 +63,7 @@ export class LivePlayout {
       return
     }
     const captureMicros = frame.timestamp
-    if (!captureMicros) {
+    if (!captureMicros || this.audioVideoSync === 'independent') {
       this.video.present(frame, performance.now())
       return
     }
@@ -150,7 +152,14 @@ export class LivePlayout {
   }
 
   setAudioVideoSync(audioVideoSync: AudioVideoSync): void {
+    const restart = (audioVideoSync === 'independent') !== (this.audioVideoSync === 'independent')
     this.audioVideoSync = audioVideoSync
+    if (restart) {
+      this.clock.reset()
+      this.jitterBuffer.reset()
+      this.newestAudioCaptureMicros = undefined
+      this.newestVideoCaptureMicros = undefined
+    }
   }
 
   dueAt(captureMicros: number): number | undefined {
@@ -353,7 +362,9 @@ export class LivePlayout {
 
   private shiftClock(deltaMs: number, fromCaptureMicros: number): void {
     this.clock.shift(deltaMs)
-    this.video.shift(deltaMs, fromCaptureMicros)
+    if (this.audioVideoSync !== 'independent') {
+      this.video.shift(deltaMs, fromCaptureMicros)
+    }
   }
 
   private hold(sample: Held): void {
