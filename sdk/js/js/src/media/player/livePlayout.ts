@@ -31,6 +31,7 @@ export class LivePlayout {
   private readonly video: VideoPlayout
   private warmup: { timer: ReturnType<typeof setTimeout>; held: Held[] } | undefined
   private newestAudioCaptureMicros: number | undefined
+  private newestVideoCaptureMicros: number | undefined
   private audioChunkMs = 0
   private paused = false
   private catchUp: CatchUp = 'skip'
@@ -72,11 +73,12 @@ export class LivePlayout {
     const nowMs = performance.now()
     const leadMs = this.updateVideoLead()
     const master = !this.audioActive()
+    const advancedMs = this.advanceVideo(captureMicros)
     if (master) {
-      const excessMs = (this.excessMs() ?? 0) - leadMs
-      if (excessMs > MAX_CATCH_UP_MS) {
-        this.shiftClock(-excessMs, captureMicros)
-        this.videoShedMs += excessMs
+      const shedMs = this.videoCatchUpMs((this.excessMs() ?? 0) - leadMs, advancedMs)
+      if (shedMs > 0) {
+        this.shiftClock(-shedMs, captureMicros)
+        this.videoShedMs += shedMs
       }
     }
     if (this.lateSamples === 'drop' && this.isLate(captureMicros, nowMs, leadMs)) {
@@ -214,6 +216,7 @@ export class LivePlayout {
     this.clock.reset()
     this.jitterBuffer.reset()
     this.newestAudioCaptureMicros = undefined
+    this.newestVideoCaptureMicros = undefined
   }
 
   close(): void {
@@ -273,6 +276,26 @@ export class LivePlayout {
     this.audio.play(audioData, captureMicros, (nowMs) => this.playoutTime(captureMicros, nowMs, true))
     audioData.close()
     return true
+  }
+
+  /// Returns how far the capture time moved past the newest earlier frame.
+  private advanceVideo(captureMicros: number): number {
+    const previous = this.newestVideoCaptureMicros
+    this.newestVideoCaptureMicros = Math.max(previous ?? captureMicros, captureMicros)
+    return previous === undefined ? 0 : Math.max(0, captureMicros - previous) / MICROS_PER_MILLI
+  }
+
+  /// How much of `excessMs` a picture without sound sheds: all of it when
+  /// skipping or past `MAX_CATCH_UP_MS`, and when speeding up what playing
+  /// the frame's `advancedMs` at the catch-up rate saves.
+  private videoCatchUpMs(excessMs: number, advancedMs: number): number {
+    if (excessMs > MAX_CATCH_UP_MS || (this.catchUp === 'skip' && excessMs > CATCH_UP_EXCESS_MS)) {
+      return excessMs
+    }
+    if (this.catchUp === 'speed-up' && excessMs > CATCH_UP_EXCESS_MS) {
+      return Math.min(excessMs, advancedMs * (1 - 1 / CATCH_UP_COMPRESSION_RATE))
+    }
+    return 0
   }
 
   private isLate(captureMicros: number, nowMs: number, leadMs: number): boolean {
