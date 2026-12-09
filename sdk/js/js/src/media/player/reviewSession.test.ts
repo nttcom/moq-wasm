@@ -6,7 +6,8 @@ import {
   ReviewSession,
   type ReviewWindow,
   type ReviewWindowResult,
-  reviewWindowBytes
+  reviewWindowBytes,
+  steppedFrameMicros
 } from './reviewSession'
 import { StreamResetError } from '../../core/session'
 import { FakeSession, receivedObject } from './testing/fakeSession'
@@ -318,4 +319,56 @@ test('a live review without video of a group it finds no sound of forgets that g
   // Assert
   await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
+})
+
+test("a frame step at a group's end lands on the nearest frame of the group beside it", async () => {
+  // Arrange: every group holds one frame, so each step leaves its group
+  const session = new FakeSession(undefined, [], vodObjects())
+  const tracks = vodTracks(20_000)
+  const { host } = recordingHost(tracks, true)
+  const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore())
+  const shownMicros = groupStartMicros(FIRST_GROUP, 105)
+
+  // Act
+  const forward = await review.steppedFrame(shownMicros, 1)
+  const back = await review.steppedFrame(shownMicros, -1)
+
+  // Assert
+  expect(forward).toBe(groupStartMicros(FIRST_GROUP, 106))
+  expect(back).toBe(groupStartMicros(FIRST_GROUP, 104))
+})
+
+test('a frame step past the first or the last group finds no frame', async () => {
+  // Arrange
+  const session = new FakeSession(undefined, [], vodObjects())
+  const tracks = vodTracks(20_000)
+  const { host } = recordingHost(tracks, true)
+  const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore())
+
+  // Act
+  const beforeFirst = await review.steppedFrame(groupStartMicros(FIRST_GROUP, FIRST_GROUP), -1)
+  const afterLast = await review.steppedFrame(groupStartMicros(FIRST_GROUP, LAST_GROUP), 1)
+
+  // Assert
+  expect(beforeFirst).toBeUndefined()
+  expect(afterLast).toBeUndefined()
+})
+
+// 24 fps frames stamped on arrival: the spacing is uneven.
+const TIMES = [1_000_000, 1_041_000, 1_090_000, 1_125_000]
+
+test('a step forward lands on the frame after the one shown', () => {
+  // Act / Assert
+  expect(steppedFrameMicros(TIMES, 1_041_000, 1)).toBe(1_090_000)
+})
+
+test('a step back lands on the frame before the one shown', () => {
+  // Act / Assert
+  expect(steppedFrameMicros(TIMES, 1_090_000, -1)).toBe(1_041_000)
+})
+
+test('a step past either end of the group finds no frame', () => {
+  // Act / Assert
+  expect(steppedFrameMicros(TIMES, 1_125_000, 1)).toBeUndefined()
+  expect(steppedFrameMicros(TIMES, 1_000_000, -1)).toBeUndefined()
 })

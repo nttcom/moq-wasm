@@ -58,6 +58,7 @@ class LivePlayer {
   setPackaging(packaging: Packaging): Promise<void>
   seek(captureMicros: number): void
   skip(seconds: number): void
+  stepFrame(direction: 1 | -1): void
   goLive(): void
   setPaused(paused: boolean): void
   setVolume(volume: number, timeConstantSeconds?: number): void

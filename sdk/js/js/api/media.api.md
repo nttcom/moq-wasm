@@ -245,6 +245,8 @@ export class LivePlayer {
     // (undocumented)
     stats(): LivePlayerStats;
     // (undocumented)
+    stepFrame(direction: 1 | -1): void;
+    // (undocumented)
     stop(): Promise<void>;
 }
 

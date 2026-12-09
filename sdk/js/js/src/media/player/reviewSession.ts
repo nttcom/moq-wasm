@@ -37,6 +37,11 @@ export function reviewWindowBytes(result: ReviewWindowResult): number {
   return [...result.frames, ...result.audio].reduce((bytes, frame) => bytes + frame.data.byteLength, 0)
 }
 
+/// `times` must be in ascending order.
+export function steppedFrameMicros(times: number[], shownMicros: number, direction: 1 | -1): number | undefined {
+  return direction > 0 ? times.find((time) => time > shownMicros) : times.findLast((time) => time < shownMicros)
+}
+
 export type ReviewFetchWindow = { video?: bigint; audio?: bigint }
 
 export type ReviewHost = {
@@ -98,6 +103,35 @@ export class ReviewSession {
 
   end(): void {
     this.ended = true
+  }
+
+  /// The capture time one frame step from `shownMicros`, crossing into the neighboring group at
+  /// a group's end. `undefined` when no closed group lies on that side.
+  async steppedFrame(shownMicros: number, direction: 1 | -1): Promise<number | undefined> {
+    const { groups } = this.timeline
+    const here = groups.resolveSeekTarget(shownMicros)
+    if (!here) {
+      return undefined
+    }
+    const target = steppedFrameMicros(await this.frameTimes(here.groupId), shownMicros, direction)
+    if (target !== undefined) {
+      return target
+    }
+    const besideMicros = direction > 0 ? groups.startAfter(here.groupId) : here.captureMicros - 1
+    const beside = besideMicros === undefined ? undefined : groups.resolveSeekTarget(besideMicros)
+    if (!beside || beside.groupId === here.groupId) {
+      return undefined
+    }
+    return steppedFrameMicros(await this.frameTimes(beside.groupId), shownMicros, direction)
+  }
+
+  /// The capture times of a closed group's video frames, in order.
+  private async frameTimes(groupId: bigint): Promise<number[]> {
+    const window = await this.groupWindow(groupId)
+    if (!isReviewWindow(window)) {
+      return []
+    }
+    return window.frames.flatMap(({ captureMicros }) => (captureMicros === undefined ? [] : [captureMicros]))
   }
 
   private async run(target: GroupMark): Promise<void> {
