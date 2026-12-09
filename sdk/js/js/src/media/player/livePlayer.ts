@@ -202,6 +202,7 @@ export class LivePlayer {
   private watchGeneration = 0
   private trackChanges: Promise<void> = Promise.resolve()
   private paused = false
+  private steppingFrame = false
   private ended = false
   private volume = 1
   private playbackRate = 1
@@ -768,6 +769,46 @@ export class LivePlayer {
     const from = this.positionMicros()
     if (from !== undefined) {
       this.seekAlone(from + seconds * MICROS_PER_SECOND)
+    }
+  }
+
+  /// Steps a LOC review one video frame forward or back from the frame on screen, crossing into
+  /// the neighboring group at a group's end. Frames are found by capture time, not frame rate.
+  /// Does nothing past the newest closed group, before the oldest group, or while an earlier step
+  /// is still looking up its frame.
+  stepFrame(direction: 1 | -1): void {
+    void this.stepFrameAlone(direction)
+  }
+
+  private async stepFrameAlone(direction: 1 | -1): Promise<void> {
+    if (this.group || this.packaging === 'cmaf' || this.steppingFrame || (this.review && !this.review.inRange)) {
+      return
+    }
+    // A paused live player has no review yet: the step starts from the live frame on screen.
+    const shownMicros = this.review?.shownMicros ?? this.review?.anchorMicros ?? this.positionMicros()
+    const here = shownMicros === undefined ? undefined : this.timeline.groups.resolveSeekTarget(shownMicros)
+    if (shownMicros === undefined || !here) {
+      return
+    }
+    if (!this.review) {
+      // The open group at the live edge cannot be fetched, so its frames cannot be stepped through.
+      if (direction > 0) {
+        return
+      }
+      this.seekAlone(here.captureMicros)
+    }
+    const review = this.review
+    if (!review) {
+      return
+    }
+    this.steppingFrame = true
+    try {
+      const target = await review.steppedFrame(shownMicros, direction)
+      if (target !== undefined && this.review === review) {
+        this.seekAlone(target)
+      }
+    } finally {
+      this.steppingFrame = false
     }
   }
 
