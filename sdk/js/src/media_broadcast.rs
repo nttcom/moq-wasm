@@ -9,9 +9,8 @@ use js_sys::{Function, Promise};
 use mediapack::AudioLevel;
 use moqt::client;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::future_to_promise;
 
-use crate::{anyhow_error, js_error, log_sink::SessionScope, session::retention};
+use crate::{js_error, log_sink::SessionScope, session::retention};
 use demand_task::DemandTask;
 use keyframe_request_task::KeyframeRequestTask;
 
@@ -78,13 +77,8 @@ impl MediaBroadcast {
     #[wasm_bindgen(js_name = offerChat)]
     pub fn offer_chat(&self) -> Promise {
         let broadcast = self.broadcast.clone();
-        future_to_promise(self.scope.scoped(async move {
-            broadcast
-                .offer_chat()
-                .await
-                .map(|()| JsValue::UNDEFINED)
-                .map_err(anyhow_error)
-        }))
+        self.scope
+            .promise(async move { broadcast.offer_chat().await })
     }
 
     /// Lists `name` in the catalog as a JSON event timeline
@@ -107,7 +101,7 @@ impl MediaBroadcast {
         track.role = Some(msf::TrackRole::Other(name));
         track.event_type = Some(event_type);
         track.mime_type = Some("application/json".to_string());
-        future_to_promise(self.scope.scoped(async move {
+        self.scope.promise(async move {
             broadcast
                 .offer_event_timeline(
                     track,
@@ -115,9 +109,7 @@ impl MediaBroadcast {
                     retention(retention_ms),
                 )
                 .await
-                .map(|()| JsValue::UNDEFINED)
-                .map_err(anyhow_error)
-        }))
+        })
     }
 
     /// Only a source on the tracks `video` and `audio` brings the chat. Every
@@ -207,12 +199,7 @@ impl MediaSource {
         // Not an async method: wasm-bindgen would hold the borrow of `self`
         // until it resolved, failing every push of the other kind meanwhile.
         let removal = self.source.remove_track(kind);
-        Ok(future_to_promise(self.scope.scoped(async move {
-            removal
-                .await
-                .map(|()| JsValue::UNDEFINED)
-                .map_err(anyhow_error)
-        })))
+        Ok(self.scope.promise(removal))
     }
 
     /// Adds a rendition of the video in the track `<video track>_<name>`, in the
