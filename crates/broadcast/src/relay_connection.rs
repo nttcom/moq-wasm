@@ -194,14 +194,6 @@ struct RelayEvents {
     ledger: StreamLedger,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl EventHandler for RelayEvents {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        RelayEvents::handle(self, event).await
-    }
-}
-
 impl ConnectedRelay {
     /// Adds its handler to `client`, after the handlers added before, and
     /// writes into `client`'s `OriginalPublisher`. Natively, call inside a
@@ -419,63 +411,6 @@ impl ConnectedRelay {
             .await
     }
 
-    /// Returns `handler` for another namespace, for a track the broadcast has
-    /// not published and for one that ends before `accept_subscribe` serves
-    /// it.
-    async fn serve_subscribe(
-        origin: &OriginalPublisher,
-        state: &Mutex<NamespaceState>,
-        handler: SubscribeHandler,
-    ) -> Option<SubscribeHandler> {
-        let namespace = handler.track_namespace.clone();
-        let track_name = handler.track_name.clone();
-        let (subscribable, published, retention) = {
-            let state = state.lock().await;
-            if namespace != state.namespace_path {
-                return Some(handler);
-            }
-            (
-                state.subscribable(&track_name),
-                state.published_tracks.contains(&track_name),
-                state.retention(&track_name),
-            )
-        };
-        if !(subscribable || published) {
-            return Some(handler);
-        }
-        if !subscribable {
-            if let Err(err) = handler
-                .error(
-                    RequestErrorCode::TrackDoesNotExist,
-                    format!("{track_name} is not in the catalog any more"),
-                )
-                .await
-            {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
-            }
-            return None;
-        }
-        if let Err(error) = ensure_origin_track(origin, &namespace, &track_name, retention).await {
-            if let Err(err) = handler
-                .error(RequestErrorCode::InternalError, error.to_string())
-                .await
-            {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
-            }
-            return None;
-        }
-        match origin.accept_subscribe(handler).await {
-            Ok(None) => {}
-            Ok(Some(handler)) => return Some(handler),
-            Err(err) => {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to accept SUBSCRIBE");
-                return None;
-            }
-        }
-        state.lock().await.subscribed_sender().send_replace(true);
-        None
-    }
-
     /// Registers the tracks before the announce, after which the relay may
     /// forward a SUBSCRIBE for them at once.
     pub(crate) async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
@@ -573,17 +508,18 @@ impl ConnectedRelay {
     }
 }
 
-impl RelayEvents {
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl EventHandler for RelayEvents {
     async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
         // Answered here instead of by `origin.handle`: a SUBSCRIBE is checked
         // against the catalog and raises the subscribed signal, and an
         // UNSUBSCRIBE finishes the track in the stream ledger.
         match event {
-            SessionEvent::Subscribe(handler) => {
-                ConnectedRelay::serve_subscribe(&self.origin, &self.state, handler)
-                    .await
-                    .map(SessionEvent::Subscribe)
-            }
+            SessionEvent::Subscribe(handler) => self
+                .serve_subscribe(handler)
+                .await
+                .map(SessionEvent::Subscribe),
             SessionEvent::Unsubscribe(handler) => {
                 let request_id = handler.subscribe_id();
                 let Some((namespace, track_name)) = self.origin.release(&handler).await else {
@@ -599,6 +535,67 @@ impl RelayEvents {
             }
             event => self.origin.handle(event).await,
         }
+    }
+}
+
+impl RelayEvents {
+    /// Returns `handler` for another namespace, for a track the broadcast has
+    /// not published and for one that ends before `accept_subscribe` serves
+    /// it.
+    async fn serve_subscribe(&self, handler: SubscribeHandler) -> Option<SubscribeHandler> {
+        let namespace = handler.track_namespace.clone();
+        let track_name = handler.track_name.clone();
+        let (subscribable, published, retention) = {
+            let state = self.state.lock().await;
+            if namespace != state.namespace_path {
+                return Some(handler);
+            }
+            (
+                state.subscribable(&track_name),
+                state.published_tracks.contains(&track_name),
+                state.retention(&track_name),
+            )
+        };
+        if !(subscribable || published) {
+            return Some(handler);
+        }
+        if !subscribable {
+            if let Err(err) = handler
+                .error(
+                    RequestErrorCode::TrackDoesNotExist,
+                    format!("{track_name} is not in the catalog any more"),
+                )
+                .await
+            {
+                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
+            }
+            return None;
+        }
+        if let Err(error) =
+            ensure_origin_track(&self.origin, &namespace, &track_name, retention).await
+        {
+            if let Err(err) = handler
+                .error(RequestErrorCode::InternalError, error.to_string())
+                .await
+            {
+                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
+            }
+            return None;
+        }
+        match self.origin.accept_subscribe(handler).await {
+            Ok(None) => {}
+            Ok(Some(handler)) => return Some(handler),
+            Err(err) => {
+                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to accept SUBSCRIBE");
+                return None;
+            }
+        }
+        self.state
+            .lock()
+            .await
+            .subscribed_sender()
+            .send_replace(true);
+        None
     }
 }
 
