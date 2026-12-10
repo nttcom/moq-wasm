@@ -32,7 +32,7 @@ function App() {
     return <PublisherApp location={location} camId={camId} relayUrl={relay ?? DEFAULT_RELAY} />
   }
 
-  // A link that names the relay opens connected: its reader came to watch, not to choose a relay.
+  // The reader of a link that names the relay came to watch, not to choose a relay.
   return <MonitoringRoom location={location} relayUrl={relay ?? DEFAULT_RELAY} autoConnect={relay !== undefined} />
 }
 
