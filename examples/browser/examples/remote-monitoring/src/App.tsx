@@ -20,7 +20,7 @@ function readParams() {
   return {
     mode: p.get('mode') ?? 'monitor',
     location: nameParam(p, 'location') ?? randomName(),
-    relay: urlFromQuery(window.location.search, ['relay']) ?? DEFAULT_RELAY,
+    relay: urlFromQuery(window.location.search, ['relay']),
     camId: nameParam(p, 'cam') ?? ''
   }
 }
@@ -29,10 +29,11 @@ function App() {
   const { mode, location, relay, camId } = readParams()
 
   if (mode === 'publisher') {
-    return <PublisherApp location={location} camId={camId} relayUrl={relay} />
+    return <PublisherApp location={location} camId={camId} relayUrl={relay ?? DEFAULT_RELAY} />
   }
 
-  return <MonitoringRoom location={location} relayUrl={relay} />
+  // The reader of a link that names the relay came to watch, not to choose a relay.
+  return <MonitoringRoom location={location} relayUrl={relay ?? DEFAULT_RELAY} autoConnect={relay !== undefined} />
 }
 
 export default App
