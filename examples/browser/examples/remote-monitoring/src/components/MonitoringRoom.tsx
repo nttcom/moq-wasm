@@ -19,6 +19,7 @@ import { t } from '../../../../utils/i18n'
 interface Props {
   location: string
   relayUrl: string
+  autoConnect: boolean
 }
 
 type ConnStatus = 'idle' | 'connecting' | 'connected' | 'error'
@@ -40,7 +41,7 @@ const KEYBOARD_NOTE = t(
   '←→ switch camera / click the list on the right to select\n↓ or click the main view: REVIEW (←→ 1 s / Shift+←→ 1 frame / ↑ LIVE)'
 )
 
-export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
+export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnect }: Props) {
   const [relayUrl, setRelayUrl] = useState(defaultRelayUrl)
   const [connStatus, setConnStatus] = useState<ConnStatus>('idle')
   /// In the order the relay announced them; a withdrawn camera leaves the list.
@@ -111,6 +112,15 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl }: Props) {
       setConnStatus('error')
     }
   }
+
+  // StrictMode runs the effect twice in development.
+  const autoConnected = useRef(false)
+  useEffect(() => {
+    if (autoConnect && !autoConnected.current) {
+      autoConnected.current = true
+      void handleConnect()
+    }
+  }, [])
 
   const enterReview = () => {
     if (!stagePlayer || stageLost || mode === 'review') return
