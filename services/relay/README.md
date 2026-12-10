@@ -23,6 +23,7 @@ Empty values are treated as unset.
 | `RELAY_INNER_CA_FILE` | OS roots | PEM CA bundle trusted for inter-relay connections |
 | `RELAY_PUBLIC_HOST` | `localhost:RELAY_PORT` | Client-facing `host[:port]` advertised in `GOAWAY` |
 | `RELAY_CERT_DIR` | `services/relay/keys` | Directory containing `cert.pem` and `key.pem` |
+| `RELAY_INNER_CERT_DIR` | `RELAY_CERT_DIR` | Directory containing the `cert.pem` and `key.pem` the inner port serves (must name `RELAY_ADVERTISE_HOST`) |
 | `REDIS_URL` | unset | Shared route registry for cascading relays (unset = standalone) |
 | `RELAY_DRAIN_TIMEOUT_SECS` | `30` | Grace period after `GOAWAY` on Ctrl+C / SIGTERM |
 | `AUTH_VTS_URL` | required unless `RELAY_AUTH_DISABLED=true` | VTS `/verify` endpoint (e.g. `http://vts:8081/verify`) |
