@@ -132,7 +132,8 @@ async fn forward(
         video: VideoChoice::Off,
         ..TrackChoice::default()
     };
-    let mut reader = BroadcastReader::run(session.moqt_session(), namespace, choice).await?;
+    let mut reader =
+        BroadcastReader::run_with_subscriber(session.subscriber(), namespace, choice).await?;
     tracing::info!(track_namespace = namespace, "peer audio subscribed");
     while let Some(event) = reader.next_event().await {
         let audio = match event {

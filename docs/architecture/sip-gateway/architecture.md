@@ -150,7 +150,7 @@ await call.hangUp()
 
 #### Media Pipeline
 - **Phone → MoQT**: 20 ms G.711 RTP → GStreamer (`mulawdec`/`alawdec`, `audioresample`, `opusenc`) → 48 kHz Opus LOC objects via `broadcast`. With `SIP_GATEWAY_NOISE_SUPPRESSION`, a buffer probe on `opusenc`'s sink pad runs `noise_suppressor::NoiseSuppressor` on the 48 kHz S16LE audio (10 ms more latency). Capture timestamps step 20 ms from first published frame (no RTCP SR).
-- **MoQT → Phone**: `BroadcastReader` with `VideoChoice::Off` (prevents meeting peers from encoding video) → `opusdec` → 8 kHz G.711 → 20 ms playout buffer (starts at 40 ms, drops oldest down to 40 ms above 120 ms; emits comfort silence when empty so trunks do not drop idle RTP). Subscribed from `LargestObject` with short `DELIVERY TIMEOUT`.
+- **MoQT → Phone**: `BroadcastReader::run_with_subscriber` takes the call’s `client::Session::subscriber()` with `VideoChoice::Off` (prevents meeting peers from encoding video) → `opusdec` → 8 kHz G.711 → 20 ms playout buffer (starts at 40 ms, drops oldest down to 40 ms above 120 ms; emits comfort silence when empty so trunks do not drop idle RTP). Subscribed from `LargestObject` with short `DELIVERY TIMEOUT`.
 
 #### Teardown & RFC 4028 Session Timers (`sip_trunk/session_timer`)
 - **Teardown triggers**: `BYE` from either side, peer `hangup` or `PUBLISH_NAMESPACE_DONE` (sends `CANCEL` if ringing), 60 s no answer, 30 s trunk RTP silence, max duration, or `SIGTERM` (sends `BYE`/`CANCEL` and waits).
