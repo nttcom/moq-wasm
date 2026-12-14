@@ -92,24 +92,23 @@ fn draft14_expresses_namespace(namespace: &[String]) -> bool {
         && namespace_bytes(namespace) <= MAX_NAME_BYTES
 }
 
-fn draft18_expresses(namespace: &[String], tokens: &[AuthorizationToken]) -> bool {
+fn draft18_expresses_namespace(namespace: &[String]) -> bool {
     namespace.len() <= MAX_NAMESPACE_FIELDS
         && !namespace.iter().any(String::is_empty)
         && namespace_bytes(namespace) <= MAX_NAME_BYTES
-        && !tokens.contains(&AuthorizationToken::Delete)
 }
 
 fn token_integers(tokens: &[AuthorizationToken]) -> Vec<u64> {
     tokens
         .iter()
         .flat_map(|token| match token {
-            AuthorizationToken::Delete => vec![],
             AuthorizationToken::Register {
                 token_alias,
                 token_type,
                 ..
             } => vec![*token_alias, *token_type],
-            AuthorizationToken::UseAlias { token_alias } => vec![*token_alias],
+            AuthorizationToken::Delete { token_alias }
+            | AuthorizationToken::UseAlias { token_alias } => vec![*token_alias],
             AuthorizationToken::UseValue { token_type, .. } => vec![*token_type],
         })
         .collect()
@@ -193,7 +192,7 @@ fn draft18_subscribe() -> Draft<Subscribe> {
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |subscribe| {
-            draft18_expresses(&subscribe.track_namespace, &subscribe.authorization_tokens)
+            draft18_expresses_namespace(&subscribe.track_namespace)
                 && full_track_name_fits(&subscribe.track_namespace, &subscribe.track_name)
                 && !matches!(
                     subscribe.filter_type,
@@ -213,10 +212,8 @@ fn draft18_track_status() -> Draft<Subscribe> {
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |track_status| {
-            draft18_expresses(
-                &track_status.track_namespace,
-                &track_status.authorization_tokens,
-            ) && full_track_name_fits(&track_status.track_namespace, &track_status.track_name)
+            draft18_expresses_namespace(&track_status.track_namespace)
+                && full_track_name_fits(&track_status.track_namespace, &track_status.track_name)
         },
         carries: |track_status| Subscribe {
             request_id: track_status.request_id,
@@ -263,12 +260,7 @@ fn draft18_subscribe_namespace() -> Draft<SubscribeNamespace> {
             Message::SubscribeNamespace(message) => Ok(message),
             message => anyhow::bail!("decoded {message:?}"),
         },
-        expresses: |message| {
-            draft18_expresses(
-                &message.track_namespace_prefix,
-                &message.authorization_token,
-            )
-        },
+        expresses: |message| draft18_expresses_namespace(&message.track_namespace_prefix),
         carries: SubscribeNamespace::clone,
     }
 }
@@ -295,9 +287,7 @@ fn draft18_publish_namespace() -> Draft<PublishNamespace> {
             Message::PublishNamespace(message) => Ok(message),
             message => anyhow::bail!("decoded {message:?}"),
         },
-        expresses: |message| {
-            draft18_expresses(&message.track_namespace, &message.authorization_token)
-        },
+        expresses: |message| draft18_expresses_namespace(&message.track_namespace),
         carries: PublishNamespace::clone,
     }
 }
@@ -345,10 +335,8 @@ fn draft18_publish() -> Draft<Publish> {
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |publish| {
-            draft18_expresses(
-                &publish.track_namespace_tuple,
-                &publish.authorization_tokens,
-            ) && full_track_name_fits(&publish.track_namespace_tuple, &publish.track_name)
+            draft18_expresses_namespace(&publish.track_namespace_tuple)
+                && full_track_name_fits(&publish.track_namespace_tuple, &publish.track_name)
         },
         carries: Publish::clone,
     }
@@ -460,8 +448,7 @@ fn draft18_fetch() -> Draft<Fetch> {
         },
         expresses: |fetch| {
             let (namespace, name) = fetch_name(fetch).unwrap_or_default();
-            draft18_expresses(namespace, &fetch.authorization_tokens)
-                && full_track_name_fits(namespace, name)
+            draft18_expresses_namespace(namespace) && full_track_name_fits(namespace, name)
         },
         carries: |fetch| Fetch {
             group_order: match fetch.group_order {

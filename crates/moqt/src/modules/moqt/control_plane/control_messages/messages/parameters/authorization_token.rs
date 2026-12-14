@@ -20,7 +20,9 @@ wire_enum! {
 
 #[derive(Clone, PartialEq)]
 pub enum AuthorizationToken {
-    Delete,
+    Delete {
+        token_alias: u64,
+    },
     Register {
         token_alias: u64,
         token_type: u64,
@@ -38,7 +40,10 @@ pub enum AuthorizationToken {
 impl fmt::Debug for AuthorizationToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Delete => f.write_str("Delete"),
+            Self::Delete { token_alias } => f
+                .debug_struct("Delete")
+                .field("token_alias", token_alias)
+                .finish(),
             Self::Register {
                 token_alias,
                 token_type,
@@ -85,7 +90,10 @@ impl AuthorizationToken {
         let token_alias = buf.try_get_varint().context("alias type")?;
         if let Ok(token_alias) = AliasType::try_from(token_alias) {
             match token_alias {
-                AliasType::Delete => Ok(AuthorizationToken::Delete),
+                AliasType::Delete => {
+                    let token_alias = buf.try_get_varint().context("token alias")?;
+                    Ok(AuthorizationToken::Delete { token_alias })
+                }
                 AliasType::Register => {
                     let token_alias = buf.try_get_varint().context("token alias")?;
                     let token_type = buf.try_get_varint().context("token type")?;
@@ -128,9 +136,10 @@ impl AuthorizationToken {
 
     pub fn encode(&self) -> anyhow::Result<bytes::BytesMut> {
         match self {
-            AuthorizationToken::Delete => {
+            AuthorizationToken::Delete { token_alias } => {
                 let mut buf = bytes::BytesMut::new();
                 buf.put_varint(AliasType::Delete as u64)?;
+                buf.put_varint(*token_alias)?;
                 Ok(buf)
             }
             AuthorizationToken::Register {
@@ -167,7 +176,10 @@ impl AuthorizationToken {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+    use crate::modules::test_support::control_message_strategies::draft14_authorization_token;
 
     const TOKEN: &str = "eyJhbGciOiJFUzI1NiJ9.payload.signature";
 
@@ -203,5 +215,32 @@ mod tests {
 
         // Assert
         assert!(!debug.contains(TOKEN), "{debug}");
+    }
+
+    #[test]
+    fn a_delete_token_is_its_alias_type_and_alias() {
+        // Arrange: §9.2.1.1, Alias Type DELETE (0x0), then Token Alias 64 as a 2-byte varint
+        let wire = [0x00, 0x40, 0x40];
+        let token = AuthorizationToken::Delete { token_alias: 64 };
+
+        // Act
+        let encoded = token.encode().unwrap();
+        let decoded = AuthorizationToken::decode(&mut std::io::Cursor::new(&wire[..])).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], &wire);
+        assert_eq!(decoded, token);
+    }
+
+    proptest! {
+        #[test]
+        fn every_token_decodes_to_itself(token in draft14_authorization_token()) {
+            // Act
+            let encoded = token.encode().unwrap();
+            let decoded = AuthorizationToken::decode(&mut std::io::Cursor::new(&encoded[..]));
+
+            // Assert
+            prop_assert_eq!(decoded.unwrap(), token);
+        }
     }
 }
