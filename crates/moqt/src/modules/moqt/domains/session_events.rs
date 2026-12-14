@@ -1,17 +1,14 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use tokio::sync::{mpsc, watch};
 
 use crate::{
     SubscriptionEnd,
-    modules::{
-        extensions::mutex::lock,
-        moqt::control_plane::{
-            enums::SessionEvent, handler::publish_done_handler::PublishDoneHandler,
-        },
+    modules::moqt::control_plane::{
+        enums::SessionEvent, handler::publish_done_handler::PublishDoneHandler,
     },
 };
 
@@ -81,7 +78,7 @@ struct Ends {
 impl SubscriptionEnds {
     pub(crate) fn register(&self, request_id: u64) -> SubscriptionEnd {
         let (sender, receiver) = watch::channel(None);
-        let mut ends = lock(&self.0);
+        let mut ends = self.lock();
         if !ends.session_ended {
             ends.open.insert(request_id, sender);
         }
@@ -89,19 +86,23 @@ impl SubscriptionEnds {
     }
 
     pub(crate) fn forget(&self, request_id: u64) {
-        lock(&self.0).open.remove(&request_id);
+        self.lock().open.remove(&request_id);
     }
 
     fn publish_done(&self, handler: &PublishDoneHandler) {
-        if let Some(end) = lock(&self.0).open.remove(&handler.request_id()) {
+        if let Some(end) = self.lock().open.remove(&handler.request_id()) {
             end.send_replace(Some(handler.clone()));
         }
     }
 
     fn end_session(&self) {
-        let mut ends = lock(&self.0);
+        let mut ends = self.lock();
         ends.session_ended = true;
         ends.open.clear();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Ends> {
+        self.0.lock().expect("subscription ends poisoned")
     }
 }
 

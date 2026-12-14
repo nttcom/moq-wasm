@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::{Semaphore, watch};
 use tracing::Instrument;
 
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::domains::namespace_watchers::NamespaceWatchers;
 use crate::{
     RequestErrorCode, Session, SessionEvent,
@@ -51,17 +51,17 @@ pub(super) struct Routes {
 impl Routes {
     pub(super) fn add_handler(&self, handler: Arc<dyn EventHandler>) -> HandlerId {
         let id = HandlerId(self.next_handler_id.fetch_add(1, Ordering::Relaxed));
-        lock(&self.handlers).push((id, handler));
+        lock_ignoring_poison(&self.handlers).push((id, handler));
         id
     }
 
     pub(super) fn remove_handler(&self, id: HandlerId) {
-        lock(&self.handlers).retain(|(added, _)| *added != id);
+        lock_ignoring_poison(&self.handlers).retain(|(added, _)| *added != id);
     }
 
     pub(super) fn watch_subscribers(&self, namespace: &str, track: &str) -> Arc<Semaphore> {
         let subscribers = Arc::new(Semaphore::new(0));
-        let replaced = lock(&self.subscriber_watchers).insert(
+        let replaced = lock_ignoring_poison(&self.subscriber_watchers).insert(
             (namespace.to_string(), track.to_string()),
             Arc::clone(&subscribers),
         );
@@ -77,7 +77,7 @@ impl Routes {
         track: &str,
         subscribers: &Arc<Semaphore>,
     ) {
-        let mut watchers = lock(&self.subscriber_watchers);
+        let mut watchers = lock_ignoring_poison(&self.subscriber_watchers);
         let key = (namespace.to_string(), track.to_string());
         if watchers
             .get(&key)
@@ -139,15 +139,15 @@ impl Routes {
 
     pub(super) fn end(&self) {
         self.watchers.close();
-        lock(&self.handlers).clear();
-        for (_, subscribers) in lock(&self.subscriber_watchers).drain() {
+        lock_ignoring_poison(&self.handlers).clear();
+        for (_, subscribers) in lock_ignoring_poison(&self.subscriber_watchers).drain() {
             subscribers.close();
         }
         self.ended_sender.send_replace(true);
     }
 
     async fn pass_handlers(&self, event: SessionEvent) -> Option<SessionEvent> {
-        let handlers: Vec<_> = lock(&self.handlers)
+        let handlers: Vec<_> = lock_ignoring_poison(&self.handlers)
             .iter()
             .map(|(_, handler)| handler.clone())
             .collect();
@@ -215,11 +215,11 @@ impl Routes {
 
     #[cfg(test)]
     pub(super) fn subscriber_watchers_is_empty(&self) -> bool {
-        lock(&self.subscriber_watchers).is_empty()
+        lock_ignoring_poison(&self.subscriber_watchers).is_empty()
     }
 
     pub(super) fn notify_subscribed(&self, track: &TrackKey) {
-        if let Some(subscribers) = lock(&self.subscriber_watchers).get(track) {
+        if let Some(subscribers) = lock_ignoring_poison(&self.subscriber_watchers).get(track) {
             subscribers.add_permits(1);
         }
     }

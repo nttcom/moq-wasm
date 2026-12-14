@@ -19,7 +19,6 @@ use crate::{
     RequestFailure,
     modules::{
         executor,
-        extensions::mutex::lock,
         moqt::{
             control_plane::{
                 constants::TerminationErrorCode,
@@ -193,6 +192,12 @@ impl ControlChannel {
         channel
     }
 
+    fn subscriptions(&self) -> std::sync::MutexGuard<'_, TrackSubscriptions> {
+        self.subscriptions
+            .lock()
+            .expect("track subscriptions poisoned")
+    }
+
     pub(super) async fn reserve_request_id(
         &self,
     ) -> Result<RequestIdReservation<'_>, RequestFailure> {
@@ -341,7 +346,7 @@ impl ControlChannel {
         let mut registered = self.register(connection, request_id, sender, on_late_response);
         let queued = self.send_stream.queue(message_type, payload).await?;
         if let Some((subscription, track)) = subscription
-            && !lock(&self.subscriptions).sent(subscription, request_id, track)
+            && !self.subscriptions().sent(subscription, request_id, track)
         {
             return Err(RequestFailure::DuplicateSubscription);
         }
@@ -513,7 +518,7 @@ impl ControlChannel {
     }
 
     pub(super) fn subscription_ended(&self, request_id: RequestId) {
-        lock(&self.subscriptions).ended(request_id);
+        self.subscriptions().ended(request_id);
     }
 
     pub(super) async fn withdraw_replaced_subscribe(
@@ -545,7 +550,7 @@ impl ControlChannel {
 
     #[cfg(test)]
     pub(super) fn forget_track_subscriptions(&self) {
-        lock(&self.subscriptions).clear();
+        self.subscriptions().clear();
     }
 
     #[cfg(test)]
@@ -625,7 +630,9 @@ impl Drop for RegisteredSender {
         let Some(too_many) = abandoned else {
             return;
         };
-        lock(&self.subscriptions).ended(self.request_id);
+        if let Ok(mut subscriptions) = self.subscriptions.lock() {
+            subscriptions.ended(self.request_id);
+        }
         if too_many && let Some(connection) = self.connection.upgrade() {
             tracing::error!(
                 request_id = self.request_id,

@@ -3,7 +3,7 @@ use std::{
     hash::{BuildHasher, DefaultHasher, Hasher, RandomState},
 };
 
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::{
     control_plane::control_messages::messages::parameters::location::Location,
     data_plane::{
@@ -69,7 +69,7 @@ impl ObjectLedger {
         source: CopySource,
     ) -> Result<(), MalformedTrackError> {
         let received = Recorded::new(object, payload.0.finish(), source.forwarding_inferred());
-        let mut objects = lock(&self.objects);
+        let mut objects = lock_ignoring_poison(&self.objects);
         match objects.entry(object.location) {
             Entry::Vacant(slot) => {
                 slot.insert(received);

@@ -1,10 +1,10 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 
 use crate::SessionEvent;
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 
 /// A namespace the peer published (`active`) or withdrew
 /// (PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE, draft-14 §9.23, §9.26).
@@ -25,6 +25,12 @@ struct Watcher {
     pushed: Notify,
 }
 
+impl Watcher {
+    fn queue(&self) -> MutexGuard<'_, CoalescingQueue> {
+        self.queue.lock().expect("namespace watcher queue poisoned")
+    }
+}
+
 impl NamespaceWatchers {
     pub(crate) fn watch(&self, prefix: Vec<String>) -> NamespaceEventReceiver {
         let watcher = Arc::new(Watcher {
@@ -32,7 +38,7 @@ impl NamespaceWatchers {
             queue: Mutex::new(CoalescingQueue::default()),
             pushed: Notify::new(),
         });
-        lock(&self.watchers).push(watcher.clone());
+        lock_ignoring_poison(&self.watchers).push(watcher.clone());
         NamespaceEventReceiver {
             watchers: self.clone(),
             watcher,
@@ -63,23 +69,23 @@ impl NamespaceWatchers {
     }
 
     pub(crate) fn close(&self) {
-        for watcher in lock(&self.watchers).drain(..) {
-            lock(&watcher.queue).closed = true;
+        for watcher in lock_ignoring_poison(&self.watchers).drain(..) {
+            watcher.queue().closed = true;
             watcher.pushed.notify_waiters();
         }
     }
 
     fn notify(&self, namespace: Vec<String>, active: bool) {
-        for watcher in lock(&self.watchers).iter() {
+        for watcher in lock_ignoring_poison(&self.watchers).iter() {
             if namespace.starts_with(&watcher.prefix) {
-                lock(&watcher.queue).push(namespace.clone(), active);
+                watcher.queue().push(namespace.clone(), active);
                 watcher.pushed.notify_waiters();
             }
         }
     }
 
     fn remove(&self, watcher: &Arc<Watcher>) {
-        lock(&self.watchers).retain(|registered| !Arc::ptr_eq(registered, watcher));
+        lock_ignoring_poison(&self.watchers).retain(|registered| !Arc::ptr_eq(registered, watcher));
     }
 }
 
@@ -93,7 +99,7 @@ impl NamespaceEventReceiver {
         loop {
             let pushed = self.watcher.pushed.notified();
             {
-                let mut queue = lock(&self.watcher.queue);
+                let mut queue = self.watcher.queue();
                 if let Some(event) = queue.pop() {
                     return Some(event);
                 }
@@ -106,12 +112,12 @@ impl NamespaceEventReceiver {
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        lock(&self.watcher.queue).closed
+        self.watcher.queue().closed
     }
 
     pub(crate) fn close(&self) {
         self.watchers.remove(&self.watcher);
-        *lock(&self.watcher.queue) = CoalescingQueue {
+        *self.watcher.queue() = CoalescingQueue {
             closed: true,
             ..CoalescingQueue::default()
         };
@@ -203,7 +209,7 @@ mod tests {
             ]
         );
         assert!(published.is_ok());
-        assert!(lock(&other.watcher.queue).pop().is_none());
+        assert!(other.watcher.queue().pop().is_none());
     }
 
     #[tokio::test]
@@ -258,7 +264,7 @@ mod tests {
         // Assert
         assert_eq!(received, None);
         assert!(room.recv().await.is_none());
-        assert!(lock(&watchers.watchers).is_empty());
+        assert!(lock_ignoring_poison(&watchers.watchers).is_empty());
     }
 
     #[tokio::test]
@@ -285,7 +291,7 @@ mod tests {
         drop(room);
 
         // Assert
-        assert!(lock(&watchers.watchers).is_empty());
+        assert!(lock_ignoring_poison(&watchers.watchers).is_empty());
     }
 
     mod properties {

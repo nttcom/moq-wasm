@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::watch;
 
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
     modules::{
         executor,
@@ -122,7 +122,7 @@ impl CarriedRequests {
 
 impl CarriedGuard<'_> {
     pub(crate) fn update<T>(&self, update: impl FnOnce(&mut CarriedRequests) -> T) -> T {
-        update(&mut lock(&self.0))
+        update(&mut self.0.lock().expect("carried requests poisoned"))
     }
 }
 
@@ -139,7 +139,7 @@ impl PublishedNamespaceRecord {
         request_id: u64,
         namespace: String,
     ) -> Self {
-        lock(&session.published_namespaces).insert(request_id, namespace.clone());
+        lock_ignoring_poison(&session.published_namespaces).insert(request_id, namespace.clone());
         if let Some(carried) = carried {
             carried.update(|carried| carried.published_namespaces.insert(request_id, namespace));
         }
@@ -156,7 +156,7 @@ impl PublishedNamespaceRecord {
 
     pub(crate) async fn forget(mut self) {
         self.settled = true;
-        lock(&self.session.published_namespaces).remove(&self.request_id);
+        lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
         let request_id = self.request_id;
         self.session
             .forget_carried_namespaces(generation_of(request_id), |id, _| *id == request_id)
@@ -169,7 +169,7 @@ impl Drop for PublishedNamespaceRecord {
         if self.settled {
             return;
         }
-        lock(&self.session.published_namespaces).remove(&self.request_id);
+        lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
         let session = self.session.clone();
         let request_id = self.request_id;
         executor::try_spawn("forget a dropped PUBLISH_NAMESPACE", async move {
@@ -242,7 +242,7 @@ impl SessionContext {
         track_namespace: &str,
         track_name: &str,
     ) -> Arc<ObjectLedger> {
-        let mut ledgers = lock(&self.ledgers);
+        let mut ledgers = lock_ignoring_poison(&self.ledgers);
         let key = (track_namespace.to_string(), track_name.to_string());
         if let Some(ledger) = ledgers.get(&key).and_then(Weak::upgrade) {
             return ledger;
@@ -267,13 +267,14 @@ impl SessionContext {
     }
 
     pub(crate) fn publishes_namespace(&self, namespace: &str) -> bool {
-        lock(&self.published_namespaces)
+        lock_ignoring_poison(&self.published_namespaces)
             .values()
             .any(|published| published == namespace)
     }
 
     pub(crate) async fn withdraw_published_namespace(&self, namespace: &str) {
-        lock(&self.published_namespaces).retain(|_, published| published != namespace);
+        lock_ignoring_poison(&self.published_namespaces)
+            .retain(|_, published| published != namespace);
         if let Some(carried) = self.read_carried().await {
             carried.update(|carried| {
                 carried
@@ -284,7 +285,8 @@ impl SessionContext {
     }
 
     pub(crate) fn forget_cancelled_namespace(self: &Arc<Self>, from: u64, namespace: String) {
-        lock(&self.published_namespaces).retain(|_, published| *published != namespace);
+        lock_ignoring_poison(&self.published_namespaces)
+            .retain(|_, published| *published != namespace);
         let session = self.clone();
         executor::try_spawn("forget a cancelled PUBLISH_NAMESPACE", async move {
             session
@@ -342,15 +344,24 @@ impl SessionContext {
             .map(|connection| (connection, wire_part(logical_id)))
     }
 
+    fn publish_subscriptions(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<u64, PublishSubscription>> {
+        self.publish_subscriptions
+            .lock()
+            .expect("publish_subscriptions poisoned")
+    }
+
     pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<u64> {
         let mut ended = Vec::new();
-        lock(&self.publish_subscriptions).retain(|request_id, publish_subscription| {
-            let still_published = publish_subscription.leave(connection);
-            if !still_published {
-                ended.push(*request_id);
-            }
-            still_published
-        });
+        self.publish_subscriptions()
+            .retain(|request_id, publish_subscription| {
+                let still_published = publish_subscription.leave(connection);
+                if !still_published {
+                    ended.push(*request_id);
+                }
+                still_published
+            });
         self.served_changed.send_replace(());
         ended
     }
@@ -360,14 +371,15 @@ impl SessionContext {
         request_id: u64,
         publish_subscription: PublishSubscription,
     ) {
-        lock(&self.publish_subscriptions).insert(request_id, publish_subscription);
+        self.publish_subscriptions()
+            .insert(request_id, publish_subscription);
     }
 
     pub(crate) fn remove_publish_subscription(
         &self,
         request_id: u64,
     ) -> Option<PublishSubscription> {
-        let mut publish_subscriptions = lock(&self.publish_subscriptions);
+        let mut publish_subscriptions = self.publish_subscriptions();
         let publish_subscription = publish_subscriptions.remove(&request_id)?;
         for target in &publish_subscription.targets {
             if let Some(connection) = target.connection.upgrade() {
@@ -381,7 +393,7 @@ impl SessionContext {
         &self,
         request_id: u64,
     ) -> Vec<(Arc<Connection>, u64)> {
-        lock(&self.publish_subscriptions)
+        self.publish_subscriptions()
             .get(&request_id)
             .map(|publish_subscription| {
                 publish_subscription
@@ -394,13 +406,13 @@ impl SessionContext {
     }
 
     pub(crate) fn has_publish_subscription(&self, request_id: u64) -> bool {
-        lock(&self.publish_subscriptions).contains_key(&request_id)
+        self.publish_subscriptions().contains_key(&request_id)
     }
 
     pub(crate) fn publish_subscription_requests(
         &self,
     ) -> Vec<(u64, String, String, PublishOption)> {
-        lock(&self.publish_subscriptions)
+        self.publish_subscriptions()
             .iter()
             .map(|(request_id, publish_subscription)| {
                 (
@@ -418,7 +430,7 @@ impl SessionContext {
         request_id: u64,
         target: PublishSubscriptionTarget,
     ) {
-        if let Some(publish_subscription) = lock(&self.publish_subscriptions).get_mut(&request_id) {
+        if let Some(publish_subscription) = self.publish_subscriptions().get_mut(&request_id) {
             publish_subscription.targets.push(target);
         }
     }
@@ -428,7 +440,7 @@ impl SessionContext {
         request_id: u64,
         connection: &Connection,
     ) -> bool {
-        let mut publish_subscriptions = lock(&self.publish_subscriptions);
+        let mut publish_subscriptions = self.publish_subscriptions();
         let still_published = publish_subscriptions
             .get_mut(&request_id)
             .is_some_and(|publish_subscription| publish_subscription.leave(connection));
@@ -441,7 +453,7 @@ impl SessionContext {
     }
 
     pub(crate) fn serves_on(&self, connection: &Arc<Connection>) -> bool {
-        let publish_subscriptions = lock(&self.publish_subscriptions);
+        let publish_subscriptions = self.publish_subscriptions();
         connection.serves_subscriptions()
             || publish_subscriptions.values().any(|publish_subscription| {
                 publish_subscription.targets.iter().any(|target| {
@@ -467,18 +479,18 @@ impl SessionContext {
     }
 
     pub(crate) fn connection(&self) -> Arc<Connection> {
-        lock(&self.connections).current.clone()
+        lock_ignoring_poison(&self.connections).current.clone()
     }
 
     pub(crate) fn live_connections(&self) -> Vec<Arc<Connection>> {
-        let connections = lock(&self.connections);
+        let connections = lock_ignoring_poison(&self.connections);
         std::iter::once(connections.current.clone())
             .chain(connections.previous.clone())
             .collect()
     }
 
     pub(crate) fn move_to(&self, next: Arc<Connection>) -> Arc<Connection> {
-        let mut connections = lock(&self.connections);
+        let mut connections = lock_ignoring_poison(&self.connections);
         let moved_from = std::mem::replace(&mut connections.current, next);
         if let Some(older) = connections.previous.replace(moved_from.clone()) {
             connections.retire(&older);
@@ -536,7 +548,7 @@ impl SessionContext {
     }
 
     pub(crate) fn forget_previous(&self, connection: &Arc<Connection>) {
-        let mut connections = lock(&self.connections);
+        let mut connections = lock_ignoring_poison(&self.connections);
         if connections
             .previous
             .as_ref()
@@ -548,7 +560,7 @@ impl SessionContext {
     }
 
     pub(crate) fn transferred_bytes(&self) -> TransferredBytes {
-        let connections = lock(&self.connections);
+        let connections = lock_ignoring_poison(&self.connections);
         std::iter::once(&connections.current)
             .chain(&connections.previous)
             .fold(connections.retired, |total, connection| {

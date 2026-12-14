@@ -10,7 +10,7 @@ use std::{
 
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
     RequestFailure, SessionEvent,
     modules::{
@@ -125,7 +125,7 @@ fn group_of(object: &IncomingObject) -> u64 {
 
 impl SinkCutover {
     fn takes(&self, group_id: u64) -> bool {
-        let mut cutover = lock(&self.shared);
+        let mut cutover = lock_ignoring_poison(&self.shared);
         if self.previous {
             return cutover.take_previous(group_id);
         }
@@ -379,8 +379,12 @@ impl Connection {
         })
     }
 
+    fn carried(&self) -> std::sync::MutexGuard<'_, CarriedIds> {
+        self.carried.lock().expect("carried request ids poisoned")
+    }
+
     pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {
-        lock(&self.carried)
+        self.carried()
             .logical_by_wire
             .get(&wire_id)
             .copied()
@@ -391,14 +395,11 @@ impl Connection {
         if generation_of(logical_id) == self.generation {
             return Some(wire_part(logical_id));
         }
-        lock(&self.carried)
-            .wire_by_logical
-            .get(&logical_id)
-            .copied()
+        self.carried().wire_by_logical.get(&logical_id).copied()
     }
 
     pub(crate) fn carry(&self, logical_id: u64, wire_id: u64) {
-        let mut carried = lock(&self.carried);
+        let mut carried = self.carried();
         carried.wire_by_logical.insert(logical_id, wire_id);
         carried.logical_by_wire.insert(wire_id, logical_id);
     }
@@ -410,40 +411,35 @@ impl Connection {
         start: Option<Location>,
     ) {
         self.carry(logical_id, wire_id);
-        lock(&self.carried)
-            .subscription_starts
-            .insert(logical_id, start);
+        self.carried().subscription_starts.insert(logical_id, start);
     }
 
     pub(crate) fn carried_start(&self, logical_id: u64) -> Option<Option<Location>> {
-        lock(&self.carried)
-            .subscription_starts
-            .get(&logical_id)
-            .copied()
+        self.carried().subscription_starts.get(&logical_id).copied()
     }
 
     pub(crate) fn end_subscription(&self, wire_id: u64) -> bool {
-        lock(&self.ended_subscriptions).insert(wire_id)
+        lock_ignoring_poison(&self.ended_subscriptions).insert(wire_id)
     }
 
     pub(crate) fn subscription_ended(&self, wire_id: u64) -> bool {
-        lock(&self.ended_subscriptions).contains(&wire_id)
+        lock_ignoring_poison(&self.ended_subscriptions).contains(&wire_id)
     }
 
     pub(crate) fn serve(&self, request_id: u64) {
-        lock(&self.served).insert(request_id);
+        lock_ignoring_poison(&self.served).insert(request_id);
     }
 
     pub(crate) fn stop_serving(&self, request_id: u64) {
-        lock(&self.served).remove(&request_id);
+        lock_ignoring_poison(&self.served).remove(&request_id);
     }
 
     pub(crate) fn take_served(&self) -> Vec<u64> {
-        lock(&self.served).drain().collect()
+        lock_ignoring_poison(&self.served).drain().collect()
     }
 
     pub(crate) fn serves_subscriptions(&self) -> bool {
-        !lock(&self.served).is_empty()
+        !lock_ignoring_poison(&self.served).is_empty()
     }
 
     pub(crate) async fn notify_incoming_object(

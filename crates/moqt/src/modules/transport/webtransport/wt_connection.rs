@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use super::wt_receive_stream::WtReceiveStream;
 use super::wt_send_stream::WtSendStream;
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::transport::application_protocol::NegotiatedProtocol;
 use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
@@ -49,7 +49,7 @@ impl WtConnection {
     }
 
     fn take_opening_bi(&self) -> Option<OpeningBi> {
-        lock(&self.opening_bi).take()
+        lock_ignoring_poison(&self.opening_bi).take()
     }
 }
 
@@ -105,7 +105,7 @@ impl TransportConnection for WtConnection {
         match opening.poll_unpin(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(opened) => Ok(Some(boxed_bi(opened?))),
             Poll::Pending => {
-                *lock(&self.opening_bi) = Some(opening);
+                *lock_ignoring_poison(&self.opening_bi) = Some(opening);
                 Ok(None)
             }
         }

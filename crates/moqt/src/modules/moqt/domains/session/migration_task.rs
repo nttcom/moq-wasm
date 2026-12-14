@@ -5,7 +5,7 @@ use futures::future::join_all;
 use tokio::sync::{oneshot, watch};
 use tracing::Span;
 
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
     RequestFailure, SessionEvent, TerminationErrorCode,
     modules::{
@@ -475,9 +475,7 @@ async fn migrate(
         .as_ref()
         .context("a session that follows GOAWAY carries its requests")?;
     let mut migrating = carried.write().await;
-    let carried = migrating
-        .get_mut()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let carried = migrating.get_mut().expect("carried requests poisoned");
     let moved_from = session.connection();
     let mut namespace_interests: BTreeMap<&String, NamespaceInterest> = BTreeMap::new();
     for (namespace, interest) in carried.namespaces.values() {
@@ -614,7 +612,7 @@ async fn release_when_idle(
             if !open.is_empty() {
                 continue;
             }
-            if lock(cutover).release_previous() {
+            if lock_ignoring_poison(cutover).release_previous() {
                 return;
             }
             open.changes()

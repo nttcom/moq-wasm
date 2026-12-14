@@ -57,9 +57,7 @@ impl AnnouncedNamespaces {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Announced> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.lock().expect("announced namespaces poisoned")
     }
 }
 
