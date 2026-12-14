@@ -171,6 +171,9 @@ ingestGateway:
 # ClickHouse and an OpenTelemetry collector the services export to.
 observability:
   enabled: false
+  # OTLP gRPC endpoint of a collector outside the chart, such as
+  # `http://collector:4317`. Used only while `enabled` is false.
+  otlpEndpoint: ""
   resources:
     requests:
       cpu: 100m

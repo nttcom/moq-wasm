@@ -60,6 +60,8 @@ Without `relay.tls.secretName` the relays serve a self-signed certificate: clien
 
 With `observability.enabled` the services export to the collector, which writes to ClickHouse; rows expire after seven days. HyperDX has no Ingress: reach it with `kubectl port-forward service/<release>-hyperdx 8080`.
 
+To keep a collector you already run, leave `observability.enabled` off and set `observability.otlpEndpoint`: the services export there instead.
+
 ## HTTP services
 
 `ingress.enabled` renders one Ingress with a rule per host under `ingress.hosts`. Browsers call `recorder`, `temporaryApps` and `observability`; app servers outside the cluster call `botDispatcher`.

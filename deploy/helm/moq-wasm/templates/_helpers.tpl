@@ -65,6 +65,9 @@ true
 {{- if .Values.observability.enabled -}}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: http://{{ .Release.Name }}-otel-collector:4317
+{{- else if .Values.observability.otlpEndpoint -}}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ .Values.observability.otlpEndpoint | quote }}
 {{- end -}}
 {{- end -}}
 
