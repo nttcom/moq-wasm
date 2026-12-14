@@ -10,7 +10,6 @@ use crate::modules::moqt::version::setup_uri::{escape_authority, escape_path_and
 pub(crate) enum ClientTransport {
     Quic,
     WebTransport,
-    /// QMux over WebSocket.
     WebSocket,
 }
 
@@ -36,7 +35,6 @@ pub(crate) struct ConnectTarget {
     pub(crate) url: String,
     #[cfg(not(target_arch = "wasm32"))]
     port: u16,
-    /// Set by `resolved`, so that an attempt and its fallback go to one address.
     #[cfg(not(target_arch = "wasm32"))]
     resolved: Option<std::net::SocketAddr>,
 }
@@ -61,23 +59,17 @@ impl ConnectTarget {
         })
     }
 
-    /// Resolves the host once, so DNS time does not count against the head start
-    /// and both dials of the race use the same address.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn resolved(mut self) -> anyhow::Result<Self> {
         self.resolved = Some(self.resolve_remote_address().await?);
         Ok(self)
     }
 
-    /// The browser resolves the host itself.
     #[cfg(target_arch = "wasm32")]
     pub(crate) async fn resolved(self) -> anyhow::Result<Self> {
         Ok(self)
     }
 
-    /// The `wss://` target on the same host and port; `None` for a `wss://`
-    /// target. `moqt://` has no path, and the server ignores the WebSocket
-    /// path, so it gets `/`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn web_socket_fallback(&self) -> Option<Self> {
         let rest = match self.transport {
@@ -97,7 +89,6 @@ impl ConnectTarget {
         Some(web_socket)
     }
 
-    /// The browser cannot open raw QUIC, so only `https://` falls back.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn web_socket_fallback(&self) -> Option<Self> {
         if self.transport != ClientTransport::WebTransport {
@@ -108,9 +99,6 @@ impl ConnectTarget {
         Self::parse(&url.href()).ok()
     }
 
-    /// The authority and the path (with its query) of a raw QUIC target, which
-    /// the client states in its setup; `None` over WebTransport and
-    /// WebSocket, whose handshake carries them.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn quic_uri_parts(&self) -> Option<(String, String)> {
         (self.transport == ClientTransport::Quic).then(|| {
@@ -123,13 +111,11 @@ impl ConnectTarget {
         })
     }
 
-    /// The browser cannot open raw QUIC.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn quic_uri_parts(&self) -> Option<(String, String)> {
         None
     }
 
-    /// Host and port resolution is left to the browser's `WebTransport`.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn parse(url: &str) -> anyhow::Result<Self> {
         let parsed = web_sys::Url::new(url)
@@ -167,8 +153,6 @@ impl ConnectTarget {
         }
     }
 
-    /// The client endpoint binds an IPv4 socket, so an IPv4 address is
-    /// preferred when the host resolves to both families.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn resolve_remote_address(&self) -> anyhow::Result<std::net::SocketAddr> {
         use std::net::{IpAddr, SocketAddr};

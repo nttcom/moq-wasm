@@ -31,25 +31,16 @@ const TRACE_CONTEXT: u64 = 0x1fff;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetupParameter {
-    // 0x01
     pub path: Option<String>,
-    // 0x02
     pub max_request_id: u64,
-    // 0x03
     pub authorization_token: Vec<AuthorizationToken>,
-    // 0x04
     pub max_auth_token_cache_size: Option<u64>,
-    // 0x05
     pub authority: Option<String>,
-    // 0x07
     pub moq_implementation: Option<String>,
-    // 0x1fff
     pub trace_context: bool,
-    /// The value of the TRACE_CONTEXT option; sent only with `trace_context`.
     pub traceparent: Option<TraceContext>,
 }
 
-/// The value of the first parameter of the odd type `key`.
 fn bytes_value(kv_pairs: &[KeyValuePair], key: u64) -> Option<&Bytes> {
     kv_pairs
         .iter()
@@ -252,27 +243,8 @@ mod tests {
             let buf = setup_parameter.encode().unwrap();
 
             let expected_bytes_array = [
-                6, // Number of Parameters (i)
-                1, // Parameter Type (i): Type(Path)
-                4, // Parameter Type (i): Length
-                b'p', b'a', b't', b'h', // Parameter Type (i): Value("path")
-                2,    // Max Request ID
-                71,   // Parameter Value (..): Length(01 of 2MSB)
-                208,  // Parameter Value (..): Value(2000) in 62bit
-                3,    // Parameter Type(i): Authorization token
-                8,    // Parameter Type(i): Length
-                1,    // Parameter Type(i): Alias Type(i)
-                1,    // Parameter Type(i): Token alias(i)
-                2,    // Parameter Type(i): Token Type(i)
-                b't', b'o', b'k', b'e', b'n', // Parameter Type(i): Token(..)
-                4,    // Parameter Type(i): Length
-                10,   // Parameter Type(i): Value
-                5,    // Parameter Type(i): Authority
-                4,    // Parameter Type(i): Length
-                b'a', b'u', b't', b'h', // Parameter Type(i): Value("auth")
-                7,    // Parameter Type(i): MOQT-IMPLEMENTATION
-                8,    // Parameter Type(i): Length
-                77, 79, 81, 45, 87, 65, 83, 77, // Parameter Type(i): Value("MOQ-WASM")
+                6, 1, 4, b'p', b'a', b't', b'h', 2, 71, 208, 3, 8, 1, 1, 2, b't', b'o', b'k', b'e',
+                b'n', 4, 10, 5, 4, b'a', b'u', b't', b'h', 7, 8, 77, 79, 81, 45, 87, 65, 83, 77,
             ];
 
             assert_eq!(buf.as_ref(), expected_bytes_array);
@@ -281,27 +253,8 @@ mod tests {
         #[test]
         fn decode() {
             let bytes_array = [
-                6, // Number of Parameters (i)
-                1, // Parameter Type (i): Type(Path)
-                4, // Parameter Type (i): Length
-                b'p', b'a', b't', b'h', // Parameter Type (i): Value("path")
-                2,    // Max Request ID
-                71,   // Parameter Value (..): Length(01 of 2MSB)
-                208,  // Parameter Value (..): Value(2000) in 62bit
-                3,    // Parameter Type(i): Authorization token
-                8,    // Parameter Type(i): Length
-                1,    // Parameter Type(i): Alias Type(i)
-                1,    // Parameter Type(i): Token alias(i)
-                2,    // Parameter Type(i): Token Type(i)
-                b't', b'o', b'k', b'e', b'n', // Parameter Type(i): Token(..)
-                4,    // Parameter Type(i): Length
-                10,   // Parameter Type(i): Value
-                5,    // Parameter Type(i): Authority
-                4,    // Parameter Type(i): Length
-                b'a', b'u', b't', b'h', // Parameter Type(i): Value("auth")
-                7,    // Parameter Type(i): MOQT-IMPLEMENTATION
-                8,    // Parameter Type(i): Length
-                77, 79, 81, 45, 87, 65, 83, 77, // Parameter Type(i): Value("MOQ-WASM")
+                6, 1, 4, b'p', b'a', b't', b'h', 2, 71, 208, 3, 8, 1, 1, 2, b't', b'o', b'k', b'e',
+                b'n', 4, 10, 5, 4, b'a', b'u', b't', b'h', 7, 8, 77, 79, 81, 45, 87, 65, 83, 77,
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
@@ -343,16 +296,7 @@ mod tests {
             let decoded = SetupParameter::decode(&mut std::io::Cursor::new(&buf[..])).unwrap();
 
             // Assert
-            assert_eq!(
-                buf.as_ref(),
-                [
-                    2,    // Number of Parameters (i)
-                    2,    // Max Request ID
-                    0,    // Value(0)
-                    0x5f, // Parameter Type (i): TRACE_CONTEXT (0x1fff), 2 bytes
-                    0xff, 0, // Length
-                ]
-            );
+            assert_eq!(buf.as_ref(), [2, 2, 0, 0x5f, 0xff, 0,]);
             assert!(decoded.trace_context);
         }
 

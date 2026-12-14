@@ -5,8 +5,7 @@ use crate::{
     modules::executor::{MaybeSend, MaybeSync},
 };
 
-/// Takes some of the peer's requests before the session's `OriginalPublisher` does, as
-/// a media broadcast answers the tracks it publishes.
+/// Runs on peer requests before the session's `OriginalPublisher`.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait EventHandler: MaybeSend + MaybeSync {
@@ -16,6 +15,5 @@ pub trait EventHandler: MaybeSend + MaybeSync {
     async fn handle(&self, event: SessionEvent) -> Option<SessionEvent>;
 }
 
-/// Names a handler `Session::add_handler` added, for `remove_handler`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HandlerId(pub(super) u64);

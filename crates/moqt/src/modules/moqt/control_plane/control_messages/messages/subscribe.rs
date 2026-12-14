@@ -141,20 +141,8 @@ mod tests {
             let buf = subscribe.encode().unwrap();
 
             let expected_bytes_array = [
-                0, // Request ID (i)
-                2, // Track Namespace(tuple): Number of elements
-                4, // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                4,   // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                10,  // Track Name (b): Length
-                116, 114, 97, 99, 107, 95, 110, 97, 109,
-                101, // Track Name (b): Value("track_name")
-                0,   // Subscriber Priority (8)
-                1,   // Group Order (8): Ascending
-                0,   // Forward(8)
-                1,   // Filter Type (i): NextGroupStart
-                0,   // Track Request Parameters (..): Number of Parameters
+                0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 10, 116, 114, 97, 99, 107, 95,
+                110, 97, 109, 101, 0, 1, 0, 1, 0,
             ];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
@@ -192,22 +180,8 @@ mod tests {
             let buf = subscribe.encode().unwrap();
 
             let expected_bytes_array = [
-                0, // Request ID (i)
-                2, // Track Namespace(tuple): Number of elements
-                4, // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                4,   // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                10,  // Track Name (b): Length
-                116, 114, 97, 99, 107, 95, 110, 97, 109,
-                101, // Track Name (b): Value("track_name")
-                0,   // Subscriber Priority (8)
-                2,   // Group Order (8): Descending
-                0,   // Forward(8)
-                3,   // Filter Type (i): AbsoluteStart
-                10,  // Location: group id (i)
-                20,  // Location: object id (i)
-                0,   // Track Request Parameters (..): Number of Parameters
+                0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 10, 116, 114, 97, 99, 107, 95,
+                110, 97, 109, 101, 0, 2, 0, 3, 10, 20, 0,
             ];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
@@ -246,23 +220,8 @@ mod tests {
             let buf = subscribe.encode().unwrap();
 
             let expected_bytes_array = [
-                0, // Request ID (i)
-                2, // Track Namespace(tuple): Number of elements
-                4, // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                4,   // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                10,  // Track Name (b): Length
-                116, 114, 97, 99, 107, 95, 110, 97, 109,
-                101, // Track Name (b): Value("track_name")
-                0,   // Subscriber Priority (8)
-                1,   // Group Order (8): Ascending
-                1,   // Forward(8)
-                4,   // Filter Type (i): AbsoluteRange
-                10,  // Location: group id (i)
-                20,  // Location: object id (i)
-                10,  // End Group (i)
-                0,   // Track Request Parameters (..): Number of Parameters
+                0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 10, 116, 114, 97, 99, 107, 95,
+                110, 97, 109, 101, 0, 1, 1, 4, 10, 20, 10, 0,
             ];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
@@ -270,20 +229,8 @@ mod tests {
         #[test]
         fn depacketize_latest_group() {
             let bytes_array = [
-                0, // Request ID (i)
-                2, // Track Namespace(tuple): Number of elements
-                4, // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                4,   // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                10,  // Track Name (b): Length
-                116, 114, 97, 99, 107, 95, 110, 97, 109,
-                101, // Track Name (b): Value("track_name")
-                0,   // Subscriber Priority (8)
-                1,   // Group Order (8): Ascending
-                1,   // Forward(8)
-                1,   // Filter Type (i): NextGroupStart
-                0,   // Track Request Parameters (..): Number of Parameters
+                0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 10, 116, 114, 97, 99, 107, 95,
+                110, 97, 109, 101, 0, 1, 1, 1, 0,
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
@@ -318,22 +265,8 @@ mod tests {
         #[test]
         fn depacketize_absolute_start() {
             let bytes_array = [
-                0, // Request ID (i)
-                2, // Track Namespace(tuple): Number of elements
-                4, // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                4,   // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                10,  // Track Name (b): Length
-                116, 114, 97, 99, 107, 95, 110, 97, 109,
-                101, // Track Name (b): Value("track_name")
-                0,   // Subscriber Priority (8)
-                1,   // Group Order (8): Ascending
-                0,   // Forward(8)
-                3,   // Filter Type (i): AbsoluteStart
-                5,   // Location: group id (i)
-                10,  // Location: object id (i)
-                0,   // Track Request Parameters (..): Number of Parameters
+                0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 10, 116, 114, 97, 99, 107, 95,
+                110, 97, 109, 101, 0, 1, 0, 3, 5, 10, 0,
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
@@ -373,23 +306,8 @@ mod tests {
         #[test]
         fn depacketize_absolute_range() {
             let bytes_array = [
-                0, // Request ID (i)
-                2, // Track Namespace(tuple): Number of elements
-                4, // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                4,   // Track Namespace(b): Length
-                116, 101, 115, 116, // Track Namespace(b): Value("test")
-                10,  // Track Name (b): Length
-                116, 114, 97, 99, 107, 95, 110, 97, 109,
-                101, // Track Name (b): Value("track_name")
-                0,   // Subscriber Priority (8)
-                1,   // Group Order (8): Ascending
-                0,   // Forward(8)
-                4,   // Filter Type (i): AbsoluteRange
-                5,   // Location: group id (i)
-                10,  // Location: object id (i)
-                10,  // End Group (i)
-                0,   // Track Request Parameters (..): Number of Parameters
+                0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 10, 116, 114, 97, 99, 107, 95,
+                110, 97, 109, 101, 0, 1, 0, 4, 5, 10, 10, 0,
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);

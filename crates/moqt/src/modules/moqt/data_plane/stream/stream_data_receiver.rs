@@ -21,7 +21,6 @@ pub enum Subgroup {
     Object(Object),
 }
 
-/// One step of a subgroup stream as `SubgroupPartReceiver` reads it.
 #[derive(Debug)]
 pub enum SubgroupPart {
     Header(SubgroupStart),
@@ -49,14 +48,9 @@ pub struct StreamDataReceiver {
     pub track_alias: u64,
     reader: SubgroupReader,
     header_returned: bool,
-    /// Read ahead for a header that takes its subgroup id from the first
-    /// object. Boxed: rare, and inline it would grow every receiver.
     first_part: Option<Box<SubgroupPart>>,
     open: Option<OpenSubgroup>,
-    /// The track's ledger once the stream is handed to the application.
     ledger: Option<Arc<ObjectLedger>>,
-    /// The object whose payload is arriving, and the payload's hash so far.
-    /// Boxed like `first_part`.
     arriving: Option<Box<(Object, PayloadHasher)>>,
 }
 
@@ -77,7 +71,6 @@ impl StreamDataReceiver {
         self.reader.version()
     }
 
-    /// Checks every object read from here on against the track's `ledger`.
     pub(crate) fn check_with(&mut self, ledger: Arc<ObjectLedger>) {
         self.ledger = Some(ledger);
     }
@@ -90,7 +83,6 @@ impl StreamDataReceiver {
         self.reader.inherit_priority(default_publisher_priority);
     }
 
-    /// Counts this stream in `open_subgroups` until it ends or is dropped.
     pub(crate) fn count_in(&mut self, open_subgroups: &OpenSubgroups) {
         self.open = Some(open_subgroups.open());
     }
@@ -152,9 +144,6 @@ impl StreamDataReceiver {
         received
     }
 
-    /// Checks an object's Immutable Properties as soon as its head arrives,
-    /// and the object against the ledger once its payload is complete; a
-    /// payload that arrives in pieces is hashed piece by piece.
     fn check(
         &mut self,
         received: Option<SubgroupPart>,

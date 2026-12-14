@@ -126,9 +126,6 @@ fn response_end_location(requested_end: Location, largest: Location) -> Location
     }
 }
 
-/// The last object `end` names, the inverse of `Location::end_after`. Object 0
-/// (the entire group) wraps to Object ID `u64::MAX`, the group's last possible
-/// object.
 fn last_object(end: Location) -> Location {
     Location {
         group_id: end.group_id,
@@ -332,10 +329,6 @@ mod tests {
 
         use super::*;
 
-        /// Whether `[start, end)` names `at`, read from the draft text: End
-        /// Location is the last object plus 1, and an Object of 0 names the
-        /// entire group (draft-14 §9.16.1, draft-18 §10.12.1); the range is
-        /// inclusive of the last object (draft-14 §9.16.3).
         fn named(at: Location, start: Location, end: Location) -> bool {
             let up_to_last = if end.object_id == 0 {
                 at.group_id <= end.group_id
@@ -349,7 +342,6 @@ mod tests {
             at >= start && up_to_last
         }
 
-        /// The locations next to the given ones, where `named` can change.
         fn grid(locations: &[Location]) -> Vec<Location> {
             let near = |value: u64| {
                 [
@@ -391,8 +383,6 @@ mod tests {
             })
         }
 
-        /// A location in the group before, of or after `anchor`, at object
-        /// 0, 1, or one off `anchor`'s.
         fn near(anchor: Location) -> impl Strategy<Value = Location> {
             let group = prop_oneof![
                 Just(anchor.group_id.saturating_sub(1)),

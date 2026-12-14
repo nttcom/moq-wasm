@@ -1,5 +1,3 @@
-//! The values draft-14 gives the error codes (§13.1).
-
 use crate::modules::moqt::control_plane::{
     constants::TerminationErrorCode,
     error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode, RequestKind},
@@ -76,8 +74,6 @@ pub fn request_error_code_to_wire(code: RequestErrorCode, kind: RequestKind) -> 
         })
 }
 
-/// Returns `InternalError` for a value `kind`'s `*_ERROR` message does not
-/// define.
 pub fn request_error_code_from_wire(value: u64, kind: RequestKind) -> RequestErrorCode {
     request_error_table(kind)
         .find(|(_, defined)| *defined == value)
@@ -96,7 +92,6 @@ const PUBLISH_DONE: [(PublishDoneCode, u64); 8] = [
     (PublishDoneCode::MalformedTrack, 0x7),
 ];
 
-/// Returns INTERNAL_ERROR (0x0) for a code §13.1.3 does not define.
 pub fn publish_done_code_to_wire(code: PublishDoneCode) -> u64 {
     PUBLISH_DONE
         .iter()
@@ -127,7 +122,6 @@ pub(crate) fn data_stream_reset_code_to_wire(code: DataStreamResetCode) -> u64 {
         // §2.5 resets the FETCH stream of a malformed track "with Status Code
         // MALFORMED_TRACK", which draft-14 defines only as FETCH_ERROR 0x9.
         DataStreamResetCode::MalformedTrack => 0x9,
-        // §13.1.8 defines no other code.
         DataStreamResetCode::GoingAway
         | DataStreamResetCode::TooFarBehind
         | DataStreamResetCode::UnknownObjectStatus
@@ -136,7 +130,6 @@ pub(crate) fn data_stream_reset_code_to_wire(code: DataStreamResetCode) -> u64 {
     }
 }
 
-/// An unknown value reads as INTERNAL_ERROR.
 pub(crate) fn data_stream_reset_code_from_wire(value: u64) -> DataStreamResetCode {
     match value {
         0x1 => DataStreamResetCode::Cancelled,
@@ -186,7 +179,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::{Layer, layer::SubscriberExt};
 
-    /// Records the level of every event.
     struct LoggedLevels(Arc<Mutex<Vec<tracing::Level>>>);
 
     impl<S: tracing::Subscriber> Layer<S> for LoggedLevels {

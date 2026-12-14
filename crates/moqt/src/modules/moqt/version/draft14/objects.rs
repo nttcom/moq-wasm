@@ -1,6 +1,3 @@
-//! How draft-14 lays out objects on subgroup streams (§10.4.2), datagrams
-//! (§10.3.1) and FETCH responses (§10.4.4).
-
 use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
@@ -41,8 +38,6 @@ use crate::modules::{
     transport::transport_connection::BoxedReceiveStream,
 };
 
-/// Encodes one subgroup stream: its header, then its objects as Object ID
-/// Deltas from the previous object.
 pub(crate) struct SubgroupEncoder {
     track_alias: u64,
     header: Option<SubgroupHeader>,
@@ -58,10 +53,6 @@ impl SubgroupEncoder {
         }
     }
 
-    /// Subgroup 0 omits the Subgroup ID field. Extensions are declared
-    /// present, so every object may carry them. Fails with
-    /// `UnencodableObject` when draft-14 cannot carry the Group ID or the
-    /// Subgroup ID.
     pub(crate) fn header(&mut self, start: SubgroupStart) -> anyhow::Result<BytesMut> {
         check_location(start.group_id, 0)?;
         check_subgroup_id(start.subgroup_id)?;
@@ -102,17 +93,12 @@ impl SubgroupEncoder {
         Ok(bytes)
     }
 
-    /// Fails when the object id is not greater than the previous object's,
-    /// and with `UnencodableObject` when draft-14 cannot carry its Object ID
-    /// or extension headers. An object without payload is sent as its status.
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
         let mut bytes = self.object_head(object, object.payload.len())?;
         bytes.extend_from_slice(&object.payload);
         Ok(bytes)
     }
 
-    /// The bytes of `object` before a payload of `payload_len` bytes, or its
-    /// status when `payload_len` is zero. Fails like `object`.
     pub(crate) fn object_head(
         &mut self,
         object: &Object,
@@ -158,8 +144,6 @@ impl SubgroupEncoder {
     }
 }
 
-/// §11.2: Immutable Extensions that hold Immutable Extensions, or a
-/// Key-Value-Pair that does not parse, make the track malformed.
 pub(crate) fn has_malformed_immutable_extensions(headers: &ExtensionHeaders) -> bool {
     headers
         .immutable_extensions()
@@ -178,7 +162,6 @@ pub(crate) fn has_malformed_immutable_extensions(headers: &ExtensionHeaders) -> 
         })
 }
 
-/// The first value a draft-14 varint cannot carry (§1.4).
 const VARINT_LIMIT: u64 = 1 << 62;
 
 fn check_location(group_id: u64, object_id: u64) -> Result<(), UnencodableObject> {
@@ -198,8 +181,6 @@ fn check_subgroup_id(subgroup_id: u64) -> Result<(), UnencodableObject> {
     Ok(())
 }
 
-/// Fails with `UnencodableObject` when draft-14 cannot carry the Group ID,
-/// Object ID or extension headers.
 pub(crate) fn encode_datagram(track_alias: u64, object: &Object) -> anyhow::Result<BytesMut> {
     check_location(object.location.group_id, object.location.object_id)?;
     ObjectDatagram::from_object(track_alias, object).encode()
@@ -209,8 +190,6 @@ pub(crate) fn encode_fetch_header(request_id: u64) -> anyhow::Result<BytesMut> {
     FetchHeader::new(request_id).encode()
 }
 
-/// Fails with `UnencodableObject` when draft-14 cannot carry the object's
-/// Group ID, Subgroup ID, Object ID or extension headers.
 pub(crate) fn encode_fetch_object(object: &Object) -> anyhow::Result<BytesMut> {
     check_location(object.location.group_id, object.location.object_id)?;
     let field = FetchObjectField::from_object(object);
@@ -223,8 +202,6 @@ pub(crate) fn decode_datagram(data: &mut BytesMut) -> anyhow::Result<(u64, Objec
     Ok((datagram.track_alias, datagram.into_object()))
 }
 
-/// Reads the header that tells a subgroup stream from a FETCH response
-/// (§10.4).
 pub(crate) async fn accept_uni_stream(
     stream: BoxedReceiveStream,
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
@@ -249,14 +226,10 @@ pub(crate) async fn accept_uni_stream(
     }
 }
 
-/// Reads the objects of a subgroup stream whose header has been read,
-/// resolving Object ID Deltas and the Subgroup ID form of the header.
 #[derive(Debug)]
 pub(crate) struct SubgroupReader {
     stream: UniStreamReceiver,
     header: SubgroupHeader,
-    /// `None` until the first object arrives, for header types that take the
-    /// subgroup id from the first object's id.
     subgroup_id: Option<u64>,
     prev_object_id: Option<u64>,
     streaming_payload_len: usize,
@@ -291,8 +264,6 @@ impl SubgroupReader {
         })
     }
 
-    /// Returns objects and the payload parts of objects whose payload had
-    /// not arrived with their head; never a header.
     pub(crate) async fn next_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         let frame = match self.stream.receive().await? {
             Some(UniStreamData::Subgroup(frame)) => frame,
@@ -343,8 +314,6 @@ impl SubgroupReader {
         }
     }
 
-    /// An Object ID Delta past `u64::MAX` names no Object ID; the draft is
-    /// silent, so it fails the stream like an unknown Object Status.
     fn object_id(&self, object_id: Option<u64>) -> Result<u64, StreamReceiveError> {
         object_id.ok_or_else(|| {
             StreamReceiveError::ProtocolViolation(format!(
@@ -354,8 +323,6 @@ impl SubgroupReader {
         })
     }
 
-    /// The object `object_id` without its payload; it becomes the previous
-    /// object for the next Object ID Delta.
     fn object(
         &mut self,
         object_id: u64,
@@ -390,8 +357,6 @@ impl SubgroupReader {
     }
 }
 
-/// §10.2.1.1: an Object Status the draft does not define is a protocol
-/// violation.
 fn status_from_code(code: u64, object_id: u64) -> Result<ObjectStatus, StreamReceiveError> {
     u8::try_from(code)
         .ok()
@@ -403,7 +368,6 @@ fn status_from_code(code: u64, object_id: u64) -> Result<ObjectStatus, StreamRec
         })
 }
 
-/// Reads the objects of a FETCH response whose header has been read.
 #[derive(Debug)]
 pub(crate) struct FetchReader {
     stream: UniStreamReceiver,

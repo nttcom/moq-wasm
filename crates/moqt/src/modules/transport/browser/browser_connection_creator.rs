@@ -107,7 +107,6 @@ impl TransportConnectionCreator for BrowserConnectionCreator {
 impl BrowserConnectionCreator {
     async fn open_web_transport(&self, url: &str) -> anyhow::Result<WebTransport> {
         let options = web_transport_options(&self.protocols.web_transport)?;
-        // A browser without WebTransport throws here, so the fallback starts at once.
         let transport = WebTransport::new_with_options(url, &options).map_err(js_error)?;
         // A transport that loses the race must be closed, or the browser keeps
         // connecting and later holds a session nobody reads.

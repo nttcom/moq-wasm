@@ -282,8 +282,6 @@ mod tests {
         assert_eq!(error.code, RequestErrorCode::NotSupported);
     }
 
-    /// MAX_CACHE_DURATION 500, OBJECT_DELIVERY_TIMEOUT 200 and an
-    /// application property.
     fn track_properties() -> TrackProperties {
         let mut properties = TrackProperties::from_pairs(vec![KeyValuePair {
             key: 0x38,

@@ -27,15 +27,10 @@ use crate::modules::transport::{
     transport_stats::TransportStats,
 };
 
-/// quinn's `stream_receive_window` in `server_transport_config.rs`.
 const STREAM_RECEIVE_WINDOW: u64 = 1 << 20;
-/// Bounds what every stream together may buffer; quinn leaves this unlimited.
 const CONNECTION_RECEIVE_WINDOW: u64 = 16 << 20;
-/// quinn's `max_concurrent_uni_streams` in `server_transport_config.rs`.
 const MAX_UNIDIRECTIONAL_STREAMS: u64 = 1000;
-/// quinn's default; MoQT opens one bidirectional stream, the control channel.
 const MAX_BIDIRECTIONAL_STREAMS: u64 = 100;
-/// Datagrams waiting for `receive_datagram`; later ones are dropped (§6).
 const DATAGRAM_QUEUE_LENGTH: usize = 64;
 
 fn local_parameters() -> TransportParameters {
@@ -59,15 +54,12 @@ pub(crate) struct QmuxConnection {
     incoming_unidirectional: tokio::sync::Mutex<mpsc::UnboundedReceiver<BoxedReceiveStream>>,
     datagrams: tokio::sync::Mutex<mpsc::Receiver<Bytes>>,
     addresses: TransportAddresses,
-    /// The application ALPN the WebSocket subprotocol named.
     alpn: Option<String>,
     _send_task: QmuxSendTask,
     _receive_task: QmuxReceiveTask,
 }
 
 impl QmuxConnection {
-    /// Sends this side's transport parameters and resolves once the peer's
-    /// arrived; fails if the transport ends first. The caller bounds the wait.
     pub(crate) async fn establish<K: MessageSink, S: MessageSource>(
         sink: K,
         source: S,
@@ -121,7 +113,6 @@ impl QmuxConnection {
         }
     }
 
-    /// Becomes `true` once both tasks have returned (`TransportEnded`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn transport_ended(&self) -> tokio::sync::watch::Receiver<bool> {
         self.session.transport_ended()
@@ -270,8 +261,6 @@ impl TransportConnection for QmuxConnection {
     }
 }
 
-/// Like quinn, a dropped connection closes with application code 0 so the
-/// peer learns of it at once instead of through the idle timeout.
 impl Drop for QmuxConnection {
     fn drop(&mut self) {
         if !self.session.is_closed() {
@@ -315,7 +304,6 @@ mod tests {
         record.freeze()
     }
 
-    /// The next MAX_STREAMS or CONNECTION_CLOSE the raw peer receives.
     async fn next_limit_frame(raw_source: &mut InMemorySource) -> Frame {
         loop {
             let record = raw_source.receive().await.unwrap().unwrap();

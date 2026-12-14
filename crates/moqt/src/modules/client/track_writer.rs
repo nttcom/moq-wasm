@@ -13,15 +13,11 @@ use crate::{
     publish::{GroupBoundary, OutgoingObject, TrackDemand, WriteOutcome},
 };
 
-/// A track `Session::publish_track` registered with the session's `OriginalPublisher`,
-/// which numbers and caches what is written and answers the track's
-/// SUBSCRIBE, FETCH and TRACK_STATUS.
 pub struct TrackWriter {
     routes: Arc<Routes>,
     namespace: String,
     track: String,
     subscribers: Arc<Semaphore>,
-    /// `None` for a track published without `PublishTrackOptions::on_demand`.
     demand: Option<Mutex<mpsc::UnboundedReceiver<TrackDemand>>>,
 }
 

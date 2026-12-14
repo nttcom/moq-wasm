@@ -1,19 +1,3 @@
-//! Replays the traces of `track_writer_current`
-//! (docs/architecture/moqt/models/track_writer.qnt) on an outlet's
-//! `TrackWriter`, with the `ObjectNumbering` that places its objects, and
-//! checks after every step that the writer and what the subscriber received
-//! match the model's state.
-//! `docs/architecture/moqt/models/mbt.sh` generates the traces and runs this.
-//!
-//! One model action is what one `OriginalPublisher::write` / `OriginalPublisher::write_group` does
-//! to one outlet: `queue_sends` either leaves the group (Forward State 0) or
-//! has the task `send` the placed object. The client publishes the track over
-//! a transport that fails opening streams or writing objects on the model's
-//! pick, and the server reads the streams as the subscriber.
-//!
-//! The writer's `first`, `next` and `pendingGap` are private to it; the test
-//! compares `groups()` (`next - first`) and sees the gap on what arrives.
-
 use std::{
     collections::BTreeSet,
     fmt,
@@ -59,16 +43,12 @@ use crate::{
     publish::PublishOption,
 };
 
-/// The transport failures the next action meets.
 #[derive(Debug, Default)]
 struct Faults {
     open: AtomicBool,
     write: AtomicBool,
 }
 
-/// The client's transport: opening a unidirectional stream fails while
-/// `faults.open` is set, and so does every send after a stream's header
-/// while `faults.write` is set, as after STOP_SENDING.
 #[derive(Debug)]
 struct FaultyTransport {
     inner: BoxedConnection,
@@ -198,18 +178,14 @@ struct ModelState {
     action: Action,
     open_fails: bool,
     write_fails: bool,
-    /// `numbered` as `ObjectNumbering::largest`.
     largest: Option<(u64, u64)>,
     forward: bool,
-    /// `next - first`.
     groups: u64,
     group: Option<u64>,
     abandoned: Option<u64>,
     receiver: Received,
 }
 
-/// The objects the subscriber received: (group, Prior Group ID Gap values)
-/// of each Normal object.
 type Arrivals = Arc<Mutex<Vec<(u64, Vec<u64>)>>>;
 
 struct Driver {
@@ -241,7 +217,6 @@ impl Driver {
             )
         })
         .await;
-        // The outlet's writer starts at group 0 (original_publisher.rs `outlet_send_task`).
         let writer = TrackWriter::new(publisher.create_stream(&published.unwrap()), 0);
         let arrivals = Arrivals::default();
         tokio::spawn(collect(
@@ -287,15 +262,12 @@ impl Driver {
         };
         self.faults.open.store(model.open_fails, Ordering::SeqCst);
         self.faults.write.store(model.write_fails, Ordering::SeqCst);
-        // The outlet task only logs a failed send.
         let _ = send(&mut self.writer, placement, payload).await;
         self.faults.open.store(false, Ordering::SeqCst);
         self.faults.write.store(false, Ordering::SeqCst);
     }
 
-    /// What the subscriber received once the sent bytes arrived.
     async fn received(&self) -> Received {
-        // The clock is paused: it moves only once every task is idle.
         tokio::time::sleep(Duration::from_millis(1)).await;
         let mut received = Received::default();
         for (group_id, gaps) in self.arrivals.lock().unwrap().iter() {
@@ -419,7 +391,6 @@ async fn replay(trace: &Trace) {
     let mut driver = Driver::new().await;
     driver.check(&states[0]).await;
     for (index, state) in states.iter().enumerate().skip(1) {
-        // Identifies the trace file and step of a failing assertion.
         eprintln!(
             "{} step {index}: {:?} open fails {} write fails {}",
             trace.path.display(),

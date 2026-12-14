@@ -36,25 +36,13 @@ mod tests {
         let message = PublishNamespaceDone::new(vec!["room".to_string(), "member".to_string()]);
         let buf = message.encode().unwrap();
 
-        let expected = [
-            2, // Track Namespace(tuple): Number of elements
-            4, // Track Namespace(b): Length
-            114, 111, 111, 109, // "room"
-            6,   // Track Namespace(b): Length
-            109, 101, 109, 98, 101, 114, // "member"
-        ];
+        let expected = [2, 4, 114, 111, 111, 109, 6, 109, 101, 109, 98, 101, 114];
         assert_eq!(buf.as_ref(), expected.as_slice());
     }
 
     #[test]
     fn decode() {
-        let bytes = [
-            2, // Track Namespace(tuple): Number of elements
-            4, // Track Namespace(b): Length
-            114, 111, 111, 109, // "room"
-            6,   // Track Namespace(b): Length
-            109, 101, 109, 98, 101, 114, // "member"
-        ];
+        let bytes = [2, 4, 114, 111, 111, 109, 6, 109, 101, 109, 98, 101, 114];
         let mut cursor = std::io::Cursor::new(bytes.as_slice());
 
         let message = PublishNamespaceDone::decode(&mut cursor).unwrap();

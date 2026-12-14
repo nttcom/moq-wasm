@@ -1,5 +1,3 @@
-//! The task reading the response on a request stream this endpoint opened.
-
 use crate::modules::moqt::domains::join_namespace;
 use std::sync::Weak;
 
@@ -47,29 +45,19 @@ use crate::{
     },
 };
 
-/// How the peer ended a request this endpoint opened.
 #[derive(PartialEq)]
 enum PeerEnd {
-    /// It closed or reset its half.
     Closed,
-    /// It sent GOAWAY on the request stream (§10.4).
     GoAway,
-    /// It sent PUBLISH_DONE, which the application has already heard.
     PublishDone,
 }
 
-/// How the stream of a request this side sent began.
 enum FirstMessage {
-    /// This side cancelled the request (`reader_stop`) before reading it.
     Cancelled,
     Received(Message),
-    /// The peer ended its half with FIN before a message.
     Finished,
-    /// The peer reset its half before a message.
     Reset,
-    /// The connection was lost before a message.
     Closed,
-    /// The first bytes do not decode as a message of the stream.
     Malformed(String),
 }
 
@@ -96,16 +84,12 @@ pub(crate) struct OutgoingRequestTask {
     pub(crate) request_id: RequestId,
     pub(crate) stream: RequestStream,
     pub(crate) receiver: MessageReceiver,
-    /// `None` once this side withdrew the request unanswered.
     pub(crate) response: tokio::sync::oneshot::Sender<Option<ResponseMessage>>,
-    /// Resolves once the caller accepted or dropped the response.
     pub(crate) released: tokio::sync::oneshot::Receiver<()>,
     pub(crate) group_order: GroupOrder,
 }
 
 impl OutgoingRequestTask {
-    /// Withdraws the alias of a SUBSCRIBE_OK whose caller stopped waiting;
-    /// the stream reset already withdrew the request (§3.3.2).
     pub(crate) async fn abandoned(scope: &Scope, response: ResponseMessage) {
         if let ResponseMessage::SubscribeOk(subscribe_ok) = response {
             abandon_track_alias(scope, subscribe_ok.request_id, subscribe_ok.track_alias).await;
@@ -133,7 +117,6 @@ impl OutgoingRequestTask {
             announced,
             ..
         } = stream;
-        // The first message answers this side's request and raises no event.
         let no_wait = std::future::ready(());
         let first =
             FirstMessage::of(receive_unless_cancelled(&mut receiver, &reader_stop, no_wait).await);
@@ -147,7 +130,6 @@ impl OutgoingRequestTask {
         let (message, reset) = match first {
             FirstMessage::Cancelled => return,
             FirstMessage::Received(message) => (message, false),
-            // §3.3.2: the peer cancelled the request instead of answering it.
             FirstMessage::Reset => (
                 Message::RequestError(messages::RequestErrorMessage {
                     code: RequestErrorCode::InternalError,
@@ -159,7 +141,6 @@ impl OutgoingRequestTask {
                 Self::end_unanswered(&context, request_id).await;
                 return;
             }
-            // §5.1: every request is answered before its stream ends.
             FirstMessage::Finished => {
                 close_on_violation(&context, "request stream ended before its response");
                 return;
@@ -182,7 +163,6 @@ impl OutgoingRequestTask {
         };
         let succeeded = is_success(&first_response);
         let subscribed = matches!(first_response, ResponseMessage::SubscribeOk(_));
-        // The subscriber's PUBLISH_OK is where its updates start from.
         let mut baseline = match &first_response {
             ResponseMessage::PublishOk(ok) => Some(update_baseline(
                 request_id,
@@ -196,9 +176,6 @@ impl OutgoingRequestTask {
         if kind == RequestStreamKind::Subscribe
             && !context.channel().subscribe_answered(request_id, subscribed)
         {
-            // The peer's PUBLISH of the track replaced this SUBSCRIBE, whose
-            // stream `withdraw_replaced_subscribe` reset (§5.1), before its
-            // answer, an OK, an error or a reset, was read.
             let _ = response.send(None);
             Self::abandoned(&context, first_response).await;
             return;
@@ -215,8 +192,6 @@ impl OutgoingRequestTask {
         }
         drop(context);
         if subscribed {
-            // A PUBLISH_DONE right behind waits until the caller registered
-            // the receiver and accepted.
             let _ = released.await;
         }
         let mut update_answers = UpdateAnswers::default();
@@ -240,7 +215,6 @@ impl OutgoingRequestTask {
                 return;
             };
             match received {
-                // §10.11: PUBLISH_DONE is the publisher's final message.
                 Ok(Some(Message::PublishDone(done))) if kind == RequestStreamKind::Subscribe => {
                     emit(
                         &context,
@@ -267,7 +241,6 @@ impl OutgoingRequestTask {
                         &context, update, filter,
                     ))));
                 }
-                // Answers to our REQUEST_UPDATE.
                 Ok(Some(Message::RequestOk(_))) => {
                     context.channel().answer_update(request_id, Ok(()));
                 }
@@ -276,8 +249,6 @@ impl OutgoingRequestTask {
                         .channel()
                         .answer_update(request_id, Err((error.code, error.reason)));
                 }
-                // §6.1: the peer could not open the stream of a PUBLISH; this
-                // side can still SUBSCRIBE to the track.
                 Ok(Some(Message::PublishBlocked(blocked))) => {
                     let RequestStreamKind::SubscribeTracks(prefix) = &kind else {
                         close_on_violation(&context, "PUBLISH_BLOCKED outside SUBSCRIBE_TRACKS");
@@ -299,7 +270,6 @@ impl OutgoingRequestTask {
                         return;
                     };
                     let namespace = [prefix.as_slice(), suffix.as_slice()].concat();
-                    // Raises no event once this side ended the request.
                     announced.announce(namespace.clone(), || {
                         Self::namespace_announced(&context, namespace)
                     });
@@ -313,13 +283,11 @@ impl OutgoingRequestTask {
                     let withdrawn = announced.withdraw(&namespace, |request_id| {
                         Self::namespace_withdrawn(&context, namespace.clone(), request_id)
                     });
-                    // §10.18: NAMESPACE_DONE must follow its NAMESPACE.
                     if withdrawn == Some(false) {
                         close_on_violation(&context, "NAMESPACE_DONE before its NAMESPACE");
                         return;
                     }
                 }
-                // The request ends at its first GOAWAY; a second is never read.
                 Ok(Some(Message::GoAway(go_away))) => {
                     if !accept_request_go_away(&context, false, &go_away.new_session_uri) {
                         return;
@@ -365,9 +333,6 @@ impl OutgoingRequestTask {
         }
     }
 
-    /// A NAMESPACE reaches the application as draft-14's PUBLISH_NAMESPACE,
-    /// under a Request ID made up for it: NAMESPACE takes no response, so
-    /// the handler's answer goes nowhere.
     fn namespace_announced(scope: &Scope, namespace: Vec<String>) -> RequestId {
         let request_id = scope.channel().synthetic_request_id();
         emit(
@@ -385,8 +350,6 @@ impl OutgoingRequestTask {
         request_id
     }
 
-    /// §10.18: the end of a SUBSCRIBE_NAMESPACE request withdraws every
-    /// namespace it announced.
     fn withdraw_namespaces(scope: &Scope, announced: &AnnouncedNamespaces) {
         announced.withdraw_all(|namespace, request_id| {
             Self::namespace_withdrawn(scope, namespace, request_id)
@@ -462,11 +425,6 @@ impl OutgoingRequestTask {
         })
     }
 
-    /// The peer ended a request this endpoint still had open: raises the
-    /// withdrawal draft-14 would have sent as a message, then ends this side's
-    /// half with FIN. After a GOAWAY on the request stream (§10.4) the request
-    /// ends with GOING_AWAY and its stream is reset, as draft-14 events have
-    /// no per-request migration.
     async fn peer_ended(
         scope: &Scope,
         request_id: RequestId,
@@ -506,7 +464,6 @@ impl OutgoingRequestTask {
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
                 let namespace = join_namespace(&namespace);
-                // After a GOAWAY, a migration announces the namespace again.
                 if !going_away {
                     scope
                         .session

@@ -1,6 +1,3 @@
-//! QMux over a WebSocket on TCP + TLS (tokio-tungstenite and tokio-rustls):
-//! the relay side of the browser fallback and the `wss://` client.
-
 pub(crate) mod tungstenite_transport;
 pub(crate) mod websocket_client;
 pub(crate) mod websocket_listener;
@@ -15,10 +12,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::modules::{executor, transport::qmux::session_state::wait_until};
 
-/// The TLS ALPN of the HTTP/1.1 connection a WebSocket upgrades.
 pub(crate) const HTTP11_ALPN: &[u8] = b"http/1.1";
-/// TLS, the HTTP upgrade and the QMux transport parameters of a connection
-/// the listener accepted.
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Messages are QMux records of at most `max_record_size` (16382 by
@@ -30,9 +24,6 @@ pub(crate) fn web_socket_config() -> WebSocketConfig {
         .max_frame_size(Some(64 * 1024))
 }
 
-/// The WebSocket sessions an endpoint handed out whose transport has not
-/// ended yet, for `wait_idle`: a session counts until its last record and
-/// WebSocket Close are written, not merely until it is closed.
 #[derive(Default)]
 pub(crate) struct LiveConnections {
     count: Mutex<usize>,

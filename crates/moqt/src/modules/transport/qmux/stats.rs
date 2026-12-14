@@ -8,9 +8,6 @@ use std::{
 
 use crate::modules::transport::transport_stats::TransportStats;
 
-/// The counters a QMux session keeps for `TransportConnection::stats`. The
-/// path figures quinn reports (cwnd, MTU, losses) belong to TCP and stay 0;
-/// the RTT is the latest QX_PING round trip.
 #[derive(Default)]
 pub(crate) struct Stats {
     pub(crate) sent_bytes: AtomicU64,

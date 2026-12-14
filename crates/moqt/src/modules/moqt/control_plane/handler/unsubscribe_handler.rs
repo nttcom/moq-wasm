@@ -9,8 +9,6 @@ use crate::modules::moqt::{
 pub struct UnsubscribeHandler {
     pub(crate) session_context: Arc<SessionContext>,
     request_id: u64,
-    /// The generation of the session's current connection when the
-    /// subscription ended.
     pub(crate) connection_generation: u64,
 }
 
@@ -26,7 +24,6 @@ impl UnsubscribeHandler {
         )
     }
 
-    /// A subscription that ended with the connection it was served on.
     pub(crate) fn ended(session_context: Arc<SessionContext>, request_id: u64) -> Self {
         Self {
             connection_generation: session_context.connection().generation,

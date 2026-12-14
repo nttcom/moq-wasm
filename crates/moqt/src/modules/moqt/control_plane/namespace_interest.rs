@@ -21,7 +21,6 @@ impl NamespaceInterest {
         matches!(self, Self::Tracks | Self::NamespacesAndTracks)
     }
 
-    /// What `self` and `other` ask for together.
     pub(crate) fn with(self, other: Self) -> Self {
         match (
             self.includes_namespaces() || other.includes_namespaces(),

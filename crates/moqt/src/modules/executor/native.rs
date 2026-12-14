@@ -107,8 +107,6 @@ mod tests {
 
     static WRAPPED: AtomicUsize = AtomicUsize::new(0);
 
-    /// The wrapper is process-wide and set once; it only counts, so the other
-    /// tests' tasks run as before.
     fn counting(future: BoxFuture<'static, ()>) -> BoxFuture<'static, ()> {
         WRAPPED.fetch_add(1, Ordering::Relaxed);
         future

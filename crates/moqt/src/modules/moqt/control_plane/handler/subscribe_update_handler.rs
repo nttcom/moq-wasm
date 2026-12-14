@@ -14,10 +14,8 @@ use crate::{
     object::Location,
 };
 
-/// The LARGEST_OBJECT a draft-18 REQUEST_UPDATE is answered with.
 pub(crate) type UpdateAnswerReceiver = update_answer::UpdateAnswerReceiver<Option<Location>>;
 
-/// How `SubscribeUpdateHandler::ok` answered the update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UpdateAnswer {
@@ -36,7 +34,6 @@ pub enum UpdateAnswer {
 #[derive(Clone, Debug)]
 pub struct SubscribeUpdateHandler {
     pub(crate) session_context: Arc<SessionContext>,
-    /// `None` for draft-14, whose SUBSCRIBE_UPDATE has no answer.
     answer_slot: Option<UpdateAnswerSlot<Option<Location>>>,
     version: Version,
     request_id: u64,
@@ -49,7 +46,6 @@ pub struct SubscribeUpdateHandler {
 }
 
 impl SubscribeUpdateHandler {
-    /// For a draft-14 SUBSCRIBE_UPDATE, which states the whole range (§9.10).
     pub(crate) fn new(
         session_context: Arc<SessionContext>,
         connection: &Connection,
@@ -67,8 +63,6 @@ impl SubscribeUpdateHandler {
         Self::with_filter(session_context, connection, subscribe_update, Some(filter))
     }
 
-    /// For a draft-18 REQUEST_UPDATE, which the receiver answers (§10.9).
-    /// `filter` is its SUBSCRIPTION_FILTER, `None` when it carries none.
     pub(crate) fn answered(
         session_context: Arc<SessionContext>,
         connection: &Connection,

@@ -27,15 +27,12 @@ pub fn set_trace_context_joiner(joiner: fn(&Span, &str)) {
     let _ = TRACE_CONTEXT_JOINER.set(joiner);
 }
 
-/// Makes `span` continue the peer's trace when the request carried one.
 pub(crate) fn join_trace(span: &Span, trace_context: Option<&TraceContext>) {
     if let (Some(joiner), Some(trace_context)) = (TRACE_CONTEXT_JOINER.get(), trace_context) {
         joiner(span, trace_context.as_str());
     }
 }
 
-/// `None` unless the peer's SETUP declared TRACE_CONTEXT, a provider is set
-/// and its value is a traceparent.
 pub(crate) fn current_trace_context(control: &ControlChannel) -> Option<TraceContext> {
     if !control.peer_reads_trace_context() {
         return None;
@@ -43,8 +40,6 @@ pub(crate) fn current_trace_context(control: &ControlChannel) -> Option<TraceCon
     current_traceparent()
 }
 
-/// `false` only in a test that called
-/// `test_support::without_trace_context_declaration`.
 #[cfg(not(all(test, not(target_arch = "wasm32"))))]
 pub(crate) fn server_declares_trace_context() -> bool {
     true

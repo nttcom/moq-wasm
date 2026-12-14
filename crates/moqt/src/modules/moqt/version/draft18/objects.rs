@@ -1,7 +1,3 @@
-//! How draft-18 lays out objects on subgroup streams (§11.4.2), datagrams
-//! (§11.3.1) and FETCH responses (§11.4.4), and the Padding it discards
-//! (§11.5).
-
 use std::time::Duration;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -41,7 +37,6 @@ const FETCH_HEADER: u64 = 0x05;
 const PADDING_STREAM: u64 = 0x132B_3E28;
 const PADDING_DATAGRAM: u64 = 0x132B_3E29;
 
-/// Object Properties (§11.2.1.2).
 fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
     let mut bytes = get_length_prefixed(buf)?;
     let pairs = get_key_value_pairs(&mut bytes).map_err(|error| match error {
@@ -53,7 +48,6 @@ fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
     Ok(ExtensionHeaders::new(pairs))
 }
 
-/// Sorts the properties by type, as their delta encoding requires.
 fn put_properties(buf: &mut BytesMut, properties: &ExtensionHeaders) -> anyhow::Result<()> {
     let mut pairs = properties.key_value_pairs.clone();
     pairs.sort_by_key(|pair| pair.key);
@@ -64,7 +58,6 @@ fn put_properties(buf: &mut BytesMut, properties: &ExtensionHeaders) -> anyhow::
     Ok(())
 }
 
-/// §11.2.1.1: only Normal, End of Group and End of Track exist.
 fn status_from_code(code: u64) -> Result<ObjectStatus, DecodeError> {
     match code {
         0x0 => Ok(ObjectStatus::Normal),
@@ -88,7 +81,6 @@ const SUBGROUP_ID_MODE_MASK: u64 = 0x06;
 const SUBGROUP_END_OF_GROUP: u64 = 0x08;
 const SUBGROUP_DEFAULT_PRIORITY: u64 = 0x20;
 
-/// The form 0b0XX1XXXX of §11.4.2.
 fn is_subgroup_type(stream_type: u64) -> bool {
     stream_type & !0x7F == 0 && stream_type & 0x10 != 0
 }
@@ -97,7 +89,6 @@ fn is_subgroup_type(stream_type: u64) -> bool {
 pub(crate) struct SubgroupHeader {
     pub(crate) track_alias: u64,
     pub(crate) group_id: u64,
-    /// `None` until the first object, whose id it takes.
     pub(crate) subgroup_id: Option<u64>,
     pub(crate) publisher_priority: Option<u8>,
     pub(crate) properties: bool,
@@ -136,12 +127,9 @@ pub(crate) struct SubgroupObjectField {
     pub(crate) object_id_delta: u64,
     pub(crate) properties: ExtensionHeaders,
     pub(crate) payload: Bytes,
-    /// Only for a zero-length object.
     pub(crate) status: Option<u64>,
 }
 
-/// The fields before an object's payload, with an empty `payload`, and the
-/// payload's length.
 fn get_subgroup_object_head(
     properties: bool,
     buf: &mut impl Buf,
@@ -183,8 +171,6 @@ pub(crate) enum FetchField {
         properties: ExtensionHeaders,
         payload: Bytes,
     },
-    /// §11.4.4.2: the objects up to this location do not exist, or with
-    /// `unknown`, have unknown status.
     EndOfRange {
         unknown: bool,
         group_id_delta: u64,
@@ -241,30 +227,22 @@ fn get_fetch_field(buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StreamFrame {
     SubgroupHeader(SubgroupHeader),
-    /// An object whose payload was buffered with its head, or a status object.
     SubgroupObject {
         field: SubgroupObjectField,
-        /// From the first byte of the object being buffered to its last.
         receive_time: Duration,
     },
-    /// The head of an object whose payload follows as `Payload` frames;
-    /// `field.payload` is empty.
     SubgroupObjectHead {
         field: SubgroupObjectField,
         payload_len: usize,
     },
     Payload {
-        /// Shares the read buffer.
         data: Bytes,
-        /// Set on the last piece of the payload: from the first byte of the
-        /// object being buffered to its last.
         completed_in: Option<Duration>,
     },
     FetchHeader {
         request_id: u64,
     },
     FetchField(FetchField),
-    /// A padding stream's type; the decoder reads nothing after it.
     Padding,
 }
 
@@ -319,8 +297,6 @@ impl SubgroupDecoder {
     }
 }
 
-/// Decodes a draft-18 unidirectional stream: its header, then the objects
-/// the header announces.
 #[derive(Debug, Default)]
 pub(crate) struct StreamDecoder {
     state: DecoderState,
@@ -377,8 +353,6 @@ impl Decoder for StreamDecoder {
         }
     }
 
-    /// A stream that ends inside an object is an error, also when its head
-    /// and part of its payload were already handed out.
     fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         match self.decode(src)? {
             Some(frame) => Ok(Some(frame)),
@@ -392,12 +366,10 @@ impl Decoder for StreamDecoder {
     }
 }
 
-/// Turns the object fields of one subgroup stream into Objects.
 #[derive(Debug)]
 pub(crate) struct SubgroupState {
     header: SubgroupHeader,
     prev_object_id: Option<u64>,
-    /// The track's priority (§12.4), for a header that omits its own.
     default_priority: u8,
 }
 
@@ -410,8 +382,6 @@ impl SubgroupState {
         }
     }
 
-    /// `None` until the first object arrives, for a header that takes the
-    /// subgroup id from it.
     pub(crate) fn start(&self) -> Option<SubgroupStart> {
         Some(SubgroupStart {
             group_id: self.header.group_id,
@@ -462,8 +432,6 @@ struct PriorObject {
     publisher_priority: u8,
 }
 
-/// Turns the fields of one FETCH response into Objects. Group ID Deltas
-/// follow the FETCH's group order (§11.4.4.1).
 #[derive(Debug)]
 pub(crate) struct FetchState {
     group_order: GroupOrder,
@@ -508,7 +476,6 @@ impl FetchState {
             }
             None => prior.group_id,
         };
-        // In a new group the Object ID is absolute rather than a delta.
         let object_id = match (group_id_delta, object_id_delta) {
             (Some(_), Some(object_id)) => Some(object_id),
             (None, Some(delta)) => prior.object_id.checked_add(delta),
@@ -521,8 +488,6 @@ impl FetchState {
         })
     }
 
-    /// `Ok(None)` for an End of Non-Existent Range, whose objects do not
-    /// exist; an End of Unknown Range is reported (§11.4.4.2).
     pub(crate) fn object(&mut self, field: FetchField) -> Result<Option<Fetch>, DecodeError> {
         match field {
             FetchField::EndOfRange {
@@ -598,9 +563,6 @@ fn violation(error: DecodeError) -> StreamReceiveError {
     StreamReceiveError::ProtocolViolation(error.to_string())
 }
 
-/// Reads the header that tells a subgroup stream from a FETCH response
-/// (§3.4). `Ok(None)` means the stream finished before its header, or is a
-/// padding stream, which is dropped unread and so cancelled (§11.5.1).
 pub(crate) async fn accept_uni_stream(
     stream: BoxedReceiveStream,
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
@@ -657,8 +619,6 @@ impl SubgroupReader {
         self.state.default_priority = default_publisher_priority;
     }
 
-    /// Returns objects and the payload parts of objects whose payload had
-    /// not arrived with their head; never a header.
     pub(crate) async fn next_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         let part = match self.stream.receive().await? {
             Some(StreamFrame::SubgroupObject {
@@ -725,7 +685,6 @@ impl FetchReader {
         self.state.group_order = group_order;
     }
 
-    /// Skips End of Non-Existent Range markers; `Fetch::End` at FIN.
     pub(crate) async fn next(&mut self) -> Result<Fetch, StreamReceiveError> {
         loop {
             match self.stream.receive().await? {
@@ -754,11 +713,9 @@ impl SubgroupEncoder {
         }
     }
 
-    /// Properties are declared present, so every object may carry them.
     pub(crate) fn header(&mut self, start: SubgroupStart) -> BytesMut {
         let mut stream_type = 0x10 | PROPERTIES_BIT;
         if start.subgroup_id != 0 {
-            // Subgroup ID mode 0b10: the field is present.
             stream_type |= 0b10 << 1;
         }
         if start.ends_group {
@@ -775,16 +732,12 @@ impl SubgroupEncoder {
         buf
     }
 
-    /// Fails when the object id is not greater than the previous object's
-    /// or the status does not exist in draft-18.
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
         let mut buf = self.object_head(object, object.payload.len())?;
         buf.put_slice(&object.payload);
         Ok(buf)
     }
 
-    /// The bytes of `object` before a payload of `payload_len` bytes, or its
-    /// status when `payload_len` is zero. Fails like `object`.
     pub(crate) fn object_head(
         &mut self,
         object: &Object,
@@ -814,7 +767,6 @@ const DATAGRAM_ZERO_OBJECT_ID: u64 = 0x04;
 const DATAGRAM_DEFAULT_PRIORITY: u64 = 0x08;
 const DATAGRAM_STATUS: u64 = 0x20;
 
-/// Only a Normal object carries properties (§11.2.1.2).
 pub(crate) fn encode_datagram(track_alias: u64, object: &Object) -> anyhow::Result<BytesMut> {
     let status = object.payload.is_empty();
     let properties = !object.extension_headers.key_value_pairs.is_empty()
@@ -851,7 +803,6 @@ pub(crate) fn encode_datagram(track_alias: u64, object: &Object) -> anyhow::Resu
     Ok(buf)
 }
 
-/// Returns `(track alias, datagram)`, or `None` for a padding datagram.
 pub(crate) fn decode_datagram(
     data: &mut impl Buf,
 ) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
@@ -930,8 +881,6 @@ pub(crate) fn encode_fetch_header(request_id: u64) -> BytesMut {
     buf
 }
 
-/// The caller writes the objects in the FETCH's group order, which sets the
-/// direction of each Group ID Delta (§11.4.4.1).
 #[derive(Default)]
 pub(crate) struct FetchEncoder {
     location: Option<Location>,
@@ -939,9 +888,6 @@ pub(crate) struct FetchEncoder {
 }
 
 impl FetchEncoder {
-    /// §11.4.4.2 End of Unknown Range through `last`. `None` when `last` is
-    /// in the group of the previous object or marker: a Group ID Delta always
-    /// moves to another group, so such a range cannot be expressed.
     pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
         let group_id_delta = match self.location {
             None => last.group_id,
@@ -956,8 +902,6 @@ impl FetchEncoder {
         Some(buf)
     }
 
-    /// `Ok(None)` for an object that is not Normal: draft-18 FETCH objects
-    /// carry no status (§11.2.1.1).
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<Option<BytesMut>> {
         if object.status != ObjectStatus::Normal {
             return Ok(None);
@@ -1381,9 +1325,7 @@ mod tests {
     #[test]
     fn a_declared_length_above_the_limit_ends_the_stream() {
         let cases: [(&str, &[u8]); 3] = [
-            // FETCH header, Request ID, serialization flags
             ("FETCH payload", &[0x05, 0, 0]),
-            // subgroup type, Track Alias, Group ID, priority, Object ID Delta
             ("subgroup properties", &[0x11, 1, 2, 128, 0]),
             ("subgroup payload", &[0x10, 1, 2, 128, 0]),
         ];
@@ -1554,7 +1496,6 @@ mod tests {
     #[test]
     fn an_end_of_unknown_range_moves_from_the_prior_group_by_the_delta_plus_one() {
         for (prior, last) in [
-            // Ascending: group 3 is prior 1 + (delta 1 + 1)
             (
                 object(1, 0, subgroup(0), b"a"),
                 Location {
@@ -1562,7 +1503,6 @@ mod tests {
                     object_id: 4,
                 },
             ),
-            // Descending: group 7 is prior 9 - (delta 1 + 1)
             (
                 object(9, 0, subgroup(0), b"a"),
                 Location {
@@ -1740,8 +1680,6 @@ mod tests {
         use crate::modules::moqt::data_plane::object::canonical_object::{Object, SubgroupStart};
         use crate::modules::test_support::{cuts, decode_in_chunks, object_strategies};
 
-        /// The start and objects of a subgroup stream's frames, with each
-        /// payload handed out in pieces joined again.
         fn subgroup_objects(frames: Vec<StreamFrame>) -> (Option<SubgroupStart>, Vec<Object>) {
             let mut frames = frames.into_iter();
             let Some(StreamFrame::SubgroupHeader(header)) = frames.next() else {

@@ -1,6 +1,3 @@
-//! Framed control messages on the draft-18 control streams and request
-//! streams (§10).
-
 use bytes::BytesMut;
 use tokio_util::codec::Decoder;
 
@@ -40,7 +37,6 @@ mod tests {
 
     #[test]
     fn a_framed_message_of_every_type_decodes_or_is_refused() {
-        // SETUP is the one type above a single byte.
         for message_type in (0..=0x7f).chain([SETUP]) {
             for payload in wire_noise() {
                 // Arrange

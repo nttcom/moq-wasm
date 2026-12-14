@@ -41,7 +41,6 @@ impl FetchServeTask {
                 tracing::warn!(request_id, ?error, "failed to serve FETCH");
             }
             if let Some(state) = state.upgrade() {
-                // Removing the entry aborts this very task, harmlessly: nothing is awaited after it.
                 state.lock().await.fetches.remove(&request_key);
             }
         })

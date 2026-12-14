@@ -15,8 +15,6 @@ use crate::{
     },
 };
 
-/// The events a channel holds unread before the tasks that read the peer's
-/// control messages wait for its reader (draft-14 §12.1, draft-18 §13.5).
 pub(crate) const MAX_UNREAD_EVENTS: usize = 1024;
 
 pub(crate) fn channel() -> (SessionEventSender, SessionEventReceiver) {
@@ -43,10 +41,6 @@ pub(crate) struct SessionEventSender {
 }
 
 impl SessionEventSender {
-    /// Queues `event` even past `MAX_UNREAD_EVENTS`: the tasks that read the
-    /// peer's messages await `has_room` first. A PUBLISH_DONE ends its
-    /// subscription's `SubscriptionEnd` and Disconnected every one, whether
-    /// or not anyone reads the event.
     pub(crate) fn send(&self, event: SessionEvent) -> Result<(), ReceiverGone> {
         match &event {
             SessionEvent::PublishDone(handler) => self.subscription_ends.publish_done(handler),
@@ -57,9 +51,6 @@ impl SessionEventSender {
         self.sender.send(event).map_err(|_| ReceiverGone)
     }
 
-    /// The subscriptions the events sent here end. Only the session's own
-    /// channel registers any: a connection's channel carries wire request
-    /// ids while the session follows GOAWAY.
     pub(crate) fn subscription_ends(&self) -> &SubscriptionEnds {
         &self.subscription_ends
     }
@@ -78,8 +69,6 @@ impl SessionEventSender {
     }
 }
 
-/// The `SubscriptionEnd`s of the subscriptions this side receives, by
-/// logical request id, until each ends.
 #[derive(Clone, Default)]
 pub(crate) struct SubscriptionEnds(Arc<Mutex<Ends>>);
 
@@ -90,8 +79,6 @@ struct Ends {
 }
 
 impl SubscriptionEnds {
-    /// Registered before the subscription's first response is accepted, so
-    /// before its PUBLISH_DONE is read. Already ended once the session has.
     pub(crate) fn register(&self, request_id: u64) -> SubscriptionEnd {
         let (sender, receiver) = watch::channel(None);
         let mut ends = lock(&self.0);
@@ -101,7 +88,6 @@ impl SubscriptionEnds {
         SubscriptionEnd::new(receiver)
     }
 
-    /// Ends the subscription without a PUBLISH_DONE.
     pub(crate) fn forget(&self, request_id: u64) {
         lock(&self.0).open.remove(&request_id);
     }

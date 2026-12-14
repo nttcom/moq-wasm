@@ -120,7 +120,7 @@ mod tests {
         #[test]
         fn packetize_and_depacketize_even_key() {
             let kv_pair = KeyValuePair {
-                key: 0x3c, // PriorGroupIdGap (even)
+                key: 0x3c,
                 value: VariantType::Even(10),
             };
 
@@ -138,7 +138,7 @@ mod tests {
         #[test]
         fn packetize_and_depacketize_odd_key() {
             let kv_pair = KeyValuePair {
-                key: 0x0b, // ImmutableExtensions (odd)
+                key: 0x0b,
                 value: VariantType::Odd(Bytes::from(vec![0x01, 0x02, 0x03])),
             };
 
@@ -162,7 +162,6 @@ mod tests {
 
             let buf = kv_pair.encode().unwrap();
 
-            // key (0x3c) + value (10)
             let expected_bytes = vec![0x3c, 0x0a];
             assert_eq!(buf.as_ref(), expected_bytes.as_slice());
         }
@@ -176,7 +175,6 @@ mod tests {
 
             let buf = kv_pair.encode().unwrap();
 
-            // key (0x0b) + value length (3) + value ([0x01, 0x02, 0x03])
             let expected_bytes = vec![0x0b, 0x03, 0x01, 0x02, 0x03];
             assert_eq!(buf.as_ref(), expected_bytes.as_slice());
         }
@@ -210,7 +208,6 @@ mod tests {
 
         #[test]
         fn depacketize_odd_key_value_truncated() {
-            // key (0x0b, odd) + value length (3) but only 1 byte of value
             let bytes = [0x0b_u8, 0x03, 0x01];
             let mut buf = std::io::Cursor::new(&bytes[..]);
 
@@ -219,7 +216,6 @@ mod tests {
 
         #[test]
         fn depacketize_odd_key_length_without_value() {
-            // key (0x0b, odd) + value length (3) and nothing else
             let bytes = [0x0b_u8, 0x03];
             let mut buf = std::io::Cursor::new(&bytes[..]);
 
@@ -239,7 +235,6 @@ mod tests {
 
         #[test]
         fn depacketize_even_key_without_value() {
-            // key (0x3c, even) and no value varint
             let bytes = [0x3c_u8];
             let mut buf = std::io::Cursor::new(&bytes[..]);
 

@@ -1,7 +1,3 @@
-//! The encoding building blocks of draft-18: variable-length integers
-//! (§1.4.1), Location (§1.4.2), Key-Value-Pairs (§1.4.3), Reason Phrase
-//! (§1.4.4) and Track Namespace / Track Name (§2.4.1).
-
 use std::ops::RangeInclusive;
 
 use bytes::{Buf, BufMut, Bytes};
@@ -28,14 +24,11 @@ use crate::modules::{
 pub(crate) enum DecodeError {
     #[error("need more data to decode")]
     NeedMoreData,
-    /// The session must close with `code`.
     #[error("{reason}")]
     Violation {
         code: TerminationErrorCode,
         reason: &'static str,
     },
-    /// The stream ends: the length is over this endpoint's own resource limit
-    /// (§13.5), not a violation of the draft, which sets none.
     #[error("declared length {0} exceeds {MAX_WIRE_DECLARED_LENGTH}")]
     LengthOverLimit(u64),
 }
@@ -62,13 +55,11 @@ pub(crate) fn take(buf: &mut impl Buf, len: usize) -> Result<Bytes, DecodeError>
     Ok(buf.copy_to_bytes(len))
 }
 
-/// Reads a vi64 length a receiver holds in memory until all of it arrives.
 pub(crate) fn get_declared_length(buf: &mut impl Buf) -> Result<usize, DecodeError> {
     let len = get_vi64(buf)?;
     declared_length(len).map_err(|_| DecodeError::LengthOverLimit(len))
 }
 
-/// Reads a vi64 length and that many bytes.
 pub(crate) fn get_length_prefixed(buf: &mut impl Buf) -> Result<Bytes, DecodeError> {
     let len = get_declared_length(buf)?;
     take(buf, len)
@@ -78,8 +69,6 @@ pub(crate) fn get_u8(buf: &mut impl Buf) -> Result<u8, DecodeError> {
     buf.try_get_u8().map_err(|_| DecodeError::NeedMoreData)
 }
 
-/// Accepts any encoding length that can hold the value, not only the
-/// shortest (§1.4.1).
 pub(crate) fn get_vi64(buf: &mut impl Buf) -> Result<u64, DecodeError> {
     let first = *buf.chunk().first().ok_or(DecodeError::NeedMoreData)?;
     let len = first.leading_ones() as usize + 1;
@@ -87,7 +76,6 @@ pub(crate) fn get_vi64(buf: &mut impl Buf) -> Result<u64, DecodeError> {
         return Err(DecodeError::NeedMoreData);
     }
     buf.advance(1);
-    // The first byte holds no value bits from 8 bytes up.
     let mut value = u64::from(first & 0xFFu8.checked_shr(len as u32).unwrap_or(0));
     for _ in 1..len {
         value = (value << 8) | u64::from(buf.get_u8());
@@ -95,7 +83,6 @@ pub(crate) fn get_vi64(buf: &mut impl Buf) -> Result<u64, DecodeError> {
     Ok(value)
 }
 
-/// Writes the shortest encoding.
 pub(crate) fn put_vi64(buf: &mut impl BufMut, value: u64) {
     let len = (1..=8).find(|len| value < 1u64 << (7 * len)).unwrap_or(9);
     if len == 9 {
@@ -120,11 +107,8 @@ pub(crate) fn put_location(buf: &mut impl BufMut, location: &Location) {
     put_vi64(buf, location.object_id);
 }
 
-/// §1.4.3: the longest value an odd type may carry.
 const MAX_KEY_VALUE_LENGTH: u64 = u16::MAX as u64;
 
-/// Reads pairs until `buf` is exhausted; the caller bounds it by the
-/// enclosing length.
 pub(crate) fn get_key_value_pairs(buf: &mut impl Buf) -> Result<Vec<KeyValuePair>, DecodeError> {
     let mut pairs = Vec::new();
     let mut key = 0u64;
@@ -136,8 +120,6 @@ pub(crate) fn get_key_value_pairs(buf: &mut impl Buf) -> Result<Vec<KeyValuePair
     Ok(pairs)
 }
 
-/// `get_key_value_pairs` for Track Properties, keeping the bytes each
-/// arrived in so they can be sent again unchanged (§2.5).
 pub(crate) fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, DecodeError> {
     let mut properties = Vec::new();
     let mut key = 0u64;
@@ -182,8 +164,6 @@ fn get_value(buf: &mut impl Buf, key: u64) -> Result<VariantType, DecodeError> {
     })
 }
 
-/// Fails when the keys are not in ascending order (types are delta-encoded)
-/// or a value does not match its key's parity.
 pub(crate) fn put_key_value_pairs(
     buf: &mut impl BufMut,
     pairs: &[KeyValuePair],
@@ -197,9 +177,6 @@ pub(crate) fn put_key_value_pairs(
     Ok(())
 }
 
-/// `put_key_value_pairs` for Track Properties: a received property goes out
-/// in the bytes it arrived in, its Delta Type too while the type before it
-/// is the same (§2.5).
 pub(crate) fn put_track_properties(
     buf: &mut impl BufMut,
     properties: &TrackProperties,
@@ -264,15 +241,12 @@ pub(crate) fn get_reason_phrase(buf: &mut impl Buf) -> Result<String, DecodeErro
     Ok(name_reader::get_reason_phrase(buf, get_name_length)?)
 }
 
-/// Truncates at a character boundary to the 1024 bytes §1.4.4 allows.
 pub(crate) fn put_reason_phrase(buf: &mut impl BufMut, reason: &str) {
     let reason = name_reader::truncate_reason_phrase(reason);
     put_vi64(buf, reason.len() as u64);
     buf.put_slice(reason.as_bytes());
 }
 
-/// A Track Namespace or Track Namespace Prefix: 0 to 32 fields (§2.4.1,
-/// §10.18, §10.19).
 const TRACK_NAMESPACE_FIELDS: RangeInclusive<u64> = 0..=name_reader::MAX_TRACK_NAMESPACE_FIELDS;
 
 pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<Vec<String>, DecodeError> {
@@ -285,9 +259,6 @@ pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<Vec<String>, Dec
     Ok(namespace)
 }
 
-/// Fails, writing nothing, on a namespace §2.4.1 has its receiver close the
-/// session over: an empty field, more than 32 fields or more than 4096
-/// bytes. A namespace of no fields is written.
 pub(crate) fn put_track_namespace(
     buf: &mut impl BufMut,
     namespace: &[String],
@@ -313,8 +284,6 @@ pub(crate) fn get_full_track_name(
     Ok((namespace, name))
 }
 
-/// Fails, writing nothing, like `put_track_namespace` and on a Full Track
-/// Name over 4096 bytes (§2.4.1).
 pub(crate) fn put_full_track_name(
     buf: &mut impl BufMut,
     namespace: &[String],
@@ -349,7 +318,6 @@ pub(super) mod tests {
 
     #[test]
     fn the_example_integer_encodings_decode_to_their_values() {
-        // Table 2 of §1.4.1.
         let examples: [(&[u8], u64); 8] = [
             (&[0x25], 37),
             (&[0x80, 0x25], 37),
@@ -670,7 +638,6 @@ pub(super) mod tests {
         };
         use crate::modules::test_support::object_strategies::vi64;
 
-        /// Writes `value` in `len` bytes, which must hold it (§1.4.1).
         fn put_vi64_in(buf: &mut BytesMut, value: u64, len: usize) {
             if len == 9 {
                 buf.put_u8(0xFF);
@@ -692,20 +659,14 @@ pub(super) mod tests {
             buf.freeze()
         }
 
-        /// Writes `value` in its shortest encoding plus `padding` bytes, up
-        /// to the 9-byte form.
         fn put_vi64_padded(buf: &mut BytesMut, value: u64, padding: usize) {
             put_vi64_in(buf, value, (shortest_len(value) + padding).min(9));
         }
 
-        /// How many bytes an integer takes beyond its shortest encoding:
-        /// mostly none, otherwise any up to the 9-byte form.
         fn padding() -> impl Strategy<Value = usize> {
             prop_oneof![3 => Just(0), 1 => 1..=8usize]
         }
 
-        /// Mostly the types the accessors read, so a list often repeats one;
-        /// otherwise small types or any type.
         fn property_type() -> impl Strategy<Value = u64> {
             prop_oneof![
                 3 => select(vec![
@@ -721,13 +682,10 @@ pub(super) mod tests {
             ]
         }
 
-        /// Mostly small values, which the setters often set again; otherwise any.
         fn property_value() -> impl Strategy<Value = u64> {
             prop_oneof![3 => 0..2u64, 1 => vi64()]
         }
 
-        /// A received property and the bytes its Delta Type and value
-        /// arrived in.
         #[derive(Debug, Clone)]
         struct ReceivedProperty {
             pair: KeyValuePair,
@@ -735,8 +693,6 @@ pub(super) mod tests {
             value_bytes: Bytes,
         }
 
-        /// Track Properties in ascending type order, each integer in any
-        /// encoding that holds it, and the properties they carry.
         fn received_properties() -> impl Strategy<Value = (Bytes, Vec<ReceivedProperty>)> {
             let property = (
                 property_type(),
@@ -807,8 +763,6 @@ pub(super) mod tests {
                 }
             }
 
-            /// The type it sets and the one value of that type it leaves,
-            /// `None` leaving none.
             fn sets(&self) -> (u64, Option<u64>) {
                 match *self {
                     Self::DeliveryTimeout(value) => (OBJECT_DELIVERY_TIMEOUT, value),
@@ -826,16 +780,11 @@ pub(super) mod tests {
             }
         }
 
-        /// A property expected to be sent: the index of the received
-        /// property it is, or `None` for one a setter added.
         struct Expected {
             pair: KeyValuePair,
             received: Option<usize>,
         }
 
-        /// A setter leaves the properties of its type alone when they are
-        /// already just its value, and otherwise replaces them with its value
-        /// after the smaller types.
         fn expect_set(expected: &mut Vec<Expected>, (key, value): (u64, Option<u64>)) {
             let wanted = value.map(|value| KeyValuePair {
                 key,

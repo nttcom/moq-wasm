@@ -53,12 +53,7 @@ mod tests {
             let buf = message.encode().unwrap();
 
             let expected = [
-                1, // Track Namespace (tuple): Number of elements
-                4, // Track Namespace (b): Length
-                114, 111, 111, 109, // "room"
-                1,   // Error Code (i)
-                7,   // Error Reason (b): Length
-                101, 120, 112, 105, 114, 101, 100, // "expired"
+                1, 4, 114, 111, 111, 109, 1, 7, 101, 120, 112, 105, 114, 101, 100,
             ];
             assert_eq!(buf.as_ref(), expected.as_slice());
         }

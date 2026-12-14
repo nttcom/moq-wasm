@@ -1,6 +1,3 @@
-//! REQUEST_UPDATEs read on a request stream, applied in draft-14's
-//! SUBSCRIBE_UPDATE form, and the answers due for them (§10.9).
-
 use futures::{StreamExt, stream::FuturesOrdered};
 use tokio::sync::oneshot;
 
@@ -45,10 +42,6 @@ pub(super) fn emit_update(
     answer_receiver
 }
 
-/// The pending answers to one request stream's REQUEST_UPDATEs, yielded in
-/// arrival order (§10.9: exactly one REQUEST_OK or REQUEST_ERROR each). Each
-/// waits for its handler at most the control message timeout, counted from
-/// its arrival.
 pub(super) struct UpdateAnswers<T>(FuturesOrdered<BoxFuture<T>>);
 
 impl<T> Default for UpdateAnswers<T> {
@@ -62,7 +55,6 @@ impl<T> UpdateAnswers<T> {
         self.0.push_back(answer);
     }
 
-    /// The next answer to write; pending while no update awaits one.
     pub(super) async fn next(&mut self) -> T {
         match self.0.next().await {
             Some(answer) => answer,
@@ -71,12 +63,8 @@ impl<T> UpdateAnswers<T> {
     }
 }
 
-/// An answer due on a peer's request stream.
 pub(super) enum DueUpdate {
-    /// See `subscription_answer`.
     Subscription(Option<Option<Location>>),
-    /// Move the namespace subscription to `prefix` and signal `moved_sender`,
-    /// or refuse the update and end the subscription.
     NamespacePrefix {
         prefix: Vec<String>,
         decision: PrefixUpdateDecision,
@@ -84,9 +72,6 @@ pub(super) enum DueUpdate {
     },
 }
 
-/// The LARGEST_OBJECT to answer a subscription update with, `None` inside
-/// when every handler clone was dropped unanswered; `None` for REQUEST_ERROR
-/// TIMEOUT.
 pub(super) async fn subscription_answer(
     answer_receiver: UpdateAnswerReceiver,
 ) -> Option<Option<Location>> {
@@ -134,9 +119,6 @@ pub(super) async fn namespace_prefix_answer(
     }
 }
 
-/// REQUEST_OK with the LARGEST_OBJECT `answer` carries, or REQUEST_ERROR
-/// TIMEOUT for an update the application did not answer in time (§10.6:
-/// "could not be completed before an implementation specific timeout").
 pub(super) async fn send_update_answer(sender: &StreamSender, answer: Option<Option<Location>>) {
     let message = match answer {
         Some(largest) => messages::encode_request_update_ok(largest),
@@ -152,9 +134,6 @@ pub(super) async fn send_update_answer(sender: &StreamSender, answer: Option<Opt
     }
 }
 
-/// The subscription state a REQUEST_UPDATE applies to, in draft-14's
-/// SUBSCRIBE_UPDATE form: the end group is the last group plus 1, 0 for none.
-/// A relative filter has no absolute start, so it starts at {0, 0}.
 pub(super) fn update_baseline(
     subscription_request_id: RequestId,
     subscriber_priority: u8,
@@ -183,10 +162,6 @@ fn filter_range(filter: FilterType) -> (Location, u64) {
     (start, filter.update_end_group())
 }
 
-/// §10.9: a REQUEST_UPDATE carries only the parameters that change, while
-/// draft-14's SUBSCRIBE_UPDATE carries the whole state, so the update is
-/// applied to `baseline`. Also returns the SUBSCRIPTION_FILTER the update
-/// carries: the baseline cannot hold a relative filter's Start Location.
 pub(super) fn apply_update(
     baseline: &mut SubscribeUpdate,
     request_id: RequestId,
@@ -194,7 +169,6 @@ pub(super) fn apply_update(
 ) -> (SubscribeUpdate, Option<FilterType>) {
     baseline.request_id = request_id;
     baseline.authorization_tokens.clear();
-    // A request of this update only, not state the next one starts from.
     baseline.new_group_request = None;
     let mut updated_filter = None;
     for parameter in parameters {
@@ -337,10 +311,6 @@ mod tests {
             }
         }
 
-        /// Why draft-18 cannot send an update of the model: a DELETE token
-        /// has no alias in the model (§10.2.2), and an `end_group` equal to
-        /// the start group, a range of no group, has no End Group Delta
-        /// (§5.1.2).
         fn unsendable(update: &SubscribeUpdate) -> bool {
             update
                 .authorization_tokens
@@ -348,7 +318,6 @@ mod tests {
                 || (update.end_group != 0 && update.end_group - 1 < update.start_location.group_id)
         }
 
-        /// Whether a filter holds `group`, as §5.1.2 states it.
         fn filter_holds(filter: &FilterType, group: u64) -> bool {
             match filter {
                 FilterType::AbsoluteStart { location } => group >= location.group_id,
@@ -360,8 +329,6 @@ mod tests {
             }
         }
 
-        /// Whether the model's range holds `group`: `end_group` is the last
-        /// group plus 1, or 0 for an open end.
         fn update_holds(update: &SubscribeUpdate, group: u64) -> bool {
             group >= update.start_location.group_id
                 && (update.end_group == 0 || group < update.end_group)

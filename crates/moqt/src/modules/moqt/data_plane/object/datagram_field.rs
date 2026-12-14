@@ -11,8 +11,6 @@ const END_OF_GROUP: u64 = 0x02;
 const OBJECT_ID_ABSENT: u64 = 0x04;
 const STATUS: u64 = 0x20;
 
-// Deviation from draft-14 §10.3.1: End of Group types carry this byte before the
-// Object ID. Kept so the wire format stays compatible with existing peers.
 const END_OF_GROUP_PREFIX: &[u8] = &[0x01];
 
 // draft-14 §10.3.1 Table 6: status types never omit the Object ID and never end the group.
@@ -36,7 +34,6 @@ pub struct DatagramField {
 }
 
 impl DatagramField {
-    /// draft-14 §10.3.1: when the Object ID field is omitted, the Object ID is 0.
     pub fn resolve_object_id(&self) -> u64 {
         self.object_id.unwrap_or(0)
     }
@@ -61,8 +58,6 @@ impl DatagramField {
         let publisher_priority = data.try_get_u8().context("publisher priority")?;
         let extension_headers = if has(EXTENSIONS_PRESENT) {
             let extension_headers = ExtensionHeaders::decode(data).context("extension headers")?;
-            // draft-14 §10.3.1: an Extensions Present type with an empty block is a
-            // PROTOCOL_VIOLATION.
             if extension_headers.key_value_pairs.is_empty() {
                 anyhow::bail!("extensions present datagram with an empty extension block");
             }

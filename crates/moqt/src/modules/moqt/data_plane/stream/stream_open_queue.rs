@@ -9,17 +9,8 @@ use std::{
 
 use crate::modules::{executor::BoxFuture, extensions::mutex::lock};
 
-/// Waiting order: the highest rank first, then the earliest arrival.
 type Place = (Reverse<i32>, u64);
 
-/// Hands a connection's stream credit to its highest-ranked waiting open.
-///
-/// The transport wakes every waiting open when credit returns and hands out
-/// streams in poll order, so a track with many waiting groups re-opens at
-/// once and takes most of the returned credit. Here one open is in flight at a time, and the stream it yields
-/// goes to whichever waiter ranks highest when it arrives. The in-flight open
-/// outlives the waiter that started it, so no opened stream is lost when that
-/// waiter is outranked or dropped.
 pub(crate) struct StreamOpenQueue<T> {
     state: Arc<Mutex<State<T>>>,
 }
@@ -43,9 +34,6 @@ impl<T> Default for StreamOpenQueue<T> {
 }
 
 impl<T> StreamOpenQueue<T> {
-    /// The next stream `open` yields once every open ranked above `rank`,
-    /// and every earlier open of the same rank, has taken one. `open` starts
-    /// a transport open; it is called only when none is in flight.
     pub(crate) fn open<F>(&self, rank: i32, open: F) -> RankedOpen<T, F>
     where
         F: FnMut() -> BoxFuture<T> + Unpin,
@@ -105,14 +93,11 @@ impl<T, F> Drop for RankedOpen<T, F> {
             state.waiting.first_key_value().map(|(place, _)| *place) == Some(self.place);
         state.waiting.remove(&self.place);
         if state.waiting.is_empty() {
-            // The open may own its connection, so drop it here: nothing waits
-            // for a stream, and it must not keep the connection alive.
             let in_flight = state.in_flight.take();
             drop(state);
             drop(in_flight);
             return;
         }
-        // The in-flight open woke only the dropped waiter.
         if was_first {
             wake_first(&state);
         }
@@ -136,8 +121,6 @@ mod tests {
 
     use super::*;
 
-    /// A transport that opens a stream for each unit of credit, numbering
-    /// the streams it opens.
     #[derive(Clone, Default)]
     struct Credit(Arc<Mutex<(u32, u32)>>);
 
@@ -225,7 +208,6 @@ mod tests {
 
     fn step() -> impl Strategy<Value = Step> {
         prop_oneof![
-            // Few ranks, so ties are common; the extremes are real ranks.
             prop_oneof![Just(i32::MIN), Just(i32::MAX), -3..=3i32].prop_map(Step::Enqueue),
             (0..=3u32).prop_map(Step::Grant),
             any::<usize>().prop_map(Step::Drop),
@@ -233,16 +215,12 @@ mod tests {
     }
 
     proptest! {
-        /// Model: each opened stream goes to the highest-ranked waiter that
-        /// was waiting, the earliest of equal ranks; and credit never sits
-        /// unused while a waiter waits.
         #[test]
         fn every_stream_goes_to_the_first_waiter_in_rank_order(
             steps in prop::collection::vec(step(), 0..60),
             poll_order in prop::collection::vec(any::<usize>(), 60),
         ) {
             let (queue, credit) = (StreamOpenQueue::default(), Credit::default());
-            // (rank, arrival, open)
             let mut waiting: Vec<(i32, usize, Open)> = Vec::new();
             for (arrival, step) in steps.into_iter().enumerate() {
                 match step {
@@ -253,7 +231,6 @@ mod tests {
                     }
                     Step::Drop(_) => {}
                 }
-                // Poll in a scrambled order until nothing moves.
                 loop {
                     let mut opened = None;
                     for offset in 0..waiting.len() {

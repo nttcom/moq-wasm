@@ -145,7 +145,6 @@ mod tests {
             let buf = publish_message.encode().unwrap();
             let mut buf = std::io::Cursor::new(&buf[..]);
 
-            // depacketize
             let depacketized_message = Publish::decode(&mut buf).unwrap();
 
             assert_eq!(publish_message.request_id, depacketized_message.request_id);
@@ -187,7 +186,6 @@ mod tests {
             let buf = publish_message.encode().unwrap();
             let mut buf = std::io::Cursor::new(&buf[..]);
 
-            // depacketize
             let depacketized_message = Publish::decode(&mut buf).unwrap();
 
             assert_eq!(publish_message.request_id, depacketized_message.request_id);

@@ -29,8 +29,6 @@ pub enum Retention {
     NewestOnly,
 }
 
-/// What a track keeps, as `PublishTrackError::OtherRetention` words it:
-/// `its objects for 60 s` or `its newest object only`.
 impl fmt::Display for Retention {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -44,7 +42,6 @@ impl fmt::Display for Retention {
 
 pub(super) struct ObjectCache {
     retention: Retention,
-    /// In the order written, so the oldest expires first.
     entries: VecDeque<Entry>,
 }
 
@@ -70,7 +67,6 @@ impl ObjectCache {
         self.retention
     }
 
-    /// `now` must not be before the `now` of an earlier insert.
     pub(super) fn insert(&mut self, object: CachedObject, now: Duration) {
         if self.retention == Retention::NewestOnly {
             self.entries.clear();
@@ -95,7 +91,6 @@ impl ObjectCache {
         }
     }
 
-    /// When the oldest object expires; `None` while no object will.
     pub(super) fn next_expiry(&self) -> Option<Duration> {
         let Retention::For(retention) = self.retention else {
             return None;
@@ -108,7 +103,6 @@ impl ObjectCache {
         self.entries.is_empty()
     }
 
-    /// Serves only the objects that have not expired at `now`.
     pub(super) fn resolve(&mut self, start: Location, end: Location, now: Duration) -> FetchRange {
         self.evict_expired(now);
         let largest = self.entries.back().map(|entry| entry.object.location);
@@ -350,8 +344,6 @@ mod tests {
             ]
         }
 
-        /// Each step advances the clock by a gap that favours the retention's
-        /// edges, where an object is about to expire.
         fn steps(retention: Duration) -> impl Strategy<Value = Vec<(Step, Duration)>> {
             let retention = u64::try_from(retention.as_nanos()).unwrap_or(u64::MAX);
             let gap = prop_oneof![

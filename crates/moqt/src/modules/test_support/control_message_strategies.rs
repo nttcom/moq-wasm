@@ -1,6 +1,3 @@
-//! `proptest` strategies that generate the control messages a peer may send:
-//! draft-14 messages, and the model messages a draft-18 endpoint encodes.
-
 use bytes::Bytes;
 use proptest::{collection::vec, option, prelude::*};
 
@@ -33,7 +30,6 @@ use crate::modules::moqt::control_plane::{
 };
 use crate::modules::test_support::object_strategies::vi64;
 
-/// The integers of one draft: `draft14_integer` or `draft18_integer`.
 type Integer = fn() -> BoxedStrategy<u64>;
 
 fn draft14_integer() -> BoxedStrategy<u64> {
@@ -44,9 +40,6 @@ fn draft18_integer() -> BoxedStrategy<u64> {
     vi64().boxed()
 }
 
-/// Values a variable-length integer can carry (draft-14 §1.4.1), drawn evenly
-/// across its four encoded lengths, plus the values on either side of each
-/// length boundary, which uniform sampling almost never reaches.
 pub(crate) fn varint() -> impl Strategy<Value = u64> {
     const LENGTH_EDGES: [u64; 7] = [
         (1 << 6) - 1,
@@ -66,13 +59,10 @@ pub(crate) fn varint() -> impl Strategy<Value = u64> {
     ]
 }
 
-/// Any Unicode text up to 16 characters (64 bytes), so 32 namespace fields
-/// and a track name stay within the 4,096-byte Full Track Name (§2.4.1).
 fn short_text() -> impl Strategy<Value = String> {
     vec(any::<char>(), 0..=16).prop_map(String::from_iter)
 }
 
-/// 1 to 32 fields (§2.4.1).
 fn track_namespace() -> impl Strategy<Value = Vec<String>> {
     vec(short_text(), 1..=32)
 }
@@ -144,8 +134,6 @@ fn trace_context() -> impl Strategy<Value = Option<TraceContext>> {
 }
 
 prop_compose! {
-    /// Draft-14 has no NEW_GROUP_REQUEST or RENDEZVOUS_TIMEOUT, so both are
-    /// `None`.
     pub(crate) fn subscribe()(
         request_id in varint(),
         track_namespace in track_namespace(),
@@ -176,7 +164,6 @@ prop_compose! {
 }
 
 prop_compose! {
-    /// Draft-14 has no NEW_GROUP_REQUEST, so `new_group_request` is `None`.
     pub(crate) fn subscribe_update()(
         request_id in varint(),
         subscription_request_id in varint(),
@@ -218,8 +205,6 @@ prop_compose! {
 }
 
 prop_compose! {
-    /// 256 characters of at most 4 bytes each keep the Error Reason within the
-    /// 1,024-byte Reason Phrase limit (§1.4.3).
     pub(crate) fn publish_done()(
         request_id in varint(),
         status_code in varint(),
@@ -230,8 +215,7 @@ prop_compose! {
     }
 }
 
-/// 1 to 32 fields of 1 to 16 characters: draft-18 refuses an empty field
-/// (§2.4.1).
+/// Draft-18 refuses an empty namespace field (§2.4.1).
 fn draft18_track_namespace() -> impl Strategy<Value = Vec<String>> {
     vec(
         vec(any::<char>(), 1..=16).prop_map(String::from_iter),
@@ -239,9 +223,6 @@ fn draft18_track_namespace() -> impl Strategy<Value = Vec<String>> {
     )
 }
 
-/// The end groups a range turns on, wrapping at the ends of `u64`: the one
-/// before `start`, `start` itself and the one after, the largest Group ID,
-/// or any.
 fn group_near(start: u64) -> impl Strategy<Value = u64> {
     prop_oneof![
         Just(u64::MAX),
@@ -298,9 +279,6 @@ prop_compose! {
     }
 }
 
-/// A SUBSCRIBE_UPDATE of the model, whose `end_group` is the last group plus
-/// 1, or 0 for an open end: often 0, the start group (an empty range), the
-/// one after it (one group) or the one after that.
 pub(crate) fn draft18_subscribe_update() -> impl Strategy<Value = SubscribeUpdate> {
     (
         (vi64(), vi64(), location(draft18_integer)),
@@ -375,9 +353,6 @@ pub(crate) fn publish_done_code() -> impl Strategy<Value = PublishDoneCode> {
     )
 }
 
-/// Short text, or text whose 1,024-byte Reason Phrase limit (§1.4.4) falls
-/// at the start, middle or end of a character: ASCII up to just below the
-/// limit, then a few characters of any width.
 pub(crate) fn reason_phrase() -> impl Strategy<Value = String> {
     let character = || prop_oneof![any::<char>(), proptest::char::range(' ', '~')];
     prop_oneof![
@@ -442,11 +417,6 @@ prop_compose! {
     }
 }
 
-/// Track Properties a draft-18 receiver accepts (§12): DEFAULT PUBLISHER
-/// PRIORITY up to 255, DEFAULT PUBLISHER GROUP ORDER 1 or 2 and
-/// DYNAMIC_GROUPS 0 or 1, often at the edges, among properties of other
-/// types with any value.
-/// Immutable Properties are left out: their contents hold the same checks.
 fn track_properties() -> impl Strategy<Value = TrackProperties> {
     let checked = [
         IMMUTABLE_PROPERTIES,
@@ -524,23 +494,14 @@ prop_compose! {
     }
 }
 
-/// Integers of either draft: draft-14 variable-length integers stop below
-/// 2^62 (draft-14 §1.4.1), draft-18 ones reach `u64::MAX` (§1.4.1), so 0,
-/// the values on either side of 2^62 and the largest come often.
 fn cross_draft_integer() -> BoxedStrategy<u64> {
     const DRAFT_EDGES: [u64; 5] = [0, (1 << 62) - 1, 1 << 62, u64::MAX - 1, u64::MAX];
     prop_oneof![varint(), vi64(), proptest::sample::select(&DRAFT_EDGES[..])].boxed()
 }
 
-/// Set by §2.4.1 of draft-14 and draft-18.
 const MAX_NAMESPACE_FIELDS: usize = 32;
 const MAX_NAME_BYTES: usize = 4096;
 
-/// Namespaces on both sides of each draft's limits (§2.4.1), weighted to
-/// 0 fields (draft-18 only), 1 and 32 (both) and 33 (neither), to one
-/// emptied field (draft-14 only), and to 4,095, 4,096 or 4,097 bytes.
-/// At most one field is emptied: draft-18 refuses any empty field, so
-/// more would hide the field counts.
 fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<String>> {
     prop_oneof![
         Just(0usize),
@@ -671,9 +632,6 @@ prop_compose! {
     }
 }
 
-/// Track Properties of either draft: draft-18's, then often the draft-14
-/// PUBLISH fields the model keeps there (draft-14 §9.13: Group Order,
-/// DELIVERY_TIMEOUT, MAX_CACHE_DURATION), set to any value.
 fn cross_draft_track_properties() -> impl Strategy<Value = TrackProperties> {
     (
         track_properties(),
@@ -725,10 +683,6 @@ prop_compose! {
     }
 }
 
-/// Reason phrases within and just past the 1,024-byte limit both drafts
-/// share (draft-14 §1.4.3, draft-18 §1.4.4): also 1,020 to 1,025 ASCII
-/// bytes followed by nothing or one character of 2, 3 or 4 bytes, so the
-/// limit falls before, inside and after a multibyte character.
 fn cross_draft_reason_phrase() -> impl Strategy<Value = String> {
     prop_oneof![
         reason_phrase(),
@@ -740,7 +694,6 @@ fn cross_draft_reason_phrase() -> impl Strategy<Value = String> {
     ]
 }
 
-/// A PUBLISH_DONE of the model: its code, Stream Count and reason phrase.
 pub(crate) fn cross_draft_publish_done() -> impl Strategy<Value = (PublishDoneCode, u64, String)> {
     (
         publish_done_code(),

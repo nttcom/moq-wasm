@@ -1,9 +1,3 @@
-//! The control messages of draft-18 (§10) and their mapping onto the
-//! version-neutral message model (the draft-14 structs). Requests map
-//! directly; responses carry no Request ID on the wire (§10.1), so they
-//! decode into their draft-18 fields and map to the model with the
-//! request's id.
-
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use super::{
@@ -113,7 +107,6 @@ const REQUEST_UPDATE_PARAMETERS: &[u64] = &[
     TRACK_NAMESPACE_PREFIX,
 ];
 const SUBSCRIBE_OK_PARAMETERS: &[u64] = &[EXPIRES, LARGEST_OBJECT];
-/// The union of PUBLISH_OK, REQUEST_UPDATE_OK and TRACK_STATUS_OK.
 const REQUEST_OK_PARAMETERS: &[u64] = &[
     OBJECT_DELIVERY_TIMEOUT,
     SUBGROUP_DELIVERY_TIMEOUT,
@@ -126,16 +119,11 @@ const REQUEST_OK_PARAMETERS: &[u64] = &[
     NEW_GROUP_REQUEST,
 ];
 
-/// §12.4: the priority of a track whose control message omits DEFAULT
-/// PUBLISHER PRIORITY.
 pub(crate) const DEFAULT_PUBLISHER_PRIORITY: u8 = 128;
-/// §2.5.1.
 const MANDATORY_TRACK_PROPERTIES: std::ops::RangeInclusive<u64> = 0x4000..=0x7FFF;
 
 const MAX_URI_LENGTH: u64 = 8192;
 
-/// `Type (vi64), Length (16), Payload`. Fails when the payload exceeds the
-/// 16-bit length.
 pub(crate) fn frame(message_type: u64, payload: &[u8]) -> anyhow::Result<BytesMut> {
     let length = u16::try_from(payload.len())
         .map_err(|_| anyhow::anyhow!("control message longer than 2^16-1 bytes"))?;
@@ -146,8 +134,6 @@ pub(crate) fn frame(message_type: u64, payload: &[u8]) -> anyhow::Result<BytesMu
     Ok(buf)
 }
 
-/// Splits one framed message off `buf`; `NeedMoreData` leaves `buf`
-/// untouched.
 pub(crate) fn take_message(buf: &mut BytesMut) -> Result<(u64, Bytes), DecodeError> {
     let mut peek = &buf[..];
     let message_type = get_vi64(&mut peek)?;
@@ -169,10 +155,7 @@ pub(crate) struct SetupMessage {
     pub(crate) authority: Option<String>,
     pub(crate) authorization_tokens: Vec<AuthorizationToken>,
     pub(crate) implementation: Option<String>,
-    /// The sender reads the TRACE_CONTEXT parameter (`TRACE_CONTEXT_OPTION`).
     pub(crate) declares_trace_context: bool,
-    /// The TRACE_CONTEXT option's value: in a client's SETUP, the traceparent
-    /// of the span that connected.
     pub(crate) traceparent: Option<TraceContext>,
 }
 
@@ -188,7 +171,6 @@ const TRACE_CONTEXT_OPTION: u64 = 0x1fff;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GoAwayMessage {
     pub(crate) new_session_uri: String,
-    /// Only on the control stream.
     pub(crate) request_id: Option<u64>,
 }
 
@@ -237,12 +219,10 @@ pub(crate) struct SubscribeTracksMessage {
     pub(crate) request_id: u64,
     pub(crate) track_namespace_prefix: Vec<String>,
     pub(crate) authorization_tokens: Vec<AuthorizationToken>,
-    /// The Forward State of the PUBLISH messages it leads to (§10.19).
     pub(crate) forward: bool,
     pub(crate) trace_context: Option<TraceContext>,
 }
 
-/// §10.20 PUBLISH_BLOCKED.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PublishBlockedMessage {
     pub(crate) track_namespace_suffix: Vec<String>,
@@ -271,12 +251,8 @@ pub(crate) enum Message {
     RequestError(RequestErrorMessage),
 }
 
-/// An unknown type or a payload whose length does not match the message
-/// closes the session with PROTOCOL_VIOLATION (§10).
 pub(crate) fn decode_message(message_type: u64, payload: Bytes) -> Result<Message, DecodeError> {
     let mut buf = payload;
-    // The framing delivered the whole payload, so running short is a length
-    // mismatch rather than a reason to wait.
     let message = decode_payload(message_type, &mut buf).map_err(|error| match error {
         DecodeError::NeedMoreData => {
             DecodeError::protocol_violation("control message length does not match")
@@ -355,7 +331,6 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             let request_id = get_vi64(buf)?;
             let track_namespace_prefix = get_track_namespace(buf)?;
             let parameters = get_parameters(buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
-            // §10.2.12: an omitted FORWARD means 1.
             let forward = !parameters
                 .iter()
                 .any(|parameter| *parameter == Parameter::Forward(false));
@@ -438,7 +413,6 @@ fn put_string(buf: &mut BytesMut, value: &str) {
 
 fn decode_setup(buf: &mut Bytes) -> Result<SetupMessage, DecodeError> {
     let mut setup = SetupMessage::default();
-    // §10.3: unknown Setup Options are ignored.
     for option in get_key_value_pairs(buf)? {
         match (option.key, option.value) {
             (PATH_OPTION, VariantType::Odd(value)) => {
@@ -495,7 +469,6 @@ pub(crate) fn encode_setup(setup: &SetupMessage) -> anyhow::Result<BytesMut> {
 
 fn decode_go_away(buf: &mut Bytes) -> Result<GoAwayMessage, DecodeError> {
     let new_session_uri = get_uri(buf)?;
-    // Timeout: a hint the session does not act on.
     get_vi64(buf)?;
     let request_id = buf.has_remaining().then(|| get_vi64(buf)).transpose()?;
     Ok(GoAwayMessage {
@@ -507,7 +480,6 @@ fn decode_go_away(buf: &mut Bytes) -> Result<GoAwayMessage, DecodeError> {
 pub(crate) fn encode_go_away(go_away: &GoAwayMessage) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_string(&mut payload, &go_away.new_session_uri);
-    // Timeout 0: no specific timeout (§10.4).
     put_vi64(&mut payload, 0);
     if let Some(request_id) = go_away.request_id {
         put_vi64(&mut payload, request_id);
@@ -515,8 +487,6 @@ pub(crate) fn encode_go_away(go_away: &GoAwayMessage) -> anyhow::Result<BytesMut
     frame(GOAWAY, &payload)
 }
 
-/// An absent filter is an unfiltered subscription, which AbsoluteStart
-/// {0, 0} also means (§5.1.2).
 const UNFILTERED: FilterType = FilterType::AbsoluteStart {
     location: Location {
         group_id: 0,
@@ -525,8 +495,6 @@ const UNFILTERED: FilterType = FilterType::AbsoluteStart {
 };
 const DEFAULT_SUBSCRIBER_PRIORITY: u8 = 128;
 
-/// SUBSCRIBE and TRACK_STATUS share a format (§10.14); `allowed` lists the
-/// parameters of the one being read.
 fn decode_subscribe(buf: &mut Bytes, allowed: &[u64]) -> Result<Subscribe, DecodeError> {
     let request_id = get_vi64(buf)?;
     let (track_namespace, track_name) = get_full_track_name(buf)?;
@@ -555,9 +523,7 @@ fn decode_subscribe(buf: &mut Bytes, allowed: &[u64]) -> Result<Subscribe, Decod
             Parameter::RendezvousTimeout(timeout) => subscribe.rendezvous_timeout = Some(timeout),
             Parameter::NewGroupRequest(group) => subscribe.new_group_request = Some(group),
             Parameter::TraceContext(trace_context) => subscribe.trace_context = trace_context,
-            // Allowed in SUBSCRIBE and not acted on.
             Parameter::SubgroupDeliveryTimeout(_) => {}
-            // `get_parameters` refused these: no caller's `allowed` lists them.
             Parameter::Expires(_)
             | Parameter::LargestObject(_)
             | Parameter::FillTimeout(_)
@@ -614,7 +580,6 @@ pub(crate) fn encode_subscribe(subscribe: &Subscribe) -> anyhow::Result<BytesMut
     )
 }
 
-/// §10.14: TRACK_STATUS carries no delivery parameters.
 pub(crate) fn encode_track_status(track_status: &Subscribe) -> anyhow::Result<BytesMut> {
     encode_full_track_name_request(
         TRACK_STATUS,
@@ -625,10 +590,6 @@ pub(crate) fn encode_track_status(track_status: &Subscribe) -> anyhow::Result<By
     )
 }
 
-/// The Track Properties ending a message (§2.5). Priorities above 255
-/// (§12.4), group orders other than Ascending or Descending (§12.5) and
-/// DYNAMIC_GROUPS above 1 (§12.6), in the mutable list or inside Immutable
-/// Properties, close the session with PROTOCOL_VIOLATION.
 fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, DecodeError> {
     let properties = super::codec::get_track_properties(buf)?;
     for property in properties.searched() {
@@ -659,15 +620,12 @@ fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, DecodeError>
     Ok(properties)
 }
 
-/// §12.4.
 pub(crate) fn default_publisher_priority(properties: &TrackProperties) -> u8 {
     properties
         .default_publisher_priority()
         .unwrap_or(DEFAULT_PUBLISHER_PRIORITY)
 }
 
-/// §12.7: Immutable Properties that do not parse, or that hold Immutable
-/// Properties, make the track malformed.
 pub(crate) fn has_malformed_immutable_properties<'a>(
     properties: impl IntoIterator<Item = &'a KeyValuePair>,
 ) -> bool {
@@ -684,8 +642,6 @@ pub(crate) fn has_malformed_immutable_properties<'a>(
     })
 }
 
-/// §2.5.1: none is understood, so any Mandatory Track Property means the
-/// track must not be processed.
 pub(crate) fn has_mandatory_track_property(properties: &TrackProperties) -> bool {
     properties
         .searched()
@@ -785,7 +741,6 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
     let mut fetch = Fetch {
         request_id,
         subscriber_priority: DEFAULT_SUBSCRIBER_PRIORITY,
-        // §10.2.8: an absent GROUP_ORDER in FETCH is Ascending.
         group_order: GroupOrder::Ascending,
         fetch_params,
         authorization_tokens: vec![],
@@ -799,7 +754,6 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
             Parameter::AuthorizationToken(token) => fetch.authorization_tokens.push(token),
             Parameter::FillTimeout(milliseconds) => fetch.fill_timeout = Some(milliseconds),
             Parameter::TraceContext(trace_context) => fetch.trace_context = trace_context,
-            // `get_parameters` refused these: `FETCH_PARAMETERS` does not list them.
             Parameter::ObjectDeliveryTimeout(_)
             | Parameter::RendezvousTimeout(_)
             | Parameter::SubgroupDeliveryTimeout(_)
@@ -893,7 +847,6 @@ pub(crate) fn encode_subscribe_namespace(message: &SubscribeNamespace) -> anyhow
     )
 }
 
-/// FORWARD is omitted when it is 1, its default (§10.2.12).
 pub(crate) fn encode_subscribe_tracks(
     message: &SubscribeTracksMessage,
 ) -> anyhow::Result<BytesMut> {
@@ -909,10 +862,6 @@ pub(crate) fn encode_subscribe_tracks(
     frame(SUBSCRIBE_TRACKS, &payload)
 }
 
-/// NAMESPACE or NAMESPACE_DONE, which carry the namespace without the
-/// subscription's prefix (§10.16, §10.17).
-/// §10.20: `suffix` follows the Track Namespace Prefix of the
-/// SUBSCRIBE_TRACKS whose stream carries it.
 pub(crate) fn encode_publish_blocked(
     suffix: &[String],
     track_name: &str,
@@ -955,7 +904,6 @@ impl SubscribeOkMessage {
             request_id,
             track_alias: self.track_alias,
             expires,
-            // §12.5: an omitted DEFAULT PUBLISHER GROUP ORDER means Ascending.
             group_order: self
                 .track_properties
                 .group_order()
@@ -976,13 +924,10 @@ fn encode_request_ok(
     frame(REQUEST_OK, &payload)
 }
 
-/// PUBLISH_NAMESPACE_OK and SUBSCRIBE_NAMESPACE_OK carry nothing the model
-/// sets.
 pub(crate) fn encode_empty_request_ok() -> anyhow::Result<BytesMut> {
     encode_request_ok(&[], &TrackProperties::default())
 }
 
-/// REQUEST_UPDATE_OK carries the publisher's Largest Object (§10.2.11).
 pub(crate) fn encode_request_update_ok(largest: Option<Location>) -> anyhow::Result<BytesMut> {
     encode_request_ok(
         largest.map(Parameter::LargestObject).as_slice(),
@@ -1008,9 +953,6 @@ pub(crate) fn encode_publish_ok(publish_ok: &PublishOk) -> anyhow::Result<BytesM
     encode_request_ok(&parameters, &TrackProperties::default())
 }
 
-/// TRACK_STATUS_OK is a REQUEST_OK with the Track Properties a SUBSCRIBE_OK
-/// would carry (§10.14); of its parameters only LARGEST_OBJECT is allowed
-/// here, EXPIRES is not (§10.2.10).
 pub(crate) fn encode_track_status_ok(track_status_ok: &SubscribeOk) -> anyhow::Result<BytesMut> {
     encode_request_ok(
         largest_object(&track_status_ok.content_exists).as_slice(),
@@ -1041,12 +983,9 @@ impl RequestOkMessage {
                     publish_ok.delivery_timeout = Some(timeout)
                 }
                 Parameter::NewGroupRequest(group) => publish_ok.new_group_request = Some(group),
-                // `REQUEST_OK_PARAMETERS` lists these and they are not acted on.
                 Parameter::SubgroupDeliveryTimeout(_)
                 | Parameter::Expires(_)
                 | Parameter::LargestObject(_) => {}
-                // `get_parameters` refused these: `REQUEST_OK_PARAMETERS`
-                // does not list them.
                 Parameter::AuthorizationToken(_)
                 | Parameter::RendezvousTimeout(_)
                 | Parameter::FillTimeout(_)
@@ -1057,7 +996,6 @@ impl RequestOkMessage {
         publish_ok
     }
 
-    /// Track Alias is not used for TRACK_STATUS (§10.14).
     pub(crate) fn into_track_status_ok(self, request_id: u64) -> SubscribeOk {
         SubscribeOkMessage {
             track_alias: 0,
@@ -1078,7 +1016,6 @@ pub(crate) fn encode_fetch_ok(fetch_ok: &FetchOk) -> anyhow::Result<BytesMut> {
 }
 
 impl FetchOkMessage {
-    /// FETCH_OK states no group order; the response follows the FETCH's.
     pub(crate) fn into_fetch_ok(self, request_id: u64, group_order: GroupOrder) -> FetchOk {
         FetchOk {
             request_id,
@@ -1092,10 +1029,8 @@ impl FetchOkMessage {
 
 fn decode_request_error(buf: &mut Bytes) -> Result<RequestErrorMessage, DecodeError> {
     let code = request_error_code_from_wire(get_vi64(buf)?);
-    // Retry Interval: nothing retries a failed request.
     get_vi64(buf)?;
     let reason = get_reason_phrase(buf)?;
-    // Read so that a Redirect structure counts toward the length check.
     if code == RequestErrorCode::Redirect {
         get_uri(buf)?;
         get_full_track_name(buf)?;
@@ -1103,12 +1038,10 @@ fn decode_request_error(buf: &mut Bytes) -> Result<RequestErrorMessage, DecodeEr
     Ok(RequestErrorMessage { code, reason })
 }
 
-/// Sent with Retry Interval 0: the request SHOULD NOT be retried (§10.6).
 pub(crate) fn encode_request_error(
     code: RequestErrorCode,
     reason: &str,
 ) -> anyhow::Result<BytesMut> {
-    // REDIRECT needs a Redirect structure the model cannot supply.
     let code = match code {
         RequestErrorCode::Redirect => RequestErrorCode::InternalError,
         code => code,
@@ -1132,8 +1065,6 @@ pub(crate) fn encode_publish_done(
     frame(PUBLISH_DONE, &payload)
 }
 
-/// The model's update states the whole range: an `end_group` of 0 is open
-/// ended, otherwise it is the last group plus 1.
 pub(crate) fn encode_request_update(
     request_id: u64,
     update: &SubscribeUpdate,
@@ -1162,8 +1093,6 @@ pub(crate) fn encode_request_update(
     frame(REQUEST_UPDATE, &payload)
 }
 
-/// A REQUEST_UPDATE that only asks for a new group (§10.2.13): a parameter it
-/// omits keeps its value (§10.9).
 pub(crate) fn encode_new_group_request(
     request_id: u64,
     new_group_request: u64,
@@ -1177,8 +1106,6 @@ pub(crate) fn encode_new_group_request(
     frame(REQUEST_UPDATE, &payload)
 }
 
-/// Immutable Properties (§12.7) holding an application property (§2.5:
-/// 0x38-0x3F) whose value 5 takes two bytes; the model has no field for it.
 #[cfg(test)]
 pub(super) fn immutable_application_property() -> KeyValuePair {
     KeyValuePair {
@@ -1902,7 +1829,6 @@ mod tests {
         }
     }
 
-    /// §12.7 Immutable Properties holding `properties`.
     fn immutable(properties: &[KeyValuePair]) -> KeyValuePair {
         let mut contents = BytesMut::new();
         put_key_value_pairs(&mut contents, properties).unwrap();
@@ -1912,7 +1838,6 @@ mod tests {
         }
     }
 
-    /// §12.7 Immutable Properties whose contents are `contents` exactly.
     fn raw_immutable(contents: &'static [u8]) -> KeyValuePair {
         KeyValuePair {
             key: 0x0B,
@@ -1920,16 +1845,12 @@ mod tests {
         }
     }
 
-    /// SUBSCRIBE_OK, PUBLISH and FETCH_OK ending with `properties`, laid out
-    /// as moqt encodes them.
     fn messages_carrying(properties: &[KeyValuePair]) -> [BytesMut; 3] {
         let mut encoded = BytesMut::new();
         put_key_value_pairs(&mut encoded, properties).unwrap();
         messages_ending_with(&encoded)
     }
 
-    /// SUBSCRIBE_OK, PUBLISH and FETCH_OK whose Track Properties are the
-    /// bytes `properties`.
     fn messages_ending_with(properties: &[u8]) -> [BytesMut; 3] {
         let mut subscribe_ok = BytesMut::new();
         put_vi64(&mut subscribe_ok, 1);
@@ -1953,8 +1874,6 @@ mod tests {
         ]
     }
 
-    /// The model's view of the Track Properties of a SUBSCRIBE_OK, PUBLISH
-    /// or FETCH_OK.
     fn held_track_properties(framed: BytesMut) -> TrackProperties {
         match decode(framed) {
             Message::SubscribeOk(ok) => ok.into_subscribe_ok(1).track_properties,
@@ -1964,8 +1883,6 @@ mod tests {
         }
     }
 
-    /// Decodes `framed` into the model and encodes the model again, as a
-    /// relay forwarding the message does.
     fn sent_again(framed: BytesMut) -> BytesMut {
         match decode(framed) {
             Message::SubscribeOk(ok) => encode_subscribe_ok(&ok.into_subscribe_ok(1)),
@@ -2065,8 +1982,6 @@ mod tests {
         }
     }
 
-    /// An application property (0x38) whose value 5 takes two bytes, then
-    /// one (0x3A) whose Delta Type 2 takes two bytes.
     const NON_MINIMAL_UNKNOWN_PROPERTIES: &[u8] = &[0x38, 0x80, 0x05, 0x80, 0x02, 0x01];
 
     #[test]
@@ -2094,8 +2009,6 @@ mod tests {
         }
     }
 
-    /// The SUBSCRIBE_OK received with the Track Properties `properties`,
-    /// changed by `change` and sent again.
     fn subscribe_ok_changed(properties: &[u8], change: impl FnOnce(&mut SubscribeOk)) -> BytesMut {
         let [received, _, _] = messages_ending_with(properties);
         let Message::SubscribeOk(ok) = decode(received) else {
@@ -2156,7 +2069,6 @@ mod tests {
         };
         use crate::modules::test_support::object_strategies::vi64;
 
-        /// Decodes one framed message that fills `framed`.
         fn decode(mut framed: BytesMut) -> Result<Message, DecodeError> {
             let (message_type, payload) = take_message(&mut framed)?;
             if !framed.is_empty() {
@@ -2165,14 +2077,10 @@ mod tests {
             decode_message(message_type, payload)
         }
 
-        /// The model holds a DELETE token without the alias draft-18 sends
-        /// with it (§10.2.2), so a message carrying one is not encoded.
         fn has_delete(tokens: &[AuthorizationToken]) -> bool {
             tokens.contains(&AuthorizationToken::Delete)
         }
 
-        /// A range ending before its start group has no End Group Delta
-        /// (§5.1.2), so it is not encoded.
         fn ends_before_start(filter: &FilterType) -> bool {
             matches!(filter, FilterType::AbsoluteRange { location, end_group } if *end_group < location.group_id)
         }

@@ -32,12 +32,10 @@ pub struct SubscribeNamespaceHandler {
 }
 
 impl SubscribeNamespaceHandler {
-    /// The TRACE_CONTEXT the request carried, if the peer sent a valid one.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
     }
 
-    /// draft-14's SUBSCRIBE_NAMESPACE, which asks for namespaces and tracks.
     pub(crate) fn new(
         connection: Arc<Connection>,
         subscribe_namespace: SubscribeNamespace,

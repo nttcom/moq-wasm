@@ -10,11 +10,9 @@ use crate::modules::{
 };
 use async_trait::async_trait;
 
-/// What became of an object `DatagramSender::send_object` sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DatagramDelivery {
-    /// A connection took the datagram.
     Sent,
     /// The datagram exceeds the maximum datagram size of every connection,
     /// so it was dropped without notice (draft-14 §10.3, draft-18 §11.3).
@@ -49,8 +47,6 @@ pub(crate) trait TransportConnection: MaybeSend + MaybeSync + Debug {
     async fn closed(&self) -> TransportClose;
     fn close(&self, code: u32, reason: &str);
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)>;
-    /// `open_bi` without waiting for the peer to raise its stream limit:
-    /// `None` when the limit allows no stream now.
     async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>>;
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)>;
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream>;

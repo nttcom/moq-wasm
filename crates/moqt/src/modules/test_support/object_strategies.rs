@@ -1,6 +1,3 @@
-//! `proptest` strategies that generate the objects of a subgroup stream or a
-//! FETCH response, for properties of the data plane codecs.
-
 use bytes::Bytes;
 use proptest::{collection::vec, prelude::*};
 
@@ -19,9 +16,6 @@ use crate::modules::moqt::{
 };
 use crate::modules::test_support::control_message_strategies::varint;
 
-/// Any `u64`, each of the nine draft-18 variable-length integer lengths
-/// (§1.4.1) equally likely, plus the values on either side of each length
-/// boundary.
 pub(crate) fn vi64() -> impl Strategy<Value = u64> {
     let length = 1..=9u32;
     let edges = (1..=8u32)
@@ -38,8 +32,6 @@ pub(crate) fn vi64() -> impl Strategy<Value = u64> {
     ]
 }
 
-/// The distance to the next object or group less 1: often 0 to 3, where
-/// the codecs omit or shorten a delta, and otherwise anything below 2^20.
 fn gap() -> impl Strategy<Value = u64> {
     prop_oneof![0..4u64, 0..1u64 << 20]
 }
@@ -48,8 +40,6 @@ fn payload() -> impl Strategy<Value = Bytes> {
     vec(any::<u8>(), 0..64).prop_map(Bytes::from)
 }
 
-/// A key-value pair whose value follows the key's parity: from `integer` for
-/// an even key, bytes for an odd one.
 fn pair<S: Strategy<Value = u64> + 'static>(
     key: impl Strategy<Value = u64>,
     integer: fn() -> S,
@@ -64,8 +54,6 @@ fn pair<S: Strategy<Value = u64> + 'static>(
     })
 }
 
-/// Keys in any order, repeats included: draft-14 does not delta-encode them,
-/// and a relay forwards unsupported headers unmodified (§10.2.1.2).
 fn draft14_extension_headers() -> impl Strategy<Value = ExtensionHeaders> {
     vec(pair(varint(), varint), 0..4).prop_map(ExtensionHeaders::new)
 }
@@ -80,8 +68,6 @@ fn draft18_properties() -> impl Strategy<Value = ExtensionHeaders> {
     })
 }
 
-/// A draft-14 subgroup stream: its header and objects of any type the header
-/// allows.
 pub(crate) fn draft14_subgroup() -> impl Strategy<Value = (SubgroupHeader, Vec<SubgroupObjectField>)>
 {
     let subgroup_id = prop_oneof![
@@ -129,7 +115,6 @@ pub(crate) fn draft14_subgroup() -> impl Strategy<Value = (SubgroupHeader, Vec<S
         )
 }
 
-/// The objects of a draft-14 FETCH response, each with its full location.
 pub(crate) fn draft14_fetch() -> impl Strategy<Value = Vec<FetchObjectField>> {
     let fetch_object = prop_oneof![
         vec(any::<u8>(), 1..64).prop_map(|payload| FetchObject::Payload(Bytes::from(payload))),
@@ -164,8 +149,6 @@ pub(crate) fn draft14_fetch() -> impl Strategy<Value = Vec<FetchObjectField>> {
     vec(field, 0..6)
 }
 
-/// A draft-18 subgroup stream: its start and objects with ascending ids. Only
-/// a Normal object carries a payload or properties (§11.2.1.1, §11.2.1.2).
 pub(crate) fn draft18_subgroup() -> impl Strategy<Value = (SubgroupStart, Vec<Object>)> {
     (
         vi64(),
@@ -212,9 +195,6 @@ pub(crate) fn draft18_subgroup() -> impl Strategy<Value = (SubgroupStart, Vec<Ob
         })
 }
 
-/// The Normal objects of a FETCH response (draft-18 FETCH objects carry no
-/// status, §11.2.1.1): groups in `group_order`, objects in each group in
-/// ascending order, each sent on any subgroup or as a datagram.
 pub(crate) fn draft18_fetch() -> impl Strategy<Value = (GroupOrder, Vec<Object>)> {
     let forwarding = prop_oneof![
         Just(ForwardingPreference::Datagram),

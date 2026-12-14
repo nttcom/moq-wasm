@@ -1,11 +1,8 @@
 use tokio::sync::watch;
 
-/// Counts the subgroup streams of one subscription that a connection handed
-/// to the application and that have not ended.
 #[derive(Clone)]
 pub(crate) struct OpenSubgroups(watch::Sender<usize>);
 
-/// Keeps a stream counted in its `OpenSubgroups` until dropped.
 #[derive(Debug)]
 pub(crate) struct OpenSubgroup(watch::Sender<usize>);
 
@@ -25,11 +22,9 @@ impl OpenSubgroups {
 
     pub(crate) async fn all_ended(&self) {
         let mut receiver = self.0.subscribe();
-        // `self` holds the sender, so the channel cannot close.
         let _ = receiver.wait_for(|open| *open == 0).await;
     }
 
-    /// Sees every later stream opening or ending.
     pub(crate) fn changes(&self) -> watch::Receiver<usize> {
         self.0.subscribe()
     }

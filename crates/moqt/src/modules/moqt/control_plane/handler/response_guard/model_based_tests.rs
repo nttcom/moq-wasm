@@ -1,16 +1,3 @@
-//! Replays the traces of `response_guard_current`
-//! (docs/architecture/moqt/models/response_guard.qnt) on the `ResponseGuard`
-//! of a PUBLISH_NAMESPACE a peer sent, and checks after every step that the
-//! code is in the state the model is in.
-//! `docs/architecture/moqt/models/mbt.sh` generates the traces and runs this.
-//!
-//! Each model clone is a `PublishNamespaceHandler` clone. The responses sent
-//! are the `PUBLISH_NAMESPACE_OK sent` and `PUBLISH_NAMESPACE_ERROR sent`
-//! events of the request, compared as counts per response (a step sends at
-//! most one). The rejecter the last drop spawns runs before the check: the
-//! sessions are in memory and the tokio clock is paused, so a sleep returns
-//! only once every task is idle.
-
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
@@ -29,8 +16,6 @@ use crate::{
     },
 };
 
-/// The code the model's `Error` rejects with; the model's `NotSupported` is
-/// the rejecter's.
 const ERROR_CODE: RequestErrorCode = RequestErrorCode::Unauthorized;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +35,6 @@ enum ModelResponse {
 #[derive(Debug)]
 struct ModelState {
     action: String,
-    /// The clone the action acts on (`cloneHandler`'s original); `h` is
-    /// `cloneHandler`'s copy.
     g: Option<String>,
     h: Option<String>,
     r: Option<ModelResponse>,
@@ -119,7 +102,6 @@ impl Driver {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 
-    /// The `Request` every live clone shares; `None` once all are gone.
     fn request(&self) -> Option<&Arc<Request>> {
         self.handlers
             .values()
@@ -223,7 +205,6 @@ async fn replay(telemetry: &CapturedTelemetry, index: usize, trace: &Trace) {
     let mut driver = Driver::new(telemetry, index, &states[0]).await;
     driver.check(&states[0]);
     for (step, after) in states.iter().enumerate().skip(1) {
-        // Identifies the trace file and step of a failing assertion.
         eprintln!("{} step {step}: {}", trace.path.display(), after.action);
         driver.step(after).await;
         driver.check(after);

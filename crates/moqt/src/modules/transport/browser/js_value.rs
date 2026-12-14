@@ -33,12 +33,9 @@ pub(super) async fn read_next(
     Ok(Some(result.get_value()))
 }
 
-/// A `WebTransportError` carrying `error_code`, the reason that resets a
-/// send stream or stops a receive stream with that code.
-///
-/// Chromium still implements the earlier constructor, which takes a single
-/// `WebTransportErrorInit`, and rejects the current `(message, options)` form
-/// with a `TypeError`.
+/// Chromium still implements the single-arg `WebTransportErrorInit`
+/// constructor and rejects the current `(message, options)` form with a
+/// `TypeError`.
 pub(super) fn web_transport_error(error_code: u64) -> Result<JsValue, JsValue> {
     let init = Object::new();
     Reflect::set(

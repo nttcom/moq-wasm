@@ -50,9 +50,6 @@ pub(crate) struct SetupRejected {
     reason: String,
 }
 
-/// One connection attempt, from opening the transport to SERVER_SETUP. Not a
-/// child of the caller's span, which may live as long as the session (a
-/// relay's inter-relay session span) and would hold it unexported.
 fn connect_span(url: &str) -> Span {
     let span = tracing::info_span!(
         parent: None,
@@ -64,7 +61,6 @@ fn connect_span(url: &str) -> Span {
     span
 }
 
-/// The caller gets the error as well, but only this log reaches the browser's telemetry.
 fn log_connect_failure(target: &ConnectTarget, error: &anyhow::Error) {
     tracing::warn!(
         url = %target.url,
@@ -77,23 +73,15 @@ pub(crate) struct SessionCreator<T: TransportProtocol> {
     pub(crate) transport_creator: T::ConnectionCreator,
     pub(crate) authorization_token: Option<AuthorizationTokenSource>,
     pub(crate) follow_go_away: bool,
-    /// `T::ConnectionCreator::WEB_SOCKET_HEAD_START`, which tests shorten.
     pub(super) web_socket_head_start: Option<Duration>,
-    /// The drafts the endpoint offers (a client) or accepts (a server).
     pub(crate) versions: Vec<Version>,
 }
 
-/// The endpoint a client session was opened on, with its transport erased.
 pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
     fn authorization_token(&self) -> Option<&AuthorizationTokenSource>;
 
-    /// Whether the token source would send a token other than the one the
-    /// connection being replaced sent, which a reconnect for an expired token
-    /// needs.
     fn yields_new_token(self: Arc<Self>) -> BoxFuture<bool>;
 
-    /// Opens another connection of a session that follows GOAWAY, on the same
-    /// endpoint and transport as the first.
     fn connect(
         self: Arc<Self>,
         url: String,
@@ -101,7 +89,6 @@ pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
         event_sender: SessionEventSender,
     ) -> BoxFuture<anyhow::Result<(Connection, ControlReceiver)>>;
 
-    /// Resolves once the transport has finished closing, for `Session::close`.
     fn wait_idle(self: Arc<Self>) -> BoxFuture<()>;
 }
 
@@ -235,8 +222,6 @@ impl<T: TransportProtocol> SessionCreator<T> {
         opened
     }
 
-    /// Closes `connect_span` before the caller starts the session, whose tasks
-    /// would otherwise hold it.
     async fn set_up_in(
         &self,
         connect_span: Span,
@@ -275,8 +260,6 @@ impl<T: TransportProtocol> SessionCreator<T> {
         self.race(&target, &web_socket, head_start).await
     }
 
-    /// Happy Eyeballs (RFC 8305) between `target` and `web_socket`. Dropping the
-    /// losing dial cancels it.
     async fn race(
         &self,
         target: &ConnectTarget,
@@ -347,7 +330,6 @@ impl<T: TransportProtocol> SessionCreator<T> {
         )
     }
 
-    /// The CLIENT_SETUP / SERVER_SETUP exchange on a new transport.
     async fn set_up(
         &self,
         transport_conn: BoxedConnection,
@@ -385,9 +367,6 @@ impl<T: TransportProtocol> SessionCreator<T> {
         ))
     }
 
-    /// A peer that rejects CLIENT_SETUP closes the transport with a termination
-    /// code (draft-14 §3.4). The stream error the setup exchange saw does not
-    /// carry it, so the close is awaited briefly and put in front of the error.
     async fn explain_rejected_setup(
         transport_conn: &BoxedConnection,
         error: anyhow::Error,
@@ -513,7 +492,6 @@ mod tests {
         })
     }
 
-    /// A server that turns QUIC away and answers WebSocket with 503, both at once.
     fn refusing_server(name: &str) -> u16 {
         let server = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
         let port = server.local_port().unwrap();
@@ -522,7 +500,6 @@ mod tests {
         port
     }
 
-    /// Accepts sessions on `server` until the test ends, keeping them open.
     fn accept_sessions(
         server: Endpoint<WEB_SOCKET_ONLY>,
     ) -> tokio::sync::mpsc::UnboundedReceiver<Session> {

@@ -60,7 +60,6 @@ pub(crate) async fn timeout<F: Future>(duration: Duration, future: F) -> Result<
 }
 
 thread_local! {
-    // `now()` runs several times per received object.
     static PERFORMANCE: web_sys::Performance =
         js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))
             .expect("performance is defined in every browser global scope")

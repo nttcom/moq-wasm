@@ -6,23 +6,14 @@ use crate::object::Location;
 
 use super::{new_group_delay_task::NewGroupDelayTask, object_numbering::Placement};
 
-/// A group this old is long enough to be ended on request
-/// (NEW_GROUP_REQUEST), as is one that holds `MIN_GROUP_OBJECTS` objects.
 pub(super) const MIN_GROUP_DURATION: Duration = Duration::from_secs(2);
 /// A group of this many objects is long enough to be ended on request, as is
 /// one `MIN_GROUP_DURATION` old.
 pub const MIN_GROUP_OBJECTS: u64 = 60;
 
-/// The requests for a new group (NEW_GROUP_REQUEST, draft-18 §10.2.13) of a
-/// track with dynamic groups. A request is passed on at once when the open
-/// group is `MIN_GROUP_DURATION` old or holds `MIN_GROUP_OBJECTS` objects,
-/// and otherwise as soon as the group reaches either: the delay §10.2.13
-/// allows an Original Publisher for a minimum group duration.
 pub(super) struct NewGroupRequests {
-    /// Notified to have the track's writer start a new group.
     requested: Arc<Notify>,
     open_group: Option<OpenGroup>,
-    /// The request for a group after the open one, until that group begins.
     outstanding: Option<Outstanding>,
 }
 
@@ -37,12 +28,6 @@ enum Outstanding {
 }
 
 impl NewGroupRequests {
-    /// Makes the track's requests (`requests`) notify `requested`, creating
-    /// them if absent. New requests take the group of `largest` (the largest
-    /// object at `now`, `executor::now`) to begin now, so that group is
-    /// throttled like any other. Existing requests keep their outstanding
-    /// request; one already held back still notifies the `requested` it was
-    /// accepted with.
     pub(super) fn accept(
         requests: &mut Option<Self>,
         requested: Arc<Notify>,
@@ -64,8 +49,6 @@ impl NewGroupRequests {
         }
     }
 
-    /// Call at `now` (`executor::now`) for a request the open group does not
-    /// answer. A request that follows another for the same group adds nothing.
     pub(super) fn request(&mut self, now: Duration) {
         if self.outstanding.is_some() {
             return;
@@ -82,7 +65,6 @@ impl NewGroupRequests {
         });
     }
 
-    /// Call at `now` (`executor::now`) for every object placed in the track.
     pub(super) fn object_placed(&mut self, placement: Placement, now: Duration) {
         if placement.starts_group {
             self.open_group = Some(OpenGroup {
@@ -105,7 +87,6 @@ impl NewGroupRequests {
 }
 
 impl OpenGroup {
-    /// How long a request waits for the group to be long enough.
     fn delay(&self, now: Duration) -> Duration {
         if self.objects >= MIN_GROUP_OBJECTS {
             return Duration::ZERO;
@@ -133,8 +114,6 @@ mod tests {
         }
     }
 
-    /// The requests of a track whose group `GROUP_ID` began at `BEGAN_AT` and
-    /// holds `objects` objects, and what they notify.
     fn requests_in_group_of(objects: u64) -> (NewGroupRequests, Arc<Notify>) {
         let requested = Arc::new(Notify::new());
         let mut requests = None;

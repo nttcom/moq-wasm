@@ -12,7 +12,6 @@ pub use crate::modules::moqt::version::draft14::error_codes::request_error_code_
 // draft-14 §9.20-9.22: identical payload formats.
 pub type TrackStatusOk = SubscribeOk;
 
-/// Fails when the payload exceeds the 16-bit Message Length (draft-14 §9).
 pub(crate) fn encode_control_message(
     message_type: ControlMessageType,
     payload: BytesMut,
@@ -34,7 +33,6 @@ pub(crate) fn take_control_message(
         Ok(value) => value,
         Err(_) => return Ok(None),
     };
-    // draft-14: Message Length is 16-bit fixed
     let payload_length = match cursor.try_get_u16() {
         Ok(value) => value as usize,
         Err(_) => return Ok(None),

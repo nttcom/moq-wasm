@@ -13,7 +13,6 @@ pub struct FetchHandle {
     pub group_order: GroupOrder,
     pub end_of_track: bool,
     pub end_location: Location,
-    /// What the FETCH_OK said about the track.
     pub track_properties: TrackProperties,
     /// Set by a session that follows GOAWAY for a FETCH it can send again;
     /// `None` for a handle built outside a session.
@@ -28,13 +27,10 @@ pub struct FetchRemainder {
     pub(crate) track_name: String,
     pub(crate) start: Location,
     pub(crate) subscriber_priority: u8,
-    /// When the FILL_TIMEOUT of the first FETCH runs out, as
-    /// `executor::now()`: a FETCH sent again asks only for what is left.
     pub(crate) fill_deadline: Option<Duration>,
 }
 
 impl FetchRemainder {
-    /// For a FETCH sent now with `option`.
     pub(crate) fn new(
         track_namespace: String,
         track_name: String,
@@ -52,7 +48,6 @@ impl FetchRemainder {
         }
     }
 
-    /// The FILL_TIMEOUT left for a FETCH sent again now, 0 once it ran out.
     pub(crate) fn fill_timeout_left(&self) -> Option<Duration> {
         self.fill_deadline
             .map(|deadline| deadline.saturating_sub(executor::now()))

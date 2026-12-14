@@ -13,30 +13,19 @@ use crate::{
     },
 };
 
-/// Whether a request has been answered, shared by all clones of its
-/// `ResponseGuard`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Unanswered,
-    /// `accept`, `reject` or a session close answered the request, or the
-    /// requester cancelled it and wants no answer.
     Answered,
 }
 
-/// Sends and logs the reply of one request, and auto-answers NOT_SUPPORTED
-/// when the last handler clone is dropped without responding. An application
-/// that ignores the session event would otherwise leave the requester waiting
-/// for its control timeout.
 #[derive(Debug, Clone)]
 pub(crate) struct ResponseGuard {
     inner: Arc<Request>,
 }
 
-/// The state every clone of a `ResponseGuard` shares; its `Drop` runs once,
-/// when the last clone goes.
 #[derive(Debug)]
 struct Request {
-    /// The connection the request arrived on; every answer goes there.
     connection: Arc<Connection>,
     summary: RequestSummary,
     answer: Mutex<Answer>,
@@ -58,13 +47,10 @@ impl ResponseGuard {
         &self.inner.connection
     }
 
-    /// The request's id on its connection.
     pub(crate) fn request_id(&self) -> u64 {
         self.inner.summary.request_id()
     }
 
-    /// Records that the request is answered, and returns whether this call
-    /// did; only the first answer of a request may send a response.
     pub(crate) fn mark_responded(&self) -> bool {
         let mut answer = self.inner.answer.lock().expect("answer lock");
         if *answer != Answer::Unanswered {
@@ -78,9 +64,6 @@ impl ResponseGuard {
         true
     }
 
-    /// Refuses the request with UNSUPPORTED_EXTENSION, NOT_SUPPORTED on
-    /// draft-14, and fails when the peer's draft does not understand
-    /// `properties` (draft-18 §2.5.1).
     pub(crate) async fn refuse_unless_understood(
         &self,
         properties: &TrackProperties,
@@ -96,13 +79,6 @@ impl ResponseGuard {
         anyhow::bail!("the peer's draft cannot carry the track's properties")
     }
 
-    /// `accept` and `reject` answer at most once: once the request is
-    /// answered, they send nothing and return `Ok(())`.
-    ///
-    /// `response` must be an `*_OK`; it is logged as `*_OK sent`. An `*_OK`
-    /// the peer's draft cannot carry is answered with INTERNAL_ERROR instead,
-    /// so the requester does not wait for its timeout, and the returned
-    /// `Unencodable` tells the caller the request was refused.
     pub(crate) async fn accept(
         &self,
         response: OutgoingResponse,
@@ -173,7 +149,6 @@ impl Drop for Request {
         }
         let connection = self.connection.clone();
         let request = self.summary.clone();
-        // A single fire-and-forget send needs no owned JoinHandle.
         executor::try_spawn("Unhandled Request Rejecter", async move {
             if let Err(error) = send_request_error(
                 &connection,

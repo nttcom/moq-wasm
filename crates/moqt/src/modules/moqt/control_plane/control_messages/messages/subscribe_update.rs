@@ -106,16 +106,7 @@ mod tests {
 
             let buf = message.encode().unwrap();
 
-            let expected = [
-                4,   // Request ID (i)
-                2,   // Subscription Request ID (i)
-                10,  // Start Location: Group ID (i)
-                5,   // Start Location: Object ID (i)
-                20,  // End Group (i)
-                128, // Subscriber Priority (8)
-                1,   // Forward (8)
-                0,   // Number of Parameters (i)
-            ];
+            let expected = [4, 2, 10, 5, 20, 128, 1, 0];
             assert_eq!(buf.as_ref(), expected.as_slice());
         }
 
@@ -152,14 +143,14 @@ mod tests {
         #[test]
         fn depacketize_rejects_invalid_forward_value() {
             let mut payload = BytesMut::new();
-            payload.put_varint(4).unwrap(); // Request ID
-            payload.put_varint(2).unwrap(); // Subscription Request ID
-            payload.put_varint(10).unwrap(); // Start Location: Group ID
-            payload.put_varint(5).unwrap(); // Start Location: Object ID
-            payload.put_varint(20).unwrap(); // End Group
-            payload.put_u8(128); // Subscriber Priority
-            payload.put_u8(2); // Forward: only 0 and 1 are valid
-            payload.put_varint(0).unwrap(); // Number of Parameters
+            payload.put_varint(4).unwrap();
+            payload.put_varint(2).unwrap();
+            payload.put_varint(10).unwrap();
+            payload.put_varint(5).unwrap();
+            payload.put_varint(20).unwrap();
+            payload.put_u8(128);
+            payload.put_u8(2);
+            payload.put_varint(0).unwrap();
 
             let mut cursor = std::io::Cursor::new(&payload[..]);
             let decoded = SubscribeUpdate::decode(&mut cursor);

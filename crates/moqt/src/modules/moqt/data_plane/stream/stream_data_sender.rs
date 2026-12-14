@@ -23,8 +23,6 @@ pub struct HeaderSent;
 pub type SubgroupHeaderSender = StreamDataSender<Uninitialized>;
 pub type SubgroupObjectSender = StreamDataSender<HeaderSent>;
 
-/// Handles sending data on a subgroup stream.
-///
 /// In the `S = Uninitialized` state the header can be sent; `start` consumes
 /// the sender and returns it in the `S = HeaderSent` state. Objects can only
 /// be sent in the `HeaderSent` state, so the invariant that the header is
@@ -36,13 +34,10 @@ pub type SubgroupObjectSender = StreamDataSender<HeaderSent>;
 /// when it was the last.
 pub struct StreamDataSender<S = Uninitialized> {
     streams: Vec<WireStream>,
-    /// Bytes still owed to the payload `begin_object` announced.
     payload_remaining: usize,
     _state: PhantomData<S>,
 }
 
-/// One stream of the subgroup, on one connection, with that connection's
-/// track alias.
 pub(crate) struct WireStream {
     stream_sender: StreamSender,
     encoder: SubgroupEncoder,
@@ -63,8 +58,6 @@ impl WireStream {
 }
 
 impl<S> StreamDataSender<S> {
-    /// Drops the streams whose step failed; when every step failed, keeps
-    /// them all and returns the first error.
     fn settle(&mut self, results: Vec<anyhow::Result<()>>) -> anyhow::Result<()> {
         if results.iter().all(Result::is_err) {
             return any_sent(results);
@@ -138,10 +131,7 @@ impl<S> StreamDataSender<S> {
     }
 }
 
-// ─── Uninitialized State ───────────────────────────────────────────────────────
-
 impl StreamDataSender<Uninitialized> {
-    /// `streams` must not be empty.
     pub(crate) fn on_streams(streams: Vec<WireStream>) -> Self {
         Self {
             streams,
@@ -170,7 +160,6 @@ impl StreamDataSender<Uninitialized> {
         Ok(self.into_header_sent())
     }
 
-    /// Sends a draft-14 header without extensions.
     #[cfg(test)]
     pub(crate) async fn start_raw(
         mut self,
@@ -483,8 +472,6 @@ mod tests {
         (track, sender)
     }
 
-    /// Reads payload parts until `expected` arrived, and returns whether the
-    /// part that completed it was the payload's last.
     async fn receive_payload_bytes(receiver: &mut SubgroupPartReceiver, expected: &[u8]) -> bool {
         let mut received = Vec::new();
         loop {

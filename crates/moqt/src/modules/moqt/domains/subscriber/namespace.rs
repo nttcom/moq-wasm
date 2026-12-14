@@ -1,5 +1,3 @@
-//! SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS, and their withdrawal.
-
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -46,9 +44,6 @@ impl Subscriber {
         record_outcome(self.subscribe_namespace_answered(namespace, interest).await)
     }
 
-    /// Sends the requests `interest` takes on the current connection's draft
-    /// and waits for all of them; when one fails, those accepted are
-    /// withdrawn.
     async fn subscribe_namespace_answered(
         &self,
         namespace: String,
@@ -90,9 +85,6 @@ impl Subscriber {
             let connection = self.session.connection();
             match begin_subscribe_namespace(&connection, &namespace, interest).await {
                 Ok((request_id, pending)) => {
-                    // Recorded under the lock it was sent with, before its answer: a
-                    // migration sends it again, and an UNSUBSCRIBE_NAMESPACE sent
-                    // meanwhile removes it.
                     if let Some(carried) = &carried {
                         let request_id = logical_id(connection.generation, request_id);
                         carried.update(|carried| {
@@ -113,8 +105,6 @@ impl Subscriber {
         tracing::Span::current().record("request_id", request_id);
         match subscribe_namespace_ok(request_id, &namespace, pending).await {
             Ok(_) => Ok(()),
-            // A migration sends it again if it is still carried, and the
-            // migration fails unless the new connection accepts it.
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             Err(error) => {
                 if let Some(carried) = self.session.read_carried().await {
@@ -161,8 +151,6 @@ impl Subscriber {
         Ok(ended)
     }
 
-    /// Withdraws the namespace subscription `interest` for `namespace` that
-    /// one of the requests of a `subscribe_namespace` made.
     async fn withdraw_namespace_request(
         &self,
         namespace: &str,
@@ -189,8 +177,6 @@ impl Subscriber {
     }
 }
 
-/// One namespace request, of an `interest` `ControlChannel::namespace_requests`
-/// returned for `connection`.
 pub(crate) async fn send_subscribe_namespace(
     connection: &Arc<Connection>,
     namespace: String,

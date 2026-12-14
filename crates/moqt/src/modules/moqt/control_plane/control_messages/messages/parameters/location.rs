@@ -76,7 +76,6 @@ mod tests {
             let buf = location.encode().unwrap();
             let mut cursor = std::io::Cursor::new(&buf[..]);
 
-            // depacketize
             let depacketized_location = Location::decode(&mut cursor).unwrap();
 
             assert_eq!(location.group_id, depacketized_location.group_id);
@@ -173,8 +172,6 @@ mod tests {
 
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::location::Location;
 
-        /// Favours the edges an ID reaches: 0, 1, the varint limit of
-        /// draft-14 (2^62) and the largest vi64 value.
         fn id() -> impl Strategy<Value = u64> {
             prop_oneof![
                 Just(0),

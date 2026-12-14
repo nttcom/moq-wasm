@@ -1,7 +1,4 @@
-//! Readers of the Reason Phrase, Track Namespace and Track Name with the
-//! limits draft-14 (§1.4.3, §2.4.1) and draft-18 (§1.4.4, §2.4.1) share,
-//! the cut a Reason Phrase gets before it is written, and the checks that
-//! keep a writer from sending a name its receiver closes the session over.
+//! Draft-14 (§1.4.3, §2.4.1) and draft-18 (§1.4.4, §2.4.1) length and field-count limits.
 
 use std::ops::RangeInclusive;
 
@@ -26,8 +23,6 @@ pub(crate) enum NameError {
     ProtocolViolation(&'static str),
 }
 
-/// A draft's variable-length integer reader; `None` when the buffer ends
-/// inside the integer.
 type GetInt<B> = fn(&mut B) -> Option<u64>;
 
 fn get_int<B: Buf>(buf: &mut B, get: GetInt<B>) -> Result<u64, NameError> {
@@ -41,8 +36,6 @@ fn take(buf: &mut impl Buf, len: usize) -> Result<Bytes, NameError> {
     Ok(buf.copy_to_bytes(len))
 }
 
-/// The model keeps names as UTF-8 strings, so a field that is not UTF-8
-/// is rejected even though both drafts allow any bytes.
 fn utf8(bytes: Bytes) -> Result<String, NameError> {
     String::from_utf8(bytes.to_vec())
         .map_err(|_| NameError::ProtocolViolation("track name field is not UTF-8"))
@@ -58,7 +51,6 @@ pub(crate) fn get_reason_phrase<B: Buf>(buf: &mut B, get: GetInt<B>) -> Result<S
     Ok(String::from_utf8_lossy(&take(buf, len as usize)?).into_owned())
 }
 
-/// Cuts `reason` at a character boundary to the 1024 bytes a receiver accepts.
 pub(crate) fn truncate_reason_phrase(reason: &str) -> &str {
     let mut len = reason.len().min(MAX_REASON_PHRASE_LENGTH as usize);
     while !reason.is_char_boundary(len) {
@@ -67,7 +59,6 @@ pub(crate) fn truncate_reason_phrase(reason: &str) -> &str {
     &reason[..len]
 }
 
-/// `fields` is the number of fields the draft allows.
 pub(crate) fn get_track_namespace<B: Buf>(
     buf: &mut B,
     get: GetInt<B>,
@@ -90,7 +81,6 @@ pub(crate) fn get_track_namespace<B: Buf>(
     Ok(namespace)
 }
 
-/// Reads the Track Name that follows `namespace` in a Full Track Name.
 pub(crate) fn get_track_name<B: Buf>(
     buf: &mut B,
     get: GetInt<B>,
@@ -103,8 +93,6 @@ pub(crate) fn get_track_name<B: Buf>(
     utf8(take(buf, len as usize)?)
 }
 
-/// Fails on a namespace `get_track_namespace` rejects with the same
-/// `fields`: a field count outside it, or more than 4096 bytes in all.
 pub(crate) fn check_track_namespace(
     namespace: &[String],
     fields: RangeInclusive<u64>,
@@ -118,8 +106,6 @@ pub(crate) fn check_track_namespace(
     Ok(())
 }
 
-/// Fails on a Full Track Name `get_track_name` rejects: more than 4096
-/// bytes in the namespace's fields and `name` together.
 pub(crate) fn check_track_name(namespace: &[String], name: &str) -> Result<(), NameError> {
     if byte_length(namespace).saturating_add(name.len() as u64) > MAX_FULL_TRACK_NAME_LENGTH {
         return Err(NameError::ProtocolViolation(FULL_TRACK_NAME_TOO_LONG));
@@ -144,7 +130,6 @@ mod tests {
         buf.try_get_varint().ok()
     }
 
-    /// `count` fields of `total` bytes in all, the first taking the remainder.
     fn namespace_of(count: usize, total: usize) -> Vec<String> {
         (0..count)
             .map(|index| {
@@ -186,8 +171,6 @@ mod tests {
         assert!(check_track_name(&namespace, &"t".repeat(97)).is_err());
     }
 
-    /// Its low 32 bits are 1, so a 32-bit target that truncates it reads a
-    /// 1-byte field.
     const LENGTH_OVER_U32: u64 = (1 << 32) + 1;
 
     #[test]
@@ -243,12 +226,10 @@ mod tests {
             prop_oneof![4090..=4100usize, 0..=4200usize]
         }
 
-        /// Up to 34 fields, past the 32 either draft allows.
         fn namespace() -> impl Strategy<Value = Vec<String>> {
             (0..=34usize, byte_count()).prop_map(|(count, total)| namespace_of(count, total))
         }
 
-        /// The field counts of draft-14 and draft-18.
         fn fields() -> impl Strategy<Value = RangeInclusive<u64>> {
             prop_oneof![Just(1..=32), Just(0..=32)]
         }

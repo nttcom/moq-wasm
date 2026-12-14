@@ -139,7 +139,6 @@ mod tests {
 
         #[test]
         fn try_get_string_truncated_body() {
-            // length claims 4 bytes but only 2 are available
             let bytes = BytesMut::from(&[0x04, 0x61, 0x62][..]);
             let mut bytes = std::io::Cursor::new(&bytes[..]);
             let result = bytes.try_get_string();

@@ -5,7 +5,6 @@
 
 const QMUX_VERSION: &str = "qmux-02";
 
-/// The subprotocol that pairs QMux draft-02 with `alpn`.
 pub(crate) fn subprotocol_for(alpn: Option<&str>) -> String {
     match alpn {
         Some(alpn) => format!("{QMUX_VERSION}.{alpn}"),
@@ -13,8 +12,6 @@ pub(crate) fn subprotocol_for(alpn: Option<&str>) -> String {
     }
 }
 
-/// The application ALPN a subprotocol names; `None` when it is not QMux
-/// draft-02, `Some(None)` for the bare form.
 pub(crate) fn alpn_of(subprotocol: &str) -> Option<Option<&str>> {
     if subprotocol == QMUX_VERSION {
         return Some(None);
@@ -26,7 +23,6 @@ pub(crate) fn alpn_of(subprotocol: &str) -> Option<Option<&str>> {
         .map(Some)
 }
 
-/// The subprotocols a Sec-WebSocket-Protocol header value offers.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn offered(header: &str) -> Vec<String> {
     header

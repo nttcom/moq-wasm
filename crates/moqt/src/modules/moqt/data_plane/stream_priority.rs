@@ -19,8 +19,6 @@ pub struct StreamPriority {
 }
 
 impl StreamPriority {
-    /// Mid-range priorities for the first subgroup of the next group, used by
-    /// a sender that does not rank its streams.
     pub const NEUTRAL: Self = Self {
         subscriber_priority: 128,
         publisher_priority: 128,

@@ -1,16 +1,9 @@
-//! The PATH and AUTHORITY a client states in its setup over native QUIC
-//! (draft-14 §9.3.2.1–§9.3.2.2, draft-18 §10.3.1.1–§10.3.1.2).
-//!
-//! The server serves every authority and path, so only their use and syntax
-//! are checked.
-
 use super::Version;
 use crate::modules::{
     moqt::{control_plane::constants::TerminationErrorCode, domains::session_creator::close_setup},
     transport::{application_protocol::NegotiatedProtocol, transport_connection::BoxedConnection},
 };
 
-/// A setup whose PATH or AUTHORITY closes the session.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
 pub(crate) struct SetupViolation {
@@ -29,8 +22,6 @@ impl SetupViolation {
     }
 }
 
-/// Checks the AUTHORITY and PATH of a client's setup: WebTransport carries
-/// them in its CONNECT request instead, and native QUIC needs RFC 3986 syntax.
 pub(crate) fn check_client_setup(
     protocol: &NegotiatedProtocol,
     authority: Option<&str>,
@@ -111,8 +102,6 @@ fn escape(value: &str, allowed: impl Fn(u8) -> bool) -> String {
     escaped
 }
 
-/// RFC 3986 `authority = [ userinfo "@" ] host [ ":" port ]` with a
-/// non-empty host (draft-18 §3.1.1).
 fn is_authority(authority: &str) -> bool {
     let (userinfo, host_port) = match authority.split_once('@') {
         Some((userinfo, host_port)) => (userinfo, host_port),
@@ -143,7 +132,6 @@ fn is_authority(authority: &str) -> bool {
     host_is_valid && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// RFC 3986 `path-abempty [ "?" query ]`.
 fn is_path_and_query(value: &str) -> bool {
     let (path, query) = value.split_once('?').unwrap_or((value, ""));
     (path.is_empty() || path.starts_with('/'))
@@ -151,8 +139,6 @@ fn is_path_and_query(value: &str) -> bool {
         && is_made_of(query, |byte| is_pchar(byte) || byte == b'/' || byte == b'?')
 }
 
-/// Whether `value` holds only bytes `allowed` accepts and `pct-encoded`
-/// triplets.
 fn is_made_of(value: &str, allowed: impl Fn(u8) -> bool) -> bool {
     let mut bytes = value.bytes();
     while let Some(byte) = bytes.next() {

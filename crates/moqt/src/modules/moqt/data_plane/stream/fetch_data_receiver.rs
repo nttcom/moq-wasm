@@ -39,25 +39,16 @@ pub enum Fetch {
 pub struct FetchDataReceiver {
     pub request_id: u64,
     reader: FetchReader,
-    /// Set for a FETCH a session that follows GOAWAY can send again.
     carry: Option<FetchCarry>,
-    /// `None` on draft-14, whose FETCH has no request stream.
     request_end: Option<FetchRequestEnd>,
-    /// The fetched track's ledger from when the stream is handed to the
-    /// application until the response ends.
     ledger: Option<Arc<ObjectLedger>>,
 }
 
-/// Lets a FETCH whose stream a migration cut off continue on the session's
-/// current connection with the part not delivered yet (draft-14 §3.5).
 #[derive(Debug)]
 struct FetchCarry {
     session: Arc<SessionContext>,
-    /// The connection generation the stream being read came on.
     generation: u64,
     remainder: FetchRemainder,
-    /// The FETCH_OK's End Location: the end plus one, an object of 0 meaning
-    /// the whole group (draft-14 §9.17).
     end: Location,
 }
 
@@ -78,8 +69,6 @@ impl FetchCarry {
         }
     }
 
-    /// The stream of the part not delivered yet, FETCHed on the current
-    /// connection; `None` when the session has not moved since.
     async fn rest(&mut self) -> anyhow::Result<Option<FetchDataReceiver>> {
         if self.session.connection().generation == self.generation || self.rest_is_empty() {
             return Ok(None);
@@ -118,7 +107,6 @@ impl FetchDataReceiver {
         }
     }
 
-    /// Checks every object read from here on against the track's `ledger`.
     pub(crate) fn check_with(&mut self, ledger: Arc<ObjectLedger>) {
         self.ledger = Some(ledger);
     }

@@ -6,40 +6,6 @@ use crate::modules::moqt::data_plane::object::declared_length;
 use crate::modules::moqt::data_plane::object::decode_error::DecodeError;
 use crate::modules::moqt::data_plane::object::extension_headers::ExtensionHeaders;
 
-//  +======+===============+=============+============+==============+
-//  | Type | Subgroup ID   | Subgroup ID | Extensions | Contains End |
-//  +======+===============+=============+============+==============+
-//  |      | Field Present | Value       | Present    | of Group     |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x10 | No            | 0           | No         | No           |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x11 | No            | 0           | Yes        | No           |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x12 | No            | First       | No         | No           |
-//  |      |               | Object ID   |            |              |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x13 | No            | First       | Yes        | No           |
-//  |      |               | Object ID   |            |              |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x14 | Yes           | N/A         | No         | No           |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x15 | Yes           | N/A         | Yes        | No           |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x18 | No            | 0           | No         | Yes          |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x19 | No            | 0           | Yes        | Yes          |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x1A | No            | First       | No         | Yes          |
-//  |      |               | Object ID   |            |              |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x1B | No            | First       | Yes        | Yes          |
-//  |      |               | Object ID   |            |              |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x1C | Yes           | N/A         | No         | Yes          |
-//  +------+---------------+-------------+------------+--------------+
-//  | 0x1D | Yes           | N/A         | Yes        | Yes          |
-//  +------+---------------+-------------+------------+--------------+
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubgroupId {
     None,
@@ -257,8 +223,6 @@ impl SubgroupObjectField {
     }
 }
 
-/// The Object ID an Object ID Delta names after `prev` (draft-14 §10.4.2),
-/// or `None` when it passes `u64::MAX`.
 pub(crate) fn object_id_from_delta(object_id_delta: u64, prev: Option<u64>) -> Option<u64> {
     match prev {
         None => Some(object_id_delta),
@@ -266,8 +230,6 @@ pub(crate) fn object_id_from_delta(object_id_delta: u64, prev: Option<u64>) -> O
     }
 }
 
-/// The fields of a subgroup object that precede its payload (draft-14
-/// §10.4.2). A status object ends with them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SubgroupObjectHead {
     pub(crate) object_id_delta: u64,
@@ -277,14 +239,11 @@ pub(crate) struct SubgroupObjectHead {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ObjectBody {
-    /// `length` (non-zero) payload bytes follow the head.
     Payload { length: usize },
-    /// A zero Object Payload Length followed by the status.
     Status { code: u64 },
 }
 
 impl SubgroupObjectHead {
-    /// `length` must not be zero: a zero length announces a status.
     pub(crate) fn payload(
         object_id_delta: u64,
         extension_headers: ExtensionHeaders,
@@ -309,7 +268,6 @@ impl SubgroupObjectHead {
         }
     }
 
-    /// Reads the head from `cursor`, leaving it right before the payload.
     pub(crate) fn decode(
         message_type: SubgroupHeaderType,
         cursor: &mut std::io::Cursor<&[u8]>,
@@ -360,7 +318,6 @@ impl SubgroupObjectHead {
         }
     }
 
-    /// `payload` must be `payload_len()` bytes long.
     pub(crate) fn with_payload(self, payload: Bytes) -> SubgroupObjectField {
         let subgroup_object = match self.body {
             ObjectBody::Payload { .. } => SubgroupObject::new_payload(payload),
@@ -387,19 +344,9 @@ mod tests {
             },
         };
 
-        // --- SubgroupHeader Tests ---
-
         #[test]
         fn subgroup_header_packetize_and_depacketize_zero_id() {
-            let header = SubgroupHeader::new(
-                // No Subgroup ID field, No Extensions, No End of Group
-                1,
-                2,
-                SubgroupId::None,
-                128,
-                false,
-                false,
-            );
+            let header = SubgroupHeader::new(1, 2, SubgroupId::None, 128, false, false);
 
             let buf = header.encode().unwrap();
             let mut cursor = std::io::Cursor::<&[u8]>::new(&buf);
@@ -411,23 +358,14 @@ mod tests {
             assert!(matches!(depacketized.subgroup_id, SubgroupId::None));
             assert_eq!(header.publisher_priority, depacketized.publisher_priority);
 
-            // Check raw bytes for 0x10
-            // Message Type (0x10), Track Alias (1), Group ID (2), Publisher Priority (128)
             let expected_bytes = vec![0x10, 0x01, 0x02, 0x80];
             assert_eq!(buf.as_ref(), expected_bytes.as_slice());
         }
 
         #[test]
         fn subgroup_header_packetize_and_depacketize_first_object_id_delta() {
-            let header = SubgroupHeader::new(
-                // First Object ID, No Extensions, No End of Group
-                3,
-                4,
-                SubgroupId::FirstObjectIdDelta,
-                64,
-                false,
-                false,
-            );
+            let header =
+                SubgroupHeader::new(3, 4, SubgroupId::FirstObjectIdDelta, 64, false, false);
 
             let buf = header.encode().unwrap();
             let mut cursor = std::io::Cursor::<&[u8]>::new(&buf);
@@ -442,8 +380,6 @@ mod tests {
             ));
             assert_eq!(header.publisher_priority, depacketized.publisher_priority);
 
-            // Check raw bytes for 0x12
-            // Message Type (0x12), Track Alias (3), Group ID (4), Publisher Priority (64)
             let expected_bytes = vec![0x12, 0x03, 0x04, 0x40];
             assert_eq!(buf.as_ref(), expected_bytes.as_slice());
         }
@@ -466,15 +402,10 @@ mod tests {
             }
             assert_eq!(header.publisher_priority, depacketized.publisher_priority);
 
-            // Message Type (0x1D), Track Alias (5), Group ID (6), Subgroup ID (100), Publisher Priority (32)
             let expected_bytes = vec![0x1D, 0x05, 0x06, 0x40, 0x64, 0x20];
             assert_eq!(buf.as_ref(), expected_bytes.as_slice());
         }
 
-        // --- SubgroupObjectField Tests ---
-
-        /// Decodes an encoded object the way the subgroup decoder does: the
-        /// head, then the payload after it.
         fn decode_field(message_type: SubgroupHeaderType, buf: &[u8]) -> SubgroupObjectField {
             let mut cursor = std::io::Cursor::new(buf);
             let head = SubgroupObjectHead::decode(message_type, &mut cursor).unwrap();
@@ -540,7 +471,7 @@ mod tests {
             let object_field = SubgroupObjectField {
                 object_id_delta: 10,
                 extension_headers: ExtensionHeaders::default(),
-                subgroup_object: SubgroupObject::new_status(3), // EndOfGroup
+                subgroup_object: SubgroupObject::new_status(3),
             };
 
             let buf = object_field.encode(message_type);
@@ -558,23 +489,18 @@ mod tests {
 
         #[test]
         fn subgroup_header_type_selection() {
-            // Case 1: No Subgroup ID, No Extensions, No End of Group -> 0x10
             let h = SubgroupHeader::new(0, 0, SubgroupId::None, 0, false, false);
             let buf = h.encode().unwrap();
             assert_eq!(buf[0], 0x10);
 
-            // Case 2: First Object ID, Extensions, No End of Group -> 0x13
             let h = SubgroupHeader::new(0, 0, SubgroupId::FirstObjectIdDelta, 0, true, false);
             let buf = h.encode().unwrap();
             assert_eq!(buf[0], 0x13);
 
-            // Case 3: Value, Extensions, End of Group -> 0x1D
             let h = SubgroupHeader::new(0, 0, SubgroupId::Value(100), 0, true, true);
             let buf = h.encode().unwrap();
             assert_eq!(buf[0], 0x1D);
         }
-
-        // --- resolve_object_id Tests ---
 
         fn make_field(delta: u64) -> SubgroupObjectField {
             SubgroupObjectField {
@@ -584,18 +510,14 @@ mod tests {
             }
         }
 
-        // --- resolve_object_id Tests ---
-
         #[test]
         fn resolve_object_id_first_object() {
-            // First object: delta IS the object_id
             assert_eq!(make_field(0).resolve_object_id(None), Some(0));
             assert_eq!(make_field(5).resolve_object_id(None), Some(5));
         }
 
         #[test]
         fn resolve_object_id_sequential() {
-            // Sequential 0,1,2,3: all deltas are 0
             let mut prev = None;
             for expected in 0..4 {
                 let id = make_field(0).resolve_object_id(prev);
@@ -606,7 +528,6 @@ mod tests {
 
         #[test]
         fn resolve_object_id_with_gap() {
-            // 0, 5, 10: deltas are 0, 4, 4
             let id0 = make_field(0).resolve_object_id(None);
             assert_eq!(id0, Some(0));
             let id1 = make_field(4).resolve_object_id(id0);
@@ -664,8 +585,6 @@ mod tests {
         };
         use crate::modules::test_support::control_message_strategies::varint;
 
-        /// Previous Object IDs at the edges a delta overflows from: the
-        /// largest varint, and `u64::MAX` and just below it.
         fn prev_object_id() -> impl Strategy<Value = u64> {
             prop_oneof![
                 Just(0),
@@ -695,8 +614,6 @@ mod tests {
                 prop_assert_eq!(object_id, u64::try_from(model).ok());
             }
 
-            // Four deltas of the largest varint reach `u64::MAX`, so the
-            // generator favours it for a stream to pass `u64::MAX` at all.
             #[test]
             fn decoded_deltas_give_back_the_object_ids_up_to_the_first_past_u64_max(
                 object_id_deltas in vec(prop_oneof![varint(), Just((1 << 62) - 1)], 1..12),

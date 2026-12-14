@@ -35,51 +35,24 @@ use crate::{
     subscribe::SubscribeOption,
 };
 
-/// The state of a session that outlives its transport connections: the
-/// events, the receivers the application takes per track alias and per
-/// FETCH (keyed by logical alias and logical request id), and, for a client
-/// that follows GOAWAY, the requests a migration sends again.
 pub(crate) struct SessionContext {
     connections: std::sync::Mutex<Connections>,
     pub(crate) event_sender: SessionEventSender,
     pub(crate) receiver_map: tokio::sync::Mutex<HashMap<u64, DataChannel>>,
     pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<u64, FetchChannel>>,
-    /// The ledger of each track a subscription or FETCH is reading, keyed by
-    /// namespace and name; the readers hold it, so it ends with the last one.
     ledgers: std::sync::Mutex<HashMap<(String, String), Weak<ObjectLedger>>>,
-    /// `None` for a session that does not follow GOAWAY. A new request holds the
-    /// read lock from before it is sent until it is recorded (a PUBLISH in
-    /// `publish_subscriptions`) or fails; a migration holds the write lock
-    /// while it sends every carried request again, so none is skipped.
-    /// Requests edit the record through the inner mutex, so they do not wait
-    /// for one another's answers.
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
-    /// The namespaces this side sent PUBLISH_NAMESPACE for and has not
-    /// withdrawn, keyed as `CarriedRequests::published_namespaces`. Only
-    /// `PublishedNamespaceRecord` and `withdraw_published_namespace` change
-    /// it, each together with the carried map.
     published_namespaces: std::sync::Mutex<BTreeMap<u64, String>>,
-    /// For a session that follows GOAWAY, the tracks this side PUBLISHed,
-    /// keyed by logical request id, with every connection each is on. Read
-    /// for every subgroup sent, so not behind `carried`.
     publish_subscriptions: std::sync::Mutex<HashMap<u64, PublishSubscription>>,
-    /// Wakes `unserved` whenever a connection stops serving a track.
     served_changed: watch::Sender<()>,
-    /// Changes whenever a migration makes another connection current, and
-    /// turns `true` once the session will not move again.
     moves: watch::Sender<bool>,
 }
 
-/// The objects of a subscription, until the application takes them.
 pub(crate) struct DataChannel {
     pub(crate) receiver: IncomingObjectReceiver,
-    /// The version of the connection the subscription was accepted on.
     pub(crate) version: Version,
 }
 
-/// The response stream of a FETCH, until the application takes it. It
-/// holds no ledger, so a response never taken keeps none alive; taking it
-/// joins the track's ledger.
 pub(crate) struct FetchChannel {
     pub(crate) receiver: tokio::sync::mpsc::UnboundedReceiver<FetchDataReceiver>,
     pub(crate) track_namespace: String,
@@ -94,7 +67,6 @@ pub(crate) struct PublishSubscription {
 }
 
 impl PublishSubscription {
-    /// `true` when the PUBLISH subscription is still on another connection.
     fn leave(&mut self, connection: &Connection) -> bool {
         self.targets.retain(|target| {
             target
@@ -114,9 +86,7 @@ pub(crate) struct PublishSubscriptionTarget {
 
 struct Connections {
     current: Arc<Connection>,
-    /// The connection a migration moved away from, until it is closed.
     previous: Option<Arc<Connection>>,
-    /// What the connections that left the session carried.
     retired: TransferredBytes,
 }
 
@@ -128,24 +98,16 @@ impl Connections {
 
 #[derive(Default)]
 pub(crate) struct CarriedRequests {
-    /// Keyed by the logical id of the request that sent the namespace, so a
-    /// failed request removes only its own record, not another request's for
-    /// the same namespace.
     pub(crate) namespaces: BTreeMap<u64, (String, NamespaceInterest)>,
-    /// Keyed as `namespaces`; changed only with
-    /// `SessionContext::published_namespaces`.
     published_namespaces: BTreeMap<u64, String>,
-    /// Keyed by logical request id.
     pub(crate) subscriptions: HashMap<u64, CarriedSubscription>,
 }
 
-/// Keeps a migration from starting while it is held.
 pub(crate) struct CarriedGuard<'a>(
     tokio::sync::RwLockReadGuard<'a, std::sync::Mutex<CarriedRequests>>,
 );
 
 impl CarriedRequests {
-    /// The namespaces a migration announces again, by logical request id.
     pub(crate) fn published_namespaces(&self) -> &BTreeMap<u64, String> {
         &self.published_namespaces
     }
@@ -157,21 +119,13 @@ impl CarriedGuard<'_> {
     }
 }
 
-/// The entries one PUBLISH_NAMESPACE added to
-/// `SessionContext::published_namespaces` and
-/// `CarriedRequests::published_namespaces`, which `forget` removes. Dropped
-/// before `keep` or `forget`, it forgets them too, in a spawned task.
 pub(crate) struct PublishedNamespaceRecord {
     session: Arc<SessionContext>,
     request_id: u64,
-    /// `keep` or `forget` settled the entries.
     settled: bool,
 }
 
 impl PublishedNamespaceRecord {
-    /// Records the namespace of the PUBLISH_NAMESPACE `request_id` in both
-    /// maps. `carried` is the read lock the request was sent under, `None` for
-    /// a session that does not follow GOAWAY.
     pub(crate) fn insert(
         session: &Arc<SessionContext>,
         carried: Option<&CarriedGuard>,
@@ -189,8 +143,6 @@ impl PublishedNamespaceRecord {
         }
     }
 
-    /// The entries stay: the namespace was accepted, or its connection was
-    /// lost and a migration announces it again.
     pub(crate) fn keep(mut self) {
         self.settled = true;
     }
@@ -224,7 +176,6 @@ impl Drop for PublishedNamespaceRecord {
 pub(crate) struct CarriedSubscription {
     pub(crate) track_namespace: String,
     pub(crate) track_name: String,
-    /// With the Forward state of the last SUBSCRIBE_UPDATE.
     pub(crate) option: SubscribeOption,
 }
 
@@ -237,7 +188,6 @@ pub(crate) struct PendingFetch {
 }
 
 impl PendingFetch {
-    /// FETCH_OK arrived: the channel stays for `accept_fetch_receiver`.
     pub(crate) fn keep(mut self) {
         self.kept = true;
     }
@@ -279,8 +229,6 @@ impl SessionContext {
         }
     }
 
-    /// The ledger of the track `track_namespace` / `track_name`, shared by
-    /// every subscription and FETCH of it the session reads.
     pub(crate) fn object_ledger(
         &self,
         track_namespace: &str,
@@ -297,7 +245,6 @@ impl SessionContext {
         ledger
     }
 
-    /// Whether a receiver still holds the ledger of the track.
     #[cfg(test)]
     pub(crate) fn holds_ledger(&self, track_namespace: &str, track_name: &str) -> bool {
         self.ledgers
@@ -317,8 +264,6 @@ impl SessionContext {
             .any(|published| published == namespace)
     }
 
-    /// Removes every record of `namespace` from both maps, awaiting the
-    /// `carried` read lock between the two.
     pub(crate) async fn withdraw_published_namespace(&self, namespace: &str) {
         lock(&self.published_namespaces).retain(|_, published| published != namespace);
         if let Some(carried) = self.read_carried().await {
@@ -330,10 +275,6 @@ impl SessionContext {
         }
     }
 
-    /// The peer of the connection of generation `from` cancelled
-    /// `namespace`: removes every record of it, the carried ones in a spawned
-    /// task, so the control stream that read the cancel does not wait for a
-    /// migration, which awaits answers on it.
     pub(crate) fn forget_cancelled_namespace(self: &Arc<Self>, from: u64, namespace: String) {
         lock(&self.published_namespaces).retain(|_, published| *published != namespace);
         let session = self.clone();
@@ -344,12 +285,6 @@ impl SessionContext {
         });
     }
 
-    /// Removes the carried namespaces `forgotten` picks, refused or cancelled
-    /// by the peer of the connection of generation `from`. A migration may
-    /// have announced one again since it was sent, so each is withdrawn with
-    /// PUBLISH_NAMESPACE_DONE on the other live connections that announced
-    /// it: the one it was sent on and the newer ones. Holds the `carried`
-    /// read lock until then, so no migration announces it meanwhile.
     async fn forget_carried_namespaces(
         &self,
         from: u64,
@@ -392,7 +327,6 @@ impl SessionContext {
         Some(CarriedGuard(self.carried.as_ref()?.read().await))
     }
 
-    /// The live connection a logical id belongs to, with its wire part.
     pub(crate) fn connection_of(&self, logical_id: u64) -> Option<(Arc<Connection>, u64)> {
         self.live_connections()
             .into_iter()
@@ -400,8 +334,6 @@ impl SessionContext {
             .map(|connection| (connection, wire_part(logical_id)))
     }
 
-    /// Drops the closed `connection` from every PUBLISH subscription and
-    /// removes each one left on no connection; returns the removed ids.
     pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<u64> {
         let mut ended = Vec::new();
         lock(&self.publish_subscriptions).retain(|request_id, publish_subscription| {
@@ -423,14 +355,10 @@ impl SessionContext {
         lock(&self.publish_subscriptions).insert(request_id, publish_subscription);
     }
 
-    /// Removes the PUBLISH subscription `request_id`, so no migration sends it
-    /// again; each connection it was on serves `request_id` until
-    /// `stop_serving`.
     pub(crate) fn remove_publish_subscription(
         &self,
         request_id: u64,
     ) -> Option<PublishSubscription> {
-        // `serves_on` reads both under this lock, so it never sees neither.
         let mut publish_subscriptions = lock(&self.publish_subscriptions);
         let publish_subscription = publish_subscriptions.remove(&request_id)?;
         for target in &publish_subscription.targets {
@@ -441,8 +369,6 @@ impl SessionContext {
         Some(publish_subscription)
     }
 
-    /// The live connections the PUBLISH subscription `request_id` is on, with its
-    /// wire track alias on each.
     pub(crate) fn publish_subscription_targets(
         &self,
         request_id: u64,
@@ -463,7 +389,6 @@ impl SessionContext {
         lock(&self.publish_subscriptions).contains_key(&request_id)
     }
 
-    /// What a migration sends again: each PUBLISH subscription with its logical id.
     pub(crate) fn publish_subscription_requests(
         &self,
     ) -> Vec<(u64, String, String, PublishOption)> {
@@ -490,9 +415,6 @@ impl SessionContext {
         }
     }
 
-    /// Drops `connection` from the PUBLISH subscription `request_id`, and
-    /// removes it once it is on no connection. `true` when it is still on
-    /// another one.
     pub(crate) fn leave_publish_subscription(
         &self,
         request_id: u64,
@@ -510,8 +432,6 @@ impl SessionContext {
         still_published
     }
 
-    /// Whether the peer of `connection` still takes a track this side sends:
-    /// a PUBLISH subscription on it or a SUBSCRIBE it sent that it has not ended.
     pub(crate) fn serves_on(&self, connection: &Arc<Connection>) -> bool {
         let publish_subscriptions = lock(&self.publish_subscriptions);
         connection.serves_subscriptions()
@@ -525,7 +445,6 @@ impl SessionContext {
             })
     }
 
-    /// Resolves once the peer of `connection` takes no track this side sends.
     pub(crate) async fn unserved(&self, connection: &Arc<Connection>) {
         let mut changed = self.served_changed.subscribe();
         while self.serves_on(connection) {
@@ -539,12 +458,10 @@ impl SessionContext {
         self.served_changed.send_replace(());
     }
 
-    /// The connection requests are sent on.
     pub(crate) fn connection(&self) -> Arc<Connection> {
         lock(&self.connections).current.clone()
     }
 
-    /// The current connection first, then the one being migrated away from.
     pub(crate) fn live_connections(&self) -> Vec<Arc<Connection>> {
         let connections = lock(&self.connections);
         std::iter::once(connections.current.clone())
@@ -552,7 +469,6 @@ impl SessionContext {
             .collect()
     }
 
-    /// Makes `next` the current connection and the current one the previous.
     pub(crate) fn move_to(&self, next: Arc<Connection>) -> Arc<Connection> {
         let mut connections = lock(&self.connections);
         let moved_from = std::mem::replace(&mut connections.current, next);
@@ -568,10 +484,6 @@ impl SessionContext {
         self.moves.send_replace(true);
     }
 
-    /// `Ok` when a migration has replaced the lost `connection`, so the request
-    /// is sent again on the current one; otherwise `error`.
-    /// Drops `carried`, the lock the request was sent under, first: the
-    /// migration takes that lock to send the carried requests.
     pub(crate) async fn resend_after<G>(
         &self,
         carried: G,
@@ -586,8 +498,6 @@ impl SessionContext {
         }
     }
 
-    /// Waits until a migration replaces `connection`; `false` when `error` does
-    /// not mean `connection` was lost, or the session ends on it.
     pub(crate) async fn moved_after_loss(
         &self,
         connection: &Arc<Connection>,
@@ -604,8 +514,6 @@ impl SessionContext {
         self.moved_past(connection.generation).await
     }
 
-    /// `true` once the current connection is later than `generation`; `false`
-    /// once the session will not move again.
     pub(crate) async fn moved_past(&self, generation: u64) -> bool {
         let mut moves = self.moves.subscribe();
         loop {
@@ -640,10 +548,6 @@ impl SessionContext {
             })
     }
 
-    /// Registers the receiver of a subscription accepted on `connection`
-    /// and returns its logical track alias, the key of `receiver_map`.
-    /// `receiver_map` is updated while the object-sinks lock is held, so the
-    /// drain, the sink switch and the receiver registration are atomic.
     pub(crate) async fn register_data_receiver(
         &self,
         connection: &Connection,
@@ -679,9 +583,6 @@ impl SessionContext {
         Ok(logical_alias)
     }
 
-    /// Keeps the record when `connection` is the previous connection and the
-    /// current one carries the subscription: that PUBLISH_DONE only reports
-    /// the server a migration left.
     pub(crate) async fn forget_ended_subscription(
         &self,
         connection: &Arc<Connection>,
@@ -697,11 +598,6 @@ impl SessionContext {
         }
     }
 
-    /// Ends the subscription `request_id` its PUBLISH_DONE ended: its sink is
-    /// cancelled, which drops the sender of its `receiver_map` entry. An entry
-    /// the application has not claimed stays, so it still reads the objects
-    /// queued there and then the end; it is removed when the application
-    /// claims it, or dropped with the session.
     pub(crate) async fn end_subscription(&self, connection: &Connection, request_id: RequestId) {
         connection
             .object_sinks
@@ -729,8 +625,6 @@ impl SessionContext {
             .cancel_unclaimed(track_alias, executor::now());
     }
 
-    /// Call before sending the FETCH on `connection`: its data stream can
-    /// arrive before FETCH_OK.
     pub(crate) fn register_pending_fetch(
         self: &Arc<Self>,
         connection: &Arc<Connection>,
@@ -785,18 +679,11 @@ impl SessionContext {
         .await;
     }
 
-    /// `Connection::close_with_error` on the session's current connection.
     pub(crate) fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
         self.connection().close_with_error(code, reason);
     }
 
-    /// Resolves once the application has read enough events for one more
-    /// from `connection`. A task awaits it before it queues an event that a
-    /// message of the peer raises, so a peer that sends faster than the
-    /// application reads is blocked by the transport's flow control (draft-14
-    /// §12.1, draft-18 §13.5).
     pub(crate) async fn room_for_event(&self, connection: &Connection) {
-        // A session that follows GOAWAY reads `connection`'s events into its own.
         connection.event_sender.has_room().await;
         self.event_sender.has_room().await;
     }

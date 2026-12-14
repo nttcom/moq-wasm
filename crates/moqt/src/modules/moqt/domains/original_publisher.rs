@@ -56,10 +56,7 @@ const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 const FETCH_SUBGROUP_ID: u64 = 0;
 
 type TrackKey = (String, String);
-/// The address of a session's `SessionContext`. An outlet or a FETCH task
-/// holds the context while its key is in use, so the address is not reused.
 type SessionKey = usize;
-/// A request id is unique within its session only.
 type RequestKey = (SessionKey, u64);
 
 #[derive(Clone)]
@@ -95,7 +92,6 @@ pub enum WriteOutcome {
 #[derive(Clone, Default)]
 pub struct OriginalPublisher {
     state: Arc<Mutex<OriginState>>,
-    /// Serializes `publish` across the `PUBLISH_OK` await while `state` is unlocked; also awaited by `lock_state_knowing` and `end_track`. Taken before `state`, never while holding it.
     publishing: Arc<Mutex<()>>,
 }
 
@@ -104,14 +100,11 @@ struct OriginState {
     tracks: HashMap<TrackKey, OriginTrack>,
     subscriptions: HashMap<RequestKey, OriginSubscription>,
     fetches: HashMap<RequestKey, FetchServeTask>,
-    /// Per track, registered or only asked about by `subscribed`, whether a
-    /// peer takes it.
     subscribed: HashMap<TrackKey, watch::Sender<bool>>,
 }
 
 struct OriginSubscription {
     track: TrackKey,
-    /// `None` for a PUBLISH this endpoint sent, which no Joining Fetch names.
     join_point: Option<JoinPoint>,
 }
 
@@ -140,28 +133,19 @@ impl OriginState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServedTrack {
-    /// A SUBSCRIBE the peer sent.
     Subscribed,
-    /// A PUBLISH this endpoint sent.
     Published,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
     Live,
-    /// Set by `end_track`, left by `ensure_track` and `publish`; a SUBSCRIBE
-    /// or TRACK_STATUS finds no track.
     Ended,
 }
 
-/// The track's Object Forwarding Preference (draft-14 §10), which its first
-/// placed object decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Delivery {
-    /// No object was placed yet, so `set_delivery` may still change it.
-    Undecided {
-        datagrams: bool,
-    },
+    Undecided { datagrams: bool },
     Subgroup,
     Datagram,
 }
@@ -174,7 +158,6 @@ impl Delivery {
         )
     }
 
-    /// Fails with the decided preference when it is the other one.
     fn set(&mut self, datagrams: bool) -> Result<(), Delivery> {
         match *self {
             Delivery::Undecided { .. } => *self = Delivery::Undecided { datagrams },
@@ -184,7 +167,6 @@ impl Delivery {
         Ok(())
     }
 
-    /// Call when the track places an object.
     fn decide(&mut self) {
         if let Delivery::Undecided { datagrams } = *self {
             *self = if datagrams {
@@ -199,21 +181,14 @@ impl Delivery {
 struct OriginTrack {
     numbering: ObjectNumbering,
     cache: ObjectCache,
-    /// Set while the cache holds an object that will expire. Expiry drops
-    /// cached objects only; the numbering goes on.
     cache_expiry: Option<CacheExpiryTask>,
     outlets: Vec<Outlet>,
-    /// Set for a track with dynamic groups (draft-18 §12.6).
     new_group_requests: Option<NewGroupRequests>,
-    /// Set for a track published on demand.
     demand: Option<Demand>,
-    /// Shared with `OriginState::subscribed`.
     subscribed: watch::Sender<bool>,
     delivery: Delivery,
     publisher_priority: u8,
     lifecycle: Lifecycle,
-    /// Set while a `publish` of the track waits for its answer; fired by
-    /// `withdraw_publish` and `end_track`.
     publish_withdrawal: Option<oneshot::Sender<()>>,
 }
 
@@ -258,12 +233,10 @@ pub struct TrackDemand {
 }
 
 struct Demand {
-    /// The last one sent.
     reported: TrackDemand,
     demand_sender: mpsc::UnboundedSender<TrackDemand>,
 }
 
-/// One subscription to the track: a SUBSCRIBE served or a PUBLISH sent.
 struct Outlet {
     request: RequestKey,
     state: OutletState,
@@ -279,9 +252,6 @@ struct Outlet {
 )]
 enum OutletState {
     Serving(Serving),
-    /// A PUBLISH the peer unsubscribed from while the session's connection had
-    /// `generation`; kept so that `publish` does not send it again on that
-    /// connection. Holds the session so that its key is not reused.
     Released {
         _session: Arc<SessionContext>,
         generation: u64,
@@ -290,11 +260,7 @@ enum OutletState {
 
 struct Serving {
     kind: ServedTrack,
-    /// The Start Location (draft-14 §9.7); objects before it are not sent,
-    /// and none is while it is `None`.
     start: Option<Location>,
-    /// The Forward State (draft-14 §5.1, draft-18 §5.1); no object is sent
-    /// while it is 0.
     forward: bool,
     send_task: OutletSendTask,
     publisher: Publisher,
@@ -318,8 +284,6 @@ impl OriginTrack {
         }
     }
 
-    /// The writer's first group id `0` is never used: the task opens every
-    /// group at the Group ID the numbering placed.
     fn outlet_send_task(
         &self,
         publisher: &Publisher,
@@ -340,7 +304,6 @@ impl OriginTrack {
             .any(|serving| serving.forward)
     }
 
-    /// Call after the outlets or their Forward State changed.
     fn outlets_changed(&mut self) {
         let subscribed = self.outlets.iter().any(|outlet| outlet.serving().is_some());
         self.subscribed
@@ -355,8 +318,6 @@ impl OriginTrack {
         }
     }
 
-    /// draft-18 §10.2.13: a request of 0, or one beyond the current group,
-    /// asks for a new group; any other is for a group that already began.
     fn request_new_group(&mut self, new_group_request: u64) {
         let current_group = self.numbering.largest().map(|largest| largest.group_id);
         let Some(requests) = &mut self.new_group_requests else {
@@ -367,7 +328,6 @@ impl OriginTrack {
         }
     }
 
-    /// Numbers the object; the first one placed decides the track's delivery.
     fn place(&mut self, group: GroupBoundary) -> Result<Option<Placement>> {
         let placement = self.numbering.place(group)?;
         if placement.is_some() {
@@ -376,7 +336,6 @@ impl OriginTrack {
         Ok(placement)
     }
 
-    /// `state` and `key` locate this track for its cache expiry task.
     fn store(
         &mut self,
         state: Weak<Mutex<OriginState>>,
@@ -397,8 +356,6 @@ impl OriginTrack {
             },
             now,
         );
-        // A running task wakes no later than the oldest object's expiry, and a
-        // newer object expires no earlier.
         if self.cache_expiry.is_none()
             && let Some(expires_at) = self.cache.next_expiry()
         {
@@ -421,8 +378,6 @@ impl Outlet {
         }
     }
 
-    /// Stops sending; returns whether the outlet is kept, as a PUBLISH
-    /// released while the session's connection had `generation`.
     fn release(&mut self, generation: u64) -> bool {
         let OutletState::Serving(serving) = &self.state else {
             return true;
@@ -631,8 +586,6 @@ impl OriginalPublisher {
             (option, withdrawn)
         };
         let publisher = session.publisher();
-        // Dropping the request withdraws an unanswered PUBLISH: draft-18 resets
-        // its request stream, and a late PUBLISH_OK gets PUBLISH_DONE.
         let published = tokio::select! {
             published = publisher.publish(namespace.to_string(), track_name.to_string(), option) => published,
             Ok(()) = withdrawn => return Err(PublishTrackError::Other(anyhow!(
@@ -846,9 +799,6 @@ impl OriginalPublisher {
         mut handler: SubscribeHandler,
     ) -> Result<Option<SubscribeHandler>> {
         let key = (handler.track_namespace.clone(), handler.track_name.clone());
-        // Hold the lock from the check until the outlet is registered: the
-        // peer can act on SUBSCRIBE_OK before then, and an `end_track` or
-        // `write` anywhere in that span would miss this subscription.
         let mut state = self.state.lock().await;
         let Some(track) = state.live_track_mut(&key) else {
             return Ok(Some(handler));
@@ -902,9 +852,6 @@ impl OriginalPublisher {
         Ok(None)
     }
 
-    /// Whether the peer of `session` still takes objects of any track: a
-    /// SUBSCRIBE it sent or a PUBLISH it accepted that it has not
-    /// unsubscribed from.
     #[cfg(test)]
     async fn is_serving(&self, session: &Session) -> bool {
         let key = session_key(session.context());
@@ -916,9 +863,6 @@ impl OriginalPublisher {
             .any(|(session, _)| *session == key)
     }
 
-    /// Locks `state` once it knows `request`, or once no `publish` is in
-    /// flight: the peer can act on its PUBLISH_OK (UNSUBSCRIBE,
-    /// REQUEST_UPDATE) before `publish` registers the request.
     async fn lock_state_knowing(&self, request: RequestKey) -> MutexGuard<'_, OriginState> {
         let state = self.state.lock().await;
         if state.subscriptions.contains_key(&request) {
@@ -990,8 +934,6 @@ impl OriginalPublisher {
                     ended.push(serving.send_task.end());
                 }
             }
-            // A producer that publishes the track again must produce its first
-            // objects whatever a SUBSCRIBE to the ended track asks for.
             track.demand = None;
             track.outlets_changed();
             track.lifecycle = Lifecycle::Ended;
@@ -1000,13 +942,9 @@ impl OriginalPublisher {
             }
             ended
         };
-        // The first failure, after every outlet was ended.
         join_all(ended).await.into_iter().collect()
     }
 
-    /// Serves a Standalone or Joining Fetch from the cache. A Joining Fetch
-    /// names a SUBSCRIBE this origin accepted on the same session (draft-14
-    /// §9.16.2).
     pub(crate) async fn serve_fetch(&self, handler: FetchHandler) -> Result<()> {
         let mut state = self.state.lock().await;
         let (key, start_location, end_location) = match fetch_target(&state, &handler) {
@@ -1098,7 +1036,6 @@ impl OriginalPublisher {
             .live_track_mut(&key)
             .map(|track| track.numbering.largest());
         match largest {
-            // Its SUBSCRIBE_OK carries no Track Properties either.
             Some(largest) => {
                 handler
                     .ok(0, content_exists(largest), TrackProperties::default())
@@ -1153,8 +1090,6 @@ fn write_outcome(
     }
 }
 
-/// The track and the `[start, end)` range a FETCH asks for, in the Standalone
-/// Fetch encoding.
 fn fetch_target(
     state: &OriginState,
     handler: &FetchHandler,
@@ -1194,11 +1129,6 @@ fn fetch_target(
     Ok((track.clone(), start, end))
 }
 
-/// Queues a send on every outlet in Forward State 1 whose Start Location is
-/// not after the object, and has every outlet in Forward State 0 leave its
-/// open group, which the object is omitted from; it takes the group up
-/// again once it is back in 1. Called under the state lock, so each outlet
-/// is given the objects in the order they were numbered.
 fn queue_sends(
     track: &OriginTrack,
     placement: Placement,
@@ -1364,7 +1294,6 @@ mod tests {
         peers.origin.release(&handler).await
     }
 
-    /// Unsubscribes and returns the UNSUBSCRIBE the origin has not released.
     async fn unsubscribe_unreleased(
         peers: &Peers,
         subscription: &Subscription,
@@ -1416,7 +1345,6 @@ mod tests {
         subscription.unwrap()
     }
 
-    /// Runs `request` while the origin serves the FETCH it sends.
     async fn served<T>(peers: &Peers, request: impl Future<Output = T>) -> T {
         let (result, ()) = within(async {
             tokio::join!(request, async {
@@ -1511,7 +1439,6 @@ mod tests {
         done
     }
 
-    /// Accepts a PUBLISH the client withdrew; returns the PUBLISH_DONE it answers with.
     async fn late_publish_ok(
         peers: &Peers,
         handler: &crate::publish::PublishHandler,
@@ -1531,8 +1458,6 @@ mod tests {
         within(reader.next_object()).await.unwrap().unwrap()
     }
 
-    /// Publishes the track to a peer that accepts it in the Forward State the
-    /// PUBLISH asks for.
     async fn publish_accepted_as_asked(peers: &Peers) -> Subscription {
         let (published, accepted) = within(async {
             tokio::join!(
@@ -1555,8 +1480,6 @@ mod tests {
         accepted
     }
 
-    /// The peer sets the Forward State of `subscription` and the origin
-    /// applies the update.
     async fn update_forward(peers: &Peers, subscription: &Subscription, forward: bool) {
         let subscriber = peers.server.subscriber();
         let (updated, ()) = within(async {
@@ -2225,8 +2148,6 @@ mod tests {
         }
     }
 
-    /// Subscribes from the next group, writes its first object and receives
-    /// the header of its stream.
     async fn open_group_stream(peers: &Peers) -> (Subscription, DataReceiver, StreamDataReceiver) {
         let subscription = subscribe(peers, FilterType::NextGroupStart).await;
         peers
@@ -2860,7 +2781,6 @@ mod tests {
             assert_eq!(rejection(unknown).code, RequestErrorCode::TrackDoesNotExist);
             let no_objects = match version {
                 Version::Draft14 => RequestErrorCode::NoObjects,
-                // draft-18 has no NO_OBJECTS; it answers INVALID_RANGE (§10.12.3)
                 Version::Draft18 => RequestErrorCode::InvalidRange,
             };
             assert_eq!(rejection(empty).code, no_objects);
@@ -3056,15 +2976,12 @@ mod tests {
         );
     }
 
-    /// Larger than the subscribing session's stream receive window, so a
-    /// send of it waits until the subscriber reads.
     const LARGER_THAN_A_STREAM_WINDOW: usize = 2 * 1024 * 1024;
 
     fn large_payload() -> Bytes {
         Bytes::from(vec![0; LARGER_THAN_A_STREAM_WINDOW])
     }
 
-    /// Reads `count` objects as their group id, object id and payload length.
     async fn read_objects(reader: &mut TrackReader, count: usize) -> Vec<(u64, u64, usize)> {
         let mut objects = Vec::new();
         for _ in 0..count {
@@ -3490,8 +3407,6 @@ mod tests {
         }
     }
 
-    /// Hands every event of the origin's session to the origin, as the
-    /// application serving that session does.
     fn serve(peers: &Peers) -> executor::AbortOnDrop {
         let origin = peers.origin.clone();
         let session = peers.client.clone();
@@ -3507,7 +3422,7 @@ mod tests {
     async fn a_draft14_subscribe_crossing_the_publish_of_its_track_is_withdrawn_for_the_publish() {
         // Arrange: the origin's session reads no control message while its
         // events wait unread, so the peer's SUBSCRIBE goes out unseen
-        const SUBSCRIBE_REQUEST_ID: u64 = 1; // the server's first (draft-14 §9.1)
+        const SUBSCRIBE_REQUEST_ID: u64 = 1;
         let peers = origin_with_track("origin-crossing-draft14", RETENTION, Version::Draft14).await;
         let peer_publisher = peers.server.publisher();
         for _ in 0..=MAX_UNREAD_EVENTS {
@@ -3892,7 +3807,6 @@ mod tests {
         }
     }
 
-    /// A draft-18 track with dynamic groups and what its requests notify.
     async fn origin_with_dynamic_groups(name: &str) -> (Peers, Arc<Notify>) {
         let peers = origin_with_track(name, RETENTION, Version::Draft18).await;
         let requested = Arc::new(Notify::new());
@@ -3904,8 +3818,6 @@ mod tests {
         (peers, requested)
     }
 
-    /// Has the relay ask for a new group knowing `largest_group` and the
-    /// origin handle the REQUEST_UPDATE.
     async fn request_new_group(
         peers: &Peers,
         subscription: &Subscription,
@@ -3923,8 +3835,6 @@ mod tests {
         assert!(matches!(returned, Some(SessionEvent::SubscribeUpdate(_))));
     }
 
-    /// Writes `objects` objects: the first at `group`, the rest in the same
-    /// group.
     async fn write_objects(peers: &Peers, group: GroupBoundary, objects: u64) {
         for object_id in 0..objects {
             let group = if object_id == 0 {
@@ -4119,8 +4029,6 @@ mod tests {
         }
 
         proptest! {
-            /// `Delivery` behaves as the preference flag guarded by "an object was
-            /// placed" that it encodes, and is undecided exactly until then.
             #[test]
             fn delivery_matches_a_flag_fixed_by_the_first_placed_object(
                 steps in prop::collection::vec(step(), 0..12),

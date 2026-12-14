@@ -15,11 +15,8 @@ pub enum ExtensionHeaderType {
     ImmutableExtensions = 0xb,
 }
 
-// Every Key-Value-Pair is preserved in receive order and re-encoded unchanged:
-// draft-ietf-moq-transport-14 §10.2.1.2 requires unsupported extension headers
-// to be forwarded and cached without modification. Higher layers (e.g. LOC)
-// assign meaning to specific keys; the transport only exposes accessors for the
-// header types it uses itself.
+/// Preserves Key-Value-Pairs in order so unsupported headers forward unmodified
+/// (draft-14 §10.2.1.2).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExtensionHeaders {
     pub key_value_pairs: Vec<KeyValuePair>,
@@ -125,8 +122,6 @@ mod tests {
 
     #[test]
     fn round_trip_preserves_unsupported_headers_in_order() {
-        // Keys 0x10 and 0x0D are LOC properties the transport does not
-        // interpret; draft-14 §10.2.1.2 requires them to be forwarded unmodified.
         let headers = ExtensionHeaders::new(vec![
             KeyValuePair {
                 key: 0x10,

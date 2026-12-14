@@ -1,6 +1,3 @@
-//! draft-14 carries every control message on one bidirectional control
-//! stream and pairs a response with its request by Request ID (§9.1).
-
 pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
 pub(crate) mod error_codes;
@@ -51,47 +48,22 @@ use crate::{
     },
 };
 
-/// The SETUP MAX_REQUEST_ID this side sends, and how far past the peer's next
-/// Request ID every later MAX_REQUEST_ID reaches. Request IDs step by 2, so it
-/// allows 500 requests.
 pub(super) const REQUEST_ID_WINDOW: RequestId = 1000;
 
-/// The requests a caller may abandon, by timeout or drop, while the peer
-/// leaves them unanswered, before the session closes with
-/// CONTROL_MESSAGE_TIMEOUT (§12.2).
 const MAX_ABANDONED_REQUESTS: usize = 100;
 
-/// How to withdraw a request whose success response the caller abandons: by
-/// timing out, by cancelling, or by dropping the `ReceivedResponse` before
-/// `accept`. Error responses need no withdrawal and are discarded.
 #[derive(Debug)]
 enum LateResponseAction {
-    /// For TRACK_STATUS, which leaves no state at the peer.
     Discard,
-    /// A late SUBSCRIBE_OK established a subscription nobody consumes.
     Unsubscribe,
-    /// The SUBSCRIBE was withdrawn with UNSUBSCRIBE for the peer's PUBLISH of
-    /// its track, so a late SUBSCRIBE_OK needs no withdrawal. The peer need
-    /// not answer, so these entries do not count toward
-    /// `MAX_ABANDONED_REQUESTS`.
     Unsubscribed,
-    /// A late SUBSCRIBE_NAMESPACE_OK registered an unwanted namespace interest.
     UnsubscribeNamespace { namespace: Vec<String> },
-    /// A late PUBLISH_NAMESPACE_OK accepted an announcement we gave up on.
     PublishNamespaceDone { namespace: Vec<String> },
-    /// A late PUBLISH_OK accepted a PUBLISH subscription nobody publishes on.
     PublishDone,
-    /// A late FETCH_OK started a fetch nobody reads.
     FetchCancel,
 }
 
-/// A request awaiting its response on this session. Kept in
-/// `inflight_requests` until the response arrives, even after the caller
-/// stops waiting, so a late response is answered with a withdrawal instead
-/// of being mistaken for an unknown Request ID (which must close the
-/// session, §9.1).
 enum Entry {
-    /// `None` tells the caller the request was withdrawn.
     Waiting {
         sender: tokio::sync::oneshot::Sender<Option<ReceivedResponse>>,
         on_late_response: LateResponseAction,
@@ -99,10 +71,8 @@ enum Entry {
     Abandoned(LateResponseAction),
 }
 
-/// This side's requests awaiting a response.
 enum InflightRequests {
     Open(HashMap<RequestId, Entry>),
-    /// The control stream ended: no response can arrive, so no entry is kept.
     Closed,
 }
 
@@ -113,8 +83,6 @@ impl Default for InflightRequests {
 }
 
 impl InflightRequests {
-    /// Replaces any entry of `request_id`. Once `Closed`, `entry` is dropped,
-    /// so a waiting caller fails at once.
     fn register(&mut self, request_id: RequestId, entry: Entry) {
         if let Self::Open(requests) = self {
             requests.insert(request_id, entry);
@@ -128,9 +96,6 @@ impl InflightRequests {
         }
     }
 
-    /// Turns a `Waiting` entry `Abandoned`; other entries stay as they are.
-    /// Returns `None` when there was no `Waiting` entry, else whether this
-    /// takes the `Abandoned` entries past `MAX_ABANDONED_REQUESTS`.
     fn abandon(&mut self, request_id: RequestId) -> Option<bool> {
         let Self::Open(requests) = self else {
             return None;
@@ -159,14 +124,11 @@ impl InflightRequests {
     }
 }
 
-/// This side's next Request ID, held by the `request_ids` mutex while a
-/// request reserves, waits for, and writes it.
 struct OutgoingRequestIds {
     next: RequestId,
     blocked: RequestsBlockedSent,
 }
 
-/// The REQUESTS_BLOCKED this side last sent (§9.6).
 #[derive(Debug, PartialEq)]
 enum RequestsBlockedSent {
     None,
@@ -174,8 +136,6 @@ enum RequestsBlockedSent {
 }
 
 impl OutgoingRequestIds {
-    /// Records that the peer's Maximum Request ID `limit` blocks `next`.
-    /// Returns whether REQUESTS_BLOCKED is still to be sent for `limit`.
     fn block_on(&mut self, limit: RequestId) -> bool {
         let blocked = RequestsBlockedSent::For { limit };
         if self.blocked == blocked {
@@ -194,26 +154,16 @@ pub(super) struct RequestIdViolation {
 pub(crate) struct ControlChannel {
     send_stream: BiStreamSender,
     request_ids: tokio::sync::Mutex<OutgoingRequestIds>,
-    /// Exclusive upper bound for this side's Request IDs: the peer's SETUP or
-    /// MAX_REQUEST_ID (§9.5).
     peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
-    /// The Request ID the peer must use for its next request.
     next_peer_request_id: AtomicU64,
-    /// Exclusive upper bound for the peer's Request IDs: the last SETUP or
-    /// MAX_REQUEST_ID this side sent.
     request_id_limit: AtomicU64,
-    /// The Request ID after the last one this side wrote.
     pub(super) written_request_id_end: AtomicU64,
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
     subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
-    /// The peer's SETUP carried the TRACE_CONTEXT Setup Option.
     pub(super) peer_reads_trace_context: bool,
 }
 
 impl ControlChannel {
-    /// A client numbers its requests from 0 and a server from 1, each in
-    /// steps of two. `peer_request_id_limit` is the peer's SETUP
-    /// MAX_REQUEST_ID; its default 0 allows no request (§9.3.2.3).
     fn new(
         send_stream: BiStreamSender,
         first_request_id: RequestId,
@@ -254,9 +204,6 @@ impl ControlChannel {
         .map_err(|()| RequestFailure::Timeout)
     }
 
-    /// Whether either endpoint has used `request_id` in this session. Each
-    /// endpoint uses its Request IDs in order (§9.1), so every one below its
-    /// next has existed.
     fn request_id_has_existed(&self, request_id: RequestId) -> bool {
         let next = if request_id % 2 == self.next_peer_request_id.load(Ordering::Relaxed) % 2 {
             &self.next_peer_request_id
@@ -266,8 +213,6 @@ impl ControlChannel {
         request_id < next.load(Ordering::Relaxed)
     }
 
-    /// Waits while the next Request ID reaches the peer's Maximum Request
-    /// ID, sending one REQUESTS_BLOCKED per limit (§9.6).
     async fn wait_for_request_id(&self) -> RequestIdReservation<'_> {
         let mut request_ids = self.request_ids.lock().await;
         let mut peer_request_id_limit = self.peer_request_id_limit.subscribe();
@@ -286,7 +231,6 @@ impl ControlChannel {
                     tracing::debug!(%error, "failed to send REQUESTS_BLOCKED");
                 }
             }
-            // `self` owns the sender, so this only returns on a new value.
             let _ = peer_request_id_limit.changed().await;
         }
         RequestIdReservation(tokio::sync::MutexGuard::map(request_ids, |ids| {
@@ -294,10 +238,6 @@ impl ControlChannel {
         }))
     }
 
-    /// Returns the Maximum Request ID to advertise once the peer has used half
-    /// the window, so a peer that keeps sending never blocks. Fails when the
-    /// Request ID is not `next_peer_request_id` (§9.1) or reaches the
-    /// advertised limit (§9.5).
     fn accept_peer_request_id(
         &self,
         request_id: RequestId,
@@ -330,7 +270,6 @@ impl ControlChannel {
         Ok(Some(raised))
     }
 
-    /// Fails unless `limit` is above the current one (§9.5).
     fn raise_peer_request_id_limit(&self, limit: RequestId) -> Result<(), &'static str> {
         let raised = self.peer_request_id_limit.send_if_modified(|current| {
             let raised = limit > *current;
@@ -344,8 +283,6 @@ impl ControlChannel {
             .ok_or("MAX_REQUEST_ID does not increase the Maximum Request ID")
     }
 
-    /// Writes the request before releasing `reservation`, so the peer
-    /// receives this side's Request IDs in increasing order.
     pub(super) async fn send_request(
         &self,
         connection: &Arc<Connection>,
@@ -397,19 +334,12 @@ impl ControlChannel {
                 },
             ),
         };
-        // A value draft-14 cannot carry fails only this request: a namespace
-        // of no fields or more than 32, a Full Track Name over 4096 bytes
-        // (§2.4.1), or a draft-18 vi64 of 2^62 or more.
         let payload = payload
             .map_err(|_| RequestFailure::ProtocolViolation("request could not be encoded"))?;
         debug_assert_eq!(request_id, reservation.request_id());
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        // Declared after `reservation`, so it drops first: an unsent entry is
-        // removed before the next request can take its Request ID.
         let mut registered = self.register(connection, request_id, sender, on_late_response);
         let queued = self.send_stream.queue(message_type, payload).await?;
-        // Claimed while the stream is held, so the UNSUBSCRIBE that withdraws
-        // this SUBSCRIBE for the peer's PUBLISH of its track follows it.
         if let Some((subscription, track)) = subscription
             && !lock(&self.subscriptions).sent(subscription, request_id, track)
         {
@@ -441,9 +371,6 @@ impl ControlChannel {
         self.write_with_request_id(&mut reservation, queued).await
     }
 
-    /// Consumes the Request ID of the message `queued` holds the control
-    /// stream for. The returned write completes even if dropped, so the peer
-    /// receives every consumed Request ID, in order.
     fn write_with_request_id(
         &self,
         reservation: &mut RequestIdReservation<'_>,
@@ -522,7 +449,6 @@ impl ControlChannel {
                 code,
                 reason,
             } => {
-                // §9.27: PUBLISH_NAMESPACE_CANCEL uses the PUBLISH_NAMESPACE_ERROR codes.
                 let cancel = PublishNamespaceCancel::new(
                     namespace,
                     error_codes::request_error_code_to_wire(code, RequestKind::PublishNamespace),
@@ -530,7 +456,6 @@ impl ControlChannel {
                 );
                 (ControlMessageType::PublishNamespaceCancel, cancel.encode())
             }
-            // One SUBSCRIBE_NAMESPACE covers every interest (§6.1).
             Notification::UnsubscribeNamespace {
                 track_namespace_prefix,
                 ..
@@ -545,8 +470,6 @@ impl ControlChannel {
         self.send_answer(message_type, payload).await
     }
 
-    /// A message whose values draft-14 cannot carry, such as a draft-18 vi64
-    /// of 2^62 or more, is not sent: it logs a WARN and returns a send error.
     async fn send_answer(
         &self,
         message_type: ControlMessageType,
@@ -563,9 +486,6 @@ impl ControlChannel {
         self.send_stream.send(message_type, payload).await
     }
 
-    /// `on_late_response` is the withdrawal to send if a success response arrives after abandonment.
-    /// Once the control stream is closed no response can arrive, so the
-    /// sender is dropped and the wait fails at once.
     fn register(
         &self,
         connection: &Arc<Connection>,
@@ -592,14 +512,10 @@ impl ControlChannel {
         }
     }
 
-    /// Ends the subscription `request_id` started, if it started one.
     pub(super) fn subscription_ended(&self, request_id: RequestId) {
         lock(&self.subscriptions).ended(request_id);
     }
 
-    /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
-    /// PUBLISH of it (draft-18 §5.1): the caller fails with `Withdrawn`, and
-    /// UNSUBSCRIBE goes out before this returns, so before any PUBLISH_OK.
     pub(super) async fn withdraw_replaced_subscribe(
         &self,
         request_id: RequestId,
@@ -640,7 +556,6 @@ impl ControlChannel {
         self.send_stream.hold().await
     }
 
-    /// Whether the response of `request_id` has not been handed to its caller.
     #[cfg(test)]
     pub(super) fn awaits_response(&self, request_id: RequestId) -> bool {
         let inflight = self
@@ -662,8 +577,6 @@ impl ControlChannel {
             .lock()
             .expect("inflight_requests poisoned")
             .close();
-        // No MAX_REQUEST_ID can arrive anymore: release blocked requests so
-        // they fail like any request on a closed control stream.
         self.peer_request_id_limit.send_replace(RequestId::MAX);
     }
 }
@@ -683,14 +596,6 @@ fn error_message_type(kind: RequestKind) -> ControlMessageType {
     }
 }
 
-/// Holds the `inflight_requests` registration for an in-flight request. On
-/// drop, a request never written is removed, since no response can come.
-/// A written request's still-waiting entry is downgraded to `Abandoned` (not
-/// removed): the caller gave up, but a late response must still find the
-/// entry so it triggers the registered action instead of a session close.
-/// Either way the track is free for a new subscription.
-/// The drop that takes the `Abandoned` entries past `MAX_ABANDONED_REQUESTS`
-/// closes the session with CONTROL_MESSAGE_TIMEOUT.
 struct RegisteredSender {
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
     subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
@@ -699,10 +604,8 @@ struct RegisteredSender {
     write: RequestWrite,
 }
 
-/// Whether the peer is to receive the request.
 enum RequestWrite {
     Unsent,
-    /// The write is under way and completes even if the caller is dropped.
     Sent,
 }
 
@@ -742,9 +645,6 @@ pub(crate) struct PendingResponse {
 }
 
 impl PendingResponse {
-    /// Bounds the wait (§12.2). A timeout fails only this request, so a shared
-    /// (inter-relay) session survives one slow request; the entry stays
-    /// `Abandoned` and a late response goes to `handle_late_response`.
     pub(super) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {
         match executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, self.receiver).await {
             Ok(Ok(Some(response))) => Ok(response),
@@ -755,15 +655,8 @@ impl PendingResponse {
     }
 }
 
-/// A response on its way to the caller. Dropped before `accept`, while still
-/// in the channel or after the caller got it, it is withdrawn through
-/// `handle_late_response`. After a SUBSCRIBE_OK, the control receive task
-/// reads the next message only once this is accepted or dropped, so a
-/// PUBLISH_DONE right behind it finds the receiver the caller registers
-/// before `accept`.
 pub(crate) struct ReceivedResponse {
     unaccepted: Option<UnacceptedResponse>,
-    /// Dropped with the response; never sent.
     _handed_over: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -824,7 +717,6 @@ impl Drop for ReceivedResponse {
         ) else {
             return;
         };
-        // A single fire-and-forget withdrawal needs no owned JoinHandle.
         executor::try_spawn("Abandoned Response Withdrawal", async move {
             handle_late_response(
                 &session,
@@ -838,12 +730,6 @@ impl Drop for ReceivedResponse {
     }
 }
 
-/// Handles a response the caller abandoned, before or after it arrived.
-/// A success response means the peer holds state (subscription, namespace
-/// interest, ...) nobody on this side will consume, so send the matching
-/// withdrawal. A success response whose type does not match the request is a
-/// protocol violation and closes the session; error responses are simply
-/// discarded.
 async fn handle_late_response(
     session: &SessionContext,
     connection: &Connection,
@@ -862,7 +748,6 @@ async fn handle_late_response(
                 session
                     .cancel_unclaimed_track_alias(connection, subscribe_ok.track_alias)
                     .await;
-                // The caller may have registered its data receiver before dropping the response.
                 session.cancel_subscription(connection, request_id).await;
                 channel
                     .notify(Notification::Unsubscribe(Unsubscribe { request_id }))
@@ -911,9 +796,6 @@ async fn handle_late_response(
                     request_id,
                     "PUBLISH_OK of an abandoned request; sending PUBLISH_DONE"
                 );
-                // Stream Count 0 (§9.12): `publish()` returns no
-                // Subscription before it accepts PUBLISH_OK, so no stream
-                // was opened.
                 channel
                     .notify(Notification::PublishDone {
                         request_id,
@@ -955,8 +837,6 @@ async fn handle_late_response(
     }
 }
 
-/// Nothing to withdraw (late error, or a `Discard` action): log and drop the
-/// response.
 fn discard_late_response(
     request_id: RequestId,
     response: &ResponseMessage,
@@ -969,8 +849,6 @@ fn discard_late_response(
     Ok(())
 }
 
-/// The answer to a SUBSCRIBE withdrawn for the peer's PUBLISH of its track,
-/// which UNSUBSCRIBE already ended.
 fn discard_withdrawn_subscribe_answer(
     request_id: RequestId,
     response: &ResponseMessage,
@@ -983,9 +861,6 @@ fn discard_withdrawn_subscribe_answer(
     Ok(())
 }
 
-/// A success response whose type does not correspond to the request it
-/// answers means the peer's request-id bookkeeping cannot be trusted, so
-/// close the session instead of guessing a withdrawal.
 fn close_on_mismatched_late_response(
     connection: &Connection,
     request_id: RequestId,
@@ -1318,8 +1193,6 @@ mod tests {
         let SessionEvent::Subscribe(unanswered) = next_event(&server).await else {
             panic!("expected SUBSCRIBE from the client");
         };
-        // A peer that keeps no account of the SUBSCRIBE it received still
-        // sends its PUBLISH of that track.
         server
             .context()
             .connection()
@@ -1417,7 +1290,6 @@ mod tests {
         }
     }
 
-    /// Bypasses the Request ID reservation.
     async fn send_track_status(session: &Session, request_id: u64) {
         let connection = session.publisher().session.connection();
         ControlChannel::of(&connection)
@@ -1472,8 +1344,6 @@ mod tests {
         assert!(matches!(result, Err(RequestFailure::Timeout)));
     }
 
-    /// The handler is returned so its drop does not answer a request the
-    /// test sent outside the client's inflight requests.
     async fn receive_track_status(session: &Session) -> TrackStatusHandler {
         let event = next_event(session).await;
         let SessionEvent::TrackStatus(handler) = event else {
@@ -2044,7 +1914,6 @@ mod tests {
             Close,
         }
 
-        /// The model's `Entry`, without the response channel.
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Kind {
             Waiting,
@@ -2066,9 +1935,6 @@ mod tests {
             }
         }
 
-        /// `prefilled` Request IDs start abandoned, around the limit, and the
-        /// operations act on the few IDs at its edge, so they cross
-        /// MAX_ABANDONED_REQUESTS.
         fn registry_ops() -> impl Strategy<Value = (RequestId, Vec<Op>)> {
             let max = MAX_ABANDONED_REQUESTS as RequestId;
             prop_oneof![Just(0), Just(max - 1), Just(max), Just(max + 1)].prop_flat_map(
@@ -2086,10 +1952,6 @@ mod tests {
         }
 
         proptest! {
-            /// `InflightRequests` matches the model's `inflight` map and
-            /// `streamClosed` flag (`register`, `abandoned`, `receive`,
-            /// `streamEnd`), and `abandon` reports exactly the step that
-            /// passes MAX_ABANDONED_REQUESTS.
             #[test]
             fn inflight_requests_match_the_model((prefilled, ops) in registry_ops()) {
                 // Arrange
@@ -2155,9 +2017,6 @@ mod tests {
                 }
             }
 
-            /// §9.6: one REQUESTS_BLOCKED per Maximum Request ID. The limit
-            /// a blocked reservation sees only rises, and repeats while it
-            /// waits or after a timed-out waiter.
             #[test]
             fn requests_blocked_is_sent_once_per_limit(
                 mut limits in vec(0..6 as RequestId, 0..16),

@@ -7,13 +7,9 @@ use tokio::sync::oneshot;
 
 use crate::modules::{executor, extensions::mutex::lock};
 
-/// The answer to a draft-18 REQUEST_UPDATE, shared by the handler's clones.
-/// Dropping every clone drops the sender, which the request stream reads as
-/// `DueAnswer::Dropped`.
 enum AnswerSlot<T> {
     Waiting(oneshot::Sender<T>),
     Answered,
-    /// Answered REQUEST_ERROR because the application did not answer in time.
     TimedOut,
 }
 
@@ -27,27 +23,20 @@ impl<T> std::fmt::Debug for AnswerSlot<T> {
     }
 }
 
-/// The handler's side of an update's answer.
 #[derive(Debug)]
 pub(crate) struct UpdateAnswerSlot<T>(Arc<Mutex<AnswerSlot<T>>>);
 
-// A derived `Clone` would require `T: Clone`.
 impl<T> Clone for UpdateAnswerSlot<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-/// What became of an answer handed to `UpdateAnswerSlot::answer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotOutcome {
-    /// The request stream will write it.
     Delivered,
-    /// A clone answered first.
     AlreadyAnswered,
-    /// The request stream ended first.
     Undelivered,
-    /// The update was answered REQUEST_ERROR TIMEOUT first.
     TimedOut,
 }
 
@@ -78,18 +67,13 @@ impl<T> UpdateAnswerSlot<T> {
     }
 }
 
-/// What the request stream writes for an update.
 #[derive(Debug)]
 pub(crate) enum DueAnswer<T> {
     Answered(T),
-    /// Every handler clone was dropped unanswered.
     Dropped,
-    /// The application did not answer within the timeout; a later answer
-    /// gets `SlotOutcome::TimedOut`.
     TimedOut,
 }
 
-/// The request stream's side of an update's answer.
 pub(crate) struct UpdateAnswerReceiver<T> {
     receiver: oneshot::Receiver<T>,
     slot: Weak<Mutex<AnswerSlot<T>>>,
@@ -107,7 +91,6 @@ impl<T> UpdateAnswerReceiver<T> {
                 return DueAnswer::TimedOut;
             }
         }
-        // Answered, or every clone dropped, as the timeout fired.
         self.receiver
             .try_recv()
             .map_or(DueAnswer::Dropped, DueAnswer::Answered)

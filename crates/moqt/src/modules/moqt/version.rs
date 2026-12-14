@@ -1,11 +1,3 @@
-//! The per-draft adapters of a session. Everything above this module (the
-//! `Session`, `Publisher`, `Subscriber`, the handlers) states what to send
-//! and receive; the adapter decides how a draft carries it: which streams
-//! hold control messages, how a response finds its request, how a request
-//! is cancelled.
-//!
-//! draft-14 and draft-18 are implemented.
-
 #[cfg(test)]
 mod cross_draft_codec;
 pub(crate) mod draft14;
@@ -88,22 +80,16 @@ use crate::{
     },
 };
 
-/// draft-14 §3.1.2; SETUP then negotiates the version (§3.2).
 const DRAFT14_ALPN: &str = "moq-00";
 
-/// draft-18 §3.1.3 / §3.1.4: the WebTransport subprotocol and the ALPN.
 const DRAFT18_PROTOCOL: &str = "moqt-18";
 
-/// The MOQT Implementation value this crate sends in its SETUP messages.
 const IMPLEMENTATION: &str = "MOQ-WASM";
 
 pub(super) const CONTROL_MESSAGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The drafts `ClientConfig::default()` offers.
 pub const DEFAULT_VERSIONS: &[Version] = &[Version::Draft18, Version::Draft14];
 
-/// A MoQT draft a session can speak; the one both ends offer is chosen when
-/// the session is established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Version {
@@ -136,7 +122,6 @@ impl Version {
     }
 }
 
-/// The ALPNs and WebTransport subprotocols that offer `versions`, in their order.
 pub(crate) fn application_protocols(versions: &[Version]) -> anyhow::Result<ApplicationProtocols> {
     anyhow::ensure!(!versions.is_empty(), "no MoQT version to offer");
     Ok(ApplicationProtocols {
@@ -173,7 +158,6 @@ impl Version {
 
     fn web_transport_protocol(self) -> Option<&'static str> {
         match self {
-            // draft-14 defines no WebTransport subprotocol (§3.1.1).
             Self::Draft14 => None,
             Self::Draft18 => Some(DRAFT18_PROTOCOL),
         }
@@ -186,8 +170,6 @@ impl Version {
         }
     }
 
-    /// Whether a track may carry objects on subgroup streams and in
-    /// datagrams alike: draft-18 §11 allows it, draft-14 §10 forbids it.
     pub(crate) fn mixes_forwarding_preferences(self) -> bool {
         match self {
             Self::Draft14 => false,
@@ -195,10 +177,6 @@ impl Version {
         }
     }
 
-    /// Whether a duplicate object whose status moves between Normal, End of
-    /// Group and End of Track makes its track malformed: draft-14 §8.1 says
-    /// so; draft-18 §9.1 compares only the forwarding preference, subgroup,
-    /// priority and payload.
     pub(crate) fn compares_duplicate_status(self) -> bool {
         match self {
             Self::Draft14 => true,
@@ -206,9 +184,6 @@ impl Version {
         }
     }
 
-    /// Whether `properties` hold Immutable Properties that hold Immutable
-    /// Properties or a Key-Value-Pair that does not parse, in the
-    /// Key-Value-Pair form of the draft (draft-14 §11.2, draft-18 §12.7).
     pub(crate) fn has_malformed_immutable_properties(self, properties: &ExtensionHeaders) -> bool {
         match self {
             Self::Draft14 => draft14::objects::has_malformed_immutable_extensions(properties),
@@ -218,7 +193,6 @@ impl Version {
         }
     }
 
-    /// draft-18 marks a datagram object in FETCH (§11.4.4); draft-14 does not (§10.4.4).
     pub(crate) fn fetch_carries_forwarding_preference(self) -> bool {
         match self {
             Self::Draft14 => false,
@@ -226,9 +200,6 @@ impl Version {
         }
     }
 
-    /// Whether a peer of this draft may be sent a track with `properties`:
-    /// draft-14 has no Track Properties, so it understands no Mandatory
-    /// Track Property (draft-18 §2.5.1).
     pub(crate) fn understands(self, properties: &TrackProperties) -> bool {
         match self {
             Self::Draft14 => !draft18::messages::has_mandatory_track_property(properties),
@@ -250,9 +221,6 @@ impl Version {
         }
     }
 
-    /// The draft `protocol` selects, when it is one of `accepted`. A
-    /// WebTransport session without a subprotocol selects draft-14, which
-    /// defines none, so an endpoint that does not accept draft-14 refuses it.
     fn negotiated(protocol: &NegotiatedProtocol, accepted: &[Self]) -> anyhow::Result<Self> {
         let version = match protocol {
             NegotiatedProtocol::Quic { alpn } if alpn == DRAFT14_ALPN => Self::Draft14,
@@ -277,7 +245,6 @@ impl Version {
         Ok(version)
     }
 
-    /// Fails when draft-14 cannot carry `request_id`.
     pub(crate) fn encode_fetch_header(self, request_id: RequestId) -> anyhow::Result<BytesMut> {
         match self {
             Self::Draft14 => draft14::objects::encode_fetch_header(request_id),
@@ -285,8 +252,6 @@ impl Version {
         }
     }
 
-    /// Fails with `UnencodableObject` when draft-14 cannot carry the object's
-    /// fields.
     pub(crate) fn encode_datagram(
         self,
         track_alias: u64,
@@ -298,8 +263,6 @@ impl Version {
         }
     }
 
-    /// Returns `(track alias, datagram)`, or `None` for a datagram that
-    /// carries no object (draft-18 padding).
     pub(crate) fn decode_datagram(
         self,
         data: &mut BytesMut,
@@ -314,8 +277,6 @@ impl Version {
         }
     }
 
-    /// Reads the header of a unidirectional stream the peer opened.
-    /// `Ok(None)` means the stream finished before its header.
     pub(crate) async fn accept_uni_stream(
         self,
         stream: BoxedReceiveStream,
@@ -327,7 +288,6 @@ impl Version {
     }
 }
 
-/// A unidirectional stream the peer opened, told apart by its header.
 pub(crate) enum IncomingStream {
     Subgroup(StreamDataReceiver),
     Fetch(FetchDataReceiver),
@@ -347,8 +307,6 @@ impl SubgroupReader {
         }
     }
 
-    /// `None` until the first object arrives, for header types that take the
-    /// subgroup id from it.
     pub(crate) fn start(&self) -> Option<SubgroupStart> {
         match self {
             Self::Draft14(reader) => reader.start(),
@@ -363,7 +321,6 @@ impl SubgroupReader {
         }
     }
 
-    /// draft-14 headers always carry a priority.
     pub(crate) fn inherit_priority(&mut self, default_publisher_priority: u8) {
         match self {
             Self::Draft14(_) => {}
@@ -371,8 +328,6 @@ impl SubgroupReader {
         }
     }
 
-    /// Objects and payload parts, never a header. `Ok(None)` means the peer
-    /// finished the stream (FIN).
     pub(crate) async fn next_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         match self {
             Self::Draft14(reader) => reader.next_part().await,
@@ -402,7 +357,6 @@ impl FetchReader {
         }
     }
 
-    /// draft-18 encodes Group IDs as deltas in the FETCH's group order.
     pub(crate) fn set_group_order(&mut self, group_order: GroupOrder) {
         match self {
             Self::Draft14(_) => {}
@@ -441,8 +395,6 @@ impl SubgroupEncoder {
         }
     }
 
-    /// Fails when draft-14 cannot carry the header's fields, with
-    /// `UnencodableObject` for the Group ID and the Subgroup ID.
     pub(crate) fn header(&mut self, start: SubgroupStart) -> anyhow::Result<BytesMut> {
         match self {
             Self::Draft14(encoder) => encoder.header(start),
@@ -450,8 +402,6 @@ impl SubgroupEncoder {
         }
     }
 
-    /// Fails when the object id is not greater than the previous object's, or
-    /// with `UnencodableObject` when draft-14 cannot carry the object's fields.
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
         match self {
             Self::Draft14(encoder) => encoder.object(object),
@@ -459,8 +409,6 @@ impl SubgroupEncoder {
         }
     }
 
-    /// The bytes of `object` before a payload of `payload_len` bytes; fails
-    /// like `object`.
     pub(crate) fn object_head(
         &mut self,
         object: &Object,
@@ -473,8 +421,6 @@ impl SubgroupEncoder {
     }
 }
 
-/// The Object ID Delta of a subgroup object after `prev_object_id`, or its id
-/// when it is the first.
 fn object_id_delta(prev_object_id: Option<u64>, object_id: u64) -> anyhow::Result<u64> {
     match prev_object_id {
         None => Some(object_id),
@@ -489,7 +435,6 @@ fn object_id_delta(prev_object_id: Option<u64>, object_id: u64) -> anyhow::Resul
     })
 }
 
-/// Encodes the objects of one FETCH response.
 pub(crate) enum FetchEncoder {
     Draft14,
     Draft18(draft18::objects::FetchEncoder),
@@ -503,9 +448,6 @@ impl FetchEncoder {
         }
     }
 
-    /// `Ok(None)` for an object the draft cannot carry in a FETCH response;
-    /// fails with `UnencodableObject` when draft-14 cannot carry the object's
-    /// fields.
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<Option<BytesMut>> {
         match self {
             Self::Draft14 => draft14::objects::encode_fetch_object(object).map(Some),
@@ -513,9 +455,6 @@ impl FetchEncoder {
         }
     }
 
-    /// The marker saying the objects through `last` have unknown status;
-    /// `None` where the draft cannot express it: draft-14 has no marker, and
-    /// draft-18 cannot end a range in the group of the prior object.
     pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
         match self {
             Self::Draft14 => None,
@@ -530,18 +469,12 @@ pub(crate) enum OutgoingRequest {
     Fetch(Fetch),
     Publish(Publish),
     PublishNamespace(PublishNamespace),
-    /// A PUBLISH_NAMESPACE meant for the peer's namespace subscriptions:
-    /// draft-18 sends it only as NAMESPACE on a SUBSCRIBE_NAMESPACE covering
-    /// it, else fails with `NoNamespaceSubscription`.
     SubscribedNamespace(PublishNamespace),
     SubscribeNamespace(SubscribeNamespace),
-    /// draft-18's SUBSCRIBE_TRACKS; draft-14 sends it as SUBSCRIBE_NAMESPACE,
-    /// which also asks for the tracks.
     SubscribeTracks(SubscribeNamespace),
 }
 
 impl OutgoingRequest {
-    /// The track a SUBSCRIBE or PUBLISH starts a subscription to.
     fn subscription(&self) -> Option<(SubscriptionRequest, FullTrackName)> {
         match self {
             Self::Subscribe(subscribe) => Some((
@@ -577,8 +510,6 @@ pub(crate) struct RequestSummary {
 }
 
 impl RequestSummary {
-    /// `track_namespace` is the prefix for SUBSCRIBE_NAMESPACE; a joining
-    /// FETCH names no track.
     pub(crate) fn new(
         kind: RequestKind,
         request_id: RequestId,
@@ -834,7 +765,6 @@ pub(crate) enum OutgoingResponse {
     },
 }
 
-/// A control message that neither waits on nor answers a request.
 pub(crate) enum Notification {
     Unsubscribe(Unsubscribe),
     PublishDone {
@@ -850,8 +780,6 @@ pub(crate) enum Notification {
         code: RequestErrorCode,
         reason: String,
     },
-    /// Withdraws the namespace subscriptions for the prefix that cover
-    /// `interest`.
     UnsubscribeNamespace {
         track_namespace_prefix: Vec<String>,
         interest: NamespaceInterest,
@@ -861,7 +789,6 @@ pub(crate) enum Notification {
     RequestsBlocked(RequestsBlocked),
 }
 
-/// The Request ID of this side's next request (draft-14 §9.1).
 pub(crate) struct RequestIdReservation<'a>(tokio::sync::MappedMutexGuard<'a, RequestId>);
 
 impl RequestIdReservation<'_> {
@@ -870,7 +797,6 @@ impl RequestIdReservation<'_> {
     }
 }
 
-/// How a session's control messages reach the peer.
 pub(crate) enum ControlChannel {
     Draft14(Box<draft14::ControlChannel>),
     Draft18(Box<draft18::ControlChannel>),
@@ -884,7 +810,6 @@ impl ControlChannel {
         }
     }
 
-    /// Whether the peer's SETUP declared the TRACE_CONTEXT Setup Option.
     pub(crate) fn peer_reads_trace_context(&self) -> bool {
         match self {
             Self::Draft14(channel) => channel.peer_reads_trace_context,
@@ -892,9 +817,6 @@ impl ControlChannel {
         }
     }
 
-    /// Whether `request_id` names a request this side wrote: one of its own
-    /// parity below the end of the Request IDs it wrote, since each endpoint
-    /// uses its Request IDs in order (draft-14 §9.1).
     pub(crate) fn wrote_request_id(&self, request_id: RequestId) -> bool {
         let written_request_id_end = match self {
             Self::Draft14(channel) => &channel.written_request_id_end,
@@ -904,7 +826,6 @@ impl ControlChannel {
         request_id % 2 == end % 2 && request_id < end
     }
 
-    /// `None` for draft-14, whose FETCH has no request stream of its own.
     pub(crate) fn fetch_request_end(
         connection: &Arc<Connection>,
         request_id: RequestId,
@@ -918,9 +839,6 @@ impl ControlChannel {
         }
     }
 
-    /// Registers `response` as the response stream of the FETCH `request_id`
-    /// the peer sent, so that draft-18 resets it when the FETCH is cancelled
-    /// (§5.2). `false` when that FETCH is no longer open.
     pub(crate) fn attach_fetch_response(
         &self,
         request_id: RequestId,
@@ -932,9 +850,6 @@ impl ControlChannel {
         }
     }
 
-    /// The peer sent STOP_SENDING on the response stream of the FETCH
-    /// `request_id` it sent: draft-18 cancels the FETCH (§5.2), while draft-14
-    /// waits for its FETCH_CANCEL.
     pub(crate) async fn fetch_response_stopped(
         &self,
         connection: &Arc<Connection>,
@@ -948,8 +863,6 @@ impl ControlChannel {
         }
     }
 
-    /// The response stream of the FETCH `request_id` the peer sent ended
-    /// with FIN or a reset (draft-18 §5.2).
     pub(crate) async fn fetch_response_ended(
         &self,
         request_id: RequestId,
@@ -960,7 +873,6 @@ impl ControlChannel {
         }
     }
 
-    /// draft-14 objects always carry a priority, so its value goes unused.
     pub(crate) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
         match self {
             Self::Draft14(_) => draft18::messages::DEFAULT_PUBLISHER_PRIORITY,
@@ -968,10 +880,6 @@ impl ControlChannel {
         }
     }
 
-    /// The interests a namespace subscription of `interest` is sent as, one
-    /// request each: draft-18 asks for namespaces with SUBSCRIBE_NAMESPACE and
-    /// for tracks with SUBSCRIBE_TRACKS (draft-18 §6.1), while draft-14's
-    /// single SUBSCRIBE_NAMESPACE covers both (draft-14 §6.1).
     pub(crate) fn namespace_requests(&self, interest: NamespaceInterest) -> Vec<NamespaceInterest> {
         match (self, interest) {
             (Self::Draft18(_), NamespaceInterest::NamespacesAndTracks) => {
@@ -982,12 +890,6 @@ impl ControlChannel {
         }
     }
 
-    /// Blocks other requests on this channel until the reservation is
-    /// passed to `send_request` or `send_subscribe_update`, or dropped.
-    /// Dropping it, or the send future before the request is written, leaves
-    /// the Request ID unused. Fails with `RequestFailure::Timeout` when the
-    /// peer does not raise its Maximum Request ID within the control message
-    /// timeout.
     pub(crate) async fn reserve_request_id(
         &self,
     ) -> Result<RequestIdReservation<'_>, RequestFailure> {
@@ -997,8 +899,6 @@ impl ControlChannel {
         }
     }
 
-    /// Whether the response of this side's draft-14 request `request_id` has
-    /// not been handed to its caller.
     #[cfg(test)]
     pub(crate) fn awaits_draft14_response(&self, request_id: RequestId) -> bool {
         match self {
@@ -1007,8 +907,6 @@ impl ControlChannel {
         }
     }
 
-    /// Forgets which tracks this side subscribes to, as a peer that does not
-    /// keep draft-18 §5.1 would.
     #[cfg(test)]
     pub(crate) fn forget_track_subscriptions(&self) {
         match self {
@@ -1017,8 +915,6 @@ impl ControlChannel {
         }
     }
 
-    /// Holds this side's draft-14 control stream: no control message is
-    /// written until the guard drops.
     #[cfg(test)]
     pub(crate) async fn hold_draft14_send_stream(
         &self,
@@ -1030,7 +926,6 @@ impl ControlChannel {
         }
     }
 
-    /// Uses the next Request ID for a request a test writes itself.
     #[cfg(test)]
     pub(crate) async fn take_request_id(&self) -> RequestId {
         let RequestIdReservation(mut next_request_id) = self
@@ -1042,10 +937,6 @@ impl ControlChannel {
         request_id
     }
 
-    /// Fails with `RequestFailure::Send` when the request cannot be written.
-    /// Dropping the returned `PendingResponse` abandons the request.
-    /// `connection` owns this channel; draft-18 opens a stream on it per
-    /// request.
     pub(crate) async fn send_request(
         &self,
         connection: &Arc<Connection>,
@@ -1094,9 +985,6 @@ impl ControlChannel {
         }
     }
 
-    /// Sends a draft-18 REQUEST_UPDATE that asks for a new group (§10.2.13)
-    /// and returns true. Draft-14 has no NEW_GROUP_REQUEST: nothing is sent
-    /// and this returns false.
     pub(crate) async fn send_new_group_request(
         &self,
         reservation: RequestIdReservation<'_>,
@@ -1134,9 +1022,6 @@ impl ControlChannel {
         }
     }
 
-    /// `notify` for a message that ends a request (UNSUBSCRIBE,
-    /// UNSUBSCRIBE_NAMESPACE, PUBLISH_NAMESPACE_DONE, PUBLISH_DONE): a lost
-    /// connection has already ended it, so `ConnectionLost` returns `Ok`.
     pub(crate) async fn notify_end(
         &self,
         notification: Notification,
@@ -1147,8 +1032,6 @@ impl ControlChannel {
         }
     }
 
-    /// `notify_end` for UNSUBSCRIBE_NAMESPACE that also returns the Request
-    /// IDs it ended (`Subscriber::unsubscribe_namespace`); empty on draft-14.
     pub(crate) async fn unsubscribe_namespace(
         &self,
         track_namespace_prefix: Vec<String>,
@@ -1171,16 +1054,12 @@ impl ControlChannel {
     }
 }
 
-/// The receiving half of a control channel, consumed when the session starts.
 pub(crate) enum ControlReceiver {
     Draft14(BiStreamReceiver),
     Draft18(draft18::message_stream::MessageReceiver),
 }
 
 impl ControlReceiver {
-    /// Spawns the task that reads the peer's control messages into session
-    /// events and responses; every PUBLISH_DONE also goes to
-    /// `publish_done_sender`.
     pub(crate) fn spawn(
         self,
         session: Weak<SessionContext>,
@@ -1217,8 +1096,6 @@ pub(crate) fn negotiated_version(
     Ok(version)
 }
 
-/// Opens a client session's control stream and runs the setup exchange in
-/// the negotiated draft, which must be one of `offered`.
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     offered: &[Version],
@@ -1245,9 +1122,6 @@ pub(crate) async fn connect(
     }
 }
 
-/// Reads the client's setup so the server can decide before calling
-/// `ServerHandshake::accept`. Fails when the negotiated draft is not one of
-/// `accepted`.
 pub(crate) async fn accept(
     transport_connection: &BoxedConnection,
     accepted: &[Version],
@@ -1293,7 +1167,6 @@ impl ServerHandshake {
         }
     }
 
-    /// Answers the client's setup and opens the session's control channel.
     pub(crate) async fn accept(
         self,
         transport_connection: &BoxedConnection,
@@ -1321,9 +1194,7 @@ impl ServerHandshake {
 pub(crate) struct PendingResponse {
     draft: DraftPendingResponse,
     sent: RequestSummary,
-    /// An `executor::now` reading.
     sent_at: Duration,
-    /// Reports how the transport closed when the response cannot arrive.
     connection: Weak<Connection>,
 }
 
@@ -1337,10 +1208,6 @@ impl PendingResponse {
         self.sent_at
     }
 
-    /// Fails with `RequestFailure::Timeout` after 10 s (the session stays
-    /// open), with `RequestFailure::Withdrawn` when this side withdrew the
-    /// request first (draft-18), or with `RequestFailure::SessionClosed` when
-    /// the control stream closes first.
     pub(crate) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {
         let mut result = match self.draft {
             DraftPendingResponse::Draft14(pending) => {
@@ -1362,9 +1229,6 @@ impl PendingResponse {
     }
 }
 
-/// Dropping this before `accept` withdraws the request at the peer
-/// (UNSUBSCRIBE, FETCH_CANCEL, ...), as for a response that arrives after the
-/// caller stopped waiting.
 #[must_use = "dropping this withdraws the request"]
 pub(crate) enum ReceivedResponse {
     Draft14(draft14::ReceivedResponse),
@@ -1379,7 +1243,6 @@ impl ReceivedResponse {
         }
     }
 
-    /// The caller takes over what the response established at the peer.
     pub(crate) fn accept(self) -> ResponseMessage {
         match self {
             Self::Draft14(response) => response.accept(),

@@ -184,34 +184,14 @@ mod tests {
             let buf = publish_ok_message.encode().unwrap();
 
             // Assert
-            let expected_bytes_array = [
-                4,  // Request ID (i)
-                1,  // Forward (8)
-                5,  // Subscriber Priority (8)
-                2,  // Group Order (8)
-                1,  // Filter Type (i)
-                1,  // Number of Parameters (i)
-                2,  // Parameter Type (i): DELIVERY_TIMEOUT
-                10, // Parameter Value (i)
-            ];
+            let expected_bytes_array = [4, 1, 5, 2, 1, 1, 2, 10];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
 
         #[test]
         fn depacketize_skips_unknown_parameters() {
             // Arrange
-            let bytes_array = [
-                6,  // Request ID (i)
-                1,  // Forward (8)
-                5,  // Subscriber Priority (8)
-                1,  // Group Order (8)
-                1,  // Filter Type (i)
-                2,  // Number of Parameters (i)
-                4,  // Parameter Type (i): MAX_CACHE_DURATION
-                7,  // Parameter Value (i)
-                2,  // Parameter Type (i): DELIVERY_TIMEOUT
-                30, // Parameter Value (i)
-            ];
+            let bytes_array = [6, 1, 5, 1, 1, 2, 4, 7, 2, 30];
             let mut cursor = std::io::Cursor::new(&bytes_array[..]);
 
             // Act

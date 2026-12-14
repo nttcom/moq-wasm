@@ -11,30 +11,22 @@ use crate::{
     modules::moqt::data_plane::object::{decode_error::DecodeError, subgroup::SubgroupObjectHead},
 };
 
-/// One frame of a subgroup stream as draft-14 encodes it.
 #[derive(Debug)]
 pub(crate) enum SubgroupFrame {
     Header(SubgroupHeader),
-    /// An object whose payload was buffered with its head, or a status object.
     Object {
         field: SubgroupObjectField,
-        /// From the first byte of the object being buffered to its last.
         receive_time: Duration,
     },
-    /// The head of an object whose payload follows as `Payload` frames.
     ObjectHead(SubgroupObjectHead),
     Payload {
-        /// Shares the read buffer.
         data: Bytes,
-        /// Set on the last piece of the payload: from the first byte of the
-        /// object being buffered to its last.
         completed_in: Option<Duration>,
     },
 }
 
 #[derive(Debug)]
 pub(crate) struct SubgroupDecoder {
-    /// Set once the header is decoded.
     objects: Option<(SubgroupHeaderType, PayloadSplitter)>,
 }
 
@@ -75,8 +67,6 @@ impl Decoder for SubgroupDecoder {
         }))
     }
 
-    /// A stream that ends inside an object is an error, also when its head
-    /// and part of its payload were already handed out.
     fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         match self.decode(src)? {
             Some(frame) => Ok(Some(frame)),
@@ -99,23 +89,19 @@ impl SubgroupDecoder {
         &mut self,
         cursor: &mut std::io::Cursor<&[u8]>,
     ) -> Result<Option<SubgroupHeader>, std::io::Error> {
-        // The first frame should always be a subgroup header.
         let subgroup_header = match SubgroupHeader::decode(cursor) {
             Ok(header) => header,
-            Err(e) => {
-                match e {
-                    DecodeError::NeedMoreData => {
-                        // Not enough data to decode the header, wait for more data.
-                        return Ok(None);
-                    }
-                    _ => {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!("Failed to decode subgroup header: {:?}", e),
-                        ));
-                    }
+            Err(e) => match e {
+                DecodeError::NeedMoreData => {
+                    return Ok(None);
                 }
-            }
+                _ => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Failed to decode subgroup header: {:?}", e),
+                    ));
+                }
+            },
         };
         Ok(Some(subgroup_header))
     }
@@ -209,7 +195,6 @@ mod tests {
         assert!(src.is_empty());
     }
 
-    /// How long the object completed in `frames` took to arrive.
     fn completion_time(frames: &[SubgroupFrame]) -> Option<Duration> {
         frames.iter().find_map(|frame| match frame {
             SubgroupFrame::Object { receive_time, .. } => Some(*receive_time),

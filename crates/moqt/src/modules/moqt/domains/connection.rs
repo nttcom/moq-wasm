@@ -40,18 +40,8 @@ use crate::{
 /// late objects for the same period; after it, they are buffered as unknown.
 const UNKNOWN_TRACK_ALIAS_PERIOD: Duration = Duration::from_secs(10);
 const MAX_PENDING_OBJECTS_PER_TRACK_ALIAS: usize = 256;
-/// The objects buffered across all unknown track aliases of a connection:
-/// the peer picks the aliases, and datagrams take no flow control.
 const MAX_PENDING_OBJECTS: usize = 1024;
-/// How long a failed request waits for the transport to report its close.
-/// The close usually arrives at once; the bound covers a request that
-/// failed while the connection stays open.
 const TRANSPORT_CLOSE_WAIT: Duration = Duration::from_secs(1);
-/// A logical id is `generation << GENERATION_SHIFT | wire id`: the first
-/// connection's ids are their own logical ids, and the ids of a later
-/// connection never meet those of another in the session's maps. Request
-/// ids stay far below 2^56 (a connection would need 2^55 requests to get
-/// there), and so do the track aliases the relay assigns, from 0 up.
 const GENERATION_SHIFT: u32 = 56;
 
 pub(crate) fn logical_id(generation: u64, wire_id: u64) -> u64 {
@@ -66,34 +56,21 @@ pub(crate) fn wire_part(logical_id: u64) -> u64 {
     logical_id & ((1 << GENERATION_SHIFT) - 1)
 }
 
-/// One transport connection of a session and the state draft-14 scopes to
-/// it: the control stream and its request ids (§9.1), the track aliases this
-/// side assigns, whether the peer sent GOAWAY (§9.4), the objects arriving
-/// per track alias and the FETCH streams arriving per request id.
 pub(crate) struct Connection {
     pub(crate) transport: BoxedConnection,
     pub(crate) control: ControlChannel,
-    /// 0 for the session's first connection, then one more per migration.
     pub(crate) generation: u64,
     pub(crate) event_sender: SessionEventSender,
     is_server: bool,
     go_away_received: AtomicBool,
     closed_locally: AtomicBool,
     track_alias: AtomicU64,
-    /// Requests of earlier connections sent again here: logical id ↔ wire id.
     carried: std::sync::Mutex<CarriedIds>,
-    /// The logical ids of the SUBSCRIBEs the peer sent here that this side
-    /// accepted and neither side has ended. A session that follows GOAWAY
-    /// closes a previous connection only once this set is empty.
     served: std::sync::Mutex<HashSet<u64>>,
-    /// The wire ids of this side's subscriptions here that ended: the peer
-    /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
-    /// connection's lifetime.
     ended_subscriptions: std::sync::Mutex<HashSet<u64>>,
     pub(crate) object_sinks: tokio::sync::Mutex<ObjectSinks>,
     pub(crate) fetch_notification_map:
         std::sync::Mutex<HashMap<RequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
-    /// The subgroup and FETCH streams `Session::close` waits for.
     pub(crate) unacknowledged_streams: UnacknowledgedStreams,
     stream_opens: StreamOpenQueue<anyhow::Result<BoxedSendStream>>,
 }
@@ -102,57 +79,38 @@ pub(crate) struct Connection {
 struct CarriedIds {
     wire_by_logical: HashMap<u64, u64>,
     logical_by_wire: HashMap<u64, u64>,
-    /// The Start Location each SUBSCRIBE sent again here established, by
-    /// logical id.
     subscription_starts: HashMap<u64, Option<Location>>,
 }
 
 enum ObjectSink {
-    /// Buffers objects that arrive before the receiver is registered.
     Buffer {
         objects: VecDeque<IncomingObject>,
-        /// `executor::now()` when the first object arrived.
         created_at: Duration,
     },
     Receiver(SinkReceiver),
-    /// Draft-14 §10.1: objects of a cancelled subscription can still arrive
-    /// and are discarded instead of being buffered as an unknown track alias.
-    /// Kept until a new subscription reuses the track alias or
-    /// `UNKNOWN_TRACK_ALIAS_PERIOD` ends.
     Cancelled {
-        /// `executor::now()` when the track alias was cancelled.
         created_at: Duration,
     },
 }
 
 pub(crate) struct SinkReceiver {
-    /// The subscription's wire request id on this connection.
     pub(crate) request_id: RequestId,
     pub(crate) sender: IncomingObjectSender,
-    /// The track alias the application knows; set on every stream it gets.
     pub(crate) logical_alias: u64,
-    /// The newest group handed to the application, where a cutover starts.
     pub(crate) newest_group: Option<u64>,
-    /// Set while the subscription is read on two connections.
     pub(crate) cutover: Option<SinkCutover>,
     pub(crate) open_subgroups: OpenSubgroups,
     pub(crate) default_publisher_priority: u8,
-    /// How many subgroup streams reached the sink, compared with the Stream
-    /// Count of PUBLISH_DONE (draft-14 §9.12).
     pub(crate) arrived_streams: watch::Sender<u64>,
 }
 
-/// What the sink on the new connection takes from the previous one when a
-/// subscription is read on two connections.
 pub(crate) struct CutoverStart {
-    /// The track alias the application knows.
     pub(crate) logical_alias: u64,
     pub(crate) sender: IncomingObjectSender,
     pub(crate) shared: Arc<std::sync::Mutex<GroupCutover>>,
     pub(crate) previous_open_subgroups: OpenSubgroups,
 }
 
-/// One side of a subscription read on two connections during a migration.
 pub(crate) struct SinkCutover {
     pub(crate) shared: Arc<std::sync::Mutex<GroupCutover>>,
     pub(crate) previous: bool,
@@ -223,10 +181,7 @@ impl ObjectSink {
 #[derive(Default)]
 pub(crate) struct ObjectSinks {
     sinks: HashMap<u64, ObjectSink>,
-    /// The objects in every `ObjectSink::Buffer`.
     pending_objects: usize,
-    /// The track aliases of the sinks that expire, oldest first, with their
-    /// `created_at`. An alias whose sink has changed since is skipped.
     expiries: VecDeque<(Duration, u64)>,
 }
 
@@ -315,7 +270,6 @@ impl ObjectSinks {
         }
     }
 
-    /// The sink of the subscription `request_id`, with its track alias.
     fn receiver_mut(&mut self, request_id: RequestId) -> Option<(u64, &mut SinkReceiver)> {
         self.sinks
             .iter_mut()
@@ -327,8 +281,6 @@ impl ObjectSinks {
             })
     }
 
-    /// Cancels the sink of the subscription `request_id` and returns its
-    /// logical track alias. `None` when no such sink is installed.
     pub(crate) fn cancel_subscription(
         &mut self,
         request_id: RequestId,
@@ -375,9 +327,7 @@ pub(crate) enum IncomingObjectNotification {
         pending_objects: usize,
         dropped_oldest: bool,
     },
-    /// The connection buffers `MAX_PENDING_OBJECTS` already.
     BufferFull,
-    /// `MAX_QUEUED_DATAGRAMS` datagrams queued for the receiver are unread.
     ReceiverFull,
     ReceiverClosed,
     Discarded,
@@ -418,9 +368,6 @@ impl Connection {
         }
     }
 
-    /// Opens a unidirectional stream once every open waiting here with a
-    /// higher `transport_priority`, and every earlier one with the same,
-    /// has its stream.
     pub(crate) fn open_uni(
         self: &Arc<Self>,
         transport_priority: i32,
@@ -440,7 +387,6 @@ impl Connection {
             .unwrap_or_else(|| logical_id(self.generation, wire_id))
     }
 
-    /// `None` when the request was never sent on this connection.
     pub(crate) fn wire_request_id(&self, logical_id: u64) -> Option<u64> {
         if generation_of(logical_id) == self.generation {
             return Some(wire_part(logical_id));
@@ -451,15 +397,12 @@ impl Connection {
             .copied()
     }
 
-    /// Records that the request `logical_id` was sent again here as `wire_id`.
     pub(crate) fn carry(&self, logical_id: u64, wire_id: u64) {
         let mut carried = lock(&self.carried);
         carried.wire_by_logical.insert(logical_id, wire_id);
         carried.logical_by_wire.insert(wire_id, logical_id);
     }
 
-    /// `carry` for a SUBSCRIBE whose SUBSCRIBE_OK here established `start`;
-    /// `None` when it delivers nothing.
     pub(crate) fn carry_subscription(
         &self,
         logical_id: u64,
@@ -472,9 +415,6 @@ impl Connection {
             .insert(logical_id, start);
     }
 
-    /// The Start Location `carry_subscription` recorded for `logical_id`
-    /// (`Some(None)` when it delivers nothing); `None` when it was first sent
-    /// here, so the application's `Subscription` holds it.
     pub(crate) fn carried_start(&self, logical_id: u64) -> Option<Option<Location>> {
         lock(&self.carried)
             .subscription_starts
@@ -482,8 +422,6 @@ impl Connection {
             .copied()
     }
 
-    /// Records that this side's subscription `wire_id` ended here; `false`
-    /// when it had already ended.
     pub(crate) fn end_subscription(&self, wire_id: u64) -> bool {
         lock(&self.ended_subscriptions).insert(wire_id)
     }
@@ -519,9 +457,6 @@ impl Connection {
             .notify(track_alias, incoming_object, executor::now())
     }
 
-    /// Installs `receiver` for `track_alias` and hands it the objects that
-    /// arrived within UNKNOWN_TRACK_ALIAS_PERIOD before. Fails when another subscription holds the alias. The
-    /// sinks stay locked while the returned guard lives.
     pub(crate) async fn install_receiver(
         &self,
         track_alias: u64,
@@ -532,9 +467,6 @@ impl Connection {
         Ok(sinks)
     }
 
-    /// The newest group the sink of the subscription `wire_request_id`
-    /// handed to the application, and its subgroup streams still open.
-    /// `None` when no such sink is installed.
     pub(crate) async fn receiver_progress(
         &self,
         wire_request_id: RequestId,
@@ -544,8 +476,6 @@ impl Connection {
         Some((receiver.newest_group, receiver.open_subgroups.clone()))
     }
 
-    /// Watches the count of subgroup streams that reached the sink of the
-    /// subscription `wire_request_id`. `None` when no such sink is installed.
     pub(crate) async fn arrived_streams(
         &self,
         wire_request_id: RequestId,
@@ -555,9 +485,6 @@ impl Connection {
         Some(receiver.arrived_streams.subscribe())
     }
 
-    /// Starts a cutover for the sink of the subscription `wire_request_id`,
-    /// which becomes its previous side; the current side delivers whole
-    /// groups from `current_start`. `None` when no such sink is installed.
     pub(crate) async fn start_cutover(
         &self,
         wire_request_id: RequestId,
@@ -583,8 +510,6 @@ impl Connection {
         })
     }
 
-    /// draft-14 §9.4: a second GOAWAY, or a New Session URI sent to a
-    /// server, is a protocol violation.
     pub(crate) fn note_go_away_received(&self, new_session_uri: &str) -> Result<(), &'static str> {
         if self.go_away_received.swap(true, Ordering::SeqCst) {
             return Err("received a second GOAWAY");
@@ -596,8 +521,6 @@ impl Connection {
         self.go_away_received.load(Ordering::SeqCst)
     }
 
-    /// A GOAWAY sent to a server carries no New Session URI (draft-14 §9.4,
-    /// draft-18 §10.4), on the control stream or on a request stream.
     pub(crate) fn check_go_away_uri(&self, new_session_uri: &str) -> Result<(), &'static str> {
         if self.is_server && !new_session_uri.is_empty() {
             return Err("GOAWAY sent to a server carries a New Session URI");
@@ -605,8 +528,6 @@ impl Connection {
         Ok(())
     }
 
-    /// A closed connection delivers no more FETCH streams: dropping their
-    /// senders makes `accept_fetch_receiver` fail instead of waiting.
     pub(crate) fn end_pending_fetches(&self) {
         self.fetch_notification_map
             .lock()
@@ -618,10 +539,6 @@ impl Connection {
         self.track_alias.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// A close for a protocol violation is reported at once as
-    /// `SessionEvent::ProtocolViolation`; any other close is reported as
-    /// `SessionEvent::Disconnected` once the transport has closed, like a
-    /// close by the peer.
     pub(crate) fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
         if code == TerminationErrorCode::ProtocolViolation
             && let Err(error) = self.event_sender.send(SessionEvent::ProtocolViolation())
@@ -695,7 +612,6 @@ mod tests {
         )
     }
 
-    /// Buffers `MAX_PENDING_OBJECTS` datagrams on aliases from 100 up.
     fn full_sinks() -> ObjectSinks {
         let mut sinks = ObjectSinks::default();
         for index in 0..MAX_PENDING_OBJECTS {

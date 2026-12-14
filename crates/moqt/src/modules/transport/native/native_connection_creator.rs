@@ -43,8 +43,6 @@ impl NativeEndpoint {
     }
 }
 
-/// QUIC and WebTransport on the UDP port, QMux over WebSocket on the TCP
-/// port of the same number.
 struct NativeServer {
     quic: quinn::Endpoint,
     web_socket: WebSocketListener,

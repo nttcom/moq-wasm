@@ -19,7 +19,6 @@ use crate::{
     publish::PublishDoneCode,
 };
 
-/// An object of a subscription or a FETCH response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedObject {
     pub group_id: u64,
@@ -99,20 +98,15 @@ pub struct PublishDone {
 pub struct Subscription {
     session: Arc<Session>,
     subscription: MoqtSubscription,
-    /// Set by the first read, before it waits, so a read of the other unit
-    /// fails at once.
     reading: OnceLock<Reading>,
 }
 
 enum Reading {
     Objects(Mutex<TrackReader>),
-    /// `None` until a `next_group` takes the track's data receiver.
     Groups(Mutex<Option<DataReceiver>>),
 }
 
 impl Subscription {
-    /// A `reader` that yields fetched objects before the live ones makes the
-    /// subscription read by object only.
     pub(super) fn new(
         session: Arc<Session>,
         subscription: MoqtSubscription,

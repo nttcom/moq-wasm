@@ -1,18 +1,3 @@
-//! Replays the traces of `object_sinks_current`
-//! (docs/architecture/moqt/models/object_sinks.qnt) on `ObjectSinks` and
-//! checks after every step that the code is in the state the model is in.
-//! `docs/architecture/moqt/models/mbt.sh` generates the traces and runs this.
-//!
-//! The model counts time in units of half `UNKNOWN_TRACK_ALIAS_PERIOD` and
-//! buffered objects up to 2 (`PER_ALIAS`), which stands for
-//! `MAX_PENDING_OBJECTS_PER_TRACK_ALIAS`: an `arrive` that takes a buffer
-//! from one object to two sends the code the other
-//! `MAX_PENDING_OBJECTS_PER_TRACK_ALIAS - 1` at once. The model reaches
-//! `TOTAL` (3) when one alias holds a full buffer and the other one object,
-//! so the driver first buffers `FILLER_OBJECTS` on aliases from 100 up,
-//! removed from `expiries`, for the code to reach `MAX_PENDING_OBJECTS` in
-//! the same state.
-
 use std::{collections::HashMap, time::Duration};
 
 use serde_json::Value;
@@ -51,7 +36,6 @@ enum ModelSink {
 #[derive(Debug, Clone)]
 struct ModelState {
     action: String,
-    /// The alias the action picked; `None` for `tick`.
     alias: Option<u64>,
     sinks: HashMap<u64, ModelSink>,
     now: u64,
@@ -60,7 +44,6 @@ struct ModelState {
 
 struct Driver {
     sinks: ObjectSinks,
-    /// The application's end of each installed receiver whose reader is open.
     readers: HashMap<u64, IncomingObjectReceiver>,
     duplicate: bool,
 }
@@ -218,7 +201,6 @@ fn model_objects(objects: usize) -> usize {
     }
 }
 
-/// The model's aliases `a1`, `a2` are the code's track aliases 1, 2.
 fn alias(value: &Value) -> u64 {
     let name = value.as_str().unwrap();
     name.strip_prefix('a')
@@ -259,7 +241,6 @@ fn replay(trace: &Trace) {
     let mut driver = Driver::new();
     driver.check(&states[0]);
     for (index, pair) in states.windows(2).enumerate() {
-        // Identifies the trace file and step of a failing assertion.
         eprintln!(
             "{} step {}: {} {:?}",
             trace.path.display(),

@@ -8,18 +8,14 @@ use crate::{
     },
 };
 
-/// The namespace fields and the name of a track.
 pub(crate) type FullTrackName = (Vec<String>, String);
 
-/// A request that starts a subscription.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubscriptionRequest {
     Subscribe,
     Publish,
 }
 
-/// This side's part in a subscription: the sender of a SUBSCRIBE and the
-/// receiver of a PUBLISH subscribe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Role {
     Publisher,
@@ -28,38 +24,23 @@ enum Role {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
-    /// A SUBSCRIBE this side sent, unanswered: Pending (Subscriber).
     AwaitingSubscribeOk,
-    /// The peer's request, this side's PUBLISH, or an answered SUBSCRIBE.
     Held,
 }
 
-/// The subscriptions to one track in one of this side's roles, all started
-/// by `request`.
 #[derive(Debug)]
 struct Holders {
     request: SubscriptionRequest,
     standings: BTreeMap<RequestId, Standing>,
 }
 
-/// What draft-18 §5.1 makes of a SUBSCRIBE or PUBLISH the peer sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admission {
     Admitted,
-    /// The track has a subscription in this side's role that the other kind
-    /// of request started: refuse the request with DUPLICATE_SUBSCRIPTION.
     Duplicate,
-    /// A PUBLISH of the track arrived while every SUBSCRIBE of it from this
-    /// side, the ones with these Request IDs, awaited its answer. The PUBLISH
-    /// takes their place, so they must end before PUBLISH_OK.
     Replaces(Vec<RequestId>),
 }
 
-/// The subscriptions of one connection that neither side has ended, by wire
-/// Request ID. In each role, the subscriptions to a track come either all
-/// from SUBSCRIBEs or all from PUBLISHes (draft-18 §5.1, applied to draft-14
-/// as well). A second subscription of the same kind is not refused, though
-/// §5.1 allows only one per track and role.
 #[derive(Debug, Default)]
 pub(crate) struct TrackSubscriptions {
     holders: HashMap<(Role, FullTrackName), Holders>,
@@ -67,9 +48,6 @@ pub(crate) struct TrackSubscriptions {
 }
 
 impl TrackSubscriptions {
-    /// Records the SUBSCRIBE or PUBLISH this side is about to send; `false`,
-    /// recording nothing, when the track has a subscription in that role that
-    /// the other kind of request started.
     pub(crate) fn sent(
         &mut self,
         request: SubscriptionRequest,
@@ -92,7 +70,6 @@ impl TrackSubscriptions {
         true
     }
 
-    /// Records the peer's SUBSCRIBE or PUBLISH unless it is a `Duplicate`.
     pub(crate) fn received(
         &mut self,
         request: SubscriptionRequest,
@@ -106,8 +83,6 @@ impl TrackSubscriptions {
         let key = (role, track);
         let admission = match self.holders.get(&key) {
             Some(holders) if holders.request != request => {
-                // This side's PUBLISHes and answered SUBSCRIBEs are Held, so
-                // only a PUBLISH meeting none but Pending SUBSCRIBEs replaces.
                 if holders
                     .standings
                     .values()
@@ -128,14 +103,10 @@ impl TrackSubscriptions {
         admission
     }
 
-    /// Whether the SUBSCRIBE or PUBLISH `request_id` this side sent still
-    /// holds its track, which a PUBLISH replacing a SUBSCRIBE takes away.
     pub(crate) fn holds(&self, request_id: RequestId) -> bool {
         self.tracks.contains_key(&request_id)
     }
 
-    /// The SUBSCRIBE `request_id` this side sent got SUBSCRIBE_OK; `false`
-    /// when it no longer counts, as a PUBLISH replaced it or it ended.
     pub(crate) fn subscribe_ok_received(&mut self, request_id: RequestId) -> bool {
         let Some(key) = self.tracks.get(&request_id) else {
             return false;
@@ -150,7 +121,6 @@ impl TrackSubscriptions {
         true
     }
 
-    /// The subscription `request_id` ended, or its request failed.
     pub(crate) fn ended(&mut self, request_id: RequestId) {
         let Some(key) = self.tracks.remove(&request_id) else {
             return;
@@ -197,8 +167,6 @@ pub(crate) fn log_withdrawn(request_id: RequestId, track: &FullTrackName) {
     );
 }
 
-/// Refuses the peer's SUBSCRIBE or PUBLISH with DUPLICATE_SUBSCRIPTION
-/// (draft-18 §5.1); draft-14, which lacks the code, sends INTERNAL_ERROR.
 pub(crate) async fn refuse_duplicate(event: SessionEvent) {
     let code = RequestErrorCode::DuplicateSubscription;
     let reason = "duplicate subscription".to_string();
@@ -302,8 +270,6 @@ mod tests {
         assert!(once_ended);
     }
 
-    /// Each test runs over both drafts; on draft-14, which has no
-    /// DUPLICATE_SUBSCRIPTION, a refusal arrives as INTERNAL_ERROR.
     mod sessions {
         use crate::{
             RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
@@ -316,8 +282,6 @@ mod tests {
             subscribe::{FilterType, SubscribeOption},
         };
 
-        /// Makes `session` send what a peer that keeps no account of its
-        /// subscriptions would.
         fn forget_subscriptions(session: &Session) {
             session
                 .context()
@@ -588,8 +552,6 @@ mod tests {
         }
     }
 
-    /// The peer's answer to a SUBSCRIBE that its PUBLISH of the track
-    /// crossed, on draft-18, where the two travel on separate streams.
     mod crossed_subscribe_answer {
         use crate::{
             RequestErrorCode, RequestFailure, SessionEvent,
@@ -653,16 +615,13 @@ mod tests {
 
         use super::super::{Admission, SubscriptionRequest, TrackSubscriptions};
 
-        /// Few tracks, so requests often meet on one.
         const TRACKS: u8 = 2;
 
         #[derive(Debug, Clone)]
         enum Step {
             Sent(SubscriptionRequest, u8),
             Received(SubscriptionRequest, u8),
-            /// SUBSCRIBE_OK for the request of an earlier step.
             SubscribeOk(prop::sample::Index),
-            /// The end of the request of an earlier step.
             Ended(prop::sample::Index),
         }
 
@@ -670,21 +629,15 @@ mod tests {
         struct Live {
             request_id: u64,
             request: SubscriptionRequest,
-            /// This side's role: subscriber for a SUBSCRIBE it sent or a
-            /// PUBLISH it received.
             subscribes: bool,
             track: u8,
             awaiting_subscribe_ok: bool,
         }
 
-        /// The live subscriptions as a list searched in full each time.
         #[derive(Default)]
         struct Model(Vec<Live>);
 
         impl Model {
-            /// The Request IDs of the live subscriptions to `track` in the
-            /// role `subscribes` that the other kind of request than
-            /// `request` started, and whether all of them await SUBSCRIBE_OK.
             fn crossing(
                 &self,
                 request: SubscriptionRequest,
@@ -722,10 +675,6 @@ mod tests {
                 true
             }
 
-            /// P1 and P2: a SUBSCRIBE meeting this side's PUBLISH is
-            /// refused. S1: a PUBLISH meeting only Pending SUBSCRIBEs of
-            /// this side replaces them. S2: a PUBLISH meeting an answered
-            /// SUBSCRIBE is refused.
             fn received(
                 &mut self,
                 request: SubscriptionRequest,

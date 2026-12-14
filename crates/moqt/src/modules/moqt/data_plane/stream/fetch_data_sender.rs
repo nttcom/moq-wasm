@@ -16,7 +16,6 @@ use crate::modules::transport::{
 };
 use futures::FutureExt;
 
-/// What `FetchDataSender::report_unknown_range` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnknownRange {
@@ -30,22 +29,14 @@ pub enum UnknownRange {
 /// reset with INTERNAL_ERROR.
 pub struct FetchDataSender {
     version: Version,
-    /// Shared with the request registry, which resets it when the FETCH is
-    /// cancelled (draft-18 §5.2).
     stream_sender: Arc<StreamSender>,
-    /// Held across the send, so objects reach the stream in the order they
-    /// were encoded.
     encoder: tokio::sync::Mutex<FetchEncoder>,
     connection: Weak<Connection>,
-    /// The FETCH's Request ID on `connection`.
     request_id: u64,
-    /// Set by `close` and `reset`.
     ended: AtomicBool,
 }
 
 impl FetchDataSender {
-    /// Fails when the FETCH `request_id` is no longer open, having reset the
-    /// stream: a cancelled FETCH gets no response (draft-18 §5.2).
     // On wasm32 the browser transport is !Send, but the sender is shared with
     // the native build, where the tasks run on a multi-threaded executor.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
@@ -207,8 +198,6 @@ mod tests {
         },
     };
 
-    /// A send stream that accepts every write and reports the code it is
-    /// reset with.
     fn recording_stream() -> (
         MockTransportSendStream,
         tokio::sync::mpsc::UnboundedReceiver<u64>,
@@ -223,8 +212,6 @@ mod tests {
         (stream, reset_receiver)
     }
 
-    /// A FETCH from `client` that `server` holds open, answered on
-    /// `stream`.
     async fn answering_fetch(
         client: &Session,
         server: &Session,

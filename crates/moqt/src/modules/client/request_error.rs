@@ -2,7 +2,6 @@ use thiserror::Error;
 
 use crate::{RequestErrorCode, RequestFailure, wire::RequestKind};
 
-/// A failed request; `code` gives the draft's error code for it.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 #[error("{kind:?} failed: {failure}")]
@@ -28,13 +27,10 @@ impl RequestError {
         move |failure| Self { kind, failure }
     }
 
-    /// The draft's error code for the failure; see [`RequestFailure::code`].
     pub fn code(&self) -> RequestErrorCode {
         self.failure.code()
     }
 
-    /// The peer's reason phrase or a description of the failure; see
-    /// [`RequestFailure::reason`].
     pub fn reason(&self) -> String {
         self.failure.reason()
     }

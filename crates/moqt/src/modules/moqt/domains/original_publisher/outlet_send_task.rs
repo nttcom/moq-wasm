@@ -15,26 +15,15 @@ use crate::{
     object::Location,
 };
 
-/// Sends what an outlet is given on its `TrackWriter`, one command at a time
-/// in the order they were queued. `TrackWriter` numbers objects itself and
-/// refuses a group before the last one, so the origin queues the commands
-/// while it holds the lock it numbers objects under.
 pub(super) struct OutletSendTask {
     command_sender: mpsc::UnboundedSender<OutletCommand>,
-    /// Cancels without waiting for the queued commands: a subscriber that
-    /// unsubscribed may never read the stream a send waits on.
     cancellation: CancellationToken,
-    /// Not aborted on drop, unlike the origin's other tasks: aborting drops
-    /// the writer in the middle of a send, which finishes its open group with
-    /// a FIN. Once the command channel closes, the task resets the open group
-    /// itself and exits.
     _join_handle: JoinHandle,
 }
 
 #[derive(Clone)]
 pub(super) enum Payload {
     Object(OutgoingObject),
-    /// One object sent as a finished group.
     Group(Bytes),
 }
 
@@ -44,11 +33,10 @@ enum OutletCommand {
         payload: Payload,
         reply: oneshot::Sender<Result<bool>>,
     },
-    /// Leaves the open group because one of its objects is not sent, as in
-    /// Forward State 0 (draft-18 §5.1).
     LeaveGroup,
-    /// Finishes the open group, sends PUBLISH_DONE (TRACK_ENDED) and exits.
-    End { done: oneshot::Sender<Result<()>> },
+    End {
+        done: oneshot::Sender<Result<()>>,
+    },
 }
 
 impl OutletSendTask {
@@ -76,8 +64,6 @@ impl OutletSendTask {
         }
     }
 
-    /// Resolves to whether the object was sent; to `false` when the task has
-    /// already exited.
     pub(super) fn send(
         &self,
         placement: Placement,
@@ -96,15 +82,10 @@ impl OutletSendTask {
         self.queue(OutletCommand::LeaveGroup);
     }
 
-    /// Stops the send in progress and drops the queued commands, whose
-    /// sends resolve to `false`; the task then resets the open group with
-    /// CANCELLED (draft-14 §10.4.3) and exits.
     pub(super) fn cancel(&self) {
         self.cancellation.cancel();
     }
 
-    /// Resolves once PUBLISH_DONE is sent; the task takes no command after
-    /// this one.
     pub(super) fn end(&self) -> impl Future<Output = Result<()>> + use<> {
         let (done, ended) = oneshot::channel();
         self.queue(OutletCommand::End { done });
@@ -123,8 +104,6 @@ async fn serve(
     mut command_receiver: mpsc::UnboundedReceiver<OutletCommand>,
     cancellation: CancellationToken,
 ) {
-    // A send stopped part way leaves its group open on the writer, so the
-    // reset below covers it.
     while let Some(command) = cancellation
         .run_until_cancelled(command_receiver.recv())
         .await
@@ -169,9 +148,6 @@ async fn send(writer: &mut TrackWriter, placement: Placement, payload: Payload) 
     }
 }
 
-/// A writer that has sent nothing joins the group the object is in, and so
-/// does one that left the group in Forward State 0; one whose group a peer
-/// stopped or the transport reset resumes at the next group.
 async fn send_placed(
     writer: &mut TrackWriter,
     placement: Placement,

@@ -70,13 +70,8 @@ mod tests {
             let buf = server_setup.encode().unwrap();
 
             let expected_bytes_array = [
-                192, // Selected Version (i): Length(11 of 2MSB)
-                0, 0, 0, 255, 0, 0, 14,  // Selected Version (i): Value(0xff00000e) in 62bit
-                2,   // Number of Parameters (i)
-                2,   // Parameter Type (i): Type(MaxRequestID)
-                71,  // Parameter Value (..): Length(01 of 2MSB)
-                208, // Parameter Value (..): Value(2000) in 62bit
-                7, 8, b'M', b'O', b'Q', b'-', b'W', b'A', b'S', b'M',
+                192, 0, 0, 0, 255, 0, 0, 14, 2, 2, 71, 208, 7, 8, b'M', b'O', b'Q', b'-', b'W',
+                b'A', b'S', b'M',
             ];
 
             assert_eq!(buf.as_ref(), expected_bytes_array);
@@ -85,13 +80,8 @@ mod tests {
         #[test]
         fn decode() {
             let bytes_array = [
-                192, // Selected Version (i): Length(11 of 2MSB)
-                0, 0, 0, 255, 0, 0, 14,  // Selected Version (i): Value(0xff00000e) in 62bit
-                2,   // Number of Parameters (i)
-                2,   // Parameter Type (i): Type(MaxRequestID)
-                71,  // Parameter Value (..): Length(01 of 2MSB)
-                208, // Parameter Value (..): Value(2000) in 62bit
-                7, 8, b'M', b'O', b'Q', b'-', b'W', b'A', b'S', b'M',
+                192, 0, 0, 0, 255, 0, 0, 14, 2, 2, 71, 208, 7, 8, b'M', b'O', b'Q', b'-', b'W',
+                b'A', b'S', b'M',
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
@@ -117,11 +107,7 @@ mod tests {
         #[test]
         fn decode_version_above_u32_is_rejected() {
             // Arrange: the version's low 32 bits are draft-14
-            let bytes_array = [
-                192, // Selected Version (i): Length(11 of 2MSB)
-                0, 0, 1, 255, 0, 0, 14, // Selected Version (i): Value(0x1_ff00000e) in 62bit
-                0,  // Number of Parameters (i)
-            ];
+            let bytes_array = [192, 0, 0, 1, 255, 0, 0, 14, 0];
             let mut cursor = std::io::Cursor::new(&bytes_array[..]);
 
             // Act

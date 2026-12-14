@@ -39,8 +39,6 @@ type ClientTransport = crate::NATIVE;
 #[cfg(target_arch = "wasm32")]
 type ClientTransport = crate::BROWSER;
 
-/// Matches the relay's default RELAY_CACHE_TTL_SECS, so a FETCH the relay
-/// forwards for a range it never cached can still be answered here.
 const DEFAULT_RETENTION: Duration = Duration::from_secs(60);
 
 /// How `Session::subscribe` subscribes (draft-14 §9.7).
@@ -116,7 +114,6 @@ impl GroupStartOptions {
     }
 }
 
-/// How `Session::publish_track` registers a track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublishTrackOptions {
     /// How long the cache keeps objects to answer FETCH; 60 s by default.
@@ -188,8 +185,6 @@ impl Session {
         &self.session
     }
 
-    /// The tracks `publish_track` registered, which a handler may write into
-    /// as well.
     pub fn original_publisher(&self) -> &OriginalPublisher {
         &self.routes.origin
     }
@@ -339,7 +334,6 @@ impl Session {
         prefix: &[impl AsRef<str>],
     ) -> Result<NamespaceWatch, RequestError> {
         let (joined, elements) = self.prefix_to_subscribe(prefix).await?;
-        // Register before sending the request so immediate peer announcements aren't missed.
         let events = self.routes.watchers.watch(elements);
         self.subscribe_namespace(joined.clone(), NamespaceInterest::Namespaces)
             .await?;
@@ -358,8 +352,6 @@ impl Session {
         prefix: &[impl AsRef<str>],
     ) -> Result<TrackWatch, RequestError> {
         let (joined, elements) = self.prefix_to_subscribe(prefix).await?;
-        // Watched before the request: the peer publishes the namespaces and
-        // tracks it knows right away.
         let watch = TrackWatch::new(self.session.clone(), self.routes.clone(), elements);
         self.subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
             .await?;
@@ -379,8 +371,6 @@ impl Session {
         track: &str,
     ) -> Result<TrackFollower, RequestError> {
         let (joined, elements) = self.prefix_to_subscribe(namespace).await?;
-        // Watch before sending SUBSCRIBE_NAMESPACE: the peer sends the
-        // namespaces it already knows right away.
         let announcements = self.routes.watchers.watch(elements.clone());
         let follower = TrackFollower::new(
             self.session.clone(),
@@ -394,8 +384,6 @@ impl Session {
         Ok(follower)
     }
 
-    /// `prefix` joined and as elements, once no UNSUBSCRIBE_NAMESPACE of it
-    /// is left to send, since that would end the new subscription.
     async fn prefix_to_subscribe(
         &self,
         prefix: &[impl AsRef<str>],
@@ -523,7 +511,6 @@ impl Session {
             .await
     }
 
-    /// See `moqt::Session::refresh_token`.
     pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
         self.session.refresh_token(token).await
     }
@@ -557,14 +544,11 @@ impl Session {
         self.session.moved_past(generation).await
     }
 
-    /// The URL scheme of the session's transport; see
-    /// `moqt::Session::url_scheme`.
     pub fn url_scheme(&self) -> &'static str {
         self.session.url_scheme()
     }
 
-    /// Resolves once the session's last connection has closed. The future
-    /// does not borrow the session.
+    /// Resolves once the session's last connection has closed.
     pub fn closed(&self) -> impl Future<Output = TransportClose> + use<> {
         let session = self.session.clone();
         async move { session.closed().await }
@@ -588,7 +572,6 @@ impl Session {
     }
 }
 
-/// `join_namespace` for a track of `publish_track` or `publish`.
 fn join_track_namespace(
     namespace: &[impl AsRef<str>],
     track: &str,
@@ -637,8 +620,6 @@ mod tests {
         on_demand: false,
     };
 
-    /// Subscribes below `client::Session`, so the test sees how each object
-    /// arrives.
     async fn data_of(client: &Session, track: &str) -> DataReceiver {
         let session = client.moqt_session();
         let option = SubscribeOption {
@@ -802,8 +783,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // The client's event loop answers this SUBSCRIBE after it routed the
-        // PUBLISH_DONE sent before it on the control stream.
         let missing =
             within(server.subscribe(NAMESPACE, "missing", SubscribeOptions::default())).await;
         assert!(missing.is_err());
@@ -1520,8 +1499,6 @@ mod tests {
         assert_eq!(client.url_scheme(), "moqt");
     }
 
-    /// Records each SUBSCRIBE_NAMESPACE, UNSUBSCRIBE and UNSUBSCRIBE_NAMESPACE
-    /// that reaches the session, and passes it on.
     struct RecordRequests(mpsc::UnboundedSender<String>);
 
     #[async_trait]
@@ -1542,15 +1519,12 @@ mod tests {
         }
     }
 
-    /// Records from now on. Handlers see each request before its answer, so
-    /// one already answered is not recorded.
     fn record_requests(session: &Session) -> mpsc::UnboundedReceiver<String> {
         let (sender, receiver) = mpsc::unbounded_channel();
         session.add_handler(Arc::new(RecordRequests(sender)));
         receiver
     }
 
-    /// Long enough for a task spawned on drop to reach the peer.
     const QUIET: Duration = Duration::from_millis(200);
 
     #[tokio::test]

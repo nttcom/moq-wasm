@@ -16,32 +16,14 @@ use crate::modules::moqt::{
     version::Version,
 };
 
-/// The objects of one track a session has received, kept while a
-/// subscription of the track is read or a FETCH response the application
-/// took has not ended. No entry is ever removed, so
-/// the ledger grows by one entry per object for that whole time: 32 bytes
-/// with its key, about 38 with the map's control byte at its 7/8 load, so
-/// about 260 MB a day for a track of 80 objects/s. An object
-/// that arrives again with another forwarding preference, subgroup, priority
-/// or payload makes the track malformed (draft-14 §8.1, draft-18 §9.1), and
-/// so does, on draft-14 only, a status that moves between Normal, End of
-/// Group and End of Track. Its extension headers may change, and so may its
-/// status to or from Does Not Exist.
 pub(crate) struct ObjectLedger {
     hasher: RandomState,
     objects: std::sync::Mutex<HashMap<Location, Recorded>>,
 }
 
-/// What a duplicate is compared on, in 16 bytes, as the ledger keeps one
-/// per object: the subgroup id exactly, and the priority, status and a
-/// 52-bit hash of the payload packed into one word. A different payload
-/// goes unnoticed only when its hash collides, at odds of 2^-52.
 #[derive(Clone, Copy)]
 struct Recorded {
-    /// The Subgroup ID, or `DATAGRAM`; a Subgroup ID is a varint, below 2^62.
     subgroup: u64,
-    /// `PAYLOAD_HASH` | priority << `PRIORITY_SHIFT` | status <<
-    /// `STATUS_SHIFT` | `FORWARDING_INFERRED`.
     packed: u64,
 }
 
@@ -49,7 +31,6 @@ const DATAGRAM: u64 = u64::MAX;
 const PAYLOAD_HASH: u64 = (1 << 52) - 1;
 const PRIORITY_SHIFT: u32 = 52;
 const STATUS_SHIFT: u32 = 60;
-/// From a draft-14 FETCH, which carries no forwarding preference.
 const FORWARDING_INFERRED: u64 = 1 << 63;
 
 impl std::fmt::Debug for ObjectLedger {
@@ -66,13 +47,10 @@ impl ObjectLedger {
         }
     }
 
-    /// Hashes a payload that arrives in pieces, for `check_hashed`.
     pub(crate) fn payload_hasher(&self) -> PayloadHasher {
         PayloadHasher(self.hasher.build_hasher())
     }
 
-    /// Records `object`, a copy from `source`; fails when an earlier copy
-    /// of it differs.
     pub(crate) fn check(
         &self,
         object: &Object,
@@ -83,8 +61,6 @@ impl ObjectLedger {
         self.check_hashed(object, payload, source)
     }
 
-    /// `check` for an object whose payload `payload` has hashed; the
-    /// object's own payload is ignored.
     pub(crate) fn check_hashed(
         &self,
         object: &Object,
@@ -104,8 +80,6 @@ impl ObjectLedger {
                         location: object.location,
                     });
                 }
-                // A preference a copy carried outranks one a draft-14 FETCH
-                // inferred, whichever copy arrived first.
                 let forwarding = if received.forwarding_inferred() {
                     *recorded
                 } else {
@@ -123,11 +97,8 @@ impl ObjectLedger {
     }
 }
 
-/// Where a copy of an object came from: its draft decides how the copy is
-/// compared with the earlier ones.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CopySource {
-    /// A subgroup stream or datagram of a subscription.
     Subscription(Version),
     Fetch(Version),
 }
@@ -147,8 +118,6 @@ impl CopySource {
     }
 }
 
-/// The hash of a payload fed in pieces; SipHash, behind `DefaultHasher`,
-/// hashes a byte stream the same however it is split.
 #[derive(Debug)]
 pub(crate) struct PayloadHasher(DefaultHasher);
 
@@ -190,8 +159,6 @@ impl Recorded {
         self.packed & FORWARDING_INFERRED != 0
     }
 
-    /// `other` is the copy from `source`, whose draft decides whether the
-    /// status is compared.
     fn conflicts_with(self, other: Self, object_id: u64, source: CopySource) -> bool {
         if self.forwarding_conflicts_with(other, object_id) || self.priority() != other.priority() {
             return true;
@@ -204,8 +171,6 @@ impl Recorded {
             || self.payload_hash() != other.payload_hash()
     }
 
-    /// A draft-14 FETCH copy in the subgroup of its Object ID is the same
-    /// object as a datagram.
     fn forwarding_conflicts_with(self, other: Self, object_id: u64) -> bool {
         match (self.subgroup, other.subgroup) {
             (subgroup_id, DATAGRAM) if self.forwarding_inferred() => subgroup_id != object_id,
@@ -250,7 +215,6 @@ mod tests {
         }
     }
 
-    /// A subgroup or datagram copy on draft-14.
     const LIVE: CopySource = CopySource::Subscription(Version::Draft14);
     const DRAFT18: CopySource = CopySource::Subscription(Version::Draft18);
     const DRAFT14_FETCH: CopySource = CopySource::Fetch(Version::Draft14);
@@ -495,7 +459,6 @@ mod tests {
         }
     }
 
-    /// A draft-14 FETCH copy of `object` in subgroup `subgroup_id`.
     fn fetched_in(object: &Object, subgroup_id: u64) -> Object {
         Object {
             forwarding: ForwardingPreference::Subgroup { subgroup_id },
@@ -588,8 +551,6 @@ mod tests {
         assert_eq!(check_both(&first, &second), Ok(()));
     }
 
-    /// The server side of `track` receives `first`, then `second` on
-    /// another subgroup stream; returns how the second stream's object reads.
     async fn receive_second_copy(
         track: &PublishedTrack,
         receiver: &mut DataReceiver,
@@ -666,7 +627,6 @@ mod tests {
         .await;
     }
 
-    /// The second copy of a status object arrives with another status.
     async fn receive_status_change(
         track: PublishedTrack,
     ) -> Result<Option<Subgroup>, StreamReceiveError> {
@@ -847,8 +807,6 @@ mod tests {
         .await;
     }
 
-    /// The server FETCHes from the client publishing `track` and reads the
-    /// first object the client answers with `answer`.
     async fn assert_fetched_copy_of_a_subscribed_object(track: PublishedTrack) {
         // Arrange
         let delivered = object_with_extensions();
@@ -896,7 +854,6 @@ mod tests {
         .await;
     }
 
-    /// The server side of `track` receives `live` in a datagram.
     async fn receive_datagram(track: &PublishedTrack, live: &Object) -> DataReceiver {
         let mut receiver = data_receiver(&track.server, &track.accepted).await;
         track
@@ -978,9 +935,6 @@ mod tests {
         }
 
         impl ReceivedCopy {
-            /// The forwarding preferences the object may have: a draft-14
-            /// FETCH copy in the subgroup of its Object ID may be a datagram
-            /// (§10.4.4).
             fn preferences(&self) -> Vec<ForwardingPreference> {
                 let mut preferences = vec![self.object.forwarding];
                 if matches!(self.source, CopySource::Fetch(Version::Draft14))
@@ -994,10 +948,6 @@ mod tests {
                 preferences
             }
 
-            /// Two copies of one object conflict when no forwarding
-            /// preference fits both, their priorities differ, or, when
-            /// neither says the object does not exist, their payloads or, on
-            /// draft-14, their statuses differ (draft-14 §8.1, draft-18 §9.1).
             fn conflicts_with(&self, other: &Self, version: Version) -> bool {
                 let (status, other_status) = (self.object.status, other.object.status);
                 let both_exist = status != ObjectStatus::DoesNotExist
@@ -1013,8 +963,6 @@ mod tests {
             }
         }
 
-        /// Mostly `usual`, sometimes `other`, so that most copies of an
-        /// object agree and a conflict comes from one or two fields.
         fn usually<T: Clone + std::fmt::Debug + 'static>(
             usual: T,
             other: T,
@@ -1022,10 +970,6 @@ mod tests {
             prop_oneof![6 => Just(usual), 1 => Just(other)]
         }
 
-        /// A copy from a subscription or a FETCH of `version`, of object 0
-        /// or 1 of group 0: few objects, so their copies meet. Subgroup IDs
-        /// 0 and 1 often equal the Object ID, where a draft-14 FETCH copy
-        /// matches a datagram.
         fn copy(version: Version) -> impl Strategy<Value = ReceivedCopy> {
             let source = select(vec![
                 CopySource::Subscription(version),
@@ -1050,7 +994,6 @@ mod tests {
             )
                 .prop_map(
                     |(source, object_id, datagram, subgroup_id, priority, status, payload)| {
-                        // A draft-14 FETCH copy is always in a subgroup.
                         let forwarding =
                             if datagram && !matches!(source, CopySource::Fetch(Version::Draft14)) {
                                 ForwardingPreference::Datagram
@@ -1081,8 +1024,6 @@ mod tests {
                 )
         }
 
-        /// The copies of one session's version, and the same copies in
-        /// another order.
         fn arrivals() -> impl Strategy<Value = (Version, Vec<ReceivedCopy>, Vec<ReceivedCopy>)> {
             select(vec![Version::Draft14, Version::Draft18]).prop_flat_map(|version| {
                 vec(copy(version), 1..16).prop_flat_map(move |copies| {
@@ -1095,8 +1036,6 @@ mod tests {
             })
         }
 
-        /// The locations of the objects two of whose copies conflict, in
-        /// whatever order they arrive.
         fn malformed_in_model(copies: &[ReceivedCopy], version: Version) -> BTreeSet<Location> {
             copies
                 .iter()
@@ -1111,8 +1050,6 @@ mod tests {
                 .collect()
         }
 
-        /// Whether each copy, arriving in order, conflicts with a copy of
-        /// its object that arrived before it and was not rejected.
         fn rejected_in_model(copies: &[ReceivedCopy], version: Version) -> Vec<bool> {
             let mut accepted: Vec<&ReceivedCopy> = Vec::new();
             copies

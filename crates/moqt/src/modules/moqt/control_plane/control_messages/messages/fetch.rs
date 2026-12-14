@@ -13,21 +13,6 @@ use crate::modules::{
     },
 };
 
-// https://www.ietf.org/archive/id/draft-ietf-moq-transport-14.html#section-9.16
-//
-// Standalone Fetch {
-//   Track Namespace (tuple),
-//   Track Name Length (i),
-//   Track Name (..),
-//   Start Location (Location),
-//   End Location (Location)
-// }
-//
-// Joining Fetch {
-//   Joining Request ID (i),
-//   Joining Start (i)
-// }
-
 wire_enum! {
     #[derive(Debug, Clone)]
     enum FetchTypeValue: u64 {
@@ -128,21 +113,6 @@ impl FetchParams {
         Ok(payload)
     }
 }
-
-// https://www.ietf.org/archive/id/draft-ietf-moq-transport-14.html#section-9.16
-//
-// FETCH Message {
-//   Type (i) = 0x16,
-//   Length (16),
-//   Request ID (i),
-//   Subscriber Priority (8),
-//   Group Order (8),
-//   Fetch Type (i),
-//   [Standalone (Standalone Fetch)],
-//   [Joining (Joining Fetch)],
-//   Number of Parameters (i),
-//   Parameters (..) ...
-// }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fetch {
@@ -255,39 +225,13 @@ mod tests {
                 trace_context: None,
             };
             let result = fetch.encode().unwrap();
-            let expected = [
-                1,   // Request ID
-                128, // Subscriber Priority
-                1,   // Group Order = Ascending
-                1,   // Fetch Type = Standalone
-                1,   // Track Namespace: number of elements
-                1, b'a', // Track Namespace[0]: length + "a"
-                1, b'b', // Track Name: length + "b"
-                0,    // Start Location: group_id
-                0,    // Start Location: object_id
-                5,    // End Location: group_id
-                0,    // End Location: object_id
-                0,    // Number of Parameters
-            ];
+            let expected = [1, 128, 1, 1, 1, 1, b'a', 1, b'b', 0, 0, 5, 0, 0];
             assert_eq!(result.as_ref(), expected.as_slice());
         }
 
         #[test]
         fn standalone_depacketize() {
-            let bytes = [
-                1,   // Request ID
-                128, // Subscriber Priority
-                1,   // Group Order = Ascending
-                1,   // Fetch Type = Standalone
-                1,   // Track Namespace: number of elements
-                1, b'a', // Track Namespace[0]: length + "a"
-                1, b'b', // Track Name: length + "b"
-                0,    // Start Location: group_id
-                0,    // Start Location: object_id
-                5,    // End Location: group_id
-                0,    // End Location: object_id
-                0,    // Number of Parameters
-            ];
+            let bytes = [1, 128, 1, 1, 1, 1, b'a', 1, b'b', 0, 0, 5, 0, 0];
             let mut cursor = std::io::Cursor::new(&bytes[..]);
             let result = Fetch::decode(&mut cursor).unwrap();
             let expected = Fetch {
@@ -328,29 +272,13 @@ mod tests {
                 trace_context: None,
             };
             let result = fetch.encode().unwrap();
-            let expected = [
-                5, // Request ID
-                0, // Subscriber Priority
-                2, // Group Order = Descending
-                2, // Fetch Type = RelativeJoining
-                3, // Joining Request ID
-                2, // Joining Start
-                0, // Number of Parameters
-            ];
+            let expected = [5, 0, 2, 2, 3, 2, 0];
             assert_eq!(result.as_ref(), expected.as_slice());
         }
 
         #[test]
         fn relative_joining_depacketize() {
-            let bytes = [
-                5, // Request ID
-                0, // Subscriber Priority
-                2, // Group Order = Descending
-                2, // Fetch Type = RelativeJoining
-                3, // Joining Request ID
-                2, // Joining Start
-                0, // Number of Parameters
-            ];
+            let bytes = [5, 0, 2, 2, 3, 2, 0];
             let mut cursor = std::io::Cursor::new(&bytes[..]);
             let result = Fetch::decode(&mut cursor).unwrap();
             let expected = Fetch {
@@ -383,29 +311,13 @@ mod tests {
                 trace_context: None,
             };
             let result = fetch.encode().unwrap();
-            let expected = [
-                7, // Request ID
-                0, // Subscriber Priority
-                1, // Group Order = Ascending
-                3, // Fetch Type = AbsoluteJoining
-                4, // Joining Request ID
-                64, 100, // Joining Start (100 as 2-byte varint)
-                0,   // Number of Parameters
-            ];
+            let expected = [7, 0, 1, 3, 4, 64, 100, 0];
             assert_eq!(result.as_ref(), expected.as_slice());
         }
 
         #[test]
         fn absolute_joining_depacketize() {
-            let bytes = [
-                7, // Request ID
-                0, // Subscriber Priority
-                1, // Group Order = Ascending
-                3, // Fetch Type = AbsoluteJoining
-                4, // Joining Request ID
-                64, 100, // Joining Start (100 as 2-byte varint)
-                0,   // Number of Parameters
-            ];
+            let bytes = [7, 0, 1, 3, 4, 64, 100, 0];
             let mut cursor = std::io::Cursor::new(&bytes[..]);
             let result = Fetch::decode(&mut cursor).unwrap();
             let expected = Fetch {
@@ -454,23 +366,14 @@ mod tests {
 
         #[test]
         fn invalid_fetch_type() {
-            let bytes = [
-                1, // Request ID
-                0, // Subscriber Priority
-                1, // Group Order = Ascending
-                4, // Fetch Type = 0x4 (invalid)
-            ];
+            let bytes = [1, 0, 1, 4];
             let mut cursor = std::io::Cursor::new(&bytes[..]);
             assert!(Fetch::decode(&mut cursor).is_err());
         }
 
         #[test]
         fn invalid_group_order() {
-            let bytes = [
-                1, // Request ID
-                0, // Subscriber Priority
-                3, // Group Order = 0x3 (invalid)
-            ];
+            let bytes = [1, 0, 3];
             let mut cursor = std::io::Cursor::new(&bytes[..]);
             assert!(Fetch::decode(&mut cursor).is_err());
         }

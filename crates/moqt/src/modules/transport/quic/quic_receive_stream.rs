@@ -33,7 +33,6 @@ impl TransportReceiveStream for QUICReceiveStream {
             tracing::debug!(error_code, "STOP_SENDING code out of range");
             return;
         };
-        // Fails only for a stream that already ended.
         let _ = self.recv_stream.stop(error_code);
     }
 }

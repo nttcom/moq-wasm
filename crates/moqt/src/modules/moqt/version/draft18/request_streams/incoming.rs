@@ -1,5 +1,3 @@
-//! The task serving a request stream the peer opened.
-
 use std::sync::{Arc, Weak};
 
 use futures::FutureExt;
@@ -107,15 +105,10 @@ impl IncomingRequestTask {
             return;
         };
         let mut kind = stream.kind;
-        // The kind once every update awaiting its answer is applied: a later
-        // update of a namespace prefix moves on from the prefix an earlier
-        // one asks for.
         let mut updated_kind = kind.clone();
         drop(context);
         let mut go_away_received = false;
-        // A FIN on a FETCH ends only the reading (§3.3.2).
         let mut reading = true;
-        // §5.2: a FETCH requester cancels with STOP_SENDING on this side's half.
         let mut watching_stop = kind == RequestStreamKind::Fetch;
         let mut update_answers = UpdateAnswers::<DueUpdate>::default();
         loop {
@@ -152,8 +145,6 @@ impl IncomingRequestTask {
                         }
                         continue;
                     };
-                    // §10.9.1: a failed update closes the stream, which ends
-                    // the subscription as the peer's withdrawal would.
                     Self::reject(&sender, code, &reason).await;
                     Self::peer_ended(&context, request_id, kind).await;
                     return;
@@ -161,7 +152,6 @@ impl IncomingRequestTask {
                 Next::Stopped(stopped) => {
                     watching_stop = false;
                     if stopped.is_some() {
-                        // Cancelling notifies `reader_stop`, which ends this task.
                         fetch_cancelled(&context, request_id).await;
                     }
                     if !reading {
@@ -217,8 +207,6 @@ impl IncomingRequestTask {
                     }
                 }
                 Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
-                // §3.3.2: a FIN does not cancel a FETCH; its stream ends once
-                // the response is done (§5.2).
                 Ok(None) if kind == RequestStreamKind::Fetch => {
                     tracing::debug!(request_id, "FETCH requester finished its request stream");
                     reading = false;
@@ -244,8 +232,6 @@ impl IncomingRequestTask {
         }
     }
 
-    /// Registers the peer's request and hands it to the application as the
-    /// event draft-14 would raise. `None` when the stream is done.
     async fn accept_request(
         scope: &Scope,
         sender: &Arc<StreamSender>,
@@ -364,8 +350,6 @@ impl IncomingRequestTask {
                     true,
                 )),
             ),
-            // §6.1: SUBSCRIBE_TRACKS excludes the tracks the subscriber
-            // publishes itself.
             Message::SubscribeTracks(subscribe_tracks) => (
                 RequestStreamKind::SubscribeTracks(subscribe_tracks.track_namespace_prefix.clone()),
                 SessionEvent::SubscribeNameSpace(SubscribeNamespaceHandler::with_interest(
@@ -395,7 +379,6 @@ impl IncomingRequestTask {
             match admission {
                 Admission::Admitted => {}
                 Admission::Duplicate => {
-                    // Registered so that the handler's REQUEST_ERROR finds its stream.
                     channel.deliver_request(request_id, stream, || {});
                     refuse_duplicate(event).await;
                     return None;
@@ -409,7 +392,6 @@ impl IncomingRequestTask {
                 }
             }
         }
-        // Registered before the event, so a handler can answer at once.
         channel.deliver_request(request_id, stream.clone(), || emit(scope, event));
         Some((request_id, stream, baseline))
     }
@@ -468,15 +450,11 @@ impl IncomingRequestTask {
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
                 FollowUp::AnswerNamespaceUpdate(answer_receiver, new_prefix)
             }
-            // §10.14: the subscriber cannot update a TRACK_STATUS.
             (RequestStreamKind::TrackStatus, Message::RequestUpdate(_)) => {
                 close_on_violation(scope, "REQUEST_UPDATE on a TRACK_STATUS stream");
                 FollowUp::Done
             }
-            // Only a subscription has a Largest Object.
             (_, Message::RequestUpdate(_)) => FollowUp::AcceptUpdate,
-            // Answers to our REQUEST_UPDATE of the subscription the PUBLISH
-            // started (§10.9); a failed one is followed by PUBLISH_DONE.
             (RequestStreamKind::Publish, Message::RequestOk(_)) => {
                 scope.channel().answer_update(request_id, Ok(()));
                 FollowUp::Continue
@@ -506,9 +484,6 @@ impl IncomingRequestTask {
         }
     }
 
-    /// The peer closed or reset its half: for an open request, that
-    /// withdraws it (§3.3.2), as draft-14's UNSUBSCRIBE / FETCH_CANCEL /
-    /// PUBLISH_NAMESPACE_DONE / UNSUBSCRIBE_NAMESPACE would.
     async fn peer_ended(scope: &Scope, request_id: RequestId, kind: RequestStreamKind) {
         if kind == RequestStreamKind::Fetch {
             fetch_cancelled(scope, request_id).await;
@@ -555,10 +530,6 @@ impl IncomingRequestTask {
     }
 }
 
-/// §5.2: the peer cancelled the FETCH it sent as `request_id`, by
-/// STOP_SENDING on either of its streams or by resetting its half of the
-/// request stream. Its request and response streams are reset and the
-/// application hears `FetchCancel`, unless the FETCH had ended already.
 pub(crate) async fn fetch_cancelled(scope: &Scope, request_id: RequestId) {
     if !scope.channel().reset_cancelled_fetch(request_id).await {
         return;
@@ -573,37 +544,22 @@ pub(crate) async fn fetch_cancelled(scope: &Scope, request_id: RequestId) {
     );
 }
 
-/// What a peer's request stream yields next.
 enum Next {
     Received(Result<Option<Message>, StreamReceiveError>),
-    /// The peer's STOP_SENDING code on this side's half, `None` once it can
-    /// no longer send one.
     Stopped(Option<u64>),
-    /// This side cancelled the request.
     Cancelled,
-    /// The next answer to a REQUEST_UPDATE is due (see `UpdateAnswers`).
     UpdateAnswer(DueUpdate),
 }
 
-/// What reading the next message of a peer's request stream leads to.
 enum FollowUp {
     Continue,
-    /// Answer the REQUEST_UPDATE with REQUEST_OK, in its turn.
     AcceptUpdate,
-    /// Answer the REQUEST_UPDATE once its handler is answered or dropped,
-    /// while the stream goes on being read.
     AnswerUpdate(UpdateAnswerReceiver),
-    /// Move the namespace subscription to the prefix once the handler
-    /// accepts, or end it when the handler refuses, is dropped or does not
-    /// answer in time (§10.9.1), while the stream goes on being read.
     AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, Vec<String>),
     Done,
-    /// The peer ended the request: this side's half ends with FIN.
     Finish,
 }
 
-/// Ends this side's half of the peer's request `request_id` with FIN;
-/// `false` when the request was no longer open.
 async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
     let Some(stream) = scope.channel().take_ended_incoming(request_id) else {
         return false;

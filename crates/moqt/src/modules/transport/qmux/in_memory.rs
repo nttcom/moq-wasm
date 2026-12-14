@@ -1,5 +1,3 @@
-//! A message transport over channels, for testing QMux without a socket.
-
 use std::task::Poll;
 
 use async_trait::async_trait;
@@ -49,7 +47,6 @@ impl MessageSource for InMemorySource {
     }
 }
 
-/// Two connected ends.
 pub(crate) fn link() -> (
     (InMemorySink, InMemorySource),
     (InMemorySink, InMemorySource),
@@ -68,7 +65,6 @@ pub(crate) fn link() -> (
     )
 }
 
-/// An established (client, server) pair.
 pub(crate) async fn connected() -> (QmuxConnection, QmuxConnection) {
     let ((client_sink, client_source), (server_sink, server_source)) = link();
     let client = QmuxConnection::establish(
@@ -89,8 +85,6 @@ pub(crate) async fn connected() -> (QmuxConnection, QmuxConnection) {
     (client.unwrap(), server.unwrap())
 }
 
-/// A client whose peer is the test itself: the returned sink and source are
-/// the server's ends, and the server's transport parameters are already sent.
 pub(crate) async fn client_with_raw_peer(
     peer_parameters: TransportParameters,
 ) -> (QmuxConnection, InMemorySink, InMemorySource) {

@@ -50,7 +50,6 @@ pub fn namespace_tuple(namespace: &str) -> Vec<String> {
         .collect()
 }
 
-/// Milliseconds from `since`, a reading of `executor::now`, to now.
 pub(crate) fn elapsed_ms(since: Duration) -> u64 {
     now().saturating_sub(since).as_millis() as u64
 }
@@ -106,8 +105,6 @@ mod tests {
         ]
     }
 
-    /// The single empty field joins to `""`, which is the tuple of no fields;
-    /// draft-18 §2.4.1 forbids empty fields, so the codec never yields it.
     fn tuple() -> impl Strategy<Value = Vec<String>> {
         prop::collection::vec(field(), 0..6).prop_filter("[\"\"] joins as []", |fields| {
             fields.as_slice() != [String::new()]
