@@ -44,6 +44,12 @@ relay:
     shared:
       enabled: false
       loadBalancerIP: ""
+  diskCache:
+    # RELAY_DISK_CACHE_BYTES. Above 0, each relay gets a disk of this size
+    # plus 1 GiB, deleted with its pod; 0 keeps the cache in memory only.
+    bytes: 0
+    # StorageClass of that disk; empty uses the cluster default.
+    storageClassName: ""
   # Extra environment variables (see services/relay/README.md).
   env: {}
   resources:

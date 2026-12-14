@@ -13,6 +13,8 @@ relay:
     shared:
       enabled: true
       loadBalancerIP: 203.0.113.9
+  diskCache:
+    bytes: 5368709120
 recorder:
   enabled: true
   store: gs://bucket/recordings

@@ -1,5 +1,6 @@
 {{- $selector := dict "root" . "name" "relay" }}
 {{- $innerTls := printf "%s-relay-inner-tls" .Release.Name }}
+{{- $diskCacheBytes := int64 .Values.relay.diskCache.bytes }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -63,6 +64,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.authSecret }}
                   key: relay-token
+            {{- if $diskCacheBytes }}
+            - name: RELAY_DISK_CACHE_DIR
+              value: /var/cache/relay
+            - name: RELAY_DISK_CACHE_BYTES
+              value: {{ $diskCacheBytes | quote }}
+            {{- end }}
             {{- with include "moq-wasm.otelEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -87,6 +94,10 @@ spec:
             - name: inner-tls
               mountPath: /etc/relay/inner-tls
               readOnly: true
+            {{- if $diskCacheBytes }}
+            - name: disk-cache
+              mountPath: /var/cache/relay
+            {{- end }}
           resources:
             {{- toYaml .Values.relay.resources | nindent 12 }}
       volumes:
@@ -106,6 +117,20 @@ spec:
                 path: cert.pem
               - key: tls.key
                 path: key.pem
+        {{- if $diskCacheBytes }}
+        - name: disk-cache
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                {{- with .Values.relay.diskCache.storageClassName }}
+                storageClassName: {{ . }}
+                {{- end }}
+                resources:
+                  requests:
+                    # Headroom for the filesystem over the cache's cap.
+                    storage: {{ add $diskCacheBytes 1073741824 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
