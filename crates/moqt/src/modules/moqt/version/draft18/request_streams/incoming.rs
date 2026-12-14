@@ -50,7 +50,7 @@ use crate::{
             domains::connection::Connection,
             version::{
                 draft18::{
-                    RequestStream, RequestStreamKind, Scope, cancelled,
+                    RequestEnd, RequestStream, RequestStreamKind, Scope, cancelled,
                     message_stream::MessageReceiver,
                     messages::{self, Message},
                     parameters::Parameter,
@@ -561,7 +561,10 @@ enum FollowUp {
 }
 
 async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
-    let Some(stream) = scope.channel().take_ended_incoming(request_id) else {
+    let Some(stream) = scope
+        .channel()
+        .take_incoming(request_id, RequestEnd::PeerWithdrawal)
+    else {
         return false;
     };
     if let Err(error) = stream.sender.close().await {

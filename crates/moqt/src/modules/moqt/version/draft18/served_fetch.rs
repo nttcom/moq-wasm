@@ -1,6 +1,8 @@
 use std::{mem, sync::Arc};
 
-use super::{ControlChannel, RequestStreamKind, Scope, cancel, cancelled, request_streams};
+use super::{
+    ControlChannel, RequestEnd, RequestStreamKind, Scope, cancel, cancelled, request_streams,
+};
 use crate::modules::{
     moqt::{
         control_plane::enums::RequestId, data_plane::stream::stream_sender::StreamSender,
@@ -121,7 +123,7 @@ impl ControlChannel {
     }
 
     pub(super) async fn reset_cancelled_fetch(&self, request_id: RequestId) -> bool {
-        let Some(stream) = self.take_incoming(request_id) else {
+        let Some(stream) = self.take_incoming(request_id, RequestEnd::Closed) else {
             return false;
         };
         let response = stream.fetch.response().cloned();

@@ -107,23 +107,31 @@ impl TrackSubscriptions {
         self.tracks.contains_key(&request_id)
     }
 
-    pub(crate) fn subscribe_ok_received(&mut self, request_id: RequestId) -> bool {
+    /// Returns whether the answer still counts. A crossing PUBLISH can
+    /// replace a pending SUBSCRIBE before either an OK or a refusal arrives.
+    pub(crate) fn subscribe_answered(&mut self, request_id: RequestId, accepted: bool) -> bool {
+        if !accepted {
+            return self.ended(request_id);
+        }
         let Some(key) = self.tracks.get(&request_id) else {
             return false;
         };
-        if let Some(standing) = self
+        let Some(standing) = self
             .holders
             .get_mut(key)
             .and_then(|holders| holders.standings.get_mut(&request_id))
-        {
-            *standing = Standing::Held;
-        }
+        else {
+            return false;
+        };
+        *standing = Standing::Held;
         true
     }
 
-    pub(crate) fn ended(&mut self, request_id: RequestId) {
+    /// Releases the role once its last request ends. Only the first end
+    /// of a live subscription returns true.
+    pub(crate) fn ended(&mut self, request_id: RequestId) -> bool {
         let Some(key) = self.tracks.remove(&request_id) else {
-            return;
+            return false;
         };
         if let Some(holders) = self.holders.get_mut(&key) {
             holders.standings.remove(&request_id);
@@ -131,6 +139,7 @@ impl TrackSubscriptions {
                 self.holders.remove(&key);
             }
         }
+        true
     }
 
     #[cfg(test)]
@@ -197,7 +206,7 @@ mod tests {
         pending.sent(SubscriptionRequest::Subscribe, 2, track("a"));
         let mut answered = TrackSubscriptions::default();
         answered.sent(SubscriptionRequest::Subscribe, 0, track("a"));
-        answered.subscribe_ok_received(0);
+        answered.subscribe_answered(0, true);
         answered.sent(SubscriptionRequest::Subscribe, 2, track("a"));
 
         // Act
@@ -206,7 +215,7 @@ mod tests {
 
         // Assert: draft-18 §5.1
         assert_eq!(while_pending, Admission::Replaces(vec![0, 2]));
-        assert!(!pending.subscribe_ok_received(0));
+        assert!(!pending.subscribe_answered(0, true));
         assert_eq!(once_answered, Admission::Duplicate);
     }
 
@@ -622,6 +631,8 @@ mod tests {
             Sent(SubscriptionRequest, u8),
             Received(SubscriptionRequest, u8),
             SubscribeOk(prop::sample::Index),
+            Refused(prop::sample::Index),
+            /// The end of the request of an earlier step.
             Ended(prop::sample::Index),
         }
 
@@ -711,8 +722,10 @@ mod tests {
                     .is_some()
             }
 
-            fn ended(&mut self, request_id: u64) {
+            fn ended(&mut self, request_id: u64) -> bool {
+                let before = self.0.len();
                 self.0.retain(|live| live.request_id != request_id);
+                self.0.len() != before
             }
         }
 
@@ -728,6 +741,7 @@ mod tests {
                 (request(), 0..TRACKS).prop_map(|(request, track)| Step::Sent(request, track)),
                 (request(), 0..TRACKS).prop_map(|(request, track)| Step::Received(request, track)),
                 any::<prop::sample::Index>().prop_map(Step::SubscribeOk),
+                any::<prop::sample::Index>().prop_map(Step::Refused),
                 any::<prop::sample::Index>().prop_map(Step::Ended),
             ]
         }
@@ -756,14 +770,17 @@ mod tests {
                         Step::SubscribeOk(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
                             prop_assert_eq!(
-                                registry.subscribe_ok_received(earlier),
+                                registry.subscribe_answered(earlier, true),
                                 model.subscribe_ok_received(earlier)
                             );
                         }
+                        Step::Refused(earlier) => {
+                            let earlier = earlier.index(request_id.max(1) as usize) as u64;
+                            prop_assert_eq!(registry.subscribe_answered(earlier, false), model.ended(earlier));
+                        }
                         Step::Ended(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
-                            registry.ended(earlier);
-                            model.ended(earlier);
+                            prop_assert_eq!(registry.ended(earlier), model.ended(earlier));
                         }
                     }
                 }

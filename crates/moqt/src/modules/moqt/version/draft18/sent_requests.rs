@@ -1,6 +1,6 @@
 use std::{mem, sync::Weak};
 
-use super::{ControlChannel, Scope, cancel};
+use super::{ControlChannel, RequestEnd, Scope, cancel};
 use crate::{
     RequestFailure,
     modules::{
@@ -44,7 +44,9 @@ pub(super) fn end_outgoing(connection: &Weak<Connection>, request_id: RequestId,
     let Some(connection) = connection.upgrade() else {
         return;
     };
-    let Some(stream) = ControlChannel::of(&connection).take_outgoing(request_id) else {
+    let Some(stream) =
+        ControlChannel::of(&connection).take_outgoing(request_id, RequestEnd::Closed)
+    else {
         return;
     };
     executor::try_spawn("end draft-18 request", async move {
