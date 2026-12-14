@@ -19,7 +19,7 @@ impl FetchCancelHandler {
     ) -> Self {
         Self {
             session_context,
-            request_id: connection.logical_request_id(fetch_cancel.request_id),
+            request_id: connection.logical_request_id(fetch_cancel.request_id).get(),
         }
     }
 

@@ -24,7 +24,7 @@ use crate::{
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
-                connection::{Connection, SinkReceiver, generation_of, logical_id, wire_part},
+                connection::{Connection, LogicalId, SinkReceiver},
                 namespace_tuple,
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
@@ -45,12 +45,12 @@ pub(crate) struct SessionContext {
     pub(crate) id: u64,
     connections: std::sync::Mutex<Connections>,
     pub(crate) event_sender: SessionEventSender,
-    pub(crate) receiver_map: tokio::sync::Mutex<HashMap<u64, DataChannel>>,
-    pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<u64, FetchChannel>>,
+    pub(crate) receiver_map: tokio::sync::Mutex<HashMap<LogicalId, DataChannel>>,
+    pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
     ledgers: std::sync::Mutex<HashMap<(String, String), Weak<ObjectLedger>>>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
-    published_namespaces: std::sync::Mutex<BTreeMap<u64, String>>,
-    publish_subscriptions: std::sync::Mutex<HashMap<u64, PublishSubscription>>,
+    published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, String>>,
+    publish_subscriptions: std::sync::Mutex<HashMap<LogicalId, PublishSubscription>>,
     served_changed: watch::Sender<()>,
     moves: watch::Sender<bool>,
 }
@@ -105,9 +105,9 @@ impl Connections {
 
 #[derive(Default)]
 pub(crate) struct CarriedRequests {
-    pub(crate) namespaces: BTreeMap<u64, (String, NamespaceInterest)>,
-    published_namespaces: BTreeMap<u64, String>,
-    pub(crate) subscriptions: HashMap<u64, CarriedSubscription>,
+    pub(crate) namespaces: BTreeMap<LogicalId, (String, NamespaceInterest)>,
+    published_namespaces: BTreeMap<LogicalId, String>,
+    pub(crate) subscriptions: HashMap<LogicalId, CarriedSubscription>,
 }
 
 pub(crate) struct CarriedGuard<'a>(
@@ -115,7 +115,7 @@ pub(crate) struct CarriedGuard<'a>(
 );
 
 impl CarriedRequests {
-    pub(crate) fn published_namespaces(&self) -> &BTreeMap<u64, String> {
+    pub(crate) fn published_namespaces(&self) -> &BTreeMap<LogicalId, String> {
         &self.published_namespaces
     }
 }
@@ -128,7 +128,7 @@ impl CarriedGuard<'_> {
 
 pub(crate) struct PublishedNamespaceRecord {
     session: Arc<SessionContext>,
-    request_id: u64,
+    request_id: LogicalId,
     settled: bool,
 }
 
@@ -136,7 +136,7 @@ impl PublishedNamespaceRecord {
     pub(crate) fn insert(
         session: &Arc<SessionContext>,
         carried: Option<&CarriedGuard>,
-        request_id: u64,
+        request_id: LogicalId,
         namespace: String,
     ) -> Self {
         lock_ignoring_poison(&session.published_namespaces).insert(request_id, namespace.clone());
@@ -159,7 +159,7 @@ impl PublishedNamespaceRecord {
         lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
         let request_id = self.request_id;
         self.session
-            .forget_carried_namespaces(generation_of(request_id), |id, _| *id == request_id)
+            .forget_carried_namespaces(None, |id, _| *id == request_id)
             .await;
     }
 }
@@ -174,7 +174,7 @@ impl Drop for PublishedNamespaceRecord {
         let request_id = self.request_id;
         executor::try_spawn("forget a dropped PUBLISH_NAMESPACE", async move {
             session
-                .forget_carried_namespaces(generation_of(request_id), |id, _| *id == request_id)
+                .forget_carried_namespaces(None, |id, _| *id == request_id)
                 .await;
         });
     }
@@ -290,29 +290,35 @@ impl SessionContext {
         let session = self.clone();
         executor::try_spawn("forget a cancelled PUBLISH_NAMESPACE", async move {
             session
-                .forget_carried_namespaces(from, |_, carried| *carried == namespace)
+                .forget_carried_namespaces(Some(from), |_, carried| *carried == namespace)
                 .await;
         });
     }
 
     async fn forget_carried_namespaces(
         &self,
-        from: u64,
-        mut forgotten: impl FnMut(&u64, &String) -> bool,
+        from: Option<u64>,
+        mut forgotten: impl FnMut(&LogicalId, &String) -> bool,
     ) {
         let Some(carried) = self.read_carried().await else {
             return;
         };
-        let removed: Vec<(u64, String)> = carried.update(|carried| {
+        let removed: Vec<(LogicalId, String)> = carried.update(|carried| {
             carried
                 .published_namespaces
                 .extract_if(.., |request_id, namespace| forgotten(request_id, namespace))
                 .collect()
         });
         for (request_id, namespace) in removed {
+            // `None` once the connection it was sent on is gone: every live
+            // connection is newer.
+            let sent_on = self
+                .connection_of(request_id)
+                .map(|(connection, _)| connection.generation);
+            let from = from.or(sent_on);
             for connection in self.live_connections() {
-                if connection.generation < generation_of(request_id)
-                    || connection.generation == from
+                if sent_on.is_some_and(|sent_on| connection.generation < sent_on)
+                    || Some(connection.generation) == from
                 {
                     continue;
                 }
@@ -337,22 +343,27 @@ impl SessionContext {
         Some(CarriedGuard(self.carried.as_ref()?.read().await))
     }
 
-    pub(crate) fn connection_of(&self, logical_id: u64) -> Option<(Arc<Connection>, u64)> {
-        self.live_connections()
-            .into_iter()
-            .find(|connection| connection.generation == generation_of(logical_id))
-            .map(|connection| (connection, wire_part(logical_id)))
+    /// The live connection the request `logical_id` was first sent or
+    /// received on, with its wire id there.
+    pub(crate) fn connection_of(
+        &self,
+        logical_id: LogicalId,
+    ) -> Option<(Arc<Connection>, RequestId)> {
+        self.live_connections().into_iter().find_map(|connection| {
+            let wire_id = connection.issued_request_id(logical_id)?;
+            Some((connection, wire_id))
+        })
     }
 
     fn publish_subscriptions(
         &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<u64, PublishSubscription>> {
+    ) -> std::sync::MutexGuard<'_, HashMap<LogicalId, PublishSubscription>> {
         self.publish_subscriptions
             .lock()
             .expect("publish_subscriptions poisoned")
     }
 
-    pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<u64> {
+    pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<LogicalId> {
         let mut ended = Vec::new();
         self.publish_subscriptions()
             .retain(|request_id, publish_subscription| {
@@ -368,7 +379,7 @@ impl SessionContext {
 
     pub(crate) fn add_publish_subscription(
         &self,
-        request_id: u64,
+        request_id: LogicalId,
         publish_subscription: PublishSubscription,
     ) {
         self.publish_subscriptions()
@@ -377,7 +388,7 @@ impl SessionContext {
 
     pub(crate) fn remove_publish_subscription(
         &self,
-        request_id: u64,
+        request_id: LogicalId,
     ) -> Option<PublishSubscription> {
         let mut publish_subscriptions = self.publish_subscriptions();
         let publish_subscription = publish_subscriptions.remove(&request_id)?;
@@ -391,7 +402,7 @@ impl SessionContext {
 
     pub(crate) fn publish_subscription_targets(
         &self,
-        request_id: u64,
+        request_id: LogicalId,
     ) -> Vec<(Arc<Connection>, u64)> {
         self.publish_subscriptions()
             .get(&request_id)
@@ -405,13 +416,13 @@ impl SessionContext {
             .unwrap_or_default()
     }
 
-    pub(crate) fn has_publish_subscription(&self, request_id: u64) -> bool {
+    pub(crate) fn has_publish_subscription(&self, request_id: LogicalId) -> bool {
         self.publish_subscriptions().contains_key(&request_id)
     }
 
     pub(crate) fn publish_subscription_requests(
         &self,
-    ) -> Vec<(u64, String, String, PublishOption)> {
+    ) -> Vec<(LogicalId, String, String, PublishOption)> {
         self.publish_subscriptions()
             .iter()
             .map(|(request_id, publish_subscription)| {
@@ -427,7 +438,7 @@ impl SessionContext {
 
     pub(crate) fn add_publish_subscription_target(
         &self,
-        request_id: u64,
+        request_id: LogicalId,
         target: PublishSubscriptionTarget,
     ) {
         if let Some(publish_subscription) = self.publish_subscriptions().get_mut(&request_id) {
@@ -437,7 +448,7 @@ impl SessionContext {
 
     pub(crate) fn leave_publish_subscription(
         &self,
-        request_id: u64,
+        request_id: LogicalId,
         connection: &Connection,
     ) -> bool {
         let mut publish_subscriptions = self.publish_subscriptions();
@@ -573,9 +584,25 @@ impl SessionContext {
         connection: &Connection,
         request_id: RequestId,
         track_alias: u64,
-    ) -> Result<u64, TerminationErrorCode> {
+    ) -> Result<LogicalId, TerminationErrorCode> {
+        let logical_alias = connection.peer_track_alias(track_alias);
+        self.install_data_receiver(connection, request_id, track_alias, logical_alias)
+            .await?;
+        Ok(logical_alias)
+    }
+
+    /// `register_data_receiver` for a track whose logical alias `ConnectionIds::peer_track_alias`
+    /// already gave. `receiver_map` is updated while the object-sinks lock is
+    /// held, so the drain, the sink switch and the receiver registration are
+    /// atomic.
+    pub(crate) async fn install_data_receiver(
+        &self,
+        connection: &Connection,
+        request_id: RequestId,
+        track_alias: u64,
+        logical_alias: LogicalId,
+    ) -> Result<(), TerminationErrorCode> {
         let (sender, receiver) = incoming_object_channel();
-        let logical_alias = logical_id(connection.generation, track_alias);
         let _sinks = connection
             .install_receiver(
                 track_alias,
@@ -600,7 +627,7 @@ impl SessionContext {
                 version: connection.control.version(),
             },
         );
-        Ok(logical_alias)
+        Ok(())
     }
 
     pub(crate) async fn forget_ended_subscription(
@@ -662,7 +689,7 @@ impl SessionContext {
             .lock()
             .expect("fetch_receiver_map poisoned")
             .insert(
-                logical_id(connection.generation, request_id),
+                connection.logical_request_id(request_id),
                 FetchChannel {
                     receiver,
                     track_namespace,
@@ -686,7 +713,7 @@ impl SessionContext {
         self.fetch_receiver_map
             .lock()
             .expect("fetch_receiver_map poisoned")
-            .remove(&logical_id(connection.generation, request_id));
+            .remove(&connection.logical_request_id(request_id));
     }
 
     pub(crate) async fn unacknowledged_streams_acknowledged(&self) {
@@ -731,7 +758,7 @@ impl fmt::Debug for SessionContext {
 #[cfg(test)]
 mod tests {
     use crate::SessionEvent;
-    use crate::modules::moqt::domains::connection::IncomingObjectNotification;
+    use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
         test_support::{
@@ -843,7 +870,13 @@ mod tests {
             let notification = notify_datagram(&context, TRACK_ALIAS).await;
 
             // Assert
-            assert!(!context.receiver_map.lock().await.contains_key(&TRACK_ALIAS));
+            assert!(
+                !context
+                    .receiver_map
+                    .lock()
+                    .await
+                    .contains_key(&LogicalId::new(TRACK_ALIAS))
+            );
             assert!(
                 matches!(notification, IncomingObjectNotification::Discarded),
                 "{notification:?}"

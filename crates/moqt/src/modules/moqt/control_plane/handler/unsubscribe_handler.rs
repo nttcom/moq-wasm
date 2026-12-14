@@ -20,7 +20,9 @@ impl UnsubscribeHandler {
     ) -> Self {
         Self::ended(
             session_context,
-            connection.logical_request_id(unsubscribe_message.request_id),
+            connection
+                .logical_request_id(unsubscribe_message.request_id)
+                .get(),
         )
     }
 

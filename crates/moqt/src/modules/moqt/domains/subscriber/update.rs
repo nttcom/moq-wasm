@@ -5,7 +5,7 @@ use crate::{
             control_messages::messages::subscribe_update::SubscribeUpdate,
             options::SubscribeUpdateOption,
         },
-        domains::connection::Connection,
+        domains::connection::{Connection, LogicalId},
         version::UpdateAnswer,
     },
     object::Location,
@@ -25,7 +25,9 @@ impl Subscriber {
         let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
-                let Some(carried) = carried.subscriptions.get_mut(&subscription.request_id())
+                let Some(carried) = carried
+                    .subscriptions
+                    .get_mut(&LogicalId::new(subscription.request_id()))
                 else {
                     return;
                 };
@@ -41,9 +43,9 @@ impl Subscriber {
         }
         let mut answers = Vec::new();
         for (connection, subscription_request_id) in
-            self.on_open_subscription_connections(subscription.request_id())
+            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
         {
-            let reservation = connection.control.reserve_request_id().await?;
+            let reservation = connection.reserve_request_id().await?;
             let subscribe_update = SubscribeUpdate {
                 request_id: reservation.request_id(),
                 subscription_request_id,
@@ -88,9 +90,9 @@ impl Subscriber {
         let new_group_request = largest_group.map_or(0, |group_id| group_id + 1);
         let mut sent = false;
         for (connection, subscription_request_id) in
-            self.on_open_subscription_connections(subscription.request_id())
+            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
         {
-            let reservation = connection.control.reserve_request_id().await?;
+            let reservation = connection.reserve_request_id().await?;
             sent |= connection
                 .control
                 .send_new_group_request(reservation, subscription_request_id, new_group_request)
@@ -184,7 +186,7 @@ impl Subscriber {
         let start = option.start_location;
         self.write_update(subscription, option, |connection| {
             connection
-                .carried_start(subscription.request_id())
+                .carried_start(LogicalId::new(subscription.request_id()))
                 .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
         })
         .await

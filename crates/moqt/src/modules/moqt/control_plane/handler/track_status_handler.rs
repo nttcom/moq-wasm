@@ -51,7 +51,8 @@ impl TrackStatusHandler {
         Self {
             request_id: guard
                 .connection()
-                .logical_request_id(track_status.request_id),
+                .register_request(track_status.request_id)
+                .get(),
             track_namespace: join_namespace(&track_status.track_namespace),
             track_namespace_tuple: track_status.track_namespace,
             track_name: track_status.track_name,

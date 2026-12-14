@@ -19,7 +19,9 @@ use crate::{
             },
             data_plane::stream::open_subgroups::OpenSubgroups,
             domains::{
-                connection::{Connection, CutoverStart, SinkCutover, SinkReceiver},
+                connection::{
+                    Connection, CutoverStart, Lineage, LogicalId, SinkCutover, SinkReceiver,
+                },
                 group_cutover::GroupCutover,
                 publisher::{send_publish, send_publish_namespace},
                 session_context::{CarriedSubscription, PublishSubscriptionTarget, SessionContext},
@@ -110,13 +112,13 @@ struct Live {
 struct Previous {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<u64>,
+    staying: Vec<LogicalId>,
 }
 
 struct Migrated {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<u64>,
+    staying: Vec<LogicalId>,
 }
 
 struct Move {
@@ -179,7 +181,7 @@ impl Router {
                     }
                     Some(SessionEvent::PublishDone(handler)) => {
                         let request_id = current.connection.logical_request_id(handler.request_id());
-                        self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id)));
+                        self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                     }
                     Some(SessionEvent::Unsubscribe(handler)) => {
                         self.unsubscribed(&current.connection, handler);
@@ -206,7 +208,7 @@ impl Router {
                         };
                         let request_id = moved_from.live.connection.logical_request_id(handler.request_id());
                         if current.connection.wire_request_id(request_id).is_none() {
-                            self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id)));
+                            self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                         }
                     }
                     PreviousSignal::Event(Some(SessionEvent::Unsubscribe(handler))) => {
@@ -263,7 +265,7 @@ impl Router {
                 self.session.clone(),
                 self.reconnect.clone(),
                 self.url.clone(),
-                current.connection.generation + 1,
+                current.connection.successor(),
                 self.session_span.clone(),
                 deadline_receiver,
             )),
@@ -296,7 +298,7 @@ impl Router {
     }
 
     fn unsubscribed(&self, connection: &Arc<Connection>, handler: UnsubscribeHandler) {
-        let request_id = handler.subscribe_id();
+        let request_id = LogicalId::new(handler.subscribe_id());
         connection.stop_serving(request_id);
         if self
             .session
@@ -321,11 +323,11 @@ impl Router {
                 .end_subscription(connection, wire_request_id)
                 .await;
             tracing::info!(
-                request_id,
+                request_id = request_id.get(),
                 "subscription the new connection did not accept ended with the previous one"
             );
             self.forward(SessionEvent::PublishDone(PublishDoneHandler::new(
-                request_id,
+                request_id.get(),
                 PublishDoneCode::GoingAway,
                 0,
                 String::new(),
@@ -340,7 +342,7 @@ impl Router {
         {
             self.forward(SessionEvent::Unsubscribe(UnsubscribeHandler::ended(
                 self.session.clone(),
-                request_id,
+                request_id.get(),
             )));
         }
     }
@@ -390,7 +392,7 @@ async fn reconnect(
     session: Arc<SessionContext>,
     reconnect: Arc<dyn ClientEndpoint>,
     url: String,
-    generation: u64,
+    lineage: Lineage,
     session_span: Span,
     mut deadline: watch::Receiver<Option<Duration>>,
 ) -> anyhow::Result<Migrated> {
@@ -400,7 +402,7 @@ async fn reconnect(
         let (event_sender, events) = session_events::channel();
         let connecting = reconnect
             .clone()
-            .connect(url.clone(), generation, event_sender);
+            .connect(url.clone(), lineage.clone(), event_sender);
         let attempt = migrate(
             session.clone(),
             connecting,
@@ -533,7 +535,7 @@ async fn migrate(
             ),
         }
     }
-    let subscriptions: Vec<(u64, &CarriedSubscription)> = carried
+    let subscriptions: Vec<(LogicalId, &CarriedSubscription)> = carried
         .subscriptions
         .iter()
         .map(|(request_id, subscription)| (*request_id, subscription))
@@ -637,10 +639,10 @@ enum Carried {
 async fn carry_subscription(
     moved_from: &Connection,
     connection: &Arc<Connection>,
-    request_id: u64,
+    request_id: LogicalId,
     subscription: &CarriedSubscription,
     deadline: Duration,
-) -> (u64, Carried) {
+) -> (LogicalId, Carried) {
     let Some(previous_request_id) = moved_from.wire_request_id(request_id) else {
         return (request_id, Carried::Gone);
     };
@@ -1512,7 +1514,7 @@ mod tests {
                 .update(|carried| {
                     carried
                         .subscriptions
-                        .contains_key(&subscription.request_id())
+                        .contains_key(&LogicalId::new(subscription.request_id()))
                 });
 
             // Assert
@@ -1798,7 +1800,7 @@ mod tests {
             let mut reader_b = subscribed_track_reader(&server_b, &subscribed_b.unwrap()).await;
             let on_b = next_payload(&mut reader_b).await;
 
-            // Assert: both connections number their SUBSCRIBE_OK aliases from 0
+            // Assert: aliases this side assigns continue across connections, so the new server's differs
             assert_ne!(alias_a, alias_b);
             assert_eq!(served_b.track_alias(), alias_b);
             assert_eq!(on_b, payload(1, b"b1-0"));
@@ -1955,7 +1957,7 @@ mod tests {
             assert!(
                 !client
                     .context()
-                    .has_publish_subscription(published.request_id())
+                    .has_publish_subscription(LogicalId::new(published.request_id()))
             );
         }
     }

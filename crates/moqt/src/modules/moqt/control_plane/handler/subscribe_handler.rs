@@ -19,7 +19,7 @@ use crate::{
             handler::response_guard::ResponseGuard,
         },
         domains::{
-            connection::{Connection, logical_id, wire_part},
+            connection::{Connection, LogicalId},
             session_context::SessionContext,
         },
     },
@@ -57,7 +57,7 @@ pub struct SubscribeHandler {
 struct ServedSubscribe {
     session_context: Arc<SessionContext>,
     connection: Arc<Connection>,
-    request_id: u64,
+    request_id: LogicalId,
     accepted: AtomicBool,
 }
 
@@ -105,7 +105,7 @@ impl SubscribeHandler {
         );
         let request_id = guard
             .connection()
-            .logical_request_id(subscribe_message.request_id);
+            .register_request(subscribe_message.request_id);
         let served = session_context.follows_go_away().then(|| {
             guard.connection().serve(request_id);
             Arc::new(ServedSubscribe {
@@ -119,7 +119,7 @@ impl SubscribeHandler {
             served,
             session_context,
             guard,
-            request_id,
+            request_id: request_id.get(),
             track_namespace: join_namespace(&subscribe_message.track_namespace),
             track_namespace_tuple: subscribe_message.track_namespace,
             track_name: subscribe_message.track_name,
@@ -176,7 +176,7 @@ impl SubscribeHandler {
             .await?;
         let subscribe_ok = SubscribeOk {
             request_id: self.guard.request_id(),
-            track_alias: wire_part(track_alias),
+            track_alias,
             expires,
             group_order: delivered_group_order(self.group_order, &self.track_properties),
             content_exists,
@@ -202,8 +202,7 @@ impl SubscribeHandler {
     /// The track alias to pass to `ok_with_track_alias` and `into_subscription`.
     /// No track served on another connection of the session has it.
     pub fn allocate_track_alias(&self) -> u64 {
-        let connection = self.guard.connection();
-        logical_id(connection.generation, connection.allocate_track_alias())
+        self.guard.connection().allocate_track_alias()
     }
 
     pub async fn error(

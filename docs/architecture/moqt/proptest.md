@@ -23,6 +23,7 @@ Add `proptest` (`default-features = false`, feature: `std`) as a dev-dependency 
 - During session migration, `GroupCutover` delivers each group from at most one subscription (all objects or none) and starts from the current subscription only at group start while the previous subscription may still deliver it; once fixed (and signalled exactly then), the cutover lies above every group it counts as taken from the previous subscription and at or below every group taken from the current one.
 - `UpdateWaiters` hands every REQUEST_UPDATE answer to the caller of the update it answers when updates are written or withdrawn one at a time.
 - `ObjectLedger` rejects an object copy if and only if it conflicts with an accepted copy, making malformation detection independent of arrival order.
+- Across 300 connections of one session (past the 256 an 8-bit generation held), every request registered under a (connection, wire ID) gets its own logical ID, which maps back to that wire ID on that connection only, and every peer-assigned track alias gets its own logical alias, for wire IDs at block, 2^56, 2^62 and 64-bit edges.
 
 Shared strategies live in `modules/test_support/control_message_strategies.rs` and `modules/test_support/object_strategies.rs`. They bias toward encoding boundaries (varint width edges, object/group gaps of `0..=3` where deltas are omitted or shortened) that uniform random generation rarely hits.
 

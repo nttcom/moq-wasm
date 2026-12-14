@@ -44,7 +44,8 @@ impl PublishNamespaceHandler {
         Self {
             request_id: guard
                 .connection()
-                .logical_request_id(publish_namespace.request_id),
+                .register_request(publish_namespace.request_id)
+                .get(),
             guard,
             trace_context: publish_namespace.trace_context,
             track_namespace: join_namespace(&publish_namespace.track_namespace),

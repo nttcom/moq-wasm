@@ -16,7 +16,9 @@ use crate::{
         },
         data_plane::data_receiver::DataReceiver,
         domains::{
-            connection::Connection, namespace_tuple, request_failure::record_outcome,
+            connection::{Connection, LogicalId},
+            namespace_tuple,
+            request_failure::record_outcome,
             session_context::SessionContext,
         },
         version::OutgoingRequest,
@@ -76,7 +78,7 @@ impl Subscriber {
     ) -> Result<TrackStatusOk, RequestFailure> {
         let connection = self.session.connection();
         let vec_namespace = namespace_tuple(&track_namespace);
-        let reservation = connection.control.reserve_request_id().await?;
+        let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
         let track_status = Subscribe {
             request_id,
@@ -135,7 +137,7 @@ impl Subscriber {
         )
     }
 
-    fn on_live_connections(&self, logical_id: u64) -> Vec<(Arc<Connection>, u64)> {
+    fn on_live_connections(&self, logical_id: LogicalId) -> Vec<(Arc<Connection>, u64)> {
         self.session
             .live_connections()
             .into_iter()
@@ -146,13 +148,16 @@ impl Subscriber {
             .collect()
     }
 
-    fn on_open_subscription_connections(&self, logical_id: u64) -> Vec<(Arc<Connection>, u64)> {
+    fn on_open_subscription_connections(
+        &self,
+        logical_id: LogicalId,
+    ) -> Vec<(Arc<Connection>, u64)> {
         let mut connections = self.on_live_connections(logical_id);
         connections.retain(|(connection, wire_id)| !connection.subscription_ended(*wire_id));
         connections
     }
 
-    fn on_live_connection(&self, logical_id: u64) -> Option<(Arc<Connection>, u64)> {
+    fn on_live_connection(&self, logical_id: LogicalId) -> Option<(Arc<Connection>, u64)> {
         self.on_live_connections(logical_id).into_iter().next()
     }
 
@@ -174,7 +179,7 @@ impl Subscriber {
             .receiver_map
             .lock()
             .await
-            .remove(&track_alias)
+            .remove(&LogicalId::new(track_alias))
             .ok_or_else(|| anyhow::anyhow!("No receiver for track_alias: {}", track_alias))?;
         Ok(DataReceiver::new(
             track_alias,
@@ -207,7 +212,7 @@ mod tests {
             FetchHandler, FetchOption, FetchParams,
         },
         modules::{
-            moqt::domains::connection::IncomingObjectNotification,
+            moqt::domains::connection::{IncomingObjectNotification, LogicalId},
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, capture_telemetry,
                 connected_sessions, data_receiver, first_subgroup_stream, location, next_event,
@@ -290,7 +295,7 @@ mod tests {
                 .fetch_receiver_map
                 .lock()
                 .unwrap()
-                .contains_key(&request_id)
+                .contains_key(&LogicalId::new(request_id))
     }
 
     async fn serve_fetch(

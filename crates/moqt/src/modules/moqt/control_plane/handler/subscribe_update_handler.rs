@@ -87,9 +87,12 @@ impl SubscribeUpdateHandler {
             session_context,
             answer_slot: None,
             version: connection.control.version(),
-            request_id: connection.logical_request_id(subscribe_update.request_id),
+            request_id: connection
+                .register_request(subscribe_update.request_id)
+                .get(),
             subscription_request_id: connection
-                .logical_request_id(subscribe_update.subscription_request_id),
+                .logical_request_id(subscribe_update.subscription_request_id)
+                .get(),
             filter,
             subscriber_priority: subscribe_update.subscriber_priority,
             forward: subscribe_update.forward,

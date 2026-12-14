@@ -5,7 +5,7 @@ use tracing::{Instrument, Span};
 
 use crate::TerminationErrorCode;
 use crate::modules::executor::{self, BoxFuture, MaybeSend, MaybeSync};
-use crate::modules::moqt::domains::connection::Connection;
+use crate::modules::moqt::domains::connection::{Connection, Lineage};
 use crate::modules::moqt::domains::endpoint::AuthorizationTokenSource;
 use crate::modules::moqt::domains::session::{Follow, Session};
 use crate::modules::moqt::domains::session_context::SessionContext;
@@ -85,7 +85,7 @@ pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
     fn connect(
         self: Arc<Self>,
         url: String,
-        generation: u64,
+        lineage: Lineage,
         event_sender: SessionEventSender,
     ) -> BoxFuture<anyhow::Result<(Connection, ControlReceiver)>>;
 
@@ -109,7 +109,7 @@ impl<T: TransportProtocol> ClientEndpoint for SessionCreator<T> {
     fn connect(
         self: Arc<Self>,
         url: String,
-        generation: u64,
+        lineage: Lineage,
         event_sender: SessionEventSender,
     ) -> BoxFuture<anyhow::Result<(Connection, ControlReceiver)>> {
         Box::pin(async move {
@@ -117,13 +117,7 @@ impl<T: TransportProtocol> ClientEndpoint for SessionCreator<T> {
             let connect_span = connect_span(&url);
             let transport_conn = self.open_transport_for(&target, &connect_span).await?;
             let (connection, control_receiver) = self
-                .set_up_in(
-                    connect_span,
-                    transport_conn,
-                    &target,
-                    generation,
-                    event_sender,
-                )
+                .set_up_in(connect_span, transport_conn, &target, lineage, event_sender)
                 .await?;
             Ok((connection, control_receiver))
         })
@@ -177,7 +171,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
                     connect_span,
                     transport_conn,
                     &target,
-                    0,
+                    Lineage::first(creator.follow_go_away),
                     connection_event_sender,
                 )
                 .await?;
@@ -227,11 +221,11 @@ impl<T: TransportProtocol> SessionCreator<T> {
         connect_span: Span,
         transport_conn: BoxedConnection,
         target: &ConnectTarget,
-        generation: u64,
+        lineage: Lineage,
         event_sender: SessionEventSender,
     ) -> anyhow::Result<(Connection, ControlReceiver)> {
         let set_up = self
-            .set_up(transport_conn, target, generation, event_sender)
+            .set_up(transport_conn, target, lineage, event_sender)
             .instrument(connect_span.clone())
             .await;
         let outcome = match &set_up {
@@ -334,7 +328,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
         &self,
         transport_conn: BoxedConnection,
         target: &ConnectTarget,
-        generation: u64,
+        lineage: Lineage,
         event_sender: SessionEventSender,
     ) -> anyhow::Result<(Connection, ControlReceiver)> {
         let token = match &self.authorization_token {
@@ -362,7 +356,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
             }
         };
         Ok((
-            Connection::new(transport_conn, control, false, generation, event_sender),
+            Connection::new(transport_conn, control, false, lineage, event_sender),
             control_receiver,
         ))
     }

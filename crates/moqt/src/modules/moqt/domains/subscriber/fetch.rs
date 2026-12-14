@@ -14,7 +14,7 @@ use crate::{
         },
         data_plane::stream::fetch_data_receiver::FetchDataReceiver,
         domains::{
-            connection::{Connection, generation_of, logical_id},
+            connection::{Connection, LogicalId},
             elapsed_ms,
             fetch_handle::{FetchHandle, FetchRemainder},
             namespace_tuple,
@@ -79,7 +79,9 @@ impl Subscriber {
         fields(request_id = %fetch.request_id)
     )]
     pub async fn fetch_cancel(&self, fetch: &FetchHandle) -> anyhow::Result<()> {
-        let Some((connection, request_id)) = self.on_live_connection(fetch.request_id) else {
+        let Some((connection, request_id)) =
+            self.on_live_connection(LogicalId::new(fetch.request_id))
+        else {
             return Ok(());
         };
         self.session.remove_pending_fetch(&connection, request_id);
@@ -110,12 +112,13 @@ impl Subscriber {
         joining_start: u64,
         option: FetchOption,
     ) -> Result<FetchHandle, RequestFailure> {
+        let logical_id = LogicalId::new(subscription.request_id());
         let (connection, joining_request_id) = self
-            .on_live_connection(subscription.request_id())
+            .on_live_connection(logical_id)
             .unwrap_or_else(|| (self.session.connection(), subscription.request_id()));
         let remainder = joining_remainder(subscription, joining_start, &option);
         let joinable = matches!(subscription, Subscription::SubscriberInitiated(_))
-            && connection.generation == generation_of(subscription.request_id());
+            && connection.issued_request_id(logical_id).is_some();
         let fetch_params = if joinable {
             FetchParams::RelativeJoining {
                 joining_request_id,
@@ -173,7 +176,7 @@ impl Subscriber {
         option: &FetchOption,
         (track_namespace, track_name): (String, String),
     ) -> Result<SentFetch, RequestFailure> {
-        let reservation = connection.control.reserve_request_id().await?;
+        let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
         let pending_fetch = self.session.register_pending_fetch(
             &connection,
@@ -234,7 +237,7 @@ impl Subscriber {
                 );
                 pending_fetch.keep();
                 let mut handle = FetchHandle::new(FetchOk {
-                    request_id: logical_id(connection.generation, fetch_ok.request_id),
+                    request_id: connection.logical_request_id(fetch_ok.request_id).get(),
                     ..fetch_ok
                 });
                 handle.remainder = remainder.filter(|_| {
@@ -280,7 +283,7 @@ impl Subscriber {
             .fetch_receiver_map
             .lock()
             .expect("fetch_receiver_map poisoned")
-            .remove(&request_id)
+            .remove(&LogicalId::new(request_id))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "fetch stream receiver already consumed for request_id: {}",
@@ -298,12 +301,7 @@ impl Subscriber {
                 .object_ledger(&channel.track_namespace, &channel.track_name),
         );
         if let Some(remainder) = fetch_handle.remainder.clone() {
-            receiver.carry_with(
-                self.session.clone(),
-                remainder,
-                fetch_handle.end_location,
-                fetch_handle.request_id,
-            );
+            receiver.carry_with(self.session.clone(), remainder, fetch_handle.end_location);
         }
         Ok(receiver)
     }

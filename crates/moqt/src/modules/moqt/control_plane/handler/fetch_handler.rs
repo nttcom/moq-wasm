@@ -69,7 +69,7 @@ impl FetchHandler {
     ) -> Self {
         let group_order = fetch.group_order;
         let guard = ResponseGuard::new(connection, RequestSummary::of_fetch(&fetch));
-        let request_id = guard.connection().logical_request_id(fetch.request_id);
+        let request_id = guard.connection().register_request(fetch.request_id).get();
         Self {
             session_context,
             request_id,
@@ -155,7 +155,7 @@ impl FetchHandler {
     }
 
     pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {
-        self.guard.connection().logical_request_id(wire_id)
+        self.guard.connection().logical_request_id(wire_id).get()
     }
 
     /// The SUBSCRIBE a Joining Fetch joins, by the request id

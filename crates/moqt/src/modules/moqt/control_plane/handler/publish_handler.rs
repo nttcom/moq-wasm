@@ -14,7 +14,7 @@ use crate::{
             handler::response_guard::ResponseGuard,
         },
         domains::{
-            connection::{Connection, logical_id},
+            connection::{Connection, LogicalId},
             session_context::SessionContext,
         },
     },
@@ -65,8 +65,12 @@ impl PublishHandler {
         );
         let request_id = guard
             .connection()
-            .logical_request_id(publish_message.request_id);
-        let track_alias = logical_id(guard.connection().generation, publish_message.track_alias);
+            .register_request(publish_message.request_id)
+            .get();
+        let track_alias = guard
+            .connection()
+            .peer_track_alias(publish_message.track_alias)
+            .get();
         Self {
             session_context,
             guard,
@@ -143,10 +147,11 @@ impl PublishHandler {
     pub async fn accept_data_receiver(&self) {
         if let Err(code) = self
             .session_context
-            .register_data_receiver(
+            .install_data_receiver(
                 self.guard.connection(),
                 self.guard.request_id(),
                 self.wire_track_alias,
+                LogicalId::new(self.track_alias),
             )
             .await
         {

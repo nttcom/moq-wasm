@@ -24,6 +24,7 @@ pub(crate) async fn notify(
     if let Some(sender) = sender {
         fetch_data_receiver
             .end_request_with(ControlChannel::fetch_request_end(connection, request_id));
+        fetch_data_receiver.arrived_on(connection.generation);
         if let Err(e) = sender.send(fetch_data_receiver) {
             tracing::warn!(error = %e, "failed to notify a fetch stream");
         }
