@@ -9,11 +9,9 @@ use quinn::{
     },
 };
 
-use crate::modules::transport::crypto_provider::install_default_crypto_provider;
-
-/// draft-18 keeps a bidirectional stream open for every request in flight,
-/// so the peer may open this many before one ends.
-pub(crate) const MAX_CONCURRENT_BIDI_STREAMS: u32 = 1000;
+use crate::modules::transport::{
+    MAX_CONCURRENT_BIDI_STREAMS, crypto_provider::install_default_crypto_provider,
+};
 
 pub(crate) fn server_transport_config(keep_alive_sec: u64) -> TransportConfig {
     let mut transport_config = TransportConfig::default();

@@ -27,3 +27,7 @@ pub(crate) mod transport_stats;
 pub(crate) mod websocket;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod webtransport;
+
+/// draft-18 keeps a bidirectional stream open for every request in flight, so
+/// the peer may open this many before one ends. Every transport advertises it.
+pub(crate) const MAX_CONCURRENT_BIDI_STREAMS: u32 = 1000;

@@ -13,9 +13,8 @@ use quinn::rustls::{
 use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
-        crypto_provider::install_default_crypto_provider,
+        MAX_CONCURRENT_BIDI_STREAMS, crypto_provider::install_default_crypto_provider,
         quic::skip_certd_validation::SkipVerification,
-        server_transport_config::MAX_CONCURRENT_BIDI_STREAMS,
     },
 };
 
