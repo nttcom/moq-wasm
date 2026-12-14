@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use tokio::sync::watch;
@@ -35,7 +38,11 @@ use crate::{
     subscribe::SubscribeOption,
 };
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) struct SessionContext {
+    /// Never reused within the process.
+    pub(crate) id: u64,
     connections: std::sync::Mutex<Connections>,
     pub(crate) event_sender: SessionEventSender,
     pub(crate) receiver_map: tokio::sync::Mutex<HashMap<u64, DataChannel>>,
@@ -212,6 +219,7 @@ impl SessionContext {
         follows_go_away: bool,
     ) -> Self {
         Self {
+            id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             connections: std::sync::Mutex::new(Connections {
                 current: Arc::new(connection),
                 previous: None,
