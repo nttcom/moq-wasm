@@ -29,6 +29,7 @@ use crate::modules::moqt::control_plane::{
     error_codes::PublishDoneCode,
     redirect::Redirect,
 };
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::test_support::object_strategies::vi64;
 
 type Integer = fn() -> BoxedStrategy<u64>;
@@ -64,8 +65,12 @@ fn short_text() -> impl Strategy<Value = String> {
     vec(any::<char>(), 0..=16).prop_map(String::from_iter)
 }
 
-fn track_namespace() -> impl Strategy<Value = Vec<String>> {
-    vec(short_text(), 1..=32)
+fn track_namespace() -> impl Strategy<Value = TrackNamespace> {
+    vec(short_text(), 1..=32).prop_map(TrackNamespace::from)
+}
+
+fn track_name() -> impl Strategy<Value = TrackName> {
+    short_text().prop_map(TrackName::from)
 }
 
 fn location(integer: Integer) -> impl Strategy<Value = Location> {
@@ -151,7 +156,7 @@ prop_compose! {
     pub(crate) fn subscribe()(
         request_id in varint(),
         track_namespace in track_namespace(),
-        track_name in short_text(),
+        track_name in track_name(),
         subscriber_priority in any::<u8>(),
         group_order in group_order(),
         forward in any::<bool>(),
@@ -229,12 +234,12 @@ prop_compose! {
     }
 }
 
-/// Draft-18 refuses an empty namespace field (§2.4.1).
-fn draft18_track_namespace() -> impl Strategy<Value = Vec<String>> {
+fn draft18_track_namespace() -> impl Strategy<Value = TrackNamespace> {
     vec(
         vec(any::<char>(), 1..=16).prop_map(String::from_iter),
         1..=32,
     )
+    .prop_map(TrackNamespace::from)
 }
 
 fn group_near(start: u64) -> impl Strategy<Value = u64> {
@@ -265,7 +270,7 @@ prop_compose! {
     pub(crate) fn draft18_subscribe()(
         request_id in vi64(),
         track_namespace in draft18_track_namespace(),
-        track_name in short_text(),
+        track_name in track_name(),
         subscriber_priority in any::<u8>(),
         group_order in group_order(),
         forward in any::<bool>(),
@@ -393,7 +398,7 @@ pub(crate) fn redirect() -> impl Strategy<Value = Redirect> {
     ];
     let track_namespace = prop_oneof![
         Just(Vec::new()),
-        draft18_track_namespace(),
+        draft18_track_namespace().prop_map(|namespace| namespace.to_strings()),
         vec(Just("n".to_string()), 32..=33),
         text_of_lengths(4095..=4097).prop_map(|field| vec![field]),
     ];
@@ -411,15 +416,15 @@ fn fetch_params() -> impl Strategy<Value = FetchParams> {
     prop_oneof![
         (
             draft18_track_namespace(),
-            short_text(),
+            track_name(),
             location(draft18_integer),
             location(draft18_integer),
         )
             .prop_map(
                 |(track_namespace, track_name, start_location, end_location)| {
                     FetchParams::Standalone {
-                        track_namespace,
-                        track_name,
+                        track_namespace: track_namespace.to_strings(),
+                        track_name: track_name.to_string_lossy(),
                         start_location,
                         end_location,
                     }
@@ -517,7 +522,7 @@ prop_compose! {
     pub(crate) fn draft18_publish()(
         request_id in vi64(),
         track_namespace_tuple in draft18_track_namespace(),
-        track_name in short_text(),
+        track_name in track_name(),
         track_alias in vi64(),
         content_exists in content_exists(),
         forward in any::<bool>(),
@@ -585,7 +590,7 @@ fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<String>> {
     })
 }
 
-fn cross_draft_full_track_name() -> impl Strategy<Value = (Vec<String>, String)> {
+fn cross_draft_full_track_name() -> impl Strategy<Value = (TrackNamespace, TrackName)> {
     cross_draft_track_namespace().prop_flat_map(|namespace| {
         let used: usize = namespace.iter().map(String::len).sum();
         let at_limit =
@@ -594,7 +599,10 @@ fn cross_draft_full_track_name() -> impl Strategy<Value = (Vec<String>, String)>
             short_text().boxed(),
             (0..=2usize).prop_map(at_limit).boxed(),
         ];
-        (Just(namespace), name)
+        (
+            Just(TrackNamespace::from(namespace)),
+            name.prop_map(TrackName::from),
+        )
     })
 }
 
@@ -648,7 +656,7 @@ prop_compose! {
 prop_compose! {
     pub(crate) fn cross_draft_subscribe_namespace()(
         request_id in cross_draft_integer(),
-        track_namespace_prefix in cross_draft_track_namespace(),
+        track_namespace_prefix in cross_draft_track_namespace().prop_map(TrackNamespace::from),
         authorization_token in authorization_tokens(cross_draft_integer),
         trace_context in trace_context(),
     ) -> SubscribeNamespace {
@@ -664,7 +672,7 @@ prop_compose! {
 prop_compose! {
     pub(crate) fn cross_draft_publish_namespace()(
         request_id in cross_draft_integer(),
-        track_namespace in cross_draft_track_namespace(),
+        track_namespace in cross_draft_track_namespace().prop_map(TrackNamespace::from),
         authorization_token in authorization_tokens(cross_draft_integer),
         trace_context in trace_context(),
     ) -> PublishNamespace {
@@ -757,8 +765,8 @@ fn cross_draft_fetch_params() -> impl Strategy<Value = FetchParams> {
             .prop_map(
                 |((track_namespace, track_name), start_location, end_location)| {
                     FetchParams::Standalone {
-                        track_namespace,
-                        track_name,
+                        track_namespace: track_namespace.to_strings(),
+                        track_name: track_name.to_string_lossy(),
                         start_location,
                         end_location,
                     }

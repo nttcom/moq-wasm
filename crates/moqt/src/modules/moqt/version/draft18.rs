@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 mod announced_namespaces;
 pub(crate) mod codec;
 pub(crate) mod error_codes;
@@ -86,20 +87,20 @@ pub(crate) enum RequestStreamKind {
     TrackStatus,
     Fetch,
     Publish,
-    PublishNamespace(Vec<String>),
-    SubscribeNamespace(Vec<String>),
-    SubscribeTracks(Vec<String>),
+    PublishNamespace(TrackNamespace),
+    SubscribeNamespace(TrackNamespace),
+    SubscribeTracks(TrackNamespace),
 }
 
 impl RequestStreamKind {
-    fn namespace_prefix_of(&self, namespace: &[String]) -> Option<&[String]> {
+    fn namespace_prefix_of(&self, namespace: &TrackNamespace) -> Option<&TrackNamespace> {
         match self {
             Self::SubscribeNamespace(prefix) if namespace.starts_with(prefix) => Some(prefix),
             _ => None,
         }
     }
 
-    pub(crate) fn with_namespace_prefix(&self, prefix: Vec<String>) -> Self {
+    pub(crate) fn with_namespace_prefix(&self, prefix: TrackNamespace) -> Self {
         match self {
             Self::SubscribeNamespace(_) => Self::SubscribeNamespace(prefix),
             Self::SubscribeTracks(_) => Self::SubscribeTracks(prefix),
@@ -115,9 +116,9 @@ struct RequestStream {
     default_publisher_priority: u8,
     fetch: ServedFetch,
     reader_stop: Arc<tokio::sync::Notify>,
-    held_namespaces: Option<HashSet<Vec<String>>>,
+    held_namespaces: Option<HashSet<TrackNamespace>>,
     update_waiters: Arc<UpdateWaiters>,
-    blocked_tracks: HashSet<(Vec<String>, String)>,
+    blocked_tracks: HashSet<(TrackNamespace, TrackName)>,
     announced: Arc<AnnouncedNamespaces>,
     accepted: bool,
 }
@@ -151,7 +152,7 @@ struct Requests {
     incoming: HashMap<RequestId, RequestStream>,
     peer_request_ids: HashSet<RequestId>,
     delivered: HashSet<RequestId>,
-    advertised: HashMap<Vec<String>, RequestId>,
+    advertised: HashMap<TrackNamespace, RequestId>,
     withdrawn: HashSet<RequestId>,
     subscriptions: TrackSubscriptions,
 }
@@ -621,7 +622,7 @@ impl ControlChannel {
 
     pub(super) async fn unsubscribe_namespace(
         &self,
-        track_namespace_prefix: Vec<String>,
+        track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<Vec<RequestId>, TransportSendError> {
         let mut kinds = Vec::new();
@@ -718,7 +719,7 @@ impl ControlChannel {
                     {
                         let message = messages::encode_namespace(
                             messages::NAMESPACE_DONE,
-                            &done.track_namespace[prefix.len()..],
+                            &done.track_namespace.fields_from(prefix.fields().len()),
                         )
                         .map_err(encode_error)?;
                         stream.sender.send(&message).await?;
@@ -778,6 +779,7 @@ impl Drop for TrackClaim<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use std::sync::{Arc, atomic::Ordering};
 
     use bytes::{Bytes, BytesMut};
@@ -2193,8 +2195,8 @@ mod tests {
         let subscribe_sender = StreamSender::new(subscribe_stream);
         let subscribe = messages::encode_subscribe(&Subscribe {
             request_id: subscribe_id,
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: true,
@@ -2650,7 +2652,7 @@ mod tests {
         let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
         let publish_namespace = messages::encode_publish_namespace(&PublishNamespace {
             request_id,
-            track_namespace: vec!["other".to_string()],
+            track_namespace: TrackNamespace::from(["other"]),
             authorization_token: vec![],
             trace_context: None,
         })
@@ -2750,7 +2752,7 @@ mod tests {
         let sender = StreamSender::new(send_stream);
         let message = messages::encode_subscribe_tracks(&messages::SubscribeTracksMessage {
             request_id: connection.control.take_request_id().await,
-            track_namespace_prefix: vec![prefix.to_string()],
+            track_namespace_prefix: TrackNamespace::from([prefix]),
             authorization_tokens: vec![],
             forward,
             trace_context: None,
@@ -2994,7 +2996,8 @@ mod tests {
             .incoming
             .values()
             .find(|stream| {
-                stream.kind == super::RequestStreamKind::SubscribeTracks(vec!["live".into()])
+                stream.kind
+                    == super::RequestStreamKind::SubscribeTracks(TrackNamespace::from(["live"]))
             })
             .cloned()
             .unwrap()
@@ -3010,7 +3013,13 @@ mod tests {
         // Act
         stream
             .sender
-            .send(&messages::encode_publish_blocked(&["room".to_string()], "video").unwrap())
+            .send(
+                &messages::encode_publish_blocked(
+                    &TrackNamespace::from(["room"]),
+                    &TrackName::from("video"),
+                )
+                .unwrap(),
+            )
             .await
             .unwrap();
         let event = next_event(&client).await;
@@ -3034,7 +3043,13 @@ mod tests {
         // Act
         stream
             .sender
-            .send(&messages::encode_publish_blocked(&["room".to_string()], "video").unwrap())
+            .send(
+                &messages::encode_publish_blocked(
+                    &TrackNamespace::from(["room"]),
+                    &TrackName::from("video"),
+                )
+                .unwrap(),
+            )
             .await
             .unwrap();
         let _blocked = next_event(&client).await;
@@ -3418,7 +3433,12 @@ mod tests {
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let mut payload = BytesMut::new();
         codec::put_vi64(&mut payload, connection.control.take_request_id().await);
-        codec::put_full_track_name(&mut payload, &["ns".to_string()], "track").unwrap();
+        codec::put_full_track_name(
+            &mut payload,
+            &TrackNamespace::from(["ns"]),
+            &TrackName::from("track"),
+        )
+        .unwrap();
         codec::put_vi64(&mut payload, track_alias);
         parameters::put_parameters(&mut payload, &[]).unwrap();
         codec::put_key_value_pairs(&mut payload, track_properties).unwrap();
@@ -3776,7 +3796,8 @@ mod tests {
             .incoming
             .values()
             .find(|stream| {
-                stream.kind == super::RequestStreamKind::SubscribeNamespace(vec!["live".into()])
+                stream.kind
+                    == super::RequestStreamKind::SubscribeNamespace(TrackNamespace::from(["live"]))
             })
             .cloned()
             .unwrap();
@@ -3945,8 +3966,8 @@ mod tests {
         let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
         let subscribe = messages::encode_subscribe(&Subscribe {
             request_id: connection.control.take_request_id().await,
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: true,
@@ -4671,8 +4692,8 @@ mod tests {
         let sender = StreamSender::new(send_stream);
         let track_status = messages::encode_track_status(&Subscribe {
             request_id: connection.control.take_request_id().await,
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: true,
@@ -4727,7 +4748,7 @@ mod tests {
         let sender = StreamSender::new(send_stream);
         let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
         let request_id = connection.control.take_request_id().await;
-        let prefix = vec!["live".to_string()];
+        let prefix = TrackNamespace::from(["live"]);
         let request = if tracks {
             messages::encode_subscribe_tracks(&messages::SubscribeTracksMessage {
                 request_id,
@@ -4792,7 +4813,7 @@ mod tests {
         );
         assert_eq!(
             second,
-            Some(messages::Message::Namespace(vec!["room".to_string()]))
+            Some(messages::Message::Namespace(TrackNamespace::from(["room"])))
         );
     }
 
@@ -4829,7 +4850,7 @@ mod tests {
         );
         assert_eq!(
             second,
-            Some(messages::Message::Namespace(vec!["hall".to_string()]))
+            Some(messages::Message::Namespace(TrackNamespace::from(["hall"])))
         );
     }
 
@@ -4875,7 +4896,7 @@ mod tests {
             .control
             .take_request_id()
             .await;
-        let prefix = prefix.iter().map(|field| field.to_string()).collect();
+        let prefix = TrackNamespace::from(prefix);
         stream
             .send(&request_update(
                 request_id,
@@ -4920,7 +4941,9 @@ mod tests {
         );
         assert_eq!(
             announced,
-            Some(messages::Message::Namespace(vec!["alice".to_string()]))
+            Some(messages::Message::Namespace(TrackNamespace::from([
+                "alice"
+            ])))
         );
     }
 
@@ -4987,8 +5010,8 @@ mod tests {
             blocked,
             Some(messages::Message::PublishBlocked(
                 messages::PublishBlockedMessage {
-                    track_namespace_suffix: vec!["alice".to_string()],
-                    track_name: "video".to_string(),
+                    track_namespace_suffix: TrackNamespace::from(["alice"]),
+                    track_name: TrackName::from("video"),
                 }
             ))
         );
@@ -5148,7 +5171,9 @@ mod tests {
         // Assert: §10.9.2, a suffix of the new prefix cannot name "live/bob"
         assert_eq!(
             next,
-            Some(messages::Message::Namespace(vec!["alice".to_string()]))
+            Some(messages::Message::Namespace(TrackNamespace::from([
+                "alice"
+            ])))
         );
     }
 
@@ -5257,7 +5282,7 @@ mod tests {
         let mut receiver = MessageReceiver::new(receive_stream, MessageDecoder);
         let publish_namespace = messages::encode_publish_namespace(&PublishNamespace {
             request_id: connection.control.take_request_id().await,
-            track_namespace: vec!["live".to_string()],
+            track_namespace: TrackNamespace::from(["live"]),
             authorization_token: vec![],
             trace_context: None,
         })

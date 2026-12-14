@@ -25,6 +25,7 @@ use crate::modules::moqt::control_plane::control_messages::messages::{
     subscribe_namespace::SubscribeNamespace,
 };
 use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::test_support::control_message_strategies::{
     cross_draft_fetch, cross_draft_publish, cross_draft_publish_done,
     cross_draft_publish_namespace, cross_draft_subscribe, cross_draft_subscribe_namespace,
@@ -79,22 +80,22 @@ fn draft14_expresses(integers: &[u64]) -> bool {
 const MAX_NAMESPACE_FIELDS: usize = 32;
 const MAX_NAME_BYTES: usize = 4096;
 
-fn namespace_bytes(namespace: &[String]) -> usize {
-    namespace.iter().map(String::len).sum()
+fn namespace_bytes(namespace: &TrackNamespace) -> usize {
+    namespace.fields().iter().map(Bytes::len).sum()
 }
 
-fn full_track_name_fits(namespace: &[String], name: &str) -> bool {
-    namespace_bytes(namespace) + name.len() <= MAX_NAME_BYTES
+fn full_track_name_fits(namespace: &TrackNamespace, name: &TrackName) -> bool {
+    namespace_bytes(namespace) + name.as_bytes().len() <= MAX_NAME_BYTES
 }
 
-fn draft14_expresses_namespace(namespace: &[String]) -> bool {
-    (1..=MAX_NAMESPACE_FIELDS).contains(&namespace.len())
+fn draft14_expresses_namespace(namespace: &TrackNamespace) -> bool {
+    (1..=MAX_NAMESPACE_FIELDS).contains(&namespace.fields().len())
         && namespace_bytes(namespace) <= MAX_NAME_BYTES
 }
 
-fn draft18_expresses_namespace(namespace: &[String]) -> bool {
-    namespace.len() <= MAX_NAMESPACE_FIELDS
-        && !namespace.iter().any(String::is_empty)
+fn draft18_expresses_namespace(namespace: &TrackNamespace) -> bool {
+    namespace.fields().len() <= MAX_NAMESPACE_FIELDS
+        && !namespace.fields().iter().any(Bytes::is_empty)
         && namespace_bytes(namespace) <= MAX_NAME_BYTES
 }
 
@@ -388,13 +389,16 @@ fn draft18_publish_done() -> Draft<Done> {
     }
 }
 
-fn fetch_name(fetch: &Fetch) -> Option<(&[String], &str)> {
+fn fetch_name(fetch: &Fetch) -> Option<(TrackNamespace, TrackName)> {
     match &fetch.fetch_params {
         FetchParams::Standalone {
             track_namespace,
             track_name,
             ..
-        } => Some((track_namespace, track_name)),
+        } => Some((
+            TrackNamespace::from(track_namespace.as_slice()),
+            TrackName::from(track_name.as_str()),
+        )),
         FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
     }
 }
@@ -421,7 +425,7 @@ fn draft14_expresses_fetch(fetch: &Fetch) -> bool {
     }
     integers.extend(token_integers(&fetch.authorization_tokens));
     fetch_name(fetch).is_none_or(|(namespace, name)| {
-        draft14_expresses_namespace(namespace) && full_track_name_fits(namespace, name)
+        draft14_expresses_namespace(&namespace) && full_track_name_fits(&namespace, &name)
     }) && draft14_expresses(&integers)
 }
 
@@ -448,7 +452,7 @@ fn draft18_fetch() -> Draft<Fetch> {
         },
         expresses: |fetch| {
             let (namespace, name) = fetch_name(fetch).unwrap_or_default();
-            draft18_expresses_namespace(namespace) && full_track_name_fits(namespace, name)
+            draft18_expresses_namespace(&namespace) && full_track_name_fits(&namespace, &name)
         },
         carries: |fetch| Fetch {
             group_order: match fetch.group_order {

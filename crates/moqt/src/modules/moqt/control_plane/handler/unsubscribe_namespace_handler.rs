@@ -2,7 +2,6 @@ use crate::modules::moqt::control_plane::{
     control_messages::messages::unsubscribe_namespace::UnsubscribeNamespace,
     namespace_interest::NamespaceInterest,
 };
-use crate::modules::moqt::domains::join_namespace;
 
 #[derive(Clone, Debug)]
 pub struct UnsubscribeNamespaceHandler {
@@ -19,7 +18,7 @@ impl UnsubscribeNamespaceHandler {
         interest: NamespaceInterest,
     ) -> Self {
         Self {
-            track_namespace_prefix: join_namespace(&unsubscribe_namespace.track_namespace_prefix),
+            track_namespace_prefix: unsubscribe_namespace.track_namespace_prefix.to_string(),
             interest,
         }
     }

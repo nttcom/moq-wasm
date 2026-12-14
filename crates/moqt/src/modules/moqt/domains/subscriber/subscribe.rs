@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -336,8 +337,8 @@ async fn send_subscribe_request(
     let request_id = reservation.request_id();
     let subscribe = Subscribe {
         request_id,
-        track_namespace: namespace_tuple(track_namespace),
-        track_name: track_name.to_string(),
+        track_namespace: TrackNamespace::from(namespace_tuple(track_namespace)),
+        track_name: track_name.into(),
         subscriber_priority: option.subscriber_priority,
         group_order: option.group_order,
         forward: option.forward,

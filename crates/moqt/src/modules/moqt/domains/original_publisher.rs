@@ -9,7 +9,6 @@ use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
-use crate::modules::moqt::domains::join_namespace;
 
 use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
@@ -18,7 +17,10 @@ use crate::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
         resolve_joining_fetch,
     },
-    modules::{executor, moqt::domains::track_writer::DEFAULT_PRIORITY},
+    modules::{
+        executor,
+        moqt::domains::{join_namespace, track_writer::DEFAULT_PRIORITY},
+    },
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
         Location, Object, ObjectStatus,

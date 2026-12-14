@@ -5,7 +5,7 @@ use crate::modules::moqt::control_plane::{
     handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
     namespace_interest::NamespaceInterest,
 };
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::TrackNamespace;
 
 pub(crate) type PrefixUpdateDecision = Result<(), (RequestErrorCode, String)>;
 
@@ -54,15 +54,15 @@ pub struct SubscribeNamespaceUpdateHandler {
 
 impl SubscribeNamespaceUpdateHandler {
     pub(crate) fn new(
-        track_namespace_prefix: &[String],
-        new_track_namespace_prefix: &[String],
+        track_namespace_prefix: &TrackNamespace,
+        new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> (Self, NamespaceUpdateAnswerReceiver) {
         let (answer_slot, answer_receiver) = UpdateAnswerSlot::new();
         let handler = Self {
-            track_namespace_prefix: join_namespace(track_namespace_prefix),
-            new_track_namespace_prefix: join_namespace(new_track_namespace_prefix),
-            new_track_namespace_prefix_tuple: new_track_namespace_prefix.to_vec(),
+            track_namespace_prefix: track_namespace_prefix.to_string(),
+            new_track_namespace_prefix: new_track_namespace_prefix.to_string(),
+            new_track_namespace_prefix_tuple: new_track_namespace_prefix.to_strings(),
             interest,
             answer_slot,
         };

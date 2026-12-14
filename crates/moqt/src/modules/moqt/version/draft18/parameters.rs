@@ -11,6 +11,7 @@ use crate::modules::moqt::control_plane::{
         location::Location, trace_context::TraceContext,
     },
 };
+use crate::modules::moqt::names::TrackNamespace;
 
 pub(super) const OBJECT_DELIVERY_TIMEOUT: u64 = 0x02;
 pub(super) const AUTHORIZATION_TOKEN: u64 = 0x03;
@@ -43,7 +44,7 @@ pub(crate) enum Parameter {
     SubscriptionFilter(FilterType),
     GroupOrder(GroupOrder),
     NewGroupRequest(u64),
-    TrackNamespacePrefix(Vec<String>),
+    TrackNamespacePrefix(TrackNamespace),
     TraceContext(Option<TraceContext>),
 }
 
@@ -312,6 +313,7 @@ fn encode_filter(filter: &FilterType) -> anyhow::Result<BytesMut> {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::names::TrackNamespace;
     use bytes::{Bytes, BytesMut};
     use proptest::prelude::*;
 
@@ -367,7 +369,7 @@ mod tests {
             Parameter::RendezvousTimeout(0),
             Parameter::FillTimeout(5),
             Parameter::NewGroupRequest(0),
-            Parameter::TrackNamespacePrefix(vec!["live".to_string()]),
+            Parameter::TrackNamespacePrefix(TrackNamespace::from(["live"])),
             Parameter::TraceContext(TraceContext::parse(TEST_TRACEPARENT.as_bytes())),
         ];
         let mut expected = parameters.clone();
