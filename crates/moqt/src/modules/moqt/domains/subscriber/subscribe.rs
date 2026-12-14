@@ -13,7 +13,7 @@ use crate::{
             enums::{RequestId, ResponseMessage},
         },
         domains::{
-            connection::{Connection, logical_id},
+            connection::{Connection, LogicalId},
             elapsed_ms, namespace_tuple,
             request_failure::record_outcome,
             session_context::CarriedSubscription,
@@ -120,7 +120,7 @@ impl Subscriber {
             track_alias = message.track_alias,
             "subscriber registered incoming object receiver after SUBSCRIBE_OK"
         );
-        let request_id = logical_id(connection.generation, message.request_id);
+        let request_id = connection.logical_request_id(message.request_id);
         if let Some(carried) = &carried {
             carried.update(|carried| {
                 carried.subscriptions.insert(
@@ -137,15 +137,15 @@ impl Subscriber {
             });
         }
         let message = SubscribeOk {
-            request_id,
-            track_alias: logical_alias,
+            request_id: request_id.get(),
+            track_alias: logical_alias.get(),
             ..message
         };
         let end = self
             .session
             .event_sender
             .subscription_ends()
-            .register(request_id);
+            .register(request_id.get());
         response.accept();
         let subscription = Subscription::SubscriberInitiated(SubscriberInitiatedSubscription::new(
             track_namespace,
@@ -193,9 +193,14 @@ impl Subscriber {
             .subscription_ends()
             .forget(subscription.request_id());
         if let Some(carried) = self.session.read_carried().await {
-            carried.update(|carried| carried.subscriptions.remove(&subscription.request_id()));
+            carried.update(|carried| {
+                carried
+                    .subscriptions
+                    .remove(&LogicalId::new(subscription.request_id()))
+            });
         }
-        for (connection, request_id) in self.on_live_connections(subscription.request_id()) {
+        let logical_id = LogicalId::new(subscription.request_id());
+        for (connection, request_id) in self.on_live_connections(logical_id) {
             self.session
                 .cancel_subscription(&connection, request_id)
                 .await;
@@ -327,7 +332,7 @@ async fn send_subscribe_request(
     track_name: &str,
     option: &SubscribeOption,
 ) -> Result<SentSubscribe, RequestFailure> {
-    let reservation = connection.control.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let subscribe = Subscribe {
         request_id,

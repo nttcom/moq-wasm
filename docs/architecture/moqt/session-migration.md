@@ -47,10 +47,11 @@ Controlled by `ClientConfig::follow_go_away` (default `true`). When `false`, `GO
 | `broadcast`, `recorder`, `egress-gateway`, `ingest-gateway` (pull commands), `moq-cli`, `wasm` | `true` | Transparent switchover. |
 
 ### Request IDs and Track Aliases
-Each connection allocates its own wire IDs (draft-14 §9.1), mapped to stable logical IDs:
-- **Outbound requests** (`SUBSCRIBE`, `SUBSCRIBE_NAMESPACE`, `PUBLISH`, `PUBLISH_NAMESPACE`, `FETCH`, `TRACK_STATUS`): Logical ID = wire ID on the initial connection. Each connection maps `logical → wire` for follow-ups (`UNSUBSCRIBE`, `SUBSCRIBE_UPDATE`, `FETCH_CANCEL`, `PUBLISH_DONE`, responses).
-- **Inbound requests**: First connection uses wire ID directly; later connections assign fresh logical IDs from a session-wide counter to avoid collisions across relays.
-- **Track aliases**: Logical alias = first connection's alias. Later connections translate wire ↔ logical aliases at object ingress (`subscription_notifier::notify`) and stream/datagram open.
+Each connection numbers its own requests. The application keeps a logical ID across connections. The connection generation orders migrations and does not form part of an ID.
+
+- **Request IDs**. A fixed session keeps wire IDs unchanged. When the client follows GOAWAY, the first connection keeps wire IDs below `2^62`. Each connection maps other IDs in blocks of `2^32` from a shared session counter. Only new requests allocate blocks. Follow-ups look up the mapping.
+- **Carried requests**. A reissued SUBSCRIBE or PUBLISH keeps its original logical ID. The new connection records both directions of the mapping so a follow-up can use the correct wire ID. The migration task translates subscription references in queued SUBSCRIBE_UPDATE, UNSUBSCRIBE and PUBLISH_DONE events when it forwards them, after the connection has recorded the mappings.
+- **Track aliases**. This endpoint assigns aliases from a single session counter. Peer aliases follow the same identity rule as request IDs on the first connection. For other peer aliases, the session allocates one logical alias per track. Object sinks use the wire alias for lookup and pass the logical alias to the reader.
 
 ### Subscribing Side
 

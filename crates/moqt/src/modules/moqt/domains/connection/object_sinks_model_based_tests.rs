@@ -73,7 +73,7 @@ impl Driver {
             "install" => self.install(alias, before, after, now),
             "cancelSubscription" => assert_eq!(
                 self.sinks.cancel_subscription(alias, now),
-                Some(alias),
+                Some(LogicalId::new(alias)),
                 "the receiver to cancel"
             ),
             "cancelUnclaimed" => self.sinks.cancel_unclaimed(alias, now),
@@ -117,7 +117,7 @@ impl Driver {
         let receiver = SinkReceiver {
             request_id: alias,
             sender,
-            logical_alias: alias,
+            logical_alias: LogicalId::new(alias),
             newest_group: None,
             cutover: None,
             default_publisher_priority: 128,

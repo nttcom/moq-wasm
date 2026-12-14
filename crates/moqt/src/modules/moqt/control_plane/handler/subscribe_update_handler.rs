@@ -87,9 +87,10 @@ impl SubscribeUpdateHandler {
             session_context,
             answer_slot: None,
             version: connection.control.version(),
-            request_id: connection.logical_request_id(subscribe_update.request_id),
-            subscription_request_id: connection
-                .logical_request_id(subscribe_update.subscription_request_id),
+            request_id: connection
+                .register_request(subscribe_update.request_id)
+                .get(),
+            subscription_request_id: subscribe_update.subscription_request_id,
             filter,
             subscriber_priority: subscribe_update.subscriber_priority,
             forward: subscribe_update.forward,
@@ -100,6 +101,13 @@ impl SubscribeUpdateHandler {
 
     pub fn request_id(&self) -> u64 {
         self.request_id
+    }
+
+    pub(crate) fn with_subscription_request_id(self, subscription_request_id: u64) -> Self {
+        Self {
+            subscription_request_id,
+            ..self
+        }
     }
 
     pub fn subscription_request_id(&self) -> u64 {

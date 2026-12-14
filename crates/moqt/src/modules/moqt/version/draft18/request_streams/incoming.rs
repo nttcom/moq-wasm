@@ -21,7 +21,7 @@ use crate::{
                     fetch::FetchParams, fetch_cancel::FetchCancel,
                     publish_namespace_done::PublishNamespaceDone,
                     subscribe_namespace::SubscribeNamespace, subscribe_update::SubscribeUpdate,
-                    unsubscribe::Unsubscribe, unsubscribe_namespace::UnsubscribeNamespace,
+                    unsubscribe_namespace::UnsubscribeNamespace,
                 },
                 enums::RequestId,
                 error_codes::{PublishDoneCode, RequestErrorCode},
@@ -495,8 +495,7 @@ impl IncomingRequestTask {
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
-                &scope.connection,
-                Unsubscribe { request_id },
+                request_id,
             )),
             RequestStreamKind::Fetch => unreachable!("a FETCH returned above"),
             RequestStreamKind::PublishNamespace(namespace) => {

@@ -19,7 +19,7 @@ use crate::{
             control_plane::{
                 control_messages::messages::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
-                    publish_namespace_done::PublishNamespaceDone, unsubscribe::Unsubscribe,
+                    publish_namespace_done::PublishNamespaceDone,
                 },
                 enums::{RequestId, ResponseMessage},
                 error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
@@ -469,8 +469,7 @@ impl OutgoingRequestTask {
             }
             RequestStreamKind::Publish => Some(SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
-                &scope.connection,
-                Unsubscribe { request_id },
+                request_id,
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
                 let namespace = join_namespace(&namespace);

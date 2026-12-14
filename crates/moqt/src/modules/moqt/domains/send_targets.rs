@@ -1,6 +1,9 @@
 use std::sync::{Arc, Weak};
 
-use crate::modules::moqt::domains::{connection::Connection, session_context::SessionContext};
+use crate::modules::moqt::domains::{
+    connection::{Connection, LogicalId},
+    session_context::SessionContext,
+};
 
 #[derive(Clone)]
 pub(crate) enum SendTargets {
@@ -10,7 +13,7 @@ pub(crate) enum SendTargets {
     },
     Publish {
         session: Arc<SessionContext>,
-        request_id: u64,
+        request_id: LogicalId,
     },
 }
 

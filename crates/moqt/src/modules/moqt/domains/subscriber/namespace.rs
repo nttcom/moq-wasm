@@ -9,11 +9,7 @@ use crate::{
             enums::{RequestId, ResponseMessage},
             namespace_interest::NamespaceInterest,
         },
-        domains::{
-            connection::{Connection, logical_id},
-            namespace_tuple,
-            request_failure::record_outcome,
-        },
+        domains::{connection::Connection, namespace_tuple, request_failure::record_outcome},
         version::{Notification, OutgoingRequest, PendingResponse},
     },
 };
@@ -86,7 +82,7 @@ impl Subscriber {
             match begin_subscribe_namespace(&connection, &namespace, interest).await {
                 Ok((request_id, pending)) => {
                     if let Some(carried) = &carried {
-                        let request_id = logical_id(connection.generation, request_id);
+                        let request_id = connection.logical_request_id(request_id);
                         carried.update(|carried| {
                             carried
                                 .namespaces
@@ -108,7 +104,7 @@ impl Subscriber {
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             Err(error) => {
                 if let Some(carried) = self.session.read_carried().await {
-                    let request_id = logical_id(connection.generation, request_id);
+                    let request_id = connection.logical_request_id(request_id);
                     carried.update(|carried| carried.namespaces.remove(&request_id));
                 }
                 Err(error)
@@ -192,7 +188,7 @@ async fn begin_subscribe_namespace(
     interest: NamespaceInterest,
 ) -> Result<(RequestId, PendingResponse), RequestFailure> {
     let vec_namespace = namespace_tuple(namespace);
-    let reservation = connection.control.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let message = SubscribeNamespace {
         trace_context: current_trace_context(&connection.control),

@@ -62,7 +62,7 @@ use crate::{
         },
         data_plane::stream::stream_sender::StreamSender,
         domains::{
-            connection::{Connection, IncomingObjectNotification},
+            connection::{Connection, IncomingObjectNotification, Lineage, LogicalId},
             session_context::SessionContext,
             session_events,
         },
@@ -798,7 +798,13 @@ pub(crate) async fn in_memory_draft18_sessions_wrapping(
         let (control, control_receiver) =
             version::connect(&client_transport, &versions, None, &target).await?;
         let (event_sender, event_receiver) = session_events::channel();
-        let connection = Connection::new(client_transport, control, false, 0, event_sender.clone());
+        let connection = Connection::new(
+            client_transport,
+            control,
+            false,
+            Lineage::first(false),
+            event_sender.clone(),
+        );
         anyhow::Ok(Session::new(
             control_receiver,
             SessionContext::new(connection, event_sender, false),
@@ -1279,11 +1285,11 @@ pub(crate) async fn register_and_take_data_receiver(
     request_id: u64,
     track_alias: u64,
 ) -> IncomingObjectReceiver {
-    context
+    let logical_alias = context
         .register_data_receiver(&context.connection(), request_id, track_alias)
         .await
         .unwrap();
-    take_data_receiver(context, track_alias).await
+    take_data_receiver(context, logical_alias.get()).await
 }
 
 pub(crate) async fn take_data_receiver(
@@ -1294,7 +1300,7 @@ pub(crate) async fn take_data_receiver(
         .receiver_map
         .lock()
         .await
-        .remove(&track_alias)
+        .remove(&LogicalId::new(track_alias))
         .unwrap()
         .receiver
 }

@@ -8,7 +8,11 @@ use crate::modules::moqt::control_plane::control_messages::messages::client_setu
 use crate::{
     AuthorizationToken, Session, TerminationErrorCode, TraceContext,
     modules::moqt::{
-        domains::{connection::Connection, session_context::SessionContext, session_events},
+        domains::{
+            connection::{Connection, Lineage},
+            session_context::SessionContext,
+            session_events,
+        },
         version::ServerHandshake,
     },
 };
@@ -46,7 +50,7 @@ impl Handshake {
                 self.transport_connection,
                 control,
                 true,
-                0,
+                Lineage::first(false),
                 event_sender.clone(),
             ),
             event_sender,

@@ -127,8 +127,7 @@ impl TrackSubscriptions {
         true
     }
 
-    /// Releases the role once its last request ends. Only the first end
-    /// of a live subscription returns true.
+    /// Returns true only the first time a live subscription ends.
     pub(crate) fn ended(&mut self, request_id: RequestId) -> bool {
         let Some(key) = self.tracks.remove(&request_id) else {
             return false;

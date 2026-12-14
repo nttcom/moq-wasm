@@ -189,6 +189,7 @@ mod tests {
                     canonical_object::{ForwardingPreference, Object},
                     object_status::ObjectStatus,
                 },
+                domains::connection::LogicalId,
                 version::Version,
             },
             test_support::{
@@ -241,7 +242,7 @@ mod tests {
         let (connection, wire_request_id) = server
             .publisher()
             .session
-            .connection_of(handler.request_id)
+            .connection_of(LogicalId::new(handler.request_id))
             .unwrap();
         let sender = FetchDataSender::new(&connection, Box::new(stream), wire_request_id)
             .await

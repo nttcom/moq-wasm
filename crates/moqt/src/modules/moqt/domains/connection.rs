@@ -3,7 +3,7 @@ use std::{
     fmt,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -42,20 +42,15 @@ const UNKNOWN_TRACK_ALIAS_PERIOD: Duration = Duration::from_secs(10);
 const MAX_PENDING_OBJECTS_PER_TRACK_ALIAS: usize = 256;
 const MAX_PENDING_OBJECTS: usize = 1024;
 const TRANSPORT_CLOSE_WAIT: Duration = Duration::from_secs(1);
-const GENERATION_SHIFT: u32 = 56;
+mod logical_ids;
 
-pub(crate) fn logical_id(generation: u64, wire_id: u64) -> u64 {
-    (generation << GENERATION_SHIFT) | wire_id
-}
+use logical_ids::ConnectionIds;
+pub(crate) use logical_ids::{Lineage, LogicalId};
 
-pub(crate) fn generation_of(logical_id: u64) -> u64 {
-    logical_id >> GENERATION_SHIFT
-}
-
-pub(crate) fn wire_part(logical_id: u64) -> u64 {
-    logical_id & ((1 << GENERATION_SHIFT) - 1)
-}
-
+/// One transport connection of a session and the state draft-14 scopes to
+/// it: the control stream and its request ids (§9.1) with their logical ids,
+/// whether the peer sent GOAWAY (§9.4), the objects arriving per track alias
+/// and the FETCH streams arriving per request id.
 pub(crate) struct Connection {
     pub(crate) transport: BoxedConnection,
     pub(crate) control: ControlChannel,
@@ -64,22 +59,21 @@ pub(crate) struct Connection {
     is_server: bool,
     go_away_received: AtomicBool,
     closed_locally: AtomicBool,
-    track_alias: AtomicU64,
-    carried: std::sync::Mutex<CarriedIds>,
-    served: std::sync::Mutex<HashSet<u64>>,
+    /// Its wire request ids and track aliases as the session's logical ids.
+    ids: std::sync::Mutex<ConnectionIds>,
+    /// The logical ids of the SUBSCRIBEs the peer sent here that this side
+    /// accepted and neither side has ended. A session that follows GOAWAY
+    /// closes a previous connection only once this set is empty.
+    served: std::sync::Mutex<HashSet<LogicalId>>,
+    /// The wire ids of this side's subscriptions here that ended: the peer
+    /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
+    /// connection's lifetime.
     ended_subscriptions: std::sync::Mutex<HashSet<u64>>,
     pub(crate) object_sinks: tokio::sync::Mutex<ObjectSinks>,
     pub(crate) fetch_notification_map:
         std::sync::Mutex<HashMap<RequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
     pub(crate) unacknowledged_streams: UnacknowledgedStreams,
     stream_opens: StreamOpenQueue<anyhow::Result<BoxedSendStream>>,
-}
-
-#[derive(Default)]
-struct CarriedIds {
-    wire_by_logical: HashMap<u64, u64>,
-    logical_by_wire: HashMap<u64, u64>,
-    subscription_starts: HashMap<u64, Option<Location>>,
 }
 
 enum ObjectSink {
@@ -96,7 +90,9 @@ enum ObjectSink {
 pub(crate) struct SinkReceiver {
     pub(crate) request_id: RequestId,
     pub(crate) sender: IncomingObjectSender,
-    pub(crate) logical_alias: u64,
+    /// The track alias the application knows; set on every stream it gets.
+    pub(crate) logical_alias: LogicalId,
+    /// The newest group handed to the application, where a cutover starts.
     pub(crate) newest_group: Option<u64>,
     pub(crate) cutover: Option<SinkCutover>,
     pub(crate) open_subgroups: OpenSubgroups,
@@ -105,7 +101,8 @@ pub(crate) struct SinkReceiver {
 }
 
 pub(crate) struct CutoverStart {
-    pub(crate) logical_alias: u64,
+    /// The track alias the application knows.
+    pub(crate) logical_alias: LogicalId,
     pub(crate) sender: IncomingObjectSender,
     pub(crate) shared: Arc<std::sync::Mutex<GroupCutover>>,
     pub(crate) previous_open_subgroups: OpenSubgroups,
@@ -151,7 +148,7 @@ impl SinkReceiver {
                 .map_or(group_id, |newest| newest.max(group_id)),
         );
         if let IncomingObject::Subgroup(receiver) = &mut object {
-            receiver.track_alias = self.logical_alias;
+            receiver.track_alias = self.logical_alias.get();
             receiver.count_in(&self.open_subgroups);
         }
         object.inherit_priority(self.default_publisher_priority);
@@ -285,7 +282,7 @@ impl ObjectSinks {
         &mut self,
         request_id: RequestId,
         now: Duration,
-    ) -> Option<u64> {
+    ) -> Option<LogicalId> {
         let (track_alias, receiver) = self.receiver_mut(request_id)?;
         let logical_alias = receiver.logical_alias;
         self.cancel(track_alias, now);
@@ -346,19 +343,18 @@ impl Connection {
         transport: BoxedConnection,
         control: ControlChannel,
         is_server: bool,
-        generation: u64,
+        lineage: Lineage,
         event_sender: SessionEventSender,
     ) -> Self {
         Self {
             transport,
             control,
-            generation,
+            generation: lineage.generation,
             event_sender,
             is_server,
             go_away_received: AtomicBool::new(false),
             closed_locally: AtomicBool::new(false),
-            track_alias: AtomicU64::new(0),
-            carried: std::sync::Mutex::default(),
+            ids: std::sync::Mutex::new(ConnectionIds::new(lineage)),
             served: std::sync::Mutex::default(),
             ended_subscriptions: std::sync::Mutex::default(),
             object_sinks: tokio::sync::Mutex::default(),
@@ -379,43 +375,58 @@ impl Connection {
         })
     }
 
-    fn carried(&self) -> std::sync::MutexGuard<'_, CarriedIds> {
-        self.carried.lock().expect("carried request ids poisoned")
+    fn ids(&self) -> std::sync::MutexGuard<'_, ConnectionIds> {
+        self.ids.lock().expect("connection ids poisoned")
     }
 
-    pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {
-        self.carried()
-            .logical_by_wire
-            .get(&wire_id)
-            .copied()
-            .unwrap_or_else(|| logical_id(self.generation, wire_id))
+    /// `ControlChannel::reserve_request_id`, with the reserved id given its
+    /// logical id before the request is written, so the peer's answers to it
+    /// translate.
+    pub(crate) async fn reserve_request_id(
+        &self,
+    ) -> Result<RequestIdReservation<'_>, RequestFailure> {
+        let reservation = self.control.reserve_request_id().await?;
+        self.register_request(reservation.request_id());
+        Ok(reservation)
     }
 
-    pub(crate) fn wire_request_id(&self, logical_id: u64) -> Option<u64> {
-        if generation_of(logical_id) == self.generation {
-            return Some(wire_part(logical_id));
-        }
-        self.carried().wire_by_logical.get(&logical_id).copied()
+    pub(crate) fn register_request(&self, wire_id: RequestId) -> LogicalId {
+        self.ids().register_request(wire_id)
     }
 
-    pub(crate) fn carry(&self, logical_id: u64, wire_id: u64) {
-        let mut carried = self.carried();
-        carried.wire_by_logical.insert(logical_id, wire_id);
-        carried.logical_by_wire.insert(wire_id, logical_id);
+    pub(crate) fn logical_request_id(&self, wire_id: RequestId) -> LogicalId {
+        self.ids().logical_request_id(wire_id)
+    }
+
+    pub(crate) fn issued_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
+        self.ids().issued_request_id(logical_id)
+    }
+
+    /// `None` when the request was never sent on this connection.
+    pub(crate) fn wire_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
+        self.ids().wire_request_id(logical_id)
+    }
+
+    /// Records that the request `logical_id` was sent again here as `wire_id`.
+    pub(crate) fn carry(&self, logical_id: LogicalId, wire_id: RequestId) {
+        self.ids().carry(logical_id, wire_id);
     }
 
     pub(crate) fn carry_subscription(
         &self,
-        logical_id: u64,
-        wire_id: u64,
+        logical_id: LogicalId,
+        wire_id: RequestId,
         start: Option<Location>,
     ) {
-        self.carry(logical_id, wire_id);
-        self.carried().subscription_starts.insert(logical_id, start);
+        self.ids().carry_subscription(logical_id, wire_id, start);
     }
 
-    pub(crate) fn carried_start(&self, logical_id: u64) -> Option<Option<Location>> {
-        self.carried().subscription_starts.get(&logical_id).copied()
+    pub(crate) fn carried_start(&self, logical_id: LogicalId) -> Option<Option<Location>> {
+        self.ids().carried_start(logical_id)
+    }
+
+    pub(crate) fn successor(&self) -> Lineage {
+        self.ids().successor()
     }
 
     pub(crate) fn end_subscription(&self, wire_id: u64) -> bool {
@@ -426,15 +437,15 @@ impl Connection {
         lock_ignoring_poison(&self.ended_subscriptions).contains(&wire_id)
     }
 
-    pub(crate) fn serve(&self, request_id: u64) {
+    pub(crate) fn serve(&self, request_id: LogicalId) {
         lock_ignoring_poison(&self.served).insert(request_id);
     }
 
-    pub(crate) fn stop_serving(&self, request_id: u64) {
+    pub(crate) fn stop_serving(&self, request_id: LogicalId) {
         lock_ignoring_poison(&self.served).remove(&request_id);
     }
 
-    pub(crate) fn take_served(&self) -> Vec<u64> {
+    pub(crate) fn take_served(&self) -> Vec<LogicalId> {
         lock_ignoring_poison(&self.served).drain().collect()
     }
 
@@ -532,7 +543,11 @@ impl Connection {
     }
 
     pub(crate) fn allocate_track_alias(&self) -> u64 {
-        self.track_alias.fetch_add(1, Ordering::SeqCst)
+        self.ids().allocate_track_alias()
+    }
+
+    pub(crate) fn assign_peer_track_alias(&self, wire_alias: u64) -> LogicalId {
+        self.ids().assign_peer_track_alias(wire_alias)
     }
 
     pub(crate) fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
@@ -578,8 +593,8 @@ mod tests {
     use tokio::sync::watch;
 
     use super::{
-        IncomingObjectNotification, MAX_PENDING_OBJECTS, MAX_PENDING_OBJECTS_PER_TRACK_ALIAS,
-        ObjectSinks, SinkReceiver, UNKNOWN_TRACK_ALIAS_PERIOD,
+        IncomingObjectNotification, LogicalId, MAX_PENDING_OBJECTS,
+        MAX_PENDING_OBJECTS_PER_TRACK_ALIAS, ObjectSinks, SinkReceiver, UNKNOWN_TRACK_ALIAS_PERIOD,
     };
     use crate::modules::{
         moqt::{
@@ -625,7 +640,7 @@ mod tests {
         SinkReceiver {
             request_id: 1,
             sender,
-            logical_alias: 100,
+            logical_alias: LogicalId::new(100),
             newest_group: None,
             cutover: None,
             default_publisher_priority: 128,

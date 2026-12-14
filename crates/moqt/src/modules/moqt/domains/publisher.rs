@@ -18,7 +18,7 @@ use crate::{
             fetch_data_sender::FetchDataSender, stream_data_sender_factory::StreamDataSenderFactory,
         },
         domains::{
-            connection::{Connection, logical_id},
+            connection::{Connection, LogicalId},
             elapsed_ms, namespace_tuple,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
@@ -119,7 +119,9 @@ impl Publisher {
                 }
             }
         };
-        let request_id = logical_id(connection.generation, pending.request_id);
+        let request_id = connection.logical_request_id(pending.request_id);
+        // Announced on a subscription of this connection, the namespace is
+        // not resent as PUBLISH_NAMESPACE on the next one.
         let carried = carried
             .as_ref()
             .filter(|_| announcement == NamespaceAnnouncement::Publish);
@@ -180,7 +182,7 @@ impl Publisher {
         stream_count: u64,
         error_reason: String,
     ) -> anyhow::Result<()> {
-        let request_id = subscription.request_id();
+        let request_id = LogicalId::new(subscription.request_id());
         let targets: Vec<(Arc<Connection>, u64)> =
             match self.session.remove_publish_subscription(request_id) {
                 Some(publish_subscription) => publish_subscription
@@ -253,7 +255,7 @@ impl Publisher {
                 }
             }
         };
-        let request_id = logical_id(connection.generation, publish_ok.request_id);
+        let request_id = connection.logical_request_id(publish_ok.request_id);
         if self.session.follows_go_away() {
             self.session.add_publish_subscription(
                 request_id,
@@ -273,9 +275,9 @@ impl Publisher {
             PublisherInitiatedSubscription::new(
                 track_namespace,
                 track_name,
-                logical_id(connection.generation, track_alias),
+                track_alias,
                 PublishOk {
-                    request_id,
+                    request_id: request_id.get(),
                     ..publish_ok
                 },
                 option.track_properties.clone(),
@@ -310,28 +312,28 @@ impl Publisher {
     pub async fn create_fetch_stream(&self, request_id: u64) -> anyhow::Result<FetchDataSender> {
         let (connection, wire_request_id) = self
             .session
-            .connection_of(request_id)
+            .connection_of(LogicalId::new(request_id))
             .ok_or_else(|| anyhow::anyhow!("the connection of FETCH {request_id} is gone"))?;
         let send_stream = connection.transport.open_uni().await?;
         FetchDataSender::new(&connection, send_stream, wire_request_id).await
     }
 
     fn send_targets(&self, subscription: &Subscription) -> SendTargets {
-        let request_id = subscription.request_id();
+        let request_id = LogicalId::new(subscription.request_id());
         if self.session.has_publish_subscription(request_id) {
             return SendTargets::Publish {
                 session: self.session.clone(),
                 request_id,
             };
         }
-        let (connection, track_alias) = self
+        let connection = self
             .session
-            .connection_of(subscription.track_alias())
-            .map(|(connection, track_alias)| (Arc::downgrade(&connection), track_alias))
+            .connection_of(request_id)
+            .map(|(connection, _)| Arc::downgrade(&connection))
             .unwrap_or_default();
         SendTargets::Connection {
             connection,
-            track_alias,
+            track_alias: subscription.track_alias(),
         }
     }
 }
@@ -342,7 +344,7 @@ pub(crate) async fn send_publish_namespace(
     request: fn(PublishNamespace) -> OutgoingRequest,
 ) -> Result<PendingPublishNamespace, RequestFailure> {
     let vec_namespace = namespace_tuple(&namespace);
-    let reservation = connection.control.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending = connection
         .send_request(
@@ -375,7 +377,7 @@ pub(crate) async fn send_publish(
         return Err(RequestFailure::TrackNotUnderstood);
     }
     let track_alias = connection.allocate_track_alias();
-    let reservation = connection.control.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let publish = Publish {
         request_id,

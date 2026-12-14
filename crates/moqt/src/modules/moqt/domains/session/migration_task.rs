@@ -19,7 +19,9 @@ use crate::{
             },
             data_plane::stream::open_subgroups::OpenSubgroups,
             domains::{
-                connection::{Connection, CutoverStart, SinkCutover, SinkReceiver},
+                connection::{
+                    Connection, CutoverStart, Lineage, LogicalId, SinkCutover, SinkReceiver,
+                },
                 group_cutover::GroupCutover,
                 publisher::{send_publish, send_publish_namespace},
                 session_context::{CarriedSubscription, PublishSubscriptionTarget, SessionContext},
@@ -110,13 +112,13 @@ struct Live {
 struct Previous {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<u64>,
+    staying: Vec<LogicalId>,
 }
 
 struct Migrated {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<u64>,
+    staying: Vec<LogicalId>,
 }
 
 struct Move {
@@ -179,12 +181,9 @@ impl Router {
                     }
                     Some(SessionEvent::PublishDone(handler)) => {
                         let request_id = current.connection.logical_request_id(handler.request_id());
-                        self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id)));
+                        self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                     }
-                    Some(SessionEvent::Unsubscribe(handler)) => {
-                        self.unsubscribed(&current.connection, handler);
-                    }
-                    Some(event) => self.forward(event),
+                    Some(event) => self.forward_from(&current.connection, event),
                 },
                 signal = previous_signal(previous.as_mut()) => match signal {
                     PreviousSignal::Released => {
@@ -206,15 +205,14 @@ impl Router {
                         };
                         let request_id = moved_from.live.connection.logical_request_id(handler.request_id());
                         if current.connection.wire_request_id(request_id).is_none() {
-                            self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id)));
+                            self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                         }
                     }
-                    PreviousSignal::Event(Some(SessionEvent::Unsubscribe(handler))) => {
+                    PreviousSignal::Event(Some(event)) => {
                         if let Some(moved_from) = previous.as_ref() {
-                            self.unsubscribed(&moved_from.live.connection, handler);
+                            self.forward_from(&moved_from.live.connection, event);
                         }
                     }
-                    PreviousSignal::Event(Some(event)) => self.forward(event),
                 },
                 migrated = optional(moving.as_mut().map(|moving| &mut moving.migrated)) => {
                     let read_current = moving.take().is_some_and(|ended| ended.reads_current());
@@ -263,7 +261,7 @@ impl Router {
                 self.session.clone(),
                 self.reconnect.clone(),
                 self.url.clone(),
-                current.connection.generation + 1,
+                current.connection.successor(),
                 self.session_span.clone(),
                 deadline_receiver,
             )),
@@ -295,8 +293,23 @@ impl Router {
         let _ = self.session.event_sender.send(event);
     }
 
+    /// A peer can update or end a PUBLISH immediately after PUBLISH_OK.
+    /// By the time the router drains the queue, carry has mapped its wire ID.
+    fn forward_from(&self, connection: &Arc<Connection>, event: SessionEvent) {
+        match event {
+            SessionEvent::Unsubscribe(handler) => self.unsubscribed(connection, handler),
+            SessionEvent::SubscribeUpdate(handler) => {
+                let id = connection.logical_request_id(handler.subscription_request_id());
+                self.forward(SessionEvent::SubscribeUpdate(
+                    handler.with_subscription_request_id(id.get()),
+                ));
+            }
+            event => self.forward(event),
+        }
+    }
+
     fn unsubscribed(&self, connection: &Arc<Connection>, handler: UnsubscribeHandler) {
-        let request_id = handler.subscribe_id();
+        let request_id = connection.logical_request_id(handler.subscribe_id());
         connection.stop_serving(request_id);
         if self
             .session
@@ -304,7 +317,9 @@ impl Router {
         {
             return;
         }
-        self.forward(SessionEvent::Unsubscribe(handler));
+        self.forward(SessionEvent::Unsubscribe(
+            handler.with_request_id(request_id.get()),
+        ));
     }
 
     async fn retire(&self, previous: Previous) {
@@ -321,11 +336,11 @@ impl Router {
                 .end_subscription(connection, wire_request_id)
                 .await;
             tracing::info!(
-                request_id,
+                request_id = request_id.get(),
                 "subscription the new connection did not accept ended with the previous one"
             );
             self.forward(SessionEvent::PublishDone(PublishDoneHandler::new(
-                request_id,
+                request_id.get(),
                 PublishDoneCode::GoingAway,
                 0,
                 String::new(),
@@ -338,9 +353,9 @@ impl Router {
             .into_iter()
             .chain(ended_publish_subscriptions)
         {
-            self.forward(SessionEvent::Unsubscribe(UnsubscribeHandler::ended(
+            self.forward(SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 self.session.clone(),
-                request_id,
+                request_id.get(),
             )));
         }
     }
@@ -390,7 +405,7 @@ async fn reconnect(
     session: Arc<SessionContext>,
     reconnect: Arc<dyn ClientEndpoint>,
     url: String,
-    generation: u64,
+    lineage: Lineage,
     session_span: Span,
     mut deadline: watch::Receiver<Option<Duration>>,
 ) -> anyhow::Result<Migrated> {
@@ -400,7 +415,7 @@ async fn reconnect(
         let (event_sender, events) = session_events::channel();
         let connecting = reconnect
             .clone()
-            .connect(url.clone(), generation, event_sender);
+            .connect(url.clone(), lineage.clone(), event_sender);
         let attempt = migrate(
             session.clone(),
             connecting,
@@ -533,7 +548,7 @@ async fn migrate(
             ),
         }
     }
-    let subscriptions: Vec<(u64, &CarriedSubscription)> = carried
+    let subscriptions: Vec<(LogicalId, &CarriedSubscription)> = carried
         .subscriptions
         .iter()
         .map(|(request_id, subscription)| (*request_id, subscription))
@@ -637,10 +652,10 @@ enum Carried {
 async fn carry_subscription(
     moved_from: &Connection,
     connection: &Arc<Connection>,
-    request_id: u64,
+    request_id: LogicalId,
     subscription: &CarriedSubscription,
     deadline: Duration,
-) -> (u64, Carried) {
+) -> (LogicalId, Carried) {
     let Some(previous_request_id) = moved_from.wire_request_id(request_id) else {
         return (request_id, Carried::Gone);
     };
@@ -807,7 +822,10 @@ mod tests {
         TerminationErrorCode, TrackReader, TrackWriter,
         fetch::{Fetch, FetchDataSender, FetchOption, FetchParams},
         modules::{
-            moqt::version::Version,
+            moqt::{
+                control_plane::control_messages::messages::subscribe_update::SubscribeUpdate,
+                version::Version,
+            },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
                 client_with_config, data_receiver, datagram_object, location,
@@ -824,7 +842,7 @@ mod tests {
         },
         publish::{OriginalPublisher, PublishDoneCode, PublishOption, Retention},
         server::ServerConfig,
-        subscribe::{FilterType, SubscribeHandler, SubscribeOption},
+        subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
     };
 
     const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(500);
@@ -1512,7 +1530,7 @@ mod tests {
                 .update(|carried| {
                     carried
                         .subscriptions
-                        .contains_key(&subscription.request_id())
+                        .contains_key(&LogicalId::new(subscription.request_id()))
                 });
 
             // Assert
@@ -1798,7 +1816,7 @@ mod tests {
             let mut reader_b = subscribed_track_reader(&server_b, &subscribed_b.unwrap()).await;
             let on_b = next_payload(&mut reader_b).await;
 
-            // Assert: both connections number their SUBSCRIBE_OK aliases from 0
+            // Assert: aliases this side assigns continue across connections, so the new server's differs
             assert_ne!(alias_a, alias_b);
             assert_eq!(served_b.track_alias(), alias_b);
             assert_eq!(on_b, payload(1, b"b1-0"));
@@ -1923,6 +1941,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn follow_ups_queued_before_carry_use_the_original_publish_id() {
+        // Arrange: the stream task reads follow-ups before the migration
+        // task has recorded the PUBLISH_OK on the new connection.
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "migration-queued-unsubscribe",
+            Hop::within(Version::Draft18),
+        )
+        .await;
+        let _server_b = server_b.named_by(&server_a).await;
+        assert!(within(client.moved_past(0)).await);
+        let connection = client.context().connection();
+        let original = LogicalId::new(2);
+        let wire = 0;
+        let (update, _answer) = SubscribeUpdateHandler::answered(
+            client.context().clone(),
+            &connection,
+            SubscribeUpdate {
+                request_id: 1,
+                subscription_request_id: wire,
+                start_location: location(0, 0),
+                end_group: 0,
+                subscriber_priority: 1,
+                forward: true,
+                authorization_tokens: vec![],
+                delivery_timeout: None,
+                new_group_request: None,
+            },
+            None,
+        );
+        let handler = UnsubscribeHandler::new(client.context().clone(), wire);
+
+        // Act: the router starts draining the queued events after carry.
+        connection.carry(original, wire);
+        connection
+            .event_sender
+            .send(SessionEvent::SubscribeUpdate(update))
+            .unwrap();
+        connection
+            .event_sender
+            .send(SessionEvent::Unsubscribe(handler))
+            .unwrap();
+
+        // Assert
+        let SessionEvent::SubscribeUpdate(update) = next_event(&client).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        assert_eq!(update.subscription_request_id(), original.get());
+        let SessionEvent::Unsubscribe(handler) = next_event(&client).await else {
+            panic!("expected UNSUBSCRIBE");
+        };
+        assert_eq!(handler.subscribe_id(), original.get());
+    }
+
+    #[tokio::test]
     async fn a_publish_the_new_server_rejected_ends_when_the_old_server_closes() {
         for version in DRAFTS {
             // Arrange
@@ -1955,7 +2031,7 @@ mod tests {
             assert!(
                 !client
                     .context()
-                    .has_publish_subscription(published.request_id())
+                    .has_publish_subscription(LogicalId::new(published.request_id()))
             );
         }
     }

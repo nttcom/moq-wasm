@@ -11,10 +11,7 @@ use crate::{
             object_ledger::{CopySource, ObjectLedger},
             stream::stream_receiver::StreamReceiveError,
         },
-        domains::{
-            connection::generation_of, fetch_handle::FetchRemainder,
-            session_context::SessionContext,
-        },
+        domains::{fetch_handle::FetchRemainder, session_context::SessionContext},
         version::{FetchReader, Version, draft18::sent_requests::FetchRequestEnd},
     },
     object::{GroupOrder, Location},
@@ -39,6 +36,8 @@ pub enum Fetch {
 pub struct FetchDataReceiver {
     pub request_id: u64,
     reader: FetchReader,
+    arrival_generation: u64,
+    /// Set for a FETCH a session that follows GOAWAY can send again.
     carry: Option<FetchCarry>,
     request_end: Option<FetchRequestEnd>,
     ledger: Option<Arc<ObjectLedger>>,
@@ -47,7 +46,6 @@ pub struct FetchDataReceiver {
 #[derive(Debug)]
 struct FetchCarry {
     session: Arc<SessionContext>,
-    generation: u64,
     remainder: FetchRemainder,
     end: Location,
 }
@@ -69,8 +67,10 @@ impl FetchCarry {
         }
     }
 
-    async fn rest(&mut self) -> anyhow::Result<Option<FetchDataReceiver>> {
-        if self.session.connection().generation == self.generation || self.rest_is_empty() {
+    /// The stream of the part not delivered yet, FETCHed on the current
+    /// connection. Returns `None` if the session is still on `generation`.
+    async fn rest(&mut self, generation: u64) -> anyhow::Result<Option<FetchDataReceiver>> {
+        if self.session.connection().generation == generation || self.rest_is_empty() {
             return Ok(None);
         }
         let mut subscriber = Subscriber {
@@ -90,7 +90,6 @@ impl FetchCarry {
             )
             .await?;
         let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-        self.generation = generation_of(handle.request_id);
         tracing::info!(start = ?self.remainder.start, "FETCH sent again on the new connection");
         Ok(Some(receiver))
     }
@@ -101,6 +100,7 @@ impl FetchDataReceiver {
         Self {
             request_id,
             reader,
+            arrival_generation: 0,
             carry: None,
             request_end: None,
             ledger: None,
@@ -111,8 +111,9 @@ impl FetchDataReceiver {
         self.ledger = Some(ledger);
     }
 
-    pub(crate) fn end_request_with(&mut self, request_end: Option<FetchRequestEnd>) {
+    pub(crate) fn arrived_on(&mut self, generation: u64, request_end: Option<FetchRequestEnd>) {
         self.request_end = request_end;
+        self.arrival_generation = generation;
     }
 
     pub(crate) fn carry_with(
@@ -120,11 +121,9 @@ impl FetchDataReceiver {
         session: Arc<SessionContext>,
         remainder: FetchRemainder,
         end: Location,
-        fetch_request_id: u64,
     ) {
         self.carry = Some(FetchCarry {
             session,
-            generation: generation_of(fetch_request_id),
             remainder,
             end,
         });
@@ -204,9 +203,10 @@ impl FetchDataReceiver {
             if let Some(carry) = &mut self.carry
                 && matches!(error, StreamReceiveError::Closed(_))
             {
-                match carry.rest().await {
+                match carry.rest(self.arrival_generation).await {
                     Ok(Some(rest)) => {
                         self.reader = rest.reader;
+                        self.arrival_generation = rest.arrival_generation;
                         self.request_end = rest.request_end;
                         continue;
                     }
