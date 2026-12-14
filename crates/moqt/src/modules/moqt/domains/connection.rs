@@ -390,17 +390,14 @@ impl Connection {
         Ok(reservation)
     }
 
-    /// See `ConnectionIds::register_request`: for a request the peer sent here.
     pub(crate) fn register_request(&self, wire_id: RequestId) -> LogicalId {
         self.ids().register_request(wire_id)
     }
 
-    /// See `ConnectionIds::logical_request_id`.
     pub(crate) fn logical_request_id(&self, wire_id: RequestId) -> LogicalId {
         self.ids().logical_request_id(wire_id)
     }
 
-    /// See `ConnectionIds::issued_request_id`.
     pub(crate) fn issued_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
         self.ids().issued_request_id(logical_id)
     }
@@ -415,7 +412,6 @@ impl Connection {
         self.ids().carry(logical_id, wire_id);
     }
 
-    /// See `ConnectionIds::carry_subscription`.
     pub(crate) fn carry_subscription(
         &self,
         logical_id: LogicalId,
@@ -425,12 +421,10 @@ impl Connection {
         self.ids().carry_subscription(logical_id, wire_id, start);
     }
 
-    /// See `ConnectionIds::carried_start`.
     pub(crate) fn carried_start(&self, logical_id: LogicalId) -> Option<Option<Location>> {
         self.ids().carried_start(logical_id)
     }
 
-    /// The lineage of the connection a migration replaces this one with.
     pub(crate) fn successor(&self) -> Lineage {
         self.ids().successor()
     }
@@ -548,14 +542,12 @@ impl Connection {
             .clear();
     }
 
-    /// See `ConnectionIds::allocate_track_alias`.
     pub(crate) fn allocate_track_alias(&self) -> u64 {
         self.ids().allocate_track_alias()
     }
 
-    /// See `ConnectionIds::peer_track_alias`.
-    pub(crate) fn peer_track_alias(&self, wire_alias: u64) -> LogicalId {
-        self.ids().peer_track_alias(wire_alias)
+    pub(crate) fn assign_peer_track_alias(&self, wire_alias: u64) -> LogicalId {
+        self.ids().assign_peer_track_alias(wire_alias)
     }
 
     pub(crate) fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {

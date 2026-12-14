@@ -34,8 +34,8 @@ use migration_task::MigrationTask;
 /// The low-level event stream and connection driver for a MoQT endpoint.
 ///
 /// With `follow_go_away`, this handle can span several MoQT sessions. Each
-/// connection owns its wire request IDs and track aliases. The caller keeps
-/// the same logical IDs for requests carried to a new connection.
+/// connection owns its wire request IDs and track aliases. Requests carried
+/// to a new connection keep their logical IDs.
 ///
 /// Use [`crate::client::Session`] to let the client dispatch events. A caller
 /// that drives this session directly must read its events itself.

@@ -318,8 +318,6 @@ impl Publisher {
         FetchDataSender::new(&connection, send_stream, wire_request_id).await
     }
 
-    /// A track alias this side assigns is its own logical alias on every
-    /// connection, so only the connection comes from the request.
     fn send_targets(&self, subscription: &Subscription) -> SendTargets {
         let request_id = LogicalId::new(subscription.request_id());
         if self.session.has_publish_subscription(request_id) {

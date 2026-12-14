@@ -585,14 +585,13 @@ impl SessionContext {
         request_id: RequestId,
         track_alias: u64,
     ) -> Result<LogicalId, TerminationErrorCode> {
-        let logical_alias = connection.peer_track_alias(track_alias);
+        let logical_alias = connection.assign_peer_track_alias(track_alias);
         self.install_data_receiver(connection, request_id, track_alias, logical_alias)
             .await?;
         Ok(logical_alias)
     }
 
-    /// `register_data_receiver` for a track whose logical alias `ConnectionIds::peer_track_alias`
-    /// already gave. `receiver_map` is updated while the object-sinks lock is
+    /// Update `receiver_map` while the object-sinks lock is
     /// held, so the drain, the sink switch and the receiver registration are
     /// atomic.
     pub(crate) async fn install_data_receiver(

@@ -36,8 +36,7 @@ pub enum Fetch {
 pub struct FetchDataReceiver {
     pub request_id: u64,
     reader: FetchReader,
-    /// The generation of the connection the stream being read came on.
-    generation: u64,
+    arrival_generation: u64,
     /// Set for a FETCH a session that follows GOAWAY can send again.
     carry: Option<FetchCarry>,
     request_end: Option<FetchRequestEnd>,
@@ -69,8 +68,7 @@ impl FetchCarry {
     }
 
     /// The stream of the part not delivered yet, FETCHed on the current
-    /// connection; `None` when the session has not moved since the stream
-    /// that came on the connection of `generation`.
+    /// connection. Returns `None` if the session is still on `generation`.
     async fn rest(&mut self, generation: u64) -> anyhow::Result<Option<FetchDataReceiver>> {
         if self.session.connection().generation == generation || self.rest_is_empty() {
             return Ok(None);
@@ -102,7 +100,7 @@ impl FetchDataReceiver {
         Self {
             request_id,
             reader,
-            generation: 0,
+            arrival_generation: 0,
             carry: None,
             request_end: None,
             ledger: None,
@@ -113,13 +111,9 @@ impl FetchDataReceiver {
         self.ledger = Some(ledger);
     }
 
-    pub(crate) fn end_request_with(&mut self, request_end: Option<FetchRequestEnd>) {
+    pub(crate) fn arrived_on(&mut self, generation: u64, request_end: Option<FetchRequestEnd>) {
         self.request_end = request_end;
-    }
-
-    /// Records that the stream came on the connection of `generation`.
-    pub(crate) fn arrived_on(&mut self, generation: u64) {
-        self.generation = generation;
+        self.arrival_generation = generation;
     }
 
     pub(crate) fn carry_with(
@@ -209,10 +203,10 @@ impl FetchDataReceiver {
             if let Some(carry) = &mut self.carry
                 && matches!(error, StreamReceiveError::Closed(_))
             {
-                match carry.rest(self.generation).await {
+                match carry.rest(self.arrival_generation).await {
                     Ok(Some(rest)) => {
                         self.reader = rest.reader;
-                        self.generation = rest.generation;
+                        self.arrival_generation = rest.arrival_generation;
                         self.request_end = rest.request_end;
                         continue;
                     }

@@ -25,8 +25,7 @@ use crate::modules::moqt::control_plane::{
 /// reach it: each side counts its requests up from 0 or 1. A track alias the
 /// peer assigns can: a draft-18 varint holds any 64-bit value (§1.4.1).
 const LATER_START: u64 = 1 << 62;
-/// How many consecutive wire request ids one block maps; a later connection
-/// takes its first block when it opens, so in practice it holds one.
+/// Number of consecutive wire request IDs mapped by one block.
 const BLOCK_LEN: u64 = 1 << 32;
 
 /// A request id or track alias as the application sees it. The public API
@@ -99,10 +98,6 @@ impl Lineage {
         }
     }
 
-    /// Whether `wire_id` is its own logical id here: always on the one
-    /// connection of a session that does not follow GOAWAY, below
-    /// `LATER_START` on the first connection of one that does, and never on
-    /// a later connection.
     fn keeps(&self, wire_id: u64) -> bool {
         self.generation == 0 && (!self.ids.follows_go_away || wire_id < LATER_START)
     }
@@ -214,8 +209,6 @@ impl ConnectionIds {
         self.subscription_starts.get(&logical_id).copied()
     }
 
-    /// The next track alias this side assigns; the same on every connection
-    /// of the session, so it is its own logical alias.
     pub(crate) fn allocate_track_alias(&self) -> u64 {
         self.lineage
             .ids
@@ -223,9 +216,7 @@ impl ConnectionIds {
             .fetch_add(1, Ordering::Relaxed)
     }
 
-    /// The logical alias of a track the peer gave `wire_alias` here. Called
-    /// once per track: on a later connection each call takes a new one.
-    pub(crate) fn peer_track_alias(&self, wire_alias: u64) -> LogicalId {
+    pub(crate) fn assign_peer_track_alias(&self, wire_alias: u64) -> LogicalId {
         if self.lineage.keeps(wire_alias) {
             return LogicalId(wire_alias);
         }
@@ -273,7 +264,7 @@ mod tests {
 
         // Act
         let request_ids = [0, 7, LATER_START, u64::MAX].map(|wire| ids.register_request(wire));
-        let track_alias = ids.peer_track_alias(u64::MAX - 1);
+        let track_alias = ids.assign_peer_track_alias(u64::MAX - 1);
 
         // Assert
         assert_eq!(
@@ -324,11 +315,11 @@ mod tests {
 
         // Act
         let aliases = [
-            connections[0].peer_track_alias(0),
-            connections[0].peer_track_alias(LATER_START),
-            connections[1].peer_track_alias(0),
-            connections[1].peer_track_alias(1 << 56),
-            connections[2].peer_track_alias(0),
+            connections[0].assign_peer_track_alias(0),
+            connections[0].assign_peer_track_alias(LATER_START),
+            connections[1].assign_peer_track_alias(0),
+            connections[1].assign_peer_track_alias(1 << 56),
+            connections[2].assign_peer_track_alias(0),
         ];
 
         // Assert
@@ -441,10 +432,9 @@ mod tests {
                 let mut seen: HashMap<LogicalId, (usize, u64)> = HashMap::new();
                 for (connection, wire) in aliases {
                     if connection == 0 && seen.values().any(|earlier| *earlier == (0, wire)) {
-                        // The first connection holds one track per alias.
                         continue;
                     }
-                    let logical_alias = connections[connection].peer_track_alias(wire);
+                    let logical_alias = connections[connection].assign_peer_track_alias(wire);
                     prop_assert!(seen.insert(logical_alias, (connection, wire)).is_none());
                 }
             }

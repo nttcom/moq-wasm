@@ -69,7 +69,7 @@ impl PublishHandler {
             .get();
         let track_alias = guard
             .connection()
-            .peer_track_alias(publish_message.track_alias)
+            .assign_peer_track_alias(publish_message.track_alias)
             .get();
         Self {
             session_context,
