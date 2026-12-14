@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::modules::{executor::BoxFuture, extensions::mutex::lock};
+use crate::modules::executor::BoxFuture;
 
 type Place = (Reverse<i32>, u64);
 
@@ -38,7 +38,7 @@ impl<T> StreamOpenQueue<T> {
     where
         F: FnMut() -> BoxFuture<T> + Unpin,
     {
-        let mut state = lock(&self.state);
+        let mut state = self.state.lock().expect("stream open queue poisoned");
         let place = (Reverse(rank), state.next_arrival);
         state.next_arrival += 1;
         state.waiting.insert(place, Waker::noop().clone());
@@ -66,7 +66,7 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         let this = self.get_mut();
-        let mut state = lock(&this.state);
+        let mut state = this.state.lock().expect("stream open queue poisoned");
         state.waiting.insert(this.place, cx.waker().clone());
         if state.waiting.first_key_value().map(|(place, _)| *place) != Some(this.place) {
             return Poll::Pending;
@@ -88,7 +88,9 @@ impl<T, F> Drop for RankedOpen<T, F> {
         if self.done {
             return;
         }
-        let mut state = lock(&self.state);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
         let was_first =
             state.waiting.first_key_value().map(|(place, _)| *place) == Some(self.place);
         state.waiting.remove(&self.place);

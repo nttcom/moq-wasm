@@ -5,7 +5,7 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use crate::modules::{executor, extensions::mutex::lock};
+use crate::modules::{executor, extensions::mutex::lock_ignoring_poison};
 
 enum AnswerSlot<T> {
     Waiting(oneshot::Sender<T>),
@@ -52,7 +52,7 @@ impl<T> UpdateAnswerSlot<T> {
     }
 
     pub(crate) fn answer(&self, answer: T) -> SlotOutcome {
-        let mut slot = lock(&self.0);
+        let mut slot = lock_ignoring_poison(&self.0);
         if matches!(*slot, AnswerSlot::TimedOut) {
             return SlotOutcome::TimedOut;
         }
@@ -85,7 +85,7 @@ impl<T> UpdateAnswerReceiver<T> {
             return answer.map_or(DueAnswer::Dropped, DueAnswer::Answered);
         }
         if let Some(slot) = self.slot.upgrade() {
-            let mut slot = lock(&slot);
+            let mut slot = lock_ignoring_poison(&slot);
             if matches!(*slot, AnswerSlot::Waiting(_)) {
                 *slot = AnswerSlot::TimedOut;
                 return DueAnswer::TimedOut;

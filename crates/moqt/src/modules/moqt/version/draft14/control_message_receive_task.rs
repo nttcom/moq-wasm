@@ -6,7 +6,6 @@ use crate::modules::moqt::domains::join_namespace;
 use crate::{
     SessionEvent,
     modules::executor::{self, JoinHandle},
-    modules::extensions::mutex::lock,
     modules::moqt::{
         control_plane::{
             constants::TerminationErrorCode,
@@ -156,7 +155,7 @@ impl ControlMessageReceiveTask {
                                                 matches!(message, ResponseMessage::SubscribeOk(_));
                                             let channel = ControlChannel::of(&connection);
                                             if subscribed {
-                                                lock(&channel.subscriptions)
+                                                channel.subscriptions()
                                                     .subscribe_ok_received(request_id);
                                             } else if is_error(&message) {
                                                 channel.subscription_ended(request_id);
@@ -232,7 +231,7 @@ impl ControlMessageReceiveTask {
                     subscribe.track_namespace.clone(),
                     subscribe.track_name.clone(),
                 );
-                let admission = lock(&ControlChannel::of(connection).subscriptions).received(
+                let admission = ControlChannel::of(connection).subscriptions().received(
                     SubscriptionRequest::Subscribe,
                     subscribe.request_id,
                     track.clone(),
@@ -266,7 +265,7 @@ impl ControlMessageReceiveTask {
                     publish.track_namespace_tuple.clone(),
                     publish.track_name.clone(),
                 );
-                let admission = lock(&ControlChannel::of(connection).subscriptions).received(
+                let admission = ControlChannel::of(connection).subscriptions().received(
                     SubscriptionRequest::Publish,
                     publish.request_id,
                     track.clone(),

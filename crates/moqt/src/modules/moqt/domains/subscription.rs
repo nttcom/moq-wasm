@@ -2,7 +2,7 @@ use std::{future::Future, sync::Arc};
 
 use tokio::sync::watch;
 
-use crate::modules::extensions::mutex::lock;
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
     TrackProperties,
     modules::moqt::control_plane::control_messages::messages::{
@@ -150,11 +150,11 @@ pub struct LastSubscribeUpdate(Arc<std::sync::Mutex<Option<SubscribeUpdateOption
 
 impl LastSubscribeUpdate {
     pub(crate) fn get(&self) -> Option<SubscribeUpdateOption> {
-        *lock(&self.0)
+        *lock_ignoring_poison(&self.0)
     }
 
     pub(crate) fn set(&self, option: SubscribeUpdateOption) {
-        *lock(&self.0) = Some(option);
+        *lock_ignoring_poison(&self.0) = Some(option);
     }
 }
 
