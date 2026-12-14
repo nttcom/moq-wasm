@@ -11,10 +11,7 @@ use crate::{
             object_ledger::{CopySource, ObjectLedger},
             stream::stream_receiver::StreamReceiveError,
         },
-        domains::{
-            connection::generation_of, fetch_handle::FetchRemainder,
-            session_context::SessionContext,
-        },
+        domains::{fetch_handle::FetchRemainder, session_context::SessionContext},
         version::{FetchReader, Version, draft18::sent_requests::FetchRequestEnd},
     },
     object::{GroupOrder, Location},
@@ -47,7 +44,7 @@ pub struct FetchDataReceiver {
 #[derive(Debug)]
 struct FetchCarry {
     session: Arc<SessionContext>,
-    generation: u64,
+    request_id: u64,
     remainder: FetchRemainder,
     end: Location,
 }
@@ -70,7 +67,7 @@ impl FetchCarry {
     }
 
     async fn rest(&mut self) -> anyhow::Result<Option<FetchDataReceiver>> {
-        if self.session.connection().generation == self.generation || self.rest_is_empty() {
+        if self.session.connection().wire_id(self.request_id).is_some() || self.rest_is_empty() {
             return Ok(None);
         }
         let mut subscriber = Subscriber {
@@ -90,7 +87,7 @@ impl FetchCarry {
             )
             .await?;
         let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-        self.generation = generation_of(handle.request_id);
+        self.request_id = handle.request_id;
         tracing::info!(start = ?self.remainder.start, "FETCH sent again on the new connection");
         Ok(Some(receiver))
     }
@@ -124,7 +121,7 @@ impl FetchDataReceiver {
     ) {
         self.carry = Some(FetchCarry {
             session,
-            generation: generation_of(fetch_request_id),
+            request_id: fetch_request_id,
             remainder,
             end,
         });

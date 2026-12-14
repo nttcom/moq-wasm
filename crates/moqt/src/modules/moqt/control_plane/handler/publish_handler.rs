@@ -13,10 +13,7 @@ use crate::{
             error_codes::{RequestErrorCode, RequestKind},
             handler::response_guard::ResponseGuard,
         },
-        domains::{
-            connection::{Connection, logical_id},
-            session_context::SessionContext,
-        },
+        domains::{connection::Connection, session_context::SessionContext},
     },
     modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
@@ -66,7 +63,7 @@ impl PublishHandler {
         let request_id = guard
             .connection()
             .logical_request_id(publish_message.request_id);
-        let track_alias = logical_id(guard.connection().generation, publish_message.track_alias);
+        let track_alias = guard.connection().logical_id(publish_message.track_alias);
         Self {
             session_context,
             guard,

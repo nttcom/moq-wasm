@@ -13,9 +13,7 @@ use crate::{
             enums::{RequestId, ResponseMessage},
         },
         domains::{
-            connection::{Connection, logical_id},
-            elapsed_ms, namespace_tuple,
-            request_failure::record_outcome,
+            connection::Connection, elapsed_ms, namespace_tuple, request_failure::record_outcome,
             session_context::CarriedSubscription,
         },
         version::{Notification, OutgoingRequest, PendingResponse, ReceivedResponse},
@@ -120,7 +118,7 @@ impl Subscriber {
             track_alias = message.track_alias,
             "subscriber registered incoming object receiver after SUBSCRIBE_OK"
         );
-        let request_id = logical_id(connection.generation, message.request_id);
+        let request_id = connection.logical_id(message.request_id);
         if let Some(carried) = &carried {
             carried.update(|carried| {
                 carried.subscriptions.insert(

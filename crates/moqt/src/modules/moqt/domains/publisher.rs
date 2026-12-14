@@ -18,7 +18,7 @@ use crate::{
             fetch_data_sender::FetchDataSender, stream_data_sender_factory::StreamDataSenderFactory,
         },
         domains::{
-            connection::{Connection, logical_id},
+            connection::Connection,
             elapsed_ms, namespace_tuple,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
@@ -119,14 +119,14 @@ impl Publisher {
                 }
             }
         };
-        let request_id = logical_id(connection.generation, pending.request_id);
         let carried = carried
             .as_ref()
             .filter(|_| announcement == NamespaceAnnouncement::Publish);
         pending.recorded(PublishedNamespaceRecord::insert(
             &self.session,
             carried,
-            request_id,
+            &connection,
+            pending.request_id,
             namespace,
         ));
         Ok((connection, pending))
@@ -253,7 +253,7 @@ impl Publisher {
                 }
             }
         };
-        let request_id = logical_id(connection.generation, publish_ok.request_id);
+        let request_id = connection.logical_id(publish_ok.request_id);
         if self.session.follows_go_away() {
             self.session.add_publish_subscription(
                 request_id,
@@ -273,7 +273,7 @@ impl Publisher {
             PublisherInitiatedSubscription::new(
                 track_namespace,
                 track_name,
-                logical_id(connection.generation, track_alias),
+                connection.logical_id(track_alias),
                 PublishOk {
                     request_id,
                     ..publish_ok

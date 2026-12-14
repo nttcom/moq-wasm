@@ -14,7 +14,7 @@ use crate::{
         },
         data_plane::stream::fetch_data_receiver::FetchDataReceiver,
         domains::{
-            connection::{Connection, generation_of, logical_id},
+            connection::Connection,
             elapsed_ms,
             fetch_handle::{FetchHandle, FetchRemainder},
             namespace_tuple,
@@ -115,7 +115,7 @@ impl Subscriber {
             .unwrap_or_else(|| (self.session.connection(), subscription.request_id()));
         let remainder = joining_remainder(subscription, joining_start, &option);
         let joinable = matches!(subscription, Subscription::SubscriberInitiated(_))
-            && connection.generation == generation_of(subscription.request_id());
+            && connection.wire_id(subscription.request_id()).is_some();
         let fetch_params = if joinable {
             FetchParams::RelativeJoining {
                 joining_request_id,
@@ -234,7 +234,7 @@ impl Subscriber {
                 );
                 pending_fetch.keep();
                 let mut handle = FetchHandle::new(FetchOk {
-                    request_id: logical_id(connection.generation, fetch_ok.request_id),
+                    request_id: connection.logical_id(fetch_ok.request_id),
                     ..fetch_ok
                 });
                 handle.remainder = remainder.filter(|_| {

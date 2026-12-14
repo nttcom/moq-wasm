@@ -44,7 +44,7 @@ const MAX_PENDING_OBJECTS: usize = 1024;
 const TRANSPORT_CLOSE_WAIT: Duration = Duration::from_secs(1);
 const GENERATION_SHIFT: u32 = 56;
 
-pub(crate) fn logical_id(generation: u64, wire_id: u64) -> u64 {
+fn logical_id(generation: u64, wire_id: u64) -> u64 {
     (generation << GENERATION_SHIFT) | wire_id
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn generation_of(logical_id: u64) -> u64 {
     logical_id >> GENERATION_SHIFT
 }
 
-pub(crate) fn wire_part(logical_id: u64) -> u64 {
+fn wire_part(logical_id: u64) -> u64 {
     logical_id & ((1 << GENERATION_SHIFT) - 1)
 }
 
@@ -383,17 +383,26 @@ impl Connection {
         self.carried.lock().expect("carried request ids poisoned")
     }
 
+    pub(crate) fn logical_id(&self, wire_id: u64) -> u64 {
+        logical_id(self.generation, wire_id)
+    }
+
+    /// The wire id of `logical_id`; `None` unless this connection gave it.
+    pub(crate) fn wire_id(&self, logical_id: u64) -> Option<u64> {
+        (generation_of(logical_id) == self.generation).then(|| wire_part(logical_id))
+    }
+
     pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {
         self.carried()
             .logical_by_wire
             .get(&wire_id)
             .copied()
-            .unwrap_or_else(|| logical_id(self.generation, wire_id))
+            .unwrap_or_else(|| self.logical_id(wire_id))
     }
 
     pub(crate) fn wire_request_id(&self, logical_id: u64) -> Option<u64> {
-        if generation_of(logical_id) == self.generation {
-            return Some(wire_part(logical_id));
+        if let Some(wire_id) = self.wire_id(logical_id) {
+            return Some(wire_id);
         }
         self.carried().wire_by_logical.get(&logical_id).copied()
     }

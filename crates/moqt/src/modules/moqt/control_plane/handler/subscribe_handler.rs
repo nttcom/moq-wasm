@@ -18,10 +18,7 @@ use crate::{
             error_codes::{RequestErrorCode, RequestKind},
             handler::response_guard::ResponseGuard,
         },
-        domains::{
-            connection::{Connection, logical_id, wire_part},
-            session_context::SessionContext,
-        },
+        domains::{connection::Connection, session_context::SessionContext},
     },
     modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
@@ -174,9 +171,16 @@ impl SubscribeHandler {
         self.guard
             .refuse_unless_understood(&self.track_properties)
             .await?;
+        let wire_track_alias = self
+            .guard
+            .connection()
+            .wire_id(track_alias)
+            .ok_or_else(|| {
+                anyhow::anyhow!("track alias {track_alias} was not allocated on this connection")
+            })?;
         let subscribe_ok = SubscribeOk {
             request_id: self.guard.request_id(),
-            track_alias: wire_part(track_alias),
+            track_alias: wire_track_alias,
             expires,
             group_order: delivered_group_order(self.group_order, &self.track_properties),
             content_exists,
@@ -203,7 +207,7 @@ impl SubscribeHandler {
     /// No track served on another connection of the session has it.
     pub fn allocate_track_alias(&self) -> u64 {
         let connection = self.guard.connection();
-        logical_id(connection.generation, connection.allocate_track_alias())
+        connection.logical_id(connection.allocate_track_alias())
     }
 
     pub async fn error(

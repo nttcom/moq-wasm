@@ -24,7 +24,7 @@ use crate::{
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
-                connection::{Connection, SinkReceiver, generation_of, logical_id, wire_part},
+                connection::{Connection, SinkReceiver, generation_of},
                 namespace_tuple,
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
@@ -128,6 +128,8 @@ impl CarriedGuard<'_> {
 
 pub(crate) struct PublishedNamespaceRecord {
     session: Arc<SessionContext>,
+    /// The generation of the connection the PUBLISH_NAMESPACE was sent on.
+    generation: u64,
     request_id: u64,
     settled: bool,
 }
@@ -136,15 +138,18 @@ impl PublishedNamespaceRecord {
     pub(crate) fn insert(
         session: &Arc<SessionContext>,
         carried: Option<&CarriedGuard>,
-        request_id: u64,
+        connection: &Connection,
+        wire_request_id: u64,
         namespace: String,
     ) -> Self {
+        let request_id = connection.logical_id(wire_request_id);
         lock_ignoring_poison(&session.published_namespaces).insert(request_id, namespace.clone());
         if let Some(carried) = carried {
             carried.update(|carried| carried.published_namespaces.insert(request_id, namespace));
         }
         Self {
             session: session.clone(),
+            generation: connection.generation,
             request_id,
             settled: false,
         }
@@ -159,7 +164,7 @@ impl PublishedNamespaceRecord {
         lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
         let request_id = self.request_id;
         self.session
-            .forget_carried_namespaces(generation_of(request_id), |id, _| *id == request_id)
+            .forget_carried_namespaces(self.generation, |id, _| *id == request_id)
             .await;
     }
 }
@@ -171,10 +176,10 @@ impl Drop for PublishedNamespaceRecord {
         }
         lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
         let session = self.session.clone();
-        let request_id = self.request_id;
+        let (generation, request_id) = (self.generation, self.request_id);
         executor::try_spawn("forget a dropped PUBLISH_NAMESPACE", async move {
             session
-                .forget_carried_namespaces(generation_of(request_id), |id, _| *id == request_id)
+                .forget_carried_namespaces(generation, |id, _| *id == request_id)
                 .await;
         });
     }
@@ -340,8 +345,7 @@ impl SessionContext {
     pub(crate) fn connection_of(&self, logical_id: u64) -> Option<(Arc<Connection>, u64)> {
         self.live_connections()
             .into_iter()
-            .find(|connection| connection.generation == generation_of(logical_id))
-            .map(|connection| (connection, wire_part(logical_id)))
+            .find_map(|connection| Some((connection.clone(), connection.wire_id(logical_id)?)))
     }
 
     fn publish_subscriptions(
@@ -575,7 +579,7 @@ impl SessionContext {
         track_alias: u64,
     ) -> Result<u64, TerminationErrorCode> {
         let (sender, receiver) = incoming_object_channel();
-        let logical_alias = logical_id(connection.generation, track_alias);
+        let logical_alias = connection.logical_id(track_alias);
         let _sinks = connection
             .install_receiver(
                 track_alias,
@@ -662,7 +666,7 @@ impl SessionContext {
             .lock()
             .expect("fetch_receiver_map poisoned")
             .insert(
-                logical_id(connection.generation, request_id),
+                connection.logical_id(request_id),
                 FetchChannel {
                     receiver,
                     track_namespace,
@@ -686,7 +690,7 @@ impl SessionContext {
         self.fetch_receiver_map
             .lock()
             .expect("fetch_receiver_map poisoned")
-            .remove(&logical_id(connection.generation, request_id));
+            .remove(&connection.logical_id(request_id));
     }
 
     pub(crate) async fn unacknowledged_streams_acknowledged(&self) {
