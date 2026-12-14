@@ -145,7 +145,13 @@ impl PendingSubscribe {
     /// it or left, and lets go of the track reserved for it.
     pub(crate) async fn cancel(self, ctx: &RelayContext) {
         self.request.handler.cancelled();
-        if let Awaiting::Creation(track) = self.awaiting {
+        self.awaiting.release(ctx).await;
+    }
+}
+
+impl Awaiting {
+    async fn release(self, ctx: &RelayContext) {
+        if let Self::Creation(track) = self {
             super::release_reservation(ctx, track.reservation).await;
         }
     }
@@ -168,9 +174,9 @@ pub(crate) enum SubscribeWait {
 /// How a `SubscribeWait` ended.
 pub(crate) enum WaitEnd {
     Hold(HoldEnd),
-    /// The track's creation failed with this, or (`None`) the track was
-    /// created or its entry went away.
-    Creation(Option<CreationFailure>),
+    /// The track was created or its entry went away.
+    Creation,
+    Failed(CreationFailure),
 }
 
 impl SubscribeWait {
@@ -189,10 +195,10 @@ impl SubscribeWait {
                 let state = creation
                     .wait_for(|state| *state != CreationState::Creating)
                     .await;
-                WaitEnd::Creation(match state.as_deref() {
-                    Ok(CreationState::Failed(failure)) => Some(failure.clone()),
-                    _ => None,
-                })
+                match state.as_deref() {
+                    Ok(CreationState::Failed(failure)) => WaitEnd::Failed(failure.clone()),
+                    _ => WaitEnd::Creation,
+                }
             }
         }
     }
@@ -374,9 +380,13 @@ impl Subscribe {
                 self.timeout(session_id, &*request.handler).await;
                 SubscribeStep::Answered
             }
-            (Awaiting::Creation(track), WaitEnd::Creation(failure)) => {
-                self.creation_ended(ctx, session_id, request, track, failure)
-                    .await
+            (Awaiting::Creation(track), WaitEnd::Creation) => {
+                self.creation_ended(ctx, session_id, request, track).await
+            }
+            (awaiting, WaitEnd::Failed(failure)) => {
+                awaiting.release(ctx).await;
+                self.refuse(session_id, &*request.handler, failure).await;
+                SubscribeStep::Answered
             }
             // The worker resumes each SUBSCRIBE with the end of the wait
             // `SubscribeStep::Waiting` gave with it.
@@ -452,22 +462,14 @@ impl Subscribe {
         }
     }
 
-    /// Serves the SUBSCRIBE with the track whose creation it waited for, or
-    /// refuses it with the creation's `failure`. A track whose entry went
-    /// away meanwhile is looked up again.
+    /// Look up the track again if its entry went away during creation.
     async fn creation_ended(
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
         mut request: SubscribeRequest,
         track: AwaitedTrack,
-        failure: Option<CreationFailure>,
     ) -> SubscribeStep {
-        if let Some(failure) = failure {
-            super::release_reservation(ctx, track.reservation).await;
-            self.refuse(session_id, &*request.handler, failure).await;
-            return SubscribeStep::Answered;
-        }
         let Some(access) = created_track(ctx, track) else {
             return self.serve(ctx, session_id, request).await;
         };
@@ -819,8 +821,7 @@ mod tests {
                 }
                 Lookup::Found(access) => return Ok(access),
                 Lookup::Creating(track, creation) => {
-                    if let WaitEnd::Creation(Some(failure)) =
-                        SubscribeWait::Creation(creation).run().await
+                    if let WaitEnd::Failed(failure) = SubscribeWait::Creation(creation).run().await
                     {
                         return Err(failure);
                     }

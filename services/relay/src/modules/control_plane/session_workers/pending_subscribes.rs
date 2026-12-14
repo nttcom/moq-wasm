@@ -6,6 +6,7 @@ use tracing::{Instrument, Span};
 
 use crate::modules::{
     control_plane::sequences::subscribe::{PendingSubscribe, SubscribeWait, WaitEnd},
+    directory::track::CreationFailure,
     session::handler::{fetch::FetchHandler, subscribe_update::SubscribeUpdateHandler},
 };
 
@@ -121,8 +122,18 @@ impl PendingSubscribes {
                 Ok(ended) => ended,
                 Err(error) if error.is_cancelled() => continue,
                 Err(error) => {
-                    tracing::error!(%error, "SUBSCRIBE wait panicked");
-                    continue;
+                    let Some((&request_id, _)) = self
+                        .by_request
+                        .iter()
+                        .find(|(_, pending)| pending.wait.id() == error.id())
+                    else {
+                        continue;
+                    };
+                    tracing::error!(request_id, %error, "SUBSCRIBE wait panicked");
+                    (
+                        request_id,
+                        WaitEnd::Failed(CreationFailure::lookup_failed()),
+                    )
                 }
             };
             // A wait that ended as its SUBSCRIBE was taken out finds nothing
@@ -136,7 +147,7 @@ impl PendingSubscribes {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use moqt::RequestErrorCode;
 
@@ -151,6 +162,7 @@ mod tests {
             mock_session::{MockSubscribeHandler, detached_session_repository},
             running_session_workers::RunningSessionWorkers,
             scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
+            stub_route_registry::{PublisherLookup, StubRouteRegistry},
         },
     };
 
@@ -196,6 +208,35 @@ mod tests {
         };
         publisher.answer_subscribe(upstream_id, SubscribeAnswer::Accept);
         upstream_id
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_publisher_lookup_fails_the_subscribe_and_releases_the_track() {
+        for rendezvous in [false, true] {
+            // Arrange: the registry panics on a client lookup.
+            let workers = RunningSessionWorkers::start_with_route_registry(Arc::new(
+                StubRouteRegistry::new(PublisherLookup::MustNotBeCalled),
+            ));
+            let subscriber = connect(&workers, SUBSCRIBER).await;
+
+            // Act
+            let request_id = if rendezvous {
+                subscriber.subscribe_awaiting(&track(), Duration::from_secs(2))
+            } else {
+                subscriber.subscribe(&track())
+            };
+            settle().await;
+
+            // Assert
+            assert_eq!(
+                subscriber.sent(),
+                vec![Sent::SubscribeError {
+                    request_id,
+                    code: RequestErrorCode::InternalError,
+                }]
+            );
+            assert!(!workers.local_pub_sub_directory.has_track(&track()));
+        }
     }
 
     #[tokio::test(start_paused = true)]

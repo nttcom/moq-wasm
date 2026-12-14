@@ -21,6 +21,36 @@ pub(super) struct TrackCreationTask {
     _join_handle: JoinHandle<()>,
 }
 
+/// End the creator's pending producer even if the resolver unwinds.
+/// Otherwise every subscriber sharing this creation waits indefinitely.
+struct Creation<'a> {
+    ctx: &'a RelayContext,
+    entry: &'a TrackEntry,
+    failure: Option<CreationFailure>,
+}
+
+impl Drop for Creation<'_> {
+    fn drop(&mut self) {
+        let failure = if std::thread::panicking() {
+            tracing::error!(
+                track_namespace = %self.entry.track_key.track_namespace,
+                track_name = %self.entry.track_key.track_name,
+                "Publisher lookup panicked"
+            );
+            Some(CreationFailure::lookup_failed())
+        } else {
+            self.failure.take()
+        };
+        if self
+            .ctx
+            .directory
+            .pending_producer_ended(self.entry, failure)
+        {
+            self.ctx.cache_store.publisher_left(&self.entry.track_key);
+        }
+    }
+}
+
 impl TrackCreationTask {
     pub(super) fn run(
         ctx: RelayContext,
@@ -37,6 +67,11 @@ impl TrackCreationTask {
         );
         let join_handle = tokio::spawn(
             async move {
+                let mut creation = Creation {
+                    ctx: &ctx,
+                    entry: &entry,
+                    failure: None,
+                };
                 let track_key = &entry.track_key;
                 if requester == SessionPeer::Client {
                     ctx.watched_namespace_routes
@@ -53,13 +88,10 @@ impl TrackCreationTask {
                         requester,
                     )
                     .await;
-                let failure = publishers
+                creation.failure = publishers
                     .is_empty()
                     .then(CreationFailure::publisher_not_found);
                 subscribe_publishers(&ctx, &entry, session_id, publishers, new_group_request);
-                if ctx.directory.pending_producer_ended(&entry, failure) {
-                    ctx.cache_store.publisher_left(track_key);
-                }
             }
             .instrument(span),
         );
