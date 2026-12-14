@@ -250,7 +250,7 @@ impl ControlMessageReceiveTask {
             ReceivedMessage::Unsubscribe(unsubscribe) => {
                 ControlChannel::of(connection).subscription_ended(unsubscribe.request_id);
                 let unsubscribe_handler =
-                    UnsubscribeHandler::new(session.clone(), connection, unsubscribe);
+                    UnsubscribeHandler::new(session.clone(), unsubscribe.request_id);
                 DepacketizeResult::SessionEvent(SessionEvent::Unsubscribe(unsubscribe_handler))
             }
             ReceivedMessage::SubscribeOk(subscribe_ok) => {
