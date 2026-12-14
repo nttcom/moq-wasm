@@ -76,7 +76,7 @@ impl Parameter {
             | Self::FillTimeout(value)
             | Self::NewGroupRequest(value) => put_vi64(buf, *value),
             Self::AuthorizationToken(token) => {
-                let token = encode_token(token)?;
+                let token = encode_token(token);
                 put_vi64(buf, token.len() as u64);
                 buf.put_slice(&token);
             }
@@ -199,10 +199,9 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
     };
     let alias_type = get_vi64(&mut value).map_err(formatting)?;
     Ok(match alias_type {
-        DELETE => {
-            get_vi64(&mut value).map_err(formatting)?;
-            AuthorizationToken::Delete
-        }
+        DELETE => AuthorizationToken::Delete {
+            token_alias: get_vi64(&mut value).map_err(formatting)?,
+        },
         REGISTER => AuthorizationToken::Register {
             token_alias: get_vi64(&mut value).map_err(formatting)?,
             token_type: get_vi64(&mut value).map_err(formatting)?,
@@ -224,10 +223,13 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
     })
 }
 
-pub(crate) fn encode_token(token: &AuthorizationToken) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_token(token: &AuthorizationToken) -> BytesMut {
     let mut buf = BytesMut::new();
     match token {
-        AuthorizationToken::Delete => anyhow::bail!("cannot send DELETE without its alias"),
+        AuthorizationToken::Delete { token_alias } => {
+            put_vi64(&mut buf, DELETE);
+            put_vi64(&mut buf, *token_alias);
+        }
         AuthorizationToken::Register {
             token_alias,
             token_type,
@@ -251,7 +253,7 @@ pub(crate) fn encode_token(token: &AuthorizationToken) -> anyhow::Result<BytesMu
             buf.put_slice(token_value);
         }
     }
-    Ok(buf)
+    buf
 }
 
 const NEXT_GROUP_START: u64 = 0x1;
@@ -311,10 +313,11 @@ fn encode_filter(filter: &FilterType) -> anyhow::Result<BytesMut> {
 #[cfg(test)]
 mod tests {
     use bytes::{Bytes, BytesMut};
+    use proptest::prelude::*;
 
     use super::{
         AUTHORIZATION_TOKEN, FORWARD, GROUP_ORDER, Parameter, SUBSCRIPTION_FILTER, TRACE_CONTEXT,
-        get_parameters, put_parameters,
+        decode_token, encode_token, get_parameters, put_parameters,
     };
     use crate::modules::moqt::{
         control_plane::{
@@ -329,6 +332,7 @@ mod tests {
         },
         version::draft18::codec::{put_vi64, tests::violation},
     };
+    use crate::modules::test_support::control_message_strategies::draft18_authorization_token;
 
     fn round_trip(parameters: &[Parameter]) -> Vec<Parameter> {
         let mut buf = BytesMut::new();
@@ -440,6 +444,36 @@ mod tests {
             violation(get_parameters(&mut buf.freeze(), &[AUTHORIZATION_TOKEN])),
             TerminationErrorCode::KeyValueFormattingError
         );
+    }
+
+    #[test]
+    fn a_delete_token_is_sent_with_its_alias() {
+        // Arrange
+        let delete = Parameter::AuthorizationToken(AuthorizationToken::Delete { token_alias: 128 });
+        let mut buf = BytesMut::new();
+
+        // Act
+        put_parameters(&mut buf, std::slice::from_ref(&delete)).unwrap();
+        let wire = buf.freeze();
+        let decoded = get_parameters(&mut wire.clone(), &[AUTHORIZATION_TOKEN]).unwrap();
+
+        // Assert: count, type, length, §10.2.2 Alias Type DELETE (0x0), Token Alias 128 as a 2-byte vi64
+        assert_eq!(
+            wire,
+            Bytes::from_static(&[1, AUTHORIZATION_TOKEN as u8, 3, 0x0, 0x80, 0x80])
+        );
+        assert_eq!(decoded, [delete]);
+    }
+
+    proptest! {
+        #[test]
+        fn every_token_decodes_to_itself(token in draft18_authorization_token()) {
+            // Act
+            let decoded = decode_token(encode_token(&token).freeze());
+
+            // Assert
+            prop_assert_eq!(decoded, Ok(token));
+        }
     }
 
     #[test]

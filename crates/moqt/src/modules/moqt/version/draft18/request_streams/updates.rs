@@ -291,8 +291,7 @@ mod tests {
 
         use super::super::{apply_update, update_baseline};
         use crate::modules::moqt::control_plane::control_messages::messages::{
-            parameters::{authorization_token::AuthorizationToken, filter_type::FilterType},
-            subscribe_update::SubscribeUpdate,
+            parameters::filter_type::FilterType, subscribe_update::SubscribeUpdate,
         };
         use crate::modules::moqt::version::draft18::{
             messages::{Message, decode_message, encode_request_update, take_message},
@@ -312,10 +311,7 @@ mod tests {
         }
 
         fn unsendable(update: &SubscribeUpdate) -> bool {
-            update
-                .authorization_tokens
-                .contains(&AuthorizationToken::Delete)
-                || (update.end_group != 0 && update.end_group - 1 < update.start_location.group_id)
+            update.end_group != 0 && update.end_group - 1 < update.start_location.group_id
         }
 
         fn filter_holds(filter: &FilterType, group: u64) -> bool {

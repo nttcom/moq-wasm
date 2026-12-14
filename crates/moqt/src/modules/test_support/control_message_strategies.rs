@@ -100,17 +100,22 @@ fn token_value() -> impl Strategy<Value = Bytes> {
     vec(any::<u8>(), 0..64).prop_map(Bytes::from)
 }
 
+/// Often 0, the lowest alias, and otherwise any integer of the draft.
+fn token_alias(integer: Integer) -> impl Strategy<Value = u64> {
+    prop_oneof![Just(0), integer()]
+}
+
 fn authorization_token(integer: Integer) -> impl Strategy<Value = AuthorizationToken> {
     prop_oneof![
-        Just(AuthorizationToken::Delete),
-        (integer(), integer(), token_value()).prop_map(|(token_alias, token_type, token_value)| {
-            AuthorizationToken::Register {
+        token_alias(integer).prop_map(|token_alias| AuthorizationToken::Delete { token_alias }),
+        (token_alias(integer), integer(), token_value()).prop_map(
+            |(token_alias, token_type, token_value)| AuthorizationToken::Register {
                 token_alias,
                 token_type,
                 token_value,
             }
-        }),
-        integer().prop_map(|token_alias| AuthorizationToken::UseAlias { token_alias }),
+        ),
+        token_alias(integer).prop_map(|token_alias| AuthorizationToken::UseAlias { token_alias }),
         (integer(), token_value()).prop_map(|(token_type, token_value)| {
             AuthorizationToken::UseValue {
                 token_type,
@@ -118,6 +123,14 @@ fn authorization_token(integer: Integer) -> impl Strategy<Value = AuthorizationT
             }
         }),
     ]
+}
+
+pub(crate) fn draft14_authorization_token() -> impl Strategy<Value = AuthorizationToken> {
+    authorization_token(draft14_integer)
+}
+
+pub(crate) fn draft18_authorization_token() -> impl Strategy<Value = AuthorizationToken> {
+    authorization_token(draft18_integer)
 }
 
 fn authorization_tokens(integer: Integer) -> impl Strategy<Value = Vec<AuthorizationToken>> {

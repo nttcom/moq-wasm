@@ -26,7 +26,7 @@ pub(crate) fn extract_token(
         AuthorizationToken::UseValue { token_type, .. } => {
             Err(TokenParameterError::UnsupportedTokenType(*token_type))
         }
-        AuthorizationToken::Delete
+        AuthorizationToken::Delete { .. }
         | AuthorizationToken::Register { .. }
         | AuthorizationToken::UseAlias { .. } => Err(TokenParameterError::UnsupportedAliasType),
     }

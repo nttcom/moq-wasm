@@ -449,7 +449,7 @@ pub(crate) fn encode_setup(setup: &SetupMessage) -> anyhow::Result<BytesMut> {
     for token in &setup.authorization_tokens {
         options.push(KeyValuePair {
             key: AUTHORIZATION_TOKEN_OPTION,
-            value: VariantType::Odd(encode_token(token)?.freeze()),
+            value: VariantType::Odd(encode_token(token).freeze()),
         });
     }
     if let Some(authority) = &setup.authority {
@@ -2060,8 +2060,7 @@ mod tests {
         };
         use crate::modules::extensions::name_reader::MAX_REASON_PHRASE_LENGTH;
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::{
-            authorization_token::AuthorizationToken, filter_type::FilterType,
-            group_order::GroupOrder,
+            filter_type::FilterType, group_order::GroupOrder,
         };
         use crate::modules::test_support::control_message_strategies::{
             draft18_fetch, draft18_publish, draft18_subscribe, draft18_subscribe_namespace,
@@ -2077,10 +2076,6 @@ mod tests {
             decode_message(message_type, payload)
         }
 
-        fn has_delete(tokens: &[AuthorizationToken]) -> bool {
-            tokens.contains(&AuthorizationToken::Delete)
-        }
-
         fn ends_before_start(filter: &FilterType) -> bool {
             matches!(filter, FilterType::AbsoluteRange { location, end_group } if *end_group < location.group_id)
         }
@@ -2089,8 +2084,7 @@ mod tests {
             #[test]
             fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(subscribe in draft18_subscribe()) {
                 // Arrange
-                let unsendable = has_delete(&subscribe.authorization_tokens)
-                    || ends_before_start(&subscribe.filter_type);
+                let unsendable = ends_before_start(&subscribe.filter_type);
 
                 // Act
                 let encoded = encode_subscribe(&subscribe);
@@ -2103,35 +2097,23 @@ mod tests {
             }
 
             #[test]
-            fn a_subscribe_namespace_decodes_to_itself_unless_it_cannot_be_sent(
+            fn a_subscribe_namespace_decodes_to_itself(
                 message in draft18_subscribe_namespace(),
             ) {
-                // Arrange
-                let unsendable = has_delete(&message.authorization_token);
-
                 // Act
-                let encoded = encode_subscribe_namespace(&message);
+                let decoded = decode(encode_subscribe_namespace(&message).unwrap());
 
                 // Assert
-                prop_assert_eq!(encoded.is_err(), unsendable);
-                if let Ok(framed) = encoded {
-                    prop_assert_eq!(decode(framed), Ok(Message::SubscribeNamespace(message)));
-                }
+                prop_assert_eq!(decoded, Ok(Message::SubscribeNamespace(message)));
             }
 
             #[test]
-            fn a_publish_decodes_to_itself_unless_it_cannot_be_sent(publish in draft18_publish()) {
-                // Arrange
-                let unsendable = has_delete(&publish.authorization_tokens);
-
+            fn a_publish_decodes_to_itself(publish in draft18_publish()) {
                 // Act
-                let encoded = encode_publish(&publish);
+                let decoded = decode(encode_publish(&publish).unwrap());
 
                 // Assert
-                prop_assert_eq!(encoded.is_err(), unsendable);
-                if let Ok(framed) = encoded {
-                    prop_assert_eq!(decode(framed), Ok(Message::Publish { publish }));
-                }
+                prop_assert_eq!(decoded, Ok(Message::Publish { publish }));
             }
 
             #[test]
@@ -2139,20 +2121,16 @@ mod tests {
                 fetch in draft18_fetch(),
             ) {
                 // Arrange: §10.2.8, an omitted GROUP_ORDER in FETCH is Ascending, and draft-18 has no value for the publisher's order
-                let unsendable = has_delete(&fetch.authorization_tokens);
                 let mut expected = fetch.clone();
                 if expected.group_order == GroupOrder::Publisher {
                     expected.group_order = GroupOrder::Ascending;
                 }
 
                 // Act
-                let encoded = encode_fetch(&fetch);
+                let decoded = decode(encode_fetch(&fetch).unwrap());
 
                 // Assert
-                prop_assert_eq!(encoded.is_err(), unsendable);
-                if let Ok(framed) = encoded {
-                    prop_assert_eq!(decode(framed), Ok(Message::Fetch(expected)));
-                }
+                prop_assert_eq!(decoded, Ok(Message::Fetch(expected)));
             }
 
             #[test]
