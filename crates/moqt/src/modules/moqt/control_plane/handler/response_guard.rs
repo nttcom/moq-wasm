@@ -17,6 +17,9 @@ use crate::{
 enum Answer {
     Unanswered,
     Answered,
+    /// The request takes no answer: a draft-18 NAMESPACE raised as
+    /// PUBLISH_NAMESPACE (§10.16).
+    NotExpected,
 }
 
 #[derive(Debug, Clone)]
@@ -32,13 +35,23 @@ struct Request {
 }
 
 impl ResponseGuard {
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(connection: Arc<Connection>, request: RequestSummary) -> Self {
+        Self::with_answer(connection, request, Answer::Unanswered)
+    }
+
+    /// A guard whose `accept` and `reject` send nothing, and that sends no
+    /// NOT_SUPPORTED when dropped.
+    pub(crate) fn without_response(connection: Arc<Connection>, request: RequestSummary) -> Self {
+        Self::with_answer(connection, request, Answer::NotExpected)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn with_answer(connection: Arc<Connection>, request: RequestSummary, answer: Answer) -> Self {
         Self {
             inner: Arc::new(Request {
                 connection,
                 summary: request,
-                answer: Mutex::new(Answer::Unanswered),
+                answer: Mutex::new(answer),
             }),
         }
     }
@@ -53,15 +66,20 @@ impl ResponseGuard {
 
     pub(crate) fn mark_responded(&self) -> bool {
         let mut answer = self.inner.answer.lock().expect("answer lock");
-        if *answer != Answer::Unanswered {
-            tracing::debug!(
-                request_id = self.request_id(),
-                "request already answered; response not sent"
-            );
-            return false;
+        match *answer {
+            Answer::Unanswered => {
+                *answer = Answer::Answered;
+                true
+            }
+            Answer::Answered => {
+                tracing::debug!(
+                    request_id = self.request_id(),
+                    "request already answered; response not sent"
+                );
+                false
+            }
+            Answer::NotExpected => false,
         }
-        *answer = Answer::Answered;
-        true
     }
 
     pub(crate) async fn refuse_unless_understood(

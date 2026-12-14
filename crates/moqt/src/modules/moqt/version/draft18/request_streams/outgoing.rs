@@ -344,7 +344,7 @@ impl OutgoingRequestTask {
         let request_id = scope.channel().synthetic_request_id();
         emit(
             scope,
-            SessionEvent::PublishNamespace(PublishNamespaceHandler::new(
+            SessionEvent::PublishNamespace(PublishNamespaceHandler::without_response(
                 scope.connection.clone(),
                 PublishNamespace {
                     request_id,

@@ -156,12 +156,13 @@ struct Requests {
     subscriptions: TrackSubscriptions,
 }
 
-const FIRST_SYNTHETIC_REQUEST_ID: RequestId = u64::MAX;
-
 pub(crate) struct ControlChannel {
     control: StreamSender,
     next_request_id: tokio::sync::Mutex<RequestId>,
     pub(super) written_request_id_end: AtomicU64,
+    /// The Request ID the next NAMESPACE reaches the application under, as
+    /// PUBLISH_NAMESPACE. These count down by 2 from the largest ID of this
+    /// side's parity, which no peer request takes (§10.1).
     synthetic_request_id: AtomicU64,
     peer_parity: u64,
     requests: std::sync::Mutex<Requests>,
@@ -210,7 +211,7 @@ impl ControlChannel {
             peer_reads_trace_context,
             next_request_id: tokio::sync::Mutex::new(first_request_id),
             written_request_id_end: AtomicU64::new(first_request_id),
-            synthetic_request_id: AtomicU64::new(FIRST_SYNTHETIC_REQUEST_ID),
+            synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
             peer_parity: 1 - first_request_id,
             requests: std::sync::Mutex::new(Requests::default()),
             request_delivered: tokio::sync::Notify::new(),
@@ -310,11 +311,7 @@ impl ControlChannel {
     }
 
     fn synthetic_request_id(&self) -> RequestId {
-        self.synthetic_request_id.fetch_sub(1, Ordering::SeqCst)
-    }
-
-    fn is_synthetic(&self, request_id: RequestId) -> bool {
-        request_id > self.synthetic_request_id.load(Ordering::SeqCst)
+        self.synthetic_request_id.fetch_sub(2, Ordering::Relaxed)
     }
 
     pub(super) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
@@ -551,9 +548,6 @@ impl ControlChannel {
         message: anyhow::Result<BytesMut>,
         ends_request: bool,
     ) -> Result<(), TransportSendError> {
-        if self.is_synthetic(request_id) {
-            return Ok(());
-        }
         let message = message.map_err(encode_error)?;
         let stream = if ends_request {
             self.take_incoming(request_id, RequestEnd::Closed)
@@ -828,7 +822,10 @@ mod tests {
             },
             transport::transport_send_stream::TransportSendError,
         },
-        namespace::{NamespaceInterest, PrefixUpdateAnswer, SubscribeNamespaceHandler},
+        namespace::{
+            NamespaceInterest, PrefixUpdateAnswer, PublishNamespaceHandler,
+            SubscribeNamespaceHandler,
+        },
         object::{
             ContentExists, DataReceiver, ForwardingPreference, KeyValuePair, Location, Object,
             ObjectStatus, Subgroup, VariantType,
@@ -2619,6 +2616,109 @@ mod tests {
         // Assert
         assert!(publisher.session.publishes_namespace("live/room"));
         assert!(publisher.session.publishes_namespace("live/hall"));
+    }
+
+    /// `subscriber` subscribes to `live`, and `announcer` announces each of
+    /// `namespaces` under it as NAMESPACE; returns what `subscriber` hears.
+    async fn namespaces_heard(
+        subscriber: &crate::Session,
+        announcer: &crate::Session,
+        namespaces: &[&str],
+    ) -> Vec<PublishNamespaceHandler> {
+        let namespace_subscriber = subscriber.subscriber();
+        let request = tokio::spawn(async move {
+            namespace_subscriber
+                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(announcer).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+        let mut heard = Vec::new();
+        for namespace in namespaces {
+            announcer
+                .publisher()
+                .publish_namespace((*namespace).into())
+                .await
+                .unwrap();
+            let SessionEvent::PublishNamespace(handler) = next_event(subscriber).await else {
+                panic!("expected PUBLISH_NAMESPACE");
+            };
+            heard.push(handler);
+        }
+        heard
+    }
+
+    /// A PUBLISH_NAMESPACE of `other` that `requester` sends under
+    /// `request_id` on a stream it reads itself; returns the stream and the
+    /// handler `responder` receives.
+    async fn raw_publish_namespace(
+        requester: &crate::Session,
+        responder: &crate::Session,
+        request_id: u64,
+    ) -> (StreamSender, MessageReceiver, PublishNamespaceHandler) {
+        let connection = requester.publisher().session.connection();
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
+        let publish_namespace = messages::encode_publish_namespace(&PublishNamespace {
+            request_id,
+            track_namespace: vec!["other".to_string()],
+            authorization_token: vec![],
+            trace_context: None,
+        })
+        .unwrap();
+        sender.send(&publish_namespace).await.unwrap();
+        let SessionEvent::PublishNamespace(handler) = next_event(responder).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        (sender, receiver, handler)
+    }
+
+    #[tokio::test]
+    async fn a_server_request_id_of_u64_max_is_answered_after_a_namespace_arrives() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-top-server-request-id", "moqt").await;
+        let announced = namespaces_heard(&client, &server, &["live/room"]).await;
+        let (_sender, mut receiver, handler) =
+            raw_publish_namespace(&server, &client, u64::MAX).await;
+
+        // Act
+        handler.ok().await.unwrap();
+        let response = within(receiver.receive()).await.unwrap();
+
+        // Assert: §10.1; the server's odd Request IDs reach u64::MAX
+        assert!(
+            matches!(response, Some(messages::Message::RequestOk(_))),
+            "{response:?}"
+        );
+        assert_ne!(announced[0].request_id(), handler.request_id());
+    }
+
+    #[tokio::test]
+    async fn a_client_request_id_of_u64_max_minus_one_is_answered_after_namespaces_arrive() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-top-client-request-id", "moqt").await;
+        let announced = namespaces_heard(&server, &client, &["live/room", "live/hall"]).await;
+        let (_sender, mut receiver, handler) =
+            raw_publish_namespace(&client, &server, u64::MAX - 1).await;
+
+        // Act
+        handler.ok().await.unwrap();
+        let response = within(receiver.receive()).await.unwrap();
+
+        // Assert: §10.1; the client's even Request IDs reach u64::MAX - 1
+        assert!(
+            matches!(response, Some(messages::Message::RequestOk(_))),
+            "{response:?}"
+        );
+        for namespace in &announced {
+            assert_ne!(namespace.request_id(), handler.request_id());
+        }
     }
 
     #[tokio::test]
