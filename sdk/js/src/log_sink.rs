@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use js_sys::Function;
+use js_sys::{Function, Promise};
 use telemetry_report::{
     ClientSpan, Scoped, SpanRecordLayer, continue_trace_from_traceparent, current_scope,
     current_traceparent, in_scope, log_record, scoped,
@@ -12,6 +12,7 @@ use tracing::level_filters::LevelFilter;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::future_to_promise;
 
 use crate::{anyhow_error, js_error};
 
@@ -49,6 +50,14 @@ impl SessionScope {
         future: impl Future<Output = anyhow::Result<T>>,
     ) -> Result<T, JsValue> {
         self.scoped(future).await.map_err(anyhow_error)
+    }
+
+    /// `run` as a promise that resolves to `undefined`.
+    pub(crate) fn promise(
+        self,
+        future: impl Future<Output = anyhow::Result<()>> + 'static,
+    ) -> Promise {
+        future_to_promise(async move { self.run(future).await.map(|()| JsValue::UNDEFINED) })
     }
 
     pub(crate) fn in_scope<R>(self, f: impl FnOnce() -> R) -> R {
