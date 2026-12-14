@@ -41,8 +41,8 @@ pub struct Session {
 }
 
 enum Driver {
-    Fixed(#[allow(dead_code)] ConnectionTasks),
-    Following(#[allow(dead_code)] MigrationTask),
+    Fixed { _tasks: ConnectionTasks },
+    Following { _task: MigrationTask },
 }
 
 impl Session {
@@ -73,9 +73,9 @@ impl Session {
                     closed_sender,
                     session_span.clone(),
                 );
-                (Driver::Following(task), Some(closed))
+                (Driver::Following { _task: task }, Some(closed))
             }
-            None => (Driver::Fixed(tasks), None),
+            None => (Driver::Fixed { _tasks: tasks }, None),
         };
         Self {
             inner,
