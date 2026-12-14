@@ -35,7 +35,8 @@ use crate::{
             data_plane::stream::stream_receiver::StreamReceiveError,
             domains::connection::Connection,
             version::draft18::{
-                AnnouncedNamespaces, RequestStream, RequestStreamKind, Scope, error_codes,
+                AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope,
+                error_codes,
                 message_stream::MessageReceiver,
                 messages::{self, Message},
                 sent_requests::{abandon_track_alias, is_success},
@@ -174,7 +175,11 @@ impl OutgoingRequestTask {
             _ => None,
         };
         if kind == RequestStreamKind::Subscribe
-            && !context.channel().subscribe_answered(request_id, subscribed)
+            && !context
+                .channel()
+                .requests()
+                .subscriptions
+                .subscribe_answered(request_id, subscribed)
         {
             let _ = response.send(None);
             Self::abandoned(&context, first_response).await;
@@ -326,7 +331,9 @@ impl OutgoingRequestTask {
     }
 
     async fn end_unanswered(scope: &Scope, request_id: RequestId) {
-        if let Some(stream) = scope.channel().take_outgoing(request_id)
+        if let Some(stream) = scope
+            .channel()
+            .take_outgoing(request_id, RequestEnd::Closed)
             && let Err(error) = stream.sender.close().await
         {
             tracing::debug!(%error, "could not end the stream of an unanswered request");
@@ -431,7 +438,10 @@ impl OutgoingRequestTask {
         kind: RequestStreamKind,
         end: PeerEnd,
     ) {
-        let Some(stream) = scope.channel().take_ended_outgoing(request_id) else {
+        let Some(stream) = scope
+            .channel()
+            .take_outgoing(request_id, RequestEnd::PeerWithdrawal)
+        else {
             return;
         };
         let going_away = end == PeerEnd::GoAway;

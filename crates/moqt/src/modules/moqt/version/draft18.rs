@@ -139,6 +139,12 @@ impl RequestStream {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum RequestEnd {
+    Closed,
+    PeerWithdrawal,
+}
+
 #[derive(Default)]
 struct Requests {
     outgoing: HashMap<RequestId, RequestStream>,
@@ -328,53 +334,33 @@ impl ControlChannel {
         }
     }
 
-    fn take_incoming(&self, request_id: RequestId) -> Option<RequestStream> {
+    fn take_incoming(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.incoming.remove(&request_id)?;
         requests.subscriptions.ended(request_id);
-        Some(stream)
-    }
-
-    fn take_outgoing(&self, request_id: RequestId) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.outgoing.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        Some(stream)
-    }
-
-    fn take_ended_incoming(&self, request_id: RequestId) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.incoming.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        if stream.kind == RequestStreamKind::Subscribe {
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
             requests.withdrawn.insert(request_id);
         }
         Some(stream)
     }
 
-    fn take_ended_outgoing(&self, request_id: RequestId) -> Option<RequestStream> {
+    fn take_outgoing(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.outgoing.remove(&request_id)?;
         requests.subscriptions.ended(request_id);
-        if stream.kind == RequestStreamKind::Publish {
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
             requests.withdrawn.insert(request_id);
         }
         Some(stream)
     }
 
-    fn subscribe_answered(&self, request_id: RequestId, accepted: bool) -> bool {
-        let subscriptions = &mut self.requests().subscriptions;
-        if accepted {
-            return subscriptions.subscribe_ok_received(request_id);
-        }
-        let counts = subscriptions.holds(request_id);
-        subscriptions.ended(request_id);
-        counts
-    }
-
+    /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
+    /// PUBLISH of it (§5.1) by resetting its stream, which fails the caller
+    /// with `Withdrawn`. A SUBSCRIBE still being written withdraws itself
+    /// once written (`send_request`).
     async fn withdraw_replaced_subscribe(&self, request_id: RequestId, track: &FullTrackName) {
         track_subscriptions::log_withdrawn(request_id, track);
-        if let Err(error) = cancel(self.take_outgoing(request_id)).await {
+        if let Err(error) = cancel(self.take_outgoing(request_id, RequestEnd::Closed)).await {
             tracing::debug!(request_id, %error, "could not reset a withdrawn SUBSCRIBE");
         }
     }
@@ -570,7 +556,7 @@ impl ControlChannel {
         }
         let message = message.map_err(encode_error)?;
         let stream = if ends_request {
-            self.take_incoming(request_id)
+            self.take_incoming(request_id, RequestEnd::Closed)
         } else {
             self.requests().incoming.get(&request_id).cloned()
         };
@@ -673,9 +659,16 @@ impl ControlChannel {
     ) -> Result<(), TransportSendError> {
         match notification {
             Notification::Unsubscribe(unsubscribe) => {
-                match self.take_outgoing(unsubscribe.request_id) {
+                // Either our SUBSCRIBE or a subscription the peer's PUBLISH
+                // started.
+                match self.take_outgoing(unsubscribe.request_id, RequestEnd::Closed) {
                     Some(stream) => cancel(Some(stream)).await,
-                    None => cancel_incoming(self.take_incoming(unsubscribe.request_id)).await,
+                    None => {
+                        cancel_incoming(
+                            self.take_incoming(unsubscribe.request_id, RequestEnd::Closed),
+                        )
+                        .await
+                    }
                 }
             }
             Notification::PublishDone {
@@ -685,8 +678,8 @@ impl ControlChannel {
                 reason,
             } => {
                 let stream = self
-                    .take_incoming(request_id)
-                    .or_else(|| self.take_outgoing(request_id));
+                    .take_incoming(request_id, RequestEnd::Closed)
+                    .or_else(|| self.take_outgoing(request_id, RequestEnd::Closed));
                 let Some(stream) = stream else {
                     if self.requests().withdrawn.remove(&request_id) {
                         return Ok(());
@@ -705,7 +698,7 @@ impl ControlChannel {
                 }
             }
             Notification::FetchCancel(fetch_cancel) => {
-                cancel(self.take_outgoing(fetch_cancel.request_id)).await
+                cancel(self.take_outgoing(fetch_cancel.request_id, RequestEnd::Closed)).await
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;

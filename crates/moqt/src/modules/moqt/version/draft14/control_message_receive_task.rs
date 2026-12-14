@@ -154,10 +154,13 @@ impl ControlMessageReceiveTask {
                                             let subscribed =
                                                 matches!(message, ResponseMessage::SubscribeOk(_));
                                             let channel = ControlChannel::of(&connection);
-                                            if subscribed {
+                                            if subscribed
+                                                || matches!(message, ResponseMessage::SubscribeError(..))
+                                            {
                                                 channel.subscriptions()
-                                                    .subscribe_ok_received(request_id);
-                                            } else if is_error(&message) {
+                                                    .subscribe_answered(request_id, subscribed);
+                                            } else if matches!(message, ResponseMessage::PublishError(..))
+                                            {
                                                 channel.subscription_ended(request_id);
                                             }
                                             let (handed_over, released) =
@@ -465,13 +468,7 @@ async fn emit(
     }
 }
 
-fn is_error(response: &ResponseMessage) -> bool {
-    matches!(
-        response,
-        ResponseMessage::SubscribeError(..) | ResponseMessage::PublishError(..)
-    )
-}
-
+/// The Request ID of a message that starts a new request (§9.1).
 fn new_request_id(message: &ReceivedMessage) -> Option<RequestId> {
     match message {
         ReceivedMessage::Subscribe(m) | ReceivedMessage::TrackStatus(m) => Some(m.request_id),
