@@ -1116,6 +1116,8 @@ pub(crate) struct MockSubscribeHandler {
     pub(crate) trace_context: Option<moqt::TraceContext>,
     /// Set once the SUBSCRIBE is recorded as cancelled by its subscriber.
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
+    /// The RENDEZVOUS_TIMEOUT the SUBSCRIBE asks for (draft-18 §10.2.6).
+    pub(crate) rendezvous_timeout: Option<std::time::Duration>,
 }
 
 impl Default for MockSubscribeHandler {
@@ -1129,6 +1131,7 @@ impl Default for MockSubscribeHandler {
             on_allocate_track_alias: None,
             trace_context: None,
             cancelled: Arc::default(),
+            rendezvous_timeout: None,
         }
     }
 }
@@ -1179,7 +1182,7 @@ impl SubscribeHandler for MockSubscribeHandler {
     }
 
     fn rendezvous_timeout(&self) -> Option<std::time::Duration> {
-        None
+        self.rendezvous_timeout
     }
 
     fn cancelled(&self) {

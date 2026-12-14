@@ -141,6 +141,13 @@ pub(crate) struct CreationFailure {
 }
 
 impl CreationFailure {
+    pub(crate) fn lookup_failed() -> Self {
+        Self {
+            code: RequestErrorCode::InternalError,
+            reason: "Publisher lookup failed.".to_string(),
+        }
+    }
+
     pub(crate) fn publisher_not_found() -> Self {
         Self {
             code: RequestErrorCode::TrackDoesNotExist,

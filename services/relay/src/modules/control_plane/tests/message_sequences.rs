@@ -14,8 +14,10 @@
 //! A relay that does not come to rest fails the step.
 //!
 //! The peers are clients of one relay and send no object, FETCH or update.
-//! The route registry answers at once, and a peer sends only answers while
-//! its SUBSCRIBE is unanswered, so the relay has handled every message sent.
+//! The route registry answers at once and a SUBSCRIBE waits for its
+//! publisher off its session's worker, so the relay has handled every
+//! message sent, and a peer may go on, or UNSUBSCRIBE, while its SUBSCRIBE
+//! is unanswered.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -292,15 +294,6 @@ impl Slot {
         }
     }
 
-    /// The peer's worker handles one message at a time, and only a SUBSCRIBE
-    /// waits for another session; the peer sends only answers meanwhile, so
-    /// that the relay has handled every message the peer sent.
-    fn idle(&self) -> bool {
-        !self.downstreams.iter().any(|(request_id, subscription)| {
-            request_id % 2 == 0 && subscription.state == State::Pending
-        })
-    }
-
     fn serves(&self, track: usize) -> bool {
         self.upstreams
             .values()
@@ -397,11 +390,9 @@ impl Harness {
     fn apply(&mut self, operation: &Operation) {
         match *operation {
             Operation::PublishNamespace { slot, namespace } => {
-                if self.slots[slot].idle() {
-                    self.slots[slot]
-                        .peer
-                        .publish_namespace(NAMESPACES[namespace]);
-                }
+                self.slots[slot]
+                    .peer
+                    .publish_namespace(NAMESPACES[namespace]);
             }
             Operation::PublishNamespaceDone {
                 slot,
@@ -415,7 +406,7 @@ impl Harness {
                     .filter(|(_, held)| **held == namespace)
                     .map(|(request_id, _)| *request_id)
                     .collect();
-                if !slot.idle() || requests.is_empty() {
+                if requests.is_empty() {
                     return;
                 }
                 let ended = request.map(|pick| requests[pick.index(requests.len())]);
@@ -430,15 +421,12 @@ impl Harness {
                 prefix,
                 interest,
             } => {
-                if self.slots[slot].idle() {
-                    self.slots[slot]
-                        .peer
-                        .subscribe_namespace(PREFIXES[prefix], INTERESTS[interest]);
-                }
+                self.slots[slot]
+                    .peer
+                    .subscribe_namespace(PREFIXES[prefix], INTERESTS[interest]);
             }
             Operation::UnsubscribeNamespace { pick } => {
                 let held: Vec<_> = (0..SLOTS)
-                    .filter(|slot| self.slots[*slot].idle())
                     .flat_map(|slot| {
                         self.slots[slot]
                             .namespace_subscriptions
@@ -466,7 +454,7 @@ impl Harness {
                 track,
                 refused,
             } => {
-                if self.slots[slot].idle() && !self.slots[slot].holds(track) {
+                if !self.slots[slot].holds(track) {
                     let slot = &mut self.slots[slot];
                     let answer = if refused {
                         SubscribeAnswer::RefusedAsDuplicate
@@ -493,7 +481,11 @@ impl Harness {
                 }
             }
             Operation::PublishDone { pick } => {
-                let served = self.picked(pick, |slot| &slot.upstreams);
+                let served = self.picked(
+                    pick,
+                    |slot| &slot.upstreams,
+                    |_, upstream| upstream.state == State::Live,
+                );
                 if let Some((slot, request_id)) = served {
                     let slot = &mut self.slots[slot];
                     slot.upstreams.remove(&request_id);
@@ -501,15 +493,19 @@ impl Harness {
                 }
             }
             Operation::Subscribe { slot, track } => {
-                if self.slots[slot].idle() {
-                    let slot = &mut self.slots[slot];
-                    let request_id = slot.peer.subscribe(&track_key(track));
-                    slot.downstreams
-                        .insert(request_id, Subscription::pending(track));
-                }
+                let slot = &mut self.slots[slot];
+                let request_id = slot.peer.subscribe(&track_key(track));
+                slot.downstreams
+                    .insert(request_id, Subscription::pending(track));
             }
             Operation::Unsubscribe { pick } => {
-                let received = self.picked(pick, |slot| &slot.downstreams);
+                // The peer's SUBSCRIBE may still be unanswered; the relay's
+                // PUBLISH (odd) ends only once accepted.
+                let received = self.picked(
+                    pick,
+                    |slot| &slot.downstreams,
+                    |request_id, downstream| request_id % 2 == 0 || downstream.state == State::Live,
+                );
                 if let Some((slot, request_id)) = received {
                     let slot = &mut self.slots[slot];
                     slot.downstreams.remove(&request_id);
@@ -562,34 +558,32 @@ impl Harness {
                 slot.peer.answer_publish(request_id, answer);
             }
             Operation::Disconnect { slot } => {
-                if self.slots[slot].idle() {
-                    let left = &mut self.slots[slot];
-                    left.peer.disconnect();
-                    *left = Slot {
-                        left: true,
-                        ..Slot::new(left.session_id, left.peer.clone())
-                    };
-                }
+                let left = &mut self.slots[slot];
+                left.peer.disconnect();
+                *left = Slot {
+                    left: true,
+                    ..Slot::new(left.session_id, left.peer.clone())
+                };
             }
         }
     }
 
-    /// A live subscription of an idle slot, picked from the map `of` gives.
+    /// A subscription the peer may end, picked from the map `of` gives.
     fn picked(
         &self,
         pick: Index,
         of: impl Fn(&Slot) -> &BTreeMap<u64, Subscription>,
+        ends: impl Fn(u64, &Subscription) -> bool,
     ) -> Option<(usize, u64)> {
-        let live: Vec<_> = (0..SLOTS)
-            .filter(|slot| self.slots[*slot].idle())
+        let endable: Vec<_> = (0..SLOTS)
             .flat_map(|slot| {
                 of(&self.slots[slot])
                     .iter()
-                    .filter(|(_, subscription)| subscription.state == State::Live)
+                    .filter(|(request_id, subscription)| ends(**request_id, subscription))
                     .map(move |(request_id, _)| (slot, *request_id))
             })
             .collect();
-        (!live.is_empty()).then(|| live[pick.index(live.len())])
+        (!endable.is_empty()).then(|| endable[pick.index(endable.len())])
     }
 
     /// A request of the relay a peer has yet to answer, picked from the map

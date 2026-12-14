@@ -382,8 +382,8 @@ impl Harness {
             .map(|slot| slot.peer)
     }
 
-    /// The top of `get_or_create_upstream_subscription`'s loop; `None` when
-    /// the SUBSCRIBE is answered with an error.
+    /// `Subscribe`'s `look_up_track`; `None` when the SUBSCRIBE is answered
+    /// with an error.
     fn look_up(&self, track: usize, peer: SessionPeer) -> Option<SubscribeStage> {
         if self.malformed_tracks.contains(&track) {
             return None;
@@ -697,7 +697,8 @@ impl Harness {
         Ok(Vec::new())
     }
 
-    /// One step of `Subscribe::handle`; `None` once the SUBSCRIBE is answered.
+    /// One step of `Subscribe::begin` or `Subscribe::resume`; `None` once the
+    /// SUBSCRIBE is answered.
     fn advance_subscribe(
         &mut self,
         session_id: SessionId,
@@ -707,7 +708,7 @@ impl Harness {
         let track = pending.track;
         let track_key = track_key(track);
         pending.stage = match pending.stage {
-            // `create_upstream_subscription`
+            // `TrackCreationTask`
             SubscribeStage::Starting(creation, reservation) => {
                 let (namespace, _) = TRACKS[track];
                 let mut publishers: Vec<_> = self

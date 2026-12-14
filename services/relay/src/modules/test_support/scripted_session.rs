@@ -49,6 +49,7 @@ use crate::modules::{
         subscriber::Subscriber,
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
+    test_support::mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
 };
 
 /// A message the relay sent the peer: an answer to one of the peer's
@@ -371,6 +372,19 @@ impl ScriptedPeer {
 
     pub(crate) fn unsubscribe(&self, request_id: u64) {
         self.send(MoqtSessionEvent::Unsubscribe { request_id });
+    }
+
+    /// A draft-18 REQUEST_UPDATE setting the Forward State of the peer's
+    /// SUBSCRIBE `subscription_request_id`.
+    pub(crate) fn update_forward(&self, subscription_request_id: u64, forward: bool) {
+        self.send(MoqtSessionEvent::SubscribeUpdate(Box::new(
+            MockSubscribeUpdateHandler::new(
+                UpdateDraft::Draft18,
+                subscription_request_id,
+                forward,
+                None,
+            ),
+        )));
     }
 
     /// Closes the session: the relay's requests still unanswered fail, as on

@@ -33,7 +33,7 @@ use crate::modules::{
         ingress::ingest_task::{IngestStart, IngestTask},
     },
     directory::{
-        InMemoryLocalPubSubDirectory,
+        InMemoryLocalPubSubDirectory, TrackReservation,
         track::{Producer, ReleasedUpstreamSubscription, SubscriptionInitiator},
     },
     domain::{
@@ -148,6 +148,20 @@ pub(crate) async fn remove_downstream_subscription(
         .directory
         .remove_downstream_subscription(subscriber_session_id, request_id)
     else {
+        return;
+    };
+    release_upstream_subscriptions(
+        ctx,
+        &removed.track_key,
+        &removed.released_upstream_subscriptions,
+    )
+    .await;
+}
+
+/// Lets go of a track a subscriber reserved and registered no consumer on,
+/// and releases the upstream subscriptions it leaves unneeded.
+pub(crate) async fn release_reservation(ctx: &RelayContext, reservation: TrackReservation) {
+    let Some(removed) = reservation.release() else {
         return;
     };
     release_upstream_subscriptions(
