@@ -814,7 +814,7 @@ mod tests {
                         publish_namespace::PublishNamespace, subscribe::Subscribe,
                         subscribe_ok::SubscribeOk,
                     },
-                    enums::ResponseMessage,
+                    enums::{RequestRejection, ResponseMessage},
                 },
                 domains::{
                     connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
@@ -1147,11 +1147,11 @@ mod tests {
         let (connection, mut cancel) = awaiting_response(&client).await;
 
         // Act
-        let delivered = cancel.deliver(&ResponseMessage::SubscribeError(
-            0,
-            RequestErrorCode::InternalError,
-            String::new(),
-        ));
+        let delivered = cancel.deliver(&ResponseMessage::SubscribeError(RequestRejection {
+            request_id: 0,
+            code: RequestErrorCode::InternalError,
+            reason: String::new(),
+        }));
 
         // Assert
         assert!(!is_open(&connection));

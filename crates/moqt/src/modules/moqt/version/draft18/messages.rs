@@ -42,6 +42,7 @@ use crate::modules::moqt::control_plane::{
         subscribe_ok::SubscribeOk,
         subscribe_update::SubscribeUpdate,
     },
+    enums::RequestRejection,
     error_codes::{PublishDoneCode, RequestErrorCode},
 };
 
@@ -1023,6 +1024,16 @@ impl FetchOkMessage {
             end_of_track: self.end_of_track,
             end_location: self.end_location,
             track_properties: self.track_properties,
+        }
+    }
+}
+
+impl RequestErrorMessage {
+    pub(crate) fn into_rejection(self, request_id: u64) -> RequestRejection {
+        RequestRejection {
+            request_id,
+            code: self.code,
+            reason: self.reason,
         }
     }
 }

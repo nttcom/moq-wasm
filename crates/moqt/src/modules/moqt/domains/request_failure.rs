@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 use crate::modules::{
-    moqt::control_plane::error_codes::RequestErrorCode,
+    moqt::control_plane::{enums::RequestRejection, error_codes::RequestErrorCode},
     transport::{transport_connection::TransportClose, transport_send_stream::TransportSendError},
 };
 
@@ -77,6 +77,16 @@ impl RequestFailure {
         match self {
             Self::Rejected { reason, .. } => reason.clone(),
             failure => failure.to_string(),
+        }
+    }
+}
+
+impl From<RequestRejection> for RequestFailure {
+    fn from(rejection: RequestRejection) -> Self {
+        Self::Rejected {
+            request_id: rejection.request_id,
+            code: rejection.code,
+            reason: rejection.reason,
         }
     }
 }

@@ -21,7 +21,7 @@ use crate::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone, unsubscribe::Unsubscribe,
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::{RequestId, RequestRejection, ResponseMessage},
                 error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
                 handler::{
                     publish_blocked_handler::PublishBlockedHandler,
@@ -375,43 +375,47 @@ impl OutgoingRequestTask {
         Some(match (kind, message) {
             (RequestStreamKind::Subscribe, Message::SubscribeOk(ok)) => {
                 match refused_track(&ok.track_properties) {
-                    Some((code, reason)) => {
-                        ResponseMessage::SubscribeError(request_id, code, reason.to_string())
-                    }
+                    Some((code, reason)) => ResponseMessage::SubscribeError(RequestRejection {
+                        request_id,
+                        code,
+                        reason: reason.to_string(),
+                    }),
                     None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
                 }
             }
             (RequestStreamKind::Subscribe, Message::RequestError(error)) => {
-                ResponseMessage::SubscribeError(request_id, error.code, error.reason)
+                ResponseMessage::SubscribeError(error.into_rejection(request_id))
             }
             (RequestStreamKind::TrackStatus, Message::RequestOk(ok)) => {
                 ResponseMessage::TrackStatusOk(ok.into_track_status_ok(request_id))
             }
             (RequestStreamKind::TrackStatus, Message::RequestError(error)) => {
-                ResponseMessage::TrackStatusError(request_id, error.code, error.reason)
+                ResponseMessage::TrackStatusError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
                 match refused_track(&ok.track_properties) {
-                    Some((code, reason)) => {
-                        ResponseMessage::FetchError(request_id, code, reason.to_string())
-                    }
+                    Some((code, reason)) => ResponseMessage::FetchError(RequestRejection {
+                        request_id,
+                        code,
+                        reason: reason.to_string(),
+                    }),
                     None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
                 }
             }
             (RequestStreamKind::Fetch, Message::RequestError(error)) => {
-                ResponseMessage::FetchError(request_id, error.code, error.reason)
+                ResponseMessage::FetchError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
                 ResponseMessage::PublishOk(ok.into_publish_ok(request_id))
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {
-                ResponseMessage::PublishError(request_id, error.code, error.reason)
+                ResponseMessage::PublishError(error.into_rejection(request_id))
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestOk(_)) => {
                 ResponseMessage::PublishNamespaceOk(request_id)
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestError(error)) => {
-                ResponseMessage::PublishNamespaceError(request_id, error.code, error.reason)
+                ResponseMessage::PublishNamespaceError(error.into_rejection(request_id))
             }
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
@@ -420,7 +424,7 @@ impl OutgoingRequestTask {
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
                 Message::RequestError(error),
-            ) => ResponseMessage::SubscribeNameSpaceError(request_id, error.code, error.reason),
+            ) => ResponseMessage::SubscribeNameSpaceError(error.into_rejection(request_id)),
             _ => return None,
         })
     }
