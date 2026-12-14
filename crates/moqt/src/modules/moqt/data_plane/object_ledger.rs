@@ -27,10 +27,11 @@ struct Recorded {
     packed: u64,
 }
 
-const DATAGRAM: u64 = u64::MAX;
-const PAYLOAD_HASH: u64 = (1 << 52) - 1;
-const PRIORITY_SHIFT: u32 = 52;
-const STATUS_SHIFT: u32 = 60;
+const PAYLOAD_HASH: u64 = (1 << 51) - 1;
+const PRIORITY_SHIFT: u32 = 51;
+const STATUS_SHIFT: u32 = 59;
+/// A flag, not a Subgroup ID: draft-18 §1.4.1 / §11.4.2 use all 64 bits.
+const DATAGRAM: u64 = 1 << 62;
 const FORWARDING_INFERRED: u64 = 1 << 63;
 
 impl std::fmt::Debug for ObjectLedger {
@@ -89,8 +90,8 @@ impl ObjectLedger {
                     *recorded = received;
                 }
                 recorded.subgroup = forwarding.subgroup;
-                recorded.packed = (recorded.packed & !FORWARDING_INFERRED)
-                    | (forwarding.packed & FORWARDING_INFERRED);
+                recorded.packed = (recorded.packed & !(DATAGRAM | FORWARDING_INFERRED))
+                    | (forwarding.packed & (DATAGRAM | FORWARDING_INFERRED));
             }
         }
         Ok(())
@@ -129,13 +130,16 @@ impl PayloadHasher {
 
 impl Recorded {
     fn new(object: &Object, payload_hash: u64, forwarding_inferred: bool) -> Self {
-        let subgroup = match object.forwarding {
-            ForwardingPreference::Subgroup { subgroup_id } => subgroup_id,
-            ForwardingPreference::Datagram => DATAGRAM,
-        };
         let mut packed = (payload_hash & PAYLOAD_HASH)
             | (u64::from(object.publisher_priority) << PRIORITY_SHIFT)
             | (u64::from(u8::from(object.status)) << STATUS_SHIFT);
+        let subgroup = match object.forwarding {
+            ForwardingPreference::Subgroup { subgroup_id } => subgroup_id,
+            ForwardingPreference::Datagram => {
+                packed |= DATAGRAM;
+                0
+            }
+        };
         if forwarding_inferred {
             packed |= FORWARDING_INFERRED;
         }
@@ -155,6 +159,10 @@ impl Recorded {
         self.packed & PAYLOAD_HASH
     }
 
+    fn datagram(self) -> bool {
+        self.packed & DATAGRAM != 0
+    }
+
     fn forwarding_inferred(self) -> bool {
         self.packed & FORWARDING_INFERRED != 0
     }
@@ -172,10 +180,11 @@ impl Recorded {
     }
 
     fn forwarding_conflicts_with(self, other: Self, object_id: u64) -> bool {
-        match (self.subgroup, other.subgroup) {
-            (subgroup_id, DATAGRAM) if self.forwarding_inferred() => subgroup_id != object_id,
-            (DATAGRAM, subgroup_id) if other.forwarding_inferred() => subgroup_id != object_id,
-            (subgroup, other_subgroup) => subgroup != other_subgroup,
+        match (self.datagram(), other.datagram()) {
+            (true, true) => false,
+            (true, false) => !(other.forwarding_inferred() && other.subgroup == object_id),
+            (false, true) => !(self.forwarding_inferred() && self.subgroup == object_id),
+            (false, false) => self.subgroup != other.subgroup,
         }
     }
 }
@@ -345,6 +354,29 @@ mod tests {
         // Act / Assert: both orders
         assert_eq!(check_both(&first, &second), conflict(&first));
         assert_eq!(check_both(&second, &first), conflict(&first));
+    }
+
+    #[test]
+    fn a_draft18_subgroup_of_u64_max_and_a_datagram_are_a_conflict() {
+        // Arrange: draft-18 §1.4.1 and §11.4.2 give a Subgroup ID all 64 bits
+        let in_subgroup = Object {
+            forwarding: ForwardingPreference::Subgroup {
+                subgroup_id: u64::MAX,
+            },
+            ..object_with_extensions()
+        };
+        let datagram = Object {
+            forwarding: ForwardingPreference::Datagram,
+            ..in_subgroup.clone()
+        };
+
+        // Act
+        let subgroup_first = check_both_from(&in_subgroup, &datagram, DRAFT18);
+        let datagram_first = check_both_from(&datagram, &in_subgroup, DRAFT18);
+
+        // Assert: draft-18 §9.1, in both orders
+        assert_eq!(subgroup_first, conflict(&in_subgroup));
+        assert_eq!(datagram_first, conflict(&in_subgroup));
     }
 
     #[test]
@@ -987,7 +1019,7 @@ mod tests {
                 source,
                 0..2u64,
                 any::<bool>(),
-                0..2u64,
+                select(vec![0u64, 1, u64::MAX]),
                 usually(7u8, 8),
                 status,
                 usually(Bytes::from_static(b"payload"), Bytes::from_static(b"other")),
