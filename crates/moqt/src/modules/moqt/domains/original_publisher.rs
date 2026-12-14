@@ -18,10 +18,7 @@ use crate::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
         resolve_joining_fetch,
     },
-    modules::{
-        executor,
-        moqt::domains::{session_context::SessionContext, track_writer::DEFAULT_PRIORITY},
-    },
+    modules::{executor, moqt::domains::track_writer::DEFAULT_PRIORITY},
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
         Location, Object, ObjectStatus,
@@ -56,7 +53,7 @@ const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 const FETCH_SUBGROUP_ID: u64 = 0;
 
 type TrackKey = (String, String);
-type SessionKey = usize;
+type SessionKey = u64;
 type RequestKey = (SessionKey, u64);
 
 #[derive(Clone)]
@@ -252,10 +249,7 @@ struct Outlet {
 )]
 enum OutletState {
     Serving(Serving),
-    Released {
-        _session: Arc<SessionContext>,
-        generation: u64,
-    },
+    Released { generation: u64 },
 }
 
 struct Serving {
@@ -386,10 +380,7 @@ impl Outlet {
         match serving.kind {
             ServedTrack::Subscribed => false,
             ServedTrack::Published => {
-                self.state = OutletState::Released {
-                    _session: serving.publisher.session.clone(),
-                    generation,
-                };
+                self.state = OutletState::Released { generation };
                 true
             }
         }
@@ -557,14 +548,14 @@ impl OriginalPublisher {
     ) -> Result<(), PublishTrackError> {
         let key = track_key(namespace, track_name);
         let context = session.context();
-        let key_of_session = session_key(context);
+        let key_of_session = context.id;
         let _publishing = self.publishing.lock().await;
         let (option, withdrawn) = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
             let current_generation = session.connection_generation();
             track.outlets.retain(|outlet| {
-                !matches!(outlet.state, OutletState::Released { generation, .. }
+                !matches!(outlet.state, OutletState::Released { generation }
                     if outlet.request.0 == key_of_session && generation < current_generation)
             });
             if track
@@ -766,7 +757,7 @@ impl OriginalPublisher {
 
     async fn apply_update(&self, handler: &SubscribeUpdateHandler) {
         let request = (
-            session_key(&handler.session_context),
+            handler.session_context.id,
             handler.subscription_request_id(),
         );
         let mut state = self.lock_state_knowing(request).await;
@@ -823,7 +814,7 @@ impl OriginalPublisher {
         let start = handler
             .filter_type
             .start_location(track.numbering.largest());
-        let request = (session_key(context), handler.request_id());
+        let request = (context.id, handler.request_id());
         track.outlets.push(Outlet {
             request,
             state: OutletState::Serving(Serving {
@@ -854,7 +845,7 @@ impl OriginalPublisher {
 
     #[cfg(test)]
     async fn is_serving(&self, session: &Session) -> bool {
-        let key = session_key(session.context());
+        let key = session.context().id;
         self.state
             .lock()
             .await
@@ -878,10 +869,7 @@ impl OriginalPublisher {
     /// background without waiting for queued sends, which are dropped: the
     /// subscriber may never read them.
     pub async fn release(&self, handler: &UnsubscribeHandler) -> Option<(String, String)> {
-        let request = (
-            session_key(&handler.session_context),
-            handler.subscribe_id(),
-        );
+        let request = (handler.session_context.id, handler.subscribe_id());
         let mut state = self.lock_state_knowing(request).await;
         let key = state.subscriptions.remove(&request)?.track;
         if let Some(track) = state.tracks.get_mut(&key) {
@@ -989,7 +977,7 @@ impl OriginalPublisher {
                     objects = objects.len(),
                     "FETCH served from the origin cache"
                 );
-                let request_key = (session_key(&handler.session_context), handler.request_id);
+                let request_key = (handler.session_context.id, handler.request_id);
                 let task = FetchServeTask::run(
                     Arc::downgrade(&self.state),
                     request_key,
@@ -1008,7 +996,7 @@ impl OriginalPublisher {
     }
 
     pub(crate) async fn cancel_fetch(&self, handler: &FetchCancelHandler) {
-        let request_key = (session_key(&handler.session_context), handler.request_id());
+        let request_key = (handler.session_context.id, handler.request_id());
         if self
             .state
             .lock()
@@ -1117,7 +1105,7 @@ fn fetch_target(
         } => (*joining_request_id, JoiningStart::Absolute(*joining_start)),
     };
     let request = (
-        session_key(&handler.session_context),
+        handler.session_context.id,
         handler.logical_request_id(joining_request_id),
     );
     let (track, join_point) = state
@@ -1186,10 +1174,6 @@ async fn send_datagrams(
         Some(error) if !too_large => Err(error),
         _ => Ok(WriteOutcome::NotSent),
     }
-}
-
-fn session_key(session: &Arc<SessionContext>) -> SessionKey {
-    Arc::as_ptr(session) as SessionKey
 }
 
 fn track_key(namespace: &str, track_name: &str) -> TrackKey {
@@ -2274,6 +2258,35 @@ mod tests {
 
             // Assert
             assert!(ended.is_ok(), "{version:?}: {ended:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_session_whose_publish_was_released_is_freed_before_end_track() {
+        for version in DRAFTS {
+            // Arrange: the track keeps the released PUBLISH as an outlet
+            let peers = origin_with_track("origin-released-freed", RETENTION, version).await;
+            let accepted = publish(&peers).await;
+            unsubscribe(&peers, &accepted).await;
+            let context = Arc::downgrade(peers.client.context());
+            let Peers { origin, client, .. } = peers;
+
+            // Act
+            drop(client);
+
+            // Assert: freed while the track still keeps the released outlet
+            within(async {
+                while context.strong_count() > 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert_eq!(
+                origin.state.lock().await.tracks[&track_key(NAMESPACE, TRACK)]
+                    .outlets
+                    .len(),
+                1
+            );
         }
     }
 
