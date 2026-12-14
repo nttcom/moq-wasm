@@ -82,7 +82,7 @@ def bot_job_from_arguments(args: argparse.Namespace) -> BotJob:
 
 class BotDispatcher:
     """The bot's calls to the bot service. It presents the key the service gave it in `BOT_DISPATCHER_BOT_KEY`
-    when it was launched locally, and otherwise the Google ID token of the job's service account for
+    when it was launched with one, and otherwise the Google ID token of the job's service account for
     the service's URL."""
 
     def __init__(self, http: aiohttp.ClientSession, job: BotJob, key: str | None, identity: IdentityToken | None):
