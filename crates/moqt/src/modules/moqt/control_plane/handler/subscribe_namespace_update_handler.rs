@@ -7,19 +7,14 @@ use crate::modules::moqt::control_plane::{
 };
 use crate::modules::moqt::domains::join_namespace;
 
-/// How the application answered a namespace subscription update.
 pub(crate) type PrefixUpdateDecision = Result<(), (RequestErrorCode, String)>;
 
-/// The decision, with the sender the request stream signals on once it has
-/// moved the subscription to the new prefix and answered REQUEST_OK.
 pub(crate) type NamespaceUpdateAnswerReceiver =
     update_answer::UpdateAnswerReceiver<(PrefixUpdateDecision, oneshot::Sender<()>)>;
 
-/// How `SubscribeNamespaceUpdateHandler::ok` answered the update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PrefixUpdateAnswer {
-    /// The subscription has the new prefix.
     Accepted,
     /// The update is not applied: the application did not answer within the
     /// control message timeout, so it was answered REQUEST_ERROR TIMEOUT, or
@@ -109,8 +104,6 @@ impl SubscribeNamespaceUpdateHandler {
         self.answer(Err((code, reason_phrase))).await;
     }
 
-    /// Whether the request stream moved the subscription; `None` after an
-    /// earlier answer of a clone.
     async fn answer(&self, decision: PrefixUpdateDecision) -> Option<bool> {
         let (moved_sender, moved_receiver) = oneshot::channel();
         match self.answer_slot.answer((decision, moved_sender)) {

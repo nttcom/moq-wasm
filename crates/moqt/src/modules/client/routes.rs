@@ -22,7 +22,6 @@ use crate::{
 
 type TrackKey = (String, String);
 
-/// See `Routes::unsubscribing`.
 pub(super) struct Unsubscribing {
     routes: Arc<Routes>,
     prefix: String,
@@ -38,24 +37,14 @@ impl Drop for Unsubscribing {
     }
 }
 
-/// Where the session's events go. Each goes to the handlers first, in the
-/// order they were added, then to `origin`, which answers the peer's
-/// SUBSCRIBE, FETCH and TRACK_STATUS for the tracks the session publishes,
-/// then to the namespace watchers. A SUBSCRIBE for any other track is
-/// rejected with TRACK_DOES_NOT_EXIST and every PUBLISH with UNINTERESTED.
-///
-/// The tables are `std::sync::Mutex`es, never held across an `.await`.
 #[derive(Default)]
 pub(super) struct Routes {
     pub(super) origin: OriginalPublisher,
     handlers: Mutex<Vec<(HandlerId, Arc<dyn EventHandler>)>>,
     next_handler_id: AtomicU64,
     pub(super) watchers: NamespaceWatchers,
-    /// One permit per answered SUBSCRIBE `next_subscriber` has not taken.
     subscriber_watchers: Mutex<HashMap<TrackKey, Arc<Semaphore>>>,
     ended_sender: watch::Sender<bool>,
-    /// The prefixes of dropped `NamespaceWatch`es that have yet to send
-    /// UNSUBSCRIBE_NAMESPACE, once per watch.
     unsubscribing: watch::Sender<Vec<String>>,
 }
 
@@ -70,9 +59,6 @@ impl Routes {
         lock(&self.handlers).retain(|(added, _)| *added != id);
     }
 
-    /// Returns a semaphore that gains a permit per SUBSCRIBE `origin` answers
-    /// for the track. It closes when the session ends or the track is
-    /// watched again.
     pub(super) fn watch_subscribers(&self, namespace: &str, track: &str) -> Arc<Semaphore> {
         let subscribers = Arc::new(Semaphore::new(0));
         let replaced = lock(&self.subscriber_watchers).insert(
@@ -85,8 +71,6 @@ impl Routes {
         subscribers
     }
 
-    /// Removes the watch `subscribers` unless a later watch of the track
-    /// replaced it.
     pub(super) fn unwatch_subscribers(
         &self,
         namespace: &str,
@@ -103,10 +87,8 @@ impl Routes {
         }
     }
 
-    /// Holds back `wait_unsubscribed(prefix)` until the returned guard drops.
-    /// An UNSUBSCRIBE_NAMESPACE ends whichever subscription of its prefix it
-    /// finds (draft-14 names only the prefix), so one sent after a new
-    /// SUBSCRIBE_NAMESPACE of the prefix would end that one.
+    /// Draft-14 UNSUBSCRIBE_NAMESPACE names only the prefix, so one sent after a
+    /// new SUBSCRIBE_NAMESPACE of the same prefix would end the new one.
     pub(super) fn unsubscribing(self: &Arc<Self>, prefix: String) -> Unsubscribing {
         self.unsubscribing
             .send_modify(|prefixes| prefixes.push(prefix.clone()));
@@ -116,7 +98,6 @@ impl Routes {
         }
     }
 
-    /// Returns once no `Unsubscribing` of `prefix` is held.
     pub(super) async fn wait_unsubscribed(&self, prefix: &str) {
         let _ = self
             .unsubscribing
@@ -125,12 +106,10 @@ impl Routes {
             .await;
     }
 
-    /// `true` once the session has ended.
     pub(super) fn ended(&self) -> watch::Receiver<bool> {
         self.ended_sender.subscribe()
     }
 
-    /// Returns once the session has ended.
     pub(super) async fn route(&self, session: &Session) {
         while let Ok(event) = session.receive_event().await {
             let Some(event) = self.pass_handlers(event).await else {
@@ -158,8 +137,6 @@ impl Routes {
         self.end();
     }
 
-    /// Drops the handlers too, so a `TrackWatch` or `TrackFollower` whose
-    /// handler holds its event sender sees the end.
     pub(super) fn end(&self) {
         self.watchers.close();
         lock(&self.handlers).clear();
@@ -181,7 +158,6 @@ impl Routes {
         Some(event)
     }
 
-    /// Answers what nothing before took; `false` once the session ended.
     async fn answer(&self, event: SessionEvent) -> bool {
         match event {
             SessionEvent::SubscribeNameSpace(handler) => {
@@ -405,9 +381,6 @@ mod tests {
         static JOINED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// The joiner is process-global and set once, so it records on the
-    /// thread that called it, which runs the event loop on a current-thread
-    /// runtime.
     fn record_join(span: &Span, traceparent: &str) {
         let name = span.metadata().map_or("", |metadata| metadata.name());
         JOINED.with_borrow_mut(|joined| joined.push((name.to_string(), traceparent.to_string())));

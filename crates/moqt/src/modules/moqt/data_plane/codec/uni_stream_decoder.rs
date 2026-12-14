@@ -34,7 +34,6 @@ impl Decoder for UniStreamDecoder {
     type Error = std::io::Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        // Determine the decoder type from the first message type.
         if let InnerDecoder::Unknown = self.inner {
             let mut cursor = std::io::Cursor::new(&src[..]);
             let message_type = match cursor.try_get_varint() {
@@ -42,7 +41,6 @@ impl Decoder for UniStreamDecoder {
                 Err(_) => return Ok(None),
             };
             if (0x10..=0x1d).contains(&message_type) {
-                // 0x10..=0x1d are valid SubgroupHeader message types.
                 self.inner = InnerDecoder::Subgroup(SubgroupDecoder::new());
             } else if message_type == FetchHeader::TYPE {
                 self.inner = InnerDecoder::Fetch(FetchDecoder::new());
@@ -53,7 +51,6 @@ impl Decoder for UniStreamDecoder {
                 ));
             }
         }
-        // Decode using the inner decoder chosen above.
         match &mut self.inner {
             InnerDecoder::Subgroup(dec) => match dec.decode(src)? {
                 Some(subgroup) => Ok(Some(UniStreamData::Subgroup(subgroup))),
@@ -121,7 +118,6 @@ mod tests {
         };
         use crate::modules::test_support::{cuts, decode_in_chunks, object_strategies};
 
-        /// `SubgroupObjectField` has no `PartialEq`, so its fields are compared.
         fn parts(field: SubgroupObjectField) -> (u64, ExtensionHeaders, SubgroupObject) {
             (
                 field.object_id_delta,
@@ -130,8 +126,6 @@ mod tests {
             )
         }
 
-        /// The header and objects of a subgroup stream's frames, with each
-        /// payload handed out in pieces joined again.
         fn subgroup_objects(
             frames: Vec<UniStreamData>,
         ) -> (SubgroupHeader, Vec<(u64, ExtensionHeaders, SubgroupObject)>) {

@@ -5,28 +5,19 @@ use std::{
 
 use crate::modules::transport::transport_connection::BoxedSendStream;
 
-/// A send stream shared by its `StreamSender` and, once its FIN is sent,
-/// the connection's `UnacknowledgedStreams`.
 pub(crate) type SharedSendStream = Arc<tokio::sync::Mutex<BoxedSendStream>>;
 
-/// The data streams of one connection whose FIN was sent and whose data the
-/// peer may not have acknowledged yet. Closing the connection discards that
-/// data (RFC 9000 §10.2), so `Session::close` waits for them first.
-/// `acknowledged` polls each held stream, so it must outlive its sender.
+/// Closing a QUIC connection discards unacknowledged stream data (RFC 9000 §10.2).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UnacknowledgedStreams(Arc<Mutex<Vec<SharedSendStream>>>);
 
 impl UnacknowledgedStreams {
-    /// Holds `stream`, whose FIN was just sent, and drops the held streams
-    /// already acknowledged, stopped or lost.
     pub(crate) fn hold(&self, stream: SharedSendStream) {
         let mut streams = self.0.lock().expect("unacknowledged streams lock");
         streams.retain(|held| !is_acknowledged(held));
         streams.push(stream);
     }
 
-    /// Takes the held streams and resolves once the peer acknowledged or
-    /// stopped each, or the connection is lost.
     pub(crate) async fn acknowledged(&self) {
         let streams = std::mem::take(&mut *self.0.lock().expect("unacknowledged streams lock"));
         for stream in streams {
@@ -36,7 +27,6 @@ impl UnacknowledgedStreams {
     }
 }
 
-/// A stream a sender is still using counts as unacknowledged.
 fn is_acknowledged(stream: &SharedSendStream) -> bool {
     let Ok(mut stream) = stream.try_lock() else {
         return false;
@@ -96,9 +86,6 @@ mod tests {
         assert_eq!(unacknowledged.0.lock().unwrap().len(), 1);
     }
 
-    /// Whether a task awaiting `stopped` on a closed stream is still woken by
-    /// the peer's acknowledgement after closing the next stream prunes the
-    /// held streams before that acknowledgement arrives.
     async fn stopped_wakes_after_the_next_close(scheme: &str) -> bool {
         // Arrange
         let (client, _server) = connect_transports_for(

@@ -19,12 +19,10 @@ impl Role {
         stream_id & 0x1 == self.initiator_bit()
     }
 
-    /// The id of the `index`-th stream of `kind` this side opens.
     pub(crate) fn stream_id(self, kind: StreamKind, index: u64) -> u64 {
         (index << 2) | kind.direction_bit() | self.initiator_bit()
     }
 
-    /// The id of the `index`-th stream of `kind` the peer opens.
     pub(crate) fn peer_stream_id(self, kind: StreamKind, index: u64) -> u64 {
         let peer = match self {
             Role::Client => Role::Server,

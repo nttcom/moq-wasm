@@ -26,9 +26,6 @@ struct Watcher {
 }
 
 impl NamespaceWatchers {
-    /// Call this before sending the SUBSCRIBE_NAMESPACE: the peer publishes the
-    /// namespaces it knows right away. The receiver ends once the session
-    /// disconnects, `close` is called, or the receiver itself is closed.
     pub(crate) fn watch(&self, prefix: Vec<String>) -> NamespaceEventReceiver {
         let watcher = Arc::new(Watcher {
             prefix,
@@ -42,9 +39,6 @@ impl NamespaceWatchers {
         }
     }
 
-    /// Acknowledges PUBLISH_NAMESPACE, reports it and PUBLISH_NAMESPACE_DONE to the
-    /// watchers, and returns every other event. On `Disconnected` it first ends
-    /// every watcher.
     pub(crate) async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
         match event {
             SessionEvent::PublishNamespace(handler) => {
@@ -69,7 +63,6 @@ impl NamespaceWatchers {
     }
 
     pub(crate) fn close(&self) {
-        // `recv` returns the pending events, then `None`.
         for watcher in lock(&self.watchers).drain(..) {
             lock(&watcher.queue).closed = true;
             watcher.pushed.notify_waiters();
@@ -96,8 +89,6 @@ pub(crate) struct NamespaceEventReceiver {
 }
 
 impl NamespaceEventReceiver {
-    /// The next namespace whose state changed, with its latest state; `None`
-    /// once the watcher ends. Cancel safe.
     pub(crate) async fn recv(&self) -> Option<NamespaceEvent> {
         loop {
             let pushed = self.watcher.pushed.notified();
@@ -114,13 +105,10 @@ impl NamespaceEventReceiver {
         }
     }
 
-    /// Whether the watcher ended: `close` was called or the session
-    /// disconnected.
     pub(crate) fn is_closed(&self) -> bool {
         lock(&self.watcher.queue).closed
     }
 
-    /// Unregisters the watcher and ends `recv`, dropping the pending events.
     pub(crate) fn close(&self) {
         self.watchers.remove(&self.watcher);
         *lock(&self.watcher.queue) = CoalescingQueue {
@@ -137,8 +125,6 @@ impl Drop for NamespaceEventReceiver {
     }
 }
 
-/// Pending events in the order each namespace first became pending, holding
-/// only the latest `active` per namespace.
 #[derive(Default)]
 struct CoalescingQueue {
     order: VecDeque<Vec<String>>,
@@ -313,7 +299,6 @@ mod tests {
             Pop,
         }
 
-        /// Few namespaces so pushes often hit a pending one.
         fn op() -> impl Strategy<Value = Op> {
             prop_oneof![
                 3 => (0..4usize, any::<bool>()).prop_map(|(index, active)| Op::Push(index, active)),

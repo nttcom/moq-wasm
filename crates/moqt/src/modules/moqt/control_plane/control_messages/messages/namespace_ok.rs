@@ -32,18 +32,14 @@ mod tests {
             let announce_ok = NamespaceOk { request_id };
             let buf = announce_ok.encode().unwrap();
 
-            let expected_bytes_array = [
-                0, // Request ID(i)
-            ];
+            let expected_bytes_array = [0];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
 
         #[test]
         fn depacketize() {
             let request_id = 0;
-            let bytes_array = [
-                0, // Request ID(i)
-            ];
+            let bytes_array = [0];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
             let mut buf = std::io::Cursor::new(&buf[..]);

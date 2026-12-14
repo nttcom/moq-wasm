@@ -10,7 +10,6 @@ pub enum ContentExists {
 }
 
 impl ContentExists {
-    /// The Largest Location, when the track has content.
     pub fn largest(self) -> Option<Location> {
         match self {
             ContentExists::True { location } => Some(location),

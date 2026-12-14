@@ -26,8 +26,6 @@ use crate::modules::transport::{
 
 mod migration_task;
 
-/// Bounds the wait for a peer that stopped answering; a live peer needs the
-/// time to receive the unsent data plus one round trip.
 const CLOSE_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) use migration_task::Follow;
@@ -38,17 +36,11 @@ pub struct Session {
     session_span: Span,
     event_receiver: tokio::sync::Mutex<SessionEventReceiver>,
     _driver: Driver,
-    /// Set by the migration task once no connection replaced a closed one;
-    /// `None` for a session that does not follow GOAWAY.
     closed: Option<watch::Receiver<Option<TransportClose>>>,
-    /// The endpoint a client session was opened on; `None` on a server.
     endpoint: Option<Arc<dyn ClientEndpoint>>,
 }
 
-/// What reads the session's connections.
 enum Driver {
-    /// The tasks of the only connection of a session that does not follow
-    /// GOAWAY.
     Fixed(#[allow(dead_code)] ConnectionTasks),
     Following(#[allow(dead_code)] MigrationTask),
 }
@@ -66,7 +58,6 @@ impl Session {
         parent_span: Span,
     ) -> Self {
         let inner = Arc::new(inner);
-        // `parent_span` already names the session.
         let session_span = Some(tracing::debug_span!(parent: &parent_span, "moqt.session"))
             .filter(|span| !span.is_disabled())
             .unwrap_or(parent_span);
@@ -180,12 +171,10 @@ impl Session {
             })
     }
 
-    /// See `client::Session::connection_generation`.
     pub(crate) fn connection_generation(&self) -> u64 {
         self.inner.connection().generation
     }
 
-    /// See `client::Session::moved_past`.
     pub(crate) async fn moved_past(&self, generation: u64) -> bool {
         self.inner.moved_past(generation).await
     }
@@ -233,8 +222,6 @@ impl Session {
         Ok(())
     }
 
-    /// The token the session's next connection presents; fails as
-    /// `refresh_token` does for a session it cannot refresh.
     pub(crate) fn current_token(&self) -> anyhow::Result<String> {
         self.authorization_token()?
             .current()

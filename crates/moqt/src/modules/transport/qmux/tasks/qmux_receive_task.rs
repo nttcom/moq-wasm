@@ -30,13 +30,9 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) struct IncomingStreams {
     pub(crate) bidirectional: mpsc::UnboundedSender<(BoxedSendStream, BoxedReceiveStream)>,
     pub(crate) unidirectional: mpsc::UnboundedSender<BoxedReceiveStream>,
-    /// Bounded: a datagram that finds the queue full is dropped (§6).
     pub(crate) datagrams: mpsc::Sender<Bytes>,
 }
 
-/// Reads records from the message source and hands each frame to the state
-/// it belongs to. It never waits for the application (§6): stream data goes
-/// into the stream's buffer, bounded by the window this side advertised.
 pub(crate) struct QmuxReceiveTask {
     _handle: JoinHandle,
 }
@@ -89,9 +85,7 @@ struct Receiver<S: MessageSource> {
     incoming: IncomingStreams,
     closed: watch::Receiver<Option<TransportClose>>,
     parameters_received: bool,
-    /// Streams the peer opened, per kind.
     peer_opened: Opened,
-    /// Bytes the peer sent across all streams, against MAX_DATA.
     connection_received: u64,
     last_ping_received: Option<u64>,
 }
@@ -144,7 +138,6 @@ impl<S: MessageSource> Receiver<S> {
         let _ = self.session.commands.send(Command::Stop);
     }
 
-    /// A violation by the peer: CONNECTION_CLOSE with the transport error code.
     fn fail(&self, error: ProtocolError) {
         tracing::warn!(%error, "QMux protocol violation by the peer");
         self.session.close(
@@ -358,8 +351,6 @@ impl<S: MessageSource> Receiver<S> {
         Ok(())
     }
 
-    /// Flow control after a STREAM frame or RESET_STREAM: what the peer sent
-    /// counts against MAX_DATA, what nobody will read is credited back.
     fn account(
         &mut self,
         stream_id: u64,
@@ -384,10 +375,7 @@ impl<S: MessageSource> Receiver<S> {
         Ok(())
     }
 
-    /// The receiving state of `stream_id`, opening the stream when the peer
-    /// has not sent on it before (RFC 9000 §3.2: a stream id also opens the
-    /// lower-numbered streams of its kind). `None` for a stream whose data
-    /// already ended, or one this side opened and never receives on.
+    /// RFC 9000 §3.2: a stream id implicitly opens lower-numbered streams of its kind.
     fn receive_shared(
         &mut self,
         stream_id: u64,
@@ -473,10 +461,6 @@ impl<S: MessageSource> Receiver<S> {
             .cloned()
     }
 
-    /// The streams the peer may have opened: the initial limit plus the ones
-    /// the application released (`QmuxReceiveStream::drop`), as quinn frees
-    /// a slot when the application is done with the stream, not when the
-    /// peer's data is.
     fn advertised_max_streams(&self, kind: StreamKind) -> u64 {
         let initial = match kind {
             StreamKind::Bidirectional => self.session.local.initial_max_streams_bidi,
@@ -485,7 +469,6 @@ impl<S: MessageSource> Receiver<S> {
         initial + self.session.released_peer_streams(kind)
     }
 
-    /// The peer's data on `stream_id` is complete.
     fn stream_ended(&mut self, stream_id: u64) {
         self.session
             .receive_streams

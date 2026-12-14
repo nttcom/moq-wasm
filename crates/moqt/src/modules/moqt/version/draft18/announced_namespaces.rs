@@ -2,11 +2,6 @@ use std::collections::HashMap;
 
 use crate::modules::moqt::control_plane::enums::RequestId;
 
-/// The namespaces a SUBSCRIBE_NAMESPACE this side sent announced and no
-/// NAMESPACE_DONE withdrew, with the Request ID each reached the application
-/// under. Each change raises its event under the lock, so once the request
-/// ended, the PUBLISH_NAMESPACE_DONEs its end raises are exactly for the
-/// Request IDs `end` returned.
 #[derive(Debug, Default)]
 pub(super) struct AnnouncedNamespaces(std::sync::Mutex<Announced>);
 
@@ -17,8 +12,6 @@ struct Announced {
 }
 
 impl AnnouncedNamespaces {
-    /// Records `namespace` under the Request ID `announce` raises it with,
-    /// unless it is recorded already. Returns `false` once the request ended.
     pub(super) fn announce(
         &self,
         namespace: Vec<String>,
@@ -35,9 +28,6 @@ impl AnnouncedNamespaces {
         true
     }
 
-    /// Forgets `namespace` and passes its Request ID to `withdraw`. Returns
-    /// `None` once the request ended, and `Some(false)` when `namespace` was
-    /// not announced.
     pub(super) fn withdraw(
         &self,
         namespace: &[String],
@@ -52,15 +42,12 @@ impl AnnouncedNamespaces {
         Some(request_id.is_some())
     }
 
-    /// Ends the request and returns the Request IDs of the namespaces it
-    /// still announces, which `withdraw_all` withdraws.
     pub(super) fn end(&self) -> Vec<RequestId> {
         let mut announced = self.lock();
         announced.ended = true;
         announced.namespaces.values().copied().collect()
     }
 
-    /// Also ends the request.
     pub(super) fn withdraw_all(&self, mut withdraw: impl FnMut(Vec<String>, RequestId)) {
         let mut announced = self.lock();
         announced.ended = true;
@@ -84,15 +71,11 @@ mod tests {
 
     use super::AnnouncedNamespaces;
 
-    /// What a SUBSCRIBE_NAMESPACE stream hears or does, on one of three
-    /// namespaces.
     #[derive(Debug, Clone, Copy)]
     enum NamespaceOp {
         Namespace(u8),
         NamespaceDone(u8),
-        /// This side unsubscribes.
         End,
-        /// The stream ends.
         WithdrawAll,
     }
 
@@ -107,10 +90,6 @@ mod tests {
     }
 
     proptest! {
-        /// `AnnouncedNamespaces` raises events like a map of announced
-        /// namespaces until the request ends; afterwards it raises none,
-        /// and withdrawing them all raises a withdrawal for exactly the
-        /// Request IDs `end` reported.
         #[test]
         fn after_the_end_only_the_reported_namespaces_are_withdrawn(ops in namespace_ops()) {
             // Arrange

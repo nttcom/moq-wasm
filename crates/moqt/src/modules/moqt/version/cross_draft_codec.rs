@@ -1,11 +1,3 @@
-//! A relay decodes a request from a peer on one draft into the shared model
-//! and encodes it again for a peer on the other. These properties state what
-//! each hop of that path keeps: a draft's encoder fails exactly when the
-//! message holds something the draft cannot express, and otherwise its
-//! receiver reads back the message, less only what the draft does not carry.
-//! So a value crosses from draft-18 to draft-14 and back with its meaning,
-//! or the request fails; it is never changed silently.
-
 use std::fmt::Debug;
 use std::io::Cursor;
 
@@ -38,24 +30,16 @@ use crate::modules::test_support::control_message_strategies::{
     cross_draft_publish_namespace, cross_draft_subscribe, cross_draft_subscribe_namespace,
 };
 
-/// A model PUBLISH_DONE: its code, Stream Count and reason phrase.
 type Done = (PublishDoneCode, u64, String);
 
-/// How one draft carries a model message `M`.
 struct Draft<M> {
     name: &'static str,
     encode: fn(&M) -> anyhow::Result<Bytes>,
-    /// The receiver's decoder, which reads one whole message.
     decode: fn(Bytes) -> anyhow::Result<M>,
-    /// Whether the draft can express the message, so that encoding succeeds.
     expresses: fn(&M) -> bool,
-    /// What the receiver reads of the message.
     carries: fn(&M) -> M,
 }
 
-/// Sends `message` over `draft`: the encoder fails exactly when the draft
-/// cannot express it, and otherwise the receiver reads what the draft
-/// carries of it, which is returned.
 fn hop<M: PartialEq + Debug>(draft: &Draft<M>, message: &M) -> Result<Option<M>, TestCaseError> {
     let encoded = (draft.encode)(message);
     prop_assert_eq!(
@@ -75,8 +59,6 @@ fn hop<M: PartialEq + Debug>(draft: &Draft<M>, message: &M) -> Result<Option<M>,
     Ok(Some(received))
 }
 
-/// A peer of each draft sends `message`, and a relay forwards what it
-/// received to a peer of the other draft.
 fn crosses_both_ways<M: PartialEq + Debug>(
     message: &M,
     draft14: Draft<M>,
@@ -90,12 +72,10 @@ fn crosses_both_ways<M: PartialEq + Debug>(
     Ok(())
 }
 
-/// Draft-14 variable-length integers stop below 2^62 (§1.4.1).
 fn draft14_expresses(integers: &[u64]) -> bool {
     integers.iter().all(|integer| *integer < 1 << 62)
 }
 
-/// Set by §2.4.1 of draft-14 and draft-18.
 const MAX_NAMESPACE_FIELDS: usize = 32;
 const MAX_NAME_BYTES: usize = 4096;
 
@@ -107,16 +87,11 @@ fn full_track_name_fits(namespace: &[String], name: &str) -> bool {
     namespace_bytes(namespace) + name.len() <= MAX_NAME_BYTES
 }
 
-/// Draft-14 §2.4.1 bounds only the Full Track Name to 4,096 bytes, but a
-/// namespace over that leaves no room for a track name, so it is refused
-/// on its own as in draft-18.
 fn draft14_expresses_namespace(namespace: &[String]) -> bool {
     (1..=MAX_NAMESPACE_FIELDS).contains(&namespace.len())
         && namespace_bytes(namespace) <= MAX_NAME_BYTES
 }
 
-/// Bounds the namespace as §2.4.1 does, and the model holds a DELETE
-/// token without the alias draft-18 sends with it (§10.2.2).
 fn draft18_expresses(namespace: &[String], tokens: &[AuthorizationToken]) -> bool {
     namespace.len() <= MAX_NAMESPACE_FIELDS
         && !namespace.iter().any(String::is_empty)
@@ -124,7 +99,6 @@ fn draft18_expresses(namespace: &[String], tokens: &[AuthorizationToken]) -> boo
         && !tokens.contains(&AuthorizationToken::Delete)
 }
 
-/// The integers a draft-14 AUTHORIZATION TOKEN parameter writes (§9.2.1.1).
 fn token_integers(tokens: &[AuthorizationToken]) -> Vec<u64> {
     tokens
         .iter()
@@ -145,8 +119,6 @@ fn location_integers(location: &Location) -> [u64; 2] {
     [location.group_id, location.object_id]
 }
 
-/// The longest prefix of `reason` within 1,024 bytes that ends on a
-/// character (draft-14 §1.4.3, draft-18 §1.4.4).
 fn cut_reason(reason: &str) -> String {
     let end = reason
         .char_indices()
@@ -157,7 +129,6 @@ fn cut_reason(reason: &str) -> String {
     reason[..end].to_string()
 }
 
-/// Reads one draft-14 message payload that fills its Message Length.
 fn draft14_decode<M>(
     decode: fn(&mut Cursor<&[u8]>) -> anyhow::Result<M>,
     bytes: &[u8],
@@ -171,7 +142,6 @@ fn draft14_decode<M>(
     Ok(message)
 }
 
-/// Reads one framed draft-18 message that fills `bytes`.
 fn draft18_decode(bytes: Bytes) -> anyhow::Result<Message> {
     let mut framed = BytesMut::from(&bytes[..]);
     let (message_type, payload) = take_message(&mut framed).map_err(anyhow::Error::msg)?;
@@ -200,8 +170,6 @@ fn draft14_expresses_subscribe(subscribe: &Subscribe) -> bool {
         && draft14_expresses(&integers)
 }
 
-/// Draft-14 lays TRACK_STATUS out as SUBSCRIBE (§9.17) and has no
-/// NEW_GROUP_REQUEST or RENDEZVOUS_TIMEOUT (draft-18 §10.2.6).
 fn draft14_subscribe() -> Draft<Subscribe> {
     Draft {
         name: "draft-14",
@@ -224,7 +192,6 @@ fn draft18_subscribe() -> Draft<Subscribe> {
             Message::Subscribe(subscribe) => Ok(subscribe),
             message => anyhow::bail!("decoded {message:?}"),
         },
-        // A range ending before its start group has no End Group Delta (§5.1.2).
         expresses: |subscribe| {
             draft18_expresses(&subscribe.track_namespace, &subscribe.authorization_tokens)
                 && full_track_name_fits(&subscribe.track_namespace, &subscribe.track_name)
@@ -237,10 +204,6 @@ fn draft18_subscribe() -> Draft<Subscribe> {
     }
 }
 
-/// §10.14: draft-18 TRACK_STATUS carries the Full Track Name and the
-/// authorization tokens; the receiver reads the defaults of the rest
-/// (§10.2.4 SUBSCRIBER_PRIORITY 128, §10.2.7 FORWARD 1, §5.1.2 an absent
-/// filter is AbsoluteStart {0, 0}).
 fn draft18_track_status() -> Draft<Subscribe> {
     Draft {
         name: "draft-18",
@@ -352,9 +315,6 @@ fn draft14_expresses_publish(publish: &Publish) -> bool {
         && draft14_expresses(&integers)
 }
 
-/// Of the Track Properties, a draft-14 PUBLISH carries the Group Order field,
-/// Ascending when none is set, and the DELIVERY_TIMEOUT and
-/// MAX_CACHE_DURATION parameters (§9.13).
 fn draft14_publish() -> Draft<Publish> {
     Draft {
         name: "draft-14",
@@ -394,9 +354,6 @@ fn draft18_publish() -> Draft<Publish> {
     }
 }
 
-/// Both drafts cut the reason phrase to 1,024 bytes at a character.
-/// Draft-14 defines no UPDATE_FAILED or EXCESSIVE_LOAD (§13.1.3) and sends
-/// INTERNAL_ERROR for them.
 fn draft14_publish_done() -> Draft<Done> {
     Draft {
         name: "draft-14",
@@ -480,7 +437,6 @@ fn draft14_expresses_fetch(fetch: &Fetch) -> bool {
     }) && draft14_expresses(&integers)
 }
 
-/// Draft-14 FETCH has no fill timeout.
 fn draft14_fetch() -> Draft<Fetch> {
     Draft {
         name: "draft-14",
@@ -494,8 +450,6 @@ fn draft14_fetch() -> Draft<Fetch> {
     }
 }
 
-/// §10.2.8: an omitted GROUP_ORDER in FETCH is Ascending, and draft-18 has
-/// no value for the publisher's order.
 fn draft18_fetch() -> Draft<Fetch> {
     Draft {
         name: "draft-18",
@@ -520,8 +474,6 @@ fn draft18_fetch() -> Draft<Fetch> {
 }
 
 proptest! {
-    // Most messages hold one value a draft cannot express, so few cross both
-    // hops at the default 256 cases.
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]

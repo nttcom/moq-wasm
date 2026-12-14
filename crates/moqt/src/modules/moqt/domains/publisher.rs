@@ -65,8 +65,6 @@ impl Publisher {
             .await?;
         tracing::Span::current().record("request_id", pending.request_id);
         match pending.accepted().await {
-            // The namespace is carried from the moment it was sent, and a
-            // migration fails unless the new connection accepts it.
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             accepted => accepted,
         }
@@ -122,8 +120,6 @@ impl Publisher {
             }
         };
         let request_id = logical_id(connection.generation, pending.request_id);
-        // Announced on a subscription of this connection, the namespace is
-        // not resent as PUBLISH_NAMESPACE on the next one.
         let carried = carried
             .as_ref()
             .filter(|_| announcement == NamespaceAnnouncement::Publish);
@@ -194,8 +190,6 @@ impl Publisher {
                     .collect(),
                 None => self.session.connection_of(request_id).into_iter().collect(),
             };
-        // Served until PUBLISH_DONE is written, so no migration closes a
-        // connection before.
         let mut sent = Ok(());
         for (connection, wire_request_id) in targets {
             if sent.is_ok() {
@@ -367,8 +361,6 @@ pub(crate) async fn send_publish_namespace(
     })
 }
 
-/// The PUBLISH_OK and the track alias this side chose, with `connection`'s
-/// wire ids.
 pub(crate) async fn send_publish(
     connection: &Arc<Connection>,
     track_namespace: &str,
@@ -1249,9 +1241,6 @@ mod tests {
         assert_eq!(spans[0].field("outcome"), Some("ok"));
     }
 
-    /// Starts `publish_done` for `subscription` while the client's control
-    /// stream is held; returns whether the connection was still served
-    /// before PUBLISH_DONE could be written.
     async fn served_while_publish_done_is_unwritten(
         client: &Session,
         subscription: &Subscription,

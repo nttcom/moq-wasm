@@ -18,7 +18,6 @@ use crate::modules::moqt::control_plane::{
     },
 };
 
-// message aliases
 pub type RequestId = u64;
 
 pub(crate) type ErrorPhrase = String;

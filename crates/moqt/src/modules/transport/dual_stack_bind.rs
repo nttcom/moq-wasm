@@ -5,8 +5,6 @@ use std::{
 
 pub(crate) const EPHEMERAL_PORT_ATTEMPTS: u32 = 8;
 
-/// Runs `bind` on `[::]:port`.
-///
 /// XNU binds `[::]:P` even while another socket holds `0.0.0.0:P` (port 0
 /// can pick such a P), and IPv4 datagrams for P then reach that other socket.
 /// On Apple targets the IPv4 port is therefore held while `bind` runs; once

@@ -23,7 +23,6 @@ impl QUICConnection {
     }
 }
 
-/// `None` before the handshake completes or without an ALPN.
 pub(crate) fn negotiated_alpn(connection: &quinn::Connection) -> Option<String> {
     let data = connection
         .handshake_data()?

@@ -1,5 +1,3 @@
-//! Standalone and Joining FETCH, FETCH_CANCEL, and the FETCH data stream.
-
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -116,8 +114,6 @@ impl Subscriber {
             .on_live_connection(subscription.request_id())
             .unwrap_or_else(|| (self.session.connection(), subscription.request_id()));
         let remainder = joining_remainder(subscription, joining_start, &option);
-        // A later connection holds the subscription with a `resumed_filter`, never
-        // Largest Object, so a Joining FETCH may not join it.
         let joinable = matches!(subscription, Subscription::SubscriberInitiated(_))
             && connection.generation == generation_of(subscription.request_id());
         let fetch_params = if joinable {
@@ -150,9 +146,6 @@ impl Subscriber {
             .await
     }
 
-    /// `remainder` is what a session that follows GOAWAY asks the next
-    /// connection for when the response stream is cut off; only an
-    /// ascending FETCH is sent again.
     async fn send_fetch(
         &self,
         connection: Arc<Connection>,
@@ -316,7 +309,6 @@ impl Subscriber {
     }
 }
 
-/// A FETCH written to the peer; `Subscriber::fetch_answered` reads its answer.
 pub(crate) struct SentFetch {
     connection: Arc<Connection>,
     request_id: RequestId,
@@ -324,8 +316,6 @@ pub(crate) struct SentFetch {
     response: PendingResponse,
 }
 
-/// What a session that follows GOAWAY asks the next connection for when the
-/// response stream of a Joining FETCH of `subscription` is cut off.
 pub(crate) fn joining_remainder(
     subscription: &Subscription,
     joining_start: u64,

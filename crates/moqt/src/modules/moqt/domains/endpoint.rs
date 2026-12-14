@@ -29,14 +29,11 @@ pub type Accepting = BoxFuture<anyhow::Result<Handshake>>;
 #[derive(Clone)]
 pub struct AuthorizationTokenSource {
     source: TokenSource,
-    /// The token the latest CLIENT_SETUP sent, so a reconnect for an expired
-    /// token can tell whether it would send a token the server refused.
     last: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[derive(Clone)]
 enum TokenSource {
-    /// The token given, or the one `Session::refresh_token` last stored.
     Current(Arc<std::sync::Mutex<String>>),
     Provider(Arc<TokenProvider>),
 }
@@ -85,7 +82,6 @@ impl AuthorizationTokenSource {
         Ok(token)
     }
 
-    /// The token later CLIENT_SETUPs send; `None` for a provider.
     pub(crate) fn current(&self) -> Option<String> {
         match &self.source {
             TokenSource::Current(current) => Some(current.lock().unwrap().clone()),
@@ -93,7 +89,6 @@ impl AuthorizationTokenSource {
         }
     }
 
-    /// Makes later CLIENT_SETUPs send `token`; fails for a provider.
     pub(crate) fn replace(&self, token: String) -> anyhow::Result<()> {
         let TokenSource::Current(current) = &self.source else {
             anyhow::bail!("the session's token comes from a provider");
@@ -102,10 +97,6 @@ impl AuthorizationTokenSource {
         Ok(())
     }
 
-    /// Whether the next CLIENT_SETUP would send a token other than the one
-    /// the connection being replaced sent; a reconnect for an expired token
-    /// gains nothing otherwise. A given token differs only once
-    /// `Session::refresh_token` replaced it. `false` when `provider` fails.
     pub(crate) async fn yields_new_token(&self) -> bool {
         let next = match &self.source {
             TokenSource::Current(current) => Ok(current.lock().unwrap().clone()),
@@ -125,7 +116,6 @@ impl From<String> for AuthorizationTokenSource {
 /// `Endpoint::create_client` fails on `BROWSER` for every variant but `NativeRoots`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CertificateVerification {
-    /// Trusts the operating system's root certificates.
     #[default]
     NativeRoots,
     /// Trusts only the certificates of this PEM file.
@@ -281,7 +271,6 @@ mod tests {
         server::ServerConfig,
     };
 
-    /// `url_of(port)` names the server's port in a `moqt` or `https` URL.
     async fn session_version(
         server_versions: &[Version],
         client_versions: &[Version],

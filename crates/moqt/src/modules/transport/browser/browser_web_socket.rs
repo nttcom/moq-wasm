@@ -26,8 +26,6 @@ use crate::modules::{
     },
 };
 
-/// What the browser has queued on the socket before `send` waits for it to
-/// drain, so that a slow TCP path pushes back on the QMux send task.
 const SEND_BUFFER_LIMIT: u32 = 1 << 20;
 const SEND_BUFFER_POLL: Duration = Duration::from_millis(5);
 /// RFC 6455 §5.5: a Close frame's payload is at most 125 bytes, 2 of them the code.
@@ -42,9 +40,6 @@ enum SocketEvent {
     Error,
 }
 
-/// The socket and the handlers that feed its events into a channel; the
-/// handlers are removed and the socket closed once the sink and the source
-/// are both gone.
 struct Socket {
     web_socket: WebSocket,
     _on_open: Closure<dyn FnMut(Event)>,
@@ -169,8 +164,6 @@ impl MessageSource for BrowserWebSocketSource {
     }
 }
 
-/// Opens a QMux session over `wss://`. Fails when the handshake fails or the
-/// server selects no subprotocol this side offered (§5).
 pub(crate) async fn connect(
     target: &ConnectTarget,
     protocols: &ApplicationProtocols,

@@ -38,10 +38,6 @@ impl TraceContext {
         &self.0
     }
 
-    /// The first TRACE_CONTEXT in `parameters`. A value that is not a
-    /// traceparent counts as absent: its Key-Value serialization (length and
-    /// bytes) is valid, so KEY_VALUE_FORMATTING_ERROR (draft-14 §1.4.2) does
-    /// not apply.
     pub(crate) fn find(parameters: &[KeyValuePair]) -> Option<Self> {
         odd_values(parameters, Self::PARAMETER_TYPE)
             .next()

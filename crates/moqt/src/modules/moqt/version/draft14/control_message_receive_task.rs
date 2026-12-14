@@ -48,10 +48,8 @@ use crate::{
 
 enum DepacketizeResult {
     SessionEvent(SessionEvent),
-    /// A SUBSCRIBE or PUBLISH, judged by draft-18 §5.1.
     Subscription(SessionEvent, Admission, FullTrackName),
     ResponseMessage(u64, ResponseMessage),
-    /// The message only updated this session's state.
     Handled,
     SessionClosed,
 }
@@ -165,8 +163,6 @@ impl ControlMessageReceiveTask {
                                             }
                                             let (handed_over, released) =
                                                 tokio::sync::oneshot::channel();
-                                            // If the caller stopped waiting, `send` hands the
-                                            // response back and dropping it withdraws the request.
                                             let sent = sender.send(Some(ReceivedResponse::new(
                                                 message,
                                                 &session,
@@ -176,8 +172,6 @@ impl ControlMessageReceiveTask {
                                                 handed_over,
                                             )));
                                             if subscribed && sent.is_ok() {
-                                                // A PUBLISH_DONE right behind waits until the
-                                                // caller registered the receiver and accepted.
                                                 let _ = released.await;
                                             }
                                         }
@@ -381,7 +375,6 @@ impl ControlMessageReceiveTask {
             ReceivedMessage::PublishNamespaceCancel(publish_namespace_cancel) => {
                 let track_namespace = join_namespace(&publish_namespace_cancel.track_namespace);
                 session.forget_cancelled_namespace(connection.generation, track_namespace.clone());
-                // §9.27: PUBLISH_NAMESPACE_CANCEL uses the PUBLISH_NAMESPACE_ERROR codes.
                 let publish_namespace_cancel_handler = PublishNamespaceCancelHandler::new(
                     track_namespace,
                     error_codes::request_error_code_from_wire(
@@ -414,8 +407,6 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::Handled
             }
             ReceivedMessage::RequestsBlocked(requests_blocked) => {
-                // No MAX_REQUEST_ID is sent in response (§9.6 MAY): the window
-                // already moves with use, so a blocked peer has skipped Request IDs.
                 tracing::debug!(
                     maximum_request_id = requests_blocked.maximum_request_id,
                     "REQUESTS_BLOCKED received"
@@ -459,7 +450,6 @@ impl ControlMessageReceiveTask {
     }
 }
 
-/// Hands `event` to the application.
 async fn emit(
     session: &SessionContext,
     connection: &Connection,
@@ -483,7 +473,6 @@ fn is_error(response: &ResponseMessage) -> bool {
     )
 }
 
-/// The Request ID of a message that starts a new request (§9.1).
 fn new_request_id(message: &ReceivedMessage) -> Option<RequestId> {
     match message {
         ReceivedMessage::Subscribe(m) | ReceivedMessage::TrackStatus(m) => Some(m.request_id),
@@ -519,8 +508,6 @@ fn new_request_id(message: &ReceivedMessage) -> Option<RequestId> {
     }
 }
 
-/// A Request ID neither endpoint has used, referenced by SUBSCRIBE_UPDATE
-/// (§9.10) or PUBLISH_DONE (§9.1).
 fn reference_to_unused_request_id(
     connection: &Connection,
     message: &ReceivedMessage,
@@ -603,7 +590,6 @@ mod tests {
         subscribe::SubscribeOption,
     };
 
-    /// A Request ID of the client's parity far above any it has used.
     const NEVER_USED_REQUEST_ID: u64 = 1000;
 
     #[tokio::test]

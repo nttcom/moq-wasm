@@ -57,11 +57,7 @@ mod tests {
             let buf = message.encode().unwrap();
 
             let expected = [
-                7,  // Request ID (i)
-                2,  // Status Code (i): TRACK_ENDED
-                2,  // Stream Count (i)
-                11, // Error Reason (b): Length
-                116, 114, 97, 99, 107, 32, 101, 110, 100, 101, 100, // "track ended"
+                7, 2, 2, 11, 116, 114, 97, 99, 107, 32, 101, 110, 100, 101, 100,
             ];
             assert_eq!(buf.as_ref(), expected.as_slice());
         }

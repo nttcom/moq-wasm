@@ -1,8 +1,3 @@
-//! A draft-18 client transport that shows the peer's answer on a stream the
-//! client opens only as the client resets the stream, as an answer arriving
-//! the instant the client withdraws its request, so a test can reach both at
-//! once in `tokio::select!`.
-
 use std::{
     fmt,
     sync::{
@@ -33,13 +28,8 @@ use crate::{
     },
 };
 
-/// Runtime seeds: `tokio::select!` takes either of two ready branches, by
-/// the seed.
 const SEEDS: u64 = 16;
 
-/// Runs `test` with each seed on its own current-thread runtime with a
-/// paused clock, so every order `tokio::select!` can take ready branches in
-/// is tried.
 pub(crate) fn for_each_select_seed<F: Future<Output = ()>>(test: impl Fn(u64) -> F) {
     for seed in 0..SEEDS {
         tokio::runtime::Builder::new_current_thread()
@@ -52,10 +42,6 @@ pub(crate) fn for_each_select_seed<F: Future<Output = ()>>(test: impl Fn(u64) ->
     }
 }
 
-/// `in_memory_draft18_sessions` with the client's transport an
-/// `AnswerAtWithdrawal`, armed. Returns (client, server, armed); clear
-/// `armed` for the streams the client opens next to show the peer's answers
-/// as they arrive.
 pub(crate) async fn in_memory_draft18_sessions_answering_at_withdrawal()
 -> (Session, Session, Arc<AtomicBool>) {
     let armed = Arc::new(AtomicBool::new(false));
@@ -71,8 +57,6 @@ pub(crate) async fn in_memory_draft18_sessions_answering_at_withdrawal()
     (client, server, armed)
 }
 
-/// Holds back what the peer sent on a stream until this side resets the
-/// stream.
 #[derive(Debug, Default)]
 struct Gate {
     open: AtomicBool,
@@ -88,8 +72,6 @@ impl Gate {
     }
 }
 
-/// The client's transport: once `armed`, the peer's answer on a stream the
-/// client opens shows only as the client resets the stream.
 #[derive(Debug)]
 struct AnswerAtWithdrawal {
     inner: BoxedConnection,

@@ -3,9 +3,6 @@ use crate::modules::moqt::{
     version::Version,
 };
 
-/// Fails when `object`, received on a `version` connection, holds Immutable
-/// Properties that hold Immutable Properties or a Key-Value-Pair that does
-/// not parse: its track is malformed (draft-14 §11.2, draft-18 §12.7).
 pub(crate) fn check(version: Version, object: &Object) -> Result<(), MalformedTrackError> {
     if version.has_malformed_immutable_properties(&object.extension_headers) {
         return Err(MalformedTrackError::MalformedImmutableProperties {
@@ -34,8 +31,6 @@ mod tests {
         },
     };
 
-    /// Immutable Properties holding `contents`, then a mutable property, in
-    /// the ascending type order draft-18 sends them in.
     fn with_immutable(contents: &'static [u8]) -> ExtensionHeaders {
         let mut headers = ExtensionHeaders::default();
         headers.push_immutable_extension(Bytes::from_static(contents));
@@ -46,12 +41,8 @@ mod tests {
         headers
     }
 
-    /// Type 0xB, length 0: Immutable Properties inside Immutable Properties.
     const NESTED: &[u8] = &[0x0B, 0x00];
-    /// Odd type 0xD announcing 5 bytes that are not there.
     const UNPARSABLE: &[u8] = &[0x0D, 0x05];
-    /// Type 0x2 with value 5, then odd type 0xD with the bytes `ab`; on
-    /// draft-18 the second type is a delta of 0xB from the first.
     const WELL_FORMED_DRAFT14: &[u8] = &[0x02, 0x05, 0x0D, 0x02, b'a', b'b'];
     const WELL_FORMED_DRAFT18: &[u8] = &[0x02, 0x05, 0x0B, 0x02, b'a', b'b'];
 

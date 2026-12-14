@@ -1,5 +1,3 @@
-//! PUBLISH_BLOCKED on the peer's SUBSCRIBE_TRACKS (§6.1).
-
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -17,12 +15,6 @@ use crate::{
 };
 
 impl ControlChannel {
-    /// The stream of a PUBLISH. §6.1: one for a track the peer's
-    /// SUBSCRIBE_TRACKS covers does not wait for the peer's stream limit;
-    /// when it allows none, PUBLISH_BLOCKED goes on that SUBSCRIBE_TRACKS
-    /// instead, its suffix relative to the prefix the peer last heard of
-    /// (§10.9.2). A track PUBLISH_BLOCKED went out for gets no PUBLISH while
-    /// that SUBSCRIBE_TRACKS lives (§6.1 MUST NOT).
     pub(super) async fn open_publish_stream(
         &self,
         connection: &Connection,
@@ -65,8 +57,6 @@ impl ControlChannel {
         }
     }
 
-    /// Whether PUBLISH_BLOCKED went out for the track on a SUBSCRIBE_TRACKS
-    /// of the peer that is still open.
     fn is_publish_blocked(&self, track_namespace: &[String], track_name: &str) -> bool {
         let track = (track_namespace.to_vec(), track_name.to_string());
         self.requests()
@@ -75,8 +65,6 @@ impl ControlChannel {
             .any(|stream| stream.blocked_tracks.contains(&track))
     }
 
-    /// The PUBLISH_BLOCKED for a track the peer's accepted SUBSCRIBE_TRACKS
-    /// covers, with the Request ID and stream of that SUBSCRIBE_TRACKS.
     fn publish_blocked_for(
         &self,
         track_namespace: &[String],

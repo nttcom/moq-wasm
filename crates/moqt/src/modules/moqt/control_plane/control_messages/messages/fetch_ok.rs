@@ -12,18 +12,6 @@ use crate::modules::{
     },
 };
 
-// https://www.ietf.org/archive/id/draft-ietf-moq-transport-14.html#section-9.17
-// FETCH_OK Message {
-//   Type (i) = 0x18,
-//   Length (16),
-//   Request ID (i),
-//   Group Order (8),
-//   End Of Track (8),
-//   End Location (Location),
-//   Number of Parameters (i),
-//   Parameters (..) ...
-// }
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct FetchOk {
     pub request_id: u64,
@@ -88,14 +76,7 @@ mod tests {
                 track_properties: Default::default(),
             };
             let result = fetch_ok.encode().unwrap();
-            let expected = [
-                7,  // Request ID
-                1,  // Group Order = Ascending
-                0,  // End of Track = false
-                10, // End Location: group_id
-                5,  // End Location: object_id
-                0,  // Number of Parameters
-            ];
+            let expected = [7, 1, 0, 10, 5, 0];
             assert_eq!(result.as_ref(), expected.as_slice());
         }
 

@@ -1,43 +1,19 @@
 use tokio::sync::oneshot;
 
-/// Decides which of a track's two subscriptions each object is taken from
-/// while a session migrates: groups before the cutover come from the
-/// previous subscription, the cutover group and later ones from the
-/// current one. The current subscription's first object fixes the cutover
-/// at the first group it delivers whole that the previous one has not
-/// started, so no group is taken twice or without its start, whichever of
-/// the current one's groups arrives first. The cutover does not wait for
-/// the current subscription to deliver a group first: the publisher sends
-/// to both servers at once, so the previous one may win every race.
-///
-/// What the previous subscription handed out is kept after its connection
-/// closes, so a lagging relay's groups are not taken twice. This relies on
-/// the publisher never reusing a location: one that numbers the groups on
-/// the current connection lower has nothing taken from it until its group
-/// IDs pass the newest the previous one handed out.
 pub(crate) struct GroupCutover {
-    /// The first group the current subscription delivers whole; it joins
-    /// earlier groups mid-way.
     current_start: u64,
     state: Cutover,
 }
 
 enum Cutover {
-    /// No cutover group yet; dropping `_cut_over` signals that it is fixed.
     Waiting {
-        /// The newest group the previous subscription handed out.
         newest: Option<u64>,
         _cut_over: oneshot::Sender<()>,
     },
-    /// Groups before it come from the previous subscription, the rest from
-    /// the current one.
     At(u64),
 }
 
 impl GroupCutover {
-    /// Waiting for the current subscription, after the previous one handed
-    /// out groups up to `newest`. `cut_over` is dropped once the cutover
-    /// group is fixed.
     pub(crate) fn waiting_after(
         newest: Option<u64>,
         current_start: u64,
@@ -52,13 +28,6 @@ impl GroupCutover {
         }
     }
 
-    /// Lets the previous subscription go while no group of it is arriving,
-    /// so it hands out nothing more. A waiting cutover is fixed at the group
-    /// after the newest it handed out, since the same publisher numbers the
-    /// groups alike on both connections, and not before the current
-    /// subscription's first whole group. Returns false, releasing nothing,
-    /// while the group after the newest lies before that start: only the
-    /// previous one can deliver the groups in between.
     pub(crate) fn release_previous(&mut self) -> bool {
         let Cutover::Waiting { newest, .. } = self.state else {
             return true;
@@ -92,8 +61,6 @@ impl GroupCutover {
         group_id >= cutover
     }
 
-    /// The first group the current subscription delivers whole after the
-    /// previous one handed out groups up to `newest`.
     fn cutover_after(&self, newest: Option<u64>) -> u64 {
         newest
             .map_or(0, |newest| newest + 1)
@@ -338,26 +305,15 @@ mod tests {
 
         use super::{super::GroupCutover, waiting_after};
 
-        /// The groups both subscriptions carry, numbered alike by the one
-        /// publisher: few, so the subscriptions often meet in a group.
         const GROUPS: u64 = 10;
 
         #[derive(Debug, Clone)]
         enum Event {
-            /// The previous subscription delivers an object of a group.
-            Previous {
-                group_id: u64,
-            },
-            /// The current subscription delivers an object of a group.
-            Current {
-                group_id: u64,
-            },
+            Previous { group_id: u64 },
+            Current { group_id: u64 },
             ReleasePrevious,
         }
 
-        /// The previous subscription handed out the groups up to `newest`.
-        /// The current one joins `joined` mid-way when `joins_mid_way`, and
-        /// delivers every later group whole, from `current_start`.
         #[derive(Debug, Clone)]
         struct Migration {
             newest: Option<u64>,
@@ -396,11 +352,9 @@ mod tests {
                 // Arrange
                 let current_start = migration.current_start();
                 let mut cutover = waiting_after(migration.newest, current_start);
-                // The groups up to `newest` count as handed out already.
                 let mut previous_taken: BTreeSet<u64> =
                     (0..migration.newest.map_or(0, |newest| newest + 1)).collect();
                 let mut current_taken = BTreeSet::new();
-                // Group ID → taken from the previous subscription
                 let mut decisions = HashMap::new();
 
                 for event in migration.events {
@@ -452,7 +406,6 @@ mod tests {
                     migration.current_start(),
                     cut_over,
                 );
-                // The groups up to `newest` count as handed out already.
                 let mut previous_taken: BTreeSet<u64> =
                     (0..migration.newest.map_or(0, |newest| newest + 1)).collect();
                 let mut current_taken = BTreeSet::new();

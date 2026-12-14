@@ -20,8 +20,6 @@ use super::{
 };
 use crate::modules::transport::transport_connection::TransportClose;
 
-/// What the send task is told to do. Handles and the receive task send
-/// these; only the send task touches the message sink.
 pub(crate) enum Command {
     PeerParameters(TransportParameters),
     OpenSendStream {
@@ -44,18 +42,12 @@ pub(crate) enum Command {
         priority: i32,
     },
     Datagram(Bytes),
-    /// A frame to send as is: this side's flow control grants and STOP_SENDING.
     Frame(Frame),
-    /// Something changed in the shared state; sent at most once per pass of
-    /// the send task, so the peer cannot queue work here.
     Wake,
-    /// Sends CONNECTION_CLOSE and ends the transport.
     Close(ConnectionClose),
-    /// Ends the transport without a frame: the peer already closed it.
     Stop,
 }
 
-/// The state a session's handles and tasks share.
 pub(crate) struct SessionState {
     pub(crate) role: Role,
     pub(crate) local: TransportParameters,
@@ -67,26 +59,17 @@ pub(crate) struct SessionState {
     pub(crate) opening_notify: Notify,
     pub(crate) receive_streams: Mutex<HashMap<u64, Arc<ReceiveShared>>>,
     pub(crate) send_quotas: Mutex<HashMap<u64, Arc<SendQuota>>>,
-    /// Bytes the application has read across all streams.
     consumed: AtomicU64,
-    /// The MAX_DATA value the peer currently knows.
     advertised: AtomicU64,
-    /// The latest QX_PING sent and when, for the RTT.
     pub(crate) ping_in_flight: Mutex<Option<(u64, Duration)>>,
-    /// The largest QX_PING sequence the peer sent that is not yet answered.
     pub(crate) pending_ping_response: Mutex<Option<u64>>,
-    /// The peer's MAX_DATA; only ever raised.
     pub(crate) peer_max_data: AtomicU64,
-    /// Peer-opened streams whose handle the application dropped, per kind;
-    /// each one lets the peer open another (MAX_STREAMS).
     released_bidirectional: AtomicU64,
     released_unidirectional: AtomicU64,
     pub(crate) wake_pending: AtomicBool,
-    /// Set by `TransportEnded`.
     transport_ended: watch::Sender<bool>,
 }
 
-/// The streams this side opens: the next index per kind and the peer's limit.
 struct Opening {
     next_bidi: u64,
     next_uni: u64,
@@ -137,16 +120,11 @@ impl SessionState {
         self.transport_ended.send_replace(true);
     }
 
-    /// Closes from this side: the send task writes `close` as the last
-    /// frame, and every handle learns at once that the session is over.
-    /// The command goes first so that the send task, which prefers
-    /// commands over the closed watch, finds it.
     pub(crate) fn close(&self, close: ConnectionClose, reason: String) {
         let _ = self.commands.send(Command::Close(close));
         self.set_closed(TransportClose { code: None, reason });
     }
 
-    /// Has the send task read the shared state again.
     pub(crate) fn wake(&self) {
         if !self.wake_pending.swap(true, Ordering::SeqCst) {
             let _ = self.commands.send(Command::Wake);
@@ -177,8 +155,6 @@ impl SessionState {
         self.closed.borrow().is_some()
     }
 
-    /// Records how the session ended, once; later calls keep the first reason.
-    /// Every waiting handle is woken with the connection lost.
     pub(crate) fn set_closed(&self, close: TransportClose) {
         let first = self.closed.send_if_modified(|current| {
             if current.is_some() {
@@ -215,13 +191,10 @@ impl SessionState {
         self.opening_notify.notify_waiters();
     }
 
-    /// The id of a new stream of `kind`, once the peer's MAX_STREAMS allows one.
     pub(crate) async fn allocate_stream_id(&self, kind: StreamKind) -> anyhow::Result<u64> {
         wait_until(&self.opening_notify, || self.try_allocate_stream_id(kind)).await
     }
 
-    /// `allocate_stream_id` without waiting: `None` while the peer's stream
-    /// limit allows no stream of `kind`.
     pub(crate) fn try_allocate_stream_id(&self, kind: StreamKind) -> Option<anyhow::Result<u64>> {
         if self.is_closed() {
             return Some(Err(anyhow::anyhow!("QMux session closed")));
@@ -249,8 +222,6 @@ impl SessionState {
             .lock()
             .expect("send quotas lock")
             .insert(stream_id, quota.clone());
-        // set_closed may have run between the caller's check and this insert,
-        // so this quota missed its connection_lost.
         if self.is_closed() {
             quota.connection_lost();
         }
@@ -277,8 +248,6 @@ impl SessionState {
         shared
     }
 
-    /// The application read `bytes` more; MAX_DATA is raised once half the
-    /// connection window has been read.
     pub(crate) fn consumed(&self, bytes: u64) {
         let consumed = self.consumed.fetch_add(bytes, Ordering::AcqRel) + bytes;
         let window = self.local.initial_max_data;
@@ -303,10 +272,6 @@ impl SessionState {
     }
 }
 
-/// Marks the transport ended once both tasks have returned, whichever path
-/// each takes: the send task has written the last record and WebSocket Close,
-/// and the receive task has stopped draining, so the socket is not closed
-/// with unread bytes (which would answer with RST).
 pub(crate) struct TransportEnded(pub(crate) Arc<SessionState>);
 
 impl Drop for TransportEnded {
@@ -315,9 +280,6 @@ impl Drop for TransportEnded {
     }
 }
 
-/// Resolves once `check` returns `Some`, re-checking after every
-/// `notify_waiters()` on `notify`; the `Notified` is armed before the check,
-/// so a notification between the check and the await is not lost.
 pub(crate) async fn wait_until<T>(notify: &Notify, mut check: impl FnMut() -> Option<T>) -> T {
     loop {
         let notified = notify.notified();

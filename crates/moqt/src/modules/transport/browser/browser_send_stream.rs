@@ -25,9 +25,6 @@ pub struct BrowserSendStream {
     /// `writer.closed` while `poll_stopped` waits on it; a STOP_SENDING
     /// rejects it with its code.
     closed: Option<JsFuture>,
-    /// A second `writer.closed` for `is_stopped`, kept apart from `closed` so
-    /// a check leaves the waker `poll_stopped` registered; `None` once
-    /// settled.
     closed_check: Option<JsFuture>,
     stats: Rc<BrowserStats>,
     ended: bool,
@@ -102,7 +99,6 @@ impl TransportSendStream for BrowserSendStream {
             .get_or_insert_with(|| JsFuture::from(self.writer.closed()));
         let polled = Pin::new(closed).poll(cx);
         if polled.is_ready() {
-            // A settled future cannot be polled again; `writer.closed` stays settled.
             self.closed = None;
         }
         polled.map(|closed| closed.err().and_then(|error| stream_error_code(&error)))

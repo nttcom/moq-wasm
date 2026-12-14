@@ -11,8 +11,6 @@ use crate::{
     },
 };
 
-/// The default Subscriber and Publisher Priority: the middle of their range
-/// (draft-14 §7.1).
 pub(crate) const DEFAULT_PRIORITY: u8 = 128;
 const NO_GROUP_AFTER_MAX: &str = "no group follows group u64::MAX";
 
@@ -57,9 +55,6 @@ impl TrackWriter {
         self.slot.abandoned_id()
     }
 
-    /// Takes the group left by `abandon_group` up again on a new stream
-    /// whose first object id is `object_id`, which draft-18 §11.4.3 allows
-    /// once the Forward State is 1 again. Does nothing without such a group.
     pub(crate) async fn rejoin_group_at(&mut self, object_id: u64) -> anyhow::Result<()> {
         let Some(group_id) = self.abandoned_group_id() else {
             return Ok(());
@@ -91,10 +86,6 @@ impl TrackWriter {
         self.start_group().await
     }
 
-    /// Opens `group_id`, whose first object carries `prior_group_id_gap`
-    /// (none when `0`) in place of the ids this writer skipped: the caller
-    /// numbers the track, and this writer may have passed over groups that
-    /// exist, as in Forward State 0 or when a stream failed to open.
     pub(crate) async fn start_numbered_group(
         &mut self,
         group_id: u64,
@@ -105,9 +96,6 @@ impl TrackWriter {
         self.start_group().await
     }
 
-    /// Opens `group_id` on a new stream whose first object id is `object_id`, so
-    /// a subscription can start in the middle of a group. Call it only while no
-    /// group is open.
     pub(crate) async fn join_group_at(
         &mut self,
         group_id: u64,
@@ -120,8 +108,6 @@ impl TrackWriter {
         Ok(())
     }
 
-    /// Writes `payload` as group `group_id`, carrying `prior_group_id_gap`
-    /// as `start_numbered_group` does.
     pub(crate) async fn write_group_at(
         &mut self,
         group_id: u64,
@@ -176,10 +162,6 @@ impl TrackWriter {
         group.finish().await
     }
 
-    /// Resets the open group's stream with CANCELLED instead of finishing it:
-    /// draft-ietf-moq-transport-14 §10.4.3 forbids a FIN when the subscription
-    /// ends before the group, because a FIN tells the receiver it has the whole
-    /// subgroup.
     pub(crate) async fn cancel(mut self) {
         self.abandon_group();
         self.reset_abandoned_group().await;
@@ -201,7 +183,6 @@ impl TrackWriter {
         }
     }
 
-    /// The Stream Count of draft-ietf-moq-transport-14 §9.12.
     pub(crate) fn opened_streams(&self) -> u64 {
         self.opened_streams
     }
@@ -216,9 +197,6 @@ impl TrackWriter {
         self.slot.open_id()
     }
 
-    /// A group the subscriber stopped or the transport reset cannot be
-    /// finished, and its stream is gone either way, so the next group opens
-    /// on a new stream regardless.
     async fn finish_current_group(&mut self) {
         self.reset_abandoned_group().await;
         if let Some(group) = self.slot.take_open()
@@ -258,12 +236,9 @@ impl TrackWriter {
     }
 }
 
-/// The group a writer holds (track_writer.qnt `Slot`): at most one, open or
-/// abandoned.
 enum GroupSlot {
     NoGroup,
     Open(GroupSender),
-    /// Left by `abandon_group`; its stream is reset, never finished.
     Abandoned(GroupSender),
 }
 
@@ -310,19 +285,12 @@ impl GroupSlot {
     }
 }
 
-/// The Group IDs a writer opened and the Prior Group ID Gap its next object
-/// carries (track_writer.qnt `Writer` `first`, `next`, `pendingGap`).
 struct GroupNumbering {
     first: u64,
-    /// `None` once group u64::MAX opened: no group follows it.
     next: Option<u64>,
     pending_gap: Option<PendingGap>,
 }
 
-/// A Prior Group ID Gap set for the first object of a group; never `0`.
-/// It stays pending when the group's stream fails to open, and only an
-/// object of that group carries it: on another group it would say groups
-/// that exist do not (draft-18 §12.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingGap {
     group_id: u64,
@@ -338,10 +306,6 @@ impl GroupNumbering {
         }
     }
 
-    /// Moves the next group to `group_id` and returns how many ids that
-    /// skips past the next one; before any group opened it moves the first
-    /// one too and skips none. Fails, changing nothing, when `group_id`
-    /// precedes the next group.
     fn skip_to(&mut self, group_id: u64) -> anyhow::Result<u64> {
         let skipped = if self.groups() == 0 {
             self.first = group_id;
@@ -358,7 +322,6 @@ impl GroupNumbering {
         Ok(skipped)
     }
 
-    /// The next object of the next group carries `gap`; `0` clears the gap.
     fn set_gap(&mut self, gap: u64) {
         self.pending_gap = self
             .next
@@ -374,7 +337,6 @@ impl GroupNumbering {
         self.next = group_id.checked_add(1);
     }
 
-    /// Makes an abandoned group the next one again to reopen it.
     fn rewind_to(&mut self, group_id: u64) {
         self.next = Some(group_id);
     }
@@ -390,7 +352,6 @@ impl GroupNumbering {
         extension_headers
     }
 
-    /// Takes the pending gap; returns it only if it was set for `group_id`.
     fn take_gap(&mut self, group_id: u64) -> Option<u64> {
         self.pending_gap
             .take()
@@ -472,9 +433,6 @@ mod tests {
         publish::PublishOption,
     };
 
-    /// A draft-18 writer of a track the client published and the server
-    /// accepted: the client, the server, the server's subscription and the
-    /// writer.
     async fn published_writer(
         name: &str,
         first_group_id: u64,
@@ -761,8 +719,6 @@ mod tests {
 
         use super::super::*;
 
-        /// Group IDs clustered at 0 and at u64::MAX, so a writer skips
-        /// forward, steps back and runs out of IDs.
         fn group_id() -> impl Strategy<Value = u64> {
             prop_oneof![0..4u64, u64::MAX - 3..=u64::MAX]
         }
@@ -771,12 +727,8 @@ mod tests {
         enum Step {
             SkipTo(u64),
             Open,
-            /// `rejoin_group_at`: back to the group opened last, which only
-            /// an abandoned group still open since the last skip can be.
             Rewind,
             SetGap(u64),
-            /// Takes the gap for an object of the group it was set for when
-            /// `true`, and of another group otherwise.
             TakeGap(bool),
         }
 
@@ -790,20 +742,15 @@ mod tests {
             ]
         }
 
-        /// track_writer.qnt `skipTo` / `opened` / `written` under
-        /// `track_writer_current` (GAP_FROM_NUMBERING: skipping records no
-        /// gap; the caller sets it), in u128 so the id after u64::MAX exists.
         struct Model {
             first: u128,
             next: u128,
-            /// (group it was set for, gap).
             pending_gap: Option<(u128, u128)>,
         }
 
         const EXHAUSTED: u128 = 1 << 64;
 
         impl Model {
-            /// The ids skipped, or `None` on failure.
             fn skip_to(&mut self, group_id: u128) -> Option<u128> {
                 let skipped = if self.next == self.first {
                     self.first = group_id;

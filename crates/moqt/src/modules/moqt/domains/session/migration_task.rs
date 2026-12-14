@@ -39,44 +39,29 @@ use crate::{
     subscribe::{FilterType, SubscribeOption},
 };
 
-/// How long the new connection may take to connect, and to accept the
-/// requests sent again.
 #[cfg(not(test))]
 const MIGRATION_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const MIGRATION_TIMEOUT: Duration = Duration::from_secs(3);
-/// Publishers move on the same GOAWAY as their subscribers, so a request the
-/// new server rejects is sent again at this interval.
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
-/// About as long as a relay keeps a track in its cache.
 #[cfg(not(test))]
 const RECONNECT_LIMIT: Duration = Duration::from_secs(60);
 #[cfg(test)]
 const RECONNECT_LIMIT: Duration = Duration::from_secs(2);
 const RECONNECT_FIRST_DELAY: Duration = Duration::from_millis(500);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(10);
-/// How long the previous connection waits for a subscription that has not
-/// cut over, such as one that delivers nothing on the new connection.
 const CUTOVER_LIMIT: Duration = Duration::from_secs(10);
-/// How long after the last cutover the previous connection keeps delivering
-/// the groups that started on it, when one of them does not end.
 #[cfg(not(test))]
 const PREVIOUS_CONNECTION_GRACE: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const PREVIOUS_CONNECTION_GRACE: Duration = Duration::from_millis(300);
 
-/// What a client session that follows GOAWAY needs to open its next
-/// connection.
 pub(crate) struct Follow {
     pub(crate) reconnect: Arc<dyn ClientEndpoint>,
     pub(crate) url: String,
-    /// The events of the first connection.
     pub(crate) connection_events: SessionEventReceiver,
 }
 
-/// Reads the events of the session's connections, forwards them to
-/// `Session::receive_event` with logical ids, and moves the session to the
-/// connection a GOAWAY names (draft-14 §3.5).
 pub(crate) struct MigrationTask {
     session: Arc<SessionContext>,
     join_handle: JoinHandle,
@@ -116,7 +101,6 @@ impl Drop for MigrationTask {
     }
 }
 
-/// A connection the session reads.
 struct Live {
     connection: Arc<Connection>,
     events: SessionEventReceiver,
@@ -125,15 +109,7 @@ struct Live {
 
 struct Previous {
     live: Live,
-    /// Resolves once both hold:
-    /// - no moved subscription has a subgroup stream open on this
-    ///   connection, or `PREVIOUS_CONNECTION_GRACE` has passed after every
-    ///   one cut over (waiting at most `CUTOVER_LIMIT`);
-    /// - no subscription that ends on this connection has a stream open, or
-    ///   `CUTOVER_LIMIT` has passed.
     released: BoxFuture<()>,
-    /// The subscriptions the new connection did not accept, by logical id;
-    /// they end with this connection.
     staying: Vec<u64>,
 }
 
@@ -143,12 +119,8 @@ struct Migrated {
     staying: Vec<u64>,
 }
 
-/// The session connecting again: to the connection a GOAWAY named, or
-/// after the current connection was lost.
 struct Move {
     migrated: BoxFuture<anyhow::Result<Migrated>>,
-    /// When attempts stop. Unset while the current connection lasts; the
-    /// router reads the current connection until it is set.
     deadline: watch::Sender<Option<Duration>>,
 }
 
@@ -175,8 +147,6 @@ impl Router {
                 event = current.events.recv(), if moving.as_ref().is_none_or(Move::reads_current) => match event {
                     Some(SessionEvent::GoAway(go_away)) => {
                         if moving.is_none() {
-                            // The client MUST use the URI for the new session
-                            // if provided (draft-14 §9.4, draft-18 §10.4).
                             if !go_away.new_session_uri().is_empty() {
                                 self.url = go_away.new_session_uri().to_string();
                             }
@@ -201,7 +171,6 @@ impl Router {
                                     tracing::info!(url = %self.url, "connection closed after GOAWAY; reconnecting");
                                     RECONNECT_LIMIT
                                 } else {
-                                    // Only the attempt in flight finishes.
                                     Duration::ZERO
                                 };
                                 following.deadline.send_replace(Some(executor::now() + limit));
@@ -236,8 +205,6 @@ impl Router {
                             continue;
                         };
                         let request_id = moved_from.live.connection.logical_request_id(handler.request_id());
-                        // PUBLISH_DONE of a subscription carried to the current
-                        // connection only reports the draining server; drop it.
                         if current.connection.wire_request_id(request_id).is_none() {
                             self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id)));
                         }
@@ -262,7 +229,6 @@ impl Router {
                                 staying: migrated.staying,
                             };
                             if moved_from.live.connection.closed_locally() {
-                                // `Session::close` closed the session while it moved.
                                 current.connection.close(TerminationErrorCode::NoError, "");
                                 self.retire(moved_from).await;
                                 self.finish(&current, None).await;
@@ -272,7 +238,6 @@ impl Router {
                                 previous = Some(moved_from);
                                 tracing::info!("moved to the new connection");
                             } else {
-                                // A closed connection delivers nothing more.
                                 self.retire(moved_from).await;
                                 tracing::info!("reconnected");
                             }
@@ -290,9 +255,6 @@ impl Router {
         }
     }
 
-    /// Starts connecting again to `self.url`. `limit` stops the attempts
-    /// that long from now; `None` keeps them going until the move's deadline
-    /// is set.
     fn start_move(&self, current: &Live, limit: Option<Duration>) -> Move {
         let (deadline, deadline_receiver) =
             watch::channel(limit.map(|limit| executor::now() + limit));
@@ -309,12 +271,6 @@ impl Router {
         }
     }
 
-    /// Whether the session connects again after `connection` closed. Never
-    /// after a local close; otherwise when the close carries
-    /// - no termination code: the connection was lost;
-    /// - GOAWAY_TIMEOUT or NO_ERROR after a GOAWAY: the close the GOAWAY
-    ///   announced (draft-14 §3.5, draft-18 §3.6);
-    /// - EXPIRED_AUTH_TOKEN, and the token source has a new token.
     async fn reconnects(&self, connection: &Connection, close: &TransportClose) -> bool {
         if connection.closed_locally() {
             return false;
@@ -339,9 +295,6 @@ impl Router {
         let _ = self.session.event_sender.send(event);
     }
 
-    /// An UNSUBSCRIBE for a track this side publishes on another connection
-    /// too only drops this connection; the application learns of it once the
-    /// track is on no connection.
     fn unsubscribed(&self, connection: &Arc<Connection>, handler: UnsubscribeHandler) {
         let request_id = handler.subscribe_id();
         connection.stop_serving(request_id);
@@ -354,10 +307,6 @@ impl Router {
         self.forward(SessionEvent::Unsubscribe(handler));
     }
 
-    /// Closes the previous connection with NO_ERROR; a SUBSCRIBE served on
-    /// it, or a PUBLISH no other connection took, ends as if its subscriber
-    /// unsubscribed, and a subscription left on it ends as if its publisher
-    /// sent PUBLISH_DONE.
     async fn retire(&self, previous: Previous) {
         let connection = &previous.live.connection;
         connection.close(TerminationErrorCode::NoError, "");
@@ -396,8 +345,6 @@ impl Router {
         }
     }
 
-    /// Ends the session once `current` has closed; retires `previous`, so the
-    /// session leaves no connection open.
     async fn finish(&self, current: &Live, previous: Option<Previous>) {
         if let Some(previous) = previous {
             self.retire(previous).await;
@@ -439,10 +386,6 @@ async fn optional<F: Future + Unpin>(future: Option<&mut F>) -> F::Output {
     }
 }
 
-/// Connects to `url` and moves the session there, attempt after attempt
-/// with backoff, until one succeeds or the next would start past
-/// `deadline`; while the deadline is unset, attempts go on. A SETUP token
-/// rejection allows one more attempt.
 async fn reconnect(
     session: Arc<SessionContext>,
     reconnect: Arc<dyn ClientEndpoint>,
@@ -465,7 +408,6 @@ async fn reconnect(
             &url,
             session_span.clone(),
         );
-        // Copied out: a borrow held across the await blocks `send_replace`.
         let limit = *deadline.borrow();
         let attempted = match limit {
             Some(limit) => executor::timeout(limit.saturating_sub(executor::now()), attempt)
@@ -511,10 +453,6 @@ fn rejects_token(session: &SessionContext, error: &anyhow::Error) -> bool {
         })
 }
 
-/// Opens the next connection, sends the namespace and track subscriptions
-/// there again and makes it the current one. A subscription the new server
-/// does not accept stays on the previous connection and ends with it; a
-/// namespace it does not accept fails the migration.
 async fn migrate(
     session: Arc<SessionContext>,
     connecting: BoxFuture<anyhow::Result<(Connection, ControlReceiver)>>,
@@ -541,8 +479,6 @@ async fn migrate(
         .get_mut()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let moved_from = session.connection();
-    // A draft-18 subscription of namespaces and tracks is carried as two
-    // requests, which a draft-14 connection takes as one.
     let mut namespace_interests: BTreeMap<&String, NamespaceInterest> = BTreeMap::new();
     for (namespace, interest) in carried.namespaces.values() {
         namespace_interests
@@ -666,10 +602,6 @@ async fn migrate(
     })
 }
 
-/// Resolves once `moved_from` has no subgroup stream open for the
-/// subscription `open` counts and owes no group before the new
-/// subscription's start, and releases the previous side of `cutover`: the
-/// publisher sends every later group to the new connection too.
 async fn release_when_idle(
     moved_from: &Connection,
     cutover: &std::sync::Mutex<GroupCutover>,
@@ -678,8 +610,6 @@ async fn release_when_idle(
     loop {
         open.all_ended().await;
         let mut changes = {
-            // Sinks count a new stream under this lock, so none opens between
-            // the check and the release.
             let _sinks = moved_from.object_sinks.lock().await;
             if !open.is_empty() {
                 continue;
@@ -687,8 +617,6 @@ async fn release_when_idle(
             if lock(cutover).release_previous() {
                 return;
             }
-            // Subscribed under the lock, so the owed group's stream is seen
-            // even if it ends before this task runs again.
             open.changes()
         };
         let _ = changes.changed().await;
@@ -696,19 +624,15 @@ async fn release_when_idle(
 }
 
 enum Carried {
-    /// Subscribed on the new connection; both sinks share `cutover`.
     Moved {
         cut_over: oneshot::Receiver<()>,
         cutover: Arc<std::sync::Mutex<GroupCutover>>,
         previous_open: OpenSubgroups,
     },
-    /// The previous connection has started the subscription's End Group;
-    /// the subscription is not sent again and ends on the previous connection.
-    Ends { previous_open: OpenSubgroups },
-    /// The new server did not accept it; it stays on the previous connection
-    /// and ends with it.
+    Ends {
+        previous_open: OpenSubgroups,
+    },
     Stays,
-    /// It no longer has a receiver.
     Gone,
 }
 
@@ -770,8 +694,6 @@ async fn carry_subscription(
         .start_cutover(
             previous_request_id,
             cut_over,
-            // A cutover waits for the previous subscription when the
-            // current one delivers no whole group.
             first_whole_group(&filter_type, &subscribe_ok.content_exists).unwrap_or(u64::MAX),
         )
         .await
@@ -822,13 +744,6 @@ async fn carry_subscription(
     )
 }
 
-/// The filter a subscription is sent again with, after the previous
-/// connection handed out groups up to `newest` (draft-14 §9.7):
-/// - an AbsoluteRange starts at the group after `newest`, or at its own
-///   start if later, and keeps its End Group;
-/// - any other filter becomes NextGroupStart.
-///
-/// `None` once the previous connection has started the End Group.
 fn resumed_filter(filter_type: FilterType, newest: Option<u64>) -> Option<FilterType> {
     match filter_type {
         FilterType::AbsoluteRange { end_group, .. }
@@ -852,10 +767,6 @@ fn resumed_filter(filter_type: FilterType, newest: Option<u64>) -> Option<Filter
     }
 }
 
-/// The first group a subscription delivers from object 0. It starts at
-/// its filter start, but not before the object after the Largest Object
-/// of its SUBSCRIBE_OK (draft-14 §9.7); a group it starts inside is
-/// joined mid-way. `None` when it delivers no whole group.
 fn first_whole_group(filter_type: &FilterType, content_exists: &ContentExists) -> Option<u64> {
     let largest = content_exists.largest();
     let start = filter_type.start_location(largest)?;
@@ -978,8 +889,6 @@ mod tests {
         .unwrap()
     }
 
-    /// The drafts of a GOAWAY's hop: the one the first server accepts, then
-    /// the one of the server its GOAWAY names.
     #[derive(Clone, Copy)]
     struct Hop {
         from: Version,
@@ -1004,8 +913,6 @@ mod tests {
         to: Version::Draft18,
     };
 
-    /// A client following GOAWAY, offering both drafts of the hop,
-    /// connected to server A, and server B, which A's GOAWAY is to name.
     struct Migration {
         client: Session,
         server_a: Session,
@@ -1047,8 +954,6 @@ mod tests {
     }
 
     impl NextServer {
-        /// `server_a` sends GOAWAY naming this server; returns its session
-        /// once the client connected to it.
         async fn named_by(self, server_a: &Session) -> Session {
             server_a
                 .go_away(format!("moqt://127.0.0.1:{}", self.port))
@@ -1058,8 +963,6 @@ mod tests {
         }
     }
 
-    /// Answers the next SUBSCRIBE: where to send its objects, the filter it
-    /// asked for and the subscription as the server holds it.
     async fn serve_subscribe(
         server: &Session,
     ) -> (StreamDataSenderFactory, FilterType, Subscription) {
@@ -1167,9 +1070,6 @@ mod tests {
         );
     }
 
-    /// Subscribes on a server with no content, moves to a server whose
-    /// Largest Object is {5, 3} and pauses the subscription there; returns
-    /// the filter of the update the new server receives.
     async fn filter_of_an_update_after_go_away(name: &str, version: Version) -> Option<FilterType> {
         let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
         let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
@@ -1194,8 +1094,6 @@ mod tests {
             .filter()
     }
 
-    /// The Start Location the SUBSCRIBE sent again established: past B's
-    /// Largest Object, later than A's {0, 0}.
     const START_ON_B: FilterType = FilterType::AbsoluteStart {
         location: location(6, 0),
     };
@@ -1729,8 +1627,6 @@ mod tests {
         assert_eq!(handler.track_namespace_prefix, "room");
     }
 
-    /// The next SUBSCRIBE, past the UNSUBSCRIBE a draft-18 server sends for
-    /// a SUBSCRIBE it gave up on by resetting its request stream.
     async fn next_subscribe(client: &Session) -> SubscribeHandler {
         loop {
             match next_event(client).await {
@@ -2066,8 +1962,6 @@ mod tests {
         }
     }
 
-    /// Moves `client` from A towards B and holds the move at B's SUBSCRIBE,
-    /// which the returned handler answers.
     async fn hold_go_away_at_the_resubscribe(
         client: &Session,
         server_a: &Session,
@@ -2220,7 +2114,6 @@ mod tests {
         }
     }
 
-    /// Answers the next FETCH and returns its start and its response stream.
     async fn serve_fetch(server: &Session, end: Location) -> (Location, FetchDataSender) {
         let SessionEvent::Fetch(handler) = next_event(server).await else {
             panic!("expected FETCH");
@@ -2313,10 +2206,6 @@ mod tests {
         assert_continues_a_cut_off_fetch("session-migration-fetch-14-18", DRAFT14_TO_DRAFT18).await;
     }
 
-    /// The FILL_TIMEOUT of the FETCH a draft-18 session sends again on the
-    /// next server, after the first server answered a FETCH with
-    /// `fill_timeout` and moved the session `wait` later; returns it with
-    /// the time from the first FETCH to the second one's arrival.
     async fn fill_timeout_sent_again(
         name: &str,
         fill_timeout: Duration,
@@ -2565,10 +2454,6 @@ mod tests {
         assert!(moved);
     }
 
-    /// The client of a server that refuses connections, sends GOAWAY with no
-    /// URI, closes with `code` and restarts on the same port: whether the
-    /// session stayed open while the server refused, and the payload the
-    /// client reads from the restarted server.
     async fn read_after_a_restart_in_place(
         name: &str,
         version: Version,
@@ -2701,8 +2586,6 @@ mod tests {
         (sessions, accept)
     }
 
-    /// A server on one port that can refuse connections, as a draining relay
-    /// does, and start again on that port, as a relay restarted in place does.
     struct RestartingServer {
         config: ServerConfig,
         endpoint: Arc<Endpoint<NATIVE>>,
@@ -2712,7 +2595,6 @@ mod tests {
 
     impl RestartingServer {
         async fn start(config: ServerConfig) -> Self {
-            // The port is free once the previous endpoint's task has ended.
             let endpoint = within(async {
                 loop {
                     if let Ok(endpoint) = Endpoint::<NATIVE>::create_server(&config) {
@@ -2735,8 +2617,6 @@ mod tests {
             }
         }
 
-        /// Starts again on the same port once the sessions it accepted have
-        /// closed.
         async fn restart(self) -> Self {
             self.accept.abort();
             let _ = self.accept.await;
@@ -2791,8 +2671,6 @@ mod tests {
         let delivered = next_payload(&mut reader).await;
 
         // Assert
-        // token-0 opened the first connection, token-1 was minted to tell that
-        // a new one exists, and token-2 went into the second CLIENT_SETUP.
         assert_eq!(tokens, [AuthorizationToken::use_value_utf8("token-2")]);
         assert_eq!(filter_type, FilterType::NextGroupStart);
         assert_eq!(delivered, payload(5, b"b5-0"));
@@ -2966,8 +2844,6 @@ mod tests {
         ));
     }
 
-    /// Leaves the client's next request on `first` unanswered and closes
-    /// `first`; returns the server session the client reconnects with.
     async fn lose_after_request(first: Session, sessions: &mut AcceptedSessions) -> Session {
         let unanswered = next_event(&first).await;
         first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
@@ -3149,9 +3025,6 @@ mod tests {
         assert!(unhandled.is_none(), "{unhandled:?}");
     }
 
-    /// `origin.publish` on `client`; returns the subscription `server` got and
-    /// the payload of the group written after it, `None` when `server` gets no
-    /// PUBLISH.
     async fn published_group(
         origin: &OriginalPublisher,
         client: &Session,

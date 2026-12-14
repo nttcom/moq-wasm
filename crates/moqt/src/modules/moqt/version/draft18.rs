@@ -1,9 +1,3 @@
-//! draft-18 (docs/spec/draft-ietf-moq-transport-18.txt). Each endpoint
-//! keeps a unidirectional control stream (SETUP, then GOAWAY); every
-//! request opens its own bidirectional stream, which carries the response
-//! and ends with the request: cancelling a request resets its stream
-//! (§3.3, §3.3.2).
-
 mod announced_namespaces;
 pub(crate) mod codec;
 pub(crate) mod error_codes;
@@ -57,21 +51,17 @@ use message_stream::{MessageDecoder, MessageReceiver};
 use sent_requests::{CallerState, PendingResponse, RequestCancel, SentRequest};
 use served_fetch::ServedFetch;
 
-/// What the request tasks need beyond the connection, known once the
-/// control receiver starts.
 struct Binding {
     session: Weak<SessionContext>,
     publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
 }
 
-/// A request task's connection and the session it belongs to.
 pub(crate) struct Scope {
     pub(crate) session: Arc<SessionContext>,
     pub(crate) connection: Arc<Connection>,
 }
 
 impl Scope {
-    /// `None` once the connection or its session is gone.
     pub(crate) fn of(connection: &Weak<Connection>) -> Option<Self> {
         let connection = connection.upgrade()?;
         let session = ControlChannel::of(&connection)
@@ -90,8 +80,6 @@ impl Scope {
     }
 }
 
-/// What a request stream was opened for; decides which message a
-/// notification becomes and which event the end of the stream raises.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RequestStreamKind {
     Subscribe,
@@ -100,14 +88,10 @@ pub(crate) enum RequestStreamKind {
     Publish,
     PublishNamespace(Vec<String>),
     SubscribeNamespace(Vec<String>),
-    /// Reaches the application as a namespace subscription for
-    /// `NamespaceInterest::Tracks`.
     SubscribeTracks(Vec<String>),
 }
 
 impl RequestStreamKind {
-    /// The prefix of a SUBSCRIBE_NAMESPACE `namespace` falls under; only that
-    /// request takes NAMESPACE and NAMESPACE_DONE (§10.16, §10.17).
     fn namespace_prefix_of(&self, namespace: &[String]) -> Option<&[String]> {
         match self {
             Self::SubscribeNamespace(prefix) if namespace.starts_with(prefix) => Some(prefix),
@@ -115,7 +99,6 @@ impl RequestStreamKind {
         }
     }
 
-    /// A namespace subscription moved to `prefix` (§10.9.2).
     pub(crate) fn with_namespace_prefix(&self, prefix: Vec<String>) -> Self {
         match self {
             Self::SubscribeNamespace(_) => Self::SubscribeNamespace(prefix),
@@ -129,28 +112,13 @@ impl RequestStreamKind {
 struct RequestStream {
     kind: RequestStreamKind,
     sender: Arc<StreamSender>,
-    /// For a subscription: the priority its objects inherit when they omit
-    /// one, from its SUBSCRIBE_OK or PUBLISH (§12.4).
     default_publisher_priority: u8,
-    /// For a FETCH the peer sent: how far its response has come.
     fetch: ServedFetch,
-    /// Notified when this side cancels the request: the task reading the
-    /// stream then stops the peer's half with STOP_SENDING (§3.3.2).
     reader_stop: Arc<tokio::sync::Notify>,
-    /// For a SUBSCRIBE_NAMESPACE the peer sent, until it is answered: the
-    /// namespaces to send as NAMESPACE after its REQUEST_OK, as the first
-    /// message of the response is REQUEST_OK or REQUEST_ERROR (§10.18).
     held_namespaces: Option<HashSet<Vec<String>>>,
     update_waiters: Arc<UpdateWaiters>,
-    /// For a SUBSCRIBE_TRACKS the peer sent: the tracks PUBLISH_BLOCKED went
-    /// out for on it. No PUBLISH for them follows while the stream lives
-    /// (§6.1), whatever prefix it moves to (§10.9.2).
     blocked_tracks: HashSet<(Vec<String>, String)>,
-    /// For a SUBSCRIBE_NAMESPACE this side sent: the namespaces it announced.
     announced: Arc<AnnouncedNamespaces>,
-    /// For a request the peer sent: whether this side's first response went
-    /// out. No PUBLISH_BLOCKED precedes a SUBSCRIBE_TRACKS' REQUEST_OK
-    /// (§6.1), and `cancel_incoming` keeps the response from being reset.
     accepted: bool,
 }
 
@@ -173,47 +141,26 @@ impl RequestStream {
 
 #[derive(Default)]
 struct Requests {
-    /// Streams of requests this endpoint sent.
     outgoing: HashMap<RequestId, RequestStream>,
-    /// Streams of requests the peer sent.
     incoming: HashMap<RequestId, RequestStream>,
     peer_request_ids: HashSet<RequestId>,
-    /// The peer's requests whose event was handed to the application.
     delivered: HashSet<RequestId>,
-    /// Namespaces sent as NAMESPACE, with the SUBSCRIBE_NAMESPACE stream
-    /// that carried them.
     advertised: HashMap<Vec<String>, RequestId>,
-    /// Subscriptions this side publishes that the subscriber ended before
-    /// PUBLISH_DONE: the PUBLISH_DONE that later ends one has nothing to end.
     withdrawn: HashSet<RequestId>,
-    /// Taking a SUBSCRIBE or PUBLISH stream out of `outgoing` or `incoming`
-    /// ends its subscription here.
     subscriptions: TrackSubscriptions,
 }
 
-/// Request IDs this side makes up for events that need no response (a
-/// NAMESPACE raised as PUBLISH_NAMESPACE) count down from here, far above
-/// any the peer would use, so they cannot collide with real ones.
 const FIRST_SYNTHETIC_REQUEST_ID: RequestId = u64::MAX;
 
 pub(crate) struct ControlChannel {
     control: StreamSender,
-    /// The Request ID of this side's next request (§10.1).
     next_request_id: tokio::sync::Mutex<RequestId>,
-    /// The Request ID after the last one this side wrote.
     pub(super) written_request_id_end: AtomicU64,
     synthetic_request_id: AtomicU64,
-    /// The parity of the peer's Request IDs (§10.1).
     peer_parity: u64,
     requests: std::sync::Mutex<Requests>,
-    /// Notified after a peer request's event is handed over.
     request_delivered: tokio::sync::Notify,
-    /// The peer's SETUP declared the TRACE_CONTEXT Setup Option.
     pub(super) peer_reads_trace_context: bool,
-    /// Held while a NAMESPACE or NAMESPACE_DONE is built and sent, and while
-    /// a namespace subscription moves to a new prefix and is answered, so
-    /// each suffix is relative to the prefix the subscriber last heard of
-    /// (§10.9.2).
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
 }
@@ -222,9 +169,6 @@ fn cancelled() -> u64 {
     error_codes::stream_reset_code_to_wire(DataStreamResetCode::Cancelled)
 }
 
-/// Cancels the peer's request. Once it is answered, this side's half ends
-/// with FIN, as a reset would discard a response the peer has not read yet;
-/// STOP_SENDING alone cancels it (§3.3.2).
 async fn cancel_incoming(stream: Option<RequestStream>) -> Result<(), TransportSendError> {
     match stream {
         Some(stream) if stream.accepted => {
@@ -235,9 +179,6 @@ async fn cancel_incoming(stream: Option<RequestStream>) -> Result<(), TransportS
     }
 }
 
-/// Withdraws a request (§3.3.2): this side's half of its stream is reset,
-/// and the peer's half stopped with STOP_SENDING, which a FETCH requires
-/// (§5.2).
 async fn cancel(stream: Option<RequestStream>) -> Result<(), TransportSendError> {
     match stream {
         Some(stream) => {
@@ -304,8 +245,6 @@ impl ControlChannel {
             .expect("draft-18 request registry poisoned")
     }
 
-    /// draft-18 has no Maximum Request ID (the QUIC stream limit bounds
-    /// requests instead), so the reservation never waits on the peer.
     pub(super) async fn reserve_request_id(&self) -> RequestIdReservation<'_> {
         RequestIdReservation(tokio::sync::MutexGuard::map(
             self.next_request_id.lock().await,
@@ -313,7 +252,6 @@ impl ControlChannel {
         ))
     }
 
-    /// Call once the request of `reservation` is written or answered here.
     fn consume(&self, reservation: RequestIdReservation<'_>) {
         let RequestIdReservation(mut next_request_id) = reservation;
         *next_request_id += 2;
@@ -321,7 +259,6 @@ impl ControlChannel {
             .store(*next_request_id, Ordering::Relaxed);
     }
 
-    /// The Request ID after the largest one the peer has used, for GOAWAY.
     fn next_peer_request_id(&self) -> RequestId {
         self.requests()
             .peer_request_ids
@@ -330,9 +267,6 @@ impl ControlChannel {
             .map_or(self.peer_parity, |largest| largest + 2)
     }
 
-    /// Registers the peer's request and runs `emit`, which hands its event
-    /// over, under one lock, so a request `wait_delivered` holds back is
-    /// handed over after it.
     fn deliver_request(
         &self,
         request_id: RequestId,
@@ -350,10 +284,6 @@ impl ControlChannel {
         self.request_delivered.notify_waiters();
     }
 
-    /// Resolves once the event of the peer's request `request_id` was handed
-    /// over, or after the control message timeout. Each request has its own
-    /// stream, so a Joining FETCH can arrive before the SUBSCRIBE it joins;
-    /// the FETCH waits for it (§10.12.2).
     async fn wait_delivered(&self, request_id: RequestId) {
         let delivered = async {
             loop {
@@ -369,8 +299,6 @@ impl ControlChannel {
         let _ = executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, delivered).await;
     }
 
-    /// `false` for a Request ID of the wrong parity or one already used
-    /// (§10.1).
     fn accept_peer_request_id(&self, request_id: RequestId) -> bool {
         request_id % 2 == self.peer_parity && self.requests().peer_request_ids.insert(request_id)
     }
@@ -414,8 +342,6 @@ impl ControlChannel {
         Some(stream)
     }
 
-    /// Takes the stream of the peer's request `request_id`, which the peer
-    /// ended; a SUBSCRIBE among them is remembered as withdrawn.
     fn take_ended_incoming(&self, request_id: RequestId) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.incoming.remove(&request_id)?;
@@ -426,8 +352,6 @@ impl ControlChannel {
         Some(stream)
     }
 
-    /// Takes the stream of this side's request `request_id`, which the peer
-    /// ended; a PUBLISH among them is remembered as withdrawn.
     fn take_ended_outgoing(&self, request_id: RequestId) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.outgoing.remove(&request_id)?;
@@ -438,9 +362,6 @@ impl ControlChannel {
         Some(stream)
     }
 
-    /// Whether the answer to this side's SUBSCRIBE `request_id` counts:
-    /// `false` once the peer's PUBLISH of its track replaced it. A refusal
-    /// ends the SUBSCRIBE here, so a later PUBLISH replaces nothing.
     fn subscribe_answered(&self, request_id: RequestId, accepted: bool) -> bool {
         let subscriptions = &mut self.requests().subscriptions;
         if accepted {
@@ -451,10 +372,6 @@ impl ControlChannel {
         counts
     }
 
-    /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
-    /// PUBLISH of it (§5.1) by resetting its stream, which fails the caller
-    /// with `Withdrawn`. A SUBSCRIBE still being written withdraws itself
-    /// once written (`send_request`).
     async fn withdraw_replaced_subscribe(&self, request_id: RequestId, track: &FullTrackName) {
         track_subscriptions::log_withdrawn(request_id, track);
         if let Err(error) = cancel(self.take_outgoing(request_id)).await {
@@ -487,8 +404,6 @@ impl ControlChannel {
     // On wasm32 the browser transport is !Send, but the context is shared with
     // the native build, where the tasks run on a multi-threaded executor.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    /// Writes the request before releasing `reservation`, so the Request ID
-    /// stays unused when the request is not written.
     pub(super) async fn send_request(
         &self,
         connection: &Arc<Connection>,
@@ -616,8 +531,6 @@ impl ControlChannel {
             replaced
         };
         if replaced {
-            // The peer's PUBLISH of the track replaced this SUBSCRIBE while
-            // it was written.
             cancel(Some(stream)).await?;
             return Err(RequestFailure::Withdrawn);
         }
@@ -646,7 +559,6 @@ impl ControlChannel {
         })
     }
 
-    /// A response to a synthetic Request ID goes nowhere.
     async fn send_on_incoming(
         &self,
         request_id: RequestId,
@@ -666,9 +578,6 @@ impl ControlChannel {
             tracing::debug!(request_id, "no open request stream for the response");
             return Err(TransportSendError::ClosedStream);
         };
-        // Only a REQUEST_ERROR ends a FETCH here. Its response stream, still
-        // open, is reset before the error goes out, so no object follows it
-        // and the requester's STOP_SENDING has no stream left to reset (§5.2).
         if ends_request
             && let ServedFetch::ResponseAttached(response) = &stream.fetch
             && let Err(error) = response.reset(cancelled()).await
@@ -695,7 +604,6 @@ impl ControlChannel {
             }
             OutgoingResponse::TrackStatusOk(ok) => {
                 let message = messages::encode_track_status_ok(&ok);
-                // §10.14: the stream ends with the response.
                 self.send_on_incoming(ok.request_id, message, true).await
             }
             OutgoingResponse::PublishOk(ok) => {
@@ -722,15 +630,11 @@ impl ControlChannel {
                 ..
             } => {
                 let message = messages::encode_request_error(code, &reason_phrase);
-                // §3.3.2: a rejection ends with FIN.
                 self.send_on_incoming(request_id, message, true).await
             }
         }
     }
 
-    /// Returns the Request IDs of the namespaces the withdrawn subscriptions
-    /// still announced; each gets a PUBLISH_NAMESPACE_DONE event and no other
-    /// (§10.18).
     pub(super) async fn unsubscribe_namespace(
         &self,
         track_namespace_prefix: Vec<String>,
@@ -756,7 +660,6 @@ impl ControlChannel {
         for stream in streams {
             ended.extend(stream.announced.end());
             match cancel(Some(stream)).await {
-                // The lost connection ended the request already.
                 Ok(()) | Err(TransportSendError::ConnectionLost { .. }) => {}
                 Err(error) => return Err(error),
             }
@@ -770,8 +673,6 @@ impl ControlChannel {
     ) -> Result<(), TransportSendError> {
         match notification {
             Notification::Unsubscribe(unsubscribe) => {
-                // Either our SUBSCRIBE or a subscription the peer's PUBLISH
-                // started.
                 match self.take_outgoing(unsubscribe.request_id) {
                     Some(stream) => cancel(Some(stream)).await,
                     None => cancel_incoming(self.take_incoming(unsubscribe.request_id)).await,
@@ -783,7 +684,6 @@ impl ControlChannel {
                 stream_count,
                 reason,
             } => {
-                // Either a SUBSCRIBE the peer sent or our PUBLISH.
                 let stream = self
                     .take_incoming(request_id)
                     .or_else(|| self.take_outgoing(request_id));
@@ -800,7 +700,6 @@ impl ControlChannel {
                     error => error,
                 };
                 match sent {
-                    // §5.1.1: STOP_SENDING ended the subscription already.
                     Err(TransportSendError::Stopped { .. }) => Ok(()),
                     sent => sent,
                 }
@@ -835,12 +734,9 @@ impl ControlChannel {
                     }
                     return Ok(());
                 }
-                // One PUBLISH_NAMESPACE_DONE withdraws every PUBLISH_NAMESPACE of the namespace.
                 let kind = RequestStreamKind::PublishNamespace(done.track_namespace);
                 let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
                 if streams.is_empty() {
-                    // draft-18 withdraws a namespace only on the request that
-                    // told of it (§6.2, §10.17).
                     tracing::debug!(
                         ?kind,
                         "no request told the peer of the namespace; nothing withdrawn"
@@ -871,15 +767,11 @@ impl ControlChannel {
                 .map_err(encode_error)?;
                 self.control.send(&message).await
             }
-            // draft-18 bounds requests with the QUIC stream limit instead.
             Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
         }
     }
 }
 
-/// This side's hold on a track for a SUBSCRIBE or PUBLISH being written,
-/// released on drop until `request_id` is cleared once the request's stream
-/// is registered; taking that stream then releases it.
 struct TrackClaim<'a> {
     channel: &'a ControlChannel,
     request_id: Option<RequestId>,
@@ -1042,8 +934,6 @@ mod tests {
 
     const SUBSCRIPTION_REQUEST_ID: u64 = 0;
 
-    /// A client's channel with an outgoing subscription whose request stream
-    /// is `stream`.
     fn channel_with_subscription(stream: &StallingSendStream) -> ControlChannel {
         let channel = ControlChannel::new(
             StreamSender::new(Box::new(StallingSendStream::default())),
@@ -1138,7 +1028,6 @@ mod tests {
         );
     }
 
-    /// The SUBSCRIBE_OK of request 0 on `track_alias`.
     fn subscribe_ok_response(track_alias: u64) -> ResponseMessage {
         ResponseMessage::SubscribeOk(SubscribeOk {
             request_id: 0,
@@ -1150,8 +1039,6 @@ mod tests {
         })
     }
 
-    /// Waits until objects on `track_alias` are discarded, which the
-    /// cleanup spawned on dropping a request does.
     async fn discarded_soon(session: &SessionContext, track_alias: u64) -> bool {
         tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
             while !matches!(
@@ -1213,8 +1100,6 @@ mod tests {
         assert!(discarded_soon(&session, track_alias).await);
     }
 
-    /// A `RequestCancel` awaiting the response of a SUBSCRIBE registered as
-    /// `client`'s outgoing request 0.
     async fn awaiting_response(client: &crate::Session) -> (Arc<Connection>, RequestCancel) {
         let connection = client.subscriber().session.connection();
         let (send_stream, _) = connection.transport.open_bi().await.unwrap();
@@ -1308,8 +1193,6 @@ mod tests {
         assert!(!is_open(&connection));
     }
 
-    /// Spawns a SUBSCRIBE from `client` and returns it with the handler
-    /// `server` receives.
     async fn subscribe_requested(
         client: &crate::Session,
         server: &crate::Session,
@@ -1675,8 +1558,6 @@ mod tests {
         ));
     }
 
-    /// More FETCHes than the 1000 concurrent bidirectional streams a
-    /// connection allows.
     const SEQUENTIAL_FETCHES: usize = 1010;
 
     #[tokio::test]
@@ -1766,8 +1647,6 @@ mod tests {
         }
     }
 
-    /// A FETCH from `client` that `server` answers with FETCH_OK and a
-    /// response stream it keeps open.
     async fn fetch_with_open_response(
         client: &crate::Session,
         server: &crate::Session,
@@ -2083,8 +1962,6 @@ mod tests {
         );
     }
 
-    /// Notifies `seen` when an event with `message` is logged on the test's
-    /// thread, where a `#[tokio::test]` runs every task the session spawns.
     struct LoggedMessage {
         message: &'static str,
         seen: Arc<tokio::sync::Notify>,
@@ -2116,8 +1993,6 @@ mod tests {
         }
     }
 
-    /// The returned Notify fires once the publisher reads a FETCH requester's FIN,
-    /// as long as the returned guard lives.
     fn requester_fin_read() -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
         let fin_read = Arc::new(tokio::sync::Notify::new());
         let logging = crate::modules::test_support::set_default_subscriber(
@@ -2215,15 +2090,12 @@ mod tests {
         }
     }
 
-    /// A FETCH whose requester has sent STOP_SENDING on the response stream
-    /// alone; returns the publisher's data sender and its request stream.
     async fn fetch_with_stopped_response_stream(
         client: &crate::Session,
         server: &crate::Session,
     ) -> (FetchDataSender, super::RequestStream) {
         let (_subscriber, receiver, handler, sender) =
             fetch_with_open_response(client, server).await;
-        // Taken out of the registry, so dropping the receiver leaves the request stream alone.
         ControlChannel::of(&client.publisher().session.connection())
             .requests()
             .outgoing
@@ -2789,9 +2661,6 @@ mod tests {
         assert_eq!(announced.track_namespace, "live/room");
     }
 
-    /// Sends SUBSCRIBE_TRACKS for `prefix` on a request stream `client`
-    /// opens by hand, and returns the stream with the handler `server`
-    /// receives.
     async fn subscribe_tracks_requested(
         client: &crate::Session,
         server: &crate::Session,
@@ -2870,8 +2739,6 @@ mod tests {
         assert!(announcing.await.unwrap().is_ok());
     }
 
-    /// Calls `subscribe_namespace("live", interest)` on `client`; returns
-    /// the pending call and the `count` handlers `server` receives.
     async fn namespace_requests(
         client: &crate::Session,
         server: &crate::Session,
@@ -3036,8 +2903,6 @@ mod tests {
         assert_eq!(interests(&withdrawn), both);
     }
 
-    /// `server`'s response stream of the SUBSCRIBE_TRACKS for "live" that
-    /// `client` sent and `server` accepted.
     async fn accepted_subscribe_tracks(
         client: &crate::Session,
         server: &crate::Session,
@@ -3211,9 +3076,6 @@ mod tests {
         assert!(subscribed.unwrap().unwrap().is_err());
     }
 
-    /// Ends a SUBSCRIBE from the client with `end`, run by the server on the
-    /// request stream before any response, and returns the SUBSCRIBE's
-    /// result and both sessions.
     async fn subscribe_ended_unanswered(
         name: &str,
         end: impl AsyncFnOnce(&StreamSender),
@@ -3370,7 +3232,6 @@ mod tests {
         assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
-    /// §12.4 DEFAULT PUBLISHER PRIORITY.
     fn default_priority_property(priority: u64) -> KeyValuePair {
         KeyValuePair {
             key: 0x0E,
@@ -3378,9 +3239,6 @@ mod tests {
         }
     }
 
-    /// A SUBSCRIBE from `client` that `server` answers itself with a
-    /// SUBSCRIBE_OK for `track_alias` carrying `track_properties`. Hold the
-    /// returned handler: dropping it unanswered sends REQUEST_ERROR.
     async fn subscribe_answered_with_track_properties(
         client: &crate::Session,
         server: &crate::Session,
@@ -3417,8 +3275,6 @@ mod tests {
         (subscription.unwrap(), handler)
     }
 
-    /// A PUBLISH of track `ns/track` that `publisher` sends with
-    /// `track_properties`; returns the stream its answer arrives on.
     async fn raw_publish(
         publisher: &crate::Session,
         track_alias: u64,
@@ -3561,8 +3417,6 @@ mod tests {
         }
     }
 
-    /// Track Properties moqt has no field for: Immutable Properties holding
-    /// an application property, and an application property (§2.5).
     fn properties_without_a_field() -> Vec<KeyValuePair> {
         vec![
             messages::immutable_application_property(),
@@ -3731,8 +3585,6 @@ mod tests {
             key: 0x0B,
             value: VariantType::Odd(Bytes::from(contents)),
         };
-        // Type 0x04 without its value; Immutable Properties (0x0B) of one
-        // empty Immutable Properties.
         for properties in [
             vec![immutable(vec![0x04])],
             vec![immutable(vec![0x0B, 0x00])],
@@ -3949,8 +3801,6 @@ mod tests {
         assert_eq!(update.filter(), Some(FilterType::NextGroupStart));
     }
 
-    /// A SUBSCRIBE `client` sends on a stream it reads itself; returns the
-    /// stream and the unanswered handler `server` receives.
     async fn raw_subscribe(
         client: &crate::Session,
         server: &crate::Session,
@@ -3981,8 +3831,6 @@ mod tests {
         (sender, receiver, handler)
     }
 
-    /// A SUBSCRIBE `client` sends on a stream it reads itself, answered by
-    /// `server`; returns the stream after its SUBSCRIBE_OK.
     async fn raw_subscription(
         client: &crate::Session,
         server: &crate::Session,
@@ -4251,7 +4099,6 @@ mod tests {
         assert_eq!(unsubscribe.subscribe_id(), subscription.request_id());
     }
 
-    /// The raw stream of a PUBLISH, read past its PUBLISH_OK.
     async fn accepted_raw_publish(
         publisher: &crate::Session,
         subscriber: &crate::Session,
@@ -4607,7 +4454,6 @@ mod tests {
             armed.store(false, Ordering::SeqCst);
             let stream = incoming_stream(&server, handler.request_id);
             stream.sender.close().await.unwrap();
-            // The paused clock advances only once the runtime idles, after the FIN is delivered.
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
 
             // Act
@@ -4710,9 +4556,6 @@ mod tests {
         );
     }
 
-    /// A SUBSCRIBE_NAMESPACE for "live" that `client` sends on a stream it
-    /// reads itself, or a SUBSCRIBE_TRACKS with `tracks`; returns the stream
-    /// and the unanswered handler `server` receives.
     async fn raw_namespace_subscription_requested(
         client: &crate::Session,
         server: &crate::Session,
@@ -4747,7 +4590,6 @@ mod tests {
         (sender, receiver, handler)
     }
 
-    /// `raw_namespace_subscription_requested`, after `server` accepted it.
     async fn raw_namespace_subscription(
         client: &crate::Session,
         server: &crate::Session,
@@ -4859,8 +4701,6 @@ mod tests {
         assert_eq!(second, None);
     }
 
-    /// Sends a REQUEST_UPDATE moving the subscription on `stream` to
-    /// `prefix` and returns the handler `server` receives for it.
     async fn requested_namespace_update(
         client: &crate::Session,
         server: &crate::Session,

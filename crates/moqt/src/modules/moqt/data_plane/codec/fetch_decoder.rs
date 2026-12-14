@@ -6,7 +6,6 @@ use crate::modules::moqt::data_plane::object::{
     fetch::{FetchHeader, FetchObjectField},
 };
 
-/// One frame of a FETCH stream as draft-14 encodes it.
 #[derive(Debug)]
 pub(crate) enum FetchFrame {
     Header(FetchHeader),

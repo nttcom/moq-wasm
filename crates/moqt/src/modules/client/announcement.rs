@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::Session;
 
-/// A namespace `Session::announce` published.
 pub struct Announcement {
     session: Arc<Session>,
     namespace: String,

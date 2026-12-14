@@ -31,9 +31,6 @@ pub struct Subscriber {
 }
 
 impl Subscriber {
-    /// `Session::refresh_token`'s TRACK_STATUS. The relay reads neither the
-    /// namespace nor the track name. A refused token fails with
-    /// `RequestFailure::Rejected`.
     pub(crate) async fn refresh_authorization_token(
         &self,
         app_id: String,
@@ -129,8 +126,6 @@ impl Subscriber {
         }
     }
 
-    /// The objects of `subscription`, from its subgroup streams and its
-    /// datagrams alike.
     pub fn track_reader(&self, subscription: &Subscription) -> TrackReader {
         TrackReader::of(
             Subscriber {
@@ -140,8 +135,6 @@ impl Subscriber {
         )
     }
 
-    /// Each live connection that carries the request `logical_id`, with its
-    /// wire id there.
     fn on_live_connections(&self, logical_id: u64) -> Vec<(Arc<Connection>, u64)> {
         self.session
             .live_connections()
@@ -153,8 +146,6 @@ impl Subscriber {
             .collect()
     }
 
-    /// `on_live_connections` without those where the subscription ended, for
-    /// which nothing more is sent.
     fn on_open_subscription_connections(&self, logical_id: u64) -> Vec<(Arc<Connection>, u64)> {
         let mut connections = self.on_live_connections(logical_id);
         connections.retain(|(connection, wire_id)| !connection.subscription_ended(*wire_id));
@@ -351,8 +342,6 @@ mod tests {
         receiver: FetchDataReceiver,
     }
 
-    /// A FETCH answered with FETCH_OK whose stream carries `first` and stays
-    /// open.
     async fn open_fetch(
         client: &Session,
         server: &Session,
@@ -1000,8 +989,6 @@ mod tests {
         }
     }
 
-    /// A LargestObject subscription whose SUBSCRIBE_OK reported Largest
-    /// Location {3, 1}, so its Start Location is {3, 2}.
     async fn subscribe_after_group_3(
         client: &Session,
         server: &Session,
@@ -1025,7 +1012,6 @@ mod tests {
         update
     }
 
-    /// A subscription to `ns/track` the server answered with Largest {3, 1}.
     async fn subscribed(client: &Session, server: &Session) -> (Subscription, SubscribeHandler) {
         let (request, handler) = start_subscribe(client, server, "track").await;
         let largest = location(3, 1);
@@ -1036,9 +1022,6 @@ mod tests {
         (request.await.unwrap().unwrap(), handler)
     }
 
-    /// How sending on the response stream of a FETCH the subscriber
-    /// cancelled fails: draft-14 meets the subscriber's STOP_SENDING, while
-    /// a draft-18 publisher resets the stream itself (§5.2).
     fn failed_for_the_cancel(version: Version, error: &anyhow::Error) -> bool {
         match version {
             Version::Draft14 => TransportSendError::is_stopped_by_peer(error),
@@ -1579,8 +1562,6 @@ mod tests {
     const NEW_GROUP_AFTER: u64 = 5;
     const SUBSCRIBER_PRIORITY: u8 = 7;
 
-    /// The reader of a `subscribe_group_start` the server accepted with
-    /// `content_exists`, and the server's side of the subscription.
     async fn start_subscribe_group_start(
         client: &Session,
         server: &Session,
@@ -1795,7 +1776,6 @@ mod tests {
         assert_eq!(payloads, ["live"]);
     }
 
-    /// The REQUEST_UPDATE the client sends next, with no FETCH before it.
     async fn next_request_update(server: &Session) -> SubscribeUpdateHandler {
         match next_event(server).await {
             SessionEvent::SubscribeUpdate(update) => update,
@@ -2324,8 +2304,6 @@ mod tests {
         unanswered_subscribe_logs_timed_out_and_marks_the_span_timeout(Version::Draft18).await;
     }
 
-    /// One test per draft: the captured telemetry is per thread, and the
-    /// sessions of an earlier draft would outlive its capture.
     async fn unanswered_subscribe_logs_timed_out_and_marks_the_span_timeout(version: Version) {
         // Arrange
         let (telemetry, _guard) = capture_telemetry();

@@ -26,7 +26,6 @@ use crate::modules::transport::{
 /// it backs up.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Opens a QMux session over `wss://`. `crypto` must offer the HTTP/1.1 ALPN.
 pub(crate) async fn connect(
     target: &ConnectTarget,
     crypto: Arc<rustls::ClientConfig>,

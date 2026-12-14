@@ -37,7 +37,6 @@ impl<T: ?Sized> MaybeSync for T {}
 pub struct AbortOnDrop(JoinHandle);
 
 impl JoinHandle {
-    /// Ties the task's lifetime to the returned guard.
     pub fn abort_on_drop(self) -> AbortOnDrop {
         AbortOnDrop(self)
     }

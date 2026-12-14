@@ -86,29 +86,13 @@ mod tests {
             );
             let buf = subscribe_announces.encode().unwrap();
 
-            let expected_bytes_array = [
-                0, // Request ID(i)
-                2, // Track Namespace Prefix(tuple): Number of elements
-                4, // Track Namespace Prefix(b): Length
-                116, 101, 115, 116, // Track Namespace Prefix(b): Value("test")
-                4,   // Track Namespace Prefix(b): Length
-                116, 101, 115, 116, // Track Namespace Prefix(b): Value("test")
-                0,   // Parameters (..): Number of Parameters
-            ];
+            let expected_bytes_array = [0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 0];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
 
         #[test]
         fn depacketize() {
-            let bytes_array = [
-                0, // Request ID(i)
-                2, // Track Namespace Prefix(tuple): Number of elements
-                4, // Track Namespace Prefix(b): Length
-                116, 101, 115, 116, // Track Namespace Prefix(b): Value("test")
-                4,   // Track Namespace Prefix(b): Length
-                116, 101, 115, 116, // Track Namespace Prefix(b): Value("test")
-                0,   // Parameters (..): Number of Parameters
-            ];
+            let bytes_array = [0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 0];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
             let mut cursor = std::io::Cursor::new(buf.as_ref());

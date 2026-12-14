@@ -34,22 +34,14 @@ use crate::modules::{
     },
 };
 
-/// Established sessions waiting for `accept`.
 const ACCEPT_BACKLOG: usize = 64;
 
-/// Accepts `wss://` connections on a TCP port: TLS, then the HTTP/1.1 upgrade
-/// that selects the QMux subprotocol, then the QMux session. Handshakes run
-/// concurrently so a slow one does not delay the others.
 pub(crate) struct WebSocketListener {
     accepted: tokio::sync::Mutex<mpsc::Receiver<QmuxConnection>>,
-    /// The accept loop never returns; without the abort the TCP port stays
-    /// bound after the endpoint.
     _accept_task: AbortOnDrop,
 }
 
 impl WebSocketListener {
-    /// Binds `[::]:port`, which also takes IPv4. `refusing` is read at every
-    /// upgrade; while set, the upgrade is answered with 503.
     pub(crate) fn bind(
         port: u16,
         cert_path: &str,

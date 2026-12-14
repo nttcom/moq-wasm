@@ -11,11 +11,6 @@ use crate::modules::moqt::{
     data_plane::object::canonical_object::{ForwardingPreference, Object},
 };
 
-// FETCH_HEADER {
-//   Type (i) = 0x5,
-//   Request ID (i),
-// }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchHeader {
     pub request_id: u64,
@@ -46,19 +41,6 @@ impl FetchHeader {
         Ok(buf)
     }
 }
-
-// https://www.ietf.org/archive/id/draft-ietf-moq-transport-14.html#section-10.4.4-3
-// {
-//   Group ID (i),
-//   Subgroup ID (i),
-//   Object ID (i),
-//   Publisher Priority (8),
-//   Extension Headers Length (i),
-//   [Extension headers (...)],
-//   Object Payload Length (i),
-//   [Object Status (i)],
-//   Object Payload (..),
-// }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchObject {
@@ -208,10 +190,7 @@ mod tests {
         fn fetch_header_packetize() {
             let header = FetchHeader::new(42);
             let result = header.encode().unwrap();
-            let expected = [
-                0x05, // Type
-                42,   // Request ID
-            ];
+            let expected = [0x05, 42];
             assert_eq!(result.as_ref(), expected.as_slice());
         }
 
@@ -234,29 +213,14 @@ mod tests {
         }
 
         fn sample_fields(object: FetchObject) -> FetchObjectField {
-            FetchObjectField::new(
-                1,   // group_id
-                2,   // subgroup_id
-                3,   // object_id
-                128, // publisher_priority
-                ExtensionHeaders::default(),
-                object,
-            )
+            FetchObjectField::new(1, 2, 3, 128, ExtensionHeaders::default(), object)
         }
 
         #[test]
         fn packetize_with_payload() {
             let fields = sample_fields(FetchObject::Payload(Bytes::from_static(b"abcd")));
             let result = fields.encode().unwrap();
-            let expected = vec![
-                1,   // Group ID
-                2,   // Subgroup ID
-                3,   // Object ID
-                128, // Publisher Priority
-                0,   // Extension Headers Length
-                4,   // Object Payload Length
-                b'a', b'b', b'c', b'd', // Payload
-            ];
+            let expected = vec![1, 2, 3, 128, 0, 4, b'a', b'b', b'c', b'd'];
             assert_eq!(result.as_ref(), expected.as_slice());
         }
 

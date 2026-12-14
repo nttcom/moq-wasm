@@ -13,9 +13,6 @@ use tokio::sync::Notify;
 use super::session_state::{Command, SessionState, wait_until};
 use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
 
-/// The bytes one stream may have queued in the send task before `send`
-/// waits: the task drains queues by priority, so this, not the command
-/// channel, is where backpressure reaches the application.
 const STREAM_SEND_QUEUE_LIMIT: usize = 64 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,27 +20,21 @@ type Stopped = std::pin::Pin<Box<dyn Future<Output = Option<u64>> + Send + Sync>
 #[cfg(target_arch = "wasm32")]
 type Stopped = std::pin::Pin<Box<dyn Future<Output = Option<u64>>>>;
 
-/// What a send stream handle, the receive task and the send task share
-/// about one outgoing stream.
 #[derive(Default)]
 pub(crate) struct SendQuota {
     state: Mutex<QuotaState>,
     notify: Notify,
-    /// The peer's MAX_STREAM_DATA; only ever raised.
     peer_limit: AtomicU64,
 }
 
 #[derive(Default)]
 struct QuotaState {
     queued: usize,
-    /// The peer's STOP_SENDING code.
     stopped: Option<u64>,
     connection_lost: bool,
 }
 
 impl SendQuota {
-    /// Called by the send task once `bytes` of the stream left its queue;
-    /// `stopped` may already have emptied the queue.
     pub(crate) fn release(&self, bytes: usize) {
         let mut state = self.state.lock().expect("send quota lock");
         state.queued = state.queued.saturating_sub(bytes);
@@ -76,7 +67,6 @@ impl SendQuota {
         self.notify.notify_waiters();
     }
 
-    /// The peer's STOP_SENDING code, or `None` once the connection is lost.
     async fn stopped_or_lost(&self) -> Option<u64> {
         wait_until(&self.notify, || {
             let state = self.state.lock().expect("send quota lock");
@@ -89,7 +79,6 @@ impl SendQuota {
         .await
     }
 
-    /// Reserves up to `wanted` bytes of queue space once some is free.
     async fn reserve(&self, wanted: usize) -> Result<usize, TransportSendError> {
         wait_until(&self.notify, || {
             let mut state = self.state.lock().expect("send quota lock");
@@ -115,9 +104,7 @@ pub(crate) struct QmuxSendStream {
     stream_id: u64,
     session: Arc<SessionState>,
     quota: Arc<SendQuota>,
-    /// Set once `close` or `reset` ran, so `Drop` does not reset the stream.
     ended: bool,
-    /// The wait `poll_stopped` keeps between polls.
     stopped: Option<Stopped>,
 }
 
@@ -195,8 +182,6 @@ impl TransportSendStream for QmuxSendStream {
         })
     }
 
-    /// The byte stream under QMux is reliable, so a FIN reaches the peer
-    /// once written: after `close`, the stream can no longer be stopped.
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
         if let Some(code) = self.quota.stopped_code() {
             return Poll::Ready(Some(code));
@@ -221,9 +206,6 @@ impl TransportSendStream for QmuxSendStream {
     }
 }
 
-/// A stream dropped before `close` or `reset` is reset with code 0, so the
-/// peer neither waits for data that never comes nor takes a partial
-/// subgroup for a complete one.
 impl Drop for QmuxSendStream {
     fn drop(&mut self) {
         if !self.ended {

@@ -9,15 +9,8 @@ use crate::{
     modules::executor::{self, AbortOnDrop, BoxFuture, MaybeSend, MaybeSync},
 };
 
-/// A token is refreshed this long before it expires, or halfway through a
-/// shorter lifetime.
 const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
-/// How long one refresh may take: the `RefreshToken` call and the relay's
-/// answer to the new token together.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
-/// A failed refresh is tried again after this long, or after half the time
-/// the token has left when that is shorter, but no sooner than
-/// `MIN_RETRY_INTERVAL`.
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const MIN_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -93,7 +86,6 @@ impl TokenKeeper {
     }
 }
 
-/// The token expired before a refresh succeeded.
 struct TokenExpired;
 
 async fn keep_fresh(
@@ -151,12 +143,9 @@ async fn renew(
     }
 }
 
-/// The claims the keeper reads from a token, without verifying it: the relay
-/// verifies the token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TokenClaims {
     app_id: String,
-    /// Since the Unix epoch; `None` for a token that does not expire.
     expires_at: Option<Duration>,
 }
 
@@ -170,9 +159,6 @@ impl TokenClaims {
         })
     }
 
-    /// `next`, the claims of a refreshed token, unless it is of another app
-    /// or does not expire later, as a cached token handed back again does
-    /// not.
     fn later(&self, next: Self) -> anyhow::Result<Self> {
         if next.app_id != self.app_id {
             anyhow::bail!("the refreshed token is of app {}", next.app_id);
@@ -186,14 +172,11 @@ impl TokenClaims {
     }
 }
 
-/// When a token that `now` has until `expires_at` is refreshed.
 fn refresh_at(expires_at: Duration, now: Duration) -> Duration {
     let lifetime = expires_at.saturating_sub(now);
     expires_at - REFRESH_MARGIN.min(lifetime / 2)
 }
 
-/// How long after a failed refresh the next starts, when the token has
-/// `left` until it expires.
 fn retry_delay(left: Duration) -> Duration {
     (left / 2)
         .min(RETRY_INTERVAL)
@@ -220,9 +203,6 @@ mod tests {
 
     const REFUSED: &str = "refused";
 
-    /// A JWT of `app_id` expiring `expires_in` seconds from now, or never;
-    /// `name` tells tokens apart and is the one `answer_refreshes` refuses
-    /// when it is `REFUSED`.
     fn token(app_id: &str, expires_in: Option<u64>, name: &str) -> String {
         let mut claims = json!({ "appId": app_id, "name": name });
         if let Some(expires_in) = expires_in {
@@ -237,8 +217,6 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// A client session connected with `token`, and the namespace and token
-    /// of each TRACK_STATUS it sends, which the server answers.
     async fn session_with(
         name: &str,
         token: Option<AuthorizationTokenSource>,

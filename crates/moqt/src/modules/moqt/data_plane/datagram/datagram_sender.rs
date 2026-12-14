@@ -43,9 +43,6 @@ impl DatagramSender {
     }
 }
 
-/// `Sent` when any connection took the datagram, else `TooLarge` when any
-/// dropped it; otherwise the first failure, or an error when there was no
-/// connection.
 fn best_delivery(
     results: Vec<anyhow::Result<DatagramDelivery>>,
 ) -> anyhow::Result<DatagramDelivery> {
@@ -73,9 +70,6 @@ mod tests {
     };
     use crate::object::DatagramDelivery;
 
-    /// An object larger than the session's maximum datagram size is dropped
-    /// without notice to the peer, the sender learns it, and the track goes
-    /// on.
     async fn assert_an_oversized_datagram_is_dropped(name: &str, scheme: &str, path: &str) {
         // Arrange
         let (port, accept) = spawn_native_server(name);

@@ -1,11 +1,5 @@
-//! The application protocol a connection negotiates: the ALPN of a raw QUIC
-//! connection, the WebTransport subprotocol (WT-Available-Protocols /
-//! WT-Protocol) of a WebTransport session, or the WebSocket subprotocol
-//! (Sec-WebSocket-Protocol) of a QMux session.
-
 use crate::modules::transport::qmux::subprotocol;
 
-/// What a client offers and a server accepts, most preferred first.
 #[derive(Clone, Debug)]
 pub(crate) struct ApplicationProtocols {
     // wasm32 has no raw QUIC transport.
@@ -23,7 +17,6 @@ impl ApplicationProtocols {
             .collect()
     }
 
-    /// The first of the server's subprotocols the client also offered.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn select_web_transport(&self, offered: &[String]) -> Option<&'static str> {
         self.web_transport
@@ -32,8 +25,6 @@ impl ApplicationProtocols {
             .find(|protocol| offered.iter().any(|offered| offered == protocol))
     }
 
-    /// The WebSocket subprotocols, most preferred first: QMux with each ALPN,
-    /// then QMux without an application protocol.
     pub(crate) fn web_socket_subprotocols(&self) -> Vec<String> {
         self.quic_alpns
             .iter()
@@ -42,7 +33,6 @@ impl ApplicationProtocols {
             .collect()
     }
 
-    /// The first of the server's WebSocket subprotocols the client also offered.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn select_web_socket(&self, offered: &[String]) -> Option<String> {
         self.web_socket_subprotocols()
@@ -61,7 +51,6 @@ pub(crate) enum NegotiatedProtocol {
     WebTransport {
         protocol: Option<String>,
     },
-    /// QMux over WebSocket; `alpn` is what the subprotocol named.
     WebSocket {
         alpn: Option<String>,
     },

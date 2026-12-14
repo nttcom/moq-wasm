@@ -84,15 +84,7 @@ mod tests {
                     PublishNamespace::new(request_id, track_namespace.clone(), parameters);
                 let buf = announce_message.encode().unwrap();
 
-                let expected_bytes_array = [
-                    0, // request id(u64)
-                    2, // Track Namespace(tuple): Number of elements
-                    4, // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    4,   // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    0,   // Number of Parameters (i)
-                ];
+                let expected_bytes_array = [0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 0];
 
                 assert_eq!(buf.as_ref(), expected_bytes_array);
             }
@@ -105,15 +97,7 @@ mod tests {
                     PublishNamespace::new(request_id, track_namespace.clone(), parameters);
                 let buf = announce_message.encode().unwrap();
 
-                let expected_bytes_array = [
-                    0, // request id(u64)
-                    2, // Track Namespace(tuple): Number of elements
-                    4, // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    4,   // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    0,   // Number of Parameters (i)
-                ];
+                let expected_bytes_array = [0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 0];
 
                 assert_eq!(buf.as_ref(), expected_bytes_array);
             }
@@ -132,17 +116,7 @@ mod tests {
                 vec!["room".to_string()],
                 vec![AuthorizationToken::use_value_utf8("jwt")],
             );
-            let expected_bytes = [
-                1, // Request ID (i)
-                1, // Track Namespace(tuple): Number of elements
-                4, 114, 111, 111, 109, // "room"
-                1,   // Number of Parameters (i)
-                3,   // Parameter Type: AUTHORIZATION TOKEN
-                5,   // Parameter Length
-                3,   // Alias Type: USE_VALUE
-                0,   // Token Type
-                106, 119, 116, // "jwt"
-            ];
+            let expected_bytes = [1, 1, 4, 114, 111, 111, 109, 1, 3, 5, 3, 0, 106, 119, 116];
 
             // Act
             let bytes = message.encode().unwrap();
@@ -158,15 +132,7 @@ mod tests {
             use bytes::BytesMut;
             #[test]
             fn with_parameter() {
-                let bytes_array = [
-                    0, // request id(u64)
-                    2, // Track Namespace(tuple): Number of elements
-                    4, // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    4,   // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    0,   // Number of Parameters (i)
-                ];
+                let bytes_array = [0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 0];
                 let mut buf = BytesMut::with_capacity(bytes_array.len());
                 buf.extend_from_slice(&bytes_array);
                 let mut buf = std::io::Cursor::new(&buf[..]);
@@ -182,15 +148,7 @@ mod tests {
 
             #[test]
             fn without_parameter() {
-                let bytes_array = [
-                    0, // request id(u64)
-                    2, // Track Namespace(tuple): Number of elements
-                    4, // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    4,   // Track Namespace(b): Length
-                    116, 101, 115, 116, // Track Namespace(b): Value("test")
-                    0,   // Number of Parameters (i)
-                ];
+                let bytes_array = [0, 2, 4, 116, 101, 115, 116, 4, 116, 101, 115, 116, 0];
                 let mut buf = BytesMut::with_capacity(bytes_array.len());
                 buf.extend_from_slice(&bytes_array);
                 let mut buf = std::io::Cursor::new(&buf[..]);

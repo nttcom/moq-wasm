@@ -122,8 +122,6 @@ impl AuthorizationToken {
             .ok()
     }
 
-    /// The AUTHORIZATION TOKEN message parameter (draft-14 §9.2.1.1) that
-    /// carries this token.
     pub(crate) fn parameter(&self) -> anyhow::Result<KeyValuePair> {
         Ok(KeyValuePair::odd(0x03, self.encode()?.freeze()))
     }

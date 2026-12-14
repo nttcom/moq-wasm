@@ -33,7 +33,6 @@ impl SubscribeOk {
         let expires = buf.try_get_varint().context("expires")?;
         let group_order_u8 = buf.try_get_u8().context("group order u8")?;
 
-        // Values larger than 0x2 are a Protocol Violation.
         let group_order = GroupOrder::try_from(group_order_u8).context("group order")?;
 
         let content_exists = ContentExists::decode(buf)?;
@@ -107,14 +106,7 @@ mod tests {
             };
             let buf = subscribe_ok.encode().unwrap();
 
-            let expected_bytes_array = [
-                0, // Request ID (i)
-                1, // Track alias (i)
-                1, // Expires (i)
-                1, // Group Order (8)
-                0, // Content Exists (f)
-                0, // Track Request Parameters (..): Number of Parameters
-            ];
+            let expected_bytes_array = [0, 1, 1, 1, 0, 0];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
 
@@ -141,29 +133,13 @@ mod tests {
             };
             let buf = subscribe_ok.encode().unwrap();
 
-            let expected_bytes_array = [
-                0,  // Request ID (i)
-                2,  // Track alias (i)
-                1,  // Expires (i)
-                2,  // Group Order (8)
-                1,  // Content Exists (f)
-                10, // Largest Group ID (i)
-                20, // Largest Object ID (i)
-                0,  // Track Request Parameters (..): Number of Parameters
-            ];
+            let expected_bytes_array = [0, 2, 1, 2, 1, 10, 20, 0];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
 
         #[test]
         fn depacketize_content_not_exists() {
-            let bytes_array = [
-                0, // Request ID (i)
-                1, // Track alias (i)
-                1, // Expires (i)
-                2, // Group Order (8)
-                0, // Content Exists (f)
-                0, // Track Request Parameters (..): Number of Parameters
-            ];
+            let bytes_array = [0, 1, 1, 2, 0, 0];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
             let mut buf = std::io::Cursor::new(&buf[..]);
@@ -181,7 +157,6 @@ mod tests {
                 expires,
                 group_order,
                 content_exists,
-                // The Group Order is also the track's, for a draft-18 peer
                 track_properties: {
                     let mut properties = TrackProperties::default();
                     properties.set_group_order(Some(group_order));
@@ -194,16 +169,7 @@ mod tests {
 
         #[test]
         fn depacketize_content_exists() {
-            let bytes_array = [
-                0, // Request ID (i)
-                2, // Track alias (i)
-                1, // Expires (i)
-                1, // Group Order (8)
-                1, // Content Exists (f)
-                0, // Largest Group ID (i)
-                5, // Largest Object ID (i)
-                0, // Track Request Parameters (..): Number of Parameters
-            ];
+            let bytes_array = [0, 2, 1, 1, 1, 0, 5, 0];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
             let mut buf = std::io::Cursor::new(&buf[..]);
@@ -226,7 +192,6 @@ mod tests {
                 expires,
                 group_order,
                 content_exists,
-                // The Group Order is also the track's, for a draft-18 peer
                 track_properties: {
                     let mut properties = TrackProperties::default();
                     properties.set_group_order(Some(group_order));

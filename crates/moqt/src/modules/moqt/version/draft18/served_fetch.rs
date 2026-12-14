@@ -9,25 +9,17 @@ use crate::modules::{
     transport::transport_send_stream::TransportSendError,
 };
 
-/// How far this side has served a FETCH the peer sent. §5.2: a publisher
-/// destroys the state of a FETCH after closing its response stream, so once
-/// both FETCH_OK is sent and the response stream has ended, the transitions
-/// return `None`: the entry goes and the request stream ends with FIN. The
-/// response stream, once opened, is reset with the request stream when the
-/// FETCH is cancelled (§5.2), and, still open, when it is rejected. `R` is the response stream, a parameter so
-/// the transitions can be checked without a transport.
 #[derive(Debug, Clone, Default)]
 pub(super) enum ServedFetch<R = Arc<StreamSender>> {
-    /// Neither FETCH_OK sent nor a response stream opened.
     #[default]
     Open,
-    /// The response stream is open; FETCH_OK not sent yet.
     ResponseAttached(R),
-    /// FETCH_OK sent; the response stream, if opened, has not ended.
-    OkSent { response: Option<R> },
-    /// The response stream ended (FIN or reset); FETCH_OK not sent yet. A
-    /// cancel still resets the stream it holds.
-    ResponseEnded { response: Option<R> },
+    OkSent {
+        response: Option<R>,
+    },
+    ResponseEnded {
+        response: Option<R>,
+    },
 }
 
 impl<R> ServedFetch<R> {
@@ -75,9 +67,6 @@ impl<R> ServedFetch<R> {
 }
 
 impl ControlChannel {
-    /// Applies `progress` to the FETCH the peer sent as `request_id`, and
-    /// ends its request stream with FIN once it returns `None` (both
-    /// FETCH_OK and the end of the response stream are done).
     pub(super) async fn advance_fetch(
         &self,
         request_id: RequestId,
@@ -131,9 +120,6 @@ impl ControlChannel {
         }
     }
 
-    /// §5.2: the publisher of a cancelled FETCH resets its request stream
-    /// and its response stream. `false` when the FETCH the peer sent as
-    /// `request_id` had ended already.
     pub(super) async fn reset_cancelled_fetch(&self, request_id: RequestId) -> bool {
         let Some(stream) = self.take_incoming(request_id) else {
             return false;
@@ -157,8 +143,6 @@ mod tests {
 
     use super::ServedFetch;
 
-    /// Steps of serving a FETCH; `Attach` carries a stand-in for the
-    /// response stream.
     #[derive(Debug, Clone, Copy)]
     enum Op {
         Attach(u8),
@@ -176,11 +160,6 @@ mod tests {
     }
 
     proptest! {
-        /// `ServedFetch` follows the flags it stands for: the FETCH ends
-        /// exactly when FETCH_OK is sent and the response stream has
-        /// ended, in either order and with repeats
-        /// (`requestFinOnlyAfterResponse`), and the response stream to
-        /// reset on cancel is the last one attached.
         #[test]
         fn ends_once_both_ok_and_response_are_done(ops in ops()) {
             // Arrange

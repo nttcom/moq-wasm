@@ -60,7 +60,6 @@ impl TransportSendStream for WtSendStream {
             .map_err(|_| TransportSendError::ClosedStream)
     }
 
-    /// `poll_closed` keeps the wait it starts inside the stream.
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
         self.send_stream.poll_closed(cx).map(|closed| match closed {
             Err(web_transport_quinn::WriteError::Stopped(code)) => Some(u64::from(code)),

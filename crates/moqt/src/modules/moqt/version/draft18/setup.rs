@@ -1,6 +1,3 @@
-//! The draft-18 SETUP exchange: each endpoint opens a unidirectional
-//! control stream that begins with SETUP (§3.3, §10.3).
-
 use super::{
     ControlChannel,
     message_stream::{MessageDecoder, MessageReceiver},
@@ -30,8 +27,6 @@ async fn receive_setup(peer: &mut MessageReceiver) -> anyhow::Result<SetupMessag
     }
 }
 
-/// §10.3.1.1 / §10.3.1.2: over native QUIC the client states the URI's
-/// authority and path; over WebTransport the CONNECT request carries them.
 fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> SetupMessage {
     let (authority, path) = target.quic_uri_parts().unzip();
     SetupMessage {
@@ -47,7 +42,6 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
     }
 }
 
-/// Sends the client's SETUP and reads the server's.
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
@@ -71,7 +65,6 @@ pub(crate) async fn connect(
     ))
 }
 
-/// Reads the client's SETUP; the server's waits for `ServerHandshake::accept`.
 pub(crate) async fn accept(
     transport_connection: &BoxedConnection,
 ) -> anyhow::Result<ServerHandshake> {
@@ -146,8 +139,6 @@ mod tests {
         assert_eq!(setup.path, None);
     }
 
-    /// Sends a SETUP with `authority` and `path` on `scheme` and returns the
-    /// server's setup error and the code the client saw.
     async fn accept_client_setup_with(
         scheme: &str,
         authority: Option<&str>,

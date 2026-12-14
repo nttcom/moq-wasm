@@ -8,8 +8,6 @@ use crate::{
     },
 };
 
-/// Reads the session's events into `Routes` until the session ends, `stop` is
-/// called or the task is dropped.
 pub(super) struct EventLoopTask {
     handle: JoinHandle,
 }

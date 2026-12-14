@@ -28,8 +28,6 @@ use crate::modules::{
     transport::{connect_target::ConnectTarget, transport_connection::BoxedConnection},
 };
 
-/// §9.3.2.1 / §9.3.2.2: over native QUIC the client states the URI's
-/// authority and path; over WebTransport the CONNECT request carries them.
 fn client_setup_parameters(
     target: &ConnectTarget,
     authorization_token: Option<&str>,
@@ -133,8 +131,6 @@ async fn send_server_setup(send_stream: &mut BiStreamSender) -> anyhow::Result<(
         })?)
 }
 
-/// Opens the control stream and exchanges CLIENT_SETUP / SERVER_SETUP
-/// (§3.3).
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
@@ -168,8 +164,6 @@ pub(crate) async fn connect(
     ))
 }
 
-/// Accepts the control stream and reads CLIENT_SETUP; SERVER_SETUP waits
-/// for `ServerHandshake::accept`.
 pub(crate) async fn accept(
     transport_connection: &BoxedConnection,
 ) -> anyhow::Result<ServerHandshake> {
@@ -246,8 +240,6 @@ mod tests {
         assert_eq!(parameters.path, None);
     }
 
-    /// Sends a CLIENT_SETUP with `authority` and `path` on `scheme` and
-    /// returns the server's setup error and the code the client saw.
     async fn accept_client_setup_with(
         scheme: &str,
         authority: Option<&str>,

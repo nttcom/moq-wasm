@@ -13,12 +13,10 @@ pub(super) fn get_reason_phrase(buf: &mut impl Buf) -> anyhow::Result<String> {
     Ok(name_reader::get_reason_phrase(buf, get_varint)?)
 }
 
-/// Truncates at a character boundary to the 1024 bytes §1.4.3 allows.
 pub(super) fn put_reason_phrase(buf: &mut BytesMut, reason: &str) -> anyhow::Result<()> {
     buf.put_string(name_reader::truncate_reason_phrase(reason))
 }
 
-/// A Track Namespace or Track Namespace Prefix: 1 to 32 fields (§2.4.1, §9.28).
 const TRACK_NAMESPACE_FIELDS: RangeInclusive<u64> = 1..=name_reader::MAX_TRACK_NAMESPACE_FIELDS;
 
 pub(super) fn get_track_namespace(buf: &mut impl Buf) -> anyhow::Result<Vec<String>> {
@@ -29,8 +27,6 @@ pub(super) fn get_track_namespace(buf: &mut impl Buf) -> anyhow::Result<Vec<Stri
     )?)
 }
 
-/// Fails, writing nothing, on a namespace §2.4.1 has its receiver close the
-/// session over.
 pub(super) fn put_track_namespace(buf: &mut BytesMut, namespace: &[String]) -> anyhow::Result<()> {
     name_reader::check_track_namespace(namespace, TRACK_NAMESPACE_FIELDS)?;
     buf.put_varint(namespace.len() as u64)?;
@@ -46,8 +42,6 @@ pub(super) fn get_full_track_name(buf: &mut impl Buf) -> anyhow::Result<(Vec<Str
     Ok((namespace, name))
 }
 
-/// Fails, writing nothing, like `put_track_namespace` and on a Full Track
-/// Name over 4096 bytes (§2.4.1).
 pub(super) fn put_full_track_name(
     buf: &mut BytesMut,
     namespace: &[String],

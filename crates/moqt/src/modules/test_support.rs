@@ -118,11 +118,8 @@ fn unique_cert_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("moqt-test-{name}-{}-{id}", std::process::id()))
 }
 
-/// Tests that name no draft write and read draft-14 bytes and messages.
 pub(crate) const TEST_VERSIONS: &[Version] = &[Version::Draft14];
 
-/// A server config on a free port with a fresh self-signed certificate for
-/// `localhost` and `127.0.0.1`.
 pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
     init_test_tracing();
     let CertificateFiles {
@@ -150,8 +147,6 @@ pub(crate) fn server_transport_creator<C: TransportConnectionCreator>(name: &str
     .unwrap()
 }
 
-/// The (client, server) transport connections of a NATIVE server on a free
-/// port, for `scheme` `moqt` (raw QUIC) or `https` (WebTransport at `path`).
 pub(crate) async fn connect_transports(
     name: &str,
     scheme: &str,
@@ -185,8 +180,6 @@ pub(crate) async fn connect_transports(
     .unwrap()
 }
 
-/// The (client, server) transport connections of a `version` session over
-/// `scheme` as in [`connect_transports`], before the setup exchange.
 pub(crate) async fn connect_transports_for(
     name: &str,
     scheme: &str,
@@ -203,12 +196,9 @@ pub(crate) async fn connect_transports_for(
     .await
 }
 
-/// A unidirectional stream from client to server with [`WRITTEN`] written
-/// on it, over `scheme` as in [`connect_transports`].
 pub(crate) struct WrittenUniStream {
     pub(crate) sender: BoxedSendStream,
     pub(crate) receiver: BoxedReceiveStream,
-    /// Kept so that the stream outlives the test's act.
     _connections: (BoxedConnection, BoxedConnection),
 }
 
@@ -231,7 +221,6 @@ pub(crate) async fn written_uni_stream(name: &str, scheme: &str, path: &str) -> 
 /// More than quinn's default limit of 100 concurrent bidirectional streams.
 const OPEN_STREAMS: usize = 150;
 
-/// Opens [`OPEN_STREAMS`] bidirectional streams and keeps every one open.
 async fn open_bi_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<impl Sized>> {
     let mut streams = Vec::with_capacity(OPEN_STREAMS);
     for _ in 0..OPEN_STREAMS {
@@ -240,8 +229,6 @@ async fn open_bi_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<imp
     Ok(streams)
 }
 
-/// Asserts that both sides open [`OPEN_STREAMS`] bidirectional streams at
-/// once within [`HANDSHAKE_TIMEOUT`].
 pub(crate) async fn assert_both_sides_open_bi_streams(
     client: &BoxedConnection,
     server: &BoxedConnection,
@@ -255,10 +242,6 @@ pub(crate) async fn assert_both_sides_open_bi_streams(
     assert!(from_server.is_ok(), "{:?}", from_server.err());
 }
 
-/// Starts a NATIVE server on a free port whose accept loop resolves the first
-/// incoming handshake (CLIENT_SETUP received, SERVER_SETUP not yet sent);
-/// returns the port and the accept task. The task panics when no handshake
-/// arrives within `HANDSHAKE_TIMEOUT` of the spawn.
 pub(crate) fn spawn_native_server_handshake(
     name: &str,
 ) -> (u16, tokio::task::JoinHandle<Handshake>) {
@@ -281,15 +264,10 @@ pub(crate) fn spawn_native_server_handshake_offering(
     (port, accept)
 }
 
-/// Starts a NATIVE server on a free port whose accept loop resolves the first
-/// incoming session; returns the port and the accept task.
 pub(crate) fn spawn_native_server(name: &str) -> (u16, tokio::task::JoinHandle<Session>) {
     spawn_native_server_offering(name, TEST_VERSIONS)
 }
 
-/// Every draft. Iterating it prints each draft to the test's captured
-/// output, so a failing test that loops over it names the draft it failed
-/// over.
 pub(crate) const DRAFTS: Drafts = Drafts;
 
 pub(crate) struct Drafts;
@@ -306,7 +284,6 @@ impl IntoIterator for Drafts {
     }
 }
 
-/// `spawn_native_server`, accepting only `version`.
 pub(crate) fn spawn_server(
     name: &str,
     version: Version,
@@ -314,7 +291,6 @@ pub(crate) fn spawn_server(
     spawn_native_server_offering(name, &[version])
 }
 
-/// `spawn_native_server`, offering `versions`.
 pub(crate) fn spawn_native_server_offering(
     name: &str,
     versions: &[Version],
@@ -331,7 +307,6 @@ pub(crate) fn spawn_native_server_offering(
     (port, accept)
 }
 
-/// Server-only transport that accepts QMux over WebSocket and nothing else.
 #[derive(Debug)]
 #[allow(non_camel_case_types)]
 pub(crate) struct WEB_SOCKET_ONLY;
@@ -381,8 +356,6 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
     }
 }
 
-/// A server reachable only over WebSocket, as behind a network that drops
-/// UDP: `_udp` holds the UDP port of the same number and never answers.
 pub(crate) struct UdpBlockedServer {
     pub(crate) port: u16,
     pub(crate) server: Endpoint<WEB_SOCKET_ONLY>,
@@ -398,7 +371,6 @@ pub(crate) fn udp_blocked_server(name: &str) -> UdpBlockedServer {
             port,
             ..config.clone()
         };
-        // Retry: the port UDP picked may already be taken on TCP.
         if let Ok(server) = Endpoint::<WEB_SOCKET_ONLY>::create_server(&config) {
             return UdpBlockedServer {
                 port,
@@ -409,9 +381,6 @@ pub(crate) fn udp_blocked_server(name: &str) -> UdpBlockedServer {
     }
 }
 
-/// Forwards to UDP `server_port`, delivering each client datagram `delay` late
-/// so QUIC opens only after `delay`. Its TCP port of the same number accepts
-/// connections and never answers, so WebSocket never opens.
 pub(crate) struct SlowUdpPath {
     pub(crate) port: u16,
     _tcp: std::net::TcpListener,
@@ -430,7 +399,6 @@ pub(crate) async fn slow_udp_path(server_port: u16, delay: Duration) -> SlowUdpP
             .await
             .unwrap();
         let port = client_side.local_addr().unwrap().port();
-        // Retry: the port UDP picked may already be taken on TCP.
         let Ok(tcp) = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {
             continue;
         };
@@ -492,7 +460,6 @@ pub(crate) fn native_client_with_config(config: ClientConfig) -> Endpoint<NATIVE
     Endpoint::<NATIVE>::create_client(&config).unwrap()
 }
 
-/// `native_client_with_config`, offering only `version`.
 pub(crate) fn client_with_config(config: ClientConfig, version: Version) -> Endpoint<NATIVE> {
     native_client_with_config(ClientConfig {
         versions: vec![version],
@@ -512,8 +479,6 @@ pub(crate) fn native_client() -> Endpoint<NATIVE> {
     native_client_with_config(insecure_client_config())
 }
 
-/// Connects a NATIVE client to the server started by `spawn_native_server` and
-/// returns both established sessions as (client, server).
 pub(crate) async fn connect_sessions(
     url: &str,
     accept: tokio::task::JoinHandle<Session>,
@@ -534,10 +499,6 @@ pub(crate) async fn connect_sessions_from<T: TransportProtocol>(
     Ok((client, server))
 }
 
-/// Byte strings that get further into a decoder than uniform noise does:
-/// mostly values below 8, as types, counts and lengths are, and the first
-/// bytes on either side of every change in the length of a variable-length
-/// integer of either draft. Every run yields the same strings.
 pub(crate) fn wire_noise() -> impl Iterator<Item = Vec<u8>> {
     const STRINGS: usize = 256;
     const MAX_LENGTH: u64 = 48;
@@ -546,7 +507,6 @@ pub(crate) fn wire_noise() -> impl Iterator<Item = Vec<u8>> {
         0xfe, 0xff,
     ];
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    // xorshift64
     let mut next = move || {
         state ^= state << 13;
         state ^= state >> 7;
@@ -568,14 +528,10 @@ pub(crate) fn wire_noise() -> impl Iterator<Item = Vec<u8>> {
     })
 }
 
-/// Reads `bytes` as a whole stream that arrives in two parts, up to its
-/// first error. Panics when `decoder` returns more frames than bytes, which
-/// one that takes no bytes does.
 pub(crate) fn decode_stream<D: Decoder>(mut decoder: D, bytes: &[u8]) {
     let (first, rest) = bytes.split_at(bytes.len() / 2);
     let mut buffer = BytesMut::from(first);
     let mut frames_left = bytes.len();
-    // Whether the decoder read on to where it needs more bytes.
     let mut read = |buffer: &mut BytesMut, at_end: bool| loop {
         let frame = if at_end {
             decoder.decode_eof(buffer)
@@ -601,15 +557,10 @@ pub(crate) fn decode_stream<D: Decoder>(mut decoder: D, bytes: &[u8]) {
     }
 }
 
-/// Where to cut a byte stream into chunks: each `Index` picks an offset in
-/// `0..=len`.
 pub(crate) fn cuts() -> impl proptest::strategy::Strategy<Value = Vec<proptest::sample::Index>> {
     proptest::collection::vec(proptest::prelude::any::<proptest::sample::Index>(), 0..16)
 }
 
-/// Decodes `bytes` as a stream that arrives in the chunks `cuts` makes and
-/// then ends, and returns every frame. Panics on a decode error, including
-/// bytes left when the stream ends.
 pub(crate) fn decode_in_chunks<D>(
     mut decoder: D,
     bytes: &[u8],
@@ -639,12 +590,8 @@ where
     frames
 }
 
-/// Long enough for control messages already sent to reach a session that
-/// still reads them.
 const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// The events `session` has queued for its application once it stops queuing
-/// more at `MAX_UNREAD_EVENTS`.
 pub(crate) async fn unread_events_at_the_limit(session: &Session) -> usize {
     let events = &session.publisher().session.event_sender;
     within(async {
@@ -657,9 +604,6 @@ pub(crate) async fn unread_events_at_the_limit(session: &Session) -> usize {
     events.unread()
 }
 
-/// Writes the first half of each message, then waits for `release`
-/// before the rest, as `write_all` does when flow control blocks it. Clones
-/// share the written bytes and the notifications.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StallingSendStream {
     pub(crate) written: Arc<Mutex<Vec<u8>>>,
@@ -705,12 +649,10 @@ pub(crate) async fn within<F: Future>(future: F) -> F::Output {
         .expect("the exchange timed out")
 }
 
-/// Panics when no event arrives within `HANDSHAKE_TIMEOUT`.
 pub(crate) async fn next_event(session: &Session) -> SessionEvent {
     within(session.receive_event()).await.unwrap()
 }
 
-/// Whether `notify` holds a permit, which this takes.
 pub(crate) fn is_notified(notify: &Notify) -> bool {
     notify.notified().now_or_never().is_some()
 }
@@ -721,8 +663,6 @@ pub(crate) async fn notified_within(notify: &Notify, duration: Duration) -> bool
         .is_ok()
 }
 
-/// Polls `request` only until `peer` receives what it sends, so its response
-/// can arrive without the requester taking it.
 pub(crate) async fn send_without_waiting<F: Future + Unpin>(
     request: &mut F,
     peer: &Session,
@@ -733,10 +673,6 @@ pub(crate) async fn send_without_waiting<F: Future + Unpin>(
     }
 }
 
-/// Returns once `session`'s control receive task handed the response of its
-/// draft-14 request `request_id` to the caller, who need not take it. A
-/// marker sent behind a SUBSCRIBE_OK cannot tell: it waits for the caller's
-/// accept.
 pub(crate) async fn wait_for_draft14_response(session: &SessionContext, request_id: u64) {
     within(async {
         while session
@@ -750,9 +686,6 @@ pub(crate) async fn wait_for_draft14_response(session: &SessionContext, request_
     .await;
 }
 
-/// A draft-18 SUBSCRIBE that `session` writes on a stream of its own,
-/// unknown to its session, as a peer that keeps no account of its
-/// subscriptions would; returns the stream its answer arrives on.
 pub(crate) async fn raw_draft18_subscribe(
     session: &Session,
     track_namespace: &str,
@@ -781,9 +714,6 @@ pub(crate) async fn raw_draft18_subscribe(
     (sender, MessageReceiver::new(receive_stream, MessageDecoder))
 }
 
-/// Returns once `receiver` has dispatched every control message `sender`
-/// sent before the call: the control stream is ordered, so a later
-/// PUBLISH_NAMESPACE reaching `receiver` means the earlier ones were handled.
 pub(crate) async fn wait_for_control_delivery(sender: &Session, receiver: &Session) {
     let _pending = sender
         .publisher()
@@ -810,8 +740,6 @@ pub(crate) async fn spawn_connected_native_sessions(name: &str) -> (Session, Ses
         .unwrap()
 }
 
-/// `spawn_connected_native_sessions`, each side wrapped in a
-/// `client::Session`, as (client, server).
 pub(crate) async fn connected_client_sessions(
     name: &str,
 ) -> (crate::client::Session, crate::client::Session) {
@@ -822,14 +750,10 @@ pub(crate) async fn connected_client_sessions(
     )
 }
 
-/// Connects a NATIVE client and server over raw QUIC that offer only
-/// `version`, and returns them as (client, server).
 pub(crate) async fn connected_sessions(name: &str, version: Version) -> (Session, Session) {
     connected_sessions_over(name, version, "moqt").await
 }
 
-/// `connected_sessions` for draft-18, over raw QUIC for `moqt` or
-/// WebTransport for `https`.
 pub(crate) async fn spawn_connected_draft18_sessions(
     name: &str,
     scheme: &str,
@@ -837,16 +761,13 @@ pub(crate) async fn spawn_connected_draft18_sessions(
     connected_sessions_over(name, Version::Draft18, scheme).await
 }
 
-/// Returns (client, server). For a test that pauses the clock: over a socket
-/// the runtime idles while a packet is in flight, so auto-advance jumps the
-/// paused clock to quinn's next timer until the idle timeout closes the
-/// connection. Channels deliver before the runtime idles.
+/// Over a socket, tokio's paused-clock auto-advance jumps to quinn's idle
+/// timeout while a packet is in flight; in-memory channels deliver before
+/// the runtime idles.
 pub(crate) async fn in_memory_draft18_sessions() -> (Session, Session) {
     in_memory_draft18_sessions_wrapping(|transport| transport).await
 }
 
-/// `in_memory_draft18_sessions` with the client's transport passed through
-/// `wrap`, so a test can fail the client's streams.
 pub(crate) async fn in_memory_draft18_sessions_wrapping(
     wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
 ) -> (Session, Session) {
@@ -920,9 +841,6 @@ pub(crate) async fn accept_namespace(server: &Session) {
     handler.ok().await.unwrap();
 }
 
-/// Opens on `session` every bidirectional stream the peer allows, so that
-/// the peer's stream limit is reached; the streams stay open while the
-/// returned value lives.
 pub(crate) async fn use_up_bidi_streams(
     session: &Session,
 ) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
@@ -948,17 +866,12 @@ pub(crate) async fn spawn_connected_native_sessions_following_go_away(
         .unwrap()
 }
 
-/// Like `spawn_connected_draft18_sessions` over QUIC, but the client follows
-/// GOAWAY, so a request failing as after a lost connection waits for the
-/// session to move.
 pub(crate) async fn spawn_connected_draft18_sessions_following_go_away(
     name: &str,
 ) -> (Session, Session) {
     connected_sessions_following_go_away(name, Version::Draft18).await
 }
 
-/// A client following GOAWAY and its server, both offering only `version`,
-/// as (client, server).
 pub(crate) async fn connected_sessions_following_go_away(
     name: &str,
     version: Version,
@@ -991,8 +904,6 @@ pub(crate) async fn subscribe_namespace_accepted(client: &Session, server: &Sess
     subscribed.unwrap();
 }
 
-/// Answers the client's PUBLISH with PUBLISH_OK and registers the object
-/// receiver for its track alias.
 pub(crate) async fn accept_publish(server: &Session) -> Subscription {
     let SessionEvent::Publish(handler) = next_event(server).await else {
         panic!("expected PUBLISH from the client");
@@ -1017,13 +928,11 @@ pub(crate) async fn published_track(name: &str) -> PublishedTrack {
     published_track_between(client, server).await
 }
 
-/// `published_track` on a session that speaks `version`.
 pub(crate) async fn published_track_over(name: &str, version: Version) -> PublishedTrack {
     let (client, server) = connected_sessions(name, version).await;
     published_track_between(client, server).await
 }
 
-/// The client publishes `ns/track` and the server accepts it.
 pub(crate) async fn published_track_between(client: Session, server: Session) -> PublishedTrack {
     let publisher = client.publisher();
     let (published, accepted) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
@@ -1042,14 +951,12 @@ pub(crate) async fn published_track_between(client: Session, server: Session) ->
     }
 }
 
-/// A subscription the client made to the server's `ns/track`.
 pub(crate) struct SubscribedTrack {
     pub(crate) client: Session,
     pub(crate) server: Session,
     pub(crate) subscription: Subscription,
 }
 
-/// The client subscribes to `ns/track` over `version` and the server accepts it.
 pub(crate) async fn subscribed_track(name: &str, version: Version) -> SubscribedTrack {
     let (client, server) = connected_sessions(name, version).await;
     let mut subscriber = client.subscriber();
@@ -1075,8 +982,6 @@ pub(crate) async fn subscribed_track(name: &str, version: Version) -> Subscribed
     }
 }
 
-/// Has the server update the Forward State of the track it accepted and
-/// returns the update as the publishing client receives it.
 pub(crate) async fn received_subscribe_update(track: &PublishedTrack) -> SubscribeUpdateHandler {
     let subscriber = track.server.subscriber();
     sent_update(
@@ -1086,9 +991,6 @@ pub(crate) async fn received_subscribe_update(track: &PublishedTrack) -> Subscri
     .await
 }
 
-/// Runs `update` until `peer` receives its SUBSCRIBE_UPDATE and returns
-/// that, unanswered: on draft-18 `update` waits for the answer (§10.9), so
-/// it is dropped still pending; on draft-14 it completes once sent.
 pub(crate) async fn sent_update(
     update: impl Future<Output = anyhow::Result<()>>,
     peer: &Session,
@@ -1145,15 +1047,12 @@ pub(crate) fn object_with_extensions() -> Object {
     }
 }
 
-/// Subgroup 0 of a group; `send_payload` numbers its objects from 0.
 pub(crate) struct OpenSubgroup {
     pub(crate) sender: SubgroupObjectSender,
     group_id: u64,
     next_object_id: u64,
 }
 
-/// Opens subgroup 0 of `group_id` in the draft of the session `factory`
-/// sends on.
 pub(crate) async fn open_subgroup(
     factory: &StreamDataSenderFactory,
     group_id: u64,
@@ -1194,8 +1093,6 @@ pub(crate) async fn send_payload(subgroup: &mut OpenSubgroup, payload: &'static 
     subgroup.sender.send_object(&object).await.unwrap();
 }
 
-/// Opens a subgroup with a draft-14 header written field by field, for
-/// tests of the draft-14 encodings; panics on a draft-18 session.
 pub(crate) async fn open_raw_subgroup(
     factory: &StreamDataSenderFactory,
     group_id: u64,
@@ -1210,8 +1107,6 @@ pub(crate) async fn open_raw_subgroup(
         .unwrap()
 }
 
-/// Sends a draft-14 object with Object ID Delta 0; panics on a draft-18
-/// session.
 pub(crate) async fn send_raw_payload(sender: &mut SubgroupObjectSender, payload: &'static [u8]) {
     sender
         .send_raw(0, SubgroupObject::new_payload(Bytes::from_static(payload)))
@@ -1255,8 +1150,6 @@ pub(crate) async fn read_subgroup_objects(receiver: &mut StreamDataReceiver) -> 
     objects
 }
 
-/// The first subgroup stream of `subscription`; resolves once a header has
-/// arrived.
 pub(crate) async fn first_subgroup_stream(
     server: &Session,
     subscription: &Subscription,
@@ -1293,8 +1186,6 @@ pub(crate) async fn subscribed_track_reader(
     TrackReader::new(data_receiver(server, subscription).await)
 }
 
-/// The server side of `track` FETCHes the track and the client answers
-/// with `answer`; returns what the FETCH receiver reads first.
 pub(crate) async fn fetch_answered_with(
     track: &PublishedTrack,
     answer: &Object,
@@ -1311,7 +1202,6 @@ pub(crate) async fn fetch_answered_with(
                 FetchOption::default(),
             ),
             async {
-                // An earlier FETCH whose receiver is gone may be cancelled first.
                 let handler = loop {
                     match next_event(&track.client).await {
                         SessionEvent::Fetch(handler) => break handler,
@@ -1350,7 +1240,6 @@ pub(crate) async fn read_fetch_objects(
     }
 }
 
-/// The object `object_datagram` carries, for tests that send it.
 pub(crate) fn datagram_object() -> crate::object::Object {
     object_datagram(0).into_object()
 }
@@ -1410,8 +1299,6 @@ pub(crate) async fn take_data_receiver(
         .receiver
 }
 
-/// A subscriber-initiated subscription with the given ids, for operations
-/// that only address it.
 pub(crate) fn subscription(request_id: u64, track_alias: u64) -> Subscription {
     Subscription::SubscriberInitiated(crate::SubscriberInitiatedSubscription {
         request_id,
@@ -1480,7 +1367,6 @@ pub(crate) async fn fetched_stream(name: &str) -> FetchedStream {
     fetched_stream_between(client, server).await
 }
 
-/// `fetched_stream` on a draft-18 session.
 pub(crate) async fn fetched_draft18_stream(name: &str) -> FetchedStream {
     let (client, server) = spawn_connected_draft18_sessions(name, "moqt").await;
     fetched_stream_between(client, server).await
@@ -1488,7 +1374,6 @@ pub(crate) async fn fetched_draft18_stream(name: &str) -> FetchedStream {
 
 async fn fetched_stream_between(client: Session, server: Session) -> FetchedStream {
     let mut subscriber = client.subscriber();
-    // Matches the EndOfTrack location in the FETCH round-trip test.
     let end = location(16_385, 0);
     let (handle, sender) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         tokio::join!(
@@ -1529,9 +1414,6 @@ async fn fetched_stream_between(client: Session, server: Session) -> FetchedStre
     }
 }
 
-/// A captured span or event: its name (an event's message), its fields
-/// formatted with `Debug`, and, for an event, the name of the span it was
-/// written in.
 #[derive(Clone)]
 pub(crate) struct Captured {
     name: String,
@@ -1549,7 +1431,6 @@ impl Captured {
     }
 }
 
-/// Install it with `capture_telemetry`.
 #[derive(Clone, Default)]
 pub(crate) struct CapturedTelemetry {
     closed_spans: Arc<Mutex<Vec<Captured>>>,
@@ -1588,8 +1469,6 @@ pub(crate) fn set_default_subscriber(
     tracing::subscriber::set_default(subscriber)
 }
 
-/// Installs a `CapturedTelemetry` as this thread's subscriber until the guard
-/// drops; on a current-thread runtime it captures the spawned tasks too.
 pub(crate) fn capture_telemetry() -> (CapturedTelemetry, DefaultGuard) {
     let telemetry = CapturedTelemetry::default();
     let subscriber = tracing_subscriber::registry().with(telemetry.clone());
@@ -1661,27 +1540,21 @@ thread_local! {
     static PROVIDES_TRACE_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The provider is process-global and set once, so it answers only on the
-/// thread of the test that opts in.
 fn test_trace_context_provider() -> Option<String> {
     PROVIDES_TRACE_CONTEXT
         .get()
         .then(|| TEST_TRACEPARENT.to_string())
 }
 
-/// Makes the requests sent on this thread carry `TEST_TRACEPARENT`.
 pub(crate) fn provide_trace_context() {
     crate::set_trace_context_provider(test_trace_context_provider);
     PROVIDES_TRACE_CONTEXT.set(true);
 }
 
 thread_local! {
-    /// Whether a server on this thread puts TRACE_CONTEXT in its SERVER_SETUP.
     pub(crate) static SERVER_DECLARES_TRACE_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
-/// Makes the servers of this thread's current-thread runtime answer with a
-/// SERVER_SETUP that does not declare TRACE_CONTEXT.
 pub(crate) fn without_trace_context_declaration() {
     SERVER_DECLARES_TRACE_CONTEXT.set(false);
 }

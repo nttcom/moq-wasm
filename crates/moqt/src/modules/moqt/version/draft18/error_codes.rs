@@ -1,13 +1,8 @@
-//! The values draft-18 gives the error codes (§15.10).
-
 use crate::modules::moqt::control_plane::{
     constants::TerminationErrorCode,
     error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
 };
 
-/// Generates `$to_wire` and `$from_wire` from one list, which must name
-/// every variant of `$code`. `A | B = value` sends `B` as `value`, which
-/// reads as `A`.
 macro_rules! wire_codes {
     ($code:ident: $to_wire:ident, $from_wire:ident {
         $($first:ident $(| $alias:ident)* = $value:literal),+ $(,)?
@@ -18,7 +13,6 @@ macro_rules! wire_codes {
             }
         }
 
-        /// §14: an unknown value reads as INTERNAL_ERROR.
         pub(crate) fn $from_wire(value: u64) -> $code {
             match value {
                 $($value => $code::$first,)+
@@ -28,9 +22,6 @@ macro_rules! wire_codes {
     };
 }
 
-// §15.10.2. draft-18 numbers request errors once for every request kind. It
-// has no value for the draft-14 codes after a `|`, which are sent as the
-// closest broader code.
 wire_codes! {
     RequestErrorCode: request_error_code_to_wire, request_error_code_from_wire {
         InternalError | UnknownStatusInRange = 0x0,
@@ -54,7 +45,6 @@ wire_codes! {
     }
 }
 
-// §15.10.3.
 wire_codes! {
     PublishDoneCode: publish_done_code_to_wire, publish_done_code_from_wire {
         InternalError = 0x0,
@@ -70,7 +60,6 @@ wire_codes! {
     }
 }
 
-// §15.10.4.
 wire_codes! {
     DataStreamResetCode: stream_reset_code_to_wire, stream_reset_code_from_wire {
         InternalError = 0x0,
@@ -86,11 +75,9 @@ wire_codes! {
     }
 }
 
-/// §15.10.1.
 pub(crate) fn termination_code_to_wire(code: TerminationErrorCode) -> u32 {
     match code {
         TerminationErrorCode::NoError => 0x0,
-        // draft-18 removed TOO_MANY_REQUESTS with MAX_REQUEST_ID.
         TerminationErrorCode::InternalError | TerminationErrorCode::TooManyRequests => 0x1,
         TerminationErrorCode::Unauthorized => 0x2,
         TerminationErrorCode::ProtocolViolation => 0x3,

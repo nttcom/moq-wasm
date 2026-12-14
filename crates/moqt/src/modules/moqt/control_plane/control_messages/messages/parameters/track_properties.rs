@@ -30,23 +30,19 @@ pub(crate) const DYNAMIC_GROUPS: u64 = 0x30;
 /// the properties, not their encoding.
 #[derive(Debug, Clone, Default)]
 pub struct TrackProperties {
-    /// In ascending type order, as Delta Types require.
     properties: Vec<TrackProperty>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct TrackProperty {
     pub(crate) pair: KeyValuePair,
-    /// Absent for a property set here rather than received.
     pub(crate) received: Option<ReceivedEncoding>,
 }
 
-/// The bytes a draft-18 Key-Value-Pair arrived in (§1.4.3).
 #[derive(Debug, Clone)]
 pub(crate) struct ReceivedEncoding {
     pub(crate) delta_type: u64,
     pub(crate) delta_type_bytes: Bytes,
-    /// The value, with its length for an odd type.
     pub(crate) value_bytes: Bytes,
 }
 
@@ -64,7 +60,6 @@ impl Eq for TrackProperties {}
 impl TrackProperties {
     /// Properties set here rather than received, in any order.
     pub fn from_pairs(mut pairs: Vec<KeyValuePair>) -> Self {
-        // Stable, so properties of one type keep their order.
         pairs.sort_by_key(|pair| pair.key);
         Self {
             properties: pairs
@@ -77,7 +72,6 @@ impl TrackProperties {
         }
     }
 
-    /// Received properties, in the order they arrived, which ascends.
     pub(crate) fn received(properties: Vec<TrackProperty>) -> Self {
         Self { properties }
     }
@@ -125,7 +119,6 @@ impl TrackProperties {
         }
     }
 
-    /// `Publisher` and `None` both remove it.
     pub(crate) fn set_group_order(&mut self, group_order: Option<GroupOrder>) {
         let value = group_order
             .filter(|order| *order != GroupOrder::Publisher)
@@ -133,7 +126,6 @@ impl TrackProperties {
         self.set_varint(DEFAULT_PUBLISHER_GROUP_ORDER, value);
     }
 
-    /// DEFAULT PUBLISHER PRIORITY (draft-18 §12.4).
     pub(crate) fn default_publisher_priority(&self) -> Option<u8> {
         self.varint(DEFAULT_PUBLISHER_PRIORITY)
             .and_then(|priority| u8::try_from(priority).ok())
@@ -150,8 +142,6 @@ impl TrackProperties {
         self.set_varint(DYNAMIC_GROUPS, dynamic_groups.then_some(1));
     }
 
-    /// The mutable list followed by the contents of Immutable Properties
-    /// that parse, the order §12.7 searches a property in.
     pub(crate) fn searched(&self) -> Vec<KeyValuePair> {
         let mut searched: Vec<KeyValuePair> = self.iter().cloned().collect();
         for pair in self.iter() {
@@ -177,8 +167,6 @@ impl TrackProperties {
         })
     }
 
-    /// Replaces the entries of `key` in the mutable list with `value`; an
-    /// entry that already holds just `value` keeps its received bytes.
     fn set_varint(&mut self, key: u64, value: Option<u64>) {
         let pair = value.map(|value| KeyValuePair {
             key,

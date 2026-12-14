@@ -1,12 +1,3 @@
-//! Replays the traces of `group_cutover_subgroups_current` and
-//! `group_cutover_datagrams_current`
-//! (docs/architecture/moqt/models/group_cutover.qnt) on `GroupCutover`, and
-//! checks after every step that the code is in the state the model is in.
-//! `docs/architecture/moqt/models/mbt.sh` generates the traces and runs this.
-//!
-//! The model's peers (`prevSent`, `curSent`, `previous`) only pick what
-//! arrives.
-
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -17,15 +8,12 @@ use crate::modules::test_support::model_traces::{
     Trace, action, boolean, int, nondet, set, tag, traces, tuple, uint, var,
 };
 
-/// (Group ID, Object ID)
 type Loc = (u64, u64);
 
 #[derive(Debug)]
 struct ModelState {
     action: String,
-    /// The `g` the action picked.
     group_id: Option<u64>,
-    /// `None` for -1.
     newest: Option<u64>,
     current_start: u64,
     cut: Option<u64>,
@@ -79,7 +67,6 @@ impl Driver {
                 self.cutover.release_previous(),
                 "release_previous kept the previous subscription"
             ),
-            // `Router::retire` leaves `GroupCutover` alone.
             "previousEnds" => {}
             other => panic!("unknown action {other}"),
         }
@@ -92,8 +79,6 @@ impl Driver {
 
     fn check(&mut self, model: &ModelState) {
         assert_eq!(self.cutover.cutover(), model.cut, "the cutover");
-        // The model keeps counting `newest` after the cutover is fixed; the
-        // code forgets it.
         if let Cutover::Waiting { newest, .. } = &self.cutover.state {
             assert_eq!(*newest, model.newest, "the newest group while waiting");
         }
@@ -115,8 +100,6 @@ impl Driver {
     }
 }
 
-/// The objects of `group_id` the peer delivered in a step: one datagram or
-/// one subgroup stream.
 fn arrived(before: &BTreeSet<Loc>, after: &BTreeSet<Loc>, group_id: u64) -> BTreeSet<Loc> {
     let objects: BTreeSet<Loc> = after.difference(before).copied().collect();
     assert!(
@@ -167,7 +150,6 @@ fn replay(trace: &Trace) {
     let mut driver = Driver::new(&states[0]);
     driver.check(&states[0]);
     for (index, pair) in states.windows(2).enumerate() {
-        // Identifies the trace file and step of a failing assertion.
         eprintln!(
             "{} step {}: {}",
             trace.path.display(),

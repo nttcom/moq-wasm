@@ -1,5 +1,3 @@
-//! SUBSCRIBE_UPDATE (REQUEST_UPDATE on draft-18) of a live subscription.
-
 use crate::{
     Subscription,
     modules::moqt::{
@@ -17,9 +15,6 @@ use crate::{
 use super::Subscriber;
 
 impl Subscriber {
-    /// Writes a SUBSCRIBE_UPDATE for `subscription` on each connection that
-    /// carries it (draft-14 §9.10), with the Start Location `start_on` gives
-    /// for that connection, and returns the answers to wait for.
     async fn write_update(
         &self,
         subscription: &Subscription,
@@ -138,8 +133,6 @@ impl Subscriber {
         self.write_repeat(subscription, option).await.map(drop)
     }
 
-    /// Changes the Subscriber Priority (draft-14 §7.1) and repeats the
-    /// subscription's current Start Location, End Group and Forward State.
     pub(crate) async fn update_priority(
         &self,
         subscription: &Subscription,
@@ -174,9 +167,6 @@ impl Subscriber {
         .await
     }
 
-    /// Sends `option`, which repeats the subscription's Start Location, with
-    /// the later start a SUBSCRIBE sent again after GOAWAY established on its
-    /// connection.
     async fn repeat(
         &self,
         subscription: &Subscription,
@@ -201,9 +191,6 @@ impl Subscriber {
     }
 }
 
-/// On draft-18 an answer completes once the peer answers the REQUEST_UPDATE
-/// (§10.9) and fails on REQUEST_ERROR or after the control message timeout;
-/// draft-14 defines no response, so its answer completes once written.
 async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<()> {
     for answer in answers {
         answer.wait().await?;
@@ -211,13 +198,6 @@ async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The last SUBSCRIBE_UPDATE sent for `subscription`, or before any update,
-/// the range, priority and Forward State of its SUBSCRIBE or PUBLISH_OK.
-/// `end_group` is the SUBSCRIBE_UPDATE field: the end group plus one, or 0
-/// for an open-ended subscription. A subscription that delivers nothing
-/// repeats [`Location::MAX`] as its start: at or below the Largest Object,
-/// it restarts the subscription from past it (draft-18 §10.9.1), which
-/// stays empty.
 fn repeated_update(subscription: &Subscription) -> SubscribeUpdateOption {
     if let Some(last) = subscription.last_update().get() {
         return last;

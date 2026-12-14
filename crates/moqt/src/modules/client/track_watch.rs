@@ -36,7 +36,6 @@ pub struct TrackWatch {
     prefix: String,
     handler: HandlerId,
     events: Mutex<mpsc::UnboundedReceiver<Watched>>,
-    /// Ends a `next` that waits, since it holds `events` meanwhile.
     closed: watch::Sender<bool>,
 }
 
@@ -155,9 +154,6 @@ enum Watched {
     Publish(Box<PublishHandler>),
 }
 
-/// Reports PUBLISH_NAMESPACE and PUBLISH_NAMESPACE_DONE under the prefix and
-/// hands them on, for the namespace watchers to acknowledge; takes PUBLISH
-/// under the prefix while the watch lives.
 struct WatchTaker {
     prefix: Vec<String>,
     event_sender: mpsc::UnboundedSender<Watched>,
@@ -237,7 +233,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Sends the PUBLISH of `track` in `namespace`.
     async fn publish(
         publisher: &ClientSession,
         namespace: &[&str],

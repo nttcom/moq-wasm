@@ -73,8 +73,6 @@ impl RequestFailure {
         }
     }
 
-    /// The peer's reason phrase for a rejection, or a description of the
-    /// failure.
     pub fn reason(&self) -> String {
         match self {
             Self::Rejected { reason, .. } => reason.clone(),

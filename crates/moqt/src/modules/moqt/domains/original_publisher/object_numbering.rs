@@ -14,14 +14,10 @@ pub enum GroupBoundary {
 pub struct Placement {
     pub location: Location,
     pub starts_group: bool,
-    /// The Prior Group ID Gap (draft-14 §11.1, draft-18 §12.8) of a group's
-    /// first object: the Group IDs a `GroupBoundary::At` skipped past the
-    /// group before it, which no object is ever placed in. `0` otherwise.
     pub(crate) prior_group_id_gap: u64,
 }
 
 pub(super) struct ObjectNumbering {
-    /// The group `GroupBoundary::Next` starts while no group is open.
     first_group_id: u64,
     largest: Option<Location>,
 }
@@ -38,8 +34,6 @@ impl ObjectNumbering {
         self.largest
     }
 
-    /// Fails for a group that does not follow the open one, and for a group
-    /// or object after one numbered u64::MAX.
     pub(super) fn place(&mut self, boundary: GroupBoundary) -> Result<Option<Placement>> {
         match boundary {
             GroupBoundary::Within => self.next_in_open_group(),
@@ -197,8 +191,6 @@ mod tests {
 
         use super::super::*;
 
-        /// Group IDs clustered at 0, at draft-14's varint limit (2^62) and at
-        /// u64::MAX, so a sequence repeats, steps back and runs out of IDs.
         fn group_id() -> impl Strategy<Value = u64> {
             prop_oneof![
                 0..4u64,

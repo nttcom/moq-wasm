@@ -25,10 +25,7 @@ pub(crate) enum IncomingObject {
 #[derive(Debug, PartialEq)]
 pub(crate) struct IncomingDatagram {
     pub(crate) object: Object,
-    /// The datagram omits its priority (draft-18 §11.3.1), so the object
-    /// takes the default of the subscription it reaches (§12.4).
     pub(crate) inherits_priority: bool,
-    /// The draft of the connection the datagram arrived on.
     pub(crate) version: Version,
 }
 
@@ -43,9 +40,6 @@ impl IncomingDatagram {
 }
 
 impl IncomingObject {
-    /// The draft of the connection the stream or datagram arrived on: after
-    /// a GOAWAY, one subscription's objects can arrive on connections of
-    /// different drafts.
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Subgroup(receiver) => receiver.version(),
@@ -87,7 +81,6 @@ pub(crate) struct IncomingObjectSender {
 }
 
 pub(crate) enum IncomingObjectSendError {
-    /// `MAX_QUEUED_DATAGRAMS` datagrams are queued already.
     Full,
     Closed,
 }

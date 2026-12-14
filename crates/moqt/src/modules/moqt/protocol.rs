@@ -9,13 +9,11 @@ use crate::modules::transport::{
     quic::quic_connection_creator::QUICConnectionCreator,
 };
 
-// Prevent `TransportConnectionCreator` from public
 #[allow(warnings)]
 pub trait TransportProtocol: 'static + Debug {
     type ConnectionCreator: TransportConnectionCreator;
 }
 
-// The protocol name should be all upper case.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(warnings)]
 #[derive(Debug)]

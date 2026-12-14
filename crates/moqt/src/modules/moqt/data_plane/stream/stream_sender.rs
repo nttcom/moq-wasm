@@ -10,8 +10,6 @@ use bytes::BytesMut;
 #[derive(Debug)]
 pub struct StreamSender {
     send_stream: SharedSendStream,
-    /// `Some` for a subgroup or FETCH stream; `close` hands the stream to it
-    /// after sending the FIN.
     unacknowledged: Option<UnacknowledgedStreams>,
 }
 
@@ -26,8 +24,6 @@ impl StreamSender {
         }
     }
 
-    /// `close` hands the stream, after its FIN, to `unacknowledged`, which
-    /// `Session::close` waits on.
     pub(crate) fn held_until_acknowledged(
         send_stream: BoxedSendStream,
         unacknowledged: &UnacknowledgedStreams,
@@ -43,8 +39,6 @@ impl StreamSender {
         self.send_stream.lock().await
     }
 
-    /// Waits for the stream, writing nothing: a caller dropped here leaves
-    /// the stream untouched.
     pub(crate) async fn queue(&self, bytes: BytesMut) -> QueuedMessage {
         QueuedMessage {
             stream: self.send_stream.clone().lock_owned().await,
@@ -72,9 +66,6 @@ impl StreamSender {
         self.send_stream.lock().await.reset(error_code).await
     }
 
-    /// The peer's STOP_SENDING code once it stops the stream, `None` once it
-    /// no longer can (see `TransportSendStream::poll_stopped`). The stream
-    /// is held only while polled, so sends go on while this waits.
     pub(crate) async fn stopped(&self) -> Option<u64> {
         loop {
             let mut stream = self.send_stream.lock().await;
@@ -83,7 +74,6 @@ impl StreamSender {
             if let Poll::Ready(code) = polled {
                 return code;
             }
-            // The poll registered this task's waker; wait for it.
             let mut woken = false;
             std::future::poll_fn(|_| {
                 if std::mem::replace(&mut woken, true) {
@@ -97,16 +87,12 @@ impl StreamSender {
     }
 }
 
-/// A message holding the stream, next to be written on it.
 pub(crate) struct QueuedMessage {
     stream: tokio::sync::OwnedMutexGuard<BoxedSendStream>,
     bytes: BytesMut,
 }
 
 impl QueuedMessage {
-    /// Writes the message in a task of its own, so the write completes even
-    /// if the returned future is dropped: a partial message would make the
-    /// peer parse the next one as its continuation.
     pub(crate) fn write(self) -> impl Future<Output = Result<(), TransportSendError>> {
         let Self { mut stream, bytes } = self;
         let (result_sender, result_receiver) = tokio::sync::oneshot::channel();

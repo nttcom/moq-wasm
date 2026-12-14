@@ -33,8 +33,6 @@ impl BiStreamSender {
         self.queue(message_type, bytes).await?.write().await
     }
 
-    /// Frames the message and waits for the stream, writing nothing: a
-    /// caller dropped here leaves the stream untouched.
     pub(crate) async fn queue(
         &self,
         message_type: ControlMessageType,

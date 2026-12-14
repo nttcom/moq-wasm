@@ -51,7 +51,6 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
                 Some(read_error) => Err(StreamReceiveError::Closed(read_error.clone())),
                 None => Err(StreamReceiveError::Decode(error.to_string())),
             },
-            // The stream has ended.
             None => {
                 tracing::debug!("Stream has ended");
                 Ok(None)

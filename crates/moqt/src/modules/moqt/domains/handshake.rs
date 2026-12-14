@@ -19,14 +19,10 @@ pub struct Handshake {
 }
 
 impl Handshake {
-    /// The AUTHORIZATION TOKEN parameters of the CLIENT_SETUP, for the
-    /// application to decide between `accept` and `reject`.
     pub fn authorization_tokens(&self) -> &[AuthorizationToken] {
         self.setup.authorization_tokens()
     }
 
-    /// The traceparent of the client's `moqt.session.connect` span, carried in
-    /// CLIENT_SETUP's TRACE_CONTEXT Setup Option.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.setup.trace_context()
     }

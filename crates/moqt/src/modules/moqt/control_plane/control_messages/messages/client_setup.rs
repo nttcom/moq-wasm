@@ -26,8 +26,6 @@ impl ClientSetup {
             .try_get_varint()
             .context("number_of_supported_versions")?;
 
-        // Each encoded version takes at least one byte, so a count above the
-        // remaining payload cannot be satisfied.
         if number_of_supported_versions > buf.remaining() as u64 {
             anyhow::bail!(
                 "number_of_supported_versions {} > remaining {}",
@@ -92,14 +90,7 @@ mod test {
             let buf = client_setup.encode().unwrap();
 
             let expected_bytes_array = [
-                1,   // Number of Supported Versions (i)
-                192, // Supported Version (i): Length(11 of 2MSB)
-                0, 0, 0, 255, 0, 0, 14,  // Supported Version(i): Value(0xff00000e) in 62bit
-                2,   // Number of Parameters (i)
-                2,   // Parameter Type (i): Type(MaxRequestID)
-                71,  // Parameter Value (..): Length(01 of 2MSB)
-                208, // Parameter Value (..): Value(2000) in 62bit
-                7, 8, 77, 79, 81, 45, 87, 65, 83, 77,
+                1, 192, 0, 0, 0, 255, 0, 0, 14, 2, 2, 71, 208, 7, 8, 77, 79, 81, 45, 87, 65, 83, 77,
             ];
 
             assert_eq!(buf.as_ref(), expected_bytes_array);
@@ -108,14 +99,7 @@ mod test {
         #[test]
         fn decode() {
             let bytes_array = [
-                1,   // Number of Supported Versions (i)
-                192, // Supported Version (i): Length(11 of 2MSB)
-                0, 0, 0, 255, 0, 0, 14,  // Supported Version(i): Value(0xff00000e) in 62bit
-                2,   // Number of Parameters (i)
-                2,   // Parameter Type (i): Type(MaxRequestID)
-                71,  // Parameter Value (..): Length(01 of 2MSB)
-                208, // Parameter Value (..): Value(2000) in 62bit
-                7, 8, 77, 79, 81, 45, 87, 65, 83, 77,
+                1, 192, 0, 0, 0, 255, 0, 0, 14, 2, 2, 71, 208, 7, 8, 77, 79, 81, 45, 87, 65, 83, 77,
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);
@@ -145,12 +129,7 @@ mod test {
         #[test]
         fn decode_version_above_u32_is_rejected() {
             // Arrange: the version's low 32 bits are draft-14
-            let bytes_array = [
-                1,   // Number of Supported Versions (i)
-                192, // Supported Version (i): Length(11 of 2MSB)
-                0, 0, 1, 255, 0, 0, 14, // Supported Version (i): Value(0x1_ff00000e) in 62bit
-                0,  // Number of Parameters (i)
-            ];
+            let bytes_array = [1, 192, 0, 0, 1, 255, 0, 0, 14, 0];
             let mut buf = std::io::Cursor::new(&bytes_array[..]);
 
             // Act
@@ -163,12 +142,7 @@ mod test {
         #[test]
         fn decode_rejects_version_count_larger_than_payload() {
             // Arrange
-            let bytes_array = [
-                224, 0, 0, 0, 0, 0, 0,
-                0, // Number of Supported Versions (i): 2^61 as an 8-byte varint
-                1, // Supported Version (i)
-                0, // Number of Parameters (i)
-            ];
+            let bytes_array = [224, 0, 0, 0, 0, 0, 0, 0, 1, 0];
             let mut buf = std::io::Cursor::new(&bytes_array[..]);
 
             // Act

@@ -91,8 +91,6 @@ impl Subscription {
         }
     }
 
-    /// The Forward State of the SUBSCRIBE or PUBLISH_OK. `last_update` holds
-    /// the Forward State of a later update.
     pub(crate) fn forward(&self) -> bool {
         match self {
             Self::PublisherInitiated(subscription) => subscription.forward,
@@ -107,8 +105,6 @@ impl Subscription {
         }
     }
 
-    /// Resolves to the PUBLISH_DONE that ended the subscription, or to `None`
-    /// once it ended without one (UNSUBSCRIBE, the session's end).
     pub(crate) fn done(&self) -> impl Future<Output = Option<PublishDoneHandler>> + 'static {
         match self {
             Self::PublisherInitiated(subscription) => subscription.end.done(),
@@ -174,7 +170,6 @@ pub struct SubscriberInitiatedSubscription {
     pub subscriber_priority: u8,
     pub forward: bool,
     pub filter_type: FilterType,
-    /// What the SUBSCRIBE_OK said about the track.
     pub track_properties: TrackProperties,
     pub last_update: LastSubscribeUpdate,
     pub end: SubscriptionEnd,
@@ -238,7 +233,6 @@ pub struct PublisherInitiatedSubscription {
     pub delivery_timeout: Option<u64>,
     /// Carried by the PUBLISH_OK (draft-18 §10.2.13).
     pub new_group_request: Option<u64>,
-    /// What the PUBLISH said about the track.
     pub track_properties: TrackProperties,
     pub last_update: LastSubscribeUpdate,
     pub end: SubscriptionEnd,

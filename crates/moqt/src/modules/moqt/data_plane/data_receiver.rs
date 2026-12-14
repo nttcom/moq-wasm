@@ -12,23 +12,17 @@ use crate::modules::moqt::{
     version::Version,
 };
 
-/// What a subscription delivers next.
 #[derive(Debug)]
 pub enum TrackData {
-    /// A subgroup stream; its header and objects are read from the receiver.
     Subgroup(StreamDataReceiver),
     Datagram(Object),
 }
 
-/// The subgroup streams and datagrams of one subscription, in arrival order.
 #[derive(Debug)]
 pub struct DataReceiver {
     pub track_alias: u64,
     receiver: IncomingObjectReceiver,
-    /// The draft of the connection the subscription was accepted on.
     version: Version,
-    /// Whether the first object from a draft-14 connection was a datagram:
-    /// only draft-14 forbids a track to mix the two.
     first_is_datagram: Option<bool>,
     ledger: Arc<ObjectLedger>,
 }

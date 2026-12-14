@@ -64,11 +64,7 @@ mod tests {
             };
             let buf = announce_error.encode().unwrap();
             let expected_bytes_array = [
-                0,  // Request ID(i)
-                1,  // Error Code (i)
-                13, // Reason Phrase (b): length
-                97, 108, 114, 101, 97, 100, 121, 32, 101, 120, 105, 115,
-                116, // Reason Phrase (b): Value("already exist")
+                0, 1, 13, 97, 108, 114, 101, 97, 100, 121, 32, 101, 120, 105, 115, 116,
             ];
             assert_eq!(buf.as_ref(), expected_bytes_array.as_slice());
         }
@@ -76,11 +72,7 @@ mod tests {
         #[test]
         fn depacketize() {
             let bytes_array = [
-                0,  // Request ID(i)
-                1,  // Error Code (i)
-                13, // Reason Phrase (b): length
-                97, 108, 114, 101, 97, 100, 121, 32, 101, 120, 105, 115,
-                116, // Reason Phrase (b): Value("already exist")
+                0, 1, 13, 97, 108, 114, 101, 97, 100, 121, 32, 101, 120, 105, 115, 116,
             ];
             let mut buf = BytesMut::with_capacity(bytes_array.len());
             buf.extend_from_slice(&bytes_array);

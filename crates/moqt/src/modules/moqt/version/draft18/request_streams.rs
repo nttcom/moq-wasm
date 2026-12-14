@@ -1,9 +1,3 @@
-//! The tasks that read draft-18 streams: the peer's control stream, the
-//! request streams the peer opens, and the responses on the request
-//! streams this endpoint opened. Draft-18 messages become the same session
-//! events and responses draft-14 produces; the end of a request stream
-//! becomes the cancellation message draft-14 would have sent.
-
 pub(super) mod incoming;
 pub(super) mod outgoing;
 mod updates;
@@ -67,8 +61,6 @@ fn close_on_violation(scope: &Scope, reason: &str) {
         .close_with_error(TerminationErrorCode::ProtocolViolation, reason);
 }
 
-/// §10.1: every request, REQUEST_UPDATE included, takes a new Request ID of
-/// the peer's parity; `false` after closing the session when it does not.
 fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
     if scope.channel().accept_peer_request_id(request_id) {
         return true;
@@ -83,7 +75,6 @@ fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
     false
 }
 
-/// Why the track of a message carrying `properties` is not processed.
 fn refused_track(properties: &TrackProperties) -> Option<(RequestErrorCode, &'static str)> {
     if messages::has_malformed_immutable_properties(properties.iter()) {
         Some((
@@ -100,9 +91,6 @@ fn refused_track(properties: &TrackProperties) -> Option<(RequestErrorCode, &'st
     }
 }
 
-/// §10.4: a request stream carries at most one GOAWAY, and one sent to a
-/// server carries no New Session URI. `false` after closing the session when
-/// this GOAWAY breaks either rule.
 fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri: &str) -> bool {
     let checked = if received_before {
         Err("received a second GOAWAY on a request stream")
@@ -118,25 +106,17 @@ fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri:
     }
 }
 
-/// A request stream awaits this only where it reads, so it still sends this
-/// side's answers and cancels while it waits.
 async fn room_for_event(connection: &Weak<Connection>) {
     if let Some(scope) = Scope::of(connection) {
         scope.session.room_for_event(&scope.connection).await;
     }
 }
 
-/// The next message on a request stream, read once `room` resolves, or
-/// `None` once this side cancelled the request; the peer's half is then
-/// stopped with STOP_SENDING (§3.3.2).
 async fn receive_unless_cancelled(
     receiver: &mut MessageReceiver,
     reader_stop: &tokio::sync::Notify,
     room: impl Future<Output = ()>,
 ) -> Option<Result<Option<Message>, StreamReceiveError>> {
-    // The cancellation goes first: what the peer's half shows by then, such
-    // as the FIN that answers this side's reset, belongs to the withdrawn
-    // request.
     tokio::select! {
         biased;
         () = reader_stop.notified() => {
@@ -150,9 +130,6 @@ async fn receive_unless_cancelled(
     }
 }
 
-/// Reads the peer's control stream and accepts the request streams the
-/// peer opens, until the connection ends. Every PUBLISH_DONE also goes to
-/// `publish_done_sender`.
 pub(crate) fn run_control_receiver(
     control_stream: MessageReceiver,
     session: Weak<SessionContext>,
@@ -174,8 +151,6 @@ pub(crate) fn run_control_receiver(
     )
 }
 
-/// §3.3: after SETUP the control stream carries only GOAWAY, and it must
-/// stay open for the whole session.
 async fn read_control_stream(mut control_stream: MessageReceiver, connection: Weak<Connection>) {
     loop {
         let received = control_stream.receive().await;

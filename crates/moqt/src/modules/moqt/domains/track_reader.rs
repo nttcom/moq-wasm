@@ -18,19 +18,13 @@ use crate::{
     },
 };
 
-/// Bounds how far a reader task runs ahead of `next_object()`; a full channel
-/// stops reading that QUIC stream so flow control reaches the publisher.
 const OBJECT_CHANNEL_CAPACITY: usize = 64;
 
-/// How long a reader that asked for a new group waits for it before it
-/// fetches the current group instead: a publisher may hold the request back
-/// until its group is long enough, or have no frame to encode.
 const NEW_GROUP_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub struct TrackObject {
     pub group_id: u64,
-    /// The subgroup the object arrived in, or `Datagram`.
     pub forwarding: ForwardingPreference,
     pub object_id: u64,
     pub extension_headers: ExtensionHeaders,
@@ -72,7 +66,6 @@ pub enum TrackEvent {
 }
 
 impl TrackEvent {
-    /// `None` for an object that is neither media nor End of Group.
     fn from_object(object: Object) -> Option<Self> {
         if object.status == ObjectStatus::EndOfGroup && object.payload.is_empty() {
             return Some(Self::EndOfGroup {
@@ -114,9 +107,6 @@ impl TrackReader {
         }
     }
 
-    /// The track's data is read only after the FETCH ends, so the fetched
-    /// objects come first. `joining_fetch` is the Joining FETCH written behind
-    /// the SUBSCRIBE; `None` reads the live objects only.
     pub(crate) fn joining_current_group(
         subscriber: Subscriber,
         subscription: Subscription,
@@ -140,10 +130,6 @@ impl TrackReader {
         }
     }
 
-    /// Fetches the group the subscription's Largest Object is in
-    /// (`Subscriber::fetch_relative_joining`) and yields its objects before the live ones: the track's data
-    /// is read only after the FETCH ends. A subscription without a Largest
-    /// Object has no group to fetch, so its live objects are read at once.
     pub(crate) fn fetching_current_group(
         subscriber: Subscriber,
         subscription: Subscription,
@@ -166,12 +152,6 @@ impl TrackReader {
         }
     }
 
-    /// For a subscription that asked for a new group (draft-18 §10.2.13)
-    /// while `largest_group` was the track's largest: yields the track from
-    /// the first group after it. The rest of `largest_group` cannot be decoded
-    /// without its start, so it is held back, and yielded behind a Joining
-    /// FETCH of that group when no newer group arrives within
-    /// `NEW_GROUP_WAIT`.
     pub(crate) fn awaiting_new_group(
         subscriber: Subscriber,
         subscription: Subscription,
@@ -261,9 +241,6 @@ impl TrackReader {
     }
 }
 
-/// Sends the objects of the answered Joining FETCH `fetch` to `object_sender`. For a track
-/// without content the peer refuses the FETCH with INVALID_RANGE (draft-14
-/// §9.16.2), which leaves the reader with the live objects only.
 async fn send_fetched_group(
     subscriber: &mut Subscriber,
     fetch: Result<FetchHandle, RequestFailure>,
@@ -413,7 +390,6 @@ mod tests {
         objects
     }
 
-    /// Group, subgroup (`None` for a datagram), object and payload.
     fn locations(objects: &[TrackObject]) -> BTreeSet<(u64, Option<u64>, u64, Bytes)> {
         objects
             .iter()

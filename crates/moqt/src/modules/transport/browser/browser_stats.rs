@@ -2,10 +2,8 @@ use std::cell::Cell;
 
 use crate::modules::transport::transport_stats::TransportStats;
 
-/// Counts the bytes a browser WebTransport connection's streams and datagrams
-/// carry, because Chrome has no `WebTransport.getStats()`. A write counts once
-/// the browser accepts it, not once the peer acknowledges it; QUIC and HTTP/3
-/// framing are not counted.
+/// Manual byte counter because Chrome lacks `WebTransport.getStats()`; counts
+/// browser-accepted payload bytes only.
 #[derive(Debug, Default)]
 pub(crate) struct BrowserStats {
     sent_bytes: Cell<u64>,

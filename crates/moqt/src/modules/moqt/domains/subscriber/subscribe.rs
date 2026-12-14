@@ -1,5 +1,3 @@
-//! SUBSCRIBE, Joining FETCH subscriptions, and UNSUBSCRIBE.
-
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -54,12 +52,6 @@ impl Subscriber {
         )
     }
 
-    /// With `joining`, a Relative Joining FETCH of the current group is written
-    /// right behind the SUBSCRIBE on the same connection, before SUBSCRIBE_OK, so
-    /// both are answered within one round trip. The peer handles requests in
-    /// order, so the FETCH finds the subscription it joins (draft-14 §9.16.2).
-    /// The `SentFetch` is `None` without `joining` or when the FETCH could not be
-    /// written. Dropping it unanswered withdraws the FETCH.
     async fn subscribe_joining(
         &mut self,
         track_namespace: String,
@@ -113,14 +105,11 @@ impl Subscriber {
         {
             Ok(logical_alias) => logical_alias,
             Err(code) => {
-                // The track alias is already bound to another active subscription.
-                // draft-14 §9.8: the subscriber MUST close with DUPLICATE_TRACK_ALIAS.
                 tracing::error!(
                     track_alias = message.track_alias,
                     "SUBSCRIBE_OK reused an in-use track alias; closing session"
                 );
                 connection.close_with_error(code, "SUBSCRIBE_OK reused an in-use track alias");
-                // The close ends the subscription; no UNSUBSCRIBE is needed.
                 response.accept();
                 return Err(RequestFailure::ProtocolViolation(
                     "SUBSCRIBE_OK reused an in-use track alias",
@@ -139,8 +128,6 @@ impl Subscriber {
                     CarriedSubscription {
                         track_namespace: track_namespace.clone(),
                         track_name: track_name.clone(),
-                        // A SUBSCRIBE sent again after GOAWAY resumes where
-                        // this one got to; it needs no new group.
                         option: SubscribeOption {
                             new_group_request: None,
                             ..option.clone()
@@ -304,11 +291,6 @@ impl Subscriber {
     }
 }
 
-/// The group a subscriber joining the track asks the publisher to end: the
-/// largest one, when the track has dynamic groups (draft-18 §12.6) and that
-/// group already holds more than `new_group_after` objects. `None` when
-/// fetching the group's start is the better way in (§5.1.3.1), or the track
-/// has no object.
 fn new_group_request(
     track_properties: &TrackProperties,
     content_exists: ContentExists,
@@ -324,8 +306,6 @@ fn new_group_request(
     }
 }
 
-/// The SUBSCRIBE_OK, with `connection`'s wire ids, and its
-/// `ReceivedResponse`: dropping that before `accept` sends UNSUBSCRIBE.
 pub(crate) async fn send_subscribe(
     connection: &Arc<Connection>,
     track_namespace: &str,
@@ -336,7 +316,6 @@ pub(crate) async fn send_subscribe(
     subscribe_ok(sent, track_namespace, track_name).await
 }
 
-/// A SUBSCRIBE written to the peer; `subscribe_ok` reads its answer.
 struct SentSubscribe {
     request_id: RequestId,
     pending: PendingResponse,

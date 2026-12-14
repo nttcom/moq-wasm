@@ -307,7 +307,6 @@ mod tests {
         let mut buf = BytesMut::from(&framed[..framed.len() - 1]);
         let result = decoder.decode(&mut buf).expect("decode should not fail");
         assert!(result.is_none());
-        // partial frame must stay in the buffer until the rest arrives
         assert_eq!(buf.len(), framed.len() - 1);
 
         buf.put_slice(&framed[framed.len() - 1..]);
@@ -361,7 +360,6 @@ mod tests {
     #[test]
     fn decode_rejects_unknown_message_type() {
         let mut decoder = ControlMessageDecoder;
-        // 0x3f is not a defined control message type
         let mut buf = BytesMut::new();
         buf.put_u8(0x3f);
         buf.put_u16(0);
@@ -373,7 +371,6 @@ mod tests {
     #[test]
     fn decode_malformed_payload_yields_fatal_error() {
         let mut decoder = ControlMessageDecoder;
-        // Subscribe frame whose payload is truncated garbage
         let payload = BytesMut::from(&[0x07_u8][..]);
         let mut buf = frame(ControlMessageType::Subscribe, payload);
 
@@ -470,7 +467,6 @@ mod tests {
         }
         .encode()
         .unwrap();
-        // Request ID, field count, 2-byte field length and the field
         let name_offset = 1 + 1 + 2 + 4000;
         let mut over_limit = BytesMut::from(&at_limit[..name_offset]);
         over_limit.put_varint(97).unwrap();

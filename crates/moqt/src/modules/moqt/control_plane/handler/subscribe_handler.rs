@@ -45,20 +45,14 @@ pub struct SubscribeHandler {
     /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2,
     /// draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
     pub delivery_timeout: Option<u64>,
-    /// The SUBSCRIBE's RENDEZVOUS_TIMEOUT in milliseconds (draft-18 §10.2.6).
     pub(crate) rendezvous_timeout: Option<u64>,
     /// Sent in the SUBSCRIBE_OK.
     pub track_properties: TrackProperties,
     trace_context: Option<TraceContext>,
     guard: ResponseGuard,
-    /// Set on a session that follows GOAWAY.
     served: Option<Arc<ServedSubscribe>>,
 }
 
-/// Counts a SUBSCRIBE as served on the connection it arrived on from its
-/// receipt, ordered before its UNSUBSCRIBE, until the application refuses
-/// it or drops it unanswered; a migration does not close that connection
-/// while it is served.
 #[derive(Debug)]
 struct ServedSubscribe {
     session_context: Arc<SessionContext>,
@@ -83,7 +77,6 @@ impl Drop for ServedSubscribe {
 }
 
 impl SubscribeHandler {
-    /// The TRACE_CONTEXT the request carried, if the peer sent a valid one.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
     }
@@ -251,9 +244,6 @@ impl SubscribeHandler {
     }
 }
 
-/// The order a subscription is delivered in, which a draft-14 SUBSCRIBE_OK
-/// or TRACK_STATUS_OK states (§9.8, §9.21): the one the subscriber asked for,
-/// else the track's DEFAULT PUBLISHER GROUP ORDER, else Ascending.
 pub(crate) fn delivered_group_order(
     requested: GroupOrder,
     track_properties: &TrackProperties,
@@ -548,8 +538,6 @@ mod tests {
         }
     }
 
-    /// The client of a session following GOAWAY received the server's
-    /// SUBSCRIBE; returns (client, server, the client's handler).
     async fn subscribe_received_following_go_away(
         name: &str,
     ) -> (Session, Session, SubscribeHandler) {

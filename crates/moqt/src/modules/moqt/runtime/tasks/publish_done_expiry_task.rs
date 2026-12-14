@@ -22,11 +22,6 @@ use crate::modules::{
 /// Count is 0, the subscription ends this period after PUBLISH_DONE.
 pub(crate) const PUBLISH_DONE_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
-/// Ends a subscription once the streams its PUBLISH_DONE counts have
-/// arrived, or `PUBLISH_DONE_GRACE_PERIOD` after it, without sending
-/// UNSUBSCRIBE. Its `TrackReader` then returns `Ok(None)` once
-/// the streams it already accepted are drained. A PUBLISH_DONE for a
-/// subscription already waiting is ignored.
 pub(crate) struct PublishDoneExpiryTask;
 
 impl PublishDoneExpiryTask {
@@ -40,7 +35,6 @@ impl PublishDoneExpiryTask {
             "Publish Done Expiry",
             async move {
                 let mut expiries = FuturesUnordered::new();
-                // Requests whose countdown is in `expiries`.
                 let mut waiting = HashSet::new();
                 loop {
                     tokio::select! {
@@ -84,18 +78,11 @@ impl PublishDoneExpiryTask {
     }
 }
 
-/// What ends a PUBLISH_DONE's wait before `PUBLISH_DONE_GRACE_PERIOD` does.
 enum Countdown {
-    /// Ends once `arrived` reaches the Stream Count `needed`, or once the
-    /// subscription's sink is gone.
     Counting {
         arrived: watch::Receiver<u64>,
         needed: u64,
     },
-    /// Grace only: a Stream Count of 0 (sent by a datagram track, whose
-    /// datagrams can still follow PUBLISH_DONE), no sink receiver installed
-    /// for the request (not registered yet, or already cancelled), or no
-    /// connection.
     GraceOnly,
 }
 
@@ -117,14 +104,12 @@ impl Countdown {
         }
     }
 
-    /// Never resolves for a grace-only countdown.
     async fn counted(self) {
         match self {
             Self::Counting {
                 mut arrived,
                 needed,
             } => {
-                // Fails once the sink is gone, which ends the wait too.
                 let _ = arrived.wait_for(|count| *count >= needed).await;
             }
             Self::GraceOnly => std::future::pending().await,
@@ -159,8 +144,6 @@ mod tests {
         subscribe::SubscribeOption,
     };
 
-    /// A subscription the server made to the client's `ns/track`, with
-    /// `receiver` the server's object receiver, or its unclaimed subscription.
     struct ServedSubscription<R = IncomingObjectReceiver> {
         client: Session,
         server: Session,
@@ -210,7 +193,6 @@ mod tests {
         }
     }
 
-    /// Returns once the server has received the PUBLISH_DONE.
     async fn end_with_publish_done<R>(subscription: &ServedSubscription<R>, stream_count: u64) {
         subscription
             .client
@@ -280,8 +262,6 @@ mod tests {
                 .publish_done(&served, PublishDoneCode::TrackEnded, 1, String::new())
                 .await
                 .unwrap();
-            // Lets the server read PUBLISH_DONE before its caller registers
-            // the receiver.
             let _ = tokio::time::timeout(Duration::from_millis(500), server.receive_event()).await;
 
             // Act

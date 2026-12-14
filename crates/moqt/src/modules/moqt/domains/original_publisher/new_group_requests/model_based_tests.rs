@@ -1,14 +1,3 @@
-//! Replays the traces of `new_group_requests_current`
-//! (docs/architecture/moqt/models/new_group_requests.qnt) on
-//! `NewGroupRequests` and the `ObjectNumbering` that places its objects, and
-//! checks after every step that the code is in the state the model is in.
-//! `docs/architecture/moqt/models/mbt.sh` generates the traces and runs this.
-//!
-//! The model counts time in units of half `MIN_GROUP_DURATION` and objects
-//! up to 2 (`MIN_OBJECTS`), which stands for `MIN_GROUP_OBJECTS` or more.
-//! The delay task runs only while the driver awaits it, at the step the
-//! model has it notify; the tokio clock (paused) moves only then.
-
 use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
@@ -63,7 +52,6 @@ struct Driver {
     numbering: ObjectNumbering,
     requests: Option<NewGroupRequests>,
     requested: Arc<Notify>,
-    /// When the delay task of the outstanding request is to notify.
     fires_at: Option<Instant>,
 }
 
@@ -141,13 +129,10 @@ impl Driver {
         }
     }
 
-    /// Lets the delay task run until it notifies and checks it does so at
-    /// the time the model has it notify.
     async fn await_delay_task(&mut self, before: &ModelState) {
         let ModelRequests::Enabled { outstanding, .. } = before.requests else {
             panic!("the model's delay task runs only with requests enabled");
         };
-        // A permit already stored would answer the wait below in its place.
         is_notified(&self.requested);
         let started = Instant::now();
         let notified =
@@ -164,7 +149,6 @@ impl Driver {
             ),
             other => panic!("the model's delay task runs while {other:?}"),
         }
-        // The wait took the permit the model now holds.
         self.requested.notify_one();
     }
 
@@ -176,16 +160,12 @@ impl Driver {
         permit
     }
 
-    /// In model terms (`model_objects`); `began` is not compared because the
-    /// numbering does not know when the group began.
     fn track_objects(&self) -> Option<u64> {
         self.numbering
             .largest()
             .map(|largest| model_objects(largest.object_id + 1))
     }
 
-    /// The requests in the model's terms, every delayed request as
-    /// `Delayed(0)`.
     fn observed(&self) -> ModelRequests {
         let Some(requests) = &self.requests else {
             return ModelRequests::Disabled;
@@ -291,7 +271,6 @@ async fn replay(trace: &Trace) {
     let mut driver = Driver::new();
     driver.check(&states[0]);
     for (index, pair) in states.windows(2).enumerate() {
-        // Identifies the trace file and step of a failing assertion.
         eprintln!(
             "{} step {}: {}",
             trace.path.display(),

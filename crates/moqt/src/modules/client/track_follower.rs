@@ -189,8 +189,6 @@ impl Follow {
         }
     }
 
-    /// `None` is not fatal: the publisher may have left before answering, and
-    /// the next announcement subscribes again.
     async fn subscribe(&self) -> Option<Subscription> {
         let namespace = join_namespace(&self.namespace);
         let option = SubscribeOption {
@@ -250,7 +248,6 @@ async fn next_object(followed: Option<&Subscription>) -> Option<ReceivedObject> 
     }
 }
 
-/// Resolves on the followed subscription's PUBLISH_DONE.
 async fn left(followed: Option<&Subscription>) {
     match followed {
         Some(subscription) => {
@@ -260,17 +257,9 @@ async fn left(followed: Option<&Subscription>) {
     }
 }
 
-/// The follow task's state between steps (`Follower` in
-/// `docs/architecture/moqt/models/track_follower.qnt`); a SUBSCRIBE or
-/// PUBLISH_OK in flight is awaited from `Idle`.
-///
-/// A publisher that announces while another is followed takes over at the
-/// followed one's PUBLISH_DONE: a relay may still hold a publisher that has
-/// gone, and that PUBLISH_DONE then arrives after the new PUBLISH_NAMESPACE.
 enum Follower<S = Subscription> {
     Idle,
     Following(S),
-    /// The namespace was announced while `S` was followed.
     FollowingWithHandover(S),
 }
 
@@ -282,10 +271,6 @@ impl<S> Follower<S> {
         }
     }
 
-    /// Takes a PUBLISH_NAMESPACE (`active`) or PUBLISH_NAMESPACE_DONE of the
-    /// followed namespace; returns whether to subscribe now. A
-    /// PUBLISH_NAMESPACE_DONE drops a pending handover: the peer reports the
-    /// namespace as a whole, so no publisher is left to take over.
     fn announced(&mut self, active: bool) -> bool {
         match std::mem::replace(self, Self::Idle) {
             Self::Idle => active,
@@ -300,9 +285,6 @@ impl<S> Follower<S> {
         }
     }
 
-    /// Takes the followed subscription's end; returns whether to subscribe
-    /// now, for a publisher that announced while the one that left was
-    /// followed.
     fn left(&mut self) -> bool {
         matches!(
             std::mem::replace(self, Self::Idle),
@@ -310,8 +292,6 @@ impl<S> Follower<S> {
         )
     }
 
-    /// Follows the answer to a SUBSCRIBE or PUBLISH_OK sent from `Idle`, if
-    /// any.
     fn follow(&mut self, followed: Option<S>) {
         *self = followed.map_or(Self::Idle, Self::Following);
     }
@@ -701,7 +681,6 @@ mod tests {
 
         use super::super::Follower;
 
-        /// `Follower` of `track_follower_current` in track_follower.qnt.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         enum Model {
             Idle,
@@ -712,15 +691,9 @@ mod tests {
 
         #[derive(Debug, Clone)]
         enum Event {
-            /// `takeAnnouncement` of a PUBLISH_NAMESPACE (`true`) or
-            /// PUBLISH_NAMESPACE_DONE of the followed namespace.
             Announced(bool),
-            /// `subscribeAnswered`: SUBSCRIBE_OK (`true`) or an error.
             SubscribeAnswered(bool),
-            /// `takePublish`, accepted (`true`) or failed; refused while
-            /// following.
             Published(bool),
-            /// `followedLeft`.
             Left,
         }
 
@@ -733,7 +706,6 @@ mod tests {
             ]
         }
 
-        /// The model's next state, or `None` where the action is disabled.
         fn model_step(model: Model, event: &Event) -> Option<Model> {
             match (model, event) {
                 (Model::Subscribing, Event::SubscribeAnswered(true)) => Some(Model::Following),
@@ -751,7 +723,6 @@ mod tests {
             }
         }
 
-        /// `subscribing`: the follow task awaits a SUBSCRIBE answer.
         fn abstraction(follower: &Follower<()>, subscribing: bool) -> Model {
             match follower {
                 Follower::Idle if subscribing => Model::Subscribing,

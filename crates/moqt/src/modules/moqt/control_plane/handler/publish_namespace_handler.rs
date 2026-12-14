@@ -27,7 +27,6 @@ pub struct PublishNamespaceHandler {
 }
 
 impl PublishNamespaceHandler {
-    /// The TRACE_CONTEXT the request carried, if the peer sent a valid one.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
     }

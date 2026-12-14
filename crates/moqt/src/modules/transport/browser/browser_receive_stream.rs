@@ -88,7 +88,6 @@ impl TransportReceiveStream for BrowserReceiveStream {
         }
     }
 
-    /// Cancelling the readable with a `WebTransportError` sends its code.
     fn stop(&mut self, error_code: u64) {
         let reason = match web_transport_error(error_code) {
             Ok(reason) => reason,

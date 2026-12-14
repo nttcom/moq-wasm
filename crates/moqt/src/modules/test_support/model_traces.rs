@@ -1,22 +1,14 @@
-//! Reads the traces of a Quint model that `docs/architecture/moqt/models/mbt.sh`
-//! generates with `quint run --mbt` (Informal Trace Format) for a
-//! model-based test.
-
 use std::{fs, path::PathBuf};
 
 use serde_json::Value;
 
-/// Names the directory holding the `*.itf.json` traces.
 const TRACES_ENV: &str = "MODEL_TRACES";
 
 pub(crate) struct Trace {
     pub(crate) path: PathBuf,
-    /// The first state is the model's `init`.
     pub(crate) states: Vec<Value>,
 }
 
-/// Every trace in the directory `MODEL_TRACES` names; panics when it is unset
-/// or holds none.
 pub(crate) fn traces() -> Vec<Trace> {
     let dir = std::env::var(TRACES_ENV).unwrap_or_else(|_| panic!("set {TRACES_ENV}"));
     let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
@@ -36,18 +28,15 @@ pub(crate) fn traces() -> Vec<Trace> {
         .collect()
 }
 
-/// The action that led to `state`.
 pub(crate) fn action(state: &Value) -> &str {
     state["mbt::actionTaken"].as_str().unwrap()
 }
 
-/// The value the action picked for its `nondet` binding `name`, if it ran one.
 pub(crate) fn nondet<'a>(state: &'a Value, name: &str) -> Option<&'a Value> {
     let pick = &state["mbt::nondetPicks"][name];
     (tag(pick) == "Some").then(|| &pick["value"])
 }
 
-/// The model variable `name`, prefixed in the trace with its module path.
 pub(crate) fn var<'a>(state: &'a Value, name: &str) -> &'a Value {
     let suffix = format!("::{name}");
     state
@@ -71,7 +60,6 @@ pub(crate) fn boolean(value: &Value) -> bool {
     value.as_bool().unwrap()
 }
 
-/// The variant of a sum type value; its payload is `value["value"]`.
 pub(crate) fn tag(value: &Value) -> &str {
     value["tag"].as_str().unwrap()
 }
@@ -84,7 +72,6 @@ pub(crate) fn set(value: &Value) -> &[Value] {
     value["#set"].as_array().unwrap()
 }
 
-/// The entries of a map, as key-value pairs.
 pub(crate) fn map(value: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     value["#map"].as_array().unwrap().iter().map(|entry| {
         let entry = entry.as_array().unwrap();

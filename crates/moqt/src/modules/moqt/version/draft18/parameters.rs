@@ -1,6 +1,3 @@
-//! Message Parameters (§10.2), the Token structure of the AUTHORIZATION
-//! TOKEN parameter (§10.2.2) and the Subscription Filter (§5.1.2).
-
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use super::codec::{
@@ -47,8 +44,6 @@ pub(crate) enum Parameter {
     GroupOrder(GroupOrder),
     NewGroupRequest(u64),
     TrackNamespacePrefix(Vec<String>),
-    /// `None` when the value is not a traceparent: it is length-prefixed
-    /// bytes, so the parameter is still well formed.
     TraceContext(Option<TraceContext>),
 }
 
@@ -147,9 +142,6 @@ fn get_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, DecodeError
     })
 }
 
-/// Reads `Number of Parameters` and the parameters. An unknown, repeated
-/// (other than AUTHORIZATION TOKEN) or descending type, or one `allowed`
-/// does not list for the message (§10.2.1), is a protocol violation.
 pub(crate) fn get_parameters(
     buf: &mut impl Buf,
     allowed: &[u64],
@@ -179,7 +171,6 @@ pub(crate) fn get_parameters(
     Ok(parameters)
 }
 
-/// Writes `Number of Parameters` and the parameters in ascending type order.
 pub(crate) fn put_parameters(buf: &mut BytesMut, parameters: &[Parameter]) -> anyhow::Result<()> {
     let mut sorted: Vec<&Parameter> = parameters.iter().collect();
     sorted.sort_by_key(|parameter| parameter.kind());
@@ -198,8 +189,6 @@ const REGISTER: u64 = 0x1;
 const USE_ALIAS: u64 = 0x2;
 const USE_VALUE: u64 = 0x3;
 
-/// A Token that cannot be decoded closes the session with
-/// KEY_VALUE_FORMATTING_ERROR (§10.2.2).
 pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, DecodeError> {
     let formatting = |error: DecodeError| match error {
         DecodeError::NeedMoreData => DecodeError::Violation {
@@ -235,7 +224,6 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
     })
 }
 
-/// The model's DELETE has no alias, so it cannot be sent.
 pub(crate) fn encode_token(token: &AuthorizationToken) -> anyhow::Result<BytesMut> {
     let mut buf = BytesMut::new();
     match token {
@@ -271,8 +259,6 @@ const LARGEST_OBJECT_FILTER: u64 = 0x2;
 const ABSOLUTE_START: u64 = 0x3;
 const ABSOLUTE_RANGE: u64 = 0x4;
 
-/// The model keeps AbsoluteRange's end as a Group ID; draft-18 sends it as
-/// End Group Delta from the start group.
 fn decode_filter(buf: &mut impl Buf) -> Result<FilterType, DecodeError> {
     Ok(match get_vi64(buf)? {
         NEXT_GROUP_START => FilterType::NextGroupStart,

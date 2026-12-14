@@ -15,8 +15,6 @@ type Stopped = Pin<Box<dyn Future<Output = Option<u64>> + Send + Sync>>;
 
 pub struct QUICSendStream {
     send_stream: quinn::SendStream,
-    /// The wait `poll_stopped` started, kept until it resolves so that it
-    /// stays registered.
     stopped: Option<Stopped>,
     /// Set once `close` or `reset` ran, so `Drop` does not reset a stream
     /// already finished: quinn still accepts a reset until the FIN is
@@ -83,7 +81,6 @@ impl TransportSendStream for QUICSendStream {
         });
         let polled = stopped.as_mut().poll(cx);
         if polled.is_ready() {
-            // A finished future cannot be polled again; the next poll asks anew.
             self.stopped = None;
         }
         polled

@@ -1,6 +1,3 @@
-//! The peer's SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS: which namespaces
-//! went to each as NAMESPACE, and which wait for its REQUEST_OK.
-
 use std::collections::HashSet;
 
 use super::{
@@ -25,8 +22,6 @@ impl ControlChannel {
             .retain(|_, request_id| *request_id != subscription_request_id);
     }
 
-    /// The peer's SUBSCRIBE_NAMESPACE `namespace` falls under, with the
-    /// length of its prefix.
     pub(super) fn namespace_subscription(
         &self,
         namespace: &[String],
@@ -40,8 +35,6 @@ impl ControlChannel {
             })
     }
 
-    /// The namespaces held for the peer's unanswered SUBSCRIBE_NAMESPACE
-    /// `namespace` falls under.
     pub(super) fn held_namespaces<'a>(
         requests: &'a mut Requests,
         namespace: &[String],
@@ -54,8 +47,6 @@ impl ControlChannel {
             .as_mut()
     }
 
-    /// REQUEST_OK for the peer's SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS
-    /// `request_id`, then a NAMESPACE for each namespace held for it.
     pub(super) async fn accept_namespace_subscription(
         &self,
         request_id: RequestId,
@@ -84,14 +75,6 @@ impl ControlChannel {
         Ok(())
     }
 
-    /// draft-14 announces a namespace to a namespace subscriber with
-    /// PUBLISH_NAMESPACE; draft-18 sends NAMESPACE on the subscription's
-    /// stream instead (§6.1), once: a namespace the subscription already
-    /// heard of is not sent again. The announcement is accepted at once, as
-    /// no response follows. While the SUBSCRIBE_NAMESPACE is unanswered, the
-    /// NAMESPACE is held and sent after its REQUEST_OK (§10.18). `None` when
-    /// the peer has no SUBSCRIBE_NAMESPACE for it, so it goes as
-    /// PUBLISH_NAMESPACE.
     pub(super) async fn advertise_namespace(
         &self,
         request_id: RequestId,
@@ -120,11 +103,6 @@ impl ControlChannel {
         Ok(Some(accepted))
     }
 
-    /// §10.9.2: the peer's SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS
-    /// `request_id`, of `kind`, moves to `prefix` and is answered with
-    /// REQUEST_OK on `sender`. A namespace announced under the old prefix that
-    /// the new one leaves out is forgotten, as no NAMESPACE_DONE could name it.
-    /// Returns the subscription's new kind.
     pub(super) async fn move_namespace_subscription(
         &self,
         request_id: RequestId,

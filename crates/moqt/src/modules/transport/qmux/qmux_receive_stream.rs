@@ -17,8 +17,6 @@ use crate::modules::transport::{
     read_error::ReadError, transport_receive_stream::TransportReceiveStream,
 };
 
-/// The receiving state of one stream, shared by the receive task, which
-/// appends what the peer sends, and the handle, which reads it.
 pub(crate) struct ReceiveShared {
     state: Mutex<ReceiveState>,
     waker: AtomicWaker,
@@ -26,30 +24,20 @@ pub(crate) struct ReceiveShared {
 
 struct ReceiveState {
     chunks: VecDeque<Bytes>,
-    /// Bytes the peer has sent so far: the next STREAM frame's offset.
     received: u64,
-    /// Bytes the application has read, or discarded after it dropped the handle.
     consumed: u64,
-    /// The MAX_STREAM_DATA value the peer currently knows.
     advertised: u64,
     window: u64,
     final_size: Option<u64>,
     reset_code: Option<u64>,
     connection_lost: bool,
-    /// The handle was dropped: data is discarded, credit is still returned.
     abandoned: bool,
 }
 
-/// What a STREAM frame or RESET_STREAM did to the stream.
 pub(crate) struct Received {
-    /// Bytes the peer newly sent, against the connection window.
     pub(crate) counted: u64,
-    /// Bytes nobody will read, whose connection credit goes back at once.
     pub(crate) discarded: u64,
-    /// The stream reached its final size: FIN received or the peer reset it.
     pub(crate) ended: bool,
-    /// The stream ended after the application dropped its handle, so its
-    /// MAX_STREAMS slot is freed now rather than in `Drop`.
     pub(crate) freed: bool,
 }
 
@@ -129,8 +117,6 @@ impl ReceiveShared {
         })
     }
 
-    /// RESET_STREAM: `counted` is what the final size adds to the bytes the
-    /// peer sent, `discarded` everything the application had not read.
     pub(crate) fn reset(
         &self,
         error_code: u64,
@@ -177,7 +163,6 @@ pub(crate) struct QmuxReceiveStream {
     stream_id: u64,
     session: Arc<SessionState>,
     shared: Arc<ReceiveShared>,
-    /// Set once STOP_SENDING was sent, so `Drop` does not send it again.
     stop_sent: bool,
 }
 
@@ -269,7 +254,6 @@ impl TransportReceiveStream for QmuxReceiveStream {
     }
 }
 
-/// A new MAX_STREAM_DATA once half the window has been read.
 fn replenish(state: &mut ReceiveState) -> Option<u64> {
     if state.final_size.is_some() || state.advertised - state.consumed > state.window / 2 {
         return None;
@@ -278,11 +262,6 @@ fn replenish(state: &mut ReceiveState) -> Option<u64> {
     Some(state.advertised)
 }
 
-/// As in quinn, dropping the handle before the end of the stream asks the
-/// peer to stop (STOP_SENDING 0); whatever still arrives is discarded. A
-/// peer-opened stream's MAX_STREAMS slot goes back once both the handle is
-/// gone and the peer's data ended, here or in the receive task, so a peer
-/// that ignores STOP_SENDING cannot open streams beyond the limit.
 impl Drop for QmuxReceiveStream {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().expect("receive stream lock");

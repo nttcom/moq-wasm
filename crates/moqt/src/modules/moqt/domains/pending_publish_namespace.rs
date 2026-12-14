@@ -15,21 +15,13 @@ pub struct PendingPublishNamespace {
     pub(super) record: NamespaceRecord,
 }
 
-/// What a `PendingPublishNamespace` holds of its namespace's records.
 pub(super) enum NamespaceRecord {
-    /// Nothing to forget: a migration's own PUBLISH_NAMESPACE (the migration
-    /// holds the write lock that `forget` would wait for), or the
-    /// application's before `announce` records it.
     Unrecorded,
-    /// The application's PUBLISH_NAMESPACE, unanswered: the records stay until
-    /// the answer refuses it, or until the handle is dropped unanswered.
     Recorded(PublishedNamespaceRecord),
-    /// `accepted` took the answer and settled the records.
     Answered,
 }
 
 impl PendingPublishNamespace {
-    /// `Unrecorded` → `Recorded`, once `announce` inserted the records.
     pub(super) fn recorded(&mut self, record: PublishedNamespaceRecord) {
         self.record = NamespaceRecord::Recorded(record);
     }
@@ -44,8 +36,6 @@ impl PendingPublishNamespace {
                     | RequestFailure::Timeout
                     | RequestFailure::ProtocolViolation(_),
                 ) => record.forget().await,
-                // A lost connection (`SessionClosed`, `Send`) leaves the
-                // record: a migration sends it again.
                 _ => record.keep(),
             }
         }

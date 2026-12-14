@@ -8,8 +8,7 @@ use thiserror::Error;
 use super::transport_parameters::TransportParameters;
 use crate::modules::extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt};
 
-/// The QUIC transport error codes (RFC 9000 §20.1) a QMux endpoint closes
-/// the connection with.
+/// RFC 9000 §20.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransportErrorCode {
     FlowControlError = 0x03,
@@ -21,7 +20,6 @@ pub(crate) enum TransportErrorCode {
     ProtocolViolation = 0x0a,
 }
 
-/// A violation that closes the connection with CONNECTION_CLOSE 0x1c.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{code:?}: {reason}")]
 pub(crate) struct ProtocolError {
@@ -67,14 +65,15 @@ const PROHIBITED: &[u64] = &[0x01, 0x02, 0x03, 0x06, 0x07, 0x18, 0x19, 0x1a, 0x1
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnectionClose {
-    /// 0x1c: a transport error, `error_code` being a `TransportErrorCode`.
     Transport {
         error_code: u64,
         frame_type: u64,
         reason: String,
     },
-    /// 0x1d: the application closed, `error_code` being its own code.
-    Application { error_code: u64, reason: String },
+    Application {
+        error_code: u64,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +129,6 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
-    /// PADDING (type 0) is skipped.
     pub(crate) fn decode_record(mut record: Bytes) -> Result<Vec<Frame>, ProtocolError> {
         let mut frames = Vec::new();
         while record.has_remaining() {
@@ -371,12 +369,10 @@ impl Frame {
     }
 }
 
-/// The bytes a STREAM frame adds to `data_len` bytes of payload.
 pub(crate) fn stream_frame_overhead(stream_id: u64, offset: u64, data_len: usize) -> usize {
     1 + varint_len(stream_id) + varint_len(offset) + varint_len(data_len as u64)
 }
 
-/// The bytes a DATAGRAM frame adds to `data_len` bytes of payload.
 pub(crate) fn datagram_frame_overhead(data_len: usize) -> usize {
     1 + varint_len(data_len as u64)
 }
@@ -403,7 +399,6 @@ fn get_varint(buf: &mut Bytes) -> Result<u64, ProtocolError> {
         .map_err(|_| truncated("a variable-length integer"))
 }
 
-/// A length-prefixed byte field.
 fn get_bytes(buf: &mut Bytes) -> Result<Bytes, ProtocolError> {
     let length = get_varint(buf)? as usize;
     if buf.remaining() < length {

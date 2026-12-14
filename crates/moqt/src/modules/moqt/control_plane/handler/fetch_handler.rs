@@ -28,15 +28,12 @@ use crate::{
     object::GroupOrder,
 };
 
-/// The state of the subscription a Joining FETCH names, as the publisher
-/// holds it when it evaluates the FETCH.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JoinedSubscription {
     pub filter_type: FilterType,
     pub forward: bool,
 }
 
-/// Why the session's draft does not let a Joining FETCH join its subscription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum JoiningFetchRefusal {
@@ -61,7 +58,6 @@ pub struct FetchHandler {
 }
 
 impl FetchHandler {
-    /// The TRACE_CONTEXT the request carried, if the peer sent a valid one.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.fetch.trace_context.as_ref()
     }
@@ -180,9 +176,6 @@ impl FetchHandler {
         Some((self.logical_request_id(joining_request_id), joining_start))
     }
 
-    /// Closes the session with PROTOCOL_VIOLATION instead of answering. Call it
-    /// for a Joining Fetch of a subscription without the Largest Object filter
-    /// (draft-14 §9.16.2).
     pub(crate) fn close_for_protocol_violation(&self, reason: &str) {
         self.guard.mark_responded();
         self.guard

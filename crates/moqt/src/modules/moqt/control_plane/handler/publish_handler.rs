@@ -35,7 +35,6 @@ pub struct PublishHandler {
     pub group_order: GroupOrder,
     pub content_exists: ContentExists,
     pub forward: bool,
-    /// What the PUBLISH said about the track.
     pub track_properties: TrackProperties,
     pub delivery_timeout: Option<u64>,
     /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent on draft-14 or for a
@@ -46,7 +45,6 @@ pub struct PublishHandler {
 }
 
 impl PublishHandler {
-    /// The TRACE_CONTEXT the request carried, if the peer sent a valid one.
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
     }
@@ -78,8 +76,6 @@ impl PublishHandler {
             track_namespace_tuple: publish_message.track_namespace_tuple,
             track_name: publish_message.track_name,
             track_alias,
-            // §12.5: the publisher's order is Ascending unless it says
-            // otherwise.
             group_order: publish_message
                 .track_properties
                 .group_order()
@@ -154,8 +150,6 @@ impl PublishHandler {
             )
             .await
         {
-            // The track alias is already bound to another active subscription.
-            // draft-14 §9.8: close the session with DUPLICATE_TRACK_ALIAS.
             tracing::error!(
                 track_alias = self.track_alias,
                 "PUBLISH reused an in-use track alias; closing session"
