@@ -1,0 +1,6 @@
+apiVersion: v2
+name: moq-wasm
+description: MoQT relays with the VTS, and optionally recording, bots, ingest and observability
+type: application
+version: 0.1.0
+kubeVersion: ">=1.28.0-0"

@@ -1,0 +1,46 @@
+{{- if .Values.ingress.enabled }}
+{{- $backends := list }}
+{{- if and .Values.ingress.hosts.botDispatcher (include "moq-wasm.botDispatcher.enabled" .) }}
+{{- $backends = append $backends (dict "host" .Values.ingress.hosts.botDispatcher "service" "bot-dispatcher" "port" 8098) }}
+{{- end }}
+{{- if and .Values.ingress.hosts.recorder .Values.recorder.enabled }}
+{{- $backends = append $backends (dict "host" .Values.ingress.hosts.recorder "service" "recorder" "port" 8096) }}
+{{- end }}
+{{- if and .Values.ingress.hosts.temporaryApps .Values.temporaryApps.enabled }}
+{{- $backends = append $backends (dict "host" .Values.ingress.hosts.temporaryApps "service" "temporary-apps" "port" 8083) }}
+{{- end }}
+{{- if and .Values.ingress.hosts.observability .Values.observability.enabled }}
+{{- $backends = append $backends (dict "host" .Values.ingress.hosts.observability "service" "observability" "port" 8095) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range $backends }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Release.Name }}-{{ .service }}
+                port:
+                  number: {{ .port }}
+    {{- end }}
+{{- end }}

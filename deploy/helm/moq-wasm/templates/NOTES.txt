@@ -1,0 +1,16 @@
+The relays answer on the external IPs of their LoadBalancers:
+
+  kubectl get service --namespace {{ .Release.Namespace }} --selector app.kubernetes.io/instance={{ .Release.Name }}
+
+{{- if not .Values.relay.tls.secretName }}
+
+The relays serve a self-signed certificate: clients must skip certificate
+verification, and browsers cannot connect. Set relay.tls.secretName to the
+Secret of a certificate that names the relays.
+{{- end }}
+{{- if and .Values.observability.enabled .Values.observability.hyperdx.enabled }}
+
+HyperDX has no Ingress. Open http://localhost:8080 after:
+
+  kubectl port-forward --namespace {{ .Release.Namespace }} service/{{ .Release.Name }}-hyperdx 8080
+{{- end }}
