@@ -13,9 +13,8 @@ use crate::modules::session::subscription::UpstreamSubscription;
 #[async_trait]
 pub(crate) trait PublishHandler: 'static + Send + Sync + Debug {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
-    fn track_namespace(&self) -> &str;
-    fn track_namespace_tuple(&self) -> &[String];
-    fn track_name(&self) -> &str;
+    fn track_namespace(&self) -> &moqt::TrackNamespace;
+    fn track_name(&self) -> &moqt::TrackName;
     fn track_alias(&self) -> u64;
     fn _group_order(&self) -> GroupOrder;
     fn _content_exists(&self) -> ContentExists;
@@ -44,13 +43,10 @@ impl PublishHandler for moqt::publish::PublishHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         moqt::publish::PublishHandler::trace_context(self)
     }
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &moqt::TrackNamespace {
         &self.track_namespace
     }
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
-    }
-    fn track_name(&self) -> &str {
+    fn track_name(&self) -> &moqt::TrackName {
         &self.track_name
     }
     fn track_alias(&self) -> u64 {

@@ -103,6 +103,7 @@ mod tests {
     use moqt::{QUIC, SessionEvent, TerminationErrorCode, Version};
 
     use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{
             app_token, client_endpoint, connect, connect_client, relay_server_offering,
@@ -145,7 +146,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = next_event(&watcher).await else {
                 panic!("expected the camera namespace to be withdrawn");
             };
-            assert_eq!(done.track_namespace, "anon/room/camera");
+            assert_eq!(done.track_namespace, ns("anon/room/camera"));
         }
     }
 

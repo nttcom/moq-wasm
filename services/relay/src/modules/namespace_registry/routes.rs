@@ -35,11 +35,11 @@ pub(super) struct WatchedRoutes(HashMap<TrackNamespace, bool>);
 
 impl WatchedRoutes {
     /// Returns whether the namespace was not watched yet.
-    pub(super) fn watch(&mut self, track_namespace: &str) -> bool {
-        self.0.insert(track_namespace.to_string(), false).is_none()
+    pub(super) fn watch(&mut self, track_namespace: &TrackNamespace) -> bool {
+        self.0.insert(track_namespace.clone(), false).is_none()
     }
 
-    pub(super) fn forget(&mut self, track_namespace: &str) {
+    pub(super) fn forget(&mut self, track_namespace: &TrackNamespace) {
         self.0.remove(track_namespace);
     }
 

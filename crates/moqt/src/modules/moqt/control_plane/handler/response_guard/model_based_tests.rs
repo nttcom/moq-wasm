@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{super::publish_namespace_handler::PublishNamespaceHandler, *};
 use crate::{
-    Session, SessionEvent,
+    Session, SessionEvent, TrackNamespace,
     modules::test_support::{
         CapturedTelemetry, capture_telemetry, in_memory_draft18_sessions,
         model_traces::{Trace, action, boolean, int, map, nondet, tag, traces, var},
@@ -57,7 +57,7 @@ impl Driver {
         let (client, server) = in_memory_draft18_sessions().await;
         let track_namespace = format!("trace{index}");
         let publisher = client.publisher();
-        let namespace = track_namespace.clone();
+        let namespace = TrackNamespace::from([track_namespace.as_str()]);
         tokio::spawn(async move { publisher.publish_namespace(namespace).await });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");

@@ -12,7 +12,7 @@ use tracing::Instrument;
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::domains::namespace_watchers::NamespaceWatchers;
 use crate::{
-    RequestErrorCode, Session, SessionEvent,
+    RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
         client::event_handler::{EventHandler, HandlerId},
         telemetry::join_trace,
@@ -20,11 +20,11 @@ use crate::{
     publish::OriginalPublisher,
 };
 
-type TrackKey = (String, String);
+type TrackKey = (TrackNamespace, TrackName);
 
 pub(super) struct Unsubscribing {
     routes: Arc<Routes>,
-    prefix: String,
+    prefix: TrackNamespace,
 }
 
 impl Drop for Unsubscribing {
@@ -45,7 +45,7 @@ pub(super) struct Routes {
     pub(super) watchers: NamespaceWatchers,
     subscriber_watchers: Mutex<HashMap<TrackKey, Arc<Semaphore>>>,
     ended_sender: watch::Sender<bool>,
-    unsubscribing: watch::Sender<Vec<String>>,
+    unsubscribing: watch::Sender<Vec<TrackNamespace>>,
 }
 
 impl Routes {
@@ -59,12 +59,14 @@ impl Routes {
         lock_ignoring_poison(&self.handlers).retain(|(added, _)| *added != id);
     }
 
-    pub(super) fn watch_subscribers(&self, namespace: &str, track: &str) -> Arc<Semaphore> {
+    pub(super) fn watch_subscribers(
+        &self,
+        namespace: &TrackNamespace,
+        track: &TrackName,
+    ) -> Arc<Semaphore> {
         let subscribers = Arc::new(Semaphore::new(0));
-        let replaced = lock_ignoring_poison(&self.subscriber_watchers).insert(
-            (namespace.to_string(), track.to_string()),
-            Arc::clone(&subscribers),
-        );
+        let replaced = lock_ignoring_poison(&self.subscriber_watchers)
+            .insert((namespace.clone(), track.clone()), Arc::clone(&subscribers));
         if let Some(replaced) = replaced {
             replaced.close();
         }
@@ -73,12 +75,12 @@ impl Routes {
 
     pub(super) fn unwatch_subscribers(
         &self,
-        namespace: &str,
-        track: &str,
+        namespace: &TrackNamespace,
+        track: &TrackName,
         subscribers: &Arc<Semaphore>,
     ) {
         let mut watchers = lock_ignoring_poison(&self.subscriber_watchers);
-        let key = (namespace.to_string(), track.to_string());
+        let key = (namespace.clone(), track.clone());
         if watchers
             .get(&key)
             .is_some_and(|watched| Arc::ptr_eq(watched, subscribers))
@@ -89,7 +91,7 @@ impl Routes {
 
     /// Draft-14 UNSUBSCRIBE_NAMESPACE names only the prefix, so one sent after a
     /// new SUBSCRIBE_NAMESPACE of the same prefix would end the new one.
-    pub(super) fn unsubscribing(self: &Arc<Self>, prefix: String) -> Unsubscribing {
+    pub(super) fn unsubscribing(self: &Arc<Self>, prefix: TrackNamespace) -> Unsubscribing {
         self.unsubscribing
             .send_modify(|prefixes| prefixes.push(prefix.clone()));
         Unsubscribing {
@@ -98,7 +100,7 @@ impl Routes {
         }
     }
 
-    pub(super) async fn wait_unsubscribed(&self, prefix: &str) {
+    pub(super) async fn wait_unsubscribed(&self, prefix: &TrackNamespace) {
         let _ = self
             .unsubscribing
             .subscribe()
@@ -255,8 +257,8 @@ mod tests {
 
     async fn subscribe_from(server: &Session, track: &str) -> Result<Subscription, RequestFailure> {
         within(server.subscriber().subscribe(
-            "ns".to_string(),
-            track.to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from(track),
             SubscribeOption::default(),
         ))
         .await
@@ -396,8 +398,8 @@ mod tests {
 
         // Act
         let published = within(server.publisher().publish(
-            "ns".to_string(),
-            "track".to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
             PublishOption::default(),
         ))
         .await;

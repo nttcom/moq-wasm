@@ -22,13 +22,17 @@ impl WatchedNamespaceRoutes {
         Self { route_registry }
     }
 
-    pub(crate) async fn watch(&self, track_namespace: &str, namespaces: &NamespaceRegistry) {
+    pub(crate) async fn watch(
+        &self,
+        track_namespace: &TrackNamespace,
+        namespaces: &NamespaceRegistry,
+    ) {
         for watched in namespace_and_prefixes(track_namespace) {
-            self.watch_one(watched, namespaces).await;
+            self.watch_one(&watched, namespaces).await;
         }
     }
 
-    async fn watch_one(&self, track_namespace: &str, namespaces: &NamespaceRegistry) {
+    async fn watch_one(&self, track_namespace: &TrackNamespace, namespaces: &NamespaceRegistry) {
         if !namespaces.state().watch_route(track_namespace) {
             return;
         }
@@ -49,11 +53,8 @@ impl WatchedNamespaceRoutes {
         watched: &HashSet<TrackNamespace>,
         namespaces: &NamespaceRegistry,
     ) {
-        let watched: HashSet<TrackNamespace> = watched
-            .iter()
-            .flat_map(|track_namespace| namespace_and_prefixes(track_namespace))
-            .map(str::to_string)
-            .collect();
+        let watched: HashSet<TrackNamespace> =
+            watched.iter().flat_map(namespace_and_prefixes).collect();
         for track_namespace in &watched {
             self.watch_one(track_namespace, namespaces).await;
         }
@@ -74,6 +75,7 @@ impl WatchedNamespaceRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::test_support::stub_route_registry::{PublisherLookup, StubRouteRegistry};
 
     fn recording_registry() -> Arc<StubRouteRegistry> {
@@ -81,7 +83,7 @@ mod tests {
     }
 
     fn watched(track_namespaces: &[&str]) -> HashSet<TrackNamespace> {
-        track_namespaces.iter().map(ToString::to_string).collect()
+        track_namespaces.iter().map(|path| ns(path)).collect()
     }
 
     #[tokio::test]
@@ -90,7 +92,7 @@ mod tests {
         let registry = recording_registry();
         let routes = WatchedNamespaceRoutes::new(registry.clone());
         let namespaces = NamespaceRegistry::default();
-        routes.watch("ns", &namespaces).await;
+        routes.watch(&ns("ns"), &namespaces).await;
 
         // Act
         routes.reconcile(&watched(&[]), &namespaces).await;
@@ -111,7 +113,7 @@ mod tests {
         let registry = recording_registry();
         let routes = WatchedNamespaceRoutes::new(registry.clone());
         let namespaces = NamespaceRegistry::default();
-        routes.watch("ns", &namespaces).await;
+        routes.watch(&ns("ns"), &namespaces).await;
 
         // Act
         routes.reconcile(&watched(&[]), &namespaces).await;
@@ -130,7 +132,7 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
 
         // Act
-        routes.watch("a/b", &namespaces).await;
+        routes.watch(&ns("a/b"), &namespaces).await;
         routes.reconcile(&watched(&["a/b"]), &namespaces).await;
         routes.reconcile(&watched(&["a/b"]), &namespaces).await;
 

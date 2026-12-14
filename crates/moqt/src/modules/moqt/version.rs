@@ -572,8 +572,8 @@ impl RequestSummary {
             } => Self::new(
                 RequestKind::Fetch,
                 fetch.request_id,
-                Some(&TrackNamespace::from(track_namespace.as_slice())),
-                Some(&TrackName::from(track_name.as_str())),
+                Some(track_namespace),
+                Some(track_name),
             ),
             FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => {
                 Self::new(RequestKind::Fetch, fetch.request_id, None, None)

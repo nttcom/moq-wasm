@@ -269,6 +269,7 @@ impl DiskState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::disk_cache::{
         TempDir, cache_with_object,
     };
@@ -284,7 +285,7 @@ mod tests {
     }
 
     fn track(name: &str) -> TrackKey {
-        TrackKey::new("ns", name)
+        TrackKey::new(ns("ns"), name)
     }
 
     const HOUR: Duration = Duration::from_secs(3600);

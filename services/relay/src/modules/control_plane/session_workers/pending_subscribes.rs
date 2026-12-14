@@ -156,6 +156,7 @@ mod tests {
     use moqt::RequestErrorCode;
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         control_plane::{
             relay_context::RelayContext,
@@ -174,7 +175,7 @@ mod tests {
     const SUBSCRIBER: SessionId = 2;
 
     fn track() -> TrackKey {
-        TrackKey::new("ns", "track")
+        TrackKey::new(ns("ns"), "track")
     }
 
     /// Lets the relay run until it waits for the test; the paused clock

@@ -15,6 +15,20 @@ pub(crate) mod stub_route_registry;
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The namespace whose fields are `path` split at `/`; `""` is the
+/// namespace of no fields.
+pub(crate) fn ns(path: &str) -> moqt::TrackNamespace {
+    if path.is_empty() {
+        return moqt::TrackNamespace::default();
+    }
+    moqt::TrackNamespace::from_fields(path.split('/'))
+}
+
+/// The inverse of `ns`: the UTF-8 fields joined with `/`.
+pub(crate) fn ns_path(track_namespace: &moqt::TrackNamespace) -> String {
+    track_namespace.utf8_fields().unwrap_or_default().join("/")
+}
+
 /// Under a paused clock tokio advances time whenever the runtime is idle, so
 /// the timeout fires while network I/O is still pending. Wrap only waits that
 /// need no real I/O there.

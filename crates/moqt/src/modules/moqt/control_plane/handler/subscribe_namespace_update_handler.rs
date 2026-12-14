@@ -45,9 +45,8 @@ pub enum PrefixUpdateAnswer {
 /// later one waits for this one.
 #[derive(Clone, Debug)]
 pub struct SubscribeNamespaceUpdateHandler {
-    track_namespace_prefix: String,
-    new_track_namespace_prefix: String,
-    new_track_namespace_prefix_tuple: Vec<String>,
+    track_namespace_prefix: TrackNamespace,
+    new_track_namespace_prefix: TrackNamespace,
     interest: NamespaceInterest,
     answer_slot: UpdateAnswerSlot<(PrefixUpdateDecision, oneshot::Sender<()>)>,
 }
@@ -60,9 +59,8 @@ impl SubscribeNamespaceUpdateHandler {
     ) -> (Self, NamespaceUpdateAnswerReceiver) {
         let (answer_slot, answer_receiver) = UpdateAnswerSlot::new();
         let handler = Self {
-            track_namespace_prefix: track_namespace_prefix.to_string(),
-            new_track_namespace_prefix: new_track_namespace_prefix.to_string(),
-            new_track_namespace_prefix_tuple: new_track_namespace_prefix.to_strings(),
+            track_namespace_prefix: track_namespace_prefix.clone(),
+            new_track_namespace_prefix: new_track_namespace_prefix.clone(),
             interest,
             answer_slot,
         };
@@ -70,16 +68,12 @@ impl SubscribeNamespaceUpdateHandler {
     }
 
     /// The prefix the subscription has until the update is accepted.
-    pub fn track_namespace_prefix(&self) -> &str {
+    pub fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.track_namespace_prefix
     }
 
-    pub fn new_track_namespace_prefix(&self) -> &str {
+    pub fn new_track_namespace_prefix(&self) -> &TrackNamespace {
         &self.new_track_namespace_prefix
-    }
-
-    pub fn new_track_namespace_prefix_tuple(&self) -> &[String] {
-        &self.new_track_namespace_prefix_tuple
     }
 
     pub fn interest(&self) -> NamespaceInterest {

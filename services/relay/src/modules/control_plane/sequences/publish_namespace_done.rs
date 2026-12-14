@@ -1,3 +1,4 @@
+use crate::modules::domain::track_key::TrackNamespace;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -16,7 +17,7 @@ impl PublishNamespaceDone {
         session_id: SessionId,
         handler: &moqt::namespace::PublishNamespaceDoneHandler,
     ) {
-        let track_namespace = handler.track_namespace.as_str();
+        let track_namespace = &handler.track_namespace;
         let request_id = handler.request_id;
         tracing::info!(
             session_id = %session_id,
@@ -62,7 +63,7 @@ impl PublishNamespaceDone {
         for subscriber_session_id in withdrawn_from {
             let announcement = Announcement {
                 session_id: subscriber_session_id,
-                track_namespace: track_namespace.to_string(),
+                track_namespace: track_namespace.clone(),
                 kind: AnnouncementKind::StillPublishedBy {
                     publisher: session_id,
                 },
@@ -93,7 +94,7 @@ impl PublishNamespaceDone {
         ctx: &RelayContext,
         publisher_session_id: SessionId,
         publisher_is_client: bool,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Vec<SessionId> {
         let withdrawals = ctx.namespaces.state().withdrawals_of(
             track_namespace,
@@ -117,7 +118,7 @@ impl PublishNamespaceDone {
     async fn end_relay_namespace_subscription(
         ctx: &RelayContext,
         session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) {
         let _serialized = ctx.namespaces.lock_relay_session(session_id).await;
         if !ctx
@@ -129,7 +130,7 @@ impl PublishNamespaceDone {
         }
         if let Err(error) = ctx
             .forwarder
-            .unsubscribe_namespace(session_id, track_namespace.to_string())
+            .unsubscribe_namespace(session_id, track_namespace.clone())
             .await
         {
             tracing::debug!(%error, session_id, %track_namespace, "failed to unsubscribe the withdrawn namespace");
@@ -147,7 +148,10 @@ impl PublishNamespaceDone {
         skip_all,
         fields(track_namespace = %track_namespace)
     )]
-    pub(crate) async fn withdraw_namespace_publication(ctx: &RelayContext, track_namespace: &str) {
+    pub(crate) async fn withdraw_namespace_publication(
+        ctx: &RelayContext,
+        track_namespace: &TrackNamespace,
+    ) {
         let _reconciled = match ctx
             .namespace_routes
             .reconcile_publisher(track_namespace, &ctx.namespaces)
@@ -183,6 +187,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
             test_support::{app_token, connect_client, spawn_relay_offering},
@@ -247,7 +252,7 @@ mod tests {
         let announcements = ctx
             .namespaces
             .state()
-            .announcements_of(NAMESPACE, SessionPeer::Client);
+            .announcements_of(&ns(NAMESPACE), SessionPeer::Client);
         for announcement in announcements {
             ctx.namespaces
                 .deliver(&ctx.forwarder.repository, announcement)
@@ -261,8 +266,7 @@ mod tests {
                 ctx,
                 LEAVING_PUBLISHER,
                 &PublishNamespaceDoneHandler {
-                    track_namespace: NAMESPACE.to_string(),
-                    track_namespace_tuple: NAMESPACE.split('/').map(str::to_string).collect(),
+                    track_namespace: ns(NAMESPACE),
                     request_id,
                 },
             )
@@ -294,11 +298,11 @@ mod tests {
         {
             let mut state = namespaces.state();
             for &(publisher, peer) in publishers {
-                state.publish(publisher, peer, 0, NAMESPACE);
+                state.publish(publisher, peer, 0, &ns(NAMESPACE));
             }
             assert!(state.subscribe(
                 NAMESPACE_SUBSCRIBER,
-                "room",
+                &ns("room"),
                 namespaces_and_tracks(SessionPeer::Client)
             ));
         }
@@ -314,7 +318,7 @@ mod tests {
                 LEAVING_PUBLISHER,
                 SessionPeer::Client,
                 request_id,
-                NAMESPACE,
+                &ns(NAMESPACE),
             );
         }
         namespaces
@@ -330,7 +334,7 @@ mod tests {
         announce(&ctx).await;
         namespaces
             .state()
-            .unpublish(FORMER_PUBLISHER, None, NAMESPACE);
+            .unpublish(FORMER_PUBLISHER, None, &ns(NAMESPACE));
         (ctx, recorded)
     }
 
@@ -368,7 +372,7 @@ mod tests {
                 format!("publish {NAMESPACE}"),
             ]
         );
-        assert!(namespaces.state().has_client_publisher(NAMESPACE));
+        assert!(namespaces.state().has_client_publisher(&ns(NAMESPACE)));
     }
 
     #[tokio::test]
@@ -377,7 +381,7 @@ mod tests {
         let namespaces = namespaces_published_twice_by_one_session();
         namespaces
             .state()
-            .publish(REMAINING_PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+            .publish(REMAINING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
 
         // Act
         let recorded =
@@ -411,7 +415,7 @@ mod tests {
                 format!("done {NAMESPACE}"),
             ]
         );
-        assert!(!namespaces.state().has_publishers(NAMESPACE));
+        assert!(!namespaces.state().has_publishers(&ns(NAMESPACE)));
     }
 
     #[tokio::test]
@@ -439,11 +443,11 @@ mod tests {
                 (LEAVING_PUBLISHER, SessionPeer::Client),
                 (REMAINING_PUBLISHER, SessionPeer::Relay),
             ] {
-                state.publish(publisher, peer, 0, NAMESPACE);
+                state.publish(publisher, peer, 0, &ns(NAMESPACE));
             }
             state.subscribe(
                 NAMESPACE_SUBSCRIBER,
-                NAMESPACE,
+                &ns(NAMESPACE),
                 NamespaceSubscription {
                     interest: NamespaceInterest::Namespaces,
                     peer: SessionPeer::Relay,
@@ -468,10 +472,10 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         {
             let mut state = namespaces.state();
-            state.publish(LEAVING_PUBLISHER, SessionPeer::Relay, 0, NAMESPACE);
+            state.publish(LEAVING_PUBLISHER, SessionPeer::Relay, 0, &ns(NAMESPACE));
             state.subscribe(
                 NAMESPACE_SUBSCRIBER,
-                NAMESPACE,
+                &ns(NAMESPACE),
                 namespaces_and_tracks(SessionPeer::Relay),
             );
         }
@@ -493,8 +497,8 @@ mod tests {
         let ctx = RelayContext::for_test(repository);
         {
             let mut state = ctx.namespaces.state();
-            state.subscribe_at_relay(PUBLISHER_RELAY, NAMESPACE);
-            state.publish(PUBLISHER_RELAY, SessionPeer::Relay, 0, NAMESPACE);
+            state.subscribe_at_relay(PUBLISHER_RELAY, &ns(NAMESPACE));
+            state.publish(PUBLISHER_RELAY, SessionPeer::Relay, 0, &ns(NAMESPACE));
         }
 
         // Act
@@ -503,8 +507,7 @@ mod tests {
                 &ctx,
                 PUBLISHER_RELAY,
                 &PublishNamespaceDoneHandler {
-                    track_namespace: NAMESPACE.to_string(),
-                    track_namespace_tuple: NAMESPACE.split('/').map(str::to_string).collect(),
+                    track_namespace: ns(NAMESPACE),
                     request_id: None,
                 },
             )
@@ -525,14 +528,14 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
-            .publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+            .publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
         let route_registry = Arc::new(InMemoryRouteRegistry::with_namespace_subscriber_relay(
             "relay-2",
         ));
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         drop(
             namespace_routes
-                .reconcile_publisher(NAMESPACE, &namespaces)
+                .reconcile_publisher(&ns(NAMESPACE), &namespaces)
                 .await,
         );
         let repository = session_repository_with_sessions(
@@ -564,14 +567,13 @@ mod tests {
                 &ctx.forwarder.repository,
                 Announcement {
                     session_id: REMOTE_RELAY,
-                    track_namespace: NAMESPACE.to_string(),
+                    track_namespace: ns(NAMESPACE),
                     kind: AnnouncementKind::ToRelay,
                 },
             )
             .await;
         let done = PublishNamespaceDoneHandler {
-            track_namespace: NAMESPACE.to_string(),
-            track_namespace_tuple: NAMESPACE.split('/').map(str::to_string).collect(),
+            track_namespace: ns(NAMESPACE),
             request_id: None,
         };
         let publish = MockPublishNamespaceHandler::new(NAMESPACE);
@@ -634,7 +636,7 @@ mod tests {
             // Act: the next publisher waits for the withdrawal, so the relay handles the DONE first
             watcher
                 .publisher()
-                .publish_namespace_done("APP/room/camera".to_string())
+                .publish_namespace_done(ns("APP/room/camera"))
                 .await
                 .unwrap();
             let withdrawal = next_event(&watcher).await;
@@ -645,11 +647,11 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = withdrawal else {
                 panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE, got {withdrawal:?}");
             };
-            assert_eq!(done.track_namespace, "APP/room/camera");
+            assert_eq!(done.track_namespace, ns("APP/room/camera"));
             let SessionEvent::PublishNamespace(announced) = announcement else {
                 panic!("{version:?}: expected PUBLISH_NAMESPACE, got {announcement:?}");
             };
-            assert_eq!(announced.track_namespace, "APP/room/camera");
+            assert_eq!(announced.track_namespace, ns("APP/room/camera"));
         }
     }
 
@@ -686,10 +688,10 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         {
             let mut state = namespaces.state();
-            state.publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+            state.publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
             state.subscribe(
                 NAMESPACE_SUBSCRIBER,
-                "room",
+                &ns("room"),
                 client_subscription(NamespaceInterest::Tracks),
             );
         }

@@ -1,4 +1,4 @@
-use crate::modules::moqt::names::TrackNamespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use crate::{
         },
         domains::{
             connection::{Connection, LogicalId},
-            elapsed_ms, namespace_tuple,
+            elapsed_ms,
             request_failure::record_outcome,
             session_context::CarriedSubscription,
         },
@@ -42,8 +42,8 @@ impl Subscriber {
     )]
     pub async fn subscribe(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         option: SubscribeOption,
     ) -> Result<Subscription, RequestFailure> {
         record_outcome(
@@ -55,8 +55,8 @@ impl Subscriber {
 
     async fn subscribe_joining(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         option: SubscribeOption,
         joining: bool,
     ) -> Result<(Subscription, Option<SentFetch>), RequestFailure> {
@@ -162,8 +162,8 @@ impl Subscriber {
         &self,
         connection: &Arc<Connection>,
         subscribe_request_id: RequestId,
-        track_namespace: &str,
-        track_name: &str,
+        track_namespace: &TrackNamespace,
+        track_name: &TrackName,
         subscriber_priority: u8,
     ) -> Result<SentFetch, RequestFailure> {
         let fetch_params = FetchParams::RelativeJoining {
@@ -177,7 +177,7 @@ impl Subscriber {
                 subscriber_priority,
                 ..FetchOption::default()
             },
-            (track_namespace.to_string(), track_name.to_string()),
+            (track_namespace.clone(), track_name.clone()),
         )
         .await
     }
@@ -224,8 +224,8 @@ impl Subscriber {
     /// `new_group_request` are replaced by Largest Object, Forward 1 and none.
     pub async fn subscribe_current_group(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         option: SubscribeOption,
     ) -> Result<(Subscription, TrackReader), RequestFailure> {
         let option = SubscribeOption {
@@ -259,8 +259,8 @@ impl Subscriber {
     /// by Largest Object, Forward 1 and none.
     pub async fn subscribe_group_start(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         new_group_after: u64,
         option: SubscribeOption,
     ) -> Result<(Subscription, TrackReader), RequestFailure> {
@@ -314,8 +314,8 @@ fn new_group_request(
 
 pub(crate) async fn send_subscribe(
     connection: &Arc<Connection>,
-    track_namespace: &str,
-    track_name: &str,
+    track_namespace: &TrackNamespace,
+    track_name: &TrackName,
     option: &SubscribeOption,
 ) -> Result<(SubscribeOk, ReceivedResponse), RequestFailure> {
     let sent = send_subscribe_request(connection, track_namespace, track_name, option).await?;
@@ -329,16 +329,16 @@ struct SentSubscribe {
 
 async fn send_subscribe_request(
     connection: &Arc<Connection>,
-    track_namespace: &str,
-    track_name: &str,
+    track_namespace: &TrackNamespace,
+    track_name: &TrackName,
     option: &SubscribeOption,
 ) -> Result<SentSubscribe, RequestFailure> {
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let subscribe = Subscribe {
         request_id,
-        track_namespace: TrackNamespace::from(namespace_tuple(track_namespace)),
-        track_name: track_name.into(),
+        track_namespace: track_namespace.clone(),
+        track_name: track_name.clone(),
         subscriber_priority: option.subscriber_priority,
         group_order: option.group_order,
         forward: option.forward,
@@ -363,8 +363,8 @@ async fn subscribe_ok(
         request_id,
         pending,
     }: SentSubscribe,
-    track_namespace: &str,
-    track_name: &str,
+    track_namespace: &TrackNamespace,
+    track_name: &TrackName,
 ) -> Result<(SubscribeOk, ReceivedResponse), RequestFailure> {
     let sent_at = pending.sent_at();
     let response = pending.response().await?;
@@ -373,8 +373,8 @@ async fn subscribe_ok(
     {
         tracing::info!(
             request_id,
-            track_namespace,
-            track_name,
+            %track_namespace,
+            %track_name,
             track_alias = message.track_alias,
             duration_ms = elapsed_ms(sent_at),
             "SUBSCRIBE_OK received"
@@ -388,8 +388,8 @@ async fn subscribe_ok(
         ResponseMessage::SubscribeError(rejection) => {
             tracing::info!(
                 request_id = rejection.request_id,
-                track_namespace,
-                track_name,
+                %track_namespace,
+                %track_name,
                 error_code = ?rejection.code,
                 reason_phrase = %rejection.reason,
                 duration_ms = elapsed_ms(sent_at),

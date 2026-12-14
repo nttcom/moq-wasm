@@ -61,6 +61,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         cascading::route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
         domain::session_id::SessionId,
@@ -74,7 +75,7 @@ mod tests {
     const REQUEST_ID: u64 = 100;
 
     fn track_key() -> TrackKey {
-        TrackKey::new("ns", "track")
+        TrackKey::new(ns("ns"), "track")
     }
 
     fn context() -> RelayContext {
@@ -115,8 +116,8 @@ mod tests {
         publisher
             .namespaces
             .state()
-            .publish(SUBSCRIBER_SESSION, SessionPeer::Client, 0, "ns");
-        publisher.directory.note_publisher_appeared("ns", None);
+            .publish(SUBSCRIBER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        publisher.directory.note_publisher_appeared(&ns("ns"), None);
 
         // Assert: the notification ends the wait without waiting out the deadline
         let outcome = tokio::time::timeout(Duration::from_secs(1), waiting)

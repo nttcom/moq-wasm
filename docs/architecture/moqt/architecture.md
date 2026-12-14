@@ -26,7 +26,7 @@ flowchart TB
 
 | Public module | Exports |
 | --- | --- |
-| `moqt::` | `Endpoint`, `Session`, `SessionEvent`, `Publisher`, `Subscriber`, `Subscription`, `TrackWriter`, `TrackReader`, `TokenKeeper`, `RefreshToken`, transport markers, GOAWAY/session handlers, general errors |
+| `moqt::` | `Endpoint`, `Session`, `SessionEvent`, `Publisher`, `Subscriber`, `Subscription`, `TrackWriter`, `TrackReader`, `TokenKeeper`, `RefreshToken`, `TrackNamespace`, `TrackName`, transport markers, GOAWAY/session handlers, general errors |
 | `moqt::subscribe` | `SUBSCRIBE`, `SUBSCRIBE_UPDATE`, `UNSUBSCRIBE`, `TRACK_STATUS` options, `FilterType`, handlers |
 | `moqt::publish` | `PUBLISH`, `PUBLISH_DONE` (`PublishOption`, handlers) |
 | `moqt::fetch` | `FETCH`, `FETCH_CANCEL` (`FetchParams`, options, handlers, fetch stream sender/receiver) |
@@ -148,7 +148,7 @@ Language-independent client entry point (`modules/client/`, API mapping in [`sdk
 
 | File | Role |
 | --- | --- |
-| `session.rs` | `Session::new` / `Session::connect` + all client operations (namespaces passed as `&[&str]`, joined with `/`), `refresh_token` / `keep_token_fresh` |
+| `session.rs` | `Session::new` / `Session::connect` + all client operations (namespaces passed as field slices, `&[impl AsRef<[u8]>]`), `refresh_token` / `keep_token_fresh` |
 | `routes.rs`, `event_loop_task.rs`, `event_handler.rs` | `Routes`, `EventLoopTask`, `EventHandler` (`handle(event) -> Option<event>`) + `HandlerId` |
 | `subscription.rs`, `fetch.rs`, `namespace_watch.rs`, `announcement.rs`, `track_writer.rs` | Request handles |
 | `track_follower.rs` | `TrackFollower` (`follow_track`): follows sequential publishers of one track, emitting `FollowEvent::PublisherLeft` |
@@ -177,7 +177,8 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 - **`error_codes.rs` & `constants.rs`**: Typed `RequestErrorCode`, `PublishDoneCode`, `DataStreamResetCode`, `TerminationErrorCode`; unknown/unmappable codes fall back to `INTERNAL_ERROR`. The REDIRECT target travels beside the `Copy` code as `Redirect` (`redirect.rs`), in `RequestRejection` (the peer's error answer, turned into `RequestFailure`) and `OutgoingResponse::Error`.
 
 **Handlers & receive task**
-- **`handler/` & `ResponseGuard`**: Inbound facades pinned to their arriving `Connection`; expose authoritative `track_namespace_tuple` and `track_namespace` joined by `join_namespace` (`/` between fields, `%25`/`%2F` escape `%`/`/` inside them so `namespace_tuple` splits it back). `ResponseGuard` sends `*_OK`, `*_ERROR`, or drop-time `NOT_SUPPORTED` and logs `*_OK sent` / `*_ERROR sent`; the first answer wins, and a later `ok`/`error` sends nothing and returns `Ok`.
+- **`TrackNamespace` & `TrackName`** (`names.rs`): Fields and names as bytes, compared byte for byte (§2.4.1); every message, handler and domain API carries them. `Display` and `FromStr` use the draft-18 §1.5 form (`-` between fields, `--` before the name, `.xx` for each byte outside `[A-Za-z0-9_]`), which logs and relay Redis keys use.
+- **`handler/` & `ResponseGuard`**: Inbound facades pinned to their arriving `Connection`; expose the authoritative `track_namespace` / `track_name`. `ResponseGuard` sends `*_OK`, `*_ERROR`, or drop-time `NOT_SUPPORTED` and logs `*_OK sent` / `*_ERROR sent`; the first answer wins, and a later `ok`/`error` sends nothing and returns `Ok`.
 - **Draft-14 `ControlMessageReceiveTask`**: Routes (1) requests & passthrough notifications (`GOAWAY`, `SUBSCRIBE_UPDATE`, `PUBLISH_DONE`, `FETCH_CANCEL`, `PUBLISH_NAMESPACE_CANCEL`) → `SessionEvent`, (2) responses → `inflight_requests` (`PendingResponse` / `ReceivedResponse` drop-guards guarantee cancel-safety via `LateResponseAction` withdrawals; after a `SUBSCRIBE_OK` the next message waits until its `ReceivedResponse` is accepted or dropped, so a `PUBLISH_DONE` behind it sees the registered receiver — draft-18's request stream task does the same), (3) malformed/unexpected messages → session close.
 - **`TRACK_STATUS`** (§9.20–9.21): Uses SUBSCRIBE shape with Track Alias 0; late `TRACK_STATUS_OK` is discarded; unhandled `TrackStatusHandler` replies `NOT_SUPPORTED`.
 

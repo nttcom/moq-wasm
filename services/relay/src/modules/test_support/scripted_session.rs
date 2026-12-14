@@ -21,12 +21,12 @@ use moqt::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::modules::{
-    auth::verified_token::{VerifiedToken, parse_namespace_path},
+    auth::verified_token::VerifiedToken,
     domain::{
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
         session_peer::SessionPeer,
-        track_key::{TrackKey, namespace_has_prefix},
+        track_key::{TrackKey, TrackName, TrackNamespace},
     },
     session::{
         Session,
@@ -49,7 +49,10 @@ use crate::modules::{
         subscriber::Subscriber,
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
-    test_support::mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
+    test_support::{
+        mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
+        ns, ns_path,
+    },
 };
 
 /// A message the relay sent the peer: an answer to one of the peer's
@@ -143,7 +146,7 @@ struct PeerState {
     /// The prefixes of the peer's namespace subscriptions, which a draft-18
     /// session holds from sending SUBSCRIBE_NAMESPACE until its
     /// UNSUBSCRIBE_NAMESPACE or the relay's refusal.
-    namespace_subscriptions: Mutex<Vec<String>>,
+    namespace_subscriptions: Mutex<Vec<TrackNamespace>>,
 }
 
 impl PeerState {
@@ -155,7 +158,7 @@ impl PeerState {
         self.next_relay_request_id.fetch_add(2, Ordering::Relaxed)
     }
 
-    fn forget_namespace_subscription(&self, prefix: &str) {
+    fn forget_namespace_subscription(&self, prefix: &TrackNamespace) {
         let mut subscriptions = self.namespace_subscriptions.lock().unwrap();
         if let Some(index) = subscriptions.iter().position(|held| held == prefix) {
             subscriptions.remove(index);
@@ -246,8 +249,7 @@ impl ScriptedPeer {
             ScriptedPublishNamespace {
                 state: self.state.clone(),
                 request_id: self.request_id(),
-                track_namespace: track_namespace.to_string(),
-                track_namespace_tuple: parse_namespace_path(track_namespace),
+                track_namespace: ns(track_namespace),
             },
         )));
     }
@@ -258,8 +260,7 @@ impl ScriptedPeer {
     pub(crate) fn publish_namespace_done(&self, track_namespace: &str, request_id: Option<u64>) {
         self.send(MoqtSessionEvent::PublishNamespaceDone(
             PublishNamespaceDoneHandler {
-                track_namespace: track_namespace.to_string(),
-                track_namespace_tuple: parse_namespace_path(track_namespace),
+                track_namespace: ns(track_namespace),
                 request_id,
             },
         ));
@@ -271,13 +272,12 @@ impl ScriptedPeer {
                 .namespace_subscriptions
                 .lock()
                 .unwrap()
-                .push(prefix.to_string());
+                .push(ns(prefix));
         }
         self.send(MoqtSessionEvent::SubscribeNamespace(Box::new(
             ScriptedSubscribeNamespace {
                 state: self.state.clone(),
-                prefix: prefix.to_string(),
-                prefix_tuple: parse_namespace_path(prefix),
+                prefix: ns(prefix),
                 interest,
             },
         )));
@@ -285,11 +285,11 @@ impl ScriptedPeer {
 
     pub(crate) fn unsubscribe_namespace(&self, prefix: &str, interest: NamespaceInterest) {
         if interest.includes_namespaces() {
-            self.state.forget_namespace_subscription(prefix);
+            self.state.forget_namespace_subscription(&ns(prefix));
         }
         self.send(MoqtSessionEvent::UnsubscribeNamespace(
             UnsubscribeNamespaceHandler {
-                track_namespace_prefix: prefix.to_string(),
+                track_namespace_prefix: ns(prefix),
                 interest,
             },
         ));
@@ -302,7 +302,6 @@ impl ScriptedPeer {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
-            track_namespace_tuple: parse_namespace_path(&track_key.track_namespace),
         })));
         request_id
     }
@@ -352,7 +351,6 @@ impl ScriptedPeer {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
-            track_namespace_tuple: parse_namespace_path(&track_key.track_namespace),
             rendezvous_timeout,
         })));
         request_id
@@ -445,37 +443,37 @@ impl Session for ScriptedSession {
 impl Publisher for Arc<PeerState> {
     async fn send_publish_namespace(
         &self,
-        namespaces: String,
+        namespaces: TrackNamespace,
     ) -> anyhow::Result<PublishNamespaceResponse> {
-        self.log(Sent::PublishNamespace(namespaces));
+        self.log(Sent::PublishNamespace(ns_path(&namespaces)));
         Ok(Box::pin(std::future::pending()))
     }
 
     async fn send_subscribed_namespace(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
     ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
         let covered = self
             .namespace_subscriptions
             .lock()
             .unwrap()
             .iter()
-            .any(|prefix| namespace_has_prefix(&namespace, prefix));
+            .any(|prefix| namespace.starts_with(prefix));
         if !covered {
             return Ok(None);
         }
         self.send_publish_namespace(namespace).await.map(Some)
     }
 
-    async fn send_publish_namespace_done(&self, namespace: String) -> anyhow::Result<()> {
-        self.log(Sent::PublishNamespaceDone(namespace));
+    async fn send_publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
+        self.log(Sent::PublishNamespaceDone(ns_path(&namespace)));
         Ok(())
     }
 
     async fn send_publish(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         content_exists: ContentExists,
         _track_properties: TrackProperties,
         forward: bool,
@@ -484,7 +482,7 @@ impl Publisher for Arc<PeerState> {
         let (answer_sender, answer_receiver) = oneshot::channel();
         self.log(Sent::Publish {
             request_id,
-            track_key: TrackKey::new(&track_namespace, &track_name),
+            track_key: TrackKey::new(track_namespace.clone(), track_name.clone()),
         });
         self.pending_publishes
             .lock()
@@ -559,15 +557,15 @@ impl Publisher for Arc<PeerState> {
 impl Subscriber for Arc<PeerState> {
     async fn send_subscribe(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         _option: moqt::subscribe::SubscribeOption,
     ) -> Result<UpstreamSubscription, moqt::RequestFailure> {
         let request_id = self.relay_request_id();
         let (answer_sender, answer_receiver) = oneshot::channel();
         self.log(Sent::Subscribe {
             request_id,
-            track_key: TrackKey::new(&track_namespace, &track_name),
+            track_key: TrackKey::new(track_namespace.clone(), track_name.clone()),
         });
         self.pending_subscribes
             .lock()
@@ -630,11 +628,14 @@ impl Subscriber for Arc<PeerState> {
         Ok(())
     }
 
-    async fn send_subscribe_namespace(&self, _namespace: String) -> anyhow::Result<()> {
+    async fn send_subscribe_namespace(&self, _namespace: TrackNamespace) -> anyhow::Result<()> {
         unimplemented!("a scripted peer is a client; the relay subscribes namespaces at relays")
     }
 
-    async fn send_unsubscribe_namespace(&self, _namespace: String) -> anyhow::Result<Vec<u64>> {
+    async fn send_unsubscribe_namespace(
+        &self,
+        _namespace: TrackNamespace,
+    ) -> anyhow::Result<Vec<u64>> {
         unimplemented!("a scripted peer is a client; the relay subscribes namespaces at relays")
     }
 
@@ -647,8 +648,8 @@ impl Subscriber for Arc<PeerState> {
 
     async fn send_fetch(
         &mut self,
-        _track_namespace: String,
-        _track_name: String,
+        _track_namespace: TrackNamespace,
+        _track_name: TrackName,
         _start_location: moqt::object::Location,
         _end_location: moqt::object::Location,
         _option: moqt::fetch::FetchOption,
@@ -684,8 +685,7 @@ impl DataReceiver for NoData {
 struct ScriptedPublishNamespace {
     state: Arc<PeerState>,
     request_id: u64,
-    track_namespace: String,
-    track_namespace_tuple: Vec<String>,
+    track_namespace: TrackNamespace,
 }
 
 #[async_trait::async_trait]
@@ -698,18 +698,14 @@ impl PublishNamespaceHandler for ScriptedPublishNamespace {
         self.request_id
     }
 
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &TrackNamespace {
         &self.track_namespace
-    }
-
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
     }
 
     async fn ok(&self) -> Result<(), moqt::TransportSendError> {
         self.state.log(Sent::PublishNamespaceOk {
             request_id: self.request_id,
-            track_namespace: self.track_namespace.clone(),
+            track_namespace: ns_path(&self.track_namespace),
         });
         Ok(())
     }
@@ -720,15 +716,14 @@ impl PublishNamespaceHandler for ScriptedPublishNamespace {
         _reason_phrase: String,
     ) -> Result<(), moqt::TransportSendError> {
         self.state
-            .log(Sent::PublishNamespaceError(self.track_namespace.clone()));
+            .log(Sent::PublishNamespaceError(ns_path(&self.track_namespace)));
         Ok(())
     }
 }
 
 struct ScriptedSubscribeNamespace {
     state: Arc<PeerState>,
-    prefix: String,
-    prefix_tuple: Vec<String>,
+    prefix: TrackNamespace,
     interest: NamespaceInterest,
 }
 
@@ -738,12 +733,8 @@ impl SubscribeNamespaceHandler for ScriptedSubscribeNamespace {
         None
     }
 
-    fn track_namespace_prefix(&self) -> &str {
+    fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.prefix
-    }
-
-    fn track_namespace_prefix_tuple(&self) -> &[String] {
-        &self.prefix_tuple
     }
 
     fn interest(&self) -> NamespaceInterest {
@@ -756,7 +747,7 @@ impl SubscribeNamespaceHandler for ScriptedSubscribeNamespace {
 
     async fn ok(&self) -> Result<(), moqt::TransportSendError> {
         self.state.log(Sent::SubscribeNamespaceOk {
-            prefix: self.prefix.clone(),
+            prefix: ns_path(&self.prefix),
             interest: self.interest,
         });
         Ok(())
@@ -771,7 +762,7 @@ impl SubscribeNamespaceHandler for ScriptedSubscribeNamespace {
             self.state.forget_namespace_subscription(&self.prefix);
         }
         self.state.log(Sent::SubscribeNamespaceError {
-            prefix: self.prefix.clone(),
+            prefix: ns_path(&self.prefix),
             interest: self.interest,
         });
         Ok(())
@@ -782,7 +773,6 @@ struct ScriptedPublish {
     state: Arc<PeerState>,
     request_id: u64,
     track_key: TrackKey,
-    track_namespace_tuple: Vec<String>,
 }
 
 impl std::fmt::Debug for ScriptedPublish {
@@ -800,15 +790,11 @@ impl PublishHandler for ScriptedPublish {
         None
     }
 
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &TrackNamespace {
         &self.track_key.track_namespace
     }
 
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
-    }
-
-    fn track_name(&self) -> &str {
+    fn track_name(&self) -> &TrackName {
         &self.track_key.track_name
     }
 
@@ -880,7 +866,6 @@ struct ScriptedSubscribe {
     state: Arc<PeerState>,
     request_id: u64,
     track_key: TrackKey,
-    track_namespace_tuple: Vec<String>,
     rendezvous_timeout: Option<std::time::Duration>,
 }
 
@@ -894,15 +879,11 @@ impl SubscribeHandler for ScriptedSubscribe {
         self.request_id
     }
 
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &TrackNamespace {
         &self.track_key.track_namespace
     }
 
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
-    }
-
-    fn track_name(&self) -> &str {
+    fn track_name(&self) -> &TrackName {
         &self.track_key.track_name
     }
 

@@ -4,6 +4,7 @@ mod cmaf_video;
 mod group_alignment;
 mod media_source;
 mod media_timeline;
+mod namespace_path;
 mod publish_queue;
 mod reader;
 mod relay_connection;
@@ -20,6 +21,7 @@ pub use catalog_reader::CatalogReader;
 pub use media_source::{
     DemandChanges, MediaRendition, MediaSource, MediaSourceConfig, MediaSourceError, TrackKind,
 };
+pub use namespace_path::{join_namespace, parse_namespace_path};
 pub use publish_queue::PushOutcome;
 pub use reader::BroadcastReader;
 pub use rendition_track::{RenditionConfig, RenditionKeyframes, RenditionTrack};

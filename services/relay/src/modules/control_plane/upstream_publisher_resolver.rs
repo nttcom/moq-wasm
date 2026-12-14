@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::modules::domain::track_key::{TrackName, TrackNamespace};
 use crate::modules::{
     cascading::{
         inter_relay_connection_manager::InterRelayConnectionManager,
@@ -54,12 +55,17 @@ impl UpstreamPublisherResolver {
         &self,
         table: &InMemoryLocalPubSubDirectory,
         namespaces: &NamespaceRegistry,
-        track_namespace: &str,
-        track_name: &str,
+        track_namespace: &TrackNamespace,
+        track_name: &TrackName,
         requester: SessionPeer,
     ) -> Vec<UpstreamPublisher> {
         let mut local = namespaces.state().client_publishers_of(track_namespace);
-        local.extend(table.client_track_publishers(&TrackKey::new(track_namespace, track_name)));
+        local.extend(
+            table.client_track_publishers(&TrackKey::new(
+                track_namespace.clone(),
+                track_name.clone(),
+            )),
+        );
         let mut publishers: Vec<UpstreamPublisher> = local
             .into_iter()
             .rev()
@@ -69,7 +75,7 @@ impl UpstreamPublisherResolver {
             return publishers;
         }
         publishers.extend(
-            self.find_publisher_relays(&TrackKey::new(track_namespace, track_name))
+            self.find_publisher_relays(&TrackKey::new(track_namespace.clone(), track_name.clone()))
                 .await
                 .into_iter()
                 .map(UpstreamPublisher::Relay),
@@ -92,7 +98,7 @@ impl UpstreamPublisherResolver {
         for track_namespace in namespace_and_prefixes(&track_key.track_namespace) {
             match self
                 .route_registry
-                .find_active_namespace_publishers(track_namespace)
+                .find_active_namespace_publishers(&track_namespace)
                 .await
             {
                 Ok(found) => add(found),
@@ -133,6 +139,7 @@ mod tests {
     use crate::modules::test_support::directory_fixtures::{
         producer, unused_inter_relay_client_config,
     };
+    use crate::modules::test_support::ns;
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -158,9 +165,9 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         {
             let mut state = namespaces.state();
-            state.publish(3, SessionPeer::Client, 0, "ns");
-            state.publish(5, SessionPeer::Client, 0, "ns");
-            state.publish(7, SessionPeer::Relay, 0, "ns");
+            state.publish(3, SessionPeer::Client, 0, &ns("ns"));
+            state.publish(5, SessionPeer::Client, 0, &ns("ns"));
+            state.publish(7, SessionPeer::Relay, 0, &ns("ns"));
         }
         namespaces
     }
@@ -184,7 +191,13 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("ns"),
+                &TrackName::from("track"),
+                SessionPeer::Client,
+            )
             .await;
 
         // Assert
@@ -200,7 +213,13 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Relay)
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("ns"),
+                &TrackName::from("track"),
+                SessionPeer::Relay,
+            )
             .await;
 
         // Assert
@@ -216,7 +235,13 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("ns"),
+                &TrackName::from("track"),
+                SessionPeer::Client,
+            )
             .await;
 
         // Assert
@@ -245,7 +270,13 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("ns"),
+                &TrackName::from("track"),
+                SessionPeer::Client,
+            )
             .await;
 
         // Assert
@@ -271,7 +302,13 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, &namespaces, "a/b/c", "track", SessionPeer::Client)
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("a/b/c"),
+                &TrackName::from("track"),
+                SessionPeer::Client,
+            )
             .await;
 
         // Assert: draft-18 §9.5; a relay found for several prefixes is one publisher
@@ -291,7 +328,13 @@ mod tests {
 
         // Act
         let resolved = resolver
-            .resolve(&table, &namespaces, "ns", "track", SessionPeer::Client)
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("ns"),
+                &TrackName::from("track"),
+                SessionPeer::Client,
+            )
             .await;
 
         // Assert
@@ -306,9 +349,9 @@ mod tests {
         for session_id in [1, 2] {
             namespaces
                 .state()
-                .publish(session_id, SessionPeer::Client, 0, "room/member");
+                .publish(session_id, SessionPeer::Client, 0, &ns("room/member"));
             table.register_published_subscription(
-                TrackKey::new("room/member", "video"),
+                TrackKey::new(ns("room/member"), "video"),
                 session_id,
                 producer(SubscriptionInitiator::Publisher),
             );
@@ -320,8 +363,8 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                "room/member",
-                "video",
+                &ns("room/member"),
+                &TrackName::from("video"),
                 SessionPeer::Relay,
             )
             .await;

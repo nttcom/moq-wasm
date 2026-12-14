@@ -389,16 +389,13 @@ fn draft18_publish_done() -> Draft<Done> {
     }
 }
 
-fn fetch_name(fetch: &Fetch) -> Option<(TrackNamespace, TrackName)> {
+fn fetch_name(fetch: &Fetch) -> Option<(&TrackNamespace, &TrackName)> {
     match &fetch.fetch_params {
         FetchParams::Standalone {
             track_namespace,
             track_name,
             ..
-        } => Some((
-            TrackNamespace::from(track_namespace.as_slice()),
-            TrackName::from(track_name.as_str()),
-        )),
+        } => Some((track_namespace, track_name)),
         FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
     }
 }
@@ -425,7 +422,7 @@ fn draft14_expresses_fetch(fetch: &Fetch) -> bool {
     }
     integers.extend(token_integers(&fetch.authorization_tokens));
     fetch_name(fetch).is_none_or(|(namespace, name)| {
-        draft14_expresses_namespace(&namespace) && full_track_name_fits(&namespace, &name)
+        draft14_expresses_namespace(namespace) && full_track_name_fits(namespace, name)
     }) && draft14_expresses(&integers)
 }
 
@@ -451,7 +448,9 @@ fn draft18_fetch() -> Draft<Fetch> {
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |fetch| {
-            let (namespace, name) = fetch_name(fetch).unwrap_or_default();
+            let (namespace, name) = fetch_name(fetch)
+                .map(|(namespace, name)| (namespace.clone(), name.clone()))
+                .unwrap_or_default();
             draft18_expresses_namespace(&namespace) && full_track_name_fits(&namespace, &name)
         },
         carries: |fetch| Fetch {

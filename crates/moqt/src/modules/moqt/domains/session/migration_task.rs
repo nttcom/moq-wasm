@@ -7,7 +7,7 @@ use tracing::Span;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
-    RequestFailure, SessionEvent, TerminationErrorCode,
+    RequestFailure, SessionEvent, TerminationErrorCode, TrackNamespace,
     modules::{
         executor::{self, BoxFuture, JoinHandle},
         moqt::{
@@ -492,7 +492,7 @@ async fn migrate(
     let mut migrating = carried.write().await;
     let carried = migrating.get_mut().expect("carried requests poisoned");
     let moved_from = session.connection();
-    let mut namespace_interests: BTreeMap<&String, NamespaceInterest> = BTreeMap::new();
+    let mut namespace_interests: BTreeMap<&TrackNamespace, NamespaceInterest> = BTreeMap::new();
     for (namespace, interest) in carried.namespaces.values() {
         namespace_interests
             .entry(namespace)
@@ -810,6 +810,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackName;
     use bytes::Bytes;
 
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1015,7 +1016,7 @@ mod tests {
     ) -> (Subscription, StreamDataSenderFactory, Subscription) {
         let mut subscriber = client.subscriber();
         let (subscription, (sender, _, served)) = tokio::join!(
-            subscriber.subscribe("ns".into(), "track".into(), option),
+            subscriber.subscribe(TrackNamespace::from(["ns"]), "track".into(), option),
             serve_subscribe(server)
         );
         (subscription.unwrap(), sender, served)
@@ -1548,7 +1549,10 @@ mod tests {
         } = Migration::connect(name, hop).await;
         let subscriber = client.subscriber();
         let (subscribed, ()) = tokio::join!(
-            subscriber.subscribe_namespace("room".into(), NamespaceInterest::Namespaces),
+            subscriber.subscribe_namespace(
+                TrackNamespace::from(["room"]),
+                NamespaceInterest::Namespaces
+            ),
             async {
                 let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await else {
                     panic!("expected SUBSCRIBE_NAMESPACE");
@@ -1566,17 +1570,23 @@ mod tests {
         handler.ok().await.unwrap();
         let _pending = server_b
             .publisher()
-            .begin_publish_namespace("room/alice".into())
+            .begin_publish_namespace(TrackNamespace::from(["room", "alice"]))
             .await
             .unwrap();
         let event = next_event(&client).await;
 
         // Assert: the GOAWAY itself is not returned
-        assert_eq!(handler.track_namespace_prefix, "room");
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["room"])
+        );
         let SessionEvent::PublishNamespace(announced) = event else {
             panic!("expected PUBLISH_NAMESPACE, got {event:?}");
         };
-        assert_eq!(announced.track_namespace, "room/alice");
+        assert_eq!(
+            announced.track_namespace,
+            TrackNamespace::from(["room", "alice"])
+        );
     }
 
     #[tokio::test]
@@ -1617,7 +1627,8 @@ mod tests {
         let server_a = accept_a.await.unwrap();
         let subscriber = client.subscriber();
         let (subscribed, ()) = tokio::join!(
-            subscriber.subscribe_namespace("room".into(), NamespaceInterest::Tracks),
+            subscriber
+                .subscribe_namespace(TrackNamespace::from(["room"]), NamespaceInterest::Tracks),
             async {
                 let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await else {
                     panic!("expected SUBSCRIBE_TRACKS");
@@ -1640,7 +1651,10 @@ mod tests {
             panic!("expected SUBSCRIBE_TRACKS on the new connection, got {event:?}");
         };
         assert_eq!(handler.interest, NamespaceInterest::Tracks);
-        assert_eq!(handler.track_namespace_prefix, "room");
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["room"])
+        );
     }
 
     async fn next_subscribe(client: &Session) -> SubscribeHandler {
@@ -1660,11 +1674,11 @@ mod tests {
         let (port_b, accept_b) = spawn_native_server("session-migration-unsubscribed-b");
         let client = connect(port_a, Version::Draft14).await;
         let server_a = accept_a.await.unwrap();
-        subscribe_namespace_accepted(&client, &server_a, "room").await;
-        subscribe_namespace_accepted(&client, &server_a, "lobby").await;
+        subscribe_namespace_accepted(&client, &server_a, &["room"]).await;
+        subscribe_namespace_accepted(&client, &server_a, &["lobby"]).await;
         client
             .subscriber()
-            .unsubscribe_namespace("room".into())
+            .unsubscribe_namespace(TrackNamespace::from(["room"]))
             .await
             .unwrap();
 
@@ -1680,7 +1694,10 @@ mod tests {
         let SessionEvent::SubscribeNameSpace(handler) = event else {
             panic!("expected SUBSCRIBE_NAMESPACE on the new connection, got {event:?}");
         };
-        assert_eq!(handler.track_namespace_prefix, "lobby");
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["lobby"])
+        );
     }
 
     #[tokio::test]
@@ -1693,9 +1710,13 @@ mod tests {
                 server_b,
             } = Migration::connect("session-migration-refused-namespace", Hop::within(version))
                 .await;
-            let pending = within(client.publisher().begin_publish_namespace("room".into()))
-                .await
-                .unwrap();
+            let pending = within(
+                client
+                    .publisher()
+                    .begin_publish_namespace(TrackNamespace::from(["room"])),
+            )
+            .await
+            .unwrap();
             let SessionEvent::PublishNamespace(refused) = next_event(&server_a).await else {
                 panic!("expected PUBLISH_NAMESPACE on A");
             };
@@ -1711,7 +1732,7 @@ mod tests {
                 .await
                 .unwrap();
             within(async {
-                while client.publishes_namespace("room") {
+                while client.publishes_namespace(&TrackNamespace::from(["room"])) {
                     tokio::task::yield_now().await;
                 }
             })
@@ -1728,7 +1749,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = event else {
                 panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE on B, got {event:?}");
             };
-            assert_eq!(done.track_namespace, "room");
+            assert_eq!(done.track_namespace, TrackNamespace::from(["room"]));
         }
     }
 
@@ -1743,7 +1764,11 @@ mod tests {
             let first = async {
                 let mut subscriber = server_a.subscriber();
                 let _ = subscriber
-                    .subscribe("ns".into(), "a".into(), SubscribeOption::default())
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "a".into(),
+                        SubscribeOption::default(),
+                    )
                     .await;
             };
             let (_, from_a) = tokio::join!(
@@ -1761,7 +1786,11 @@ mod tests {
             let second = async {
                 let mut subscriber = server_b.subscriber();
                 let _ = subscriber
-                    .subscribe("ns".into(), "b".into(), SubscribeOption::default())
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "b".into(),
+                        SubscribeOption::default(),
+                    )
                     .await;
             };
             let (_, from_b) = tokio::join!(
@@ -1794,7 +1823,11 @@ mod tests {
             let server_a = accept_a.await.unwrap();
             let mut subscriber_a = server_a.subscriber();
             let (_, (alias_a, _)) = tokio::join!(
-                subscriber_a.subscribe("ns".into(), "a".into(), SubscribeOption::default()),
+                subscriber_a.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "a".into(),
+                    SubscribeOption::default()
+                ),
                 serve_subscribe_with_alias(&client)
             );
             server_a
@@ -1807,7 +1840,11 @@ mod tests {
             // Act
             let mut subscriber_b = server_b.subscriber();
             let (subscribed_b, (alias_b, served_b)) = tokio::join!(
-                subscriber_b.subscribe("ns".into(), "b".into(), SubscribeOption::default()),
+                subscriber_b.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "b".into(),
+                    SubscribeOption::default()
+                ),
                 serve_subscribe_with_alias(&client)
             );
             let sender_b = client.publisher().create_stream(&served_b);
@@ -1826,12 +1863,16 @@ mod tests {
     async fn publish(client: &Session, server: &Session) -> (Subscription, Subscription) {
         let publisher = client.publisher();
         let (announced, ()) = tokio::join!(
-            publisher.publish_namespace("ns".into()),
+            publisher.publish_namespace(TrackNamespace::from(["ns"])),
             accept_namespace(server)
         );
         announced.unwrap();
         let (published, accepted) = tokio::join!(
-            publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                PublishOption::default()
+            ),
             accept_publish(server)
         );
         (published.unwrap(), accepted)
@@ -1918,7 +1959,11 @@ mod tests {
             let server_a = accept_a.await.unwrap();
             let mut subscriber_a = server_a.subscriber();
             let (_, (_, _, served)) = tokio::join!(
-                subscriber_a.subscribe("ns".into(), "track".into(), SubscribeOption::default()),
+                subscriber_a.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    SubscribeOption::default()
+                ),
                 serve_subscribe(&client)
             );
             server_a
@@ -2086,7 +2131,11 @@ mod tests {
                 .await;
             let mut subscriber_a = server_a.subscriber();
             let (_, (_, _, served)) = tokio::join!(
-                subscriber_a.subscribe("ns".into(), "served".into(), SubscribeOption::default()),
+                subscriber_a.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "served".into(),
+                    SubscribeOption::default()
+                ),
                 serve_subscribe(&client)
             );
             let (_server_b, resubscribe) =
@@ -2157,7 +2206,11 @@ mod tests {
             } = Migration::connect("migration-close-with-previous", Hop::within(version)).await;
             let mut subscriber_a = server_a.subscriber();
             let (_, _served) = tokio::join!(
-                subscriber_a.subscribe("ns".into(), "served".into(), SubscribeOption::default()),
+                subscriber_a.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "served".into(),
+                    SubscribeOption::default()
+                ),
                 serve_subscribe(&client)
             );
             let _server_b = server_b.named_by(&server_a).await;
@@ -2215,7 +2268,7 @@ mod tests {
         let mut subscriber = client.subscriber();
         let (handle, (_, sender_a)) = tokio::join!(
             subscriber.fetch(
-                "ns".into(),
+                TrackNamespace::from(["ns"]),
                 "track".into(),
                 location(1, 0),
                 end,
@@ -2294,7 +2347,7 @@ mod tests {
         let first_sent = std::time::Instant::now();
         let (handle, (_, _sender_a)) = tokio::join!(
             subscriber.fetch(
-                "ns".into(),
+                TrackNamespace::from(["ns"]),
                 "track".into(),
                 location(1, 0),
                 end,
@@ -2387,7 +2440,7 @@ mod tests {
             let mut subscriber = client.subscriber();
             let (handle, (_, sender_b)) = tokio::join!(
                 subscriber.fetch(
-                    "ns".into(),
+                    TrackNamespace::from(["ns"]),
                     "track".into(),
                     location(1, 0),
                     end,
@@ -2422,7 +2475,11 @@ mod tests {
         let largest = location(3, 2);
         let mut subscriber = client.subscriber();
         let (subscription, _) = tokio::join!(
-            subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()),
+            subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default()
+            ),
             serve_subscribe_with_content(&server_a, ContentExists::True { location: largest })
         );
         let subscription = subscription.unwrap();
@@ -2457,8 +2514,8 @@ mod tests {
         assert_eq!(
             fetch_params,
             FetchParams::Standalone {
-                track_namespace: vec!["ns".to_string()],
-                track_name: "track".to_string(),
+                track_namespace: TrackNamespace::from(["ns"]),
+                track_name: TrackName::from("track"),
                 start_location: location(3, 0),
                 end_location: largest.end_after(),
             }
@@ -2937,8 +2994,10 @@ mod tests {
         // Act
         let (subscribed, (_second, prefix)) = tokio::time::timeout(RECONNECT_LIMIT, async {
             tokio::join!(
-                subscriber
-                    .subscribe_namespace("room".into(), NamespaceInterest::NamespacesAndTracks),
+                subscriber.subscribe_namespace(
+                    TrackNamespace::from(["room"]),
+                    NamespaceInterest::NamespacesAndTracks
+                ),
                 async {
                     let second = lose_after_request(first, &mut sessions).await;
                     let SessionEvent::SubscribeNameSpace(handler) = next_event(&second).await
@@ -2956,7 +3015,7 @@ mod tests {
 
         // Assert
         assert!(subscribed.is_ok());
-        assert_eq!(prefix, "room");
+        assert_eq!(prefix, TrackNamespace::from(["room"]));
         assert_eq!(client.connection_generation(), 1);
     }
 
@@ -2971,7 +3030,11 @@ mod tests {
         // Act
         let (subscribed, _second) = tokio::time::timeout(RECONNECT_LIMIT, async {
             tokio::join!(
-                subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()),
+                subscriber.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    SubscribeOption::default()
+                ),
                 async {
                     let second = lose_after_request(first, &mut sessions).await;
                     serve_subscribe(&second).await;
@@ -2998,7 +3061,11 @@ mod tests {
         // Act
         let (published, _second) = tokio::time::timeout(RECONNECT_LIMIT, async {
             tokio::join!(
-                publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                publisher.publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default()
+                ),
                 async {
                     let second = lose_after_request(first, &mut sessions).await;
                     accept_publish(&second).await;
@@ -3024,22 +3091,25 @@ mod tests {
 
         // Act
         let (announced, (_second, namespace)) = tokio::time::timeout(RECONNECT_LIMIT, async {
-            tokio::join!(publisher.publish_namespace("room/alice".into()), async {
-                let second = lose_after_request(first, &mut sessions).await;
-                let SessionEvent::PublishNamespace(handler) = next_event(&second).await else {
-                    panic!("expected PUBLISH_NAMESPACE on the new connection");
-                };
-                handler.ok().await.unwrap();
-                let namespace = handler.track_namespace.clone();
-                (second, namespace)
-            })
+            tokio::join!(
+                publisher.publish_namespace(TrackNamespace::from(["room", "alice"])),
+                async {
+                    let second = lose_after_request(first, &mut sessions).await;
+                    let SessionEvent::PublishNamespace(handler) = next_event(&second).await else {
+                        panic!("expected PUBLISH_NAMESPACE on the new connection");
+                    };
+                    handler.ok().await.unwrap();
+                    let namespace = handler.track_namespace.clone();
+                    (second, namespace)
+                }
+            )
         })
         .await
         .unwrap();
 
         // Assert
         assert!(announced.is_ok());
-        assert_eq!(namespace, "room/alice");
+        assert_eq!(namespace, TrackNamespace::from(["room", "alice"]));
         assert_eq!(client.connection_generation(), 1);
     }
 
@@ -3054,8 +3124,10 @@ mod tests {
         // Act
         let (subscribed, _first) = tokio::time::timeout(DISCONNECT_TIMEOUT, async {
             tokio::join!(
-                subscriber
-                    .subscribe_namespace("room".into(), NamespaceInterest::NamespacesAndTracks),
+                subscriber.subscribe_namespace(
+                    TrackNamespace::from(["room"]),
+                    NamespaceInterest::NamespacesAndTracks
+                ),
                 async {
                     let unanswered = next_event(&first).await;
                     first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
@@ -3073,12 +3145,18 @@ mod tests {
     async fn origin_unsubscribed_by(client: &Session, server: &Session) -> OriginalPublisher {
         let origin = OriginalPublisher::default();
         origin
-            .ensure_track("ns", "track", 0, Retention::NewestOnly)
+            .ensure_track(
+                &TrackNamespace::from(["ns"]),
+                &TrackName::from("track"),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
+        let (namespace, track) = (TrackNamespace::from(["ns"]), TrackName::from("track"));
         let (published, accepted) = within(async {
             tokio::join!(
-                origin.publish(client, "ns", "track"),
+                origin.publish(client, &namespace, &track),
                 accept_publish(server)
             )
         })
@@ -3104,14 +3182,19 @@ mod tests {
         client: &Session,
         server: &Session,
     ) -> Option<(Subscription, Bytes)> {
+        let (namespace, track) = (TrackNamespace::from(["ns"]), TrackName::from("track"));
         let (published, accepted) = tokio::join!(
-            origin.publish(client, "ns", "track"),
+            origin.publish(client, &namespace, &track),
             tokio::time::timeout(NO_EVENT_TIMEOUT, accept_publish(server))
         );
         published.unwrap();
         let accepted = accepted.ok()?;
         origin
-            .write_group("ns", "track", Bytes::from_static(b"again"))
+            .write_group(
+                &TrackNamespace::from(["ns"]),
+                &TrackName::from("track"),
+                Bytes::from_static(b"again"),
+            )
             .await
             .unwrap();
         let payload = next_group_payload(server, &accepted).await;
