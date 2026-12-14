@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use mediapack::{MediaEvent, StreamSet, Timestamp};
 use moqt::{
-    Session, Subscription,
+    Session, Subscriber, Subscription,
     subscribe::{FilterType, SubscribeOption},
 };
 use tokio::sync::mpsc;
@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use crate::{
     CatalogReader,
     reader::track_receive_task::{StartPoint, TrackKind, TrackReceiveTask},
-    selection::{Selection, TrackChoice},
+    selection::TrackChoice,
 };
 
 const MEDIA_CHANNEL_CAPACITY: usize = 256;
@@ -36,7 +36,21 @@ impl BroadcastReader {
     /// catalog cannot be read or parsed, ends before it lists such a track, lists
     /// a selected track `select_tracks` rejects, or a SUBSCRIBE fails.
     pub async fn run(session: &Session, namespace: &str, choice: TrackChoice<'_>) -> Result<Self> {
-        let tracks = wait_for_selection(session, namespace, choice).await?;
+        Self::run_with_subscriber(session.subscriber(), namespace, choice).await
+    }
+
+    /// Reads the same catalog and tracks as [`Self::run`] using only the
+    /// subscriber. Keep its session alive until the reader finishes.
+    pub async fn run_with_subscriber(
+        mut subscriber: Subscriber,
+        namespace: &str,
+        choice: TrackChoice<'_>,
+    ) -> Result<Self> {
+        let tracks = CatalogReader::open_with_subscriber(&mut subscriber, namespace)
+            .await?
+            .next_selection(choice)
+            .await?
+            .context("catalog track ended before it listed a track to read")?;
         tracing::info!(
             namespace,
             video = tracks
@@ -76,8 +90,8 @@ impl BroadcastReader {
                 TrackKind::Video(_) => FilterType::NextGroupStart,
                 TrackKind::Audio(_) => FilterType::LargestObject,
             };
-            let subscription = subscribe(session, namespace, &name, filter_type).await?;
-            let reader = session.subscriber().track_reader(&subscription);
+            let subscription = subscribe(&mut subscriber, namespace, &name, filter_type).await?;
+            let reader = subscriber.track_reader(&subscription);
             tasks.push(TrackReceiveTask::run(
                 name,
                 reader,
@@ -106,20 +120,8 @@ impl BroadcastReader {
     }
 }
 
-async fn wait_for_selection(
-    session: &Session,
-    namespace: &str,
-    choice: TrackChoice<'_>,
-) -> Result<Selection> {
-    CatalogReader::open(session, namespace)
-        .await?
-        .next_selection(choice)
-        .await?
-        .context("catalog track ended before it listed a track to read")
-}
-
 async fn subscribe(
-    session: &Session,
+    subscriber: &mut Subscriber,
     namespace: &str,
     name: &str,
     filter_type: FilterType,
@@ -131,8 +133,7 @@ async fn subscribe(
         delivery_timeout: Some(DELIVERY_TIMEOUT_MS),
         ..SubscribeOption::default()
     };
-    session
-        .subscriber()
+    subscriber
         .subscribe(namespace.to_string(), name.to_string(), option)
         .await
         .with_context(|| format!("subscribe {namespace}/{name}"))
@@ -148,10 +149,16 @@ mod tests {
         loc::{self, LocObject},
         mpegts,
     };
-    use moqt::publish::{GroupBoundary, OutgoingObject, Retention};
+    use moqt::{
+        client,
+        publish::{GroupBoundary, OutgoingObject, Retention},
+    };
 
     use super::*;
-    use crate::test_support::{FakePublisher, connect};
+    use crate::{
+        selection::VideoChoice,
+        test_support::{FakePublisher, connect},
+    };
     use msf::{Catalog, KnownPackaging, KnownTrackRole, Track};
 
     const NAMESPACE: &str = "anon/room/alice";
@@ -220,6 +227,64 @@ mod tests {
         })
         .await
         .expect("no matching media event arrived")
+    }
+
+    #[tokio::test]
+    async fn a_client_subscriber_reads_only_audio_when_video_is_off() {
+        // Arrange
+        let mut publisher = FakePublisher::spawn("reader-audio-only");
+        for track in [msf::CATALOG_TRACK_NAME, "audio"] {
+            publisher
+                .origin
+                .ensure_track(NAMESPACE, track, 0, Retention::NewestOnly)
+                .await
+                .unwrap();
+        }
+        publisher
+            .origin
+            .write(
+                NAMESPACE,
+                msf::CATALOG_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::Next, meeting_catalog()),
+            )
+            .await
+            .unwrap();
+        let session = client::Session::new(Arc::into_inner(connect(&publisher.url).await).unwrap());
+        let choice = TrackChoice {
+            video: VideoChoice::Off,
+            ..TrackChoice::default()
+        };
+
+        // Act
+        let mut reader =
+            BroadcastReader::run_with_subscriber(session.subscriber(), NAMESPACE, choice)
+                .await
+                .unwrap();
+
+        let object = opus_object(1_700_000_000_000_000);
+        publisher
+            .origin
+            .write(
+                NAMESPACE,
+                "audio",
+                OutgoingObject {
+                    group: GroupBoundary::Next,
+                    extension_headers: loc::to_extension_headers(&object.extensions),
+                    payload: object.payload,
+                },
+            )
+            .await
+            .unwrap();
+        let audio = next_matching(&mut reader, |event| match event {
+            MediaEvent::Audio(sample) => Some(sample),
+            _ => None,
+        })
+        .await;
+
+        // Assert
+        assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
+        assert_eq!(publisher.next_served().await, "audio");
+        assert_eq!(audio.data, Bytes::from_static(&OPUS_20_MS_FRAME));
     }
 
     #[tokio::test]
