@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use moqt::{Session, TrackReader, subscribe::SubscribeOption};
+use moqt::{Session, Subscriber, TrackReader, subscribe::SubscribeOption};
 use msf::Catalog;
 
 use crate::selection::{Selection, TrackChoice, select_tracks};
@@ -14,8 +14,14 @@ pub struct CatalogReader {
 
 impl CatalogReader {
     pub async fn open(session: &Session, namespace: &str) -> Result<Self> {
-        let (_, reader) = session
-            .subscriber()
+        Self::open_with_subscriber(&mut session.subscriber(), namespace).await
+    }
+
+    pub(crate) async fn open_with_subscriber(
+        subscriber: &mut Subscriber,
+        namespace: &str,
+    ) -> Result<Self> {
+        let (_, reader) = subscriber
             .subscribe_current_group(
                 namespace.to_string(),
                 msf::CATALOG_TRACK_NAME.to_string(),

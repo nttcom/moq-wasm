@@ -3,9 +3,9 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 use crate::{
-    ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscription as MoqtSubscription,
-    TerminationErrorCode, TokenKeeper, TrackReader, TransferredBytes, TransportClose,
-    TransportStats,
+    ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscriber,
+    Subscription as MoqtSubscription, TerminationErrorCode, TokenKeeper, TrackReader,
+    TransferredBytes, TransportClose, TransportStats,
     fetch::FetchOption,
     modules::{
         client::{
@@ -185,6 +185,13 @@ impl Session {
         &self.session
     }
 
+    /// Low-level subscriptions for readers that need wire options or raw
+    /// objects. Keep this session alive to drive the connection and dispatch
+    /// events. For automatic cleanup on drop, use [`Self::subscribe`].
+    pub fn subscriber(&self) -> Subscriber {
+        self.session.subscriber()
+    }
+
     pub fn original_publisher(&self) -> &OriginalPublisher {
         &self.routes.origin
     }
@@ -220,7 +227,6 @@ impl Session {
         let namespace =
             join_namespace(namespace).map_err(RequestError::of(RequestKind::Subscribe))?;
         let subscription = self
-            .session
             .subscriber()
             .subscribe(namespace, track.to_string(), option)
             .await
@@ -239,7 +245,6 @@ impl Session {
         let namespace =
             join_namespace(namespace).map_err(RequestError::of(RequestKind::Subscribe))?;
         let (subscription, reader) = self
-            .session
             .subscriber()
             .subscribe_current_group(namespace, track.to_string(), options.subscribe_option())
             .await
@@ -259,7 +264,6 @@ impl Session {
         let namespace =
             join_namespace(namespace).map_err(RequestError::of(RequestKind::Subscribe))?;
         let (subscription, reader) = self
-            .session
             .subscriber()
             .subscribe_group_start(
                 namespace,
@@ -291,7 +295,7 @@ impl Session {
         end: Location,
     ) -> Result<Fetch, FetchError> {
         let namespace = join_namespace(namespace).map_err(RequestError::of(RequestKind::Fetch))?;
-        let mut subscriber = self.session.subscriber();
+        let mut subscriber = self.subscriber();
         let handle = subscriber
             .fetch(
                 namespace,
@@ -319,7 +323,6 @@ impl Session {
         let namespace =
             join_namespace(namespace).map_err(RequestError::of(RequestKind::TrackStatus))?;
         let status = self
-            .session
             .subscriber()
             .track_status(namespace, track.to_string(), Vec::new())
             .await
@@ -403,8 +406,7 @@ impl Session {
         prefix: String,
         interest: NamespaceInterest,
     ) -> Result<(), RequestError> {
-        self.session
-            .subscriber()
+        self.subscriber()
             .subscribe_namespace(prefix, interest)
             .await
             .map_err(RequestError::of(RequestKind::SubscribeNamespace))
@@ -769,7 +771,7 @@ mod tests {
             .publish_track(NAMESPACE, "chat", PublishTrackOptions::default())
             .await
             .unwrap();
-        let subscription = within(client.session.subscriber().subscribe(
+        let subscription = within(client.subscriber().subscribe(
             join_namespace(NAMESPACE).unwrap(),
             "chat".to_string(),
             SubscribeOption::default(),
