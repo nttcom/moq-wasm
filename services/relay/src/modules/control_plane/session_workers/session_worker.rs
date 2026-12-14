@@ -95,7 +95,7 @@ impl SessionWorker {
                     let Some(event) = event else { break };
                     worker.handle_relay_event(event).await;
                 }
-                Some((pending, end)) = worker.pending_subscribes.next_wait_end() => {
+                Some((pending, end)) = worker.pending_subscribes.next_wait_end(session_id) => {
                     worker.resume_subscribe(pending, end).await;
                 }
                 received = session.receive_moqt_session_event() => match received {

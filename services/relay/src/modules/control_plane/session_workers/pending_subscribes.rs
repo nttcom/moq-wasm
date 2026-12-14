@@ -7,6 +7,7 @@ use tracing::{Instrument, Span};
 use crate::modules::{
     control_plane::sequences::subscribe::{PendingSubscribe, SubscribeWait, WaitEnd},
     directory::track::CreationFailure,
+    domain::session_id::SessionId,
     session::handler::{fetch::FetchHandler, subscribe_update::SubscribeUpdateHandler},
 };
 
@@ -116,7 +117,10 @@ impl PendingSubscribes {
 
     /// The next pending SUBSCRIBE whose wait ended, taken out with how it
     /// ended. `None` while no wait runs. Cancel safe.
-    pub(super) async fn next_wait_end(&mut self) -> Option<(Pending, WaitEnd)> {
+    pub(super) async fn next_wait_end(
+        &mut self,
+        session_id: SessionId,
+    ) -> Option<(Pending, WaitEnd)> {
         loop {
             let (request_id, end) = match self.waits.join_next().await? {
                 Ok(ended) => ended,
@@ -129,7 +133,7 @@ impl PendingSubscribes {
                     else {
                         continue;
                     };
-                    tracing::error!(request_id, %error, "SUBSCRIBE wait panicked");
+                    tracing::error!(session_id, request_id, %error, "SUBSCRIBE wait panicked");
                     (
                         request_id,
                         WaitEnd::Failed(CreationFailure::lookup_failed()),
@@ -157,7 +161,7 @@ mod tests {
             relay_context::RelayContext,
             sequences::subscribe::{Subscribe, SubscribeStep},
         },
-        domain::{session_id::SessionId, track_key::TrackKey},
+        domain::track_key::TrackKey,
         test_support::{
             mock_session::{MockSubscribeHandler, detached_session_repository},
             running_session_workers::RunningSessionWorkers,
@@ -211,32 +215,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_panicking_publisher_lookup_fails_the_subscribe_and_releases_the_track() {
-        for rendezvous in [false, true] {
-            // Arrange: the registry panics on a client lookup.
-            let workers = RunningSessionWorkers::start_with_route_registry(Arc::new(
-                StubRouteRegistry::new(PublisherLookup::MustNotBeCalled),
-            ));
-            let subscriber = connect(&workers, SUBSCRIBER).await;
+    async fn a_lookup_panic_during_track_creation_releases_the_track() {
+        assert_lookup_failure(false).await;
+    }
 
-            // Act
-            let request_id = if rendezvous {
-                subscriber.subscribe_awaiting(&track(), Duration::from_secs(2))
-            } else {
-                subscriber.subscribe(&track())
-            };
-            settle().await;
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_panic_during_rendezvous_ends_the_wait() {
+        assert_lookup_failure(true).await;
+    }
 
-            // Assert
-            assert_eq!(
-                subscriber.sent(),
-                vec![Sent::SubscribeError {
-                    request_id,
-                    code: RequestErrorCode::InternalError,
-                }]
-            );
-            assert!(!workers.local_pub_sub_directory.has_track(&track()));
-        }
+    async fn assert_lookup_failure(rendezvous: bool) {
+        // Arrange: the registry panics on a client lookup.
+        let workers = RunningSessionWorkers::start_with_route_registry(Arc::new(
+            StubRouteRegistry::new(PublisherLookup::Panics),
+        ));
+        let subscriber = connect(&workers, SUBSCRIBER).await;
+
+        // Act
+        let request_id = if rendezvous {
+            subscriber.subscribe_awaiting(&track(), Duration::from_secs(2))
+        } else {
+            subscriber.subscribe(&track())
+        };
+        settle().await;
+
+        // Assert
+        assert_eq!(
+            subscriber.sent(),
+            vec![Sent::SubscribeError {
+                request_id,
+                code: RequestErrorCode::InternalError,
+            }]
+        );
+        assert!(!workers.local_pub_sub_directory.has_track(&track()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -395,7 +406,7 @@ mod tests {
 
         // Act
         let taken = pending.take(request_id);
-        let resumed = pending.next_wait_end().await;
+        let resumed = pending.next_wait_end(SUBSCRIBER).await;
 
         // Assert
         assert!(taken.is_some());

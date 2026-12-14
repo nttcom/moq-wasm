@@ -17,6 +17,7 @@ pub(crate) enum PublisherLookup {
         track_relay_ids: Vec<&'static str>,
     },
     Fails,
+    Panics,
     MustNotBeCalled,
 }
 
@@ -142,6 +143,7 @@ impl StubRouteRegistry {
                 track_relay_ids,
             } => Ok((namespace_relay_ids, track_relay_ids)),
             PublisherLookup::Fails => Err(anyhow::anyhow!("route registry down")),
+            PublisherLookup::Panics => panic!("publisher lookup panicked"),
             PublisherLookup::MustNotBeCalled => {
                 panic!("a relay requester must not be routed to another relay")
             }
