@@ -21,6 +21,8 @@ flowchart TB
 
 ## 3言語の API の対応
 
+Rust readers that need low-level subscription options can take a `moqt::Subscriber` from `client::Session::subscriber()`. The client session continues to drive the connection and dispatch events. Keep it alive while the reader runs.
+
 ### 接続・終了・ブロードキャスト
 
 | JS (`MoqSession`) | Python (`moq_wasm.Session`) | Rust (`moqt::client::Session`) |

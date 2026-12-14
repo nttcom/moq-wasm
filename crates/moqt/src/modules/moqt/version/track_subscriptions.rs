@@ -632,7 +632,6 @@ mod tests {
             Received(SubscriptionRequest, u8),
             SubscribeOk(prop::sample::Index),
             Refused(prop::sample::Index),
-            /// The end of the request of an earlier step.
             Ended(prop::sample::Index),
         }
 
