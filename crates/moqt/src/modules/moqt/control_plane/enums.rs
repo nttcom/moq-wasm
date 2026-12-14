@@ -16,6 +16,7 @@ use crate::modules::moqt::control_plane::{
         unsubscribe_handler::UnsubscribeHandler,
         unsubscribe_namespace_handler::UnsubscribeNamespaceHandler,
     },
+    redirect::Redirect,
 };
 
 pub type RequestId = u64;
@@ -71,4 +72,6 @@ pub(crate) struct RequestRejection {
     pub(crate) request_id: RequestId,
     pub(crate) code: RequestErrorCode,
     pub(crate) reason: ErrorPhrase,
+    /// Set exactly when `code` is REDIRECT (draft-18 §10.6.2).
+    pub(crate) redirect: Option<Redirect>,
 }

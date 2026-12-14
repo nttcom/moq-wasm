@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::{RequestErrorCode, RequestFailure, wire::RequestKind};
+use crate::{Redirect, RequestErrorCode, RequestFailure, wire::RequestKind};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -33,5 +33,11 @@ impl RequestError {
 
     pub fn reason(&self) -> String {
         self.failure.reason()
+    }
+
+    /// Where the peer's REDIRECT sends the request; see
+    /// [`RequestFailure::redirect`].
+    pub fn redirect(&self) -> Option<&Redirect> {
+        self.failure.redirect()
     }
 }

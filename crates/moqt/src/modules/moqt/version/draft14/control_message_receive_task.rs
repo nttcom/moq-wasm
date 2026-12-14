@@ -565,6 +565,7 @@ fn error_response(
         request_id,
         code: error_codes::request_error_code_from_wire(error.error_code, kind),
         reason: error.reason_phrase,
+        redirect: None,
     };
     DepacketizeResult::ResponseMessage(request_id, response(rejection))
 }

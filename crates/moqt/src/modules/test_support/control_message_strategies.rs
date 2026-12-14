@@ -27,6 +27,7 @@ use crate::modules::moqt::control_plane::{
         },
     },
     error_codes::PublishDoneCode,
+    redirect::Redirect,
 };
 use crate::modules::test_support::object_strategies::vi64;
 
@@ -373,6 +374,37 @@ pub(crate) fn reason_phrase() -> impl Strategy<Value = String> {
         (1016..=1024usize, vec(character(), 0..=8))
             .prop_map(|(ascii, tail)| { "a".repeat(ascii) + &String::from_iter(tail) }),
     ]
+}
+
+/// Text of `len` bytes for each length in `lens`: lengths just under, at
+/// and just over a byte limit.
+fn text_of_lengths(lens: std::ops::RangeInclusive<usize>) -> impl Strategy<Value = String> {
+    lens.prop_map(|len| "a".repeat(len))
+}
+
+/// A Redirect (draft-18 §10.6.1) whose fields are empty, short, or on either
+/// side of their limits: a Connect URI of 8,192 bytes, 32 namespace fields,
+/// a Full Track Name of 4,096 bytes.
+pub(crate) fn redirect() -> impl Strategy<Value = Redirect> {
+    let connect_uri = prop_oneof![
+        Just(String::new()),
+        short_text(),
+        text_of_lengths(8191..=8193),
+    ];
+    let track_namespace = prop_oneof![
+        Just(Vec::new()),
+        draft18_track_namespace(),
+        vec(Just("n".to_string()), 32..=33),
+        text_of_lengths(4095..=4097).prop_map(|field| vec![field]),
+    ];
+    let track_name = prop_oneof![Just(String::new()), short_text(), text_of_lengths(1..=2)];
+    (connect_uri, track_namespace, track_name).prop_map(
+        |(connect_uri, track_namespace, track_name)| Redirect {
+            connect_uri,
+            track_namespace,
+            track_name,
+        },
+    )
 }
 
 fn fetch_params() -> impl Strategy<Value = FetchParams> {

@@ -5,7 +5,10 @@ use crate::{
     modules::{
         executor,
         moqt::{
-            control_plane::error_codes::RequestErrorCode,
+            control_plane::{
+                error_codes::{RequestErrorCode, RequestKind},
+                redirect::Redirect,
+            },
             domains::connection::Connection,
             version::{OutgoingResponse, RequestSummary},
         },
@@ -92,17 +95,71 @@ impl ResponseGuard {
                 Ok(())
             }
             Err(unencodable @ TransportSendError::Unencodable { .. }) => {
-                send_request_error(
-                    &self.inner.connection,
-                    &self.inner.summary,
-                    RequestErrorCode::InternalError,
-                    "response cannot be encoded".to_string(),
-                )
-                .await?;
-                Err(unencodable)
+                self.refuse_unencodable(unencodable, "response cannot be encoded")
+                    .await
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Answers REDIRECT, INTERNAL_ERROR on draft-14, at most once like
+    /// `reject`. A `redirect` the requester would close the session over
+    /// (draft-18 §10.6.1) or that its draft cannot carry is answered with
+    /// INTERNAL_ERROR instead, and the returned `Unencodable` says so.
+    pub(crate) async fn redirect(
+        &self,
+        redirect: Redirect,
+        reason_phrase: String,
+    ) -> Result<(), TransportSendError> {
+        if !self.mark_responded() {
+            return Ok(());
+        }
+        let connection = &self.inner.connection;
+        let namespace_scoped = matches!(
+            self.inner.summary.kind(),
+            RequestKind::PublishNamespace | RequestKind::SubscribeNamespace
+        );
+        let sent = match redirect.violation(!connection.is_server(), namespace_scoped) {
+            Some(violation) => Err(TransportSendError::Unencodable {
+                source: anyhow::anyhow!(violation),
+            }),
+            None => {
+                send_request_error(
+                    connection,
+                    &self.inner.summary,
+                    RequestErrorCode::Redirect,
+                    reason_phrase,
+                    Some(redirect),
+                )
+                .await
+            }
+        };
+        match sent {
+            Err(unencodable @ TransportSendError::Unencodable { .. }) => {
+                self.refuse_unencodable(unencodable, "redirect cannot be sent")
+                    .await
+            }
+            sent => sent,
+        }
+    }
+
+    /// Answers INTERNAL_ERROR in place of an answer that could not be
+    /// encoded, so the requester does not wait for its timeout, and returns
+    /// `unencodable`.
+    async fn refuse_unencodable(
+        &self,
+        unencodable: TransportSendError,
+        reason_phrase: &str,
+    ) -> Result<(), TransportSendError> {
+        send_request_error(
+            &self.inner.connection,
+            &self.inner.summary,
+            RequestErrorCode::InternalError,
+            reason_phrase.to_string(),
+            None,
+        )
+        .await?;
+        Err(unencodable)
     }
 
     pub(crate) async fn reject(
@@ -118,6 +175,7 @@ impl ResponseGuard {
             &self.inner.summary,
             code,
             reason_phrase,
+            None,
         )
         .await
     }
@@ -128,6 +186,7 @@ async fn send_request_error(
     request: &RequestSummary,
     code: RequestErrorCode,
     reason_phrase: String,
+    redirect: Option<Redirect>,
 ) -> Result<(), TransportSendError> {
     connection
         .control
@@ -136,6 +195,7 @@ async fn send_request_error(
             request_id: request.request_id(),
             code,
             reason_phrase: reason_phrase.clone(),
+            redirect,
         })
         .await?;
     request.log_error_sent(code, &reason_phrase);
@@ -155,6 +215,7 @@ impl Drop for Request {
                 &request,
                 RequestErrorCode::NotSupported,
                 "request not handled by application".to_string(),
+                None,
             )
             .await
             {

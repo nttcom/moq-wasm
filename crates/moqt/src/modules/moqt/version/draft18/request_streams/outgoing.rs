@@ -4,8 +4,8 @@ use std::sync::Weak;
 use tracing::Instrument;
 
 use super::{
-    accept_request_go_away, accept_request_id, close_on_violation, emit, receive_unless_cancelled,
-    refused_track, room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
+    receive_unless_cancelled, refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -134,6 +134,7 @@ impl OutgoingRequestTask {
                 Message::RequestError(messages::RequestErrorMessage {
                     code: RequestErrorCode::InternalError,
                     reason: "request stream reset".to_string(),
+                    redirect: None,
                 }),
                 true,
             ),
@@ -150,6 +151,11 @@ impl OutgoingRequestTask {
                 return;
             }
         };
+        if let Message::RequestError(error) = &message
+            && !accept_request_error(&context, &kind, error)
+        {
+            return;
+        }
         if let Message::SubscribeOk(ok) = &message {
             context.channel().set_default_publisher_priority(
                 request_id,
@@ -245,6 +251,9 @@ impl OutgoingRequestTask {
                     context.channel().answer_update(request_id, Ok(()));
                 }
                 Ok(Some(Message::RequestError(error))) => {
+                    if !accept_request_error(&context, &kind, &error) {
+                        return;
+                    }
                     context
                         .channel()
                         .answer_update(request_id, Err((error.code, error.reason)));
@@ -379,6 +388,7 @@ impl OutgoingRequestTask {
                         request_id,
                         code,
                         reason: reason.to_string(),
+                        redirect: None,
                     }),
                     None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
                 }
@@ -398,6 +408,7 @@ impl OutgoingRequestTask {
                         request_id,
                         code,
                         reason: reason.to_string(),
+                        redirect: None,
                     }),
                     None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
                 }

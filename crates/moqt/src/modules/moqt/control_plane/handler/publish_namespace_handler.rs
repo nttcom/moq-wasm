@@ -4,6 +4,7 @@ use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
 use crate::{
+    Redirect,
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
@@ -72,14 +73,83 @@ impl PublishNamespaceHandler {
     ) -> Result<(), TransportSendError> {
         self.guard.reject(code, reason_phrase).await
     }
+
+    /// Rejects the PUBLISH_NAMESPACE with REDIRECT (draft-18 §10.6.1), sending the
+    /// requester to `redirect`, whose `track_name` must stay empty; draft-14
+    /// has no REDIRECT and gets INTERNAL_ERROR. Answers at most once like
+    /// `error`. A `redirect` this side may not send (see [`Redirect`]) or too
+    /// long to encode is answered with INTERNAL_ERROR instead, returning
+    /// `TransportSendError::Unencodable`.
+    pub async fn redirect(
+        &self,
+        redirect: Redirect,
+        reason_phrase: String,
+    ) -> Result<(), TransportSendError> {
+        self.guard.redirect(redirect, reason_phrase).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        SessionEvent,
-        modules::test_support::{connect_sessions, next_event, spawn_native_server},
+        Redirect, RequestErrorCode, RequestFailure, SessionEvent, Version,
+        modules::{
+            test_support::{connect_sessions, connected_sessions, next_event, spawn_native_server},
+            transport::transport_send_stream::TransportSendError,
+        },
     };
+
+    /// Answers a draft-18 PUBLISH_NAMESPACE with a REDIRECT naming
+    /// `track_name` and returns what each side got.
+    async fn redirected(track_name: &str) -> (Result<(), TransportSendError>, RequestFailure) {
+        let (client, server) =
+            connected_sessions("publish-namespace-handler-redirect", Version::Draft18).await;
+        let request = tokio::spawn(async move {
+            client
+                .publisher()
+                .publish_namespace("a/b".to_string())
+                .await
+        });
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE from the client");
+        };
+        let sent = handler
+            .redirect(redirect_target(track_name), "moved".to_string())
+            .await;
+        (sent, request.await.unwrap().unwrap_err())
+    }
+
+    fn redirect_target(track_name: &str) -> Redirect {
+        Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            track_namespace: vec!["c".to_string()],
+            track_name: track_name.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_reaches_the_publisher_with_its_namespace() {
+        // Act
+        let (sent, failure) = redirected("").await;
+
+        // Assert
+        sent.unwrap();
+        assert_eq!(failure.code(), RequestErrorCode::Redirect, "{failure}");
+        assert_eq!(failure.redirect(), Some(&redirect_target("")));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_naming_a_track_is_answered_with_internal_error() {
+        // Act
+        let (sent, failure) = redirected("video").await;
+
+        // Assert: §10.6.1, a namespace-scoped request's Redirect names no Track Name
+        assert!(
+            matches!(sent, Err(TransportSendError::Unencodable { .. })),
+            "{sent:?}"
+        );
+        assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
+    }
 
     #[tokio::test]
     async fn exposes_track_namespace_as_tuple_and_joined_string() {

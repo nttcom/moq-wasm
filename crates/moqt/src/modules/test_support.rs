@@ -86,7 +86,7 @@ use crate::{
     publish::PublishOption,
     server::Handshake,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
-    subscribe::{FilterType, SubscribeOption, SubscribeUpdateHandler},
+    subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
 };
 
 /// Key 0x4000 is in draft-18's Mandatory Track Property range (§2.5.1).
@@ -651,6 +651,26 @@ pub(crate) async fn within<F: Future>(future: F) -> F::Output {
 
 pub(crate) async fn next_event(session: &Session) -> SessionEvent {
     within(session.receive_event()).await.unwrap()
+}
+
+pub(crate) async fn subscribe_requested(
+    client: &Session,
+    server: &Session,
+    option: SubscribeOption,
+) -> (
+    tokio::task::JoinHandle<Result<Subscription, RequestFailure>>,
+    SubscribeHandler,
+) {
+    let mut subscriber = client.subscriber();
+    let request = tokio::spawn(async move {
+        subscriber
+            .subscribe("ns".into(), "track".into(), option)
+            .await
+    });
+    let SessionEvent::Subscribe(handler) = next_event(server).await else {
+        panic!("expected SUBSCRIBE");
+    };
+    (request, handler)
 }
 
 pub(crate) fn is_notified(notify: &Notify) -> bool {

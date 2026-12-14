@@ -627,9 +627,13 @@ impl ControlChannel {
                 request_id,
                 code,
                 reason_phrase,
+                redirect,
                 ..
             } => {
-                let message = messages::encode_request_error(code, &reason_phrase);
+                let message = match &redirect {
+                    Some(redirect) => messages::encode_redirect(redirect, &reason_phrase),
+                    None => messages::encode_request_error(code, &reason_phrase),
+                };
                 self.send_on_incoming(request_id, message, true).await
             }
         }
@@ -801,7 +805,7 @@ mod tests {
     };
 
     use crate::{
-        RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
+        Redirect, RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
         fetch::{
             Fetch, FetchDataReceiver, FetchDataSender, FetchHandler, FetchOption, FetchParams,
             UnknownRange,
@@ -830,7 +834,7 @@ mod tests {
                 data_receiver, datagram_object, in_memory_draft18_sessions, location,
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
                 notify_datagram, published_track_between, read_fetch_objects, sent_update,
-                spawn_connected_draft18_sessions, subscribed_track_reader,
+                spawn_connected_draft18_sessions, subscribe_requested, subscribed_track_reader,
                 unread_events_at_the_limit, use_up_bidi_streams, within,
             },
             transport::transport_send_stream::TransportSendError,
@@ -1151,6 +1155,7 @@ mod tests {
             request_id: 0,
             code: RequestErrorCode::InternalError,
             reason: String::new(),
+            redirect: None,
         }));
 
         // Assert
@@ -1191,26 +1196,6 @@ mod tests {
         // Assert
         assert!(open_while_delivered);
         assert!(!is_open(&connection));
-    }
-
-    async fn subscribe_requested(
-        client: &crate::Session,
-        server: &crate::Session,
-        option: SubscribeOption,
-    ) -> (
-        tokio::task::JoinHandle<Result<crate::Subscription, RequestFailure>>,
-        SubscribeHandler,
-    ) {
-        let mut subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe("ns".into(), "track".into(), option)
-                .await
-        });
-        let SessionEvent::Subscribe(handler) = next_event(server).await else {
-            panic!("expected SUBSCRIBE");
-        };
-        (request, handler)
     }
 
     async fn subscribed(
@@ -3232,6 +3217,62 @@ mod tests {
         assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
+    #[tokio::test]
+    async fn a_redirect_with_a_connect_uri_sent_to_the_server_closes_the_session() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-redirect-uri-to-server", "moqt").await;
+        let (_request, handler) =
+            subscribe_requested(&server, &client, SubscribeOption::default()).await;
+        let redirect = Redirect {
+            connect_uri: "moqt://elsewhere".to_string(),
+            ..Redirect::default()
+        };
+
+        // Act
+        incoming_stream(&client, handler.request_id())
+            .sender
+            .send(&messages::encode_redirect(&redirect, "").unwrap())
+            .await
+            .unwrap();
+        let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed())
+            .await
+            .unwrap();
+
+        // Assert: §10.6.1 PROTOCOL_VIOLATION
+        assert_eq!(close.code, Some(0x3), "{close:?}");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_naming_a_track_for_a_publish_namespace_closes_the_session() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-redirect-namespace-track", "moqt").await;
+        let publisher = client.publisher();
+        let _request =
+            tokio::spawn(async move { publisher.publish_namespace("ns".to_string()).await });
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        let redirect = Redirect {
+            track_name: "track".to_string(),
+            ..Redirect::default()
+        };
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&messages::encode_redirect(&redirect, "").unwrap())
+            .await
+            .unwrap();
+        let close = tokio::time::timeout(DISCONNECT_TIMEOUT, server.closed())
+            .await
+            .unwrap();
+
+        // Assert: §10.6.1 PROTOCOL_VIOLATION
+        assert_eq!(close.code, Some(0x3), "{close:?}");
+    }
+
     fn default_priority_property(priority: u64) -> KeyValuePair {
         KeyValuePair {
             key: 0x0E,
@@ -4176,6 +4217,33 @@ mod tests {
             panic!("expected PUBLISH_DONE, got {event:?}");
         };
         assert_eq!(done.status_code(), PublishDoneCode::UpdateFailed);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_with_a_connect_uri_answering_a_request_update_to_the_server_closes_the_session()
+     {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-update-redirect-uri", "moqt").await;
+        let (sender, mut receiver, accepted) = accepted_raw_publish(&client, &server).await;
+        let subscriber = server.subscriber();
+        let redirect = Redirect {
+            connect_uri: "moqt://elsewhere".to_string(),
+            ..Redirect::default()
+        };
+        let answer = messages::encode_redirect(&redirect, "").unwrap();
+
+        // Act
+        tokio::select! {
+            _ = subscriber.update_forward(&accepted, false) => {}
+            () = answer_request_update(&sender, &mut receiver, answer) => {}
+        }
+        let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed())
+            .await
+            .unwrap();
+
+        // Assert: §10.6.1 PROTOCOL_VIOLATION
+        assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
     #[tokio::test]

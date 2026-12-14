@@ -44,6 +44,7 @@ use crate::modules::moqt::control_plane::{
     },
     enums::RequestRejection,
     error_codes::{PublishDoneCode, RequestErrorCode},
+    redirect::Redirect,
 };
 
 pub(crate) const SETUP: u64 = 0x2F00;
@@ -200,6 +201,8 @@ pub(crate) struct RequestOkMessage {
 pub(crate) struct RequestErrorMessage {
     pub(crate) code: RequestErrorCode,
     pub(crate) reason: String,
+    /// Set exactly when `code` is REDIRECT (§10.6.2).
+    pub(crate) redirect: Option<Redirect>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1034,6 +1037,7 @@ impl RequestErrorMessage {
             request_id,
             code: self.code,
             reason: self.reason,
+            redirect: self.redirect,
         }
     }
 }
@@ -1042,13 +1046,19 @@ fn decode_request_error(buf: &mut Bytes) -> Result<RequestErrorMessage, DecodeEr
     let code = request_error_code_from_wire(get_vi64(buf)?);
     get_vi64(buf)?;
     let reason = get_reason_phrase(buf)?;
-    if code == RequestErrorCode::Redirect {
-        get_uri(buf)?;
-        get_full_track_name(buf)?;
-    }
-    Ok(RequestErrorMessage { code, reason })
+    let redirect = match code {
+        RequestErrorCode::Redirect => Some(get_redirect(buf)?),
+        _ => None,
+    };
+    Ok(RequestErrorMessage {
+        code,
+        reason,
+        redirect,
+    })
 }
 
+/// REDIRECT goes as INTERNAL_ERROR: only `encode_redirect` has the Redirect
+/// structure it needs.
 pub(crate) fn encode_request_error(
     code: RequestErrorCode,
     reason: &str,
@@ -1057,11 +1067,45 @@ pub(crate) fn encode_request_error(
         RequestErrorCode::Redirect => RequestErrorCode::InternalError,
         code => code,
     };
+    frame(REQUEST_ERROR, &request_error_payload(code, 0, reason))
+}
+
+/// A REQUEST_ERROR with REDIRECT, sent with Retry Interval 1: the requester
+/// retries at once at the redirect's target (§10.6). Fails, writing nothing,
+/// on a Connect URI over 8192 bytes or a Full Track Name
+/// `put_full_track_name` refuses.
+pub(crate) fn encode_redirect(redirect: &Redirect, reason: &str) -> anyhow::Result<BytesMut> {
+    let mut payload = request_error_payload(RequestErrorCode::Redirect, 1, reason);
+    put_redirect(&mut payload, redirect)?;
+    frame(REQUEST_ERROR, &payload)
+}
+
+fn request_error_payload(code: RequestErrorCode, retry_interval: u64, reason: &str) -> BytesMut {
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_error_code_to_wire(code));
-    put_vi64(&mut payload, 0);
+    put_vi64(&mut payload, retry_interval);
     put_reason_phrase(&mut payload, reason);
-    frame(REQUEST_ERROR, &payload)
+    payload
+}
+
+/// §10.6.1.
+fn get_redirect(buf: &mut Bytes) -> Result<Redirect, DecodeError> {
+    let connect_uri = get_uri(buf)?;
+    let (track_namespace, track_name) = get_full_track_name(buf)?;
+    Ok(Redirect {
+        connect_uri,
+        track_namespace,
+        track_name,
+    })
+}
+
+fn put_redirect(buf: &mut BytesMut, redirect: &Redirect) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        redirect.connect_uri.len() as u64 <= MAX_URI_LENGTH,
+        "Connect URI longer than 8192 bytes"
+    );
+    put_string(buf, &redirect.connect_uri);
+    put_full_track_name(buf, &redirect.track_namespace, &redirect.track_name)
 }
 
 pub(crate) fn encode_publish_done(
@@ -1513,6 +1557,79 @@ mod tests {
             panic!("expected PUBLISH_DONE");
         };
         assert_eq!(done.code, PublishDoneCode::UpdateFailed);
+    }
+
+    fn redirect() -> Redirect {
+        Redirect {
+            connect_uri: "moqt://b".to_string(),
+            track_namespace: vec!["live".to_string(), "room".to_string()],
+            track_name: "video".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_written_after_the_reason_with_retry_interval_1() {
+        // Act
+        let sent = encode_redirect(&redirect(), "moved").unwrap();
+
+        // Assert: §10.6.2, REDIRECT (0x34), Retry Interval 1, then §10.6.1
+        let mut expected = vec![0x05, 0x00, 0x22, 0x34, 0x01, 0x05];
+        expected.extend_from_slice(b"moved");
+        expected.push(0x08);
+        expected.extend_from_slice(b"moqt://b");
+        expected.extend_from_slice(&[0x02, 0x04]);
+        expected.extend_from_slice(b"live");
+        expected.push(0x04);
+        expected.extend_from_slice(b"room");
+        expected.push(0x05);
+        expected.extend_from_slice(b"video");
+        assert_eq!(&sent[..], &expected[..]);
+    }
+
+    #[test]
+    fn a_received_redirect_carries_its_target() {
+        // Act
+        let decoded = decode(encode_redirect(&redirect(), "moved").unwrap());
+
+        // Assert
+        assert_eq!(
+            decoded,
+            Message::RequestError(RequestErrorMessage {
+                code: RequestErrorCode::Redirect,
+                reason: "moved".to_string(),
+                redirect: Some(redirect()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_error_without_a_redirect_structure_does_not_send_redirect() {
+        // Act
+        let decoded = decode(encode_request_error(RequestErrorCode::Redirect, "moved").unwrap());
+
+        // Assert
+        let Message::RequestError(error) = decoded else {
+            panic!("expected REQUEST_ERROR");
+        };
+        assert_eq!(error.code, RequestErrorCode::InternalError);
+        assert_eq!(error.redirect, None);
+    }
+
+    #[test]
+    fn a_redirect_the_receiver_would_refuse_is_not_encoded() {
+        // Arrange
+        let long_uri = Redirect {
+            connect_uri: "u".repeat(8193),
+            ..redirect()
+        };
+        let long_name = Redirect {
+            track_name: "t".repeat(4096),
+            ..redirect()
+        };
+
+        // Act / Assert
+        assert!(encode_redirect(&long_uri, "").is_err());
+        assert!(encode_redirect(&long_name, "").is_err());
     }
 
     #[test]
@@ -2066,16 +2183,20 @@ mod tests {
         use proptest::prelude::*;
 
         use super::super::{
-            DecodeError, Message, decode_message, encode_fetch, encode_publish,
-            encode_publish_done, encode_subscribe, encode_subscribe_namespace, take_message,
+            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, decode_message,
+            encode_fetch, encode_publish, encode_publish_done, encode_redirect, encode_subscribe,
+            encode_subscribe_namespace, take_message,
         };
         use crate::modules::extensions::name_reader::MAX_REASON_PHRASE_LENGTH;
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::{
             filter_type::FilterType, group_order::GroupOrder,
         };
+        use crate::modules::moqt::control_plane::{
+            error_codes::RequestErrorCode, redirect::Redirect,
+        };
         use crate::modules::test_support::control_message_strategies::{
             draft18_fetch, draft18_publish, draft18_subscribe, draft18_subscribe_namespace,
-            publish_done_code, reason_phrase,
+            publish_done_code, reason_phrase, redirect,
         };
         use crate::modules::test_support::object_strategies::vi64;
 
@@ -2085,6 +2206,15 @@ mod tests {
                 return Err(DecodeError::protocol_violation("bytes after the message"));
             }
             decode_message(message_type, payload)
+        }
+
+        /// §2.4.1 and the 8,192 bytes `get_uri` reads: a Redirect beyond them
+        /// would close the receiver's session, so it is not encoded.
+        fn exceeds_limits(redirect: &Redirect) -> bool {
+            let namespace_bytes: usize = redirect.track_namespace.iter().map(String::len).sum();
+            redirect.connect_uri.len() as u64 > MAX_URI_LENGTH
+                || redirect.track_namespace.len() > 32
+                || namespace_bytes + redirect.track_name.len() > 4096
         }
 
         fn ends_before_start(filter: &FilterType) -> bool {
@@ -2142,6 +2272,30 @@ mod tests {
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::Fetch(expected)));
+            }
+
+            #[test]
+            fn a_redirect_decodes_to_itself_unless_it_exceeds_the_limits(
+                redirect in redirect(),
+            ) {
+                // Arrange
+                let unsendable = exceeds_limits(&redirect);
+
+                // Act
+                let encoded = encode_redirect(&redirect, "");
+
+                // Assert
+                prop_assert_eq!(encoded.is_err(), unsendable);
+                if let Ok(framed) = encoded {
+                    prop_assert_eq!(
+                        decode(framed),
+                        Ok(Message::RequestError(RequestErrorMessage {
+                            code: RequestErrorCode::Redirect,
+                            reason: String::new(),
+                            redirect: Some(redirect),
+                        }))
+                    );
+                }
             }
 
             #[test]

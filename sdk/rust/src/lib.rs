@@ -19,7 +19,7 @@ pub use moqt::publish::Retention;
 pub use moqt::subscribe::FilterType;
 pub use moqt::wire::RequestKind;
 pub use moqt::{
-    CertificateVerification, RequestErrorCode, RequestFailure, TransferredBytes, TransportClose,
-    Version,
+    CertificateVerification, Redirect, RequestErrorCode, RequestFailure, TransferredBytes,
+    TransportClose, Version,
 };
 pub use session::{ConnectOptions, Session, SessionEnd, connect};

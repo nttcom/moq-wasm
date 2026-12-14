@@ -33,6 +33,7 @@ impl PendingPublishNamespace {
             match &result {
                 Err(
                     RequestFailure::Rejected { .. }
+                    | RequestFailure::Redirected { .. }
                     | RequestFailure::Timeout
                     | RequestFailure::ProtocolViolation(_),
                 ) => record.forget().await,

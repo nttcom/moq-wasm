@@ -1,11 +1,14 @@
 use thiserror::Error;
 
 use crate::modules::{
-    moqt::control_plane::{enums::RequestRejection, error_codes::RequestErrorCode},
+    moqt::control_plane::{
+        enums::RequestRejection, error_codes::RequestErrorCode, redirect::Redirect,
+    },
     transport::{transport_connection::TransportClose, transport_send_stream::TransportSendError},
 };
 
-/// The session stays open after `Rejected` and `Timeout` (draft-14 §12.2).
+/// The session stays open after `Rejected`, `Redirected` and `Timeout`
+/// (draft-14 §12.2).
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RequestFailure {
@@ -13,6 +16,14 @@ pub enum RequestFailure {
     Rejected {
         request_id: u64,
         code: RequestErrorCode,
+        reason: String,
+    },
+    /// The peer answered REDIRECT (draft-18 §10.6.1): the request may
+    /// succeed at `redirect`'s target. `code` gives REDIRECT for it.
+    #[error("peer redirected request {request_id} to {redirect:?}: {reason}")]
+    Redirected {
+        request_id: u64,
+        redirect: Box<Redirect>,
         reason: String,
     },
     #[error("request timed out")]
@@ -68,6 +79,7 @@ impl RequestFailure {
     pub fn code(&self) -> RequestErrorCode {
         match self {
             Self::Rejected { code, .. } => *code,
+            Self::Redirected { .. } => RequestErrorCode::Redirect,
             Self::Timeout => RequestErrorCode::Timeout,
             _ => RequestErrorCode::InternalError,
         }
@@ -75,18 +87,39 @@ impl RequestFailure {
 
     pub fn reason(&self) -> String {
         match self {
-            Self::Rejected { reason, .. } => reason.clone(),
+            Self::Rejected { reason, .. } | Self::Redirected { reason, .. } => reason.clone(),
             failure => failure.to_string(),
+        }
+    }
+
+    /// Where the peer's REDIRECT sends the request.
+    pub fn redirect(&self) -> Option<&Redirect> {
+        match self {
+            Self::Redirected { redirect, .. } => Some(redirect.as_ref()),
+            _ => None,
         }
     }
 }
 
 impl From<RequestRejection> for RequestFailure {
     fn from(rejection: RequestRejection) -> Self {
-        Self::Rejected {
-            request_id: rejection.request_id,
-            code: rejection.code,
-            reason: rejection.reason,
+        let RequestRejection {
+            request_id,
+            code,
+            reason,
+            redirect,
+        } = rejection;
+        match redirect {
+            Some(redirect) => Self::Redirected {
+                request_id,
+                redirect: Box::new(redirect),
+                reason,
+            },
+            None => Self::Rejected {
+                request_id,
+                code,
+                reason,
+            },
         }
     }
 }
@@ -109,7 +142,7 @@ fn close_suffix(close: Option<&TransportClose>) -> String {
 pub(crate) fn record_outcome<T>(result: Result<T, RequestFailure>) -> Result<T, RequestFailure> {
     let outcome = match &result {
         Ok(_) => "ok",
-        Err(RequestFailure::Rejected { .. }) => "rejected",
+        Err(RequestFailure::Rejected { .. } | RequestFailure::Redirected { .. }) => "rejected",
         Err(RequestFailure::Timeout) => "timeout",
         Err(_) => "failed",
     };
@@ -183,6 +216,29 @@ mod tests {
             RequestFailure::Withdrawn.code(),
             RequestErrorCode::InternalError
         );
+    }
+
+    #[test]
+    fn a_rejection_with_a_redirect_reads_as_redirected() {
+        // Arrange
+        let redirect = Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            ..Redirect::default()
+        };
+        let rejection = RequestRejection {
+            request_id: 3,
+            code: RequestErrorCode::Redirect,
+            reason: "moved".to_string(),
+            redirect: Some(redirect.clone()),
+        };
+
+        // Act
+        let failure = RequestFailure::from(rejection);
+
+        // Assert
+        assert_eq!(failure.code(), RequestErrorCode::Redirect);
+        assert_eq!(failure.reason(), "moved");
+        assert_eq!(failure.redirect(), Some(&redirect));
     }
 
     #[test]

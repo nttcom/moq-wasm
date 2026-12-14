@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 use crate::{
-    TrackProperties,
+    Redirect, TrackProperties,
     modules::{
         moqt::{
             control_plane::{
@@ -152,6 +152,19 @@ impl FetchHandler {
         reason_phrase: String,
     ) -> Result<(), TransportSendError> {
         self.guard.reject(code, reason_phrase).await
+    }
+
+    /// Rejects the FETCH with REDIRECT (draft-18 §10.6.1), sending the
+    /// requester to `redirect`; draft-14 has no REDIRECT and gets
+    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// side may not send (see [`Redirect`]) or too long to encode is answered
+    /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
+    pub async fn redirect(
+        &self,
+        redirect: Redirect,
+        reason_phrase: String,
+    ) -> Result<(), TransportSendError> {
+        self.guard.redirect(redirect, reason_phrase).await
     }
 
     pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {

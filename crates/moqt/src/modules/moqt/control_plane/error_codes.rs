@@ -34,6 +34,10 @@ pub enum RequestErrorCode {
     DuplicateSubscription,
     NamespaceTooLarge,
     UnsupportedExtension,
+    /// draft-18 REDIRECT (§10.6.1). A handler's `error` has no target to
+    /// send with it and sends INTERNAL_ERROR; its `redirect` sends REDIRECT.
+    /// A received REDIRECT fails the request with
+    /// `RequestFailure::Redirected`.
     Redirect,
 }
 
