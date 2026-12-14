@@ -9,13 +9,16 @@ use crate::modules::transport::{
     quic::quic_connection_creator::QUICConnectionCreator,
 };
 
-#[allow(warnings)]
+#[expect(
+    private_bounds,
+    reason = "the connection creators stay crate-private on purpose"
+)]
 pub trait TransportProtocol: 'static + Debug {
     type ConnectionCreator: TransportConnectionCreator;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(warnings)]
+#[allow(non_camel_case_types)]
 #[derive(Debug)]
 pub struct QUIC;
 
@@ -25,7 +28,7 @@ impl TransportProtocol for QUIC {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(warnings)]
+#[allow(non_camel_case_types)]
 #[derive(Debug)]
 pub struct NATIVE;
 
@@ -35,7 +38,7 @@ impl TransportProtocol for NATIVE {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[allow(warnings)]
+#[allow(non_camel_case_types)]
 #[derive(Debug)]
 pub struct BROWSER;
 
