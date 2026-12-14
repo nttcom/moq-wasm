@@ -30,7 +30,7 @@ use crate::modules::{
     namespace_registry::namespace_state::NamespaceSubscription,
     session::subscription::UpstreamSubscription,
 };
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, watch};
 
 /// One entry of `upstream_tracks`. A track removed and created again under
 /// the same key is another entry, so whoever found the first one acts on
@@ -88,8 +88,11 @@ impl Drop for ForwardedPublish {
 }
 
 /// Keeps a track wanting its producers for a subscriber that found it and is
-/// about to register its consumer. Released on drop, or by `release` for a
-/// subscriber that registered no consumer.
+/// about to register its consumer. Dropping it only gives the reservation
+/// back, which suits a subscriber whose consumer is registered or whose entry
+/// is gone; a subscriber leaving without a consumer calls `release`
+/// (`sequences::release_reservation`), which lets go of the producers the
+/// track no longer wants too.
 pub(crate) struct TrackReservation {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     entry: TrackEntry,
@@ -128,41 +131,31 @@ impl Drop for TrackReservation {
     }
 }
 
-/// A SUBSCRIBE held awaiting a publisher (draft-18 §10.2.6). Dropping it
-/// unregisters it.
+/// A SUBSCRIBE held awaiting a publisher (draft-18 §10.2.6), registered
+/// until it drops.
 pub(crate) struct RendezvousWaiter {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     key: (SessionId, u64),
     publisher_appeared: Arc<Notify>,
-    /// Ends once the entry, holding its sender, is removed.
-    cancelled: oneshot::Receiver<()>,
 }
 
 impl RendezvousWaiter {
-    /// Waits for the next change of the hold: a publisher of the track's
-    /// namespace or a PUBLISH of the track appeared since the last call, or
-    /// the subscriber cancelled the SUBSCRIBE. The publisher may have left
-    /// again, so the holder resolves the publishers before serving.
-    pub(crate) async fn next_event(&mut self) -> RendezvousEvent {
-        tokio::select! {
-            biased;
-            _ = &mut self.cancelled => RendezvousEvent::Cancelled,
-            _ = self.publisher_appeared.notified() => RendezvousEvent::PublisherAppeared,
-        }
-    }
-
-    pub(crate) fn is_cancelled(&mut self) -> bool {
-        !matches!(
-            self.cancelled.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        )
+    /// What wakes the holder, which waits apart from the registration.
+    pub(crate) fn wake(&self) -> RendezvousWake {
+        RendezvousWake(self.publisher_appeared.clone())
     }
 }
 
-pub(crate) enum RendezvousEvent {
-    PublisherAppeared,
-    /// The subscriber unsubscribed or its session left.
-    Cancelled,
+/// Wakes the holder of a `RendezvousWaiter`.
+pub(crate) struct RendezvousWake(Arc<Notify>);
+
+impl RendezvousWake {
+    /// Waits until a publisher of the track's namespace or a PUBLISH of the
+    /// track appeared since the last call. The publisher may have left
+    /// again, so the holder resolves the publishers before serving.
+    pub(crate) async fn publisher_appeared(&self) {
+        self.0.notified().await;
+    }
 }
 
 /// One entry of `rendezvous_waiters`.
@@ -172,8 +165,6 @@ struct RendezvousWaiterEntry {
     /// learns of (`watched_namespaces`).
     requester: SessionPeer,
     publisher_appeared: Arc<Notify>,
-    /// Dropped with the entry, which cancels the waiter.
-    _cancel: oneshot::Sender<()>,
 }
 
 impl Drop for RendezvousWaiter {
@@ -283,7 +274,6 @@ impl InMemoryLocalPubSubDirectory {
         track_key: TrackKey,
         requester: SessionPeer,
     ) -> RendezvousWaiter {
-        let (cancel, cancelled) = oneshot::channel();
         let publisher_appeared = Arc::new(Notify::new());
         self.rendezvous_waiters.insert(
             (session_id, request_id),
@@ -291,28 +281,13 @@ impl InMemoryLocalPubSubDirectory {
                 track_key,
                 requester,
                 publisher_appeared: publisher_appeared.clone(),
-                _cancel: cancel,
             },
         );
         RendezvousWaiter {
             directory: self.clone(),
             key: (session_id, request_id),
             publisher_appeared,
-            cancelled,
         }
-    }
-
-    pub(crate) fn is_rendezvous_held(&self, session_id: SessionId, request_id: u64) -> bool {
-        self.rendezvous_waiters
-            .contains_key(&(session_id, request_id))
-    }
-
-    /// Cancels the SUBSCRIBE's rendezvous hold, if it has one, so that its
-    /// holder stops waiting. Returns whether it did.
-    pub(crate) fn cancel_rendezvous_waiter(&self, session_id: SessionId, request_id: u64) -> bool {
-        self.rendezvous_waiters
-            .remove(&(session_id, request_id))
-            .is_some()
     }
 
     pub(crate) fn release_unwatched_published_subscriptions(
@@ -358,8 +333,6 @@ impl InMemoryLocalPubSubDirectory {
         fields(session_id = %session_id)
     )]
     pub(crate) fn remove_session(&self, session_id: SessionId) -> RemovedSessionSubscriptions {
-        self.rendezvous_waiters
-            .retain(|(waiting_session_id, _), _| *waiting_session_id != session_id);
         let mut removed = RemovedSessionSubscriptions::default();
 
         let downstream_keys: Vec<_> = self

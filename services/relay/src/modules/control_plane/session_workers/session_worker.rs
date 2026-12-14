@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
-    held_joining_fetches::{HeldJoiningFetch, HeldJoiningFetches},
+    pending_subscribes::{FollowUp, Pending, PendingSubscribes},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
 };
@@ -29,7 +29,7 @@ use crate::modules::{
             publish::Publish,
             publish_namespace::PublishNamespace,
             publish_namespace_done::PublishNamespaceDone,
-            subscribe::Subscribe,
+            subscribe::{Subscribe, SubscribeStep, WaitEnd},
             subscribe_namespace::SubscribeNameSpace,
             subscribe_update::{SubscribeUpdate, UpdateVerdict},
             track_status::TrackStatus,
@@ -42,18 +42,26 @@ use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     domain::{session_id::SessionId, track_key::TrackKey},
     session::{
-        Session, handler::track_status::TrackStatusHandler, moqt_session_event::MoqtSessionEvent,
+        Session,
+        handler::{
+            fetch::FetchHandler, subscribe_update::SubscribeUpdateHandler,
+            track_status::TrackStatusHandler,
+        },
+        moqt_session_event::MoqtSessionEvent,
         session_event::SessionEvent,
     },
 };
 
 /// Handles one session's events strictly in order: each handler, including
-/// its peer round-trips, completes before the next event is pulled.
+/// its peer round-trips, completes before the next event is pulled. A
+/// SUBSCRIBE that waits for a publisher or for its track's creation stays
+/// pending meanwhile (`PendingSubscribes`), and the worker goes on with it
+/// when the wait ends, in order with the session's events.
 pub(super) struct SessionWorker {
     session_id: SessionId,
     session_span: Span,
     ctx: RelayContext,
-    held_joining_fetches: HeldJoiningFetches,
+    pending_subscribes: PendingSubscribes,
 }
 
 impl SessionWorker {
@@ -76,7 +84,7 @@ impl SessionWorker {
             session_id,
             session_span,
             ctx,
-            held_joining_fetches: HeldJoiningFetches::default(),
+            pending_subscribes: PendingSubscribes::default(),
         };
 
         loop {
@@ -86,6 +94,9 @@ impl SessionWorker {
                     // The entry owns the sender, so `None` means the session left.
                     let Some(event) = event else { break };
                     worker.handle_relay_event(event).await;
+                }
+                Some((pending, end)) = worker.pending_subscribes.next_wait_end() => {
+                    worker.resume_subscribe(pending, end).await;
                 }
                 received = session.receive_moqt_session_event() => match received {
                     Ok(event) => {
@@ -106,16 +117,86 @@ impl SessionWorker {
                                 "session event stream ended without a close; cleaning up"
                             );
                         });
-                        cleanup_session(session_id, &worker.ctx)
-                            .instrument(worker.session_span.clone())
-                            .await;
+                        let session_span = worker.session_span.clone();
+                        worker.leave().instrument(session_span).await;
                         break;
                     }
                 },
             }
         }
+        // Only a session that left by its mailbox closing still has SUBSCRIBEs pending.
+        worker.cancel_pending_subscribes().await;
 
         session_id
+    }
+
+    /// Cancels the session's pending SUBSCRIBEs, then cleans the session up.
+    async fn leave(&mut self) {
+        self.cancel_pending_subscribes().await;
+        cleanup_session(self.session_id, &self.ctx).await;
+    }
+
+    /// Leaves every pending SUBSCRIBE unanswered for good and lets go of the
+    /// tracks reserved for them; the requests waiting for their answers are
+    /// dropped with the session.
+    async fn cancel_pending_subscribes(&mut self) {
+        for pending in self.pending_subscribes.take_all() {
+            pending
+                .subscribe
+                .cancel(&self.ctx)
+                .instrument(pending.span)
+                .await;
+        }
+    }
+
+    fn subscribe(&self) -> Subscribe {
+        Subscribe {
+            rendezvous_timeout: self.ctx.rendezvous_timeout,
+        }
+    }
+
+    /// Goes on with a pending SUBSCRIBE whose wait ended.
+    async fn resume_subscribe(&mut self, pending: Pending, end: WaitEnd) {
+        let Pending {
+            subscribe,
+            span,
+            follow_ups,
+            ..
+        } = pending;
+        let step = self
+            .subscribe()
+            .resume(&self.ctx, self.session_id, subscribe, end)
+            .instrument(span.clone())
+            .await;
+        self.settle_subscribe(step, span, follow_ups).await;
+    }
+
+    /// Keeps a SUBSCRIBE that waits pending, with the requests about it;
+    /// once it is answered, handles those requests in arrival order: against
+    /// its subscription if it was accepted, or as requests about an unknown
+    /// one otherwise.
+    async fn settle_subscribe(
+        &mut self,
+        step: SubscribeStep,
+        span: Span,
+        follow_ups: Vec<FollowUp>,
+    ) {
+        match step {
+            SubscribeStep::Waiting(subscribe, wait) => {
+                self.pending_subscribes
+                    .wait(subscribe, wait, span, follow_ups);
+            }
+            SubscribeStep::Answered => self.handle_follow_ups(follow_ups).await,
+        }
+    }
+
+    async fn handle_follow_ups(&mut self, follow_ups: Vec<FollowUp>) {
+        for follow_up in follow_ups {
+            match follow_up {
+                FollowUp::JoiningFetch(handler, span) => self.fetch(handler, span).await,
+                FollowUp::Update(handler, span) => self.subscribe_update(handler, span).await,
+            }
+        }
     }
 
     async fn handle_relay_event(&mut self, event: SessionEvent) {
@@ -165,24 +246,6 @@ impl SessionWorker {
                     .handle(&self.ctx, session_id, request_id, None)
                     .instrument(event_span)
                     .await;
-            }
-            SessionEvent::RendezvousEnded(held) => {
-                let request_id = held.request_id();
-                let event_span = tracing::info_span!(
-                    parent: None,
-                    "relay.rendezvous_ended",
-                    session_id = %session_id,
-                    relay_hostname = relay_hostname(),
-                    request_id,
-                );
-                link_span(&event_span, &self.session_span);
-                Subscribe {
-                    rendezvous_timeout: self.ctx.rendezvous_timeout,
-                }
-                .resume(&self.ctx, session_id, held)
-                .instrument(event_span)
-                .await;
-                self.release_joining_fetches(request_id).await;
             }
             SessionEvent::UpstreamSubscriptionDrained { request_id, reason } => {
                 let event_span = tracing::info_span!(
@@ -301,31 +364,40 @@ impl SessionWorker {
                     .await;
             }
             MoqtSessionEvent::Subscribe(handler) => {
-                Subscribe {
-                    rendezvous_timeout: ctx.rendezvous_timeout,
-                }
-                .handle(ctx, session_id, handler)
-                .instrument(event_span)
-                .await;
+                let step = self
+                    .subscribe()
+                    .begin(ctx, session_id, handler)
+                    .instrument(event_span.clone())
+                    .await;
+                self.settle_subscribe(step, event_span, Vec::new()).await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
-                Unsubscribe {}
-                    .handle(ctx, session_id, request_id, None)
-                    .instrument(event_span)
-                    .await;
-                self.release_joining_fetches(request_id).await;
+                match self.pending_subscribes.take(request_id) {
+                    Some(Pending {
+                        subscribe,
+                        follow_ups,
+                        ..
+                    }) => {
+                        event_span.in_scope(|| {
+                            tracing::debug!(session_id, request_id, "pending SUBSCRIBE cancelled");
+                        });
+                        subscribe.cancel(&self.ctx).instrument(event_span).await;
+                        self.handle_follow_ups(follow_ups).await;
+                    }
+                    None => {
+                        Unsubscribe {}
+                            .handle(&self.ctx, session_id, request_id, None)
+                            .instrument(event_span)
+                            .await;
+                    }
+                }
             }
             MoqtSessionEvent::Fetch(handler) => {
-                let fetch = HeldJoiningFetch {
-                    handler,
-                    span: event_span,
-                };
-                if let Some(fetch) = self.held_joining_fetches.hold_if_joining_held(
-                    session_id,
-                    &ctx.directory,
-                    fetch,
-                ) {
-                    self.fetch(fetch).await;
+                if let Some(FollowUp::JoiningFetch(handler, span)) = self
+                    .pending_subscribes
+                    .hold(FollowUp::JoiningFetch(handler, event_span))
+                {
+                    self.fetch(handler, span).await;
                 }
             }
             MoqtSessionEvent::TrackStatus(handler) if handler.authorization_tokens().is_empty() => {
@@ -340,54 +412,11 @@ impl SessionWorker {
                     .await;
             }
             MoqtSessionEvent::SubscribeUpdate(handler) => {
-                let verdict = event_span.in_scope(|| {
-                    SubscribeUpdate {}.handle(
-                        session_id,
-                        ctx.directory.as_ref(),
-                        &ctx.cache_store,
-                        handler.as_ref(),
-                    )
-                });
-                match verdict {
-                    UpdateVerdict::Done => {
-                        let requested = handler.new_group_request().zip(
-                            ctx.directory.get_downstream_subscription(
-                                session_id,
-                                handler.subscription_request_id(),
-                            ),
-                        );
-                        if let Some((new_group_request, subscription)) = requested {
-                            NewGroupRequest
-                                .handle(ctx, session_id, &subscription.track_key, new_group_request)
-                                .instrument(event_span)
-                                .await;
-                        }
-                    }
-                    UpdateVerdict::EndSubscription(end) => {
-                        Unsubscribe {}
-                            .handle(
-                                ctx,
-                                session_id,
-                                handler.subscription_request_id(),
-                                Some(end),
-                            )
-                            .instrument(event_span)
-                            .await;
-                    }
-                    UpdateVerdict::CloseSession(reason) => {
-                        event_span.in_scope(|| {
-                            tracing::error!(
-                                session_id,
-                                %reason,
-                                "protocol violation detected; closing session"
-                            );
-                        });
-                        ctx.forwarder
-                            .repository
-                            .lock()
-                            .await
-                            .close_with_protocol_violation(session_id, reason);
-                    }
+                if let Some(FollowUp::Update(handler, span)) = self
+                    .pending_subscribes
+                    .hold(FollowUp::Update(handler, event_span))
+                {
+                    self.subscribe_update(handler, span).await;
                 }
             }
             MoqtSessionEvent::PublishDone {
@@ -431,9 +460,7 @@ impl SessionWorker {
                         tracing::info!(session_id, "session closed for a protocol violation");
                     }
                 });
-                cleanup_session(session_id, ctx)
-                    .instrument(event_span)
-                    .await;
+                self.leave().instrument(event_span).await;
             }
         }
         if let Some(track_key) = published_track {
@@ -441,7 +468,7 @@ impl SessionWorker {
         }
     }
 
-    async fn fetch(&self, HeldJoiningFetch { handler, span }: HeldJoiningFetch) {
+    async fn fetch(&self, handler: Box<dyn FetchHandler>, span: Span) {
         Fetch {
             fill_timeout: self.ctx.fetch_fill_timeout,
         }
@@ -450,12 +477,58 @@ impl SessionWorker {
         .await;
     }
 
-    /// Handles the Joining FETCHes held for the SUBSCRIBE `request_id`, whose
-    /// hold ended: against its subscription if it was served, or as FETCHes
-    /// of an unknown one otherwise.
-    async fn release_joining_fetches(&mut self, request_id: u64) {
-        for fetch in self.held_joining_fetches.release(request_id) {
-            self.fetch(fetch).await;
+    async fn subscribe_update(&self, handler: Box<dyn SubscribeUpdateHandler>, event_span: Span) {
+        let session_id = self.session_id;
+        let ctx = &self.ctx;
+        let verdict = event_span.in_scope(|| {
+            SubscribeUpdate {}.handle(
+                session_id,
+                ctx.directory.as_ref(),
+                &ctx.cache_store,
+                handler.as_ref(),
+            )
+        });
+        match verdict {
+            UpdateVerdict::Done => {
+                let requested =
+                    handler
+                        .new_group_request()
+                        .zip(ctx.directory.get_downstream_subscription(
+                            session_id,
+                            handler.subscription_request_id(),
+                        ));
+                if let Some((new_group_request, subscription)) = requested {
+                    NewGroupRequest
+                        .handle(ctx, session_id, &subscription.track_key, new_group_request)
+                        .instrument(event_span)
+                        .await;
+                }
+            }
+            UpdateVerdict::EndSubscription(end) => {
+                Unsubscribe {}
+                    .handle(
+                        ctx,
+                        session_id,
+                        handler.subscription_request_id(),
+                        Some(end),
+                    )
+                    .instrument(event_span)
+                    .await;
+            }
+            UpdateVerdict::CloseSession(reason) => {
+                event_span.in_scope(|| {
+                    tracing::error!(
+                        session_id,
+                        %reason,
+                        "protocol violation detected; closing session"
+                    );
+                });
+                ctx.forwarder
+                    .repository
+                    .lock()
+                    .await
+                    .close_with_protocol_violation(session_id, reason);
+            }
         }
     }
 

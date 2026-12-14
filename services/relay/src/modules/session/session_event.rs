@@ -1,7 +1,4 @@
-use crate::modules::{
-    control_plane::sequences::subscribe::HeldSubscribe,
-    domain::{publish_done_reason::PublishDoneReason, track_key::TrackKey},
-};
+use crate::modules::domain::{publish_done_reason::PublishDoneReason, track_key::TrackKey};
 
 /// A relay-internal event addressed to one session's worker.
 pub(crate) enum SessionEvent {
@@ -18,10 +15,6 @@ pub(crate) enum SessionEvent {
     DownstreamSubscriptionEnded {
         request_id: u64,
     },
-    /// The hold of a SUBSCRIBE awaiting a publisher ended (draft-18
-    /// §10.2.6): the worker serves or refuses it, unless the subscriber
-    /// cancelled it first.
-    RendezvousEnded(HeldSubscribe),
     /// The ingest of the session's upstream subscription `request_id`, which
     /// PUBLISH_DONE ended with `reason`, has read the streams still inbound.
     UpstreamSubscriptionDrained {
