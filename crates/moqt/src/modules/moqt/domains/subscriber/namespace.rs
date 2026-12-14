@@ -225,19 +225,15 @@ async fn subscribe_namespace_ok(
                 Ok(request_id)
             }
         }
-        ResponseMessage::SubscribeNameSpaceError(request_id, error_code, reason_phrase) => {
+        ResponseMessage::SubscribeNameSpaceError(rejection) => {
             tracing::info!(
-                request_id,
+                request_id = rejection.request_id,
                 track_namespace_prefix = %namespace,
-                ?error_code,
-                %reason_phrase,
+                error_code = ?rejection.code,
+                reason_phrase = %rejection.reason,
                 "SUBSCRIBE_NAMESPACE_ERROR received"
             );
-            Err(RequestFailure::Rejected {
-                request_id,
-                code: error_code,
-                reason: reason_phrase,
-            })
+            Err(rejection.into())
         }
         _ => Err(RequestFailure::ProtocolViolation(
             "response type does not match the request",

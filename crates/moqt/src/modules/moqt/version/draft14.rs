@@ -408,6 +408,7 @@ impl ControlChannel {
                 request_id,
                 code,
                 reason_phrase,
+                redirect: _,
             } => {
                 self.subscription_ended(request_id);
                 let error = RequestError {

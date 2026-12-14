@@ -4,8 +4,8 @@ use futures::FutureExt;
 use tracing::Instrument;
 
 use super::{
-    accept_request_go_away, accept_request_id, close_on_violation, emit, refused_track,
-    room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
+    refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, apply_update, emit_update, namespace_prefix_answer,
         send_update_answer, subscription_answer, update_baseline,
@@ -460,6 +460,9 @@ impl IncomingRequestTask {
                 FollowUp::Continue
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {
+                if !accept_request_error(scope, &RequestStreamKind::Publish, &error) {
+                    return FollowUp::Done;
+                }
                 scope
                     .channel()
                     .answer_update(request_id, Err((error.code, error.reason)));

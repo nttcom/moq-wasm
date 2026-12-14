@@ -10,9 +10,9 @@ use tracing::{Instrument, Span};
 use incoming::IncomingRequestTask;
 
 use super::{
-    ControlChannel, Scope,
+    ControlChannel, RequestStreamKind, Scope,
     message_stream::{MessageDecoder, MessageReceiver},
-    messages::{self, Message, has_mandatory_track_property},
+    messages::{self, Message, RequestErrorMessage, has_mandatory_track_property},
 };
 use crate::{
     SessionEvent,
@@ -103,6 +103,32 @@ fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri:
             close_on_violation(scope, reason);
             false
         }
+    }
+}
+
+/// §10.6.1: a Redirect a server receives names no Connect URI, and one
+/// answering PUBLISH_NAMESPACE or SUBSCRIBE_NAMESPACE names no Track Name.
+/// `false` after closing the session when `error` carries a Redirect that
+/// breaks either rule.
+fn accept_request_error(
+    scope: &Scope,
+    kind: &RequestStreamKind,
+    error: &RequestErrorMessage,
+) -> bool {
+    let namespace_scoped = matches!(
+        kind,
+        RequestStreamKind::PublishNamespace(_) | RequestStreamKind::SubscribeNamespace(_)
+    );
+    let violation = error
+        .redirect
+        .as_ref()
+        .and_then(|redirect| redirect.violation(scope.connection.is_server(), namespace_scoped));
+    match violation {
+        Some(reason) => {
+            close_on_violation(scope, reason);
+            false
+        }
+        None => true,
     }
 }
 

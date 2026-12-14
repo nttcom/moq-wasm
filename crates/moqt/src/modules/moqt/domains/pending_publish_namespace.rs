@@ -33,6 +33,7 @@ impl PendingPublishNamespace {
             match &result {
                 Err(
                     RequestFailure::Rejected { .. }
+                    | RequestFailure::Redirected { .. }
                     | RequestFailure::Timeout
                     | RequestFailure::ProtocolViolation(_),
                 ) => record.forget().await,
@@ -55,20 +56,16 @@ impl PendingPublishNamespace {
                 );
                 Ok(())
             }
-            ResponseMessage::PublishNamespaceError(request_id, error_code, reason_phrase) => {
+            ResponseMessage::PublishNamespaceError(rejection) => {
                 tracing::info!(
-                    request_id,
+                    request_id = rejection.request_id,
                     track_namespace,
-                    ?error_code,
-                    %reason_phrase,
+                    error_code = ?rejection.code,
+                    reason_phrase = %rejection.reason,
                     duration_ms = elapsed_ms(sent_at),
                     "PUBLISH_NAMESPACE_ERROR received"
                 );
-                Err(RequestFailure::Rejected {
-                    request_id,
-                    code: error_code,
-                    reason: reason_phrase,
-                })
+                Err(rejection.into())
             }
             _ => Err(RequestFailure::ProtocolViolation(
                 "response type does not match the request",

@@ -12,8 +12,8 @@ use crate::{
             control_messages::messages::{
                 max_request_id::MaxRequestId, request_error::RequestError,
             },
-            enums::{ErrorPhrase, RequestId, ResponseMessage},
-            error_codes::{PublishDoneCode, RequestErrorCode, RequestKind},
+            enums::{RequestId, RequestRejection, ResponseMessage},
+            error_codes::{PublishDoneCode, RequestKind},
             handler::{
                 fetch_cancel_handler::FetchCancelHandler, fetch_handler::FetchHandler,
                 go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
@@ -555,11 +555,16 @@ fn reference_to_unused_request_id(
 fn error_response(
     error: RequestError,
     kind: RequestKind,
-    response: fn(RequestId, RequestErrorCode, ErrorPhrase) -> ResponseMessage,
+    response: fn(RequestRejection) -> ResponseMessage,
 ) -> DepacketizeResult {
-    let code = error_codes::request_error_code_from_wire(error.error_code, kind);
     let request_id = error.request_id;
-    DepacketizeResult::ResponseMessage(request_id, response(request_id, code, error.reason_phrase))
+    let rejection = RequestRejection {
+        request_id,
+        code: error_codes::request_error_code_from_wire(error.error_code, kind),
+        reason: error.reason_phrase,
+        redirect: None,
+    };
+    DepacketizeResult::ResponseMessage(request_id, response(rejection))
 }
 
 #[cfg(test)]

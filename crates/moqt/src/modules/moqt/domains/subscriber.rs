@@ -109,18 +109,14 @@ impl Subscriber {
                 tracing::info!(request_id, "TRACK_STATUS_OK received");
                 Ok(message)
             }
-            ResponseMessage::TrackStatusError(request_id, error_code, reason_phrase) => {
+            ResponseMessage::TrackStatusError(rejection) => {
                 tracing::info!(
-                    request_id,
-                    ?error_code,
-                    %reason_phrase,
+                    request_id = rejection.request_id,
+                    error_code = ?rejection.code,
+                    reason_phrase = %rejection.reason,
                     "TRACK_STATUS_ERROR received"
                 );
-                Err(RequestFailure::Rejected {
-                    request_id,
-                    code: error_code,
-                    reason: reason_phrase,
-                })
+                Err(rejection.into())
             }
             _ => Err(RequestFailure::ProtocolViolation(
                 "response type does not match the request",

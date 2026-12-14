@@ -8,7 +8,7 @@ use std::sync::{
 use std::time::Duration;
 
 use crate::{
-    SubscriberInitiatedSubscription, Subscription, TrackProperties,
+    Redirect, SubscriberInitiatedSubscription, Subscription, TrackProperties,
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
@@ -217,6 +217,23 @@ impl SubscribeHandler {
         rejected
     }
 
+    /// Rejects the SUBSCRIBE with REDIRECT (draft-18 §10.6.1), sending the
+    /// requester to `redirect`; draft-14 has no REDIRECT and gets
+    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// side may not send (see [`Redirect`]) or too long to encode is answered
+    /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
+    pub async fn redirect(
+        &self,
+        redirect: Redirect,
+        reason_phrase: String,
+    ) -> Result<(), TransportSendError> {
+        let redirected = self.guard.redirect(redirect, reason_phrase).await;
+        if let Some(served) = &self.served {
+            served.refused();
+        }
+        redirected
+    }
+
     /// Records that the subscriber cancelled this SUBSCRIBE before it was
     /// answered (UNSUBSCRIBE, or a reset request stream on draft-18 §3.3.2):
     /// `ok*` and `error` then send nothing, and dropping the handler sends no
@@ -260,7 +277,7 @@ mod tests {
     use super::SubscribeHandler;
     use crate::subscribe::SubscribeOption;
     use crate::{
-        RequestErrorCode, RequestFailure, Session, SessionEvent, Version,
+        Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent, Version,
         modules::{
             moqt::{
                 control_plane::control_messages::messages::unsubscribe::Unsubscribe,
@@ -269,11 +286,76 @@ mod tests {
             test_support::{
                 DRAFTS, capture_telemetry, connected_sessions,
                 connected_sessions_following_go_away, mandatory_track_properties, next_event,
-                spawn_connected_native_sessions,
+                spawn_connected_native_sessions, subscribe_requested,
             },
+            transport::transport_send_stream::TransportSendError,
         },
         object::{ContentExists, GroupOrder},
     };
+
+    fn redirect_target() -> Redirect {
+        Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            track_namespace: vec!["live".to_string(), "room-b".to_string()],
+            track_name: "video".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirected_subscribe_fails_with_the_target_on_draft18_only() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("subscribe-handler-redirect", version).await;
+            let (request, handler) =
+                subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+            // Act
+            let sent = handler
+                .redirect(redirect_target(), "moved".to_string())
+                .await;
+            let failure = request.await.unwrap().unwrap_err();
+
+            // Assert: draft-18 §10.6.1; draft-14 has no REDIRECT
+            sent.unwrap();
+            match version {
+                Version::Draft14 => {
+                    assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
+                    assert_eq!(failure.redirect(), None);
+                }
+                Version::Draft18 => {
+                    assert_eq!(failure.code(), RequestErrorCode::Redirect);
+                    assert_eq!(failure.reason(), "moved");
+                    assert_eq!(failure.redirect(), Some(&redirect_target()));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_redirect_naming_a_connect_uri_is_answered_with_internal_error() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("subscribe-handler-client-redirect", Version::Draft18).await;
+        let (request, handler) =
+            subscribe_requested(&server, &client, SubscribeOption::default()).await;
+
+        // Act
+        let sent = handler
+            .redirect(redirect_target(), "moved".to_string())
+            .await;
+        let failure = request.await.unwrap().unwrap_err();
+        let (retried, retried_handler) =
+            subscribe_requested(&server, &client, SubscribeOption::default()).await;
+        retried_handler.ok(0, ContentExists::False).await.unwrap();
+
+        // Assert: a server closes the session over a Connect URI (§10.6.1), so none goes out and the session stays open
+        assert!(
+            matches!(sent, Err(TransportSendError::Unencodable { .. })),
+            "{sent:?}"
+        );
+        assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
+        retried.await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn a_cancelled_subscribe_dropped_unanswered_sends_nothing() {

@@ -528,6 +528,10 @@ impl Connection {
         self.go_away_received.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn is_server(&self) -> bool {
+        self.is_server
+    }
+
     pub(crate) fn check_go_away_uri(&self, new_session_uri: &str) -> Result<(), &'static str> {
         if self.is_server && !new_session_uri.is_empty() {
             return Err("GOAWAY sent to a server carries a New Session URI");

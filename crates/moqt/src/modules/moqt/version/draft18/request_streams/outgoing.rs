@@ -4,8 +4,8 @@ use std::sync::Weak;
 use tracing::Instrument;
 
 use super::{
-    accept_request_go_away, accept_request_id, close_on_violation, emit, receive_unless_cancelled,
-    refused_track, room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
+    receive_unless_cancelled, refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -21,7 +21,7 @@ use crate::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::{RequestId, RequestRejection, ResponseMessage},
                 error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
                 handler::{
                     publish_blocked_handler::PublishBlockedHandler,
@@ -135,6 +135,7 @@ impl OutgoingRequestTask {
                 Message::RequestError(messages::RequestErrorMessage {
                     code: RequestErrorCode::InternalError,
                     reason: "request stream reset".to_string(),
+                    redirect: None,
                 }),
                 true,
             ),
@@ -151,6 +152,11 @@ impl OutgoingRequestTask {
                 return;
             }
         };
+        if let Message::RequestError(error) = &message
+            && !accept_request_error(&context, &kind, error)
+        {
+            return;
+        }
         if let Message::SubscribeOk(ok) = &message {
             context.channel().set_default_publisher_priority(
                 request_id,
@@ -250,6 +256,9 @@ impl OutgoingRequestTask {
                     context.channel().answer_update(request_id, Ok(()));
                 }
                 Ok(Some(Message::RequestError(error))) => {
+                    if !accept_request_error(&context, &kind, &error) {
+                        return;
+                    }
                     context
                         .channel()
                         .answer_update(request_id, Err((error.code, error.reason)));
@@ -382,43 +391,49 @@ impl OutgoingRequestTask {
         Some(match (kind, message) {
             (RequestStreamKind::Subscribe, Message::SubscribeOk(ok)) => {
                 match refused_track(&ok.track_properties) {
-                    Some((code, reason)) => {
-                        ResponseMessage::SubscribeError(request_id, code, reason.to_string())
-                    }
+                    Some((code, reason)) => ResponseMessage::SubscribeError(RequestRejection {
+                        request_id,
+                        code,
+                        reason: reason.to_string(),
+                        redirect: None,
+                    }),
                     None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
                 }
             }
             (RequestStreamKind::Subscribe, Message::RequestError(error)) => {
-                ResponseMessage::SubscribeError(request_id, error.code, error.reason)
+                ResponseMessage::SubscribeError(error.into_rejection(request_id))
             }
             (RequestStreamKind::TrackStatus, Message::RequestOk(ok)) => {
                 ResponseMessage::TrackStatusOk(ok.into_track_status_ok(request_id))
             }
             (RequestStreamKind::TrackStatus, Message::RequestError(error)) => {
-                ResponseMessage::TrackStatusError(request_id, error.code, error.reason)
+                ResponseMessage::TrackStatusError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
                 match refused_track(&ok.track_properties) {
-                    Some((code, reason)) => {
-                        ResponseMessage::FetchError(request_id, code, reason.to_string())
-                    }
+                    Some((code, reason)) => ResponseMessage::FetchError(RequestRejection {
+                        request_id,
+                        code,
+                        reason: reason.to_string(),
+                        redirect: None,
+                    }),
                     None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
                 }
             }
             (RequestStreamKind::Fetch, Message::RequestError(error)) => {
-                ResponseMessage::FetchError(request_id, error.code, error.reason)
+                ResponseMessage::FetchError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
                 ResponseMessage::PublishOk(ok.into_publish_ok(request_id))
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {
-                ResponseMessage::PublishError(request_id, error.code, error.reason)
+                ResponseMessage::PublishError(error.into_rejection(request_id))
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestOk(_)) => {
                 ResponseMessage::PublishNamespaceOk(request_id)
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestError(error)) => {
-                ResponseMessage::PublishNamespaceError(request_id, error.code, error.reason)
+                ResponseMessage::PublishNamespaceError(error.into_rejection(request_id))
             }
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
@@ -427,7 +442,7 @@ impl OutgoingRequestTask {
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
                 Message::RequestError(error),
-            ) => ResponseMessage::SubscribeNameSpaceError(request_id, error.code, error.reason),
+            ) => ResponseMessage::SubscribeNameSpaceError(error.into_rejection(request_id)),
             _ => return None,
         })
     }

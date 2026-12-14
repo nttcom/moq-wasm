@@ -48,6 +48,7 @@ use crate::{
                 },
                 handler::publish_done_handler::PublishDoneHandler,
                 namespace_interest::NamespaceInterest,
+                redirect::Redirect,
             },
             data_plane::{
                 object::{
@@ -762,6 +763,9 @@ pub(crate) enum OutgoingResponse {
         request_id: RequestId,
         code: RequestErrorCode,
         reason_phrase: String,
+        /// Set only with a REDIRECT `code`; draft-14 has no REDIRECT and
+        /// sends INTERNAL_ERROR without it.
+        redirect: Option<Redirect>,
     },
 }
 

@@ -411,21 +411,17 @@ pub(crate) async fn send_publish(
         ResponseMessage::PublishOk(_) => Err(RequestFailure::ProtocolViolation(
             "response for another request ID",
         )),
-        ResponseMessage::PublishError(request_id, error_code, reason_phrase) => {
+        ResponseMessage::PublishError(rejection) => {
             tracing::info!(
-                request_id,
+                request_id = rejection.request_id,
                 track_namespace,
                 track_name,
-                ?error_code,
-                %reason_phrase,
+                error_code = ?rejection.code,
+                reason_phrase = %rejection.reason,
                 duration_ms = elapsed_ms(sent_at),
                 "PUBLISH_ERROR received"
             );
-            Err(RequestFailure::Rejected {
-                request_id,
-                code: error_code,
-                reason: reason_phrase,
-            })
+            Err(rejection.into())
         }
         _ => Err(RequestFailure::ProtocolViolation(
             "response type does not match the request",

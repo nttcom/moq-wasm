@@ -16,6 +16,7 @@ use crate::modules::moqt::control_plane::{
         unsubscribe_handler::UnsubscribeHandler,
         unsubscribe_namespace_handler::UnsubscribeNamespaceHandler,
     },
+    redirect::Redirect,
 };
 
 pub type RequestId = u64;
@@ -51,15 +52,26 @@ pub enum SessionEvent {
 #[derive(Clone, Debug)]
 pub(crate) enum ResponseMessage {
     SubscribeNameSpaceOk(RequestId),
-    SubscribeNameSpaceError(RequestId, RequestErrorCode, ErrorPhrase),
+    SubscribeNameSpaceError(RequestRejection),
     PublishNamespaceOk(RequestId),
-    PublishNamespaceError(RequestId, RequestErrorCode, ErrorPhrase),
+    PublishNamespaceError(RequestRejection),
     PublishOk(PublishOk),
-    PublishError(RequestId, RequestErrorCode, ErrorPhrase),
+    PublishError(RequestRejection),
     SubscribeOk(SubscribeOk),
-    SubscribeError(RequestId, RequestErrorCode, ErrorPhrase),
+    SubscribeError(RequestRejection),
     FetchOk(FetchOk),
-    FetchError(RequestId, RequestErrorCode, ErrorPhrase),
+    FetchError(RequestRejection),
     TrackStatusOk(SubscribeOk),
-    TrackStatusError(RequestId, RequestErrorCode, ErrorPhrase),
+    TrackStatusError(RequestRejection),
+}
+
+/// The peer's error answer to a request: a draft-14 `*_ERROR` or a draft-18
+/// REQUEST_ERROR.
+#[derive(Clone, Debug)]
+pub(crate) struct RequestRejection {
+    pub(crate) request_id: RequestId,
+    pub(crate) code: RequestErrorCode,
+    pub(crate) reason: ErrorPhrase,
+    /// Set exactly when `code` is REDIRECT (draft-18 §10.6.2).
+    pub(crate) redirect: Option<Redirect>,
 }
