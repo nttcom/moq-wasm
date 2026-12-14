@@ -19,6 +19,7 @@ use super::{
     transport_parameters::{DEFAULT_MAX_RECORD_SIZE, TransportParameters},
 };
 use crate::modules::transport::{
+    MAX_CONCURRENT_BIDI_STREAMS,
     application_protocol::NegotiatedProtocol,
     transport_addresses::TransportAddresses,
     transport_connection::{
@@ -30,7 +31,7 @@ use crate::modules::transport::{
 const STREAM_RECEIVE_WINDOW: u64 = 1 << 20;
 const CONNECTION_RECEIVE_WINDOW: u64 = 16 << 20;
 const MAX_UNIDIRECTIONAL_STREAMS: u64 = 1000;
-const MAX_BIDIRECTIONAL_STREAMS: u64 = 100;
+/// Datagrams waiting for `receive_datagram`; later ones are dropped (§6).
 const DATAGRAM_QUEUE_LENGTH: usize = 64;
 
 fn local_parameters() -> TransportParameters {
@@ -40,7 +41,7 @@ fn local_parameters() -> TransportParameters {
         initial_max_stream_data_bidi_local: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_bidi_remote: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_uni: STREAM_RECEIVE_WINDOW,
-        initial_max_streams_bidi: MAX_BIDIRECTIONAL_STREAMS,
+        initial_max_streams_bidi: u64::from(MAX_CONCURRENT_BIDI_STREAMS),
         initial_max_streams_uni: MAX_UNIDIRECTIONAL_STREAMS,
         max_datagram_frame_size: Some(DEFAULT_MAX_RECORD_SIZE),
         max_record_size: DEFAULT_MAX_RECORD_SIZE,
@@ -512,6 +513,29 @@ mod tests {
         assert_eq!(sent, DatagramDelivery::Sent);
         assert_eq!(received, payload(1000));
         assert_eq!(too_large, DatagramDelivery::TooLarge);
+    }
+
+    #[tokio::test]
+    async fn more_than_a_hundred_bidirectional_streams_stay_open() {
+        // Arrange
+        let (client, server) = connected().await;
+
+        // Act: the peer learns of a stream with its first data, and every
+        // stream stays open, so a lower limit would block the 101st
+        let mut streams = Vec::new();
+        for _ in 0..=100 {
+            let (mut send_stream, receive_stream) = within(client.open_bi()).await.unwrap();
+            send_stream.send(&payload(1)).await.unwrap();
+            streams.push((send_stream, receive_stream));
+        }
+        let mut accepted = 0;
+        for _ in &streams {
+            within(server.accept_bi()).await.unwrap();
+            accepted += 1;
+        }
+
+        // Assert
+        assert_eq!(accepted, 101);
     }
 
     #[tokio::test]

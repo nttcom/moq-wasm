@@ -34,12 +34,12 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
 use crate::modules::transport::{
+    MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
     native::native_connection_creator::NativeConnectionCreator,
     qmux::{in_memory, qmux_connection::QmuxConnection, stream_id::Role},
-    server_transport_config::MAX_CONCURRENT_BIDI_STREAMS,
     transport_addresses::TransportAddresses,
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
