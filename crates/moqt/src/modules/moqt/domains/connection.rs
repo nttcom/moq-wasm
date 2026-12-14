@@ -34,6 +34,10 @@ use crate::{
     },
 };
 
+mod logical_ids;
+
+pub(crate) use logical_ids::LogicalIds;
+
 /// draft-14 §10.3, §10.4.2: the objects of an unknown track alias are
 /// buffered for a brief period, until SUBSCRIBE_OK or an accepted PUBLISH
 /// establishes the alias. §10.1: a cancelled subscription's alias discards
@@ -42,24 +46,13 @@ const UNKNOWN_TRACK_ALIAS_PERIOD: Duration = Duration::from_secs(10);
 const MAX_PENDING_OBJECTS_PER_TRACK_ALIAS: usize = 256;
 const MAX_PENDING_OBJECTS: usize = 1024;
 const TRANSPORT_CLOSE_WAIT: Duration = Duration::from_secs(1);
-const GENERATION_SHIFT: u32 = 56;
-
-fn logical_id(generation: u64, wire_id: u64) -> u64 {
-    (generation << GENERATION_SHIFT) | wire_id
-}
-
-pub(crate) fn generation_of(logical_id: u64) -> u64 {
-    logical_id >> GENERATION_SHIFT
-}
-
-fn wire_part(logical_id: u64) -> u64 {
-    logical_id & ((1 << GENERATION_SHIFT) - 1)
-}
 
 pub(crate) struct Connection {
     pub(crate) transport: BoxedConnection,
     pub(crate) control: ControlChannel,
     pub(crate) generation: u64,
+    /// Shared by every connection of the session.
+    pub(crate) logical_ids: Arc<LogicalIds>,
     pub(crate) event_sender: SessionEventSender,
     is_server: bool,
     go_away_received: AtomicBool,
@@ -347,12 +340,14 @@ impl Connection {
         control: ControlChannel,
         is_server: bool,
         generation: u64,
+        logical_ids: Arc<LogicalIds>,
         event_sender: SessionEventSender,
     ) -> Self {
         Self {
             transport,
             control,
             generation,
+            logical_ids,
             event_sender,
             is_server,
             go_away_received: AtomicBool::new(false),
@@ -384,12 +379,13 @@ impl Connection {
     }
 
     pub(crate) fn logical_id(&self, wire_id: u64) -> u64 {
-        logical_id(self.generation, wire_id)
+        self.logical_ids.logical_id(self.generation, wire_id)
     }
 
     /// The wire id of `logical_id`; `None` unless this connection gave it.
     pub(crate) fn wire_id(&self, logical_id: u64) -> Option<u64> {
-        (generation_of(logical_id) == self.generation).then(|| wire_part(logical_id))
+        let (generation, wire_id) = self.logical_ids.origin(logical_id)?;
+        (generation == self.generation).then_some(wire_id)
     }
 
     pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {

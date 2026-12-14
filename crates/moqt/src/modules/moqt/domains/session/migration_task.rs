@@ -396,11 +396,13 @@ async fn reconnect(
 ) -> anyhow::Result<Migrated> {
     let mut delay = RECONNECT_FIRST_DELAY;
     let mut token_retried = false;
+    let logical_ids = session.connection().logical_ids.clone();
     loop {
         let (event_sender, events) = session_events::channel();
-        let connecting = reconnect
-            .clone()
-            .connect(url.clone(), generation, event_sender);
+        let connecting =
+            reconnect
+                .clone()
+                .connect(url.clone(), generation, logical_ids.clone(), event_sender);
         let attempt = migrate(
             session.clone(),
             connecting,

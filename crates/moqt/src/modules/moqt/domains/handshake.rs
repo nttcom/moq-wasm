@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tracing::Span;
 
 use crate::modules::transport::transport_connection::BoxedConnection;
@@ -8,7 +10,11 @@ use crate::modules::moqt::control_plane::control_messages::messages::client_setu
 use crate::{
     AuthorizationToken, Session, TerminationErrorCode, TraceContext,
     modules::moqt::{
-        domains::{connection::Connection, session_context::SessionContext, session_events},
+        domains::{
+            connection::{Connection, LogicalIds},
+            session_context::SessionContext,
+            session_events,
+        },
         version::ServerHandshake,
     },
 };
@@ -47,6 +53,7 @@ impl Handshake {
                 control,
                 true,
                 0,
+                Arc::new(LogicalIds::new(false)),
                 event_sender.clone(),
             ),
             event_sender,

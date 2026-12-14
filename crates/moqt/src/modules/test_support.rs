@@ -62,7 +62,7 @@ use crate::{
         },
         data_plane::stream::stream_sender::StreamSender,
         domains::{
-            connection::{Connection, IncomingObjectNotification},
+            connection::{Connection, IncomingObjectNotification, LogicalIds},
             session_context::SessionContext,
             session_events,
         },
@@ -691,8 +691,24 @@ pub(crate) async fn raw_draft18_subscribe(
     track_namespace: &str,
     track_name: &str,
 ) -> (StreamSender, MessageReceiver) {
+    let request_id = session
+        .context()
+        .connection()
+        .control
+        .take_request_id()
+        .await;
+    raw_draft18_subscribe_with_id(session, request_id, track_namespace, track_name).await
+}
+
+/// `raw_draft18_subscribe` under `request_id`, which must have the
+/// parity of `session`'s side.
+pub(crate) async fn raw_draft18_subscribe_with_id(
+    session: &Session,
+    request_id: u64,
+    track_namespace: &str,
+    track_name: &str,
+) -> (StreamSender, MessageReceiver) {
     let connection = session.context().connection();
-    let request_id = connection.control.take_request_id().await;
     let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
     let sender = StreamSender::new(send_stream);
     let subscribe = draft18::messages::encode_subscribe(&Subscribe {
@@ -798,7 +814,14 @@ pub(crate) async fn in_memory_draft18_sessions_wrapping(
         let (control, control_receiver) =
             version::connect(&client_transport, &versions, None, &target).await?;
         let (event_sender, event_receiver) = session_events::channel();
-        let connection = Connection::new(client_transport, control, false, 0, event_sender.clone());
+        let connection = Connection::new(
+            client_transport,
+            control,
+            false,
+            0,
+            Arc::new(LogicalIds::new(false)),
+            event_sender.clone(),
+        );
         anyhow::Ok(Session::new(
             control_receiver,
             SessionContext::new(connection, event_sender, false),

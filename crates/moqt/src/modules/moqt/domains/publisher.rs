@@ -445,13 +445,14 @@ mod tests {
             moqt::{
                 domains::session_context::SessionContext,
                 runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
+                version::draft18::messages::Message,
             },
             test_support::{
                 DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, capture_telemetry, connected_sessions,
                 connected_sessions_following_go_away, data_receiver, first_subgroup_stream,
                 mandatory_track_properties, next_event, next_subgroup, object_with_extensions,
-                read_subgroup_objects, send_subgroup_object, send_without_waiting,
-                spawn_connected_draft18_sessions,
+                raw_draft18_subscribe_with_id, read_subgroup_objects, send_subgroup_object,
+                send_without_waiting, spawn_connected_draft18_sessions,
                 spawn_connected_draft18_sessions_following_go_away,
                 spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
                 wait_for_control_delivery, within,
@@ -478,6 +479,39 @@ mod tests {
         assert_eq!(second_handler.track_name, "second");
         first.abort();
         second.abort();
+    }
+
+    #[tokio::test]
+    async fn publish_done_reaches_a_subscriber_whose_request_id_is_at_or_above_2_56() {
+        // Arrange: draft-18 §10.1 bounds a peer's Request IDs by parity only
+        let (client, server) =
+            spawn_connected_draft18_sessions("publish-done-large-request-id", "moqt").await;
+        let (_subscribe_stream, mut answers) =
+            raw_draft18_subscribe_with_id(&client, 1 << 56, "ns", "track").await;
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let subscription = handler.into_subscription(track_alias);
+        let subscribe_ok = within(answers.receive()).await;
+
+        // Act
+        server
+            .publisher()
+            .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())
+            .await
+            .unwrap();
+
+        // Assert
+        assert!(
+            matches!(subscribe_ok, Ok(Some(Message::SubscribeOk(_)))),
+            "{subscribe_ok:?}"
+        );
+        let publish_done = within(answers.receive()).await;
+        assert!(
+            matches!(publish_done, Ok(Some(Message::PublishDone(_)))),
+            "{publish_done:?}"
+        );
     }
 
     #[tokio::test]

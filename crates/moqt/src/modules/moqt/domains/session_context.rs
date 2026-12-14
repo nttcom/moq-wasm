@@ -24,7 +24,7 @@ use crate::{
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
-                connection::{Connection, SinkReceiver, generation_of},
+                connection::{Connection, SinkReceiver},
                 namespace_tuple,
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
@@ -316,9 +316,11 @@ impl SessionContext {
         });
         for (request_id, namespace) in removed {
             for connection in self.live_connections() {
-                if connection.generation < generation_of(request_id)
-                    || connection.generation == from
-                {
+                let sent_later = connection
+                    .logical_ids
+                    .origin(request_id)
+                    .is_some_and(|(generation, _)| connection.generation < generation);
+                if sent_later || connection.generation == from {
                     continue;
                 }
                 let done = PublishNamespaceDone::new(namespace_tuple(&namespace));
@@ -734,19 +736,43 @@ impl fmt::Debug for SessionContext {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use crate::SessionEvent;
     use crate::modules::moqt::domains::connection::IncomingObjectNotification;
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
         test_support::{
             DRAFTS, connected_sessions, datagram_object, next_event, notify_datagram,
-            register_and_take_data_receiver, spawn_connected_native_sessions, subscription,
+            register_and_take_data_receiver, spawn_connected_native_sessions,
+            spawn_connected_native_sessions_following_go_away, subscription,
         },
     };
 
     const REQUEST_ID: u64 = 1;
     const OTHER_REQUEST_ID: u64 = 3;
     const TRACK_ALIAS: u64 = 5;
+
+    #[tokio::test]
+    async fn a_track_alias_at_or_above_2_56_routes_back_to_the_connection_that_gave_it() {
+        // Arrange: the publisher picks the Track Alias of a SUBSCRIBE_OK
+        let (client, _server) =
+            spawn_connected_native_sessions_following_go_away("large-track-alias").await;
+        let context = client.subscriber().session;
+        let connection = context.connection();
+        let wire_track_alias = 1 << 56;
+
+        // Act
+        let track_alias = context
+            .register_data_receiver(&connection, REQUEST_ID, wire_track_alias)
+            .await
+            .unwrap();
+
+        // Assert
+        let (routed, routed_track_alias) = context.connection_of(track_alias).unwrap();
+        assert!(Arc::ptr_eq(&routed, &connection));
+        assert_eq!(routed_track_alias, wire_track_alias);
+    }
 
     #[tokio::test]
     async fn concurrent_callers_get_distinct_request_ids() {

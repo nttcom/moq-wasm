@@ -48,9 +48,10 @@ Controlled by `ClientConfig::follow_go_away` (default `true`). When `false`, `GO
 
 ### Request IDs and Track Aliases
 Each connection allocates its own wire IDs (draft-14 §9.1), mapped to stable logical IDs:
-- **Outbound requests** (`SUBSCRIBE`, `SUBSCRIBE_NAMESPACE`, `PUBLISH`, `PUBLISH_NAMESPACE`, `FETCH`, `TRACK_STATUS`): Logical ID = wire ID on the initial connection. Each connection maps `logical → wire` for follow-ups (`UNSUBSCRIBE`, `SUBSCRIBE_UPDATE`, `FETCH_CANCEL`, `PUBLISH_DONE`, responses).
-- **Inbound requests**: First connection uses wire ID directly; later connections assign fresh logical IDs from a session-wide counter to avoid collisions across relays.
-- **Track aliases**: Logical alias = first connection's alias. Later connections translate wire ↔ logical aliases at object ingress (`subscription_notifier::notify`) and stream/datagram open.
+- **`LogicalIds`**: One table shared by the session's connections records the `(generation, wire ID)` of every request ID and track alias a connection gives. An ID keeps its wire value unless an ID of another connection took that value first, and then takes the next free value, so any `u64` wire ID and any number of migrations stay apart. Entries last as long as the session. A session that does not follow GOAWAY has one connection and records nothing: its IDs are their wire values.
+- **Outbound requests** (`SUBSCRIBE`, `SUBSCRIBE_NAMESPACE`, `PUBLISH`, `PUBLISH_NAMESPACE`, `FETCH`, `TRACK_STATUS`): A request sent again keeps its logical ID. Each connection maps `logical → wire` for follow-ups (`UNSUBSCRIBE`, `SUBSCRIBE_UPDATE`, `FETCH_CANCEL`, `PUBLISH_DONE`, responses).
+- **Inbound requests**: The logical ID of their `(generation, wire ID)`.
+- **Track aliases**: A subscription keeps the logical alias of the connection that accepted it. Later connections translate wire ↔ logical aliases at object ingress (`subscription_notifier::notify`) and stream/datagram open.
 
 ### Subscribing Side
 
