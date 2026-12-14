@@ -1067,13 +1067,6 @@ jobs:
         with:
           packages: open-jtalk open-jtalk-mecab-naist-jdic hts-voice-nitech-jp-atr503-m001
 
-      - name: Cache Whisper model
-        # actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 = v6.1.0
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cache/huggingface
-          key: whisper-tiny-${{ runner.os }}
-
       - name: Prepare browser E2E environment
         run: node tests/browser-e2e/setup-media-e2e.mjs
 

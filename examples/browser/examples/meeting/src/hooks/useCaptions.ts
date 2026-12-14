@@ -11,13 +11,7 @@ import { t } from '../../../../utils/i18n'
 const STARTING_POLL_INTERVAL_MS = 5_000
 
 /// The recognizers the deployed transcriber offers (docs/architecture/ai-bots/meeting-transcriber.md).
-export const ASR_CHOICES = [
-  { asr: 'whisper', label: 'Whisper (CPU)' },
-  { asr: 'granite-speech-5-470m', label: 'Granite 470m (CPU)' },
-  { asr: 'qwen3-asr', label: 'Qwen3-ASR (GPU)' },
-  { asr: 'granite-speech-5-2b', label: 'Granite 2b (GPU)' },
-  { asr: 'haas-ja', label: 'Haas-ja (GPU)' }
-] as const
+export const ASR_CHOICES = [{ asr: 'haas-ja', label: 'Haas-ja (GPU)' }] as const
 
 export type CaptionsControls = {
   /// Whether the transcriber is in the room or this page has started it.
