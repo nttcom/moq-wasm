@@ -11,8 +11,6 @@ const END_OF_GROUP: u64 = 0x02;
 const OBJECT_ID_ABSENT: u64 = 0x04;
 const STATUS: u64 = 0x20;
 
-const END_OF_GROUP_PREFIX: &[u8] = &[0x01];
-
 // draft-14 §10.3.1 Table 6: status types never omit the Object ID and never end the group.
 fn is_defined_type(message_type: u64) -> bool {
     matches!(message_type, 0x00..=0x07 | 0x20 | 0x21)
@@ -44,12 +42,6 @@ impl DatagramField {
         }
         let has = |flag: u64| message_type & flag != 0;
         let end_of_group = has(END_OF_GROUP);
-        if end_of_group {
-            if !data.starts_with(END_OF_GROUP_PREFIX) {
-                anyhow::bail!("end of group datagram without its prefix");
-            }
-            data.advance(END_OF_GROUP_PREFIX.len());
-        }
         let object_id = if has(OBJECT_ID_ABSENT) {
             None
         } else {
@@ -95,9 +87,6 @@ impl DatagramField {
             );
         }
         let mut buf = BytesMut::new();
-        if self.end_of_group {
-            buf.put_slice(END_OF_GROUP_PREFIX);
-        }
         if let Some(object_id) = self.object_id {
             buf.put_varint(object_id)?;
         }
@@ -163,7 +152,6 @@ mod tests {
         // Arrange
         let id: &[u8] = &[0x05];
         let priority: &[u8] = &[0x80];
-        let eog_prefix: &[u8] = &[0x01];
         let ext: &[u8] = &[0x02, 0x3C, 0x03];
         let cases = [
             (payload(Some(5)), 0x00, [id, priority, PAYLOAD].concat()),
@@ -175,12 +163,12 @@ mod tests {
             (
                 ending_group(payload(Some(5))),
                 0x02,
-                [eog_prefix, id, priority, PAYLOAD].concat(),
+                [id, priority, PAYLOAD].concat(),
             ),
             (
                 ending_group(with_extensions(payload(Some(5)))),
                 0x03,
-                [eog_prefix, id, priority, ext, PAYLOAD].concat(),
+                [id, priority, ext, PAYLOAD].concat(),
             ),
             (payload(None), 0x04, [priority, PAYLOAD].concat()),
             (
@@ -191,12 +179,12 @@ mod tests {
             (
                 ending_group(payload(None)),
                 0x06,
-                [eog_prefix, priority, PAYLOAD].concat(),
+                [priority, PAYLOAD].concat(),
             ),
             (
                 ending_group(with_extensions(payload(None))),
                 0x07,
-                [eog_prefix, priority, ext, PAYLOAD].concat(),
+                [priority, ext, PAYLOAD].concat(),
             ),
             (
                 status(Some(5)),

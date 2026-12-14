@@ -124,6 +124,46 @@ mod tests {
         assert_eq!(encoded_bytes, [0x00, 0x01, 0x02, 0x03, 0x80, 0xAA]);
         assert_eq!(decoded, object);
     }
+
+    #[test]
+    fn end_of_group_datagram_wire_bytes_follow_figure_31() {
+        // Arrange: draft-14 §10.3.1 Figure 31 puts the Object ID, or the
+        // Publisher Priority when the Object ID is omitted, right after the Group ID.
+        let cases = [
+            (
+                DatagramField {
+                    object_id: Some(3),
+                    publisher_priority: 0x80,
+                    extension_headers: None,
+                    end_of_group: true,
+                    payload: ObjectDatagramPayload::Payload(Bytes::from_static(&[0xAA])),
+                },
+                0x02,
+                &[0x02, 0x01, 0x02, 0x03, 0x80, 0xAA][..],
+            ),
+            (
+                DatagramField {
+                    object_id: None,
+                    publisher_priority: 0x80,
+                    extension_headers: None,
+                    end_of_group: true,
+                    payload: ObjectDatagramPayload::Payload(Bytes::from_static(&[0xAA])),
+                },
+                0x06,
+                &[0x06, 0x01, 0x02, 0x80, 0xAA][..],
+            ),
+        ];
+        for (field, expected_type, expected_bytes) in cases {
+            let object = ObjectDatagram::new(1, 2, field);
+            // Act
+            let mut encoded = object.encode().unwrap();
+            let encoded_bytes = encoded.to_vec();
+            let decoded = ObjectDatagram::decode(&mut encoded).unwrap();
+            // Assert
+            assert_eq!(encoded_bytes, expected_bytes, "type {expected_type:#x}");
+            assert_eq!(decoded, object, "type {expected_type:#x}");
+        }
+    }
 }
 
 #[cfg(test)]
