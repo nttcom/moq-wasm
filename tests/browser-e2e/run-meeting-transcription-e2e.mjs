@@ -26,8 +26,6 @@ const botDir = resolve(repoRoot, "examples/python/moq-meeting-transcriber");
 const meetingPath = "/moq-wasm/examples/meeting/index.html";
 const speechText =
   "こんにちは。これは会議の書き起こしのテストです。今日はいい天気ですね。";
-// The smallest multilingual Whisper model, so the run downloads and loads little.
-const whisperModel = "tiny";
 
 /// Speech for the fake microphone, which Chrome loops.
 function synthesizeSpeech() {
@@ -79,10 +77,8 @@ async function main() {
           "--relay-url",
           moqtUrl,
           "--insecure",
-          "--model",
-          whisperModel,
           "--asr",
-          `granite-speech-5-2b=http://127.0.0.1:${asrPort}`,
+          `haas-ja=http://127.0.0.1:${asrPort}`,
         ]),
       },
       childProcesses,

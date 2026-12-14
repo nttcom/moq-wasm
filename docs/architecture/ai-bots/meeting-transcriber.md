@@ -35,6 +35,7 @@ sequenceDiagram
 
 **Start & Stop**
 - **Who starts it**: Meeting UI shows the STT selector (bottom bar Activities menu) in temporary-app rooms (via `temporary-apps`); registered apps start it through their server via `bot-dispatcher`.
+- **Meeting's choice**: the selector offers only `haas-ja` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>`. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
 - **Start flow**: Choosing a model sends `POST /bots/transcriber` with `namespace_prefix` and `options: {"asr": "<name>"}` (`409` if already running). The bot joins with its bot token and heartbeats every 5 s; the page polls `bot-dispatcher` every 5 s until the bot's namespace appears (or shows `transcriber failed to start`).
 - **Stop flow**: Exits after 30 s with no participants and no queued in-flight utterances (including from startup; new joiners reset the timer), at the 1 h cap, or on "Stop transcription" (`DELETE /bots/transcriber/{id}`, dropping in-flight utterances immediately).
 

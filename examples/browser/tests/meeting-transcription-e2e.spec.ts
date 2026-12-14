@@ -6,14 +6,12 @@ import {
   openChat,
   type MeetingClientPageModel
 } from './meeting-e2e-arrange'
-import { FAKE_ASR_TEXT, startFakeAsr } from './fake-asr'
+import { FAKE_ASR_TEXT, startFakeHaasAsrServer } from './fake-asr'
 
 // Set by tests/browser-e2e/run-meeting-transcription-e2e.mjs, with speech on every page's fake microphone. The
 // pages start the transcriber through this temporary-apps service, which calls the bot service.
 const TEMPORARY_APPS_URL = process.env.MEETING_TRANSCRIPTION_E2E_TEMPORARY_APPS_URL!
-// The bot's `--asr granite-speech-5-2b=http://127.0.0.1:<port>` points here; the test serves it.
 const ASR_PORT = Number(process.env.MEETING_TRANSCRIPTION_E2E_ASR_PORT)
-// The bot service starts the bot's process, which connects and loads Whisper.
 const BOT_JOIN_TIMEOUT_MS = 120_000
 // Speech is transcribed once the VAD closes an utterance.
 const TRANSCRIPT_TIMEOUT_MS = 60_000
@@ -41,7 +39,7 @@ async function joinWithCaptionsOn(browser: Browser, token: string, room: string,
   const client = await arrangeAppClient(browser, token)
   await joinRoom(client.page, room, user, 'a')
   await client.page.page.getByTestId('activities-button').click()
-  await client.page.page.getByTestId('captions-whisper').click()
+  await client.page.page.getByTestId('captions-haas-ja').click()
   return client
 }
 
@@ -53,6 +51,7 @@ async function openTranscript(model: MeetingClientPageModel) {
 
 test('captions bring the transcriber, reach a late joiner and stay until someone stops them', async ({ browser }) => {
   // Arrange: alice speaks; a room name with a space reaches the bot in its namespace
+  const asr = await startFakeHaasAsrServer(ASR_PORT)
   const room = `captions room ${Date.now() % 100_000}`
   const token = await newTemporaryApp()
   const alice = await arrangeAppClient(browser, token)
@@ -139,15 +138,16 @@ test('captions bring the transcriber, reach a late joiner and stay until someone
     await client.page.leaveButton.click()
     await client.context.close()
   }
+  asr.close()
 })
 
 test('a GPU recognizer that is starting is announced, then its text reaches the captions and the transcript', async ({
   browser
 }) => {
   // Arrange: /health fails for 8 s, past the bot's 2 s notice; of its polls at 0, 5 and 10 s, the third passes
-  const asr = await startFakeAsr(ASR_PORT)
+  const asr = await startFakeHaasAsrServer(ASR_PORT)
   asr.unhealthyFor(8_000)
-  const room = `granite room ${Date.now() % 100_000}`
+  const room = `haas room ${Date.now() % 100_000}`
   const token = await newTemporaryApp()
   const alice = await arrangeAppClient(browser, token)
   await joinRoom(alice.page, room, 'alice', 'a')
@@ -155,14 +155,14 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
 
   // Act
   await alice.page.page.getByTestId('activities-button').click()
-  await alice.page.page.getByTestId('captions-granite-speech-5-2b').click()
+  await alice.page.page.getByTestId('captions-haas-ja').click()
 
   // Assert: the badge and one transcript record say the recognizer is starting
   await expect(badge).toHaveText('CC 開始中', { timeout: BOT_JOIN_TIMEOUT_MS })
   const aliceRecords = await openTranscript(alice.page)
   await expect(aliceRecords).toHaveCount(1)
   await expect(aliceRecords.first()).toContainText('transcriber')
-  await expect(aliceRecords.first()).toContainText('granite-speech-5-2b を起動しています')
+  await expect(aliceRecords.first()).toContainText('haas-ja を起動しています')
   await expect(badge).toHaveText('CC', { timeout: 30_000 })
   await expect(aliceRecords).toHaveCount(1)
 
@@ -180,8 +180,7 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
   await expect(aliceRecords.nth(1)).toContainText(FAKE_ASR_TEXT)
   expect(asr.requests.length).toBeGreaterThan(0)
   for (const request of asr.requests) {
-    expect(request.model).toBe('granite-speech-5-2b')
-    expect(request.prompt).toContain('The speech is in Japanese')
+    expect(request).toEqual({ model: 'haas-ja', language: 'ja', audioType: 'audio/wav' })
   }
 
   for (const client of [bob, alice]) {

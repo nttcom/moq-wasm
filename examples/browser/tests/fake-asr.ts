@@ -1,12 +1,11 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { json } from 'node:stream/consumers'
+import { buffer } from 'node:stream/consumers'
 
 export const FAKE_ASR_TEXT = 'これは偽の音声認識サービスの書き起こしです'
 
-/// Fake of the vLLM endpoints the transcriber calls for Granite Speech 2b: `/health` and `/v1/chat/completions`.
-export async function startFakeAsr(port: number) {
-  const requests: { model: string; prompt: string }[] = []
+export async function startFakeHaasAsrServer(port: number) {
+  const requests: { model: string; language: string; audioType: string }[] = []
   let healthyAt = 0
   const server = createServer(async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') {
@@ -14,12 +13,18 @@ export async function startFakeAsr(port: number) {
       response.end()
       return
     }
-    if (request.method === 'POST' && request.url === '/v1/chat/completions') {
-      const body = (await json(request)) as { model: string; messages: { content: { text: string }[] }[] }
-      const [, prompt] = body.messages[0].content
-      requests.push({ model: body.model, prompt: prompt.text })
+    if (request.method === 'POST' && request.url === '/v1/audio/transcriptions') {
+      const form = await new Response(await buffer(request), {
+        headers: { 'content-type': request.headers['content-type'] ?? '' }
+      }).formData()
+      const audio = form.get('file')
+      requests.push({
+        model: String(form.get('model')),
+        language: String(form.get('language')),
+        audioType: audio instanceof Blob ? audio.type : ''
+      })
       response.setHeader('content-type', 'application/json')
-      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: FAKE_ASR_TEXT } }] }))
+      response.end(JSON.stringify({ text: FAKE_ASR_TEXT }))
       return
     }
     response.statusCode = 404

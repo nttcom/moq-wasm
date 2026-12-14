@@ -12,6 +12,8 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | GPU Cloud Run（同上） |
 | `haas-ja` | Haas-ja-v1.0 | GPU Cloud Run（[haas-asr-server](../haas-asr-server/README.md)） |
 
+Meeting の選択肢は `haas-ja` だけです。ほかの認識器を使う場合は、bot に設定した `asr` を bot-dispatcher の `options` で指定します。
+
 ```mermaid
 sequenceDiagram
     participant P as Page
@@ -41,7 +43,10 @@ sequenceDiagram
 {
   "transcriber": {
     "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/moq-meeting-transcriber/.venv/bin/python" },
-    "args": ["-m", "moq_meeting_transcriber.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure"],
+    "args": [
+      "-m", "moq_meeting_transcriber.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure",
+      "--asr", "haas-ja=<haas-asr-server の URL>"
+    ],
     "grace_seconds": 30,
     "max_seconds": 3600,
     "max_running": 2
