@@ -517,12 +517,9 @@ impl Subscribe {
                 &*request.handler,
             )
             .await;
+        super::release_reservation(ctx, access.reservation).await;
         match acceptance {
-            Acceptance::Answered => return Some(SubscribeStep::Answered),
-            Acceptance::Refused => {
-                super::release_reservation(ctx, access.reservation).await;
-                return Some(SubscribeStep::Answered);
-            }
+            Acceptance::Answered | Acceptance::Refused => return Some(SubscribeStep::Answered),
             Acceptance::UpstreamGone => {}
         }
         request.acceptances_left -= 1;
