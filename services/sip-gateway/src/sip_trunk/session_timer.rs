@@ -10,33 +10,25 @@ const OFFERED_INTERVAL_SECS: u32 = 1800;
 /// at most (RFC 4028 §10).
 const BYE_MARGIN_SECS: u32 = 32;
 
-/// Which side refreshes the session with a re-INVITE or UPDATE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refresher {
     Gateway,
     Trunk,
 }
 
-/// The session timer of a dialog (RFC 4028): the refresher refreshes it
-/// within each interval, and the other side ends the call when it does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionTimer {
     interval_secs: u32,
     pub(crate) refresher: Refresher,
 }
 
-/// What the gateway does with a session timer a trunk's INVITE asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InviteTimer {
-    /// The INVITE asks for none.
     None,
-    /// Shorter than `MIN_INTERVAL_SECS`: refused with 422 and `Min-SE`.
     TooShort,
     Accepted(SessionTimer),
 }
 
-/// The headers of the gateway's INVITE: it supports timers and asks for
-/// `OFFERED_INTERVAL_SECS`, leaving the refresher to the trunk.
 pub(crate) fn invite_headers() -> Vec<Header> {
     vec![
         Header::Supported("timer".into()),
@@ -45,15 +37,11 @@ pub(crate) fn invite_headers() -> Vec<Header> {
     ]
 }
 
-/// `Min-SE`, sent with the gateway's INVITE and its 422.
 pub(crate) fn min_se() -> Header {
     Header::Other("Min-SE".to_string(), MIN_INTERVAL_SECS.to_string())
 }
 
 impl SessionTimer {
-    /// The timer the trunk's 2xx to the gateway's INVITE settles; `None` when
-    /// the 2xx has no `Session-Expires`. Without a `refresher` the gateway,
-    /// the UAC, refreshes (RFC 4028 §7.2).
     pub(crate) fn from_answer(headers: &Headers) -> Option<Self> {
         let (interval_secs, refresher) = session_expires(headers)?;
         Some(Self {
@@ -65,8 +53,6 @@ impl SessionTimer {
         })
     }
 
-    /// The timer the trunk's INVITE asks for. Without a `refresher` the
-    /// gateway leaves it to the trunk, the UAC (RFC 4028 §9).
     pub(crate) fn for_invite(headers: &Headers) -> InviteTimer {
         let Some((interval_secs, refresher)) = session_expires(headers) else {
             return InviteTimer::None;
@@ -95,9 +81,6 @@ impl SessionTimer {
         Header::SessionExpires(format!("{};refresher={refresher}", self.interval_secs).into())
     }
 
-    /// How long until the gateway acts: when it refreshes, half the interval
-    /// (RFC 4028 §10); when the trunk does, the interval less
-    /// `min(32 s, interval / 3)`, after which the gateway ends the call.
     pub(crate) fn wait(&self) -> Duration {
         let secs = match self.refresher {
             Refresher::Gateway => self.interval_secs / 2,

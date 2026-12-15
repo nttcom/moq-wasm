@@ -17,8 +17,6 @@ use crate::media::{
 
 const OPUS_FRAME: Duration = Duration::from_millis(20);
 
-/// Publishes the trunk's audio as the broadcast's Opus track and reports
-/// when it last arrived, so a call whose trunk went silent can end.
 pub(crate) struct PhoneAudioTask {
     join_handle: JoinHandle<()>,
 }
@@ -54,8 +52,6 @@ impl PhoneAudioTask {
                     tracing::error!(%error, "phone audio not published");
                     return;
                 }
-                // Every Opus frame is 20 ms, so the frames' count is the
-                // audio's timeline.
                 let mut frames: u64 = 0;
                 while let Some(packet) = opus_receiver.recv().await {
                     let pts = Timestamp::from_micros(frames * OPUS_FRAME.as_micros() as u64);

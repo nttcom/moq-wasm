@@ -5,7 +5,6 @@ use serde::Serialize;
 
 pub(crate) const STATE_TRACK_NAME: &str = "call";
 
-/// A call's progress, one JSON object per change on the `call` track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CallState {
     Dialing,
@@ -14,19 +13,12 @@ pub(crate) enum CallState {
     Ended(EndReason),
 }
 
-/// Why a call ended, as the `reason` of its last state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EndReason {
-    /// The trunk's final response to the INVITE, or the status the gateway
-    /// would have refused an unusable answer with.
     Status(u16),
-    /// BYE from the trunk, or the peer's `hangup` or end of its broadcast.
     Hangup,
-    /// Not answered within the ringing timeout, or no audio from the trunk.
     Timeout,
-    /// The maximum call duration.
     Limit,
-    /// The gateway stopped: SIGTERM or a failure of its own.
     Gateway,
 }
 
@@ -61,16 +53,11 @@ impl EndReason {
     }
 }
 
-/// The `call` track of the phone's broadcast. Each state is a group of its
-/// own, so a late subscriber joining the current group reads the current
-/// state, and closing the session after `ended` still delivers it.
 pub(crate) struct StateTrack {
     broadcast: Broadcast,
 }
 
 impl StateTrack {
-    /// Announces the broadcast with the track. Fails when the relay session
-    /// cannot be opened or refuses the namespace.
     pub(crate) async fn open(broadcast: Broadcast) -> Result<Self> {
         broadcast
             .declare_tracks(&[STATE_TRACK_NAME.to_string()])

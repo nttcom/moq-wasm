@@ -2,7 +2,6 @@
 /// carries 160 bytes and advances the RTP timestamp by 160.
 pub(crate) const SAMPLES_PER_PACKET: usize = 160;
 
-/// The G.711 variant the SDP answer picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum G711 {
     /// μ-law, static payload type 0.
@@ -27,7 +26,6 @@ impl G711 {
         }
     }
 
-    /// The GStreamer caps of the encoded audio.
     pub(crate) fn caps(self) -> &'static str {
         match self {
             Self::Pcmu => "audio/x-mulaw,rate=(int)8000,channels=(int)1",
