@@ -3,7 +3,7 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use broadcast::parse_namespace_path;
 use moqt::{
-    RequestErrorCode, RequestFailure, Session, Subscription, TrackName,
+    RequestErrorCode, RequestFailure, Session, Subscriber, Subscription, TrackName,
     executor::{self, AbortOnDrop},
     fetch::{Fetch, FetchOption},
     object::ContentExists,
@@ -12,6 +12,7 @@ use moqt::{
 };
 use tokio::{sync::mpsc, task::JoinSet};
 
+#[derive(Clone)]
 pub(crate) enum Event {
     Header(SubgroupStart),
     Object(Object),
@@ -19,9 +20,9 @@ pub(crate) enum Event {
 }
 
 pub(crate) struct ArchiveTrack {
-    /// First, so the task is aborted before the subscription and receiver drop.
-    _task: AbortOnDrop,
-    _subscription: Subscription,
+    _task: Option<AbortOnDrop>,
+    subscription: Option<Subscription>,
+    subscriber: Option<Subscriber>,
     /// The track name `subscribe` was given.
     pub(crate) name: String,
     receiver: mpsc::Receiver<Result<Event>>,
@@ -36,6 +37,7 @@ impl ArchiveTrack {
         current_group: bool,
     ) -> Result<Self, RequestFailure> {
         let mut subscriber = session.subscriber();
+        let unsubscriber = session.subscriber();
         let subscription = subscriber
             .subscribe(
                 parse_namespace_path(namespace),
@@ -139,8 +141,9 @@ impl ArchiveTrack {
             }
         });
         Ok(Self {
-            _task: task.abort_on_drop(),
-            _subscription: subscription,
+            _task: Some(task.abort_on_drop()),
+            subscription: Some(subscription),
+            subscriber: Some(unsubscriber),
             name: name.to_owned(),
             receiver,
         })
@@ -152,6 +155,138 @@ impl ArchiveTrack {
 
     pub(crate) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Event>>> {
         self.receiver.poll_recv(cx).map(Option::transpose)
+    }
+
+    /// Unsubscribes and waits for the UNSUBSCRIBE to be sent, so a later
+    /// SUBSCRIBE of the same track does not overlap it.
+    pub(crate) async fn close(mut self) {
+        drop(self._task.take());
+        if let (Some(subscription), Some(subscriber)) =
+            (self.subscription.take(), self.subscriber.take())
+            && let Err(error) = subscriber.unsubscribe(&subscription).await
+        {
+            tracing::debug!(track_name = %self.name, %error, "could not unsubscribe track");
+        }
+    }
+}
+
+impl Drop for ArchiveTrack {
+    fn drop(&mut self) {
+        drop(self._task.take());
+        let (Some(subscription), Some(subscriber)) =
+            (self.subscription.take(), self.subscriber.take())
+        else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let name = self.name.clone();
+            runtime.spawn(async move {
+                if let Err(error) = subscriber.unsubscribe(&subscription).await {
+                    tracing::debug!(track_name = %name, %error, "could not unsubscribe track");
+                }
+            });
+        }
+    }
+}
+
+/// One `catalog` subscription shared by all archive recordings of a
+/// namespace, including later parts of one recording.
+pub(crate) struct CatalogFeed {
+    readers: mpsc::UnboundedSender<mpsc::UnboundedSender<Result<Event, String>>>,
+    _task: AbortOnDrop,
+}
+
+impl CatalogFeed {
+    /// Subscribes `catalog` from its current group.
+    pub(crate) async fn subscribe(
+        session: &Session,
+        namespace: &str,
+    ) -> Result<Self, RequestFailure> {
+        let track = ArchiveTrack::subscribe(
+            session,
+            namespace,
+            "catalog",
+            FilterType::LargestObject,
+            true,
+        )
+        .await?;
+        let (readers, mut new_readers) =
+            mpsc::unbounded_channel::<mpsc::UnboundedSender<Result<Event, String>>>();
+        let task = executor::spawn("recorder-archive-catalog", async move {
+            let mut track = track;
+            let mut latest: Option<Event> = None;
+            let mut readers: Vec<mpsc::UnboundedSender<Result<Event, String>>> = Vec::new();
+            let mut open = true;
+            let mut failure: Option<String> = None;
+            loop {
+                tokio::select! {
+                    reader = new_readers.recv() => match reader {
+                        Some(reader) => {
+                            if let Some(latest) = &latest {
+                                let _ = reader.send(Ok(latest.clone()));
+                            }
+                            if let Some(failure) = &failure {
+                                let _ = reader.send(Err(failure.clone()));
+                            }
+                            if open {
+                                readers.push(reader);
+                            }
+                        }
+                        None => break,
+                    },
+                    item = track.next(), if open => match item {
+                        Ok(Some(event)) => {
+                            if matches!(&event, Event::Object(object) if !object.payload.is_empty()) {
+                                latest = Some(event.clone());
+                            }
+                            readers.retain(|reader| reader.send(Ok(event.clone())).is_ok());
+                        }
+                        Ok(None) => {
+                            open = false;
+                            readers.clear();
+                        }
+                        Err(error) => {
+                            open = false;
+                            let message = format!("{error:#}");
+                            for reader in readers.drain(..) {
+                                let _ = reader.send(Err(message.clone()));
+                            }
+                            failure = Some(message);
+                        }
+                    },
+                }
+            }
+        });
+        Ok(Self {
+            readers,
+            _task: task.abort_on_drop(),
+        })
+    }
+
+    /// A reader that starts with the latest catalog object and then receives
+    /// every later event; once the track ended, the latest object is all it
+    /// receives.
+    pub(crate) fn reader(&self) -> Result<CatalogStream> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.readers
+            .send(sender)
+            .map_err(|_| anyhow::anyhow!("catalog subscription ended"))?;
+        Ok(CatalogStream { receiver })
+    }
+}
+
+/// The events one archive part reads from a shared `CatalogFeed`.
+pub(crate) struct CatalogStream {
+    receiver: mpsc::UnboundedReceiver<Result<Event, String>>,
+}
+
+impl CatalogStream {
+    pub(crate) async fn next(&mut self) -> Result<Option<Event>> {
+        match self.receiver.recv().await {
+            Some(Ok(event)) => Ok(Some(event)),
+            Some(Err(message)) => Err(anyhow::anyhow!(message)),
+            None => Ok(None),
+        }
     }
 }
 
@@ -179,8 +314,100 @@ mod tests {
     use super::*;
     use crate::{
         relay::RelayConnection,
-        test_support::{datagram_publisher, gated_fetch_publisher, reset_stream_publisher},
+        test_support::{
+            FakePublisher, datagram_publisher, gated_fetch_publisher, reset_stream_publisher,
+        },
     };
+
+    async fn next_payload(stream: &mut CatalogStream) -> Option<Bytes> {
+        let event = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()?;
+        match event {
+            Event::Object(object) => Some(object.payload),
+            Event::Header(_) | Event::End { .. } => Some(Bytes::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_opened_after_the_catalog_ended_gets_the_latest_catalog() {
+        // Arrange
+        let publisher = FakePublisher::spawn();
+        let (namespace, name) = (
+            parse_namespace_path("anon/test"),
+            TrackName::from("catalog"),
+        );
+        publisher
+            .origin
+            .ensure_track(&namespace, &name, 0, Retention::NewestOnly)
+            .await
+            .unwrap();
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test")
+            .await
+            .unwrap();
+        let mut first = feed.reader().unwrap();
+        // A track that ends without a stream keeps its subscription open for
+        // the PUBLISH_DONE grace period.
+        let catalog = OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"catalog"));
+        publisher
+            .origin
+            .write(&namespace, &name, catalog)
+            .await
+            .unwrap();
+        while next_payload(&mut first).await.as_deref() != Some(&b"catalog"[..]) {}
+        publisher.origin.end_track(&namespace, &name).await.unwrap();
+        while next_payload(&mut first).await.is_some() {}
+
+        // Act
+        let mut late = feed.reader().unwrap();
+
+        // Assert
+        assert_eq!(
+            next_payload(&mut late).await.as_deref(),
+            Some(&b"catalog"[..])
+        );
+        assert_eq!(next_payload(&mut late).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_status_object_does_not_replace_the_latest_catalog() {
+        // Arrange
+        let object = |object_id, status, payload| Object {
+            location: Location {
+                group_id: 7,
+                object_id,
+            },
+            forwarding: ForwardingPreference::Datagram,
+            publisher_priority: 42,
+            status,
+            extension_headers: ExtensionHeaders::default(),
+            payload: Bytes::from_static(payload),
+            ends_group: false,
+        };
+        let url = datagram_publisher(vec![
+            object(0, ObjectStatus::Normal, b"catalog"),
+            object(1, ObjectStatus::EndOfGroup, b""),
+        ]);
+        let connection = RelayConnection::connect(&url, false, None).await.unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test")
+            .await
+            .unwrap();
+        let mut first = feed.reader().unwrap();
+        while next_payload(&mut first).await != Some(Bytes::new()) {}
+
+        // Act
+        let mut late = feed.reader().unwrap();
+
+        // Assert
+        assert_eq!(
+            next_payload(&mut late).await.as_deref(),
+            Some(&b"catalog"[..])
+        );
+    }
 
     #[tokio::test]
     async fn receives_datagrams_and_empty_status_objects_without_losing_fields() {

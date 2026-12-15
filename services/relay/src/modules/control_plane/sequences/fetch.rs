@@ -259,7 +259,7 @@ impl Fetch {
                 Err(failure) => last_error = Some(failure),
             }
         }
-        for publisher in upstream_publisher_resolver
+        for resolved in upstream_publisher_resolver
             .resolve(
                 table,
                 &ctx.namespaces,
@@ -269,8 +269,9 @@ impl Fetch {
             )
             .await
         {
-            let Some(publisher_session_id) =
-                upstream_publisher_resolver.session_of(&publisher).await
+            let Some(publisher_session_id) = upstream_publisher_resolver
+                .session_of(&resolved.publisher)
+                .await
             else {
                 continue;
             };

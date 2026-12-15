@@ -5,6 +5,8 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
+const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
+const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a bot reports to `bot-dispatcher` at every heartbeat.
@@ -31,13 +33,15 @@ impl BotState {
 /// (docs/architecture/bot-dispatcher/architecture.md): its token, and its heartbeat.
 /// It authenticates with the key `bot-dispatcher` gave it in `BOT_DISPATCHER_BOT_KEY` when it was
 /// launched with one, and otherwise with the Google ID token of the job's
-/// service account for the bot-dispatcher URL.
+/// service account for the bot-dispatcher URL. When `BOT_DISPATCHER_BOT_BINDING_KEY` is set, it
+/// also sends that key in `X-Bot-Binding-Key` next to the bearer.
 pub(crate) struct BotDispatcherClient {
     http: reqwest::Client,
     url: String,
     bot_type: String,
     id: String,
     key: Option<String>,
+    binding_key: Option<String>,
     /// Sent with every heartbeat once set.
     output: OnceLock<Value>,
 }
@@ -47,16 +51,26 @@ impl BotDispatcherClient {
         let key = std::env::var(BOT_KEY_ENV)
             .ok()
             .filter(|key| !key.is_empty());
-        Self::new(url, bot_type, id, key)
+        let binding_key = std::env::var(BOT_BINDING_KEY_ENV)
+            .ok()
+            .filter(|key| !key.is_empty());
+        Self::new(url, bot_type, id, key, binding_key)
     }
 
-    fn new(url: String, bot_type: String, id: String, key: Option<String>) -> Self {
+    fn new(
+        url: String,
+        bot_type: String,
+        id: String,
+        key: Option<String>,
+        binding_key: Option<String>,
+    ) -> Self {
         Self {
             http: reqwest::Client::new(),
             url: url.trim_end_matches('/').to_string(),
             bot_type,
             id,
             key,
+            binding_key,
             output: OnceLock::new(),
         }
     }
@@ -118,6 +132,9 @@ impl BotDispatcherClient {
             .timeout(REQUEST_TIMEOUT)
             .headers(telemetry_otlp::current_trace_headers())
             .bearer_auth(bearer);
+        if let Some(binding_key) = &self.binding_key {
+            request = request.header(BOT_BINDING_KEY_HEADER, binding_key);
+        }
         if let Some(body) = body {
             request = request.json(&body);
         }
@@ -140,12 +157,17 @@ mod tests {
 
     use super::*;
 
-    type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
+    type Calls = Arc<Mutex<Vec<(String, String, Option<String>, Value)>>>;
+
+    const BINDING_KEY_HEADER: &str = "x-bot-binding-key";
 
     /// A `bot-dispatcher` that answers every heartbeat `410 Gone` and every token call
-    /// with `jwt`, and keeps the path, the `Authorization` and the body
-    /// (`Null` when none) of each call.
-    async fn bot_dispatcher() -> (BotDispatcherClient, Calls, HttpServer) {
+    /// with `jwt`, and keeps the path, the `Authorization`, the binding key header and
+    /// the body (`Null` when none) of each call.
+    async fn bot_dispatcher(
+        key: Option<&str>,
+        binding_key: Option<&str>,
+    ) -> (BotDispatcherClient, Calls, HttpServer) {
         let calls: Calls = Arc::default();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -158,6 +180,11 @@ mod tests {
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default()
                 .to_string();
+            let binding_key = request
+                .headers()
+                .get(BINDING_KEY_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
             let seen = Arc::clone(&seen);
             async move {
                 let body = read_json::<Value, _>(request.into_body())
@@ -165,7 +192,7 @@ mod tests {
                     .unwrap_or_default();
                 seen.lock()
                     .unwrap()
-                    .push((path.clone(), authorization, body));
+                    .push((path.clone(), authorization, binding_key, body));
                 if path.ends_with("/heartbeat") {
                     error_response(HttpStatus::GONE, "ended")
                 } else {
@@ -174,7 +201,13 @@ mod tests {
             }
         });
         (
-            BotDispatcherClient::new(url, "recorder".into(), "b1".into(), Some("key".into())),
+            BotDispatcherClient::new(
+                url,
+                "recorder".into(),
+                "b1".into(),
+                key.map(str::to_string),
+                binding_key.map(str::to_string),
+            ),
             calls,
             server,
         )
@@ -183,7 +216,7 @@ mod tests {
     #[tokio::test]
     async fn a_bot_presents_its_key_and_stops_once_bot_dispatcher_takes_it_as_ended() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher().await;
+        let (client, calls, _server) = bot_dispatcher(Some("key"), None).await;
 
         // Act
         let token = client.token().await.unwrap();
@@ -195,13 +228,53 @@ mod tests {
         let calls = calls.lock().unwrap();
         let seen: Vec<_> = calls
             .iter()
-            .map(|(path, authorization, _)| (path.as_str(), authorization.as_str()))
+            .map(|(path, authorization, binding_key, _)| {
+                (
+                    path.as_str(),
+                    authorization.as_str(),
+                    binding_key.as_deref(),
+                )
+            })
             .collect();
         assert_eq!(
             seen,
             [
-                ("/bots/recorder/b1/token", "Bearer key"),
-                ("/bots/recorder/b1/heartbeat", "Bearer key"),
+                ("/bots/recorder/b1/token", "Bearer key", None),
+                ("/bots/recorder/b1/heartbeat", "Bearer key", None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bot_sends_its_binding_key_header_alongside_the_bearer() {
+        // Arrange
+        let (client, calls, _server) = bot_dispatcher(Some("key"), Some("binding-key")).await;
+
+        // Act
+        client.token().await.unwrap();
+        client.heartbeat(BotState::Running, None).await.unwrap();
+
+        // Assert
+        let calls = calls.lock().unwrap();
+        let seen: Vec<_> = calls
+            .iter()
+            .map(|(path, authorization, binding_key, _)| {
+                (
+                    path.as_str(),
+                    authorization.as_str(),
+                    binding_key.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("/bots/recorder/b1/token", "Bearer key", Some("binding-key")),
+                (
+                    "/bots/recorder/b1/heartbeat",
+                    "Bearer key",
+                    Some("binding-key")
+                ),
             ]
         );
     }
@@ -209,7 +282,7 @@ mod tests {
     #[tokio::test]
     async fn heartbeats_report_the_recording_once_it_exists() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher().await;
+        let (client, calls, _server) = bot_dispatcher(Some("key"), None).await;
 
         // Act
         client
@@ -221,9 +294,9 @@ mod tests {
 
         // Assert
         let calls = calls.lock().unwrap();
-        assert_eq!(calls[0].2, json!({ "state": "failed", "error": "early" }));
+        assert_eq!(calls[0].3, json!({ "state": "failed", "error": "early" }));
         assert_eq!(
-            calls[1].2,
+            calls[1].3,
             json!({ "state": "running", "error": null, "output": { "recording_id": "r1" } })
         );
     }

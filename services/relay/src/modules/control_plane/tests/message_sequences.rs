@@ -1093,6 +1093,67 @@ fn a_subscriber_is_answered_once_a_publisher_of_the_namespace_accepts_the_subscr
 }
 
 #[test]
+fn a_track_with_only_a_prefix_publisher_waits_for_that_publisher_to_answer() {
+    runtime().block_on(async {
+        // Arrange: only a publisher of the parent namespace matches the track
+        let relay = Relay::start();
+        let parent_publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        parent_publisher.publish_namespace("room");
+        settle().await.unwrap();
+
+        // Act
+        let request_id = subscriber.subscribe(&TrackKey::new(ns("room/member"), "video"));
+        settle().await.unwrap();
+
+        // Assert: the track waits for the prefix publisher's answer
+        let upstream_subscribes = parent_publisher.pending_subscribes();
+        assert_eq!(upstream_subscribes.len(), 1);
+        assert!(subscriber.sent().is_empty());
+        parent_publisher.answer_subscribe(upstream_subscribes[0], SubscribeAnswer::Accept);
+        settle().await.unwrap();
+        assert_eq!(subscriber.sent(), vec![Sent::SubscribeOk { request_id }]);
+    });
+}
+
+#[test]
+fn a_subscriber_hears_publish_done_without_waiting_for_a_silent_prefix_publisher() {
+    runtime().block_on(async {
+        // Arrange: the exact publisher feeds the track while the prefix publisher never answers
+        let relay = Relay::start();
+        let parent_publisher = relay.connect(1).await;
+        let exact_publisher = relay.connect(2).await;
+        let subscriber = relay.connect(3).await;
+        let track = TrackKey::new(ns("room/member"), "video");
+        parent_publisher.publish_namespace("room");
+        exact_publisher.publish_namespace("room/member");
+        settle().await.unwrap();
+        let request_id = subscriber.subscribe(&track);
+        settle().await.unwrap();
+        let parent_subscribes = parent_publisher.pending_subscribes();
+        let exact_subscribes = exact_publisher.pending_subscribes();
+        assert_eq!(parent_subscribes.len(), 1);
+        assert_eq!(exact_subscribes.len(), 1);
+        exact_publisher.answer_subscribe(exact_subscribes[0], SubscribeAnswer::Accept);
+        settle().await.unwrap();
+
+        // Act: the exact publisher ends the track
+        exact_publisher.publish_done(exact_subscribes[0]);
+        settle().await.unwrap();
+
+        // Assert: the subscriber hears PUBLISH_DONE while the prefix SUBSCRIBE is still unanswered
+        assert_eq!(
+            subscriber.sent(),
+            vec![
+                Sent::SubscribeOk { request_id },
+                Sent::PublishDone { request_id },
+            ]
+        );
+        assert_eq!(parent_publisher.pending_subscribes().len(), 1);
+    });
+}
+
+#[test]
 fn a_namespace_published_again_while_its_route_is_withdrawn_keeps_its_route() {
     runtime().block_on(async {
         // Arrange: the first publisher's withdrawal of the route is in flight

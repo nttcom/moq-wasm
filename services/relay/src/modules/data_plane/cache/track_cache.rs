@@ -420,6 +420,8 @@ impl TrackCache {
             // Content Exists) and fetches it, so a track whose publisher is
             // still live keeps its newest object past the TTL.
             let newest_of_live_track = live.then(|| ledger.largest_location()).flatten();
+            let newest_payload_of_live_track =
+                live.then(|| ledger.newest_payload_location()).flatten();
             let now = Instant::now();
             let purge = !live
                 && ledger
@@ -443,11 +445,18 @@ impl TrackCache {
                 ledger.eviction_queues.forget_segments();
             }
             for at in ledger.eviction_queues.take_expired(now) {
-                if ledger
-                    .objects
-                    .get(&at)
-                    .is_some_and(|object| object.is_expired(now))
-                {
+                let Some(object) = ledger.objects.get(&at) else {
+                    continue;
+                };
+                if !object.is_expired(now) {
+                    continue;
+                }
+                let past_max_cache_duration = object
+                    .expires_at
+                    .is_some_and(|expires_at| now >= expires_at);
+                if Some(at) == newest_of_live_track && !past_max_cache_duration {
+                    ledger.eviction_queues.return_expiry((now, at));
+                } else {
                     remove(ledger, at);
                 }
             }
@@ -479,7 +488,9 @@ impl TrackCache {
                     // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
                     // longer or shorter, and the newest-object exception does
                     // not apply to it (draft-14 §9.2.1.3).
-                } else if Some(at) == newest_of_live_track {
+                } else if Some(at) == newest_of_live_track
+                    || Some(at) == newest_payload_of_live_track
+                {
                     ledger.eviction_queues.return_arrival((received_at, at));
                 } else {
                     remove(ledger, at);
@@ -1100,6 +1111,36 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn evict_keeps_the_newest_payload_object_of_a_live_track_past_ttl() {
+        // Arrange: an End of Group status object follows the group's payload
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object_with_payload(
+            0,
+            0,
+            Bytes::from_static(b"catalog"),
+        ));
+        let _ = open.insert(status_object(0, 1, ObjectStatus::EndOfGroup));
+        open.finish();
+        tokio::time::advance(Duration::from_secs(11)).await;
+
+        // Act
+        cache.evict(ttl);
+
+        // Assert: a late subscriber is served the payload beside the End of Group
+        assert_eq!(cache.occupancy().objects, 2);
+        assert_eq!(cache.largest_location(), Some(location(0, 1)));
+        assert_eq!(
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), None),
+            FetchRangeResolution::Serve {
+                end_location: location(0, 2)
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn evict_removes_the_newest_object_once_live_ingest_ended() {
         // Arrange
         let ttl = Duration::from_secs(10);
@@ -1691,6 +1732,7 @@ mod fetch_tests {
         // Arrange: a fill-only group carrying positive knowledge about non-existence
         let cache = TrackCache::new();
         let _ = cache.insert(status_object(0, 2, ObjectStatus::DoesNotExist));
+        cache.insert_fetch_known_range(location(0, 0), location(0, 3));
         // Act
         let objects = fetch(&cache, location(0, 0), location(0, 3)).await;
         // Assert
@@ -1717,9 +1759,26 @@ mod fetch_tests {
         // Arrange: gapped object_ids 0, 3, 5, 8
         let cache = TrackCache::new();
         insert_closed_group(&cache, 0, &[0, 3, 5, 8]);
-        // Act / Assert: start 3 inclusive, end 8 exclusive
-        let objects = fetch(&cache, location(0, 3), location(0, 8)).await;
-        assert_eq!(object_ids(&objects), vec![(0, 3), (0, 5)]);
+        // Act / Assert: start 3 inclusive, end 4 exclusive ends before the undecided 4
+        let objects = fetch(&cache, location(0, 3), location(0, 4)).await;
+        assert_eq!(object_ids(&objects), vec![(0, 3)]);
+    }
+
+    #[tokio::test]
+    async fn fetch_objects_is_incomplete_across_an_undecided_gap() {
+        // Arrange: gapped object_ids 0, 3, 5, 8; ids 4 and 6..7 are undecided
+        let cache = TrackCache::new();
+        insert_closed_group(&cache, 0, &[0, 3, 5, 8]);
+        // Act
+        let result = fetch_all(
+            &cache,
+            location(0, 3),
+            location(0, 8),
+            moqt::object::GroupOrder::Ascending,
+        )
+        .await;
+        // Assert: a FIN would claim the undecided gap does not exist
+        assert!(matches!(result, Err(FetchInterrupted::Incomplete)));
     }
 
     #[tokio::test]

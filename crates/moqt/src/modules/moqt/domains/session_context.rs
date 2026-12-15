@@ -254,6 +254,22 @@ impl SessionContext {
     }
 
     #[cfg(test)]
+    pub(crate) fn carried_published_namespaces(&self) -> Vec<TrackNamespace> {
+        let Some(carried) = &self.carried else {
+            return Vec::new();
+        };
+        carried
+            .try_read()
+            .expect("carried requests are not being written")
+            .lock()
+            .unwrap()
+            .published_namespaces()
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn holds_ledger(
         &self,
         track_namespace: &TrackNamespace,

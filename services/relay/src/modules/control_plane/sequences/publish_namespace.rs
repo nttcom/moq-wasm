@@ -9,9 +9,9 @@ use crate::modules::{
             publish_namespace_done::PublishNamespaceDone,
             subscribe::pending_producer_task::subscribe_publishers,
         },
-        upstream_publisher_resolver::UpstreamPublisher,
+        upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
     },
-    domain::{session_id::SessionId, session_peer::SessionPeer},
+    domain::{publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer},
     namespace_registry::announcement::AnnouncementKind,
     session::handler::publish_namespace::PublishNamespaceHandler,
 };
@@ -131,7 +131,17 @@ impl PublishNamespace {
                 track_name = %entry.track_key.track_name,
                 "subscribing newly announced publishers to an active track"
             );
-            subscribe_publishers(ctx, &entry, announcing_session_id, publishers.clone(), None);
+            let match_kind = if entry.track_key.track_namespace == *track_namespace {
+                PublisherMatch::Exact
+            } else {
+                PublisherMatch::Prefix
+            };
+            let publishers = publishers
+                .iter()
+                .cloned()
+                .map(|publisher| ResolvedPublisher::new(publisher, match_kind))
+                .collect();
+            subscribe_publishers(ctx, &entry, announcing_session_id, publishers, None);
         }
     }
 

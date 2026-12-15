@@ -192,6 +192,23 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_a_whole_header_before_splitting() {
+        // Arrange: the chunk ends after the next NAL unit's first header byte
+        let mut demuxer = ElementaryStreamDemuxer::new();
+        let next_header = with_start_codes([&FIXTURE_PPS[..1]]);
+
+        // Act
+        let first = demuxer
+            .push(&[keyframe_annexb().as_ref(), &next_header].concat())
+            .unwrap();
+        let second = demuxer.push(&FIXTURE_PPS[1..]).unwrap();
+
+        // Assert
+        assert!(first.is_empty());
+        assert_eq!(second, [keyframe_annexb()]);
+    }
+
+    #[test]
     fn groups_the_slices_of_one_picture_into_one_access_unit() {
         // Arrange: the second IDR slice continues the picture (first_mb_in_slice != 0)
         const CONTINUING_IDR_SLICE: [u8; 3] = [0x65, 0x40, 0x84];

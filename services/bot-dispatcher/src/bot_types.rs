@@ -21,13 +21,11 @@ pub(crate) struct BotType {
 }
 
 impl BotType {
-    /// Whether the launcher can hand the bot a key only the bot reads; a bot
-    /// started without one authenticates with its Google identity instead.
-    pub(crate) fn starts_with_key(&self) -> bool {
-        matches!(
-            self.launcher,
-            JobLauncher::Local { .. } | JobLauncher::Kubernetes { .. }
-        )
+    /// Whether the launcher's execution overrides are readable by whoever can
+    /// view them, so the bot's key only binds its Google ID token to this bot
+    /// instead of authenticating alone.
+    pub(crate) fn key_binds_id_token(&self) -> bool {
+        matches!(self.launcher, JobLauncher::CloudRun { .. })
     }
 
     /// Whether a launch may pass `options` to the bot: absent options, or an
@@ -166,11 +164,11 @@ mod tests {
 
         // Assert
         let recorder = types.get("recorder").unwrap();
-        assert!(!recorder.starts_with_key());
+        assert!(recorder.key_binds_id_token());
         assert_eq!(recorder.args, ["record"]);
         assert_eq!(recorder.grace, Duration::from_secs(300));
-        assert!(types.get("chat").unwrap().starts_with_key());
-        assert!(types.get("agent").unwrap().starts_with_key());
+        assert!(!types.get("chat").unwrap().key_binds_id_token());
+        assert!(!types.get("agent").unwrap().key_binds_id_token());
     }
 
     #[test]

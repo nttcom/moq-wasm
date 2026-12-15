@@ -16,8 +16,9 @@ use tokio::{
 };
 
 use crate::{
-    archive::{record_broadcast as record_archive, record_event_track},
+    archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
+    archive_receiver::CatalogFeed,
     composite::MemberFiles,
     manifest::{MANIFEST_NAME, manifest},
     recorder::{BroadcastOptions, Content, UploadTarget, default_output_path, record_broadcast},
@@ -436,7 +437,7 @@ pub(crate) fn stopping(status: &Mutex<RoomStatus>) {
 }
 
 /// Records the camera and the microphone (`Content::Camera`) and, apart from
-/// them, the screen share (`Content::ScreenShare`), each from its own catalog
+/// them, the screen share (`Content::ScreenShare`), sharing one catalog
 /// subscription.
 fn record_member(
     session: Arc<Session>,
@@ -473,6 +474,22 @@ fn record_member(
     async move {
         let is_archive = archive_target.is_some();
         let (camera, screen_share) = if let Some(target) = archive_target {
+            let catalog = match CatalogFeed::subscribe(&session, &namespace).await {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    tracing::warn!(track_namespace = %namespace, error = %message, "participant recording failed");
+                    let mut status = lock(&status);
+                    let member = &mut status.members[index];
+                    member.finished = true;
+                    member.error = Some(message);
+                    return MemberFiles {
+                        namespace,
+                        files: Vec::new(),
+                        screen_share: Vec::new(),
+                    };
+                }
+            };
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
             prefix = prefix.join(format!(
@@ -491,10 +508,14 @@ fn record_member(
                 prefix.join("screenshare"),
                 namespace.clone(),
             );
+            let source = ArchiveSource {
+                session: &session,
+                namespace: &namespace,
+                catalog: &catalog,
+            };
             let (camera, screen_share) = tokio::join!(
                 archive_member(
-                    &session,
-                    &namespace,
+                    &source,
                     path,
                     &options,
                     camera_chunks,
@@ -502,8 +523,7 @@ fn record_member(
                     stop.clone()
                 ),
                 archive_member(
-                    &session,
-                    &namespace,
+                    &source,
                     share_path,
                     &share_options,
                     share_chunks,
@@ -540,8 +560,7 @@ fn record_member(
 }
 
 async fn archive_member(
-    session: &Session,
-    namespace: &str,
+    source: &ArchiveSource<'_>,
     path: PathBuf,
     options: &BroadcastOptions,
     chunks: ChunkWriter,
@@ -549,8 +568,7 @@ async fn archive_member(
     mut stop: watch::Receiver<bool>,
 ) -> Result<Vec<RecordedFile>> {
     let keys = record_archive(
-        session,
-        namespace,
+        source,
         None,
         options,
         Some(chunks),
@@ -727,6 +745,112 @@ mod tests {
 
     async fn panicked_member() -> Result<MemberFiles, JoinError> {
         tokio::spawn(async { panic!("participant task panicked") }).await
+    }
+
+    #[tokio::test]
+    async fn a_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+        use broadcast::parse_namespace_path;
+        use bytes::Bytes;
+        use moqt::{
+            TrackName,
+            publish::{GroupBoundary, OutgoingObject, Retention},
+        };
+
+        // Arrange
+        let namespace = "anon/room/alice";
+        let mut publisher = crate::test_support::FakePublisher::spawn();
+        for name in ["catalog", "video", "screen"] {
+            publisher
+                .origin
+                .ensure_track(
+                    &parse_namespace_path(namespace),
+                    &TrackName::from(name),
+                    0,
+                    Retention::NewestOnly,
+                )
+                .await
+                .unwrap();
+        }
+        let video = |name: &str, render_group| {
+            let mut track = msf::Track::new(name, msf::KnownPackaging::Loc, true);
+            track.role = Some(msf::KnownTrackRole::Video.into());
+            track.render_group = Some(render_group);
+            track.codec = Some("avc1.42C01E".into());
+            track.bitrate = Some(1_000_000);
+            track.framerate = Some(30.0);
+            track
+        };
+        let catalog = serde_json::to_vec(&msf::Catalog::new(
+            vec![video("video", 1), video("screen", 2)],
+            0,
+        ))
+        .unwrap();
+        publisher
+            .origin
+            .write(
+                &parse_namespace_path(namespace),
+                &TrackName::from("catalog"),
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from(catalog)),
+            )
+            .await
+            .unwrap();
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let target = Arc::new(ArchiveTarget {
+            store,
+            prefix: Path::from("archive"),
+            clock: RecordingClock::started_at(0),
+        });
+        let options = BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+        };
+        let dir = crate::test_support::scratch_dir();
+        let (stop_sender, stop) = watch::channel(false);
+        let status = Arc::new(Mutex::new(RoomStatus {
+            state: RoomState::Recording,
+            members: Vec::new(),
+        }));
+        let recording = tokio::spawn(record_member(
+            Arc::clone(&connection.session),
+            namespace.to_string(),
+            &dir,
+            Arc::new(options),
+            Some(target),
+            stop,
+            status,
+        ));
+
+        // Act: wait until both the camera and the screen share are subscribed
+        let mut recorded = HashSet::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !(recorded.contains("video") && recorded.contains("screen")) {
+                if let Some(name) = publisher.served.recv().await {
+                    recorded.insert(name);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let counts =
+            ["catalog", "video", "screen"].map(|name| (name, publisher.max_concurrent(name)));
+        let _ = stop_sender.send(true);
+        recording.await.unwrap();
+
+        // Assert
+        connection.close().await;
+        for (name, count) in counts {
+            assert_eq!(count, 1, "live subscriptions to {name}");
+        }
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]

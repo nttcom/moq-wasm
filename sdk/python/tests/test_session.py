@@ -4,6 +4,7 @@ import gc
 import hashlib
 import signal
 import ssl
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -67,6 +68,11 @@ async def test_a_namespace_watch_collected_without_close_unsubscribes(relay_url)
     prefix = room()
     watcher = await _native.connect(relay_url, verify_certificate=False)
     watch = await within(watcher.watch_namespaces(prefix))
+
+    # The tokio thread that delivered the watch drops its reference a moment after the await returns
+    unshared = object()
+    while sys.getrefcount(watch) > sys.getrefcount(unshared):
+        await asyncio.sleep(0.001)
 
     # Act: the watch is collected without close()
     del watch
@@ -468,6 +474,29 @@ async def test_publish_done_reports_its_code_by_name_on_a_draft18_session(draft1
     await within(track.close())
 
     # Assert
+    done = await within(objects.done())
+    assert done.code == "TRACK_ENDED"
+    await publisher.close()
+    await subscriber.close()
+
+
+async def test_end_track_ends_a_track_whose_namespace_holds_a_percent(relay_url):
+    # Arrange: `%` is escaped in the text form of a namespace
+    namespace = [*room(), "100%"]
+    publisher = await _native.connect(relay_url, verify_certificate=False)
+    await within(publisher.announce(namespace))
+    await within(
+        publisher.publish_track(
+            namespace, TRACK, retention_seconds=60, publish=False, datagram=False, priority=128
+        )
+    )
+    subscriber = await _native.connect(relay_url, verify_certificate=False)
+    objects = await within(subscriber.subscribe(namespace, TRACK))
+
+    # Act
+    await within(publisher.end_track(namespace, TRACK))
+
+    # Assert: end_track found the registered track
     done = await within(objects.done())
     assert done.code == "TRACK_ENDED"
     await publisher.close()
