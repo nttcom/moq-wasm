@@ -19,6 +19,7 @@
 //! message sent, and a peer may go on, or UNSUBSCRIBE, while its SUBSCRIBE
 //! is unanswered.
 
+use crate::modules::test_support::ns;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
@@ -32,10 +33,7 @@ use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     data_plane::PUBLISH_DONE_GRACE_PERIOD,
-    domain::{
-        session_id::SessionId,
-        track_key::{TrackKey, namespace_has_prefix, namespace_prefixes_overlap},
-    },
+    domain::{session_id::SessionId, track_key::TrackKey},
     test_support::{
         in_memory_route_registry::InMemoryRouteRegistry,
         running_session_workers::RunningSessionWorkers,
@@ -63,7 +61,7 @@ const SETTLE_TURNS: usize = 1_000;
 
 fn track_key(track: usize) -> TrackKey {
     let (namespace, name) = TRACKS[track];
-    TrackKey::new(NAMESPACES[namespace], name)
+    TrackKey::new(ns(NAMESPACES[namespace]), name)
 }
 
 fn track_of(track_key: &TrackKey) -> usize {
@@ -338,8 +336,7 @@ impl Slot {
             .iter()
             .map(|(prefix, interest)| (PREFIXES[*prefix], INTERESTS[*interest]))
             .find(|(prefix, interest)| {
-                interest.includes_tracks()
-                    && namespace_has_prefix(NAMESPACES[TRACKS[track].0], prefix)
+                interest.includes_tracks() && NAMESPACES[TRACKS[track].0].starts_with(prefix)
             })
             .map(|(_, interest)| interest)
     }
@@ -349,7 +346,7 @@ impl Slot {
             .iter()
             .any(|(prefix, interest)| {
                 INTERESTS[*interest].includes_namespaces()
-                    && namespace_has_prefix(NAMESPACES[namespace], PREFIXES[*prefix])
+                    && NAMESPACES[namespace].starts_with(PREFIXES[*prefix])
             })
     }
 
@@ -359,7 +356,8 @@ impl Slot {
             .iter()
             .any(|(held, held_interest)| {
                 let held_interest = INTERESTS[*held_interest];
-                namespace_prefixes_overlap(PREFIXES[*held], PREFIXES[prefix])
+                let (held, prefix) = (ns(PREFIXES[*held]), ns(PREFIXES[prefix]));
+                (held.starts_with(&prefix) || prefix.starts_with(&held))
                     && ((wanted.includes_namespaces() && held_interest.includes_namespaces())
                         || (wanted.includes_tracks() && held_interest.includes_tracks()))
             })
@@ -442,9 +440,8 @@ impl Harness {
                 slot.namespace_subscriptions.remove(&(prefix, interest));
                 // The namespaces announced under a subscription end with it.
                 if INTERESTS[interest].includes_namespaces() {
-                    slot.announced.retain(|namespace| {
-                        !namespace_has_prefix(NAMESPACES[*namespace], PREFIXES[prefix])
-                    });
+                    slot.announced
+                        .retain(|namespace| !NAMESPACES[*namespace].starts_with(PREFIXES[prefix]));
                 }
                 slot.peer
                     .unsubscribe_namespace(PREFIXES[prefix], INTERESTS[interest]);
@@ -847,7 +844,7 @@ impl Harness {
             .slots
             .iter()
             .flat_map(|slot| slot.namespaces.values())
-            .map(|namespace| NAMESPACES[*namespace].to_string())
+            .map(|namespace| ns(NAMESPACES[*namespace]))
             .collect();
         prop_assert_eq!(
             routes.namespace_publishers,
@@ -858,7 +855,7 @@ impl Harness {
             .slots
             .iter()
             .flat_map(|slot| slot.namespace_subscriptions.iter())
-            .map(|(prefix, _)| PREFIXES[*prefix].to_string())
+            .map(|(prefix, _)| ns(PREFIXES[*prefix]))
             .collect();
         prop_assert_eq!(
             routes.namespace_subscribers,
@@ -1039,7 +1036,7 @@ fn a_subscribe_of_a_track_whose_last_publisher_left_waits_for_the_publisher_stil
         let second_publisher = relay.connect(2).await;
         let subscriber = relay.connect(3).await;
         let late_subscriber = relay.connect(4).await;
-        let track_key = TrackKey::new("room", "video");
+        let track_key = TrackKey::new(ns("room"), "video");
         let publish = first_publisher.publish(&track_key);
         settle().await.unwrap();
         subscriber.subscribe(&track_key);
@@ -1077,7 +1074,7 @@ fn a_subscriber_is_answered_once_a_publisher_of_the_namespace_accepts_the_subscr
         let subscriber = relay.connect(2).await;
         publisher.publish_namespace("room");
         settle().await.unwrap();
-        let request_id = subscriber.subscribe(&TrackKey::new("room", "video"));
+        let request_id = subscriber.subscribe(&TrackKey::new(ns("room"), "video"));
         settle().await.unwrap();
         let upstream_subscribes = publisher.pending_subscribes();
 
@@ -1092,6 +1089,67 @@ fn a_subscriber_is_answered_once_a_publisher_of_the_namespace_accepts_the_subscr
                 .sent()
                 .contains(&Sent::SubscribeOk { request_id })
         );
+    });
+}
+
+#[test]
+fn a_track_with_only_a_prefix_publisher_waits_for_that_publisher_to_answer() {
+    runtime().block_on(async {
+        // Arrange: only a publisher of the parent namespace matches the track
+        let relay = Relay::start();
+        let parent_publisher = relay.connect(1).await;
+        let subscriber = relay.connect(2).await;
+        parent_publisher.publish_namespace("room");
+        settle().await.unwrap();
+
+        // Act
+        let request_id = subscriber.subscribe(&TrackKey::new(ns("room/member"), "video"));
+        settle().await.unwrap();
+
+        // Assert: the track waits for the prefix publisher's answer
+        let upstream_subscribes = parent_publisher.pending_subscribes();
+        assert_eq!(upstream_subscribes.len(), 1);
+        assert!(subscriber.sent().is_empty());
+        parent_publisher.answer_subscribe(upstream_subscribes[0], SubscribeAnswer::Accept);
+        settle().await.unwrap();
+        assert_eq!(subscriber.sent(), vec![Sent::SubscribeOk { request_id }]);
+    });
+}
+
+#[test]
+fn a_subscriber_hears_publish_done_without_waiting_for_a_silent_prefix_publisher() {
+    runtime().block_on(async {
+        // Arrange: the exact publisher feeds the track while the prefix publisher never answers
+        let relay = Relay::start();
+        let parent_publisher = relay.connect(1).await;
+        let exact_publisher = relay.connect(2).await;
+        let subscriber = relay.connect(3).await;
+        let track = TrackKey::new(ns("room/member"), "video");
+        parent_publisher.publish_namespace("room");
+        exact_publisher.publish_namespace("room/member");
+        settle().await.unwrap();
+        let request_id = subscriber.subscribe(&track);
+        settle().await.unwrap();
+        let parent_subscribes = parent_publisher.pending_subscribes();
+        let exact_subscribes = exact_publisher.pending_subscribes();
+        assert_eq!(parent_subscribes.len(), 1);
+        assert_eq!(exact_subscribes.len(), 1);
+        exact_publisher.answer_subscribe(exact_subscribes[0], SubscribeAnswer::Accept);
+        settle().await.unwrap();
+
+        // Act: the exact publisher ends the track
+        exact_publisher.publish_done(exact_subscribes[0]);
+        settle().await.unwrap();
+
+        // Assert: the subscriber hears PUBLISH_DONE while the prefix SUBSCRIBE is still unanswered
+        assert_eq!(
+            subscriber.sent(),
+            vec![
+                Sent::SubscribeOk { request_id },
+                Sent::PublishDone { request_id },
+            ]
+        );
+        assert_eq!(parent_publisher.pending_subscribes().len(), 1);
     });
 }
 
@@ -1124,7 +1182,7 @@ fn a_namespace_published_again_while_its_route_is_withdrawn_keeps_its_route() {
         );
         assert_eq!(
             relay.route_registry.routes().namespace_publishers,
-            BTreeSet::from(["room".to_string()])
+            BTreeSet::from([ns("room")])
         );
     });
 }
@@ -1146,7 +1204,7 @@ fn a_publish_namespace_whose_route_is_not_registered_is_refused_and_withdrawn() 
             publisher.sent(),
             vec![Sent::PublishNamespaceError("room".to_string())]
         );
-        assert!(!relay.workers.namespaces.state().has_publishers("room"));
+        assert!(!relay.workers.namespaces.state().has_publishers(&ns("room")));
         assert!(
             relay
                 .route_registry
@@ -1186,7 +1244,7 @@ fn a_prefix_subscribed_while_its_last_subscriber_is_cleaned_up_is_accepted() {
         );
         assert_eq!(
             relay.route_registry.routes().namespace_subscribers,
-            BTreeSet::from(["room".to_string()])
+            BTreeSet::from([ns("room")])
         );
     });
 }
@@ -1226,7 +1284,7 @@ fn a_prefix_subscriber_joining_a_failed_registration_registers_the_route() {
         );
         assert_eq!(
             relay.route_registry.routes().namespace_subscribers,
-            BTreeSet::from(["room".to_string()])
+            BTreeSet::from([ns("room")])
         );
     });
 }
@@ -1273,7 +1331,7 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_r
         let subscriber = relay.connect(2).await;
         publisher.publish_namespace("room");
         settle().await.unwrap();
-        let request_id = subscriber.subscribe(&TrackKey::new("room", "video"));
+        let request_id = subscriber.subscribe(&TrackKey::new(ns("room"), "video"));
         settle().await.unwrap();
         let upstream_subscribe = publisher.pending_subscribes()[0];
 
@@ -1302,7 +1360,7 @@ async fn subscribe_through_publisher(
 ) -> (u64, u64) {
     publisher.publish_namespace("room");
     settle().await.unwrap();
-    let request_id = subscriber.subscribe(&TrackKey::new("room", "video"));
+    let request_id = subscriber.subscribe(&TrackKey::new(ns("room"), "video"));
     settle().await.unwrap();
     (request_id, publisher.pending_subscribes()[0])
 }
@@ -1337,7 +1395,7 @@ fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_w
                     publisher.answer_subscribe(upstream_subscribe, answer);
                     settle().await.unwrap();
                 }
-                let publish = publisher.publish(&TrackKey::new("room", "video"));
+                let publish = publisher.publish(&TrackKey::new(ns("room"), "video"));
                 settle().await.unwrap();
                 if !answer_first {
                     publisher.answer_subscribe(upstream_subscribe, answer);
@@ -1372,7 +1430,7 @@ fn a_subscriber_served_by_the_publish_that_took_the_relay_s_subscribe_is_told_wh
             subscribe_through_publisher(&publisher, &subscriber).await;
         publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
         settle().await.unwrap();
-        let publish = publisher.publish(&TrackKey::new("room", "video"));
+        let publish = publisher.publish(&TrackKey::new(ns("room"), "video"));
         settle().await.unwrap();
 
         // Act
@@ -1416,7 +1474,7 @@ fn a_subscriber_is_refused_once_the_publish_that_took_the_relay_s_subscribe_is_r
                     publisher.answer_subscribe(upstream_subscribe, answer);
                     settle().await.unwrap();
                 }
-                let publish = publisher.publish(&TrackKey::new("room", "video"));
+                let publish = publisher.publish(&TrackKey::new(ns("room"), "video"));
                 settle().await.unwrap();
                 if !answer_first {
                     publisher.answer_subscribe(upstream_subscribe, answer);
@@ -1433,7 +1491,7 @@ fn a_subscriber_is_refused_once_the_publish_that_took_the_relay_s_subscribe_is_r
                         },
                         Sent::Subscribe {
                             request_id: upstream_subscribe,
-                            track_key: TrackKey::new("room", "video"),
+                            track_key: TrackKey::new(ns("room"), "video"),
                         },
                         Sent::PublishError {
                             request_id: publish
@@ -1530,7 +1588,7 @@ fn a_publish_sent_while_the_relay_reads_the_streams_of_its_ended_subscribe_serve
         settle().await.unwrap();
 
         // Act: moqt frees the track at PUBLISH_DONE, so it admits the publisher's PUBLISH of it; the relay then gives up on the counted stream
-        let publish = publisher.publish(&TrackKey::new("room", "video"));
+        let publish = publisher.publish(&TrackKey::new(ns("room"), "video"));
         settle().await.unwrap();
         tokio::time::sleep(PUBLISH_DONE_GRACE_PERIOD + Duration::from_secs(1)).await;
         settle().await.unwrap();
@@ -1562,7 +1620,7 @@ fn an_unsubscribe_leaves_the_other_subscribers_waiting_for_the_publisher_still_a
         let second_publisher = relay.connect(2).await;
         let leaving_subscriber = relay.connect(3).await;
         let staying_subscriber = relay.connect(4).await;
-        let track_key = TrackKey::new("room", "video");
+        let track_key = TrackKey::new(ns("room"), "video");
         let publish = first_publisher.publish(&track_key);
         settle().await.unwrap();
         let leaving_request_id = leaving_subscriber.subscribe(&track_key);
@@ -1603,7 +1661,7 @@ fn a_track_published_while_its_last_publisher_withdraws_the_route_keeps_its_rout
         let relay = Relay::start();
         let first_publisher = relay.connect(1).await;
         let second_publisher = relay.connect(2).await;
-        let track_key = TrackKey::new("room", "video");
+        let track_key = TrackKey::new(ns("room"), "video");
         let publish = first_publisher.publish(&track_key);
         settle().await.unwrap();
         let withdrawal = relay.route_registry.hold_next_route_call();

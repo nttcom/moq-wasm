@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, env, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, Session, Subscriber, Subscription,
+    TrackName, TrackNamespace,
     fetch::{Fetch, FetchOption},
     object::{ContentExists, Location, Subgroup, TrackData},
     subscribe::SubscribeOption,
@@ -84,8 +85,8 @@ async fn connect(relay_url: &str) -> Result<Session> {
 async fn subscribe(subscriber: &mut Subscriber, track: &str) -> Result<Subscription> {
     subscriber
         .subscribe(
-            NAMESPACE.to_string(),
-            track.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(track),
             SubscribeOption::default(),
         )
         .await
@@ -129,8 +130,8 @@ async fn fetch_catalog_track_names(
     };
     let handle = subscriber
         .fetch(
-            NAMESPACE.to_string(),
-            CATALOG_TRACK.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(CATALOG_TRACK),
             Location {
                 group_id: location.group_id,
                 object_id: 0,
@@ -186,7 +187,7 @@ async fn expect_groups(
                 }
             }
         }
-        tracing::info!(track, ?received, "received objects");
+        tracing::info!(%track, ?received, "received objects");
         Ok(())
     };
     tokio::time::timeout(RECEIVE_TIMEOUT, receive)

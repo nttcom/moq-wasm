@@ -383,7 +383,7 @@ async fn follow_catalog(
     if tracks
         .video
         .as_ref()
-        .is_some_and(|video| !keeps(catalog, choice(options), video.subscription.track_name()))
+        .is_some_and(|video| !keeps(catalog, choice(options), &video.name))
     {
         tracing::info!(
             "catalog no longer lists the video track; recording audio until it lists one"
@@ -394,7 +394,7 @@ async fn follow_catalog(
     if tracks
         .audio
         .as_ref()
-        .is_some_and(|audio| !keeps(catalog, choice(options), audio.subscription.track_name()))
+        .is_some_and(|audio| !keeps(catalog, choice(options), &audio.name))
     {
         tracing::info!(
             "catalog no longer lists the audio track; recording video until it lists one"
@@ -473,9 +473,9 @@ async fn open_cached(session: &Session, track: Option<&Track>) -> Option<FetchDa
     let track = track?;
     relay::fetch_cached(session, track)
         .await
-        .inspect_err(|error| {
-            tracing::warn!(track_name = track.subscription.track_name(), %error, "cannot FETCH the cached part")
-        })
+        .inspect_err(
+            |error| tracing::warn!(track_name = track.name, %error, "cannot FETCH the cached part"),
+        )
         .ok()
         .flatten()
 }

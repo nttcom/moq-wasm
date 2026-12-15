@@ -1,5 +1,6 @@
 use moqt::namespace::NamespaceInterest;
 
+use crate::modules::domain::track_key::TrackNamespace;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -12,7 +13,7 @@ impl UnsubscribeNamespace {
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
     ) {
         tracing::info!(
@@ -45,7 +46,7 @@ impl UnsubscribeNamespace {
     )]
     pub(crate) async fn cleanup_empty_namespace_subscription(
         ctx: &RelayContext,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) {
         ctx.namespaces
             .state()
@@ -98,6 +99,7 @@ mod tests {
     use moqt::SessionEvent;
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
             test_support::{
@@ -120,7 +122,7 @@ mod tests {
         subscribe_namespace(&watcher, "APP/room").await;
         watcher
             .subscriber()
-            .unsubscribe_namespace("APP/room".to_string())
+            .unsubscribe_namespace(ns("APP/room"))
             .await
             .unwrap();
         subscribe_namespace(&watcher, "APP/lobby").await;
@@ -134,7 +136,7 @@ mod tests {
         let SessionEvent::PublishNamespace(announced) = event else {
             panic!("expected PUBLISH_NAMESPACE, got {event:?}");
         };
-        assert_eq!(announced.track_namespace, "APP/lobby/z");
+        assert_eq!(announced.track_namespace, ns("APP/lobby/z"));
     }
 
     #[tokio::test]
@@ -148,11 +150,11 @@ mod tests {
         for track_namespace in ["APP/room/alice", "APP/lobby/bob"] {
             ctx.namespaces
                 .state()
-                .subscribe_at_relay(PUBLISHER_RELAY, track_namespace);
+                .subscribe_at_relay(PUBLISHER_RELAY, &ns(track_namespace));
         }
 
         // Act
-        UnsubscribeNamespace::cleanup_empty_namespace_subscription(&ctx, "APP/room").await;
+        UnsubscribeNamespace::cleanup_empty_namespace_subscription(&ctx, &ns("APP/room")).await;
 
         // Assert
         assert_eq!(
@@ -172,7 +174,7 @@ mod tests {
         // Act
         watcher
             .subscriber()
-            .unsubscribe_namespace("APP/room".to_string())
+            .unsubscribe_namespace(ns("APP/room"))
             .await
             .unwrap();
         subscribe_namespace(&watcher, "APP/lobby").await;
@@ -201,7 +203,7 @@ mod tests {
         // Act
         leaving
             .subscriber()
-            .unsubscribe_namespace("APP/room".to_string())
+            .unsubscribe_namespace(ns("APP/room"))
             .await
             .unwrap();
         subscribe_namespace(&leaving, "APP/lobby").await;

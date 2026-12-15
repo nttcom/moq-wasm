@@ -170,6 +170,7 @@ impl TrackCacheStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::{
             cached_object::{CacheStamp, RETENTION_LIMIT},
@@ -188,7 +189,7 @@ mod tests {
     fn an_ended_session_leaves_no_single_preference_behind() {
         // Arrange
         let store = TrackCacheStore::new();
-        let cache = store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         cache.fix_single_preference(2, SinglePreference::Datagrams);
         cache.fix_single_preference(3, SinglePreference::Datagrams);
 
@@ -210,7 +211,7 @@ mod tests {
     async fn evict_removes_unreferenced_track() {
         // Arrange: a track held only by the store (the returned Arc is dropped immediately)
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         store.get_or_create(&key);
         // Act
         store.evict(Duration::from_secs(10));
@@ -224,7 +225,7 @@ mod tests {
         // only the store holds the track (strong_count == 1).
         let ttl = Duration::from_secs(30);
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         insert_closed_group(&store.get_or_create(&key), 0, &[0]);
 
         // Act / Assert: within the TTL the track must survive to serve FETCH.
@@ -242,8 +243,12 @@ mod tests {
     fn occupancy_sums_every_cached_track() {
         // Arrange
         let store = TrackCacheStore::new();
-        insert_closed_group(&store.get_or_create(&TrackKey::new("ns", "a")), 0, &[0, 1]);
-        insert_closed_group(&store.get_or_create(&TrackKey::new("ns", "b")), 0, &[0]);
+        insert_closed_group(
+            &store.get_or_create(&TrackKey::new(ns("ns"), "a")),
+            0,
+            &[0, 1],
+        );
+        insert_closed_group(&store.get_or_create(&TrackKey::new(ns("ns"), "b")), 0, &[0]);
 
         // Act
         let occupancy = store.occupancy();
@@ -267,7 +272,7 @@ mod tests {
         // publisher has left, so only the store holds it
         let ttl = Duration::from_secs(30);
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         store.get_or_create(&key).mark_malformed();
 
         // Act
@@ -289,7 +294,7 @@ mod tests {
     async fn evict_keeps_referenced_track() {
         // Arrange: a track someone else still holds (simulating an active ingress/egress)
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         let _held = store.get_or_create(&key);
         // Act
         store.evict(Duration::from_secs(10));
@@ -307,7 +312,7 @@ mod tests {
             status_may_change: false,
         };
         let store = TrackCacheStore::with_disk(None, 10);
-        let cache = store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _ = cache.insert(stamp.apply(stream_object_with_payload(
             0,
             0,
@@ -342,8 +347,8 @@ mod tests {
     async fn memory_cap_evicts_the_oldest_payloads_across_tracks() {
         // Arrange: four payloads alternate between two tracks, oldest first
         let store = TrackCacheStore::with_disk(None, 12);
-        let a = store.get_or_create(&TrackKey::new("ns", "a"));
-        let b = store.get_or_create(&TrackKey::new("ns", "b"));
+        let a = store.get_or_create(&TrackKey::new(ns("ns"), "a"));
+        let b = store.get_or_create(&TrackKey::new(ns("ns"), "b"));
         let _ = a.insert(stream_object_with_payload(
             0,
             0,
@@ -395,7 +400,7 @@ mod tests {
         // Arrange: a zero cap would evict every payload, but a live track
         // keeps its newest object and its newest payload object
         let store = TrackCacheStore::with_disk(None, 0);
-        let track = store.get_or_create(&TrackKey::new("ns", "a"));
+        let track = store.get_or_create(&TrackKey::new(ns("ns"), "a"));
         track.begin_live_ingest();
         let _ = track.insert(stream_object_with_payload(
             0,
@@ -411,7 +416,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         let _ = track.insert(status_object(0, 2, ObjectStatus::EndOfGroup));
         tokio::time::advance(Duration::from_secs(1)).await;
-        let only = store.get_or_create(&TrackKey::new("ns", "b"));
+        let only = store.get_or_create(&TrackKey::new(ns("ns"), "b"));
         only.begin_live_ingest();
         let _ = only.insert(stream_object_with_payload(
             0,
@@ -445,8 +450,8 @@ mod tests {
     async fn memory_cap_leaves_objects_within_the_cap() {
         // Arrange: two tracks holding less than the cap
         let store = TrackCacheStore::with_disk(None, 100);
-        let a = store.get_or_create(&TrackKey::new("ns", "a"));
-        let b = store.get_or_create(&TrackKey::new("ns", "b"));
+        let a = store.get_or_create(&TrackKey::new(ns("ns"), "a"));
+        let b = store.get_or_create(&TrackKey::new(ns("ns"), "b"));
         let _ = a.insert(stream_object_with_payload(
             0,
             0,
@@ -528,7 +533,7 @@ mod memory_cap_property {
             let mut caches = Vec::new();
             let mut model = Vec::new();
             for index in 0..track_count {
-                let key = TrackKey::new("ns", format!("track{index}"));
+                let key = TrackKey::new(ns("ns"), format!("track{index}"));
                 caches.push(store.get_or_create(&key));
                 model.push(ModelTrack {
                     live_ingests: 0,

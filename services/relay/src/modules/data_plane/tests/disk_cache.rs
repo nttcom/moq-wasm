@@ -3,6 +3,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use moqt::{TrackProperties, object::ObjectStatus};
 
+use crate::modules::test_support::ns;
 use crate::modules::{
     data_plane::cache::{
         cached_object::{CacheStamp, RETENTION_LIMIT},
@@ -53,7 +54,7 @@ fn disk_backed_track_with_memory_cap(
     let dir = TempDir::new(name);
     let disk = DiskCacheTask::run(dir.config(max_bytes));
     let store = TrackCacheStore::with_disk(Some(disk.handle()), memory_cache_bytes);
-    let cache = store.get_or_create(&TrackKey::new("ns", "track"));
+    let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
     DiskBackedTrack {
         harness: RelayHarness::with_cache(cache, stamp),
         store,

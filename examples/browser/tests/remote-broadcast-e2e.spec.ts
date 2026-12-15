@@ -382,7 +382,7 @@ test('a picture that stops coming from a source other than a screen or a canvas 
 test('a phone call that hangs up ends its control track after the hangup', async ({ page }) => {
   // Arrange: the page joins a call no gateway answers and follows its control track on another session
   await page.goto(PAGE_PATH)
-  const room = [...mediaE2EConfig.namespace.split('/'), 'phone']
+  const room = namespaceBeside('phone')
   await page.evaluate(({ url, call, local }) => window.remoteBroadcastE2E.joinCall(url, call, local), {
     url: mediaE2EConfig.moqtUrl,
     call: [...room, 'phone', 'call-1'],

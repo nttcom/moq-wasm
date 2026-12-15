@@ -131,7 +131,8 @@ async fn refresh(body: Incoming, issuer: &TemporaryApps) -> JsonResponse {
 }
 
 /// Passes a page's call on to the app server routes of `bot-dispatcher`, with a launch
-/// token for the app its own token names. The routes the bots call are 404.
+/// token for the app its own token names. Only the app-wide page token from `issue` is
+/// accepted. The routes the bots call are 404.
 async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incoming) -> JsonResponse {
     let Some(proxy) = &state.bots else {
         return error_response(StatusCode::NOT_FOUND, "not_found");
@@ -146,15 +147,23 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         return error_response(StatusCode::NOT_FOUND, "not_found");
     }
     let page_token = bearer_token(&head.headers);
-    let app_id = match page_token.map(|token| state.issuer.verify(token, unix_now())) {
-        Some(Ok(app_id)) => app_id,
+    let claims = match page_token.map(|token| state.issuer.verify(token, unix_now())) {
+        Some(Ok(claims)) => claims,
         Some(Err(RefreshError::Internal(error))) => return internal_error(&error),
         _ => {
             tracing::info!(bot_type, error = "invalid_token", "bot request refused");
             return error_response(StatusCode::UNAUTHORIZED, "invalid_token");
         }
     };
+    let app_id = claims.app_id;
     tracing::Span::current().record("app_id", app_id.as_str());
+    if claims.bots.is_some()
+        || claims.publish.as_deref() != Some("")
+        || claims.subscribe.as_deref() != Some("")
+    {
+        tracing::info!(%app_id, bot_type, error = "forbidden", "bot request refused");
+        return error_response(StatusCode::FORBIDDEN, "forbidden");
+    }
     let body = if head.method == Method::POST {
         let client = client_ip(&head.headers, peer.ip(), state.trusted_proxy_hops);
         if !proxy.allow_launch(client, Instant::now()) {
@@ -315,6 +324,26 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let refreshed = response.json::<Value>().await.unwrap();
         assert_eq!(refreshed["appId"], issued["appId"]);
+    }
+
+    #[tokio::test]
+    async fn post_tokens_refresh_returns_401_for_a_launch_token() {
+        // Arrange
+        let server = start_server(10, None).await;
+        let token = TemporaryApps::new(SECRET.into())
+            .sign_launch("temp-x", unix_now())
+            .unwrap();
+        let body = json!({ "token": token }).to_string();
+
+        // Act
+        let response = post(&server, "/tokens/refresh", "192.0.2.1", body).await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({ "error": "invalid_token" })
+        );
     }
 
     #[tokio::test]
@@ -482,6 +511,65 @@ mod tests {
             (calls[0].method.as_str(), calls[0].uri.as_str()),
             ("DELETE", "/bots/recorder/b1")
         );
+    }
+
+    #[tokio::test]
+    async fn only_an_app_wide_page_token_reaches_the_app_server_routes() {
+        // Arrange
+        let bots = fake_bots().await;
+        let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
+        let now = unix_now();
+        let room_scoped = sign_token(
+            &json!({
+                "appId": "temp-1",
+                "publish": "room/bots/recorder",
+                "subscribe": "room",
+                "iat": now,
+                "exp": now + 3600,
+            }),
+            SECRET,
+        )
+        .unwrap();
+        let bots_claimed = sign_token(
+            &json!({
+                "appId": "temp-1",
+                "publish": "",
+                "subscribe": "",
+                "bots": "room",
+                "iat": now,
+                "exp": now + 3600,
+            }),
+            SECRET,
+        )
+        .unwrap();
+        let launch = TemporaryApps::new(SECRET.into())
+            .sign_launch("temp-1", now)
+            .unwrap();
+        let client = reqwest::Client::new();
+
+        // Act
+        let mut responses = Vec::new();
+        for token in [room_scoped, bots_claimed, launch] {
+            responses.push(
+                client
+                    .post(format!("{}/bots/recorder", server.base_url))
+                    .bearer_auth(token)
+                    .json(&json!({ "namespace_prefix": "temp-1/room" }))
+                    .send()
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        // Assert: narrower and launch tokens are refused without calling bot-dispatcher
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({ "error": "forbidden" })
+            );
+        }
+        assert!(bots.requests().is_empty());
     }
 
     #[tokio::test]

@@ -108,7 +108,10 @@ struct SubscribeRequest {
 
 impl SubscribeRequest {
     fn track_key(&self) -> TrackKey {
-        TrackKey::new(self.handler.track_namespace(), self.handler.track_name())
+        TrackKey::new(
+            self.handler.track_namespace().clone(),
+            self.handler.track_name().clone(),
+        )
     }
 }
 
@@ -757,7 +760,6 @@ impl Subscribe {
 
 #[cfg(test)]
 mod tests {
-    use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use std::sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -767,8 +769,10 @@ mod tests {
     use crate::modules::auth::verified_token::VerifiedToken;
     use crate::modules::data_plane::cache::store::TrackCacheStore;
     use crate::modules::data_plane::cache::track_cache::TrackCache;
+    use crate::modules::domain::track_key::TrackNamespace;
     use crate::modules::session::session_repository::SessionRepository;
     use crate::modules::test_support::directory_fixtures::delivery_control;
+    use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::test_support::directory_fixtures::{
         PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, producer, producer_with, register_downstream,
         table_with_upstream, track_key, upstream_carrying, upstream_track,
@@ -781,6 +785,7 @@ mod tests {
         session_repository_with_session, session_repository_with_sessions,
         session_repository_with_upstream_session_and_mailbox, wait_until,
     };
+    use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::cached_object::insert_closed_group;
     use crate::modules::test_support::relay_harness::fixtures::subscription::unknown_track_properties;
     use crate::modules::test_support::within;
@@ -807,12 +812,10 @@ mod tests {
     async fn upstream_track_access(
         ctx: &RelayContext,
         session_id: SessionId,
-        track_namespace: &str,
-        track_name: &str,
+        track_key: &TrackKey,
     ) -> Result<UpstreamTrackAccess, CreationFailure> {
-        let track_key = TrackKey::new(track_namespace, track_name);
         loop {
-            match look_up_track(ctx, session_id, SessionPeer::Client, &track_key, None) {
+            match look_up_track(ctx, session_id, SessionPeer::Client, track_key, None) {
                 Lookup::Malformed => {
                     return Err(CreationFailure {
                         code: RequestErrorCode::MalformedTrack,
@@ -850,7 +853,7 @@ mod tests {
 
     fn namespaces_published_by(
         session_ids: impl IntoIterator<Item = SessionId>,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Arc<NamespaceRegistry> {
         let namespaces = Arc::new(NamespaceRegistry::default());
         for session_id in session_ids {
@@ -918,13 +921,7 @@ mod tests {
         for _ in 0..subscribe_count {
             let Ok(UpstreamTrackAccess {
                 largest_location, ..
-            }) = within(upstream_track_access(
-                &ctx,
-                SUBSCRIBER_SESSION,
-                &track_key.track_namespace,
-                &track_key.track_name,
-            ))
-            .await
+            }) = within(upstream_track_access(&ctx, SUBSCRIBER_SESSION, &track_key)).await
             else {
                 panic!("upstream subscription should be created");
             };
@@ -968,14 +965,14 @@ mod tests {
     ) {
         const SUBSCRIBER_SESSION: SessionId = 2;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let namespaces = namespaces_published_by(publisher_session_ids, "ns");
+        let namespaces = namespaces_published_by(publisher_session_ids, &ns("ns"));
         let ctx = RelayContext {
             namespaces,
             ..relay_context(&table, repository, cache_store)
         };
         let created = tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            upstream_track_access(&ctx, SUBSCRIBER_SESSION, "ns", "track"),
+            upstream_track_access(&ctx, SUBSCRIBER_SESSION, &TrackKey::new(ns("ns"), "track")),
         )
         .await
         .expect("the SUBSCRIBE must not wait for a publisher that never answers");
@@ -997,7 +994,7 @@ mod tests {
         table: &InMemoryLocalPubSubDirectory,
         expected: Vec<SessionId>,
     ) -> Vec<SessionId> {
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let publishers = || {
             table
                 .track_state(&track_key)
@@ -1057,7 +1054,7 @@ mod tests {
         assert_eq!(failure.code, RequestErrorCode::MalformedTrack);
         assert!(is_latched_malformed(
             &cache_store,
-            &TrackKey::new("ns", "track")
+            &TrackKey::new(ns("ns"), "track")
         ));
     }
 
@@ -1162,7 +1159,7 @@ mod tests {
         )
         .await;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], &ns("ns"));
         let _ = table_cell.set(table.clone());
         let ctx = RelayContext {
             namespaces,
@@ -1170,7 +1167,12 @@ mod tests {
         };
 
         // Act
-        let created = within(upstream_track_access(&ctx, 2, "ns", "track")).await;
+        let created = within(upstream_track_access(
+            &ctx,
+            2,
+            &TrackKey::new(ns("ns"), "track"),
+        ))
+        .await;
 
         // Assert: only the SUBSCRIBE (request 1) is unsubscribed, and its ingest never starts
         assert!(created.is_ok());
@@ -1219,13 +1221,17 @@ mod tests {
                 ..
             })
         ));
-        assert!(table.track_state(&TrackKey::new("ns", "track")).is_none());
+        assert!(
+            table
+                .track_state(&TrackKey::new(ns("ns"), "track"))
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn burst_during_upstream_subscribe_does_not_shift_the_largest() {
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "video");
+        let track_key = TrackKey::new(ns("ns"), "video");
 
         let largest = create_upstream_and_resolve_largest(
             cache_store,
@@ -1244,7 +1250,7 @@ mod tests {
     #[tokio::test]
     async fn pre_subscribe_snapshot_keeps_stale_cache_of_rejoined_publisher() {
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "catalog");
+        let track_key = TrackKey::new(ns("ns"), "catalog");
         let cache = cache_store.get_or_create(&track_key);
         for group_id in 0..=4 {
             append_one_object(&cache, group_id);
@@ -1270,7 +1276,7 @@ mod tests {
     #[tokio::test]
     async fn subscribe_ok_largest_wins_when_ahead_of_cache() {
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "catalog");
+        let track_key = TrackKey::new(ns("ns"), "catalog");
         let cache = cache_store.get_or_create(&track_key);
         append_one_object(&cache, 3);
 
@@ -1307,7 +1313,7 @@ mod tests {
         // Act
         let largest_locations = resolve_largest_per_subscribe(
             Arc::new(TrackCacheStore::new()),
-            TrackKey::new("ns", "catalog"),
+            TrackKey::new(ns("ns"), "catalog"),
             moqt::object::ContentExists::True { location },
             false,
             2,
@@ -1410,7 +1416,7 @@ mod tests {
     async fn a_subscribe_to_a_latched_track_sends_no_upstream_subscribe() {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], &ns("ns"));
         let (publisher, recorded) = recorded_session_answering_subscribe(|| ContentExists::False);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER_SESSION, publisher)],
@@ -1444,7 +1450,7 @@ mod tests {
     async fn a_held_subscribe_whose_publisher_appeared_subscribes_upstream() {
         // Arrange: a SUBSCRIBE of client session 2 held for a publisher
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], &ns("ns"));
         let (publisher, recorded) = recorded_session_answering_subscribe(|| ContentExists::False);
         let repository = session_repository_with_sessions(
             vec![
@@ -1471,7 +1477,7 @@ mod tests {
         else {
             panic!("the SUBSCRIBE should be held for a publisher");
         };
-        assert_eq!(table.watched_namespaces(), ["ns".to_string()].into());
+        assert_eq!(table.watched_namespaces(), [ns("ns")].into());
 
         // Act
         let step = Subscribe::default()
@@ -1491,7 +1497,7 @@ mod tests {
     async fn a_cancelled_subscribe_lets_go_of_the_track_it_waited_for() {
         // Arrange: the SUBSCRIBE created the track and waits for its publisher's answer
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], &ns("ns"));
         let gate = Arc::new(tokio::sync::Notify::new());
         let (publisher, recorded) = recorded_session_answering_subscribe_after(gate.clone());
         let repository = session_repository_with_sessions(
@@ -1683,7 +1689,7 @@ mod tests {
         // as when the last other subscriber leaves; the publisher answers a new SUBSCRIBE
         const SUBSCRIBER_SESSION: SessionId = 2;
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let namespaces = namespaces_published_by([PUBLISHER_SESSION], "ns");
+        let namespaces = namespaces_published_by([PUBLISHER_SESSION], &ns("ns"));
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
@@ -1737,6 +1743,8 @@ mod tests {
 
 #[cfg(test)]
 mod cross_draft_tests {
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use std::sync::Arc;
 
     use moqt::{
@@ -1774,15 +1782,15 @@ mod cross_draft_tests {
         within(
             publisher
                 .publisher()
-                .publish(NAMESPACE.to_string(), TRACK.to_string(), option),
+                .publish(ns(NAMESPACE), TrackName::from(TRACK), option),
         )
         .await
         .unwrap();
 
         // Act
         let subscribed = within(subscriber.subscriber().subscribe(
-            NAMESPACE.to_string(),
-            TRACK.to_string(),
+            ns(NAMESPACE),
+            TrackName::from(TRACK),
             SubscribeOption::default(),
         ))
         .await;
@@ -1805,6 +1813,8 @@ mod cross_draft_tests {
 
 #[cfg(test)]
 mod rendezvous_tests {
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use std::{
         sync::Arc,
         time::{Duration, Instant},
@@ -1870,8 +1880,8 @@ mod rendezvous_tests {
             subscriber
                 .subscriber()
                 .subscribe(
-                    NAMESPACE.to_string(),
-                    TRACK.to_string(),
+                    ns(NAMESPACE),
+                    TrackName::from(TRACK),
                     awaiting_publisher(Duration::from_secs(5)),
                 )
                 .await
@@ -1900,8 +1910,8 @@ mod rendezvous_tests {
             subscriber
                 .subscriber()
                 .subscribe(
-                    NAMESPACE.to_string(),
-                    TRACK.to_string(),
+                    ns(NAMESPACE),
+                    TrackName::from(TRACK),
                     awaiting_publisher(Duration::from_secs(5)),
                 )
                 .await
@@ -1911,8 +1921,8 @@ mod rendezvous_tests {
             publisher
                 .publisher()
                 .publish(
-                    NAMESPACE.to_string(),
-                    TRACK.to_string(),
+                    ns(NAMESPACE),
+                    TrackName::from(TRACK),
                     PublishOption::default(),
                 )
                 .await
@@ -1935,8 +1945,8 @@ mod rendezvous_tests {
         let subscribed = subscriber
             .subscriber()
             .subscribe(
-                NAMESPACE.to_string(),
-                TRACK.to_string(),
+                ns(NAMESPACE),
+                TrackName::from(TRACK),
                 awaiting_publisher(Duration::from_secs(5)),
             )
             .await;
@@ -1957,8 +1967,8 @@ mod rendezvous_tests {
         let subscribed = subscriber
             .subscriber()
             .subscribe(
-                NAMESPACE.to_string(),
-                TRACK.to_string(),
+                ns(NAMESPACE),
+                TrackName::from(TRACK),
                 awaiting_publisher(Duration::ZERO),
             )
             .await;
@@ -1987,8 +1997,8 @@ mod rendezvous_tests {
         let subscribed = subscriber
             .subscriber()
             .subscribe(
-                NAMESPACE.to_string(),
-                TRACK.to_string(),
+                ns(NAMESPACE),
+                TrackName::from(TRACK),
                 awaiting_publisher(Duration::from_secs(5)),
             )
             .await;
@@ -2011,8 +2021,8 @@ mod rendezvous_tests {
             requesting
                 .subscriber()
                 .subscribe(
-                    NAMESPACE.to_string(),
-                    TRACK.to_string(),
+                    ns(NAMESPACE),
+                    TrackName::from(TRACK),
                     awaiting_publisher(Duration::from_secs(5)),
                 )
                 .await
@@ -2039,11 +2049,20 @@ mod rendezvous_tests {
         let subscriber = connect_draft18_client(&relay).await;
         let origin = OriginalPublisher::default();
         origin
-            .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
+            .ensure_track(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         origin
-            .write_group(NAMESPACE, TRACK, bytes::Bytes::from_static(b"catalog"))
+            .write_group(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                bytes::Bytes::from_static(b"catalog"),
+            )
             .await
             .unwrap();
 
@@ -2052,8 +2071,8 @@ mod rendezvous_tests {
             subscriber
                 .subscriber()
                 .subscribe_current_group(
-                    NAMESPACE.to_string(),
-                    TRACK.to_string(),
+                    ns(NAMESPACE),
+                    TrackName::from(TRACK),
                     awaiting_publisher(Duration::from_secs(5)),
                 )
                 .await
@@ -2080,7 +2099,7 @@ mod rendezvous_tests {
         let (new_session, peer) = ScriptedPeer::new_session(1);
         workers.repo.lock().await.add(new_session);
         let subscribe_id =
-            peer.subscribe_awaiting(&TrackKey::new(NAMESPACE, TRACK), rendezvous_timeout);
+            peer.subscribe_awaiting(&TrackKey::new(ns(NAMESPACE), TRACK), rendezvous_timeout);
         let fetch_id = peer.joining_fetch(subscribe_id);
         (peer, subscribe_id, fetch_id)
     }
@@ -2140,6 +2159,8 @@ mod rendezvous_tests {
 
 #[cfg(test)]
 mod prefix_matching_tests {
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use moqt::{
         publish::{OriginalPublisher, Retention},
         subscribe::SubscribeOption,
@@ -2162,7 +2183,12 @@ mod prefix_matching_tests {
         let publisher = connect_client(&relay).await;
         let origin = OriginalPublisher::default();
         origin
-            .ensure_track(&track_namespace, TRACK, 0, Retention::NewestOnly)
+            .ensure_track(
+                &ns(&track_namespace),
+                &TrackName::from(TRACK),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         publish_namespace(&publisher, NAMESPACE).await;
@@ -2176,8 +2202,8 @@ mod prefix_matching_tests {
         // Act
         let mut subscribing = subscriber.subscriber();
         let subscribed = within(subscribing.subscribe(
-            track_namespace,
-            TRACK.to_string(),
+            ns(&track_namespace),
+            TrackName::from(TRACK),
             SubscribeOption::default(),
         ))
         .await;

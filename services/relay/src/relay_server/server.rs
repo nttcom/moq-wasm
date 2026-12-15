@@ -24,7 +24,7 @@ use crate::{
         },
         data_plane::cache::{
             disk_cache::{DiskCacheTask, prepare_directory},
-            eviction_job::spawn_cache_eviction_job,
+            eviction_job::EvictionJob,
             store::TrackCacheStore,
         },
         directory::InMemoryLocalPubSubDirectory,
@@ -71,7 +71,7 @@ pub struct RelayServer {
     inner_certificate: Option<CertificateFiles>,
     versions: Vec<moqt::Version>,
     _session_workers: SessionWorkers,
-    _evict_job: tokio::task::JoinHandle<()>,
+    _evict_job: EvictionJob,
     _watched_namespace_job: WatchedNamespaceJob,
     _disk_cache: Option<DiskCacheTask>,
 }
@@ -182,7 +182,7 @@ impl RelayServer {
             rendezvous_timeout,
         };
         let session_workers = SessionWorkers::run(session_added_receiver, ctx.clone());
-        let evict_job = spawn_cache_eviction_job(ctx.cache_store.clone(), data_plane.cache);
+        let evict_job = EvictionJob::run(ctx.cache_store.clone(), data_plane.cache);
         Self {
             ctx,
             authenticator: Arc::new(authenticator),

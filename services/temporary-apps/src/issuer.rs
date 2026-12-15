@@ -51,21 +51,25 @@ impl TemporaryApps {
         self.sign(claims, now)
     }
 
-    /// Another hour for `token`, which keeps its app and every scope claim.
+    /// Another hour for `token`, which keeps its app and every scope claim,
+    /// unless it has a `bots` claim.
     pub(crate) fn refresh(&self, token: &str, now: u64) -> Result<IssuedToken, RefreshError> {
-        self.verify(token, now)?;
-        let claims = decode_unverified_claims(token).ok_or(RefreshError::NotIssuedHere)?;
+        let claims = self.verify(token, now)?;
+        if claims.bots.is_some() {
+            return Err(RefreshError::NotIssuedHere);
+        }
         self.sign(claims, now).map_err(RefreshError::Internal)
     }
 
-    /// The app of a temporary app token this issuer signed that has not
-    /// expired. `now` is Unix seconds.
-    pub(crate) fn verify(&self, token: &str, now: u64) -> Result<String, RefreshError> {
+    /// The verified claims of a temporary app token this issuer signed that
+    /// has not expired. `now` is Unix seconds.
+    pub(crate) fn verify(&self, token: &str, now: u64) -> Result<Claims, RefreshError> {
         verify_signature(token, &self.secret).map_err(|_| RefreshError::NotIssuedHere)?;
         temporary_app_id(token, now).map_err(|error| match error {
             TemporaryAppTokenError::Expired => RefreshError::Expired,
             _ => RefreshError::NotIssuedHere,
-        })
+        })?;
+        decode_unverified_claims(token).ok_or(RefreshError::NotIssuedHere)
     }
 
     /// The launch token `bot-dispatcher` takes from an app server
@@ -208,19 +212,32 @@ mod tests {
     }
 
     #[test]
-    fn refresh_of_a_launch_token_grants_nothing_on_the_relay() {
+    fn refresh_rejects_a_launch_token() {
         // Arrange
         let issuer = issuer();
         let token = issuer.sign_launch("temp-1", NOW).unwrap();
 
-        // Act
-        let refreshed = issuer.refresh(&token, NOW + 30).unwrap();
+        // Act / Assert
+        assert!(matches!(
+            issuer.refresh(&token, NOW + 30),
+            Err(RefreshError::NotIssuedHere)
+        ));
+    }
 
-        // Assert
-        assert_eq!(
-            claims_of(&refreshed.token),
-            json!({ "appId": "temp-1", "bots": "", "iat": NOW + 30, "exp": NOW + 30 + 3600 })
-        );
+    #[test]
+    fn refresh_rejects_any_token_with_a_bots_claim() {
+        // Arrange
+        let token = sign_token(
+            &json!({ "appId": "temp-1", "publish": "", "subscribe": "", "bots": "room", "iat": NOW, "exp": NOW + 60 }),
+            SECRET,
+        )
+        .unwrap();
+
+        // Act / Assert
+        assert!(matches!(
+            issuer().refresh(&token, NOW),
+            Err(RefreshError::NotIssuedHere)
+        ));
     }
 
     #[test]

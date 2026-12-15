@@ -78,9 +78,12 @@ async fn a_datagram_at_the_largest_object_id_is_sent_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fetch_of_a_group_ending_at_the_largest_object_id_sends_it_once() {
-    // Arrange
+    // Arrange: the positions before the object at u64::MAX are decided not to exist
     let harness = RelayHarness::new();
     insert_closed_group(harness.cache(), 0, &[u64::MAX]);
+    harness
+        .cache()
+        .insert_fetch_known_range(location(0, 0), location(0, u64::MAX));
 
     // Act
     let mut fetch = harness.start_fetch(location(0, 0), location(0, 0));

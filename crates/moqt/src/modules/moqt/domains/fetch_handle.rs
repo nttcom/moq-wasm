@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
     fetch::FetchOption,
@@ -23,8 +24,8 @@ pub struct FetchHandle {
 /// from `start` on, up to the FETCH_OK's End Location.
 #[derive(Clone, Debug)]
 pub struct FetchRemainder {
-    pub(crate) track_namespace: String,
-    pub(crate) track_name: String,
+    pub(crate) track_namespace: TrackNamespace,
+    pub(crate) track_name: TrackName,
     pub(crate) start: Location,
     pub(crate) subscriber_priority: u8,
     pub(crate) fill_deadline: Option<Duration>,
@@ -32,8 +33,8 @@ pub struct FetchRemainder {
 
 impl FetchRemainder {
     pub(crate) fn new(
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         start: Location,
         option: &FetchOption,
     ) -> Self {

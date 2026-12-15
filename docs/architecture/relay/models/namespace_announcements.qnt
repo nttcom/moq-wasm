@@ -36,7 +36,7 @@ module namespace_announcements {
   const NAMESPACES: Set[str]
   const PREFIXES: Set[str]
   // (prefix, namespace): the namespace lies under the prefix
-  // (`namespace_has_prefix`).
+  // (`TrackNamespace::starts_with`).
   const UNDER: Set[(str, str)]
   // The Request IDs a publisher may hold publications of one namespace with.
   pure val SLOTS = Set(0, 1)

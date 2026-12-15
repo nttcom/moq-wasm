@@ -1,6 +1,6 @@
 mod upstream_fetch_task;
 
-use moqt::{RequestErrorCode, namespace::join_namespace};
+use moqt::RequestErrorCode;
 use upstream_fetch_task::{UpstreamFetchStart, UpstreamFetchTask};
 
 use std::{sync::Arc, time::Duration};
@@ -10,6 +10,7 @@ use moqt::fetch::{
     JoiningStart, resolve_joining_fetch,
 };
 
+use crate::modules::domain::track_key::{TrackName, TrackNamespace};
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -40,8 +41,8 @@ struct CacheTarget {
 
 struct FetchTarget {
     track_key: TrackKey,
-    track_namespace: String,
-    track_name: String,
+    track_namespace: TrackNamespace,
+    track_name: TrackName,
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
 }
@@ -258,7 +259,7 @@ impl Fetch {
                 Err(failure) => last_error = Some(failure),
             }
         }
-        for publisher in upstream_publisher_resolver
+        for resolved in upstream_publisher_resolver
             .resolve(
                 table,
                 &ctx.namespaces,
@@ -268,8 +269,9 @@ impl Fetch {
             )
             .await
         {
-            let Some(publisher_session_id) =
-                upstream_publisher_resolver.session_of(&publisher).await
+            let Some(publisher_session_id) = upstream_publisher_resolver
+                .session_of(&resolved.publisher)
+                .await
             else {
                 continue;
             };
@@ -418,16 +420,13 @@ impl Fetch {
                 track_name,
                 start_location,
                 end_location,
-            } => {
-                let track_namespace = join_namespace(&track_namespace);
-                Ok(FetchTarget {
-                    track_key: TrackKey::new(&track_namespace, &track_name),
-                    track_namespace,
-                    track_name,
-                    start_location,
-                    end_location,
-                })
-            }
+            } => Ok(FetchTarget {
+                track_key: TrackKey::new(track_namespace.clone(), track_name.clone()),
+                track_namespace,
+                track_name,
+                start_location,
+                end_location,
+            }),
             FetchParams::RelativeJoining {
                 joining_request_id,
                 joining_start,
@@ -573,6 +572,7 @@ mod tests {
     use crate::modules::namespace_registry::NamespaceRegistry;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
             test_support::{app_token, connect_client, spawn_relay_and_connect_client},
@@ -617,7 +617,7 @@ mod tests {
         let cache = relay
             .server
             .cache_store()
-            .get(&TrackKey::new(NAMESPACE, TRACK))
+            .get(&TrackKey::new(ns(NAMESPACE), TRACK))
             .expect("the relay caches the track");
         cache.evict(Duration::ZERO);
         assert!(cache.is_empty(), "the relay kept a cached object");
@@ -632,8 +632,8 @@ mod tests {
         end_location: moqt::object::Location,
     ) -> FetchParams {
         FetchParams::Standalone {
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: ns("ns"),
+            track_name: TrackName::from("track"),
             start_location,
             end_location,
         }
@@ -643,7 +643,7 @@ mod tests {
     async fn fetch_goes_first_to_publishers_that_answered_subscribe_newest_first() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         for publisher_session_id in [1, 3] {
             table.register_upstream_subscription(
                 track_key.clone(),
@@ -679,10 +679,10 @@ mod tests {
         for publisher_session_id in [SUBSCRIBED_PUBLISHER, OTHER_PUBLISHER] {
             namespaces
                 .state()
-                .publish(publisher_session_id, SessionPeer::Client, 0, "ns");
+                .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
         }
         table.register_upstream_subscription(
-            TrackKey::new("ns", "track"),
+            TrackKey::new(ns("ns"), "track"),
             SUBSCRIBED_PUBLISHER,
             producer(SubscriptionInitiator::Subscriber),
         );
@@ -743,7 +743,7 @@ mod tests {
         for publisher_session_id in [ANSWERING_PUBLISHER, REFUSING_PUBLISHER] {
             namespaces
                 .state()
-                .publish(publisher_session_id, SessionPeer::Client, 0, "ns");
+                .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
         }
         let repository = session_repository_with_sessions(
             vec![
@@ -826,7 +826,7 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, "ns");
+            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
         let (publisher, recorded) = recorded_session_answering_fetch(upstream);
         let subscriber_recorded = RecordedControlMessages::default();
         let repository = session_repository_with_sessions(
@@ -869,7 +869,7 @@ mod tests {
         // Arrange: only group 2 is cached; the publisher never answers FETCH
         let cache_store = Arc::new(TrackCacheStore::new());
         insert_closed_group(
-            &cache_store.get_or_create(&TrackKey::new("ns", "track")),
+            &cache_store.get_or_create(&TrackKey::new(ns("ns"), "track")),
             2,
             &[0],
         );
@@ -916,7 +916,7 @@ mod tests {
     async fn a_zero_fill_timeout_serves_an_open_group_without_waiting_for_its_tail() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _group0 = hold_group_0_open(&cache);
 
         // Act
@@ -932,7 +932,7 @@ mod tests {
     async fn a_fill_timeout_bounds_the_wait_of_a_fetch_served_from_the_cache() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _group0 = hold_group_0_open(&cache);
 
         // Act
@@ -961,7 +961,7 @@ mod tests {
     async fn a_draft18_fetch_without_fill_timeout_waits_for_the_cache_up_to_the_relay_limit() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _group0 = hold_group_0_open(&cache);
 
         // Act
@@ -981,7 +981,7 @@ mod tests {
     async fn a_draft14_fetch_waits_for_the_cache_until_its_objects_arrive() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _group0 = hold_group_0_open(&cache);
 
         // Act
@@ -1032,7 +1032,7 @@ mod tests {
         // Assert
         match source {
             FetchSource::Upstream => {
-                assert_eq!(target.track_namespace, "ns");
+                assert_eq!(target.track_namespace, ns("ns"));
                 assert_eq!(target.track_name, "track");
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
@@ -1045,7 +1045,7 @@ mod tests {
     fn fetch_source_is_upstream_when_cache_entry_is_empty() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let start = location(0, 0);
         let end = location(0, 1);
 
@@ -1067,7 +1067,7 @@ mod tests {
     fn fetch_source_is_upstream_across_a_skipped_object_id() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g0 = open_group(&cache, 0, &[0, 2]);
         let start = location(0, 0);
@@ -1091,7 +1091,7 @@ mod tests {
     fn fetch_source_is_upstream_when_request_starts_before_cache_coverage() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g1 = open_group(&cache, 1, &[0, 1]);
         let start = location(0, 0);
@@ -1123,7 +1123,7 @@ mod tests {
     fn fetch_source_clamps_standalone_end_when_request_exceeds_largest() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g0 = open_group(&cache, 0, &[0, 1, 2]);
         let start = location(0, 0);
@@ -1154,7 +1154,7 @@ mod tests {
     fn fetch_source_rejects_standalone_start_after_largest_as_invalid_range() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g0 = open_group(&cache, 0, &[0]);
         cache.begin_live_ingest();
@@ -1207,7 +1207,7 @@ mod tests {
     fn fetch_source_rejects_standalone_covered_empty_range_as_no_objects() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g0 = open_group(&cache, 0, &[0]);
         insert_closed_group(&cache, 1, &[]);
@@ -1229,7 +1229,7 @@ mod tests {
     fn fetch_source_is_cache_when_standalone_cache_covers_range() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g1 = open_group(&cache, 1, &[2, 3]);
         let start = location(1, 2);
@@ -1265,7 +1265,7 @@ mod tests {
         cached: moqt::TrackProperties,
     ) -> Vec<moqt::TrackProperties> {
         let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _open_g1 = open_group(&cache, 1, &[2, 3]);
         cache.publisher_started(1, cached);
         cache.publisher_stopped(1);
@@ -1291,7 +1291,7 @@ mod tests {
     async fn a_fetch_from_cache_the_fetcher_cannot_carry_is_refused_without_a_fetch_ok() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         insert_closed_group(&cache, 0, &[0]);
         let handler = MockFetchHandler {
             understands_track_properties: false,
@@ -1331,7 +1331,7 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
         for publisher_session_id in [1, 3] {
             table.register_upstream_subscription(
-                TrackKey::new("ns", "track"),
+                TrackKey::new(ns("ns"), "track"),
                 publisher_session_id,
                 producer_with(upstream_carrying(unknown_track_properties(
                     publisher_session_id,
@@ -1497,13 +1497,18 @@ mod tests {
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
         let origin = moqt::publish::OriginalPublisher::default();
         origin
-            .ensure_track("APP/ns", "track", 0, moqt::publish::Retention::NewestOnly)
+            .ensure_track(
+                &ns("APP/ns"),
+                &TrackName::from("track"),
+                0,
+                moqt::publish::Retention::NewestOnly,
+            )
             .await
             .unwrap();
         origin
             .write(
-                "APP/ns",
-                "track",
+                &ns("APP/ns"),
+                &TrackName::from("track"),
                 moqt::publish::OutgoingObject::plain(
                     moqt::publish::GroupBoundary::Next,
                     bytes::Bytes::from_static(b"o0"),
@@ -1513,7 +1518,7 @@ mod tests {
             .unwrap();
         publisher
             .publisher()
-            .publish_namespace("APP/ns".to_string())
+            .publish_namespace(ns("APP/ns"))
             .await
             .unwrap();
         let serving = origin.clone();
@@ -1526,8 +1531,8 @@ mod tests {
         let subscription = subscriber
             .subscriber()
             .subscribe(
-                "APP/ns".to_string(),
-                "track".to_string(),
+                ns("APP/ns"),
+                TrackName::from("track"),
                 moqt::subscribe::SubscribeOption {
                     filter_type: moqt::subscribe::FilterType::NextGroupStart,
                     ..Default::default()
@@ -1578,8 +1583,8 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert_eq!(target.track_key, TrackKey::new("ns", "track"));
-        assert_eq!(target.track_namespace, "ns");
+        assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
+        assert_eq!(target.track_namespace, ns("ns"));
         assert_eq!(target.track_name, "track");
         assert_eq!(target.end_location, location(10, 6));
     }
@@ -1588,7 +1593,7 @@ mod tests {
     async fn fetch_source_is_upstream_when_relative_joining_cache_does_not_cover_range() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         register_downstream(
@@ -1617,7 +1622,7 @@ mod tests {
         // Assert
         match source {
             FetchSource::Upstream => {
-                assert_eq!(target.track_namespace, "ns");
+                assert_eq!(target.track_namespace, ns("ns"));
                 assert_eq!(target.track_name, "track");
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
@@ -1742,7 +1747,11 @@ mod tests {
         let publisher = TrackPublisher::run(&relay).await;
         publisher
             .origin
-            .write_group(NAMESPACE, TRACK, bytes::Bytes::from_static(CATALOG))
+            .write_group(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                bytes::Bytes::from_static(CATALOG),
+            )
             .await
             .unwrap();
         let subscription = subscribe_track(&subscriber, SubscribeOption::default()).await;
@@ -1762,7 +1771,11 @@ mod tests {
         let publisher = TrackPublisher::run(&relay).await;
         publisher
             .origin
-            .write_group(NAMESPACE, TRACK, bytes::Bytes::from_static(CATALOG))
+            .write_group(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                bytes::Bytes::from_static(CATALOG),
+            )
             .await
             .unwrap();
         let first_subscription = subscribe_track(&first_viewer, SubscribeOption::default()).await;

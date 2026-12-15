@@ -8,26 +8,41 @@ from aiohttp.test_utils import TestServer
 
 from moq_bot_job import bot_job
 from moq_bot_job.bot_job import BotDispatcher, BotJob, add_bot_job_arguments, bot_job_from_arguments, run_bot_job
+from moq_bot_job.identity_token import IdentityToken
 
 
 class FakeBotDispatcher:
     """The bot service's bot routes: answers token calls with `token` and heartbeats with `stop`, and
-    keeps each call's path, `Authorization` and body."""
+    keeps each call's path, `Authorization`, binding key header and body."""
 
     def __init__(self, token: str | None = "jwt", stop: bool = False):
         self.token = token
         self.stop = stop
-        self.calls: list[tuple[str, str, dict | None]] = []
+        self.calls: list[tuple[str, str, str | None, dict | None]] = []
 
     async def handle(self, request: web.Request) -> web.Response:
         body = await request.json() if request.can_read_body else None
-        self.calls.append((request.path, request.headers.get("Authorization", ""), body))
+        self.calls.append(
+            (
+                request.path,
+                request.headers.get("Authorization", ""),
+                request.headers.get("X-Bot-Binding-Key"),
+                body,
+            )
+        )
         if request.path.endswith("/token"):
             return web.json_response({"token": self.token})
         return web.json_response({"stop": self.stop})
 
     def heartbeats(self) -> list[tuple[str, str | None]]:
-        return [(body["state"], body["error"]) for path, _, body in self.calls if path.endswith("/heartbeat")]
+        return [(body["state"], body["error"]) for path, _, _, body in self.calls if path.endswith("/heartbeat")]
+
+
+async def fake_identity_token(value: str) -> IdentityToken:
+    async def fetch() -> str:
+        return value
+
+    return IdentityToken(fetch)
 
 
 @pytest.fixture
@@ -35,7 +50,12 @@ async def open_dispatcher(monkeypatch):
     monkeypatch.setattr(bot_job, "HEARTBEAT_SECONDS", 0.01)
     sessions = []
 
-    async def open(service: FakeBotDispatcher) -> tuple[BotJob, BotDispatcher]:
+    async def open(
+        service: FakeBotDispatcher,
+        key: str | None = "key",
+        binding_key: str | None = None,
+        identity: IdentityToken | None = None,
+    ) -> tuple[BotJob, BotDispatcher, aiohttp.ClientSession]:
         app = web.Application()
         app.router.add_post("/bots/{type}/{id}/{call}", service.handle)
         server = TestServer(app)
@@ -43,7 +63,7 @@ async def open_dispatcher(monkeypatch):
         http = aiohttp.ClientSession()
         sessions.append((server, http))
         job = BotJob("transcriber", "b1", str(server.make_url("")).rstrip("/"), ["app", "room"], 30.0, {})
-        return job, BotDispatcher(http, job, "key", None)
+        return job, BotDispatcher(http, job, key, binding_key, identity), http
 
     yield open
     for server, http in sessions:
@@ -78,20 +98,79 @@ def test_the_arguments_name_the_room_and_the_options():
 async def test_a_bot_presents_its_key_for_its_token(open_dispatcher):
     # Arrange
     service = FakeBotDispatcher()
-    _, dispatcher = await open_dispatcher(service)
+    _, dispatcher, _ = await open_dispatcher(service)
 
     # Act
     token = await dispatcher.token()
 
     # Assert
     assert token == "jwt"
-    assert service.calls == [("/bots/transcriber/b1/token", "Bearer key", None)]
+    assert service.calls == [("/bots/transcriber/b1/token", "Bearer key", None, None)]
+
+
+async def test_a_bot_sends_its_binding_key_header_alongside_the_bearer(open_dispatcher):
+    # Arrange
+    service = FakeBotDispatcher()
+    identity = await fake_identity_token("google-id-token")
+    _, dispatcher, _ = await open_dispatcher(service, key=None, binding_key="binding-key", identity=identity)
+
+    # Act
+    await dispatcher.token()
+    await dispatcher.heartbeat(bot_job.BotState.RUNNING)
+
+    # Assert
+    assert service.calls == [
+        ("/bots/transcriber/b1/token", "Bearer google-id-token", "binding-key", None),
+        (
+            "/bots/transcriber/b1/heartbeat",
+            "Bearer google-id-token",
+            "binding-key",
+            {"state": "running", "error": None},
+        ),
+    ]
+
+
+async def test_from_env_sends_the_binding_key_with_the_metadata_id_token(open_dispatcher, monkeypatch):
+    # Arrange
+    service = FakeBotDispatcher()
+    job, _, http = await open_dispatcher(service)
+    monkeypatch.setenv("BOT_DISPATCHER_BOT_BINDING_KEY", "binding-key")
+    monkeypatch.delenv("BOT_DISPATCHER_BOT_KEY", raising=False)
+    identity = await fake_identity_token("google-id-token")
+    monkeypatch.setattr(bot_job, "metadata_identity_token", lambda _http, _url: identity)
+    dispatcher = BotDispatcher.from_env(http, job)
+
+    # Act
+    await dispatcher.token()
+
+    # Assert
+    assert service.calls == [("/bots/transcriber/b1/token", "Bearer google-id-token", "binding-key", None)]
+
+
+async def test_from_env_keeps_the_bot_key_as_the_only_bearer(open_dispatcher, monkeypatch):
+    # Arrange
+    service = FakeBotDispatcher()
+    job, _, http = await open_dispatcher(service)
+    monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
+    monkeypatch.delenv("BOT_DISPATCHER_BOT_BINDING_KEY", raising=False)
+    monkeypatch.setattr(
+        bot_job,
+        "metadata_identity_token",
+        lambda _http, _url: pytest.fail("a bot key must not fetch an ID token"),
+    )
+    dispatcher = BotDispatcher.from_env(http, job)
+
+    # Act
+    await dispatcher.token()
+
+    # Assert
+    assert service.calls == [("/bots/transcriber/b1/token", "Bearer key", None, None)]
 
 
 async def test_a_room_that_empties_reports_the_bot_finished(open_dispatcher):
     # Arrange
     service = FakeBotDispatcher()
-    job, dispatcher = await open_dispatcher(service)
+    job, dispatcher, _ = await open_dispatcher(service)
 
     async def run_room(job: BotJob, dispatcher: BotDispatcher) -> None:
         await asyncio.sleep(0.05)
@@ -107,7 +186,7 @@ async def test_a_room_that_empties_reports_the_bot_finished(open_dispatcher):
 async def test_a_bot_asked_to_stop_leaves_its_room_and_reports_finished(open_dispatcher):
     # Arrange
     service = FakeBotDispatcher(stop=True)
-    job, dispatcher = await open_dispatcher(service)
+    job, dispatcher, _ = await open_dispatcher(service)
     left = asyncio.Event()
 
     async def run_room(job: BotJob, dispatcher: BotDispatcher) -> None:
@@ -127,7 +206,7 @@ async def test_a_bot_asked_to_stop_leaves_its_room_and_reports_finished(open_dis
 async def test_a_room_that_fails_reports_the_bot_failed(open_dispatcher):
     # Arrange
     service = FakeBotDispatcher()
-    job, dispatcher = await open_dispatcher(service)
+    job, dispatcher, _ = await open_dispatcher(service)
 
     async def run_room(job: BotJob, dispatcher: BotDispatcher) -> None:
         raise ValueError("unknown asr")

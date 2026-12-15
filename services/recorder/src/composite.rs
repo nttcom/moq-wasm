@@ -252,7 +252,8 @@ mod tests {
             let size =
                 u32::from_be_bytes(file[position..position + 4].try_into().unwrap()) as usize;
             if &file[position + 4..position + 8] == b"moov" {
-                return Mp4Index::parse(&file[position..position + size]).unwrap();
+                return Mp4Index::parse(&file[position..position + size], file.len() as u64)
+                    .unwrap();
             }
             position += size;
         }

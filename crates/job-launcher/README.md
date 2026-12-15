@@ -45,16 +45,16 @@ kubernetes.launch("rec-123", args("gs://my-bucket/recordings"), vec![]).await?;
 
 | Item | Role |
 | --- | --- |
-| `JobLauncher::Local { program }` | Spawns `program` with `args` and `secret_env`, then waits in a detached Tokio task (logs exit status) |
-| `JobLauncher::CloudRun { job, client, metadata_token }` | Calls `POST https://run.googleapis.com/v2/{job}:run` with `containerOverrides[0].args` |
+| `JobLauncher::Local { program }` | Spawns `program` with `args` and `env`, then waits in a detached Tokio task (logs exit status) |
+| `JobLauncher::CloudRun { job, client, metadata_token }` | Calls `POST https://run.googleapis.com/v2/{job}:run` with `containerOverrides[0].args` and `containerOverrides[0].env` |
 | `JobLauncher::kubernetes(job)` | A launcher that creates the `batch/v1` Job manifest `job` in the cluster and namespace the process runs in, named `metadata.generateName` + `name`, with `args` appended to its first container's |
-| `JobLauncher::launch(&self, name, args, secret_env)` | Starts the job and returns once spawned or accepted by Cloud Run or Kubernetes |
+| `JobLauncher::launch(&self, name, args, env)` | Starts the job and returns once spawned or accepted by Cloud Run or Kubernetes |
 
 ## Behavior & caveats
 
 - **Fire-and-forget**: `launch()` returns as soon as the process spawns or the Cloud Run or Kubernetes API accepts the job—invalid job CLI arguments still return `Ok(())` and fail asynchronously inside the job.
 - **`name`**: tells the launcher's jobs apart; only `JobLauncher::Kubernetes` uses it, as the end of the Job's name, so pass lowercase letters, digits and `-`.
-- **`secret_env` never reaches Cloud Run**: it is the environment of a `JobLauncher::Local` child and, for `JobLauncher::Kubernetes`, a Secret of the Job's name that the first container reads as environment and that is deleted with the Job. `JobLauncher::CloudRun` ignores it: execution overrides (`args` included) are visible to anyone with view permissions on executions. Never pass secrets in `args`.
+- **`env` reaches every launcher**: it is a `JobLauncher::Local` child's environment, a Kubernetes Secret of the Job's name that the first container reads as environment and that is deleted with the Job, and a `JobLauncher::CloudRun` execution's `containerOverrides[0].env`. Cloud Run execution overrides (`args` included) are visible to anyone with view permissions on executions, so never pass a credential there that is sufficient on its own; a bot's binding key is paired with its Google ID token and only binds that token to one bot. Never pass secrets in `args`.
 - **Cloud Run IAM & timeout**: Requires `run.jobs.runWithOverrides` on `job`. API requests time out after 10 s and return an error with HTTP status and response body on non-2xx responses.
 - **Kubernetes RBAC**: The Pod's service account needs `create` on `jobs` and `secrets` and `delete` on `jobs` in its namespace. Requests time out after 10 s.
 

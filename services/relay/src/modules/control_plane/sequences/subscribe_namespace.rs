@@ -6,7 +6,7 @@ use crate::modules::{
             unsubscribe_namespace::UnsubscribeNamespace,
         },
     },
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::namespace_has_prefix},
+    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackNamespace},
     namespace_registry::{
         announcement::{Announcement, AnnouncementKind},
         namespace_state::{NamespaceSubscription, PrefixMove},
@@ -31,14 +31,14 @@ pub(crate) struct SubscribeNameSpace;
 /// updating the prefix has no effect on existing subscriptions.
 #[derive(Clone, Copy)]
 struct Offer<'a> {
-    prefix: &'a str,
-    already_offered: Option<&'a str>,
+    prefix: &'a TrackNamespace,
+    already_offered: Option<&'a TrackNamespace>,
 }
 
 impl Offer<'_> {
-    fn was_offered(&self, track_namespace: &str) -> bool {
+    fn was_offered(&self, track_namespace: &TrackNamespace) -> bool {
         self.already_offered
-            .is_some_and(|prefix| namespace_has_prefix(track_namespace, prefix))
+            .is_some_and(|prefix| track_namespace.starts_with(prefix))
     }
 }
 
@@ -233,7 +233,7 @@ impl SubscribeNameSpace {
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         subscription: NamespaceSubscription,
     ) -> bool {
         if subscription.peer != SessionPeer::Client {
@@ -275,7 +275,7 @@ impl SubscribeNameSpace {
         session_id: SessionId,
         offer: Offer<'_>,
         subscription: NamespaceSubscription,
-    ) -> HashSet<String> {
+    ) -> HashSet<TrackNamespace> {
         for track_key in ctx.directory.published_tracks_under(offer.prefix) {
             if offer.was_offered(&track_key.track_namespace)
                 || !ctx
@@ -336,7 +336,7 @@ impl SubscribeNameSpace {
         session_id: SessionId,
         offer: Offer<'_>,
         subscription: NamespaceSubscription,
-        local_namespaces: &HashSet<String>,
+        local_namespaces: &HashSet<TrackNamespace>,
     ) {
         if subscription.peer != SessionPeer::Client || !subscription.interest.includes_namespaces()
         {
@@ -380,7 +380,7 @@ impl SubscribeNameSpace {
 fn forget_refused_announcements(
     ctx: &RelayContext,
     session_id: SessionId,
-    track_namespace_prefix: &str,
+    track_namespace_prefix: &TrackNamespace,
     subscription: NamespaceSubscription,
 ) {
     if subscription.interest.includes_namespaces() {
@@ -390,7 +390,7 @@ fn forget_refused_announcements(
     }
 }
 
-async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &str) {
+async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &TrackNamespace) {
     let relays = match ctx
         .route_registry
         .find_active_namespace_publishers(track_namespace)
@@ -419,7 +419,7 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &str
         let superseded = end_replaced_subscriptions(ctx, session_id, &replaced).await;
         let subscribed = ctx
             .forwarder
-            .subscribe_namespace(session_id, track_namespace.to_string())
+            .subscribe_namespace(session_id, track_namespace.clone())
             .await;
         if let Err(error) = &subscribed {
             ctx.namespaces
@@ -453,8 +453,8 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &str
 async fn end_replaced_subscriptions(
     ctx: &RelayContext,
     session_id: SessionId,
-    replaced: &[String],
-) -> Vec<String> {
+    replaced: &[TrackNamespace],
+) -> Vec<TrackNamespace> {
     let mut superseded = Vec::new();
     for track_namespace_prefix in replaced {
         superseded.extend(
@@ -483,11 +483,11 @@ async fn end_replaced_subscriptions(
 /// again after its answer. When `replacement` was refused, withdraws all.
 async fn withdraw_unpublished(
     ctx: &RelayContext,
-    replacement: &str,
-    track_namespaces: Vec<String>,
+    replacement: &TrackNamespace,
+    track_namespaces: Vec<TrackNamespace>,
     replacement_accepted: bool,
 ) {
-    let published: HashSet<String> = if replacement_accepted {
+    let published: HashSet<TrackNamespace> = if replacement_accepted {
         ctx.route_registry
             .find_namespace_publishers_by_prefix(replacement)
             .await
@@ -526,7 +526,11 @@ async fn withdraw_unpublished(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, sync::Arc, time::Duration};
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, LazyLock},
+        time::Duration,
+    };
 
     use super::*;
     use crate::modules::{
@@ -555,6 +559,7 @@ mod tests {
                 SentMessages, add_recorded_relay_session,
                 recorded_session_holding_publish_namespace, wait_until,
             },
+            ns,
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
         },
     };
@@ -570,12 +575,9 @@ mod tests {
         fn trace_context(&self) -> Option<&moqt::TraceContext> {
             None
         }
-        fn track_namespace_prefix(&self) -> &str {
-            "ns"
-        }
-
-        fn track_namespace_prefix_tuple(&self) -> &[String] {
-            &[]
+        fn track_namespace_prefix(&self) -> &TrackNamespace {
+            static TRACK_NAMESPACE_PREFIX: LazyLock<TrackNamespace> = LazyLock::new(|| ns("ns"));
+            &TRACK_NAMESPACE_PREFIX
         }
 
         fn interest(&self) -> NamespaceInterest {
@@ -744,10 +746,10 @@ mod tests {
         ));
         ctx.namespaces
             .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, "ns/alice");
+            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns/alice"));
         ctx.namespaces
             .state()
-            .publish(BOB_SESSION, SessionPeer::Client, 0, "ns/bob");
+            .publish(BOB_SESSION, SessionPeer::Client, 0, &ns("ns/bob"));
         let subscribe_namespace = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -772,7 +774,7 @@ mod tests {
         // Act: the other namespace is withdrawn while the first PUBLISH_NAMESPACE is held
         ctx.namespaces
             .state()
-            .unpublish(withdrawn_session, None, withdrawn);
+            .unpublish(withdrawn_session, None, &ns(withdrawn));
         let withdrawal = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -780,7 +782,7 @@ mod tests {
                     &ctx.relay_context(),
                     withdrawn_session,
                     true,
-                    withdrawn,
+                    &ns(withdrawn),
                 )
                 .await;
             }
@@ -825,7 +827,7 @@ mod tests {
         let ctx = downstream_publish_context(table, || Ok(true)).await;
         ctx.namespaces
             .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, "ns/alice");
+            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns/alice"));
         let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
 
@@ -887,7 +889,7 @@ mod tests {
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         ctx.namespaces
             .state()
-            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, "ns/bob");
+            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob"));
 
         // Act
         handle_subscribe_namespace_with(
@@ -927,14 +929,14 @@ mod tests {
             PUBLISHER_RELAY_SESSION,
             SessionPeer::Relay,
             NARROWER_REQUEST_ID,
-            "ns/bob/transcript",
+            &ns("ns/bob/transcript"),
         );
         let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         for track_namespace in narrower {
             ctx.namespaces
                 .state()
-                .subscribe_at_relay(PUBLISHER_RELAY_SESSION, track_namespace);
+                .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns(track_namespace));
         }
         if refuse_replacement {
             publisher_relay.refuse_namespace_subscriptions();
@@ -989,8 +991,7 @@ mod tests {
                 &relay_context_on(ctx, manager),
                 PUBLISHER_RELAY_SESSION,
                 &moqt::namespace::PublishNamespaceDoneHandler {
-                    track_namespace: track_namespace.to_string(),
-                    track_namespace_tuple: track_namespace.split('/').map(str::to_string).collect(),
+                    track_namespace: ns(track_namespace),
                     request_id: Some(request_id),
                 },
             )
@@ -1035,7 +1036,7 @@ mod tests {
         assert!(
             ctx.namespaces
                 .state()
-                .session_publishes("ns/bob/transcript", PUBLISHER_RELAY_SESSION)
+                .session_publishes(&ns("ns/bob/transcript"), PUBLISHER_RELAY_SESSION)
         );
     }
 
@@ -1096,7 +1097,7 @@ mod tests {
         assert_eq!(
             ctx.namespaces
                 .state()
-                .subscribe_at_relay(PUBLISHER_RELAY_SESSION, "ns/bob"),
+                .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob")),
             Some(vec![])
         );
     }
@@ -1113,7 +1114,7 @@ mod tests {
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         ctx.namespaces
             .state()
-            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, "ns/bob/transcript");
+            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob/transcript"));
         let gate = publisher_relay.hold_namespace_subscriptions();
         let subscribe_namespace = tokio::spawn({
             let (ctx, manager) = (ctx.clone(), manager.clone());
@@ -1162,7 +1163,7 @@ mod tests {
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         ctx.namespaces
             .state()
-            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, "ns/bob/transcript");
+            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob/transcript"));
         publisher_relay.end_on_namespace_unsubscribe(&[MID_SWAP_REQUEST_ID]);
 
         // Act: this relay hears of it only after the wider subscription was answered
@@ -1221,7 +1222,7 @@ mod tests {
                     route_registry,
                     ..relay_context_on(&ctx, &manager)
                 };
-                subscribe_at_publisher_relays(&relay_context, track_namespace).await;
+                subscribe_at_publisher_relays(&relay_context, &ns(track_namespace)).await;
             })
         };
         let narrower = subscribe("ns/bob/transcript");
@@ -1252,10 +1253,13 @@ mod tests {
         let ctx = downstream_publish_context_for(SessionPeer::Relay, table, || Ok(true)).await;
         ctx.namespaces
             .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, "ns/alice");
-        ctx.namespaces
-            .state()
-            .publish(PUBLISHER_RELAY_SESSION, SessionPeer::Relay, 0, "ns/bob");
+            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns/alice"));
+        ctx.namespaces.state().publish(
+            PUBLISHER_RELAY_SESSION,
+            SessionPeer::Relay,
+            0,
+            &ns("ns/bob"),
+        );
 
         // Act
         handle_subscribe_namespace(
@@ -1382,7 +1386,7 @@ mod tests {
         let ctx = downstream_publish_context(table, || Ok(true)).await;
         ctx.namespaces
             .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, "ns");
+            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
         let handler = MockSubscribeNamespaceHandler {
             interest: NamespaceInterest::Tracks,
             ..MockSubscribeNamespaceHandler::new("ns")
@@ -1400,7 +1404,7 @@ mod tests {
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            prefix,
+            &ns(prefix),
             namespaces_and_tracks(SessionPeer::Client)
         ));
         ctx
@@ -1422,7 +1426,7 @@ mod tests {
             *handler.error_codes.lock().unwrap(),
             [RequestErrorCode::NamespacePrefixOverlap]
         );
-        assert!(!ctx.namespaces.state().has_client_subscriber("ns"));
+        assert!(!ctx.namespaces.state().has_client_subscriber(&ns("ns")));
         assert!(ctx.subscriber.publishes().is_empty());
     }
 
@@ -1441,7 +1445,11 @@ mod tests {
             *handler.error_codes.lock().unwrap(),
             [RequestErrorCode::NamespacePrefixOverlap]
         );
-        assert!(!ctx.namespaces.state().has_client_subscriber("ns/track"));
+        assert!(
+            !ctx.namespaces
+                .state()
+                .has_client_subscriber(&ns("ns/track"))
+        );
     }
 
     async fn update_namespace_subscription(
@@ -1479,11 +1487,11 @@ mod tests {
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            "ns/old",
+            &ns("ns/old"),
             client_subscription(NamespaceInterest::Namespaces)
         ));
         namespace_routes
-            .reconcile_subscriber("ns/old", &ctx.namespaces)
+            .reconcile_subscriber(&ns("ns/old"), &ctx.namespaces)
             .await
             .unwrap();
         let handler = MockSubscribeNamespaceUpdateHandler::new(
@@ -1506,7 +1514,7 @@ mod tests {
         // Assert
         assert_eq!(
             route_registry.routes().namespace_subscribers,
-            BTreeSet::from(["ns/new".to_string()])
+            BTreeSet::from([ns("ns/new")])
         );
     }
 
@@ -1517,7 +1525,7 @@ mod tests {
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             OTHER_SUBSCRIBER_SESSION,
-            "ns/old",
+            &ns("ns/old"),
             client_subscription(NamespaceInterest::Namespaces)
         ));
 
@@ -1527,7 +1535,7 @@ mod tests {
         // Assert
         assert_eq!(
             route_registry.routes().namespace_subscribers,
-            BTreeSet::from(["ns/new".to_string(), "ns/old".to_string()])
+            BTreeSet::from([ns("ns/new"), ns("ns/old")])
         );
     }
 
@@ -1538,7 +1546,7 @@ mod tests {
         for prefix in ["ns", "other"] {
             assert!(ctx.namespaces.state().subscribe(
                 NAMESPACE_SUBSCRIBER_SESSION,
-                prefix,
+                &ns(prefix),
                 client_subscription(NamespaceInterest::Namespaces)
             ));
         }
@@ -1561,12 +1569,12 @@ mod tests {
                 .state()
                 .subscription(
                     NAMESPACE_SUBSCRIBER_SESSION,
-                    "other",
+                    &ns("other"),
                     NamespaceInterest::Namespaces
                 )
                 .is_some()
         );
-        assert!(!ctx.namespaces.state().has_client_subscriber("ns/room"));
+        assert!(!ctx.namespaces.state().has_client_subscriber(&ns("ns/room")));
     }
 
     #[tokio::test]
@@ -1575,7 +1583,7 @@ mod tests {
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            "ns/old",
+            &ns("ns/old"),
             client_subscription(NamespaceInterest::Tracks)
         ));
         let handler =
@@ -1587,11 +1595,11 @@ mod tests {
 
         // Assert: draft-18 §10.9.2
         assert_eq!(handler.answers(), [None]);
-        assert!(!ctx.namespaces.state().has_client_subscriber("ns/old"));
+        assert!(!ctx.namespaces.state().has_client_subscriber(&ns("ns/old")));
         assert_eq!(
             ctx.namespaces.state().subscription(
                 NAMESPACE_SUBSCRIBER_SESSION,
-                "ns",
+                &ns("ns"),
                 NamespaceInterest::Tracks
             ),
             Some(client_subscription(NamespaceInterest::Tracks))
@@ -1605,7 +1613,7 @@ mod tests {
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            "ns",
+            &ns("ns"),
             client_subscription(NamespaceInterest::Namespaces)
         ));
         let handler =
@@ -1619,7 +1627,7 @@ mod tests {
         assert_eq!(
             ctx.namespaces.state().subscription(
                 NAMESPACE_SUBSCRIBER_SESSION,
-                "ns",
+                &ns("ns"),
                 NamespaceInterest::Namespaces
             ),
             Some(client_subscription(NamespaceInterest::Namespaces))
@@ -1631,7 +1639,7 @@ mod tests {
     /// "room/alice" publishes the track "video" and its namespace.
     async fn context_subscribed_to_room(interest: NamespaceInterest) -> DownstreamPublishContext {
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let track_key = TrackKey::new("room/alice", "video");
+        let track_key = TrackKey::new(ns("room/alice"), "video");
         table.register_upstream_subscription(
             track_key,
             PUBLISHER_SESSION,
@@ -1645,9 +1653,12 @@ mod tests {
             })
         })
         .await;
-        ctx.namespaces
-            .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, "room/alice");
+        ctx.namespaces.state().publish(
+            PUBLISHER_SESSION,
+            SessionPeer::Client,
+            0,
+            &ns("room/alice"),
+        );
         let handler = MockSubscribeNamespaceHandler {
             interest,
             ..MockSubscribeNamespaceHandler::new("room")
@@ -1741,14 +1752,14 @@ mod tests {
         .await;
         ctx.namespaces
             .state()
-            .unpublish(PUBLISHER_SESSION, None, "room/alice");
+            .unpublish(PUBLISHER_SESSION, None, &ns("room/alice"));
 
         // Act
         PublishNamespaceDone::notify_local_subscribers(
             &ctx.relay_context(),
             PUBLISHER_SESSION,
             true,
-            "room/alice",
+            &ns("room/alice"),
         )
         .await;
 
@@ -1762,7 +1773,7 @@ mod tests {
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            "ns/old",
+            &ns("ns/old"),
             client_subscription(NamespaceInterest::Tracks)
         ));
         let handler = MockSubscribeNamespaceUpdateHandler {
@@ -1775,13 +1786,13 @@ mod tests {
         tokio::time::sleep(NO_PUBLISH_TIMEOUT).await;
 
         // Assert: draft-18 §10.9.1, the failed update ended the subscription; UNSUBSCRIBE_NAMESPACE releases the old prefix
-        assert!(!ctx.namespaces.state().has_client_subscriber("ns"));
+        assert!(!ctx.namespaces.state().has_client_subscriber(&ns("ns")));
         assert!(
             ctx.namespaces
                 .state()
                 .subscription(
                     NAMESPACE_SUBSCRIBER_SESSION,
-                    "ns/old",
+                    &ns("ns/old"),
                     NamespaceInterest::Tracks
                 )
                 .is_some()
@@ -1795,12 +1806,12 @@ mod tests {
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            "ns",
+            &ns("ns"),
             client_subscription(NamespaceInterest::Namespaces)
         ));
         assert!(ctx.namespaces.state().subscribe(
             NAMESPACE_SUBSCRIBER_SESSION,
-            "other",
+            &ns("other"),
             client_subscription(NamespaceInterest::Tracks)
         ));
         let handler =

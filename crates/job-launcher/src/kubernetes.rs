@@ -23,16 +23,16 @@ impl KubernetesApi {
     }
 
     /// Creates the Job `template` describes in the service account's
-    /// namespace. `secret_env` goes into a Secret of the Job's name that its
+    /// namespace. `env` goes into a Secret of the Job's name that its
     /// first container reads as environment and that is deleted with the Job.
     pub(crate) async fn create_job(
         &self,
         template: &Value,
         name: &str,
         args: Vec<String>,
-        secret_env: Vec<(String, String)>,
+        env: Vec<(String, String)>,
     ) -> Result<()> {
-        let job = job_manifest(template, name, args, !secret_env.is_empty())?;
+        let job = job_manifest(template, name, args, !env.is_empty())?;
         let job_name = job["metadata"]["name"].as_str().unwrap_or_default();
         let namespace = self.read("namespace").await?;
         let token = self.read("token").await?;
@@ -48,7 +48,7 @@ impl KubernetesApi {
         let created = post(&client, token, &jobs_url, &job)
             .await
             .with_context(|| format!("cannot create the Job {job_name}"))?;
-        if secret_env.is_empty() {
+        if env.is_empty() {
             return Ok(());
         }
         let secret = json!({
@@ -63,7 +63,7 @@ impl KubernetesApi {
                     "uid": created["metadata"]["uid"],
                 }],
             },
-            "stringData": secret_env
+            "stringData": env
                 .into_iter()
                 .map(|(name, value)| (name, Value::String(value)))
                 .collect::<Map<String, Value>>(),

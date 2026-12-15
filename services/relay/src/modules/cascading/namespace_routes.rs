@@ -1,5 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
+use crate::modules::domain::track_key::TrackNamespace;
 use crate::modules::{
     cascading::route_registry::RelayRouteRegistry,
     directory::InMemoryLocalPubSubDirectory,
@@ -117,11 +118,11 @@ impl NamespaceRoutes {
     /// remote subscriber relays of this route change before that one.
     pub(crate) async fn reconcile_publisher<'a>(
         &self,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         namespaces: &'a NamespaceRegistry,
     ) -> anyhow::Result<ReconciledRoute<'a>> {
         self.reconcile_namespace(
-            NamespaceRoute::Publisher(track_namespace.to_string()),
+            NamespaceRoute::Publisher(track_namespace.clone()),
             namespaces,
         )
         .await
@@ -131,11 +132,11 @@ impl NamespaceRoutes {
     /// client subscribes to the prefix.
     pub(crate) async fn reconcile_subscriber(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         namespaces: &NamespaceRegistry,
     ) -> anyhow::Result<bool> {
         self.reconcile_namespace(
-            NamespaceRoute::Subscriber(track_namespace_prefix.to_string()),
+            NamespaceRoute::Subscriber(track_namespace_prefix.clone()),
             namespaces,
         )
         .await
@@ -219,6 +220,7 @@ pub(crate) struct ReconciledRoute<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         domain::session_peer::SessionPeer,
         test_support::in_memory_route_registry::InMemoryRouteRegistry,
@@ -230,27 +232,34 @@ mod tests {
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let routes = NamespaceRoutes::new(registry.clone());
         let namespaces = NamespaceRegistry::default();
-        namespaces.state().publish(1, SessionPeer::Client, 0, "ns");
-        namespaces.state().publish(2, SessionPeer::Client, 0, "ns");
+        namespaces
+            .state()
+            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        namespaces
+            .state()
+            .publish(2, SessionPeer::Client, 0, &ns("ns"));
 
         // Act
-        routes.reconcile_publisher("ns", &namespaces).await.unwrap();
+        routes
+            .reconcile_publisher(&ns("ns"), &namespaces)
+            .await
+            .unwrap();
         let registered = registry.routes().namespace_publishers;
-        namespaces.state().unpublish(1, None, "ns");
+        namespaces.state().unpublish(1, None, &ns("ns"));
         let one_left = routes
-            .reconcile_publisher("ns", &namespaces)
+            .reconcile_publisher(&ns("ns"), &namespaces)
             .await
             .unwrap()
             .withdrawn;
-        namespaces.state().unpublish(2, None, "ns");
+        namespaces.state().unpublish(2, None, &ns("ns"));
         let none_left = routes
-            .reconcile_publisher("ns", &namespaces)
+            .reconcile_publisher(&ns("ns"), &namespaces)
             .await
             .unwrap()
             .withdrawn;
 
         // Assert
-        assert!(registered.contains("ns"));
+        assert!(registered.contains(&ns("ns")));
         assert_eq!([one_left, none_left], [false, true]);
         assert!(registry.routes().namespace_publishers.is_empty());
         assert!(namespaces.state().is_empty());
@@ -262,10 +271,15 @@ mod tests {
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let routes = NamespaceRoutes::new(registry.clone());
         let namespaces = NamespaceRegistry::default();
-        namespaces.state().publish(1, SessionPeer::Relay, 0, "ns");
+        namespaces
+            .state()
+            .publish(1, SessionPeer::Relay, 0, &ns("ns"));
 
         // Act
-        routes.reconcile_publisher("ns", &namespaces).await.unwrap();
+        routes
+            .reconcile_publisher(&ns("ns"), &namespaces)
+            .await
+            .unwrap();
 
         // Assert
         assert!(registry.routes().namespace_publishers.is_empty());

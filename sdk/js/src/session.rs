@@ -659,11 +659,19 @@ impl NamespaceWatch {
     /// The next namespace published or withdrawn; `undefined` once the
     /// session ends or `close` is called.
     pub async fn next(&self) -> Option<NamespaceChange> {
-        let event = self.watch.next().await?;
-        Some(NamespaceChange {
-            namespace: event.namespace,
-            active: event.active,
-        })
+        loop {
+            let event = self.watch.next().await?;
+            // JavaScript receives fields as strings, so a namespace with a
+            // field outside UTF-8 is not reported.
+            let Some(fields) = event.namespace.utf8_fields() else {
+                tracing::debug!(track_namespace = %event.namespace, "non-UTF-8 namespace skipped");
+                continue;
+            };
+            return Some(NamespaceChange {
+                namespace: fields.into_iter().map(str::to_string).collect(),
+                active: event.active,
+            });
+        }
     }
 
     /// UNSUBSCRIBE_NAMESPACE; a `next` that waits resolves to `undefined`.

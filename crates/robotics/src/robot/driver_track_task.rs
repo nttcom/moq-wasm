@@ -1,4 +1,4 @@
-use moqt::client::Subscription;
+use moqt::{TrackNamespace, client::Subscription};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
@@ -19,7 +19,7 @@ pub(super) struct DriverTrack {
     /// The subscription that started with the candidate's PUBLISH of its
     /// `action` track.
     pub(super) subscription: Subscription,
-    pub(super) namespace: Vec<String>,
+    pub(super) namespace: TrackNamespace,
     pub(super) sender: String,
     pub(super) record_sender: mpsc::UnboundedSender<DriverRecord>,
 }
@@ -59,7 +59,7 @@ impl DriverTrack {
                 Ok(Some(object)) => object,
                 Ok(None) => return,
                 Err(error) => {
-                    tracing::debug!(%error, track_namespace = %self.namespace.join("/"), track_name = TrackKind::Action.name(), "driver track ended");
+                    tracing::debug!(%error, track_namespace = %self.namespace, track_name = TrackKind::Action.name(), "driver track ended");
                     return;
                 }
             };
@@ -84,7 +84,7 @@ impl DriverTrack {
         match decode_object::<Action>(payload) {
             Ok(records) => records.into_iter().map(|record| record.data).collect(),
             Err(error) => {
-                tracing::warn!(%error, track_namespace = %self.namespace.join("/"), track_name = TrackKind::Action.name(), "malformed driver record dropped");
+                tracing::warn!(%error, track_namespace = %self.namespace, track_name = TrackKind::Action.name(), "malformed driver record dropped");
                 Vec::new()
             }
         }

@@ -1238,6 +1238,7 @@ mod tests {
         Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, PreemptibleStreams,
         STREAM_CREDIT_TIMEOUT, send_failure_reason,
     };
+    use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::track_cache::TrackCache,
         domain::{
@@ -1288,7 +1289,7 @@ mod tests {
     ) -> mpsc::Sender<GroupSendTask> {
         let (task_sender, task_receiver) = mpsc::channel(1);
         let group_sender = GroupSender::new(
-            TrackKey::new("ns", "track"),
+            TrackKey::new(ns("ns"), "track"),
             cache.clone(),
             Downstream {
                 session_id: 2,

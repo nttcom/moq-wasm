@@ -11,10 +11,9 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
 use moqt::{
-    RequestErrorCode, SessionEvent, TransportStats,
+    RequestErrorCode, SessionEvent, TrackName, TrackNamespace, TransportStats,
     client::{self, EventHandler, HandlerId},
     executor,
-    namespace::join_namespace,
     publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand},
     subscribe::SubscribeHandler,
 };
@@ -23,6 +22,7 @@ use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
     broadcast::{AnnounceError, CatalogMetadata, build_catalog},
+    namespace_path::join_namespace,
     stream_ledger::{StreamLedger, StreamRecord},
 };
 use catalog_refresh_task::CatalogRefreshTask;
@@ -35,7 +35,8 @@ const FETCH_CACHE_RETENTION: Duration = Duration::from_secs(60);
 /// What one broadcast publishes in its namespace.
 #[derive(Default)]
 struct NamespaceState {
-    /// The namespace as the origin keys its tracks: `join_namespace`.
+    track_namespace: TrackNamespace,
+    /// The fields joined with `/`, as the catalog names the namespace.
     namespace_path: String,
     announced: bool,
     /// From the announce on, until `CatalogTrack::end`.
@@ -63,8 +64,9 @@ struct NamespaceState {
 }
 
 impl NamespaceState {
-    fn new(namespace_path: String) -> Self {
+    fn new(track_namespace: TrackNamespace, namespace_path: String) -> Self {
         Self {
+            track_namespace,
             namespace_path,
             ..Self::default()
         }
@@ -175,6 +177,7 @@ pub(crate) struct ConnectedRelay {
     handler: HandlerId,
     origin: OriginalPublisher,
     namespace: Vec<String>,
+    track_namespace: TrackNamespace,
     namespace_path: String,
     state: Arc<Mutex<NamespaceState>>,
     /// Held from checking `announced` until the answer, so concurrent
@@ -202,9 +205,13 @@ impl ConnectedRelay {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         let origin = client.original_publisher().clone();
+        let track_namespace = TrackNamespace::from(namespace.as_slice());
         let namespace_path = join_namespace(&namespace);
         let ledger = StreamLedger::default();
-        let state = Arc::new(Mutex::new(NamespaceState::new(namespace_path.clone())));
+        let state = Arc::new(Mutex::new(NamespaceState::new(
+            track_namespace.clone(),
+            namespace_path.clone(),
+        )));
         let handler = client.add_handler(Arc::new(RelayEvents {
             origin: origin.clone(),
             state: state.clone(),
@@ -214,7 +221,7 @@ impl ConnectedRelay {
             client.clone(),
             origin.clone(),
             namespace.clone(),
-            namespace_path.clone(),
+            track_namespace.clone(),
             state.clone(),
             ledger.clone(),
         ));
@@ -223,6 +230,7 @@ impl ConnectedRelay {
             handler,
             origin,
             namespace,
+            track_namespace,
             namespace_path,
             state,
             announcing: Mutex::new(()),
@@ -274,7 +282,7 @@ impl ConnectedRelay {
         for track_name in &tracks {
             result = result.and(
                 self.origin
-                    .end_track(&self.namespace_path, track_name)
+                    .end_track(&self.track_namespace, &TrackName::from(track_name))
                     .await,
             );
             self.ledger.finish(track_name);
@@ -289,7 +297,7 @@ impl ConnectedRelay {
             }
         }
         self.stop_answering();
-        tracing::info!(track_namespace = %self.namespace_path, "broadcast closed");
+        tracing::info!(track_namespace = %self.track_namespace, "broadcast closed");
         result
     }
 
@@ -297,7 +305,7 @@ impl ConnectedRelay {
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {
             self.origin
-                .withdraw_publish(&self.namespace_path, track_name)
+                .withdraw_publish(&self.track_namespace, &TrackName::from(track_name))
                 .await;
         }
     }
@@ -333,7 +341,7 @@ impl ConnectedRelay {
         let bytes = object.payload.len();
         let outcome = self
             .origin
-            .write(&self.namespace_path, track_name, object)
+            .write(&self.track_namespace, &TrackName::from(track_name), object)
             .await?;
         Ok(self.ledger.record_object(track_name, &outcome, bytes))
     }
@@ -343,7 +351,7 @@ impl ConnectedRelay {
         let bytes = payload.len();
         let outcome = self
             .origin
-            .write_group(&self.namespace_path, track_name, payload)
+            .write_group(&self.track_namespace, &TrackName::from(track_name), payload)
             .await?;
         Ok(self.ledger.record_group(track_name, &outcome, bytes))
     }
@@ -362,10 +370,10 @@ impl ConnectedRelay {
                 state.subgroup_tracks.contains(track_name),
             )
         };
-        ensure_origin_track(&self.origin, &self.namespace_path, track_name, retention).await?;
+        ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await?;
         if !on_subgroups {
             self.origin
-                .set_delivery(&self.namespace_path, track_name, false)
+                .set_delivery(&self.track_namespace, &TrackName::from(track_name), false)
                 .await?;
             self.state
                 .lock()
@@ -380,7 +388,7 @@ impl ConnectedRelay {
     /// track for.
     async fn register_track(&self, track_name: &str) -> Result<()> {
         let retention = self.state.lock().await.retention(track_name);
-        ensure_origin_track(&self.origin, &self.namespace_path, track_name, retention).await
+        ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await
     }
 
     pub(crate) async fn accept_new_group_requests(
@@ -390,13 +398,17 @@ impl ConnectedRelay {
     ) -> Result<()> {
         self.register_track(track_name).await?;
         self.origin
-            .accept_new_group_requests(&self.namespace_path, track_name, requested)
+            .accept_new_group_requests(
+                &self.track_namespace,
+                &TrackName::from(track_name),
+                requested,
+            )
             .await
     }
 
     pub(crate) async fn subscribed(&self, track_name: &str) -> watch::Receiver<bool> {
         self.origin
-            .subscribed(&self.namespace_path, track_name)
+            .subscribed(&self.track_namespace, &TrackName::from(track_name))
             .await
     }
 
@@ -407,7 +419,11 @@ impl ConnectedRelay {
     ) -> Result<()> {
         self.register_track(track_name).await?;
         self.origin
-            .publish_on_demand(&self.namespace_path, track_name, demand_sender)
+            .publish_on_demand(
+                &self.track_namespace,
+                &TrackName::from(track_name),
+                demand_sender,
+            )
             .await
     }
 
@@ -460,14 +476,18 @@ impl ConnectedRelay {
         publisher_priority: u8,
         retention: Retention,
     ) -> Result<()> {
-        ensure_origin_track(&self.origin, &self.namespace_path, &track.name, retention).await?;
+        ensure_origin_track(&self.origin, &self.track_namespace, &track.name, retention).await?;
         self.state
             .lock()
             .await
             .offered_retentions
             .insert(track.name.clone(), retention);
         self.origin
-            .set_publisher_priority(&self.namespace_path, &track.name, publisher_priority)
+            .set_publisher_priority(
+                &self.track_namespace,
+                &TrackName::from(&track.name),
+                publisher_priority,
+            )
             .await?;
         self.update_metadata(|metadata| metadata.offer_event_timeline(track))
             .await
@@ -500,9 +520,11 @@ impl ConnectedRelay {
         };
         self.catalog.send().await?;
         for name in dropped {
-            self.origin.end_track(&self.namespace_path, &name).await?;
+            self.origin
+                .end_track(&self.track_namespace, &TrackName::from(&name))
+                .await?;
             self.ledger.finish(&name);
-            tracing::info!(track_namespace = %self.namespace_path, track_name = %name, "track removed");
+            tracing::info!(track_namespace = %self.track_namespace, track_name = %name, "track removed");
         }
         Ok(())
     }
@@ -525,7 +547,9 @@ impl EventHandler for RelayEvents {
                 let Some((namespace, track_name)) = self.origin.release(&handler).await else {
                     return Some(SessionEvent::Unsubscribe(handler));
                 };
-                self.ledger.finish(&track_name);
+                if let Some(track_name) = track_name.to_str() {
+                    self.ledger.finish(track_name);
+                }
                 tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
                 None
             }
@@ -544,10 +568,13 @@ impl RelayEvents {
     /// it.
     async fn serve_subscribe(&self, handler: SubscribeHandler) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
-        let track_name = handler.track_name.clone();
+        // The broadcast names its tracks in UTF-8, so no other track is its.
+        let Some(track_name) = handler.track_name.to_str().map(str::to_string) else {
+            return Some(handler);
+        };
         let (subscribable, published, retention) = {
             let state = self.state.lock().await;
-            if namespace != state.namespace_path {
+            if namespace != state.track_namespace {
                 return Some(handler);
             }
             (
@@ -620,14 +647,14 @@ fn catalog_track_names(
 /// `client::Session` registered under the same name with another retention.
 async fn ensure_origin_track(
     origin: &OriginalPublisher,
-    namespace_path: &str,
+    track_namespace: &TrackNamespace,
     track_name: &str,
     retention: Retention,
 ) -> Result<()> {
     origin
         .ensure_track(
-            namespace_path,
-            track_name,
+            track_namespace,
+            &TrackName::from(track_name),
             executor::system_time().as_micros() as u64,
             retention,
         )
@@ -653,7 +680,8 @@ mod tests {
     use mediapack::{AudioConfig, VideoConfig, vp8::Vp8Config};
 
     use crate::broadcast::{AudioTrackInfo, Broadcast, VIDEO_TRACK_NAME, VideoTrackInfo};
-    use crate::test_support::{FakeRelay, TEST_TIMEOUT};
+    use crate::namespace_path::parse_namespace_path;
+    use crate::test_support::{FakeRelay, TEST_TIMEOUT, utf8_name, utf8_path};
 
     fn video_track_info() -> VideoTrackInfo {
         VideoTrackInfo {
@@ -671,7 +699,7 @@ mod tests {
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
-            source_has_audio: true,
+            source_audio: Some("audio".to_string()),
         }
     }
 
@@ -730,7 +758,10 @@ mod tests {
             let Subscription::PublisherInitiated(published) = published else {
                 panic!("a PUBLISH_OK gives a publisher-initiated subscription");
             };
-            forward.insert(published.track_name, published.forward);
+            forward.insert(
+                utf8_name(&published.track_name).to_string(),
+                published.forward,
+            );
         }
 
         // Assert: a catalog written before anyone subscribes still reaches the relay
@@ -1010,10 +1041,14 @@ mod tests {
         );
     }
 
+    fn namespace_state(path: &str) -> NamespaceState {
+        NamespaceState::new(parse_namespace_path(path), path.to_string())
+    }
+
     fn sent_catalog(sent_since_tick: Option<bool>) -> NamespaceState {
         NamespaceState {
             catalog_sent_since_tick: sent_since_tick,
-            ..NamespaceState::new("live/test".to_string())
+            ..namespace_state("live/test")
         }
     }
 
@@ -1046,10 +1081,10 @@ mod tests {
     #[test]
     fn the_catalog_is_subscribable_from_the_announce_on() {
         // Arrange
-        let unannounced = NamespaceState::new("live/test".to_string());
+        let unannounced = namespace_state("live/test");
         let announced = NamespaceState {
             catalog: Some(CatalogMetadata::default()),
-            ..NamespaceState::new("live/test".to_string())
+            ..namespace_state("live/test")
         };
 
         // Act / Assert
@@ -1061,7 +1096,7 @@ mod tests {
     #[test]
     fn a_declared_track_is_subscribable_before_the_catalog_lists_it() {
         // Arrange
-        let mut state = NamespaceState::new("onvif/client".to_string());
+        let mut state = namespace_state("onvif/client");
         state.declared_tracks.insert("video/profile_1".to_string());
 
         // Act / Assert
@@ -1072,9 +1107,9 @@ mod tests {
     #[tokio::test]
     async fn a_wait_for_a_subscriber_ends_on_subscribe_or_disconnect() {
         // Arrange
-        let mut state = NamespaceState::new("live/test".to_string());
+        let mut state = namespace_state("live/test");
         let mut subscribed = state.subscribed_sender().subscribe();
-        let mut other = NamespaceState::new("live/other".to_string());
+        let mut other = namespace_state("live/other");
         let mut abandoned = other.subscribed_sender().subscribe();
 
         // Act
@@ -1105,7 +1140,8 @@ mod tests {
             };
             let _ = self.passed_on.send(format!(
                 "{}/{}",
-                handler.track_namespace, handler.track_name
+                utf8_path(&handler.track_namespace),
+                utf8_name(&handler.track_name)
             ));
             let _ = handler
                 .error(RequestErrorCode::TrackDoesNotExist, String::new())
@@ -1133,8 +1169,8 @@ mod tests {
             tokio::time::timeout(
                 TEST_TIMEOUT,
                 subscriber.subscribe(
-                    namespace.to_string(),
-                    track.to_string(),
+                    parse_namespace_path(namespace),
+                    TrackName::from(track),
                     moqt::subscribe::SubscribeOption::default(),
                 ),
             )
@@ -1390,8 +1426,8 @@ mod tests {
         let published = tokio::time::timeout(
             TEST_TIMEOUT,
             relay_session.publisher().publish(
-                "live/cam".to_string(),
-                "prompt".to_string(),
+                parse_namespace_path("live/cam"),
+                TrackName::from("prompt"),
                 PublishOption::default(),
             ),
         )
@@ -1548,6 +1584,42 @@ mod tests {
         assert!(sent.is_err());
         assert!(closed_again.is_ok());
         assert_eq!(relay.received_requests(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_later_close_awaits_the_first_and_sees_its_failure() {
+        // Arrange: the session has ended, so the close fails
+        let mut relay = FakeRelay::spawn("close-concurrent-failure");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        relay.session().await.close().await;
+        let disconnected = tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber())
+            .await
+            .expect("the broadcast sees the session end");
+        assert!(disconnected.is_err());
+
+        // Act: the second close waits for the first, which is polled after it
+        let first = broadcast.close();
+        tokio::pin!(first);
+        let second = broadcast.close();
+        tokio::pin!(second);
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(50), second.as_mut()).await {
+            panic!("the later close must wait for the first, returned {result:?}");
+        }
+        let first_error = first
+            .await
+            .expect_err("the close fails after the session ends");
+        let second_error = second
+            .await
+            .expect_err("the later close sees the first failure");
+
+        // Assert
+        let first_message = format!("{first_error:#}");
+        assert!(
+            first_message.contains("MoQ publisher disconnected"),
+            "{first_message}"
+        );
+        assert_eq!(format!("{second_error:#}"), first_message);
     }
 
     #[tokio::test]
@@ -1844,8 +1916,8 @@ mod tests {
             let mut subscriber = relay_session.subscriber();
             let handle = subscriber
                 .fetch(
-                    "live/cam".to_string(),
-                    track.to_string(),
+                    parse_namespace_path("live/cam"),
+                    TrackName::from(track),
                     start,
                     end,
                     FetchOption::default(),
@@ -2040,21 +2112,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_namespace_field_with_a_slash_fails_the_announce_as_an_invalid_namespace() {
+    async fn a_namespace_field_with_a_slash_is_announced_as_one_field() {
         // Arrange
-        let relay = FakeRelay::spawn("slash-namespace");
+        let mut relay = FakeRelay::spawn("slash-namespace");
         let broadcast = relay.broadcast(&["live", "a/b"]).await;
 
         // Act
         let announced = broadcast.announce().await;
 
         // Assert
-        assert!(matches!(
-            announced,
-            Err(AnnounceError::Request {
-                failure: moqt::RequestFailure::InvalidNamespace,
-                ..
-            })
-        ));
+        assert!(announced.is_ok());
+        relay.wait_for_request("PUBLISH_NAMESPACE live/a%2Fb").await;
     }
 }
