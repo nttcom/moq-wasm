@@ -9,11 +9,8 @@ use serde_json::Value;
 
 use crate::rate_limit::RateLimit;
 
-/// A page waits for the answer; a request that takes this long is stuck.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Calls `bot-dispatcher` for the pages of temporary apps, as an app server calls it for
-/// its own pages (docs/architecture/bot-dispatcher/architecture.md "Temporary apps").
 pub struct BotProxy {
     client: reqwest::Client,
     bot_dispatcher_url: String,
@@ -39,9 +36,6 @@ impl BotProxy {
         self.launch_limit.allow(client, now)
     }
 
-    /// Sends the request to the same path of `bot-dispatcher` with `launch_token` and
-    /// returns its status and body unchanged. Fails only when `bot-dispatcher` cannot
-    /// be reached.
     pub(crate) async fn forward(
         &self,
         method: Method,

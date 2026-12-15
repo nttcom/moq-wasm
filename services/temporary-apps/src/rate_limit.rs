@@ -5,9 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Counts the requests of each client address in fixed windows and refuses
-/// those beyond `max_requests` in a window. Counts live in this process only,
-/// so with several instances each one limits on its own.
 pub struct RateLimit {
     max_requests: u32,
     window: Duration,
@@ -28,7 +25,6 @@ impl RateLimit {
         }
     }
 
-    /// Counts one request from `client` and tells whether it is within the limit.
     pub(crate) fn allow(&self, client: IpAddr, now: Instant) -> bool {
         let mut windows = self
             .windows
