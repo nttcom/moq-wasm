@@ -420,6 +420,8 @@ impl TrackCache {
             // Content Exists) and fetches it, so a track whose publisher is
             // still live keeps its newest object past the TTL.
             let newest_of_live_track = live.then(|| ledger.largest_location()).flatten();
+            let newest_payload_of_live_track =
+                live.then(|| ledger.newest_payload_location()).flatten();
             let now = Instant::now();
             let purge = !live
                 && ledger
@@ -486,7 +488,9 @@ impl TrackCache {
                     // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
                     // longer or shorter, and the newest-object exception does
                     // not apply to it (draft-14 §9.2.1.3).
-                } else if Some(at) == newest_of_live_track {
+                } else if Some(at) == newest_of_live_track
+                    || Some(at) == newest_payload_of_live_track
+                {
                     ledger.eviction_queues.return_arrival((received_at, at));
                 } else {
                     remove(ledger, at);
@@ -1103,6 +1107,36 @@ mod tests {
         // Assert
         assert_eq!(cache.occupancy().objects, 1);
         assert_eq!(cache.largest_location(), Some(location(1, 0)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evict_keeps_the_newest_payload_object_of_a_live_track_past_ttl() {
+        // Arrange: an End of Group status object follows the group's payload
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object_with_payload(
+            0,
+            0,
+            Bytes::from_static(b"catalog"),
+        ));
+        let _ = open.insert(status_object(0, 1, ObjectStatus::EndOfGroup));
+        open.finish();
+        tokio::time::advance(Duration::from_secs(11)).await;
+
+        // Act
+        cache.evict(ttl);
+
+        // Assert: a late subscriber is served the payload beside the End of Group
+        assert_eq!(cache.occupancy().objects, 2);
+        assert_eq!(cache.largest_location(), Some(location(0, 1)));
+        assert_eq!(
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), None),
+            FetchRangeResolution::Serve {
+                end_location: location(0, 2)
+            }
+        );
     }
 
     #[tokio::test(start_paused = true)]

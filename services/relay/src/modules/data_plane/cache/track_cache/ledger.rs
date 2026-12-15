@@ -345,6 +345,15 @@ impl Ledger {
         self.objects.last_key_value().map(|(location, _)| *location)
     }
 
+    /// The newest object holding a payload, in memory or on disk.
+    pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {
+        self.objects
+            .iter()
+            .rev()
+            .find(|(_, object)| object.payload_len() > 0)
+            .map(|(location, _)| *location)
+    }
+
     pub(super) fn has_object_in(
         &self,
         start: moqt::object::Location,
