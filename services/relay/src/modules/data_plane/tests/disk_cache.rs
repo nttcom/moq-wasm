@@ -235,7 +235,7 @@ async fn the_end_of_group_of_a_persisted_group_leaves_with_it_at_the_retention_l
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_live_tracks_newest_end_of_group_stays_when_its_group_payload_never_reached_disk() {
+async fn a_live_tracks_newest_payload_and_end_of_group_stay_when_the_payload_never_reached_disk() {
     // Arrange: the missing directory fails the write, which leaves the payload
     // in memory only, as a write dropped from a full disk cache queue does
     let track = disk_backed_track("unstored-newest-end-of-group", u64::MAX, PERSIST);
@@ -246,8 +246,8 @@ async fn a_live_tracks_newest_end_of_group_stays_when_its_group_payload_never_re
     // Act
     evict_past_memory_ttl(&track.harness).await;
 
-    // Assert: the payload left at the memory TTL; the End of Group stays for Content Exists
-    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    // Assert: the newest payload stays for a late subscriber beside the End of Group
+    assert_eq!(track.harness.cache().occupancy().objects, 2);
     assert_eq!(
         track.harness.cache().largest_location(),
         Some(location(0, 1))
