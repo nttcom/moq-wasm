@@ -397,12 +397,13 @@ pub(crate) fn redirect() -> impl Strategy<Value = Redirect> {
         text_of_lengths(8191..=8193),
     ];
     let track_namespace = prop_oneof![
-        Just(Vec::new()),
-        draft18_track_namespace().prop_map(|namespace| namespace.to_strings()),
-        vec(Just("n".to_string()), 32..=33),
-        text_of_lengths(4095..=4097).prop_map(|field| vec![field]),
+        Just(TrackNamespace::default()),
+        draft18_track_namespace(),
+        vec(Just("n".to_string()), 32..=33).prop_map(TrackNamespace::from),
+        text_of_lengths(4095..=4097).prop_map(|field| TrackNamespace::from([field])),
     ];
-    let track_name = prop_oneof![Just(String::new()), short_text(), text_of_lengths(1..=2)];
+    let track_name = prop_oneof![Just(String::new()), short_text(), text_of_lengths(1..=2)]
+        .prop_map(TrackName::from);
     (connect_uri, track_namespace, track_name).prop_map(
         |(connect_uri, track_namespace, track_name)| Redirect {
             connect_uri,
@@ -423,8 +424,8 @@ fn fetch_params() -> impl Strategy<Value = FetchParams> {
             .prop_map(
                 |(track_namespace, track_name, start_location, end_location)| {
                     FetchParams::Standalone {
-                        track_namespace: track_namespace.to_strings(),
-                        track_name: track_name.to_string_lossy(),
+                        track_namespace,
+                        track_name,
                         start_location,
                         end_location,
                     }
@@ -765,8 +766,8 @@ fn cross_draft_fetch_params() -> impl Strategy<Value = FetchParams> {
             .prop_map(
                 |((track_namespace, track_name), start_location, end_location)| {
                     FetchParams::Standalone {
-                        track_namespace: track_namespace.to_strings(),
-                        track_name: track_name.to_string_lossy(),
+                        track_namespace,
+                        track_name,
                         start_location,
                         end_location,
                     }

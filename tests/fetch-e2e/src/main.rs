@@ -29,7 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session,
+    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace,
     fetch::{Fetch, FetchDataReceiver, FetchOption},
     object::{
         ContentExists, ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
@@ -140,8 +140,8 @@ async fn run_fetch_ns(
     );
     let handle = subscriber
         .fetch(
-            namespace.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             start,
             end,
             FetchOption::default(),
@@ -239,8 +239,8 @@ async fn carol(
     let mut subscriber = session.subscriber();
     let subscription = subscriber
         .subscribe(
-            namespace.clone(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;
@@ -271,7 +271,7 @@ async fn alice(namespace: String) -> anyhow::Result<()> {
     let session = new_session().await?;
     session
         .publisher()
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     tracing::info!("[alice] publish_namespace ok");
 
@@ -314,8 +314,8 @@ async fn bob(
     let mut subscriber = session.subscriber();
     let subscription = subscriber
         .subscribe(
-            namespace.clone(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;
@@ -526,7 +526,7 @@ async fn run_cross_relay_standalone_fetch(
     let dave_session = connect_to_relay(relay_a_url).await?;
     dave_session
         .publisher()
-        .publish_namespace(namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     tracing::info!("[dave] publish_namespace ok on relay-A");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -543,8 +543,8 @@ async fn run_cross_relay_standalone_fetch(
     // Keep subscription alive until Dave finishes so the relay retains the cache.
     let local_subscription = local_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -607,12 +607,14 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
     // on relay-B joins after g0, receives g1/g2, and populates relay-B's cache.
     let frank_session = connect_to_relay(relay_a_url).await?;
     let frank_publisher = frank_session.publisher();
-    frank_publisher.publish_namespace(namespace.clone()).await?;
+    frank_publisher
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
+        .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let frank_publication = frank_publisher
         .publish(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             PublishOption::default(),
         )
         .await?;
@@ -623,8 +625,8 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
     let mut warm_sub = warm_session.subscriber();
     let warm_subscription = warm_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -639,8 +641,8 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
 
     let subscription = grace_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -681,7 +683,7 @@ async fn run_cross_relay_leading_gap_fetch(
     let publisher_session = connect_to_relay(relay_a_url).await?;
     publisher_session
         .publisher()
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "heidi"));
@@ -690,8 +692,8 @@ async fn run_cross_relay_leading_gap_fetch(
     let mut local_sub = local_sub_session.subscriber();
     let local_subscription = local_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -703,8 +705,8 @@ async fn run_cross_relay_leading_gap_fetch(
     let mut relay_b_subscriber = relay_b_session.subscriber();
     let subscription = relay_b_subscriber
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -793,7 +795,7 @@ async fn run_upstream_fetch_forwarding_data_not_found(
     let pub_session = connect_to_relay(relay_a_url).await?;
     pub_session
         .publisher()
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     let publisher_handle = tokio::spawn(publisher_event_loop(pub_session, "nf-pub"));
 
@@ -806,8 +808,8 @@ async fn run_upstream_fetch_forwarding_data_not_found(
     let started = std::time::Instant::now();
     let result = sub_b
         .fetch(
-            namespace.clone(),
-            "nonexistent-track".to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from("nonexistent-track"),
             Location {
                 group_id: 0,
                 object_id: 0,
@@ -840,8 +842,8 @@ async fn run_upstream_fetch_forwarding_data_not_found(
     let mut live_sub = live_session.subscriber();
     let live_subscription = live_sub
         .subscribe(
-            namespace.clone(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;
@@ -873,7 +875,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     let publisher_session = connect_to_relay(relay_a_url).await?;
     publisher_session
         .publisher()
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "ivan"));
@@ -882,8 +884,8 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     let mut local_sub = local_sub_session.subscriber();
     let local_subscription = local_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -898,8 +900,8 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     let mut cold_sub = cold_session.subscriber();
     let cold_subscription = cold_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -923,8 +925,8 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     let mut warm_sub = warm_session.subscriber();
     let warm_subscription = warm_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -980,7 +982,7 @@ async fn run_cross_relay_live_joining_fetch(
     let publisher_session = connect_to_relay(relay_a_url).await?;
     publisher_session
         .publisher()
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (group3_tx, group3_rx) = tokio::sync::oneshot::channel::<()>();
@@ -996,8 +998,8 @@ async fn run_cross_relay_live_joining_fetch(
     let mut local_sub = local_sub_session.subscriber();
     let local_subscription = local_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;
@@ -1010,8 +1012,8 @@ async fn run_cross_relay_live_joining_fetch(
     let mut live_sub = live_session.subscriber();
     let live_subscription = live_sub
         .subscribe(
-            namespace.clone(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         )
         .await?;

@@ -487,7 +487,6 @@ impl OutgoingRequestTask {
                 request_id,
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
-                let namespace = namespace.to_string();
                 if !going_away {
                     scope
                         .session

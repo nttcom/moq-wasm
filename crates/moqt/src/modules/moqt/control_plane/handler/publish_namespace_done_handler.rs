@@ -1,9 +1,9 @@
 use crate::modules::moqt::control_plane::control_messages::messages::publish_namespace_done::PublishNamespaceDone;
+use crate::modules::moqt::names::TrackNamespace;
 
 #[derive(Clone, Debug)]
 pub struct PublishNamespaceDoneHandler {
-    pub track_namespace: String,
-    pub track_namespace_tuple: Vec<String>,
+    pub track_namespace: TrackNamespace,
     /// The Request ID of the PUBLISH_NAMESPACE this withdraws, as its
     /// `PublishNamespaceHandler::request_id` gave it. `None` on draft-14,
     /// whose PUBLISH_NAMESPACE_DONE carries only the namespace (§9.26).
@@ -16,8 +16,7 @@ impl PublishNamespaceDoneHandler {
         request_id: Option<u64>,
     ) -> Self {
         Self {
-            track_namespace: publish_namespace_done.track_namespace.to_string(),
-            track_namespace_tuple: publish_namespace_done.track_namespace.to_strings(),
+            track_namespace: publish_namespace_done.track_namespace,
             request_id,
         }
     }

@@ -7,7 +7,7 @@ use crate::modules::{
         session_id::SessionId,
         session_peer::SessionPeer,
         track_key::{
-            TrackNamespace, TrackNamespacePrefix, namespace_and_prefixes, namespace_has_prefix,
+            TrackNamespace, TrackNamespacePrefix, namespace_and_prefixes,
             namespace_prefixes_overlap,
         },
     },
@@ -119,10 +119,10 @@ fn has_client_subscription(subscriptions: &PrefixSubscriptions) -> bool {
 
 fn is_watched_by_client(
     subscriptions: &BTreeMap<TrackNamespacePrefix, PrefixSubscriptions>,
-    track_namespace: &str,
+    track_namespace: &TrackNamespace,
 ) -> bool {
     subscriptions.iter().any(|(prefix, subscriptions)| {
-        namespace_has_prefix(track_namespace, prefix) && has_client_subscription(subscriptions)
+        track_namespace.starts_with(prefix) && has_client_subscription(subscriptions)
     })
 }
 
@@ -158,7 +158,7 @@ impl NamespaceState {
         session_id: SessionId,
         peer: SessionPeer,
         request_id: u64,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> bool {
         if peer != SessionPeer::Client
             && self
@@ -168,7 +168,7 @@ impl NamespaceState {
             return false;
         }
         self.publications
-            .entry(track_namespace.to_string())
+            .entry(track_namespace.clone())
             .or_default()
             .insert((session_id, request_id), peer);
         true
@@ -184,7 +184,7 @@ impl NamespaceState {
         session_id: SessionId,
         peer: SessionPeer,
         request_id: Option<u64>,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Withdrawal {
         let is_client = peer == SessionPeer::Client;
         if !is_client
@@ -216,7 +216,7 @@ impl NamespaceState {
         &mut self,
         session_id: SessionId,
         request_id: Option<u64>,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> PeerRemoval {
         let Some(publishers) = self.publications.get_mut(track_namespace) else {
             return PeerRemoval::NotRegistered;
@@ -237,13 +237,13 @@ impl NamespaceState {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_publishers(&self, track_namespace: &str) -> bool {
+    pub(crate) fn has_publishers(&self, track_namespace: &TrackNamespace) -> bool {
         self.publications.contains_key(track_namespace)
     }
 
     /// Another relay is told only of namespaces a client publishes here
     /// (split horizon).
-    pub(crate) fn has_client_publisher(&self, track_namespace: &str) -> bool {
+    pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
         self.publications
             .get(track_namespace)
             .is_some_and(has_client)
@@ -251,7 +251,11 @@ impl NamespaceState {
 
     /// A client subscriber is told of a namespace while anyone publishes it, a
     /// relay subscriber while a client does (split horizon).
-    pub(crate) fn announces_to(&self, subscriber_peer: SessionPeer, track_namespace: &str) -> bool {
+    pub(crate) fn announces_to(
+        &self,
+        subscriber_peer: SessionPeer,
+        track_namespace: &TrackNamespace,
+    ) -> bool {
         match subscriber_peer {
             SessionPeer::Client => self.publications.contains_key(track_namespace),
             SessionPeer::Relay => self.has_client_publisher(track_namespace),
@@ -260,7 +264,11 @@ impl NamespaceState {
 
     /// `Client` when a session other than `session_id` publishes the
     /// namespace as a client, else `Relay` when one does as a relay.
-    fn other_publisher(&self, track_namespace: &str, session_id: SessionId) -> Option<SessionPeer> {
+    fn other_publisher(
+        &self,
+        track_namespace: &TrackNamespace,
+        session_id: SessionId,
+    ) -> Option<SessionPeer> {
         let publishers = self.publications.get(track_namespace)?;
         let mut others = publishers
             .iter()
@@ -273,7 +281,11 @@ impl NamespaceState {
         Some(SessionPeer::Relay)
     }
 
-    pub(crate) fn session_publishes(&self, track_namespace: &str, session_id: SessionId) -> bool {
+    pub(crate) fn session_publishes(
+        &self,
+        track_namespace: &TrackNamespace,
+        session_id: SessionId,
+    ) -> bool {
         self.publications
             .get(track_namespace)
             .is_some_and(|publishers| {
@@ -286,9 +298,12 @@ impl NamespaceState {
     /// The client sessions publishing `track_namespace` or a leading-field
     /// prefix of it (Namespace Prefix Matching, draft-18 §9.5, draft-14 §8.4).
     /// Publishing relays are found in the route registry instead.
-    pub(crate) fn client_publishers_of(&self, track_namespace: &str) -> BTreeSet<SessionId> {
+    pub(crate) fn client_publishers_of(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> BTreeSet<SessionId> {
         namespace_and_prefixes(track_namespace)
-            .filter_map(|published| self.publications.get(published))
+            .filter_map(|published| self.publications.get(&published))
             .flat_map(|publishers| {
                 publishers
                     .iter()
@@ -298,16 +313,19 @@ impl NamespaceState {
             .collect()
     }
 
-    pub(crate) fn published_under(&self, track_namespace_prefix: &str) -> Vec<TrackNamespace> {
+    pub(crate) fn published_under(
+        &self,
+        track_namespace_prefix: &TrackNamespace,
+    ) -> Vec<TrackNamespace> {
         self.publications
             .keys()
-            .filter(|track_namespace| namespace_has_prefix(track_namespace, track_namespace_prefix))
+            .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))
             .cloned()
             .collect()
     }
 
     /// Whether a client's namespace subscription covers the namespace.
-    pub(crate) fn is_watched_by_client(&self, track_namespace: &str) -> bool {
+    pub(crate) fn is_watched_by_client(&self, track_namespace: &TrackNamespace) -> bool {
         is_watched_by_client(&self.subscriptions, track_namespace)
     }
 
@@ -317,7 +335,7 @@ impl NamespaceState {
     /// when the remote publisher and the local subscriber leave at the same
     /// time; purging here lets the next subscriber re-learn them from the
     /// route registry instead of a stale local copy.
-    pub(crate) fn purge_relay_publications(&mut self, track_namespace_prefix: &str) {
+    pub(crate) fn purge_relay_publications(&mut self, track_namespace_prefix: &TrackNamespace) {
         let purged: Vec<TrackNamespace> = self
             .published_under(track_namespace_prefix)
             .into_iter()
@@ -351,7 +369,7 @@ impl NamespaceState {
     pub(crate) fn subscribe(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         subscription: NamespaceSubscription,
     ) -> bool {
         if self.overlaps(
@@ -369,11 +387,11 @@ impl NamespaceState {
     fn add_subscription(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         subscription: NamespaceSubscription,
     ) {
         self.subscriptions
-            .entry(track_namespace_prefix.to_string())
+            .entry(track_namespace_prefix.clone())
             .or_default()
             .insert((session_id, subscription.interest), subscription);
     }
@@ -385,8 +403,8 @@ impl NamespaceState {
     pub(crate) fn add_moved_prefix(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
-        new_track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
+        new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> PrefixMove {
         let Some(subscription) = self.subscription(session_id, track_namespace_prefix, interest)
@@ -416,14 +434,14 @@ impl NamespaceState {
     fn overlaps(
         &self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
-        moving: Option<&str>,
+        moving: Option<&TrackNamespace>,
     ) -> bool {
         self.subscriptions.iter().any(|(prefix, subscriptions)| {
             namespace_prefixes_overlap(prefix, track_namespace_prefix)
                 && subscriptions.keys().any(|&(subscriber, held)| {
-                    let is_moving = moving == Some(prefix.as_str()) && held == interest;
+                    let is_moving = moving == Some(prefix) && held == interest;
                     subscriber == session_id && covers(held, interest) && !is_moving
                 })
         })
@@ -432,7 +450,7 @@ impl NamespaceState {
     pub(crate) fn subscription(
         &self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> Option<NamespaceSubscription> {
         self.subscriptions
@@ -443,7 +461,7 @@ impl NamespaceState {
 
     /// Whether a client subscribes to exactly this prefix; such a client owns
     /// the prefix's route.
-    pub(crate) fn has_client_subscriber(&self, track_namespace_prefix: &str) -> bool {
+    pub(crate) fn has_client_subscriber(&self, track_namespace_prefix: &TrackNamespace) -> bool {
         self.subscriptions
             .get(track_namespace_prefix)
             .is_some_and(has_client_subscription)
@@ -454,7 +472,7 @@ impl NamespaceState {
     pub(crate) fn unsubscribe(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> bool {
         let Some(subscriptions) = self.subscriptions.get_mut(track_namespace_prefix) else {
@@ -473,12 +491,12 @@ impl NamespaceState {
     /// at most one of them, since overlapping ones are refused.
     pub(crate) fn subscribers(
         &self,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         wanted: NamespaceInterest,
     ) -> BTreeMap<SessionId, NamespaceSubscription> {
         self.subscriptions
             .iter()
-            .filter(|(prefix, _)| namespace_has_prefix(track_namespace, prefix))
+            .filter(|(prefix, _)| track_namespace.starts_with(prefix))
             .flat_map(|(_, subscriptions)| subscriptions.iter())
             .filter(|((_, interest), _)| covers(*interest, wanted))
             .map(|((session_id, _), subscription)| (*session_id, *subscription))
@@ -490,7 +508,7 @@ impl NamespaceState {
     /// subscribers only (split horizon).
     pub(crate) fn announcements_of(
         &self,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         publisher_peer: SessionPeer,
     ) -> Vec<Announcement> {
         self.subscribers(track_namespace, NamespaceInterest::Namespaces)
@@ -500,7 +518,7 @@ impl NamespaceState {
             })
             .map(|(session_id, subscription)| Announcement {
                 session_id,
-                track_namespace: track_namespace.to_string(),
+                track_namespace: track_namespace.clone(),
                 kind: AnnouncementKind::Published {
                     subscriber_peer: subscription.peer,
                 },
@@ -515,7 +533,7 @@ impl NamespaceState {
     /// it (draft-14 §9.28, draft-18 §10.18).
     pub(crate) fn withdrawals_of(
         &self,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         publisher: SessionId,
         publisher_is_client: bool,
     ) -> Vec<Announcement> {
@@ -523,7 +541,7 @@ impl NamespaceState {
             .into_iter()
             .map(|(session_id, subscription)| Announcement {
                 session_id,
-                track_namespace: track_namespace.to_string(),
+                track_namespace: track_namespace.clone(),
                 kind: AnnouncementKind::PublisherWithdrew {
                     subscriber_peer: subscription.peer,
                     publisher,
@@ -592,13 +610,13 @@ impl NamespaceState {
     fn record_announced(
         &mut self,
         session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Result<(), Skipped> {
         let newly = self
             .announced
             .entry(session_id)
             .or_default()
-            .insert(track_namespace.to_string());
+            .insert(track_namespace.clone());
         if newly {
             Ok(())
         } else {
@@ -610,7 +628,7 @@ impl NamespaceState {
         &mut self,
         session_id: SessionId,
         subscriber_peer: SessionPeer,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Result<Delivery, Skipped> {
         let announced = self.forget_one(session_id, track_namespace);
         if !announced && subscriber_peer == SessionPeer::Client {
@@ -619,7 +637,7 @@ impl NamespaceState {
         Ok(Delivery::PublishNamespaceDone)
     }
 
-    fn forget_one(&mut self, session_id: SessionId, track_namespace: &str) -> bool {
+    fn forget_one(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) -> bool {
         let Some(announced) = self.announced.get_mut(&session_id) else {
             return false;
         };
@@ -632,7 +650,7 @@ impl NamespaceState {
 
     /// For a `Delivery::SubscribedNamespace` moqt did not send because no
     /// namespace subscription of the session covers the namespace.
-    pub(crate) fn not_covered(&mut self, session_id: SessionId, track_namespace: &str) {
+    pub(crate) fn not_covered(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) {
         self.forget_one(session_id, track_namespace);
     }
 
@@ -645,15 +663,15 @@ impl NamespaceState {
     pub(crate) fn forget_announced(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
-        kept_prefix: Option<&str>,
+        track_namespace_prefix: &TrackNamespace,
+        kept_prefix: Option<&TrackNamespace>,
     ) {
         let Some(announced) = self.announced.get_mut(&session_id) else {
             return;
         };
         announced.retain(|track_namespace| {
-            !namespace_has_prefix(track_namespace, track_namespace_prefix)
-                || kept_prefix.is_some_and(|kept| namespace_has_prefix(track_namespace, kept))
+            !track_namespace.starts_with(track_namespace_prefix)
+                || kept_prefix.is_some_and(|kept| track_namespace.starts_with(kept))
         });
         if announced.is_empty() {
             self.announced.remove(&session_id);
@@ -696,7 +714,7 @@ impl NamespaceState {
     pub(crate) fn subscribe_at_relay(
         &mut self,
         session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Option<Vec<TrackNamespace>> {
         self.relay_subscriptions.insert(session_id, track_namespace)
     }
@@ -705,14 +723,14 @@ impl NamespaceState {
     pub(crate) fn unsubscribe_at_relay(
         &mut self,
         session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> bool {
         self.relay_subscriptions.remove(session_id, track_namespace)
     }
 
     pub(crate) fn relays_subscribed_under(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> BTreeSet<SessionId> {
         self.relay_subscriptions
             .sessions_under_prefix(track_namespace_prefix)
@@ -723,7 +741,7 @@ impl NamespaceState {
     pub(crate) fn release_relay_subscriptions_under(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> Vec<TrackNamespace> {
         let subscriptions = &self.subscriptions;
         self.relay_subscriptions.remove_under_prefix(
@@ -740,12 +758,12 @@ impl NamespaceState {
     pub(crate) fn supersede_publications_under(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> Vec<TrackNamespace> {
         let mut withdrawn = Vec::new();
         let mut request_ids = Vec::new();
         for (track_namespace, publishers) in &mut self.publications {
-            if !namespace_has_prefix(track_namespace, track_namespace_prefix) {
+            if !track_namespace.starts_with(track_namespace_prefix) {
                 continue;
             }
             publishers.retain(|&(publisher, request_id), _| {
@@ -803,12 +821,12 @@ impl NamespaceState {
 
     /// Marks the namespace watched by a client; returns whether its route is
     /// to be registered, since it was not watched yet.
-    pub(crate) fn watch_route(&mut self, track_namespace: &str) -> bool {
+    pub(crate) fn watch_route(&mut self, track_namespace: &TrackNamespace) -> bool {
         self.watched_routes.watch(track_namespace)
     }
 
     /// Forgets a watched namespace whose route failed to register.
-    pub(crate) fn forget_watched_route(&mut self, track_namespace: &str) {
+    pub(crate) fn forget_watched_route(&mut self, track_namespace: &TrackNamespace) {
         self.watched_routes.forget(track_namespace);
     }
 

@@ -278,6 +278,7 @@ mod tests {
     }
 
     mod sessions {
+        use crate::TrackNamespace;
         use crate::{
             RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
             modules::test_support::{
@@ -299,13 +300,22 @@ mod tests {
 
         async fn subscribe(session: &Session) -> Result<Subscription, RequestFailure> {
             let mut subscriber = session.subscriber();
-            within(subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()))
-                .await
+            within(subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default(),
+            ))
+            .await
         }
 
         async fn publish(session: &Session) -> Result<Subscription, RequestFailure> {
             let publisher = session.publisher();
-            within(publisher.publish("ns".into(), "track".into(), PublishOption::default())).await
+            within(publisher.publish(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                PublishOption::default(),
+            ))
+            .await
         }
 
         async fn accept_subscribe(session: &Session) {
@@ -334,7 +344,11 @@ mod tests {
                 let publisher = client.publisher();
                 let publishing = tokio::spawn(async move {
                     publisher
-                        .publish("ns".into(), "track".into(), PublishOption::default())
+                        .publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default(),
+                        )
                         .await
                 });
                 let SessionEvent::Publish(unanswered) = next_event(&server).await else {
@@ -394,7 +408,11 @@ mod tests {
                 let mut subscriber = client.subscriber();
                 let subscribing = tokio::spawn(async move {
                     subscriber
-                        .subscribe("ns".into(), "track".into(), SubscribeOption::default())
+                        .subscribe(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            SubscribeOption::default(),
+                        )
                         .await
                 });
                 let SessionEvent::Subscribe(_unanswered) = next_event(&server).await else {
@@ -406,7 +424,11 @@ mod tests {
                 let publisher = server.publisher();
                 let (published, _) = within(async {
                     tokio::join!(
-                        publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                        publisher.publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default()
+                        ),
                         accept_publish(&client)
                     )
                 })
@@ -560,6 +582,7 @@ mod tests {
     }
 
     mod crossed_subscribe_answer {
+        use crate::TrackNamespace;
         use crate::{
             RequestErrorCode, RequestFailure, SessionEvent,
             modules::test_support::{
@@ -582,7 +605,11 @@ mod tests {
                 let mut subscriber = client.subscriber();
                 let subscribing = tokio::spawn(async move {
                     subscriber
-                        .subscribe("ns".into(), "track".into(), SubscribeOption::default())
+                        .subscribe(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            SubscribeOption::default(),
+                        )
                         .await
                 });
                 let SessionEvent::Subscribe(handler) = next_event(&server).await else {
@@ -600,7 +627,11 @@ mod tests {
                 let publisher = server.publisher();
                 let (published, _) = within(async {
                     tokio::join!(
-                        publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                        publisher.publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default()
+                        ),
                         accept_publish(&client)
                     )
                 })

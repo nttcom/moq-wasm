@@ -104,6 +104,7 @@ mod tests {
     use tokio::sync::watch;
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         domain::{delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason},
         test_support::{
@@ -136,7 +137,7 @@ mod tests {
         let idle_cache_reference_count = Arc::strong_count(&cache);
         let (subscriber_mailbox_sender, subscriber_mailbox_receiver) = mpsc::unbounded_channel();
         TestContext {
-            track_key: TrackKey::new("ns", "track"),
+            track_key: TrackKey::new(ns("ns"), "track"),
             cache,
             idle_cache_reference_count,
             publisher,

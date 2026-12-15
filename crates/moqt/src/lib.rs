@@ -37,6 +37,7 @@ pub use crate::modules::moqt::domains::token_keeper::{RefreshToken, TokenKeeper}
 pub use crate::modules::moqt::domains::track_reader::{TrackEvent, TrackObject};
 pub use crate::modules::moqt::domains::track_reader::TrackReader;
 pub use crate::modules::moqt::domains::track_writer::TrackWriter;
+pub use crate::modules::moqt::names::{ParseNameError, TrackName, TrackNamespace};
 #[cfg(target_arch = "wasm32")]
 pub use crate::modules::moqt::protocol::BROWSER;
 #[cfg(not(target_arch = "wasm32"))]

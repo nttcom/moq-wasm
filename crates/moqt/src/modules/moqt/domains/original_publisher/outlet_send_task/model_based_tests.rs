@@ -21,7 +21,7 @@ use super::{
     Payload, send,
 };
 use crate::{
-    Session, TrackWriter,
+    Session, TrackNamespace, TrackWriter,
     modules::{
         test_support::{
             accept_publish, data_receiver, in_memory_draft18_sessions_wrapping,
@@ -212,7 +212,11 @@ impl Driver {
         let publisher = client.publisher();
         let (published, accepted) = within(async {
             tokio::join!(
-                publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                publisher.publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default()
+                ),
                 accept_publish(&server)
             )
         })

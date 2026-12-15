@@ -1,5 +1,4 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
-
 /// The publisher could not open the stream of the PUBLISH for a track the
 /// namespace subscription for `track_namespace_prefix` covers, and will send
 /// no PUBLISH for it on that subscription (draft-18 §6.1 PUBLISH_BLOCKED,
@@ -7,9 +6,9 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 /// message, so a draft-14 session never raises it.
 #[derive(Clone, Debug)]
 pub struct PublishBlockedHandler {
-    pub track_namespace_prefix: String,
-    pub track_namespace: String,
-    pub track_name: String,
+    pub track_namespace_prefix: TrackNamespace,
+    pub track_namespace: TrackNamespace,
+    pub track_name: TrackName,
 }
 
 impl PublishBlockedHandler {
@@ -19,9 +18,9 @@ impl PublishBlockedHandler {
         track_name: &TrackName,
     ) -> Self {
         Self {
-            track_namespace_prefix: prefix.to_string(),
-            track_namespace: prefix.concat(suffix).to_string(),
-            track_name: track_name.to_string_lossy(),
+            track_namespace_prefix: prefix.clone(),
+            track_namespace: prefix.concat(suffix),
+            track_name: track_name.clone(),
         }
     }
 }

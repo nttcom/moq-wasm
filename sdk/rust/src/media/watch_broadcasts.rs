@@ -1,7 +1,7 @@
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use moqt::{
-    client,
+    TrackNamespace, client,
     executor::{self, AbortOnDrop},
 };
 use tokio::time::Instant;
@@ -36,7 +36,8 @@ where
     F: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let client = session.client().clone();
-    let watch = client.watch_namespaces(prefix).await?;
+    let prefix: Vec<&str> = prefix.iter().map(AsRef::as_ref).collect();
+    let watch = client.watch_namespaces(&prefix).await?;
     let mut running: HashMap<Vec<String>, HandlerTask> = HashMap::new();
     let empty_deadline = || {
         options
@@ -56,14 +57,20 @@ where
         let Some(event) = event else {
             return Ok(());
         };
-        if skips(&client, &options, &event.namespace) {
+        // A broadcast's namespace is text, so no handler takes other bytes.
+        let Some(fields) = event.namespace.utf8_fields() else {
+            tracing::debug!(track_namespace = %event.namespace, "non-UTF-8 namespace skipped");
+            continue;
+        };
+        let namespace: Vec<String> = fields.into_iter().map(str::to_owned).collect();
+        if skips(&client, &options, &namespace) {
             continue;
         }
-        running.remove(&event.namespace);
+        running.remove(&namespace);
         if event.active {
-            let broadcast = RemoteBroadcast::new(client.clone(), event.namespace.clone());
-            let task = HandlerTask::run(handler(broadcast), event.namespace.join("/"));
-            running.insert(event.namespace, task);
+            let broadcast = RemoteBroadcast::new(client.clone(), namespace.clone());
+            let task = HandlerTask::run(handler(broadcast), event.namespace);
+            running.insert(namespace, task);
         } else if running.is_empty() {
             empty_until = empty_deadline();
         }
@@ -85,11 +92,11 @@ struct HandlerTask {
 impl HandlerTask {
     fn run(
         handler: impl Future<Output = anyhow::Result<()>> + Send + 'static,
-        track_namespace: String,
+        track_namespace: TrackNamespace,
     ) -> Self {
         let join_handle = executor::spawn("moq-wasm-broadcast-handler", async move {
             if let Err(error) = handler.await {
-                tracing::warn!(error = %format!("{error:#}"), track_namespace, "broadcast handler failed");
+                tracing::warn!(error = %format!("{error:#}"), %track_namespace, "broadcast handler failed");
             }
         })
         .abort_on_drop();

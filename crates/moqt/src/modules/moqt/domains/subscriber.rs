@@ -1,4 +1,4 @@
-use crate::modules::moqt::names::TrackNamespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 pub(crate) mod fetch;
 pub(crate) mod namespace;
 pub(crate) mod subscribe;
@@ -18,7 +18,6 @@ use crate::{
         data_plane::data_receiver::DataReceiver,
         domains::{
             connection::{Connection, LogicalId},
-            namespace_tuple,
             request_failure::record_outcome,
             session_context::SessionContext,
         },
@@ -40,8 +39,8 @@ impl Subscriber {
         token: &str,
     ) -> Result<(), RequestFailure> {
         self.track_status(
-            app_id,
-            "update_auth_token".to_string(),
+            TrackNamespace::from([app_id]),
+            TrackName::from("update_auth_token"),
             vec![AuthorizationToken::use_value_utf8(token)],
         )
         .await
@@ -61,8 +60,8 @@ impl Subscriber {
     )]
     pub async fn track_status(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         authorization_tokens: Vec<AuthorizationToken>,
     ) -> Result<TrackStatusOk, RequestFailure> {
         record_outcome(
@@ -73,18 +72,17 @@ impl Subscriber {
 
     async fn track_status_answered(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         authorization_tokens: Vec<AuthorizationToken>,
     ) -> Result<TrackStatusOk, RequestFailure> {
         let connection = self.session.connection();
-        let vec_namespace = TrackNamespace::from(namespace_tuple(&track_namespace));
         let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
         let track_status = Subscribe {
             request_id,
-            track_namespace: vec_namespace,
-            track_name: track_name.into(),
+            track_namespace,
+            track_name,
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: false,
@@ -190,6 +188,7 @@ impl Subscriber {
 
 #[cfg(test)]
 mod tests {
+    use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -266,8 +265,8 @@ mod tests {
         let request = tokio::spawn(async move {
             subscriber
                 .fetch(
-                    "ns".to_string(),
-                    track_name,
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(track_name),
                     START,
                     END,
                     FetchOption::default(),
@@ -380,7 +379,10 @@ mod tests {
     }
 
     fn holds_ledger(client: &Session) -> bool {
-        client.subscriber().session.holds_ledger("ns", TRACK)
+        client
+            .subscriber()
+            .session
+            .holds_ledger(&TrackNamespace::from(["ns"]), &TrackName::from(TRACK))
     }
 
     async fn fetch_never_taken_keeps_no_ledger(client: Session, server: Session) {
@@ -795,7 +797,11 @@ mod tests {
         let track_name = track_name.to_string();
         let request = tokio::spawn(async move {
             subscriber
-                .subscribe("ns".to_string(), track_name, option)
+                .subscribe(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(track_name),
+                    option,
+                )
                 .await
         });
         let SessionEvent::Subscribe(handler) = next_event(server).await else {
@@ -973,7 +979,10 @@ mod tests {
                 received.into_iter().enumerate()
             {
                 assert_eq!(subscription.request_id(), request_id, "{}", tracks[index]);
-                assert_eq!(subscription.track_namespace(), "ns");
+                assert_eq!(
+                    subscription.track_namespace(),
+                    &TrackNamespace::from(["ns"])
+                );
                 assert_eq!(subscription.track_name(), tracks[index]);
                 assert_eq!(subscription.track_alias(), aliases[index]);
                 assert_eq!(received_alias, aliases[index]);
@@ -1403,8 +1412,8 @@ mod tests {
             spawn_connected_native_sessions("subscriber-fetch-drop-after-ok").await;
         let mut subscriber = client.subscriber();
         let mut request = Box::pin(subscriber.fetch(
-            "ns".to_string(),
-            TRACK.to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from(TRACK),
             START,
             END,
             FetchOption::default(),
@@ -1474,8 +1483,8 @@ mod tests {
         let session = client.subscriber().session;
         let mut subscriber = client.subscriber();
         let mut request = Box::pin(subscriber.subscribe(
-            "ns".to_string(),
-            TRACK.to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from(TRACK),
             SubscribeOption::default(),
         ));
         let SessionEvent::Subscribe(handler) = send_without_waiting(&mut request, &server).await
@@ -1503,8 +1512,8 @@ mod tests {
         let session = client.subscriber().session;
         let mut subscriber = client.subscriber();
         let mut request = Box::pin(subscriber.subscribe(
-            "ns".to_string(),
-            TRACK.to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from(TRACK),
             SubscribeOption::default(),
         ));
         let SessionEvent::Subscribe(handler) = send_without_waiting(&mut request, &server).await
@@ -1542,8 +1551,8 @@ mod tests {
             let request = tokio::spawn(async move {
                 subscriber
                     .subscribe(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         SubscribeOption::default(),
                     )
                     .await
@@ -1574,8 +1583,8 @@ mod tests {
         let request = tokio::spawn(async move {
             subscriber
                 .subscribe_group_start(
-                    "ns".to_string(),
-                    TRACK.to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(TRACK),
                     NEW_GROUP_AFTER,
                     SubscribeOption {
                         subscriber_priority: SUBSCRIBER_PRIORITY,
@@ -1619,7 +1628,7 @@ mod tests {
         // Act
         let request = tokio::spawn(async move {
             subscriber
-                .subscribe("ns".to_string(), TRACK.to_string(), option)
+                .subscribe(TrackNamespace::from(["ns"]), TrackName::from(TRACK), option)
                 .await
         });
         let SessionEvent::Subscribe(handler) = next_event(&server).await else {
@@ -1642,8 +1651,8 @@ mod tests {
         let request = tokio::spawn(async move {
             subscriber
                 .subscribe_current_group(
-                    "ns".to_string(),
-                    TRACK.to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(TRACK),
                     SubscribeOption {
                         subscriber_priority: SUBSCRIBER_PRIORITY,
                         delivery_timeout: Some(2_000),
@@ -1680,8 +1689,8 @@ mod tests {
         let request = tokio::spawn(async move {
             subscriber
                 .subscribe_group_start(
-                    "ns".to_string(),
-                    TRACK.to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(TRACK),
                     NEW_GROUP_AFTER,
                     SubscribeOption {
                         delivery_timeout: Some(2_000),
@@ -1841,8 +1850,8 @@ mod tests {
         let _request = tokio::spawn(async move {
             subscriber
                 .subscribe_group_start(
-                    "ns".to_string(),
-                    TRACK.to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(TRACK),
                     NEW_GROUP_AFTER,
                     SubscribeOption {
                         subscriber_priority: SUBSCRIBER_PRIORITY,
@@ -1900,8 +1909,8 @@ mod tests {
         let request = tokio::spawn(async move {
             subscriber
                 .subscribe_current_group(
-                    "ns".to_string(),
-                    TRACK.to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(TRACK),
                     SubscribeOption::default(),
                 )
                 .await
@@ -2004,8 +2013,8 @@ mod tests {
         let _request = tokio::spawn(async move {
             subscriber
                 .subscribe_current_group(
-                    "ns".to_string(),
-                    TRACK.to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(TRACK),
                     SubscribeOption::default(),
                 )
                 .await
@@ -2057,12 +2066,12 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_native_sessions("subscriber-unsubscribe-namespace").await;
-        subscribe_namespace_accepted(&client, &server, "room/a").await;
+        subscribe_namespace_accepted(&client, &server, &["room", "a"]).await;
 
         // Act
         client
             .subscriber()
-            .unsubscribe_namespace("room/a".to_string())
+            .unsubscribe_namespace(TrackNamespace::from(["room", "a"]))
             .await
             .unwrap();
         let event = next_event(&server).await;
@@ -2071,7 +2080,10 @@ mod tests {
         let SessionEvent::UnsubscribeNamespace(handler) = event else {
             panic!("expected UNSUBSCRIBE_NAMESPACE, got {event:?}");
         };
-        assert_eq!(handler.track_namespace_prefix, "room/a");
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["room", "a"])
+        );
     }
 
     #[tokio::test]
@@ -2100,7 +2112,10 @@ mod tests {
         let subscriber = client.subscriber();
         let first = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace("a".into(), NamespaceInterest::NamespacesAndTracks)
+                .subscribe_namespace(
+                    TrackNamespace::from(["a"]),
+                    NamespaceInterest::NamespacesAndTracks,
+                )
                 .await
         });
         let SessionEvent::SubscribeNameSpace(_first_handler) = next_event(&server).await else {
@@ -2126,7 +2141,10 @@ mod tests {
         let session = subscriber.session.clone();
         let subscribed = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace("a".into(), NamespaceInterest::NamespacesAndTracks)
+                .subscribe_namespace(
+                    TrackNamespace::from(["a"]),
+                    NamespaceInterest::NamespacesAndTracks,
+                )
                 .await
         });
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
@@ -2134,9 +2152,13 @@ mod tests {
         };
 
         // Act
-        within(client.subscriber().unsubscribe_namespace("a".into()))
-            .await
-            .unwrap();
+        within(
+            client
+                .subscriber()
+                .unsubscribe_namespace(TrackNamespace::from(["a"])),
+        )
+        .await
+        .unwrap();
         handler.ok().await.unwrap();
         within(subscribed).await.unwrap().unwrap();
 
@@ -2158,7 +2180,10 @@ mod tests {
         let session = subscriber.session.clone();
         let subscribed = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace("a".into(), NamespaceInterest::NamespacesAndTracks)
+                .subscribe_namespace(
+                    TrackNamespace::from(["a"]),
+                    NamespaceInterest::NamespacesAndTracks,
+                )
                 .await
         });
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
@@ -2195,7 +2220,10 @@ mod tests {
         let subscribe = |subscriber: super::Subscriber| {
             tokio::spawn(async move {
                 subscriber
-                    .subscribe_namespace("a".into(), NamespaceInterest::NamespacesAndTracks)
+                    .subscribe_namespace(
+                        TrackNamespace::from(["a"]),
+                        NamespaceInterest::NamespacesAndTracks,
+                    )
                     .await
             })
         };
@@ -2203,9 +2231,13 @@ mod tests {
         let SessionEvent::SubscribeNameSpace(first) = next_event(&server).await else {
             panic!("expected SUBSCRIBE_NAMESPACE from the client");
         };
-        within(client.subscriber().unsubscribe_namespace("a".into()))
-            .await
-            .unwrap();
+        within(
+            client
+                .subscriber()
+                .unsubscribe_namespace(TrackNamespace::from(["a"])),
+        )
+        .await
+        .unwrap();
         let SessionEvent::UnsubscribeNamespace(_) = next_event(&server).await else {
             panic!("expected UNSUBSCRIBE_NAMESPACE from the client");
         };
@@ -2229,7 +2261,10 @@ mod tests {
             .update(|carried| carried.namespaces.values().cloned().collect::<Vec<_>>());
         assert_eq!(
             carried,
-            [("a".to_string(), NamespaceInterest::NamespacesAndTracks)]
+            [(
+                TrackNamespace::from(["a"]),
+                NamespaceInterest::NamespacesAndTracks
+            )]
         );
     }
 

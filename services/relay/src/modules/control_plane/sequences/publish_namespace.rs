@@ -1,5 +1,6 @@
 use moqt::RequestErrorCode;
 
+use crate::modules::domain::track_key::TrackNamespace;
 use crate::modules::{
     cascading::namespace_routes::ReconciledRoute,
     control_plane::{
@@ -84,7 +85,7 @@ impl PublishNamespace {
     async fn join_tracks_wanting_publisher_relays(
         ctx: &RelayContext,
         announcing_session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) {
         let relays = match ctx
             .route_registry
@@ -111,7 +112,7 @@ impl PublishNamespace {
     /// publishers already feed is subscribed to each of them.
     fn join_tracks_wanting_publishers(
         announcing_session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         publisher_peer: SessionPeer,
         publisher_session_id: Option<SessionId>,
         publishers: Vec<UpstreamPublisher>,
@@ -143,7 +144,7 @@ impl PublishNamespace {
     async fn notify_to_subscribers(
         &self,
         ctx: &RelayContext,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         publisher_peer: SessionPeer,
     ) {
         let announcements = ctx
@@ -210,13 +211,14 @@ impl PublishNamespace {
 
 #[cfg(test)]
 mod tests {
-    use crate::modules::test_support::directory_fixtures::delivery_control;
-    use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use std::{sync::Arc, time::Duration};
 
-    use moqt::{SessionEvent, namespace::join_namespace};
+    use moqt::{SessionEvent, TrackNamespace};
 
     use super::*;
+    use crate::modules::test_support::directory_fixtures::delivery_control;
+    use crate::modules::test_support::directory_fixtures::downstream_subscription;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
             test_support::{app_token, connect_client, spawn_relay_with_verifier},
@@ -230,7 +232,8 @@ mod tests {
                 MockPublishNamespaceHandler, RecordedControlMessages,
                 recorded_session_answering_subscribe, session_repository_with_session, wait_until,
             },
-            relay_clients::{next_event, publish_namespace, subscribe_namespace},
+            relay_clients::{next_event, subscribe_namespace},
+            within,
         },
     };
 
@@ -285,7 +288,7 @@ mod tests {
             .await;
         let publishers = || {
             table
-                .track_state(&TrackKey::new("ns", "track"))
+                .track_state(&TrackKey::new(ns("ns"), "track"))
                 .map(|track| track.producers.into_keys().collect::<Vec<_>>())
         };
         wait_until(|| publishers() == Some(vec![PUBLISHER_SESSION, ANNOUNCING_PUBLISHER]))
@@ -317,12 +320,18 @@ mod tests {
         let namespace = ["APP", "directory/filename"];
 
         // Act
-        publish_namespace(&publisher, &join_namespace(&namespace)).await;
+        within(
+            publisher
+                .publisher()
+                .publish_namespace(TrackNamespace::from(namespace)),
+        )
+        .await
+        .unwrap();
 
         // Assert
         let SessionEvent::PublishNamespace(announced) = next_event(&watcher).await else {
             panic!("expected the namespace to be forwarded");
         };
-        assert_eq!(announced.track_namespace_tuple, namespace);
+        assert_eq!(announced.track_namespace, TrackNamespace::from(namespace));
     }
 }

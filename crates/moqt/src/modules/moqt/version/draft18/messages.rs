@@ -727,8 +727,8 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
         STANDALONE => {
             let (track_namespace, track_name) = get_full_track_name(buf)?;
             FetchParams::Standalone {
-                track_namespace: track_namespace.to_strings(),
-                track_name: track_name.to_string_lossy(),
+                track_namespace,
+                track_name,
                 start_location: get_location(buf)?,
                 end_location: get_location(buf)?,
             }
@@ -784,11 +784,7 @@ pub(crate) fn encode_fetch(fetch: &Fetch) -> anyhow::Result<BytesMut> {
             end_location,
         } => {
             put_vi64(&mut payload, STANDALONE);
-            put_full_track_name(
-                &mut payload,
-                &TrackNamespace::from(track_namespace.as_slice()),
-                &TrackName::from(track_name.as_str()),
-            )?;
+            put_full_track_name(&mut payload, track_namespace, track_name)?;
             put_location(&mut payload, start_location);
             put_location(&mut payload, end_location);
         }
@@ -1102,8 +1098,8 @@ fn get_redirect(buf: &mut Bytes) -> Result<Redirect, DecodeError> {
     let (track_namespace, track_name) = get_full_track_name(buf)?;
     Ok(Redirect {
         connect_uri,
-        track_namespace: track_namespace.to_strings(),
-        track_name: track_name.to_string_lossy(),
+        track_namespace,
+        track_name,
     })
 }
 
@@ -1113,11 +1109,7 @@ fn put_redirect(buf: &mut BytesMut, redirect: &Redirect) -> anyhow::Result<()> {
         "Connect URI longer than 8192 bytes"
     );
     put_string(buf, &redirect.connect_uri);
-    put_full_track_name(
-        buf,
-        &TrackNamespace::from(redirect.track_namespace.as_slice()),
-        &TrackName::from(redirect.track_name.as_str()),
-    )
+    put_full_track_name(buf, &redirect.track_namespace, &redirect.track_name)
 }
 
 pub(crate) fn encode_publish_done(
@@ -1308,8 +1300,8 @@ mod tests {
             subscriber_priority: 9,
             group_order: GroupOrder::Descending,
             fetch_params: FetchParams::Standalone {
-                track_namespace: vec!["live".to_string()],
-                track_name: "video".to_string(),
+                track_namespace: TrackNamespace::from(["live"]),
+                track_name: TrackName::from("video"),
                 start_location: location(1, 0),
                 end_location: location(4, 0),
             },
@@ -1428,8 +1420,8 @@ mod tests {
                 subscriber_priority: 9,
                 group_order: GroupOrder::Ascending,
                 fetch_params: FetchParams::Standalone {
-                    track_namespace: vec!["live".to_string()],
-                    track_name: "video".to_string(),
+                    track_namespace: TrackNamespace::from(["live"]),
+                    track_name: TrackName::from("video"),
                     start_location: location(1, 0),
                     end_location: location(4, 0),
                 },
@@ -1577,8 +1569,8 @@ mod tests {
     fn redirect() -> Redirect {
         Redirect {
             connect_uri: "moqt://b".to_string(),
-            track_namespace: vec!["live".to_string(), "room".to_string()],
-            track_name: "video".to_string(),
+            track_namespace: TrackNamespace::from(["live", "room"]),
+            track_name: TrackName::from("video"),
         }
     }
 
@@ -1638,7 +1630,7 @@ mod tests {
             ..redirect()
         };
         let long_name = Redirect {
-            track_name: "t".repeat(4096),
+            track_name: TrackName::from("t".repeat(4096)),
             ..redirect()
         };
 
@@ -2231,10 +2223,11 @@ mod tests {
         /// §2.4.1 and the 8,192 bytes `get_uri` reads: a Redirect beyond them
         /// would close the receiver's session, so it is not encoded.
         fn exceeds_limits(redirect: &Redirect) -> bool {
-            let namespace_bytes: usize = redirect.track_namespace.iter().map(String::len).sum();
+            let fields = redirect.track_namespace.fields();
+            let namespace_bytes: usize = fields.iter().map(|field| field.len()).sum();
             redirect.connect_uri.len() as u64 > MAX_URI_LENGTH
-                || redirect.track_namespace.len() > 32
-                || namespace_bytes + redirect.track_name.len() > 4096
+                || fields.len() > 32
+                || namespace_bytes + redirect.track_name.as_bytes().len() > 4096
         }
 
         fn ends_before_start(filter: &FilterType) -> bool {

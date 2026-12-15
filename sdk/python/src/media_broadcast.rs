@@ -204,7 +204,7 @@ impl MediaSource {
                 .await
                 .ok_or_else(|| PyRuntimeError::new_err("the media source stopped publishing"))?;
             Ok(Demand {
-                track_name: demand.track_name,
+                track_name: String::from_utf8_lossy(demand.track_name.as_bytes()).into_owned(),
                 wanted: demand.wanted,
             })
         })

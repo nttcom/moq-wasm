@@ -374,7 +374,7 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::SessionEvent(SessionEvent::FetchCancel(fetch_cancel_handler))
             }
             ReceivedMessage::PublishNamespaceCancel(publish_namespace_cancel) => {
-                let track_namespace = publish_namespace_cancel.track_namespace.to_string();
+                let track_namespace = publish_namespace_cancel.track_namespace;
                 session.forget_cancelled_namespace(connection.generation, track_namespace.clone());
                 let publish_namespace_cancel_handler = PublishNamespaceCancelHandler::new(
                     track_namespace,
@@ -568,6 +568,7 @@ fn error_response(
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackNamespace;
     use bytes::BytesMut;
 
     use crate::{
@@ -672,7 +673,11 @@ mod tests {
         let publisher = client.publisher();
         let (refused, ()) = within(async {
             tokio::join!(
-                publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                publisher.publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default()
+                ),
                 async {
                     let SessionEvent::Publish(handler) = next_event(&server).await else {
                         panic!("expected PUBLISH from the client");
@@ -689,8 +694,11 @@ mod tests {
 
         // Act: the peer subscribes to the track it refused
         let mut subscriber = server.subscriber();
-        let mut subscribing =
-            Box::pin(subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()));
+        let mut subscribing = Box::pin(subscriber.subscribe(
+            TrackNamespace::from(["ns"]),
+            "track".into(),
+            SubscribeOption::default(),
+        ));
         let event = tokio::select! {
             event = next_event(&client) => event,
             refused = &mut subscribing => {

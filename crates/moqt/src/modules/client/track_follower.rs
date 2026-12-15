@@ -3,9 +3,8 @@ use std::{future::pending, sync::Arc};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::modules::moqt::domains::join_namespace;
 use crate::{
-    RequestErrorCode, Session, SessionEvent,
+    RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
         client::{
             event_handler::{EventHandler, HandlerId},
@@ -47,13 +46,13 @@ impl TrackFollower {
     pub(super) fn new(
         session: Arc<Session>,
         routes: Arc<Routes>,
-        namespace: Vec<String>,
-        track: String,
+        namespace: TrackNamespace,
+        track: TrackName,
         announcements: NamespaceEventReceiver,
     ) -> Self {
         let (publish_sender, publish_receiver) = mpsc::unbounded_channel();
         let handler = routes.add_handler(Arc::new(PublishTaker {
-            namespace: join_namespace(&namespace),
+            namespace: namespace.clone(),
             track: track.clone(),
             publish_sender,
         }));
@@ -88,8 +87,8 @@ impl Drop for TrackFollower {
 }
 
 struct PublishTaker {
-    namespace: String,
-    track: String,
+    namespace: TrackNamespace,
+    track: TrackName,
     publish_sender: mpsc::UnboundedSender<PublishHandler>,
 }
 
@@ -123,8 +122,8 @@ impl FollowTask {
 
 struct Follow {
     session: Arc<Session>,
-    namespace: Vec<String>,
-    track: String,
+    namespace: TrackNamespace,
+    track: TrackName,
     announcements: NamespaceEventReceiver,
     publish_receiver: mpsc::UnboundedReceiver<PublishHandler>,
     event_sender: mpsc::UnboundedSender<FollowEvent>,
@@ -190,7 +189,6 @@ impl Follow {
     }
 
     async fn subscribe(&self) -> Option<Subscription> {
-        let namespace = join_namespace(&self.namespace);
         let option = SubscribeOption {
             filter_type: FilterType::NextGroupStart,
             ..SubscribeOption::default()
@@ -198,14 +196,14 @@ impl Follow {
         match self
             .session
             .subscriber()
-            .subscribe(namespace.clone(), self.track.clone(), option)
+            .subscribe(self.namespace.clone(), self.track.clone(), option)
             .await
         {
             Ok(subscription) => Some(self.subscription(subscription)),
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    track_namespace = %namespace,
+                    track_namespace = %self.namespace,
                     track_name = %self.track,
                     "announced track not subscribed"
                 );
@@ -356,7 +354,7 @@ mod tests {
         }
     }
 
-    struct RecordSubscribes(mpsc::UnboundedSender<String>);
+    struct RecordSubscribes(mpsc::UnboundedSender<TrackNamespace>);
 
     #[async_trait]
     impl EventHandler for RecordSubscribes {
@@ -368,7 +366,7 @@ mod tests {
         }
     }
 
-    fn record_subscribes(publisher: &ClientSession) -> mpsc::UnboundedReceiver<String> {
+    fn record_subscribes(publisher: &ClientSession) -> mpsc::UnboundedReceiver<TrackNamespace> {
         let (sender, receiver) = mpsc::unbounded_channel();
         publisher.add_handler(Arc::new(RecordSubscribes(sender)));
         receiver
@@ -446,7 +444,7 @@ mod tests {
         within(
             publisher
                 .original_publisher()
-                .end_track(&NAMESPACE.join("/"), TRACK),
+                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from(TRACK)),
         )
         .await
         .unwrap();
@@ -601,7 +599,10 @@ mod tests {
         assert_eq!(payload(event), Some(Bytes::from_static(b"keys")));
         assert_eq!(
             [initial_subscribe, final_subscribe],
-            [NAMESPACE.join("/"), NAMESPACE.join("/")]
+            [
+                TrackNamespace::from(NAMESPACE),
+                TrackNamespace::from(NAMESPACE)
+            ]
         );
         assert!(subscribes.try_recv().is_err());
     }
@@ -631,7 +632,7 @@ mod tests {
         within(
             publisher
                 .original_publisher()
-                .end_track(&NAMESPACE.join("/"), TRACK),
+                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from(TRACK)),
         )
         .await
         .unwrap();
@@ -648,7 +649,7 @@ mod tests {
         // Assert
         assert!(early_subscribe.is_err());
         assert_eq!(left, Some(FollowEvent::PublisherLeft));
-        assert_eq!(handover_subscribe, Some(NAMESPACE.join("/")));
+        assert_eq!(handover_subscribe, Some(TrackNamespace::from(NAMESPACE)));
         assert_eq!(payload(next_object), Some(Bytes::from_static(b"second")));
     }
 

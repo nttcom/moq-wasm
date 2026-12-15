@@ -91,6 +91,8 @@ mod tests {
     };
     use tokio::{sync::Notify, task::JoinHandle};
 
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{app_token, connect_draft18_client, spawn_draft18_relay},
         test_support::{
@@ -116,12 +118,21 @@ mod tests {
             let session = Arc::new(session);
             let origin = OriginalPublisher::default();
             origin
-                .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
+                .ensure_track(
+                    &ns(NAMESPACE),
+                    &TrackName::from(TRACK),
+                    0,
+                    Retention::NewestOnly,
+                )
                 .await
                 .unwrap();
             let requested = Arc::new(Notify::new());
             origin
-                .accept_new_group_requests(NAMESPACE, TRACK, requested.clone())
+                .accept_new_group_requests(
+                    &ns(NAMESPACE),
+                    &TrackName::from(TRACK),
+                    requested.clone(),
+                )
                 .await
                 .unwrap();
             publish_namespace(&session, NAMESPACE).await;
@@ -149,9 +160,12 @@ mod tests {
 
         /// Sends PUBLISH for the track and writes its first group.
         async fn publish(&self) {
-            within(self.origin.publish(&self.session, NAMESPACE, TRACK))
-                .await
-                .unwrap();
+            within(
+                self.origin
+                    .publish(&self.session, &ns(NAMESPACE), &TrackName::from(TRACK)),
+            )
+            .await
+            .unwrap();
             self.write_group().await;
         }
 
@@ -164,7 +178,10 @@ mod tests {
                     GroupBoundary::Within
                 };
                 let object = OutgoingObject::plain(group, "a".into());
-                self.origin.write(NAMESPACE, TRACK, object).await.unwrap();
+                self.origin
+                    .write(&ns(NAMESPACE), &TrackName::from(TRACK), object)
+                    .await
+                    .unwrap();
             }
         }
 
@@ -220,7 +237,7 @@ mod tests {
         within(
             subscriber
                 .subscriber()
-                .subscribe_namespace(NAMESPACE.to_string(), NamespaceInterest::Tracks),
+                .subscribe_namespace(ns(NAMESPACE), NamespaceInterest::Tracks),
         )
         .await
         .unwrap();

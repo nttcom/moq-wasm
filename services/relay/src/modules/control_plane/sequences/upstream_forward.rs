@@ -78,6 +78,8 @@ mod tests {
         subscribe::SubscribeOption,
     };
 
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{
             app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
@@ -97,8 +99,8 @@ mod tests {
             ..PublishOption::default()
         };
         let published = within(publisher.publisher().publish(
-            NAMESPACE.to_string(),
-            TRACK.to_string(),
+            ns(NAMESPACE),
+            TrackName::from(TRACK),
             option,
         ))
         .await
@@ -184,7 +186,7 @@ mod tests {
             NEXT_REQUEST_TIMEOUT,
             publisher
                 .publisher()
-                .publish_namespace(format!("{NAMESPACE}/other")),
+                .publish_namespace(ns(&format!("{NAMESPACE}/other"))),
         )
         .await;
 
@@ -241,15 +243,20 @@ mod tests {
         let publisher = Arc::new(connect_draft18_client(&relay).await);
         let origin = OriginalPublisher::default();
         origin
-            .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
+            .ensure_track(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
         origin
-            .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+            .publish_on_demand(&ns(NAMESPACE), &TrackName::from(TRACK), demand_sender)
             .await
             .unwrap();
-        within(origin.publish(&publisher, NAMESPACE, TRACK))
+        within(origin.publish(&publisher, &ns(NAMESPACE), &TrackName::from(TRACK)))
             .await
             .unwrap();
         let events = tokio::spawn({
@@ -260,10 +267,11 @@ mod tests {
                 }
             }
         });
+        let (namespace, track) = (ns(NAMESPACE), TrackName::from(TRACK));
         let write = |group, payload: &'static str| {
             origin.write(
-                NAMESPACE,
-                TRACK,
+                &namespace,
+                &track,
                 OutgoingObject::plain(group, payload.into()),
             )
         };

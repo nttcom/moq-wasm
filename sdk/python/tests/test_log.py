@@ -92,6 +92,14 @@ class Handler(logging.Handler):
         self.records.append(record)
 
 
+PLAIN_BYTES = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def text_form(field: str) -> str:
+    """A namespace field or track name in the draft-18 §1.5 form moqt logs it in."""
+    return "".join(chr(byte) if byte in PLAIN_BYTES else f".{byte:02x}" for byte in field.encode())
+
+
 def wait_for_logged(handler: Handler, message: str) -> logging.LogRecord:
     return wait_until(lambda: next((record for record in handler.records if message in record.getMessage()), None))
 
@@ -115,7 +123,7 @@ async def test_a_native_event_reaches_logging_under_its_target_with_its_fields(r
     assert logged.levelno == logging.INFO
     assert logged.name.startswith("moq_wasm.native.moqt.")
     assert logged.moq_fields["track_name"] == TRACK
-    assert record["fields"]["track_namespace"] == "/".join(namespace)
+    assert record["fields"]["track_namespace"] == "-".join(map(text_form, namespace))
     moqt_logger.removeHandler(handler)
     moqt_logger.setLevel(logging.NOTSET)
     await subscriber.close()
@@ -164,12 +172,12 @@ async def test_the_records_of_a_session_with_a_token_go_to_telemetry_under_it(re
     with pytest.raises(moq_wasm.RequestError):
         await within(session.subscribe([app_id, "nobody"], track_name))
     report = OBSERVABILITY.wait_for(
-        lambda report: any(log["fields"].get("track_name") == track_name for log in report["logs"])
+        lambda report: any(log["fields"].get("track_name") == text_form(track_name) for log in report["logs"])
     )
 
     # Assert
     assert (report["token"], report["service"], report["page"]) == (token, "python", "pytest")
-    assert LOGS.wait_for(lambda record: record["fields"].get("track_name") == track_name)["token"] == token
+    assert LOGS.wait_for(lambda record: record["fields"].get("track_name") == text_form(track_name))["token"] == token
     await session.close()
 
 

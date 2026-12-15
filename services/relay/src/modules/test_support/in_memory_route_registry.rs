@@ -11,13 +11,13 @@ use tokio::sync::Notify;
 
 use crate::modules::{
     cascading::route_registry::{RelayInfo, RelayRouteRegistry},
-    domain::track_key::TrackKey,
+    domain::track_key::{TrackKey, TrackNamespace},
 };
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Routes {
-    pub(crate) namespace_publishers: BTreeSet<String>,
-    pub(crate) namespace_subscribers: BTreeSet<String>,
+    pub(crate) namespace_publishers: BTreeSet<TrackNamespace>,
+    pub(crate) namespace_subscribers: BTreeSet<TrackNamespace>,
     pub(crate) track_publishers: HashSet<TrackKey>,
 }
 
@@ -94,20 +94,23 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
         Ok(None)
     }
 
-    async fn register_namespace_publisher(&self, track_namespace: &str) -> anyhow::Result<()> {
+    async fn register_namespace_publisher(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         self.pass_held_call().await;
         if self.registration_fails() {
             anyhow::bail!("route registry down");
         }
         self.lock()
             .namespace_publishers
-            .insert(track_namespace.to_string());
+            .insert(track_namespace.clone());
         Ok(())
     }
 
     async fn register_namespace_subscriber(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<()> {
         self.pass_held_call().await;
         if self.registration_fails() {
@@ -115,13 +118,13 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
         }
         self.lock()
             .namespace_subscribers
-            .insert(track_namespace_prefix.to_string());
+            .insert(track_namespace_prefix.clone());
         Ok(())
     }
 
     async fn find_active_namespace_publishers(
         &self,
-        _track_namespace: &str,
+        _track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         Ok(Vec::new())
     }
@@ -145,22 +148,31 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
         Ok(Vec::new())
     }
 
-    async fn register_watched_namespace(&self, _track_namespace: &str) -> anyhow::Result<()> {
+    async fn register_watched_namespace(
+        &self,
+        _track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 
-    async fn unregister_watched_namespace(&self, _track_namespace: &str) -> anyhow::Result<()> {
+    async fn unregister_watched_namespace(
+        &self,
+        _track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 
     async fn find_namespace_publishers_by_prefix(
         &self,
-        _track_namespace_prefix: &str,
-    ) -> anyhow::Result<Vec<String>> {
+        _track_namespace_prefix: &TrackNamespace,
+    ) -> anyhow::Result<Vec<TrackNamespace>> {
         Ok(Vec::new())
     }
 
-    async fn unregister_namespace_publisher(&self, track_namespace: &str) -> anyhow::Result<()> {
+    async fn unregister_namespace_publisher(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         self.pass_held_call().await;
         self.lock().namespace_publishers.remove(track_namespace);
         Ok(())
@@ -168,7 +180,7 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
 
     async fn unregister_namespace_subscriber(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<()> {
         self.pass_held_call().await;
         self.lock()
@@ -179,7 +191,7 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
 
     async fn find_namespace_subscribers(
         &self,
-        _track_namespace: &str,
+        _track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         let held = self.held_subscriber_lookup.lock().unwrap().take();
         if let Some(released) = held {
