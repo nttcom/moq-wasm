@@ -1,5 +1,5 @@
 import { sdkLog } from '../core/log'
-import type { MoqSession, MoqSubscription } from '../core/session'
+import { isSessionClosedError, type MoqSession, type MoqSubscription } from '../core/session'
 import { PUBLISHER_RENDEZVOUS_MS, publisherAbsence } from './internal/publisherRendezvous'
 
 const TARGET = 'moq-wasm::media::phone_call'
@@ -60,7 +60,9 @@ export class CallStates {
           }
         }
       } catch (error) {
-        sdkLog(this.session, 'warn', TARGET, 'call state not read', { error })
+        if (!isSessionClosedError(error)) {
+          sdkLog(this.session, 'warn', TARGET, 'call state not read', { error })
+        }
       }
       if (this.seen && !this.closed) {
         this.onUpdate({ state: 'ended', reason: 'gateway' })

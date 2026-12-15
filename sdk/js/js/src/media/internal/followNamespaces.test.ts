@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { followNamespaces } from './followNamespaces'
 import type { LogRecord } from '../../core/init'
 import { setSdkLogSink } from '../../core/log'
-import type { MoqNamespaceWatch, NamespaceEvent } from '../../core/session'
+import { type MoqNamespaceWatch, type NamespaceEvent, SessionClosedError } from '../../core/session'
 import { noteOwnBroadcast } from '../ownBroadcasts'
 import { FakeTextTrackSession } from '../player/testing/fakeTextTrackSession'
 import { settle } from '../../testing/settle'
@@ -510,4 +510,18 @@ test('a watch that fails is logged and the following ends without rejecting', as
     ['watching broadcasts failed', 'session closed']
   ])
   expect(reported).toEqual([])
+})
+
+test('a watch whose session closes ends without a failure log', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const logged: LogRecord[] = []
+  setSdkLogSink((record) => logged.push(record), 'error')
+
+  // Act
+  const watching = await following(fake, {}, failing(new SessionClosedError({ code: 1, reason: 'lost' })))
+
+  // Assert
+  await expect(watching.followed).resolves.toBeUndefined()
+  expect(logged).toEqual([])
 })

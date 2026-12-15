@@ -1,4 +1,4 @@
-import type { MoqNamespaceWatch, MoqSession } from '../../core/session'
+import { isSessionClosedError, type MoqNamespaceWatch, type MoqSession } from '../../core/session'
 import { sdkLog } from '../../core/log'
 import { botTypeOf } from '../bots'
 import { isOwnBroadcast } from '../ownBroadcasts'
@@ -82,6 +82,8 @@ export async function followNamespaces<B extends { dispose(): Promise<void> }>(
       add(namespace, key)
     }
   } catch (error) {
-    sdkLog(session, 'error', TARGET, 'watching broadcasts failed', { error: getErrorMessage(error) })
+    if (!isSessionClosedError(error)) {
+      sdkLog(session, 'error', TARGET, 'watching broadcasts failed', { error: getErrorMessage(error) })
+    }
   }
 }
