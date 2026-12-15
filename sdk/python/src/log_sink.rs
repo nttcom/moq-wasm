@@ -36,8 +36,8 @@ enum LogSinkMessage {
 static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkMessage>>> = OnceLock::new();
 static RECORD_SENDER: OnceLock<Mutex<mpsc::SyncSender<LogSinkMessage>>> = OnceLock::new();
 static STOPPED: AtomicBool = AtomicBool::new(false);
-/// Set when `stop_log_sink` found the queue full: the drain reads without
-/// waiting until the queue is empty.
+/// Set by `stop_log_sink`: the drain reads without waiting until the queue is
+/// empty. The `Stop` message wakes a drain that is already waiting.
 static STOP_PENDING: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
@@ -96,7 +96,7 @@ pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, O
             return Vec::new();
         }
         let records = records.lock().unwrap();
-        let received = if STOP_PENDING.load(Ordering::Relaxed) {
+        let received = if STOP_PENDING.load(Ordering::SeqCst) {
             records.try_recv().ok()
         } else {
             records.recv().ok()
@@ -148,16 +148,11 @@ pub fn stop_log_sink() -> PyResult<()> {
     let sender = RECORD_SENDER
         .get()
         .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))?;
-    match sender.lock().unwrap().try_send(LogSinkMessage::Stop) {
-        Ok(()) => Ok(()),
-        Err(mpsc::TrySendError::Full(_)) => {
-            STOP_PENDING.store(true, Ordering::Relaxed);
-            Ok(())
-        }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            Err(PyRuntimeError::new_err("the log sink is stopped"))
-        }
-    }
+    // Set before the send: a full queue refuses the Stop, and a drain that
+    // empties it must then find the flag instead of waiting for a record.
+    STOP_PENDING.store(true, Ordering::SeqCst);
+    let _ = sender.lock().unwrap().try_send(LogSinkMessage::Stop);
+    Ok(())
 }
 
 fn queue(
