@@ -19,7 +19,7 @@ use tokio::{
 use crate::{
     Args,
     archive_chunks::ChunkWriter,
-    archive_receiver::{ArchiveTrack, CatalogFeed, Event},
+    archive_receiver::{ArchiveTrack, CatalogFeed, CurrentGroup, Event},
     recorder::{BroadcastOptions, Content, choice, default_output_path},
     recording_clock::RecordingClock,
 };
@@ -68,7 +68,7 @@ async fn record_until(
         segment_length: None,
         upload: None,
     };
-    let catalog = CatalogFeed::subscribe(session, &args.namespace).await?;
+    let catalog = CatalogFeed::subscribe(session, &args.namespace, CurrentGroup::Required).await?;
     let source = ArchiveSource {
         session,
         namespace: &args.namespace,
@@ -186,7 +186,7 @@ async fn record_part(
                             track.close().await;
                         }
                         video = match video_name {
-                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::NextGroupStart, false).await?),
+                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::NextGroupStart, CurrentGroup::Skipped).await?),
                             None => None,
                         };
                     }
@@ -195,7 +195,7 @@ async fn record_part(
                             track.close().await;
                         }
                         audio = match audio_name {
-                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::LargestObject, false).await?),
+                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::LargestObject, CurrentGroup::Skipped).await?),
                             None => None,
                         };
                     }
@@ -328,8 +328,14 @@ pub(crate) async fn record_event_track(
 ) -> Result<Option<object_store::path::Path>> {
     tokio::pin!(stop);
     let mut archive = Archive::create(path, namespace, Some(chunks)).await?;
-    let mut track =
-        ArchiveTrack::subscribe(session, namespace, name, FilterType::LargestObject, true).await?;
+    let mut track = ArchiveTrack::subscribe(
+        session,
+        namespace,
+        name,
+        FilterType::LargestObject,
+        CurrentGroup::Required,
+    )
+    .await?;
     loop {
         tokio::select! {
             _ = &mut stop => break,
@@ -363,8 +369,14 @@ async fn subscribe_event_timelines<'a>(
         if timelines.iter().any(|track| track.name == name) {
             continue;
         }
-        match ArchiveTrack::subscribe(session, namespace, name, FilterType::LargestObject, true)
-            .await
+        match ArchiveTrack::subscribe(
+            session,
+            namespace,
+            name,
+            FilterType::LargestObject,
+            CurrentGroup::Required,
+        )
+        .await
         {
             Ok(track) => timelines.push(track),
             Err(moqt::RequestFailure::Rejected {
