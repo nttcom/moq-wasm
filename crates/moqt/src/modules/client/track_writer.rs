@@ -8,6 +8,7 @@ use tokio::sync::{
 };
 
 use crate::{
+    TrackName, TrackNamespace,
     modules::client::routes::Routes,
     object::ExtensionHeaders,
     publish::{GroupBoundary, OutgoingObject, TrackDemand, WriteOutcome},
@@ -15,8 +16,8 @@ use crate::{
 
 pub struct TrackWriter {
     routes: Arc<Routes>,
-    namespace: String,
-    track: String,
+    namespace: TrackNamespace,
+    track: TrackName,
     subscribers: Arc<Semaphore>,
     demand: Option<Mutex<mpsc::UnboundedReceiver<TrackDemand>>>,
 }
@@ -24,8 +25,8 @@ pub struct TrackWriter {
 impl TrackWriter {
     pub(super) fn new(
         routes: Arc<Routes>,
-        namespace: String,
-        track: String,
+        namespace: TrackNamespace,
+        track: TrackName,
         demand_receiver: Option<mpsc::UnboundedReceiver<TrackDemand>>,
     ) -> Self {
         let subscribers = routes.watch_subscribers(&namespace, &track);
@@ -156,8 +157,8 @@ mod tests {
 
     use super::*;
 
-    fn key() -> (String, String) {
-        ("ns".to_string(), "track".to_string())
+    fn key() -> (TrackNamespace, TrackName) {
+        (TrackNamespace::from(["ns"]), TrackName::from("track"))
     }
 
     #[tokio::test]

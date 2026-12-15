@@ -7,6 +7,8 @@ pub trait BufPutExt: BufMut {
     fn put_varint(&mut self, value: u64) -> anyhow::Result<()>;
     /// Fails like `put_varint` on a string of 2^62 bytes or more.
     fn put_string(&mut self, value: &str) -> anyhow::Result<()>;
+    /// Writes `value` after its length; fails like `put_string`.
+    fn put_length_prefixed(&mut self, value: &[u8]) -> anyhow::Result<()>;
 }
 
 impl BufPutExt for BytesMut {
@@ -26,9 +28,12 @@ impl BufPutExt for BytesMut {
     }
 
     fn put_string(&mut self, value: &str) -> anyhow::Result<()> {
-        let length = value.len() as u64;
-        self.put_varint(length)?;
-        self.extend_from_slice(value.as_bytes());
+        self.put_length_prefixed(value.as_bytes())
+    }
+
+    fn put_length_prefixed(&mut self, value: &[u8]) -> anyhow::Result<()> {
+        self.put_varint(value.len() as u64)?;
+        self.extend_from_slice(value);
         Ok(())
     }
 }

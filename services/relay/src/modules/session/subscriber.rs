@@ -10,8 +10,8 @@ use crate::modules::session::{
 pub(crate) trait Subscriber: 'static + Send + Sync {
     async fn send_subscribe(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
         option: moqt::subscribe::SubscribeOption,
     ) -> Result<UpstreamSubscription, RequestFailure>;
     async fn send_unsubscribe(&self, subscription: &UpstreamSubscription) -> anyhow::Result<()>;
@@ -33,19 +33,23 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
     ) -> anyhow::Result<()>;
     /// SUBSCRIBE_NAMESPACE for namespaces only; returns once the publisher
     /// accepts it.
-    async fn send_subscribe_namespace(&self, namespace: String) -> anyhow::Result<()>;
+    async fn send_subscribe_namespace(&self, namespace: moqt::TrackNamespace)
+    -> anyhow::Result<()>;
     /// Returns the Request IDs of the PUBLISH_NAMESPACEs it ended; a
     /// PUBLISH_NAMESPACE_DONE event follows for each unless the connection
     /// is lost.
-    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<u64>>;
+    async fn send_unsubscribe_namespace(
+        &self,
+        namespace: moqt::TrackNamespace,
+    ) -> anyhow::Result<Vec<u64>>;
     async fn create_data_receiver(
         &mut self,
         subscription: &UpstreamSubscription,
     ) -> anyhow::Result<Box<dyn DataReceiver>>;
     async fn send_fetch(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
@@ -67,8 +71,8 @@ impl Subscriber for moqt::Subscriber {
     )]
     async fn send_subscribe(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
         option: moqt::subscribe::SubscribeOption,
     ) -> Result<UpstreamSubscription, RequestFailure> {
         let moqt_sub = self.subscribe(track_namespace, track_name, option).await?;
@@ -108,7 +112,10 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    async fn send_subscribe_namespace(&self, namespace: String) -> anyhow::Result<()> {
+    async fn send_subscribe_namespace(
+        &self,
+        namespace: moqt::TrackNamespace,
+    ) -> anyhow::Result<()> {
         Ok(self
             .subscribe_namespace(namespace, moqt::namespace::NamespaceInterest::Namespaces)
             .await?)
@@ -120,7 +127,10 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<u64>> {
+    async fn send_unsubscribe_namespace(
+        &self,
+        namespace: moqt::TrackNamespace,
+    ) -> anyhow::Result<Vec<u64>> {
         self.unsubscribe_namespace(namespace).await
     }
 
@@ -147,8 +157,8 @@ impl Subscriber for moqt::Subscriber {
     )]
     async fn send_fetch(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,

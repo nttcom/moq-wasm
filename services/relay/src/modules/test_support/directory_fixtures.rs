@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use moqt::{CertificateVerification, namespace::NamespaceInterest, object::ContentExists};
 
+use crate::modules::test_support::ns;
 use crate::modules::{
     auth::{test_support::TEST_VERSIONS, verified_token::VerifiedToken},
     cascading::{
@@ -65,7 +66,7 @@ pub(crate) fn client_subscription(interest: NamespaceInterest) -> NamespaceSubsc
 }
 
 pub(crate) fn track_key() -> TrackKey {
-    TrackKey::new("ns", "track")
+    TrackKey::new(ns("ns"), "track")
 }
 
 /// An open-ended subscription starting at {0, 0}.

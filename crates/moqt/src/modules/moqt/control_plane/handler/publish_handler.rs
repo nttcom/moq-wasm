@@ -1,5 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -27,9 +27,8 @@ use crate::{
 pub struct PublishHandler {
     session_context: Arc<SessionContext>,
     pub request_id: u64,
-    pub track_namespace: String,
-    pub track_namespace_tuple: Vec<String>,
-    pub track_name: String,
+    pub track_namespace: TrackNamespace,
+    pub track_name: TrackName,
     pub track_alias: u64,
     wire_track_alias: u64,
     pub group_order: GroupOrder,
@@ -76,8 +75,7 @@ impl PublishHandler {
             guard,
             request_id,
             wire_track_alias: publish_message.track_alias,
-            track_namespace: join_namespace(&publish_message.track_namespace_tuple),
-            track_namespace_tuple: publish_message.track_namespace_tuple,
+            track_namespace: publish_message.track_namespace_tuple,
             track_name: publish_message.track_name,
             track_alias,
             group_order: publish_message
@@ -184,6 +182,7 @@ impl PublishHandler {
 
 #[cfg(test)]
 mod tests {
+    use crate::{TrackName, TrackNamespace};
     use tokio::sync::mpsc::error::TryRecvError;
 
     use crate::publish::{PublishDoneCode, PublishOption};
@@ -211,8 +210,8 @@ mod tests {
             client
                 .publisher()
                 .publish(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     PublishOption {
                         track_properties: {
                             let mut properties = TrackProperties::default();
@@ -255,8 +254,8 @@ mod tests {
             client
                 .publisher()
                 .publish(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     PublishOption::default(),
                 )
                 .await
@@ -290,8 +289,8 @@ mod tests {
             let publisher = client.publisher();
             let (published, accepted) = tokio::join!(
                 publisher.publish(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     PublishOption::default(),
                 ),
                 async {
@@ -324,15 +323,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exposes_track_namespace_as_tuple_and_joined_string() {
+    async fn exposes_the_track_namespace_fields_as_sent() {
         // Arrange
         let (client, server) = spawn_connected_native_sessions("publish-handler-namespace").await;
         let request = tokio::spawn(async move {
             client
                 .publisher()
                 .publish(
-                    "a/b/c".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["a", "b", "c"]),
+                    TrackName::from("track"),
                     PublishOption::default(),
                 )
                 .await
@@ -344,8 +343,10 @@ mod tests {
         };
 
         // Assert
-        assert_eq!(handler.track_namespace_tuple, vec!["a", "b", "c"]);
-        assert_eq!(handler.track_namespace, "a/b/c");
+        assert_eq!(
+            handler.track_namespace,
+            TrackNamespace::from(["a", "b", "c"])
+        );
         request.abort();
     }
 
@@ -359,8 +360,8 @@ mod tests {
                 client
                     .publisher()
                     .publish(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         PublishOption::default(),
                     )
                     .await

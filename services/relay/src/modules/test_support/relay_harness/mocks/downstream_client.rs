@@ -271,26 +271,29 @@ impl MockPublisher {
 impl Publisher for MockPublisher {
     async fn send_publish_namespace(
         &self,
-        _namespaces: String,
+        _namespaces: moqt::TrackNamespace,
     ) -> anyhow::Result<PublishNamespaceResponse> {
         unreachable!("not used by the egress path under test")
     }
 
     async fn send_subscribed_namespace(
         &self,
-        _namespace: String,
+        _namespace: moqt::TrackNamespace,
     ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
         unreachable!("not used by the egress path under test")
     }
 
-    async fn send_publish_namespace_done(&self, _namespace: String) -> anyhow::Result<()> {
+    async fn send_publish_namespace_done(
+        &self,
+        _namespace: moqt::TrackNamespace,
+    ) -> anyhow::Result<()> {
         unreachable!("not used by the egress path under test")
     }
 
     async fn send_publish(
         &self,
-        _track_namespace: String,
-        _track_name: String,
+        _track_namespace: moqt::TrackNamespace,
+        _track_name: moqt::TrackName,
         _content_exists: moqt::object::ContentExists,
         _track_properties: moqt::TrackProperties,
         _forward: bool,

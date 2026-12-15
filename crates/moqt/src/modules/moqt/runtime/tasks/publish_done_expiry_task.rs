@@ -119,6 +119,7 @@ impl Countdown {
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackNamespace;
     use std::time::Duration;
 
     use futures::FutureExt;
@@ -175,7 +176,11 @@ mod tests {
         let mut subscriber = server.subscriber();
         let (subscribed, served) = within(async {
             tokio::join!(
-                subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()),
+                subscriber.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    SubscribeOption::default()
+                ),
                 async {
                     let SessionEvent::Subscribe(handler) = next_event(&client).await else {
                         panic!("expected SUBSCRIBE from the server");
@@ -245,7 +250,7 @@ mod tests {
             let mut subscriber = server.subscriber();
             let session = subscriber.session.clone();
             let mut subscribed = std::pin::pin!(subscriber.subscribe(
-                "ns".into(),
+                TrackNamespace::from(["ns"]),
                 "track".into(),
                 SubscribeOption::default()
             ));

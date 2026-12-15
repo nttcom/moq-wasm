@@ -13,7 +13,11 @@ use crate::modules::{
     cascading::inter_relay_connection_manager::InterRelayConnectionManager,
     data_plane::cache::{store::TrackCacheStore, track_cache::IngressCounters},
     directory::{DownstreamSubscriptionState, InMemoryLocalPubSubDirectory},
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
+    domain::{
+        session_id::SessionId,
+        session_peer::SessionPeer,
+        track_key::{TrackKey, TrackName, TrackNamespace},
+    },
     session::session_repository::{SessionRepository, SessionState},
 };
 
@@ -165,13 +169,28 @@ fn track_stats(
     ingress: Option<IngressCounters>,
 ) -> TrackStats {
     TrackStats {
-        namespace: track_key.track_namespace.clone(),
-        name: track_key.track_name.clone(),
+        namespace: slash_joined(&track_key.track_namespace),
+        name: lossy_name(&track_key.track_name),
         publisher_session_id,
         bytes_received: ingress.map_or(0, |counters| counters.bytes_received),
         max_arrival_gap_since_last_snapshot_us: ingress
             .map_or(0, |counters| micros(counters.max_arrival_gap)),
     }
+}
+
+/// The `/`-joined form the stats consumers (console, app scoping in
+/// observability) read; bytes outside UTF-8 become U+FFFD.
+fn slash_joined(track_namespace: &TrackNamespace) -> String {
+    track_namespace
+        .fields()
+        .iter()
+        .map(|field| String::from_utf8_lossy(field))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn lossy_name(track_name: &TrackName) -> String {
+    String::from_utf8_lossy(track_name.as_bytes()).into_owned()
 }
 
 fn subscription_stats(
@@ -190,8 +209,8 @@ fn subscription_stats(
         _ => Duration::ZERO,
     };
     SubscriptionStats {
-        namespace: track_key.track_namespace,
-        name: track_key.track_name,
+        namespace: slash_joined(&track_key.track_namespace),
+        name: lossy_name(&track_key.track_name),
         publisher_session_id,
         subscriber_session_id,
         request_id,
@@ -204,11 +223,6 @@ fn subscription_stats(
 
 #[cfg(test)]
 mod tests {
-    use crate::modules::test_support::directory_fixtures::delivery_control;
-    use crate::modules::test_support::directory_fixtures::downstream_subscription;
-    use crate::modules::test_support::directory_fixtures::register_downstream;
-    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
-    use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
     use std::{sync::Arc, time::Duration};
 
     use bytes::Bytes;
@@ -216,6 +230,12 @@ mod tests {
     use telemetry::relay_stats::SessionPeer as SnapshotPeer;
 
     use super::{StatsCollector, StatsSources};
+    use crate::modules::test_support::directory_fixtures::delivery_control;
+    use crate::modules::test_support::directory_fixtures::downstream_subscription;
+    use crate::modules::test_support::directory_fixtures::register_downstream;
+    use crate::modules::test_support::directory_fixtures::unused_inter_relay_client_config;
+    use crate::modules::test_support::ns;
+    use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         cascading::inter_relay_connection_manager::InterRelayConnectionManager,
@@ -286,7 +306,7 @@ mod tests {
             namespace: &str,
             name: &str,
         ) -> TrackKey {
-            let track_key = TrackKey::new(namespace, name);
+            let track_key = TrackKey::new(ns(namespace), name);
             self.directory.register_upstream_subscription(
                 track_key.clone(),
                 publisher_session_id,
@@ -369,7 +389,7 @@ mod tests {
         let track_key = fixture.publish(1, "app/live", "video");
         let cache = fixture
             .cache_store
-            .get_or_create(&TrackKey::new("app/live", "video"));
+            .get_or_create(&TrackKey::new(ns("app/live"), "video"));
         let open = open_group(&cache, 0, &[]);
         let first = stream_object_with_payload(0, 0, Bytes::from_static(b"1234"));
         let first_received_at = first.received_at;

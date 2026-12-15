@@ -105,12 +105,14 @@ impl DemandBoard {
 
 #[cfg(test)]
 mod tests {
+    use moqt::TrackName;
+
     use super::*;
     use crate::test_support::TEST_TIMEOUT;
 
     fn demand(track_name: &str, wanted: bool) -> TrackDemand {
         TrackDemand {
-            track_name: track_name.to_string(),
+            track_name: TrackName::from(track_name),
             wanted,
         }
     }
