@@ -3,7 +3,8 @@
 ## 0.2.0
 
 - Breaking: a draft-18 session holds one subscription per track (draft-18
-  §5.1; the relay enforces it). While one is open, a second `subscribe`,
+  §5.1). The relay enforces it, so it starts when the relay is updated, also
+  for earlier SDK versions. While one is open, a second `subscribe`,
   `subscribe_current_group` or `subscribe_group_start` of the track waits up
   to 1 s for it to end and then raises `RequestError` instead of being
   accepted. Its `reason` is `"duplicate subscription"` and its `code`
