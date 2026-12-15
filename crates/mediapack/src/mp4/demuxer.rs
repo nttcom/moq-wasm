@@ -63,7 +63,7 @@ impl Demuxer {
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<MediaEvent>> {
         self.buffer.extend_from_slice(data);
         let mut events = Vec::new();
-        while let Some((size, kind)) = peek(&self.buffer).map(|(size, kind)| (size, kind.to_vec()))
+        while let Some((size, kind)) = peek(&self.buffer)?.map(|(size, kind)| (size, kind.to_vec()))
         {
             if self.buffer.len() < size {
                 break;
@@ -596,6 +596,30 @@ mod tests {
             events
         }
 
+        fn outcome(file: &[u8], cuts: &[Index]) -> Result<Vec<crate::MediaEvent>, String> {
+            let mut demuxer = Demuxer::new();
+            let result =
+                push_in_chunks(file, cuts, |chunk| demuxer.push(chunk)).and_then(|mut events| {
+                    events.extend(demuxer.finish()?);
+                    Ok(events)
+                });
+            result.map_err(|error| error.to_string())
+        }
+
+        fn atom_size() -> impl Strategy<Value = u32> {
+            prop_oneof![Just(0), Just(1), Just(7), Just(8), Just(9), boundary_u32(),]
+        }
+
+        /// The size word of each atom the demuxer parses.
+        fn atom_size_words() -> Vec<usize> {
+            [
+                b"ftyp", b"moov", b"moof", b"traf", b"mdat", b"tfhd", b"tfdt", b"trun",
+            ]
+            .into_iter()
+            .flat_map(|kind| atom_offsets(FIXTURE_MP4, kind))
+            .collect()
+        }
+
         proptest! {
             #[test]
             fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
@@ -604,6 +628,22 @@ mod tests {
 
                 // Act
                 let chunked = demux(&cuts);
+
+                // Assert
+                prop_assert_eq!(chunked, whole);
+            }
+
+            #[test]
+            fn the_outcome_does_not_depend_on_how_the_input_is_chunked(
+                writes in vec((any::<Index>(), atom_size()), 1..4),
+                cuts in cuts(),
+            ) {
+                // Arrange
+                let file = overwrite_words(FIXTURE_MP4, &atom_size_words(), &writes);
+
+                // Act
+                let whole = outcome(&file, &[]);
+                let chunked = outcome(&file, &cuts);
 
                 // Assert
                 prop_assert_eq!(chunked, whole);
