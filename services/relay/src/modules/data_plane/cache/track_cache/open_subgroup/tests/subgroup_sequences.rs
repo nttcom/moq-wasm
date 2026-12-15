@@ -12,7 +12,9 @@ use tokio::sync::broadcast::Receiver;
 use crate::modules::{
     data_plane::cache::{
         subgroup_key::SubgroupKey,
-        track_cache::{NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location},
+        track_cache::{
+            GroupRunsToken, NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location,
+        },
     },
     domain::object_cursor::ObjectCursor,
     test_support::relay_harness::fixtures::cached_object::{
@@ -70,6 +72,7 @@ enum Operation {
         subgroup_id: u64,
         sequence: u64,
     },
+    Read,
     Evict,
 }
 
@@ -86,6 +89,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         1 => (select(GROUP_IDS.to_vec()), 0..SUBGROUPS, 0..=LAST_SEQUENCE).prop_map(
             |(group_id, subgroup_id, sequence)| Operation::Fill { group_id, subgroup_id, sequence }
         ),
+        3 => Just(Operation::Read),
         1 => Just(Operation::Evict),
     ]
 }
@@ -98,16 +102,47 @@ struct ModelOpening {
 }
 
 #[derive(Debug, Default)]
+struct ModelRun {
+    first_object_id: ObjectCursor,
+    delivered: BTreeSet<u64>,
+    received: BTreeSet<u64>,
+    cursor: ObjectCursor,
+}
+
+#[derive(Debug)]
 struct ModelSubgroup {
     opening: Option<ModelOpening>,
     finished: bool,
     aborted: bool,
-    reopened_runs: Vec<ObjectCursor>,
+    runs: Vec<ModelRun>,
+}
+
+impl Default for ModelSubgroup {
+    fn default() -> Self {
+        Self {
+            opening: None,
+            finished: false,
+            aborted: false,
+            runs: vec![ModelRun::default()],
+        }
+    }
 }
 
 impl ModelSubgroup {
     fn latest_run_start(&self) -> ObjectCursor {
-        self.reopened_runs.last().copied().unwrap_or_default()
+        self.runs
+            .last()
+            .map_or_else(ObjectCursor::default, |run| run.first_object_id)
+    }
+
+    fn push_run(&mut self, first_object_id: ObjectCursor) {
+        self.runs.push(ModelRun {
+            first_object_id,
+            ..ModelRun::default()
+        });
+        if let Some(run) = self.runs.last_mut() {
+            run.cursor = first_object_id;
+        }
     }
 }
 
@@ -130,6 +165,7 @@ struct Harness<'a> {
     known: BTreeSet<(u64, u64)>,
     live_frontiers: BTreeMap<u64, ObjectCursor>,
     next_opening_id: u64,
+    _group_tokens: BTreeMap<u64, GroupRunsToken>,
 }
 
 impl<'a> Harness<'a> {
@@ -148,6 +184,10 @@ impl<'a> Harness<'a> {
             known: BTreeSet::new(),
             live_frontiers: BTreeMap::new(),
             next_opening_id: 0,
+            _group_tokens: GROUP_IDS
+                .into_iter()
+                .map(|group_id| (group_id, cache.hold_group_runs(group_id)))
+                .collect(),
         }
     }
 
@@ -196,21 +236,26 @@ impl<'a> Harness<'a> {
                     self.cache
                         .insert(stream_object_in_subgroup(group_id, subgroup_id, object_id));
                 self.objects.insert((group_id, subgroup_id, object_id));
+                let subgroup = self
+                    .subgroups
+                    .get_mut(&(group_id, subgroup_id))
+                    .unwrap_or_else(|| unreachable!("the model holds every subgroup"));
+                let generation = subgroup
+                    .runs
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, run)| run.first_object_id <= ObjectCursor::At(object_id))
+                    .map_or(0, |(generation, _)| generation);
+                subgroup.runs[generation].delivered.insert(object_id);
             }
+            Operation::Read => self.read_all()?,
             Operation::Evict => {
                 self.runtime
                     .block_on(tokio::time::advance(TTL + Duration::from_secs(1)));
                 self.cache.evict(TTL);
                 for (group_id, _, object_id) in std::mem::take(&mut self.objects) {
                     self.known.remove(&(group_id, object_id));
-                }
-                for group_id in GROUP_IDS {
-                    if !self.group_is_live(group_id) {
-                        for subgroup_id in 0..SUBGROUPS {
-                            self.subgroups
-                                .insert((group_id, subgroup_id), ModelSubgroup::default());
-                        }
-                    }
                 }
             }
         }
@@ -239,7 +284,7 @@ impl<'a> Harness<'a> {
             if subgroup.opening.is_none() && subgroup.aborted {
                 subgroup.aborted = false;
                 let start = after_cached_objects.max(subgroup.latest_run_start());
-                subgroup.reopened_runs.push(start);
+                subgroup.push_run(start);
             }
             let opening = subgroup.opening.get_or_insert_with(|| {
                 self.next_opening_id += 1;
@@ -252,9 +297,10 @@ impl<'a> Harness<'a> {
             opening.streams += 1;
             Some(opening.id)
         };
+        let generation = subgroup.runs.len() - 1;
         let expected = opening_id.map(|_| SubgroupRun {
             key: key(group_id, subgroup_id),
-            generation: subgroup.reopened_runs.len(),
+            generation,
             first_object_id: subgroup.latest_run_start(),
         });
         prop_assert_eq!(announced, expected, "run announced on opening");
@@ -306,6 +352,18 @@ impl<'a> Harness<'a> {
             }
         }
         self.objects.insert((group_id, subgroup_id, object_id));
+        let subgroup = self
+            .subgroups
+            .get_mut(&(group_id, subgroup_id))
+            .unwrap_or_else(|| unreachable!("the model holds every subgroup"));
+        let generation = subgroup
+            .runs
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, run)| run.first_object_id <= ObjectCursor::At(object_id))
+            .map_or(0, |(generation, _)| generation);
+        subgroup.runs[generation].delivered.insert(object_id);
         // A live object proves only its own position (§10.4.2).
         self.known.insert((group_id, object_id));
         if let Some(frontier) = self.live_frontiers.get_mut(&group_id) {
@@ -360,42 +418,122 @@ impl<'a> Harness<'a> {
         }
     }
 
-    fn expected_next(&self, group_id: u64, subgroup_id: u64, generation: usize, from: u64) -> Next {
-        let subgroup = &self.subgroups[&(group_id, subgroup_id)];
-        let run_end = subgroup.reopened_runs.get(generation).copied();
-        let next = self
-            .objects
-            .range((group_id, subgroup_id, from)..=(group_id, subgroup_id, u64::MAX))
-            .map(|(_, _, object_id)| *object_id)
-            .find(|object_id| run_end.is_none_or(|end| ObjectCursor::At(*object_id) < end));
-        match next {
-            Some(object_id) => Next::Object(object_id),
-            // A superseded run never continues into the next one (§10.4.3).
-            None if run_end.is_some() => Next::Aborted,
-            None if subgroup.opening.is_some() => Next::Waits,
-            None if subgroup.aborted => Next::Aborted,
-            None => Next::Finished,
-        }
-    }
-
-    fn check(&self) -> Result<(), TestCaseError> {
-        for ((group_id, subgroup_id), subgroup) in &self.subgroups {
-            for generation in 0..=subgroup.reopened_runs.len() {
-                for from in positions() {
-                    let actual =
-                        poll_next(self.cache, key(*group_id, *subgroup_id), generation, from);
-                    prop_assert_eq!(
-                        actual,
-                        self.expected_next(*group_id, *subgroup_id, generation, from),
-                        "next object of group {} subgroup {} run {} from {}",
-                        group_id,
-                        subgroup_id,
-                        generation,
-                        from
-                    );
+    fn read_all(&mut self) -> Result<(), TestCaseError> {
+        let subgroups: Vec<_> = self.subgroups.keys().copied().collect();
+        for (group_id, subgroup_id) in subgroups {
+            let generations = self.subgroups[&(group_id, subgroup_id)].runs.len();
+            for generation in 0..generations {
+                let subgroup = &self.subgroups[&(group_id, subgroup_id)];
+                let run = &subgroup.runs[generation];
+                let from = run.cursor;
+                let actual = poll_next(self.cache, key(group_id, subgroup_id), generation, from);
+                let is_latest = generation + 1 == subgroup.runs.len();
+                let finished_or_open =
+                    is_latest && (subgroup.finished || subgroup.opening.is_some());
+                match actual {
+                    Next::Object(object_id) => {
+                        prop_assert!(
+                            self.objects.contains(&(group_id, subgroup_id, object_id)),
+                            "returned uncached object {object_id} of group {group_id} subgroup {subgroup_id}"
+                        );
+                        prop_assert!(
+                            run.delivered.contains(&object_id),
+                            "returned object {object_id} not delivered to run {generation}"
+                        );
+                        prop_assert!(
+                            run.first_object_id <= ObjectCursor::At(object_id),
+                            "returned object {object_id} before run {generation}"
+                        );
+                        if let Some(next_run) = subgroup.runs.get(generation + 1) {
+                            prop_assert!(
+                                ObjectCursor::At(object_id) < next_run.first_object_id,
+                                "returned object {object_id} of the next run through run {generation}"
+                            );
+                        }
+                        prop_assert!(
+                            !run.received.contains(&object_id),
+                            "reader received object {object_id} twice"
+                        );
+                        let run = &mut self
+                            .subgroups
+                            .get_mut(&(group_id, subgroup_id))
+                            .unwrap()
+                            .runs[generation];
+                        run.received.insert(object_id);
+                        run.cursor = ObjectCursor::after(object_id);
+                    }
+                    Next::Evicted(resume_from) => {
+                        let missed: Vec<u64> = run
+                            .delivered
+                            .iter()
+                            .copied()
+                            .filter(|&object_id| {
+                                ObjectCursor::At(object_id) >= from
+                                    && !run.received.contains(&object_id)
+                            })
+                            .collect();
+                        let missed_before_resume: Vec<u64> = missed
+                            .iter()
+                            .copied()
+                            .filter(|&object_id| ObjectCursor::At(object_id) < resume_from)
+                            .collect();
+                        prop_assert!(
+                            !missed_before_resume.is_empty(),
+                            "Evicted({resume_from:?}) at {from:?} without a missed object of group {group_id} subgroup {subgroup_id} run {generation}"
+                        );
+                        if finished_or_open {
+                            prop_assert!(
+                                !missed.is_empty(),
+                                "Evicted({resume_from:?}) returned to a reader that missed nothing of group {group_id} subgroup {subgroup_id} run {generation}"
+                            );
+                        }
+                        let run = &mut self
+                            .subgroups
+                            .get_mut(&(group_id, subgroup_id))
+                            .unwrap()
+                            .runs[generation];
+                        run.cursor = resume_from;
+                    }
+                    Next::Finished => {
+                        let missed: Vec<u64> = run
+                            .delivered
+                            .iter()
+                            .copied()
+                            .filter(|&object_id| {
+                                ObjectCursor::At(object_id) >= from
+                                    && !run.received.contains(&object_id)
+                            })
+                            .collect();
+                        prop_assert!(
+                            missed.is_empty(),
+                            "Finished at {from:?} missed objects {missed:?} of group {group_id} subgroup {subgroup_id} run {generation}"
+                        );
+                    }
+                    Next::Aborted => {
+                        if finished_or_open {
+                            let missed: Vec<u64> = run
+                                .delivered
+                                .iter()
+                                .copied()
+                                .filter(|&object_id| {
+                                    ObjectCursor::At(object_id) >= from
+                                        && !run.received.contains(&object_id)
+                                })
+                                .collect();
+                            prop_assert!(
+                                !missed.is_empty(),
+                                "Aborted returned to a reader that missed nothing of group {group_id} subgroup {subgroup_id} run {generation}"
+                            );
+                        }
+                    }
+                    Next::Waits => {}
                 }
             }
         }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), TestCaseError> {
         for group_id in GROUP_IDS {
             for position in positions() {
                 let at = location(group_id, position);
@@ -421,24 +559,46 @@ impl<'a> Harness<'a> {
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Object(u64),
+    Evicted(ObjectCursor),
     Finished,
     Aborted,
     Waits,
 }
 
-fn poll_next(cache: &TrackCache, key: SubgroupKey, generation: usize, from: u64) -> Next {
-    let next = pin!(cache.next_subgroup_object_or_wait(key, generation, ObjectCursor::At(from)));
+fn poll_next(cache: &TrackCache, key: SubgroupKey, generation: usize, from: ObjectCursor) -> Next {
+    let next = pin!(cache.next_subgroup_object_or_wait(key, generation, from));
     match next.poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Pending => Next::Waits,
         Poll::Ready(Ok(NextObject::Object(object))) => {
             Next::Object(object.object.location.object_id)
         }
+        Poll::Ready(Ok(NextObject::Evicted { resume_from })) => Next::Evicted(resume_from),
         Poll::Ready(Ok(NextObject::Finished)) => Next::Finished,
         Poll::Ready(Ok(NextObject::Aborted)) => Next::Aborted,
         Poll::Ready(other) => {
             unreachable!("no object is arriving and the track is well formed: {other:?}")
         }
     }
+}
+
+fn run_sequence(operations: &[Operation]) -> Result<(), TestCaseError> {
+    // Arrange: eviction advances the paused clock
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let _runtime = runtime.enter();
+    let cache = TrackCache::new();
+    let mut harness = Harness::new(&cache, &runtime);
+    for operation in operations {
+        // Act
+        harness.apply(operation)?;
+
+        // Assert
+        harness.check()?;
+    }
+    Ok(())
 }
 
 proptest! {
@@ -465,5 +625,88 @@ proptest! {
             // Assert
             harness.check()?;
         }
+    }
+}
+
+#[test]
+fn a_finished_run_does_not_reset_a_reader_that_received_every_object() {
+    // Arrange: reader receives 0 and 2, then the finished group is evicted
+    let operations = [
+        Operation::Open {
+            stream: 0,
+            group_id: 0,
+            subgroup_id: 0,
+        },
+        Operation::Deliver { stream: 0, step: 1 },
+        Operation::Read,
+        Operation::Deliver { stream: 0, step: 1 },
+        Operation::Read,
+        Operation::Finish { stream: 0 },
+        Operation::Evict,
+        Operation::Read,
+    ];
+
+    // Act / Assert
+    if let Err(error) = run_sequence(&operations) {
+        panic!("{error:?}");
+    }
+}
+
+#[test]
+fn a_finished_run_does_not_finish_a_reader_that_missed_an_evicted_object() {
+    // Arrange: reader receives 0, object 2 is evicted before the reader asks for it
+    let operations = [
+        Operation::Open {
+            stream: 0,
+            group_id: 0,
+            subgroup_id: 0,
+        },
+        Operation::Deliver { stream: 0, step: 1 },
+        Operation::Read,
+        Operation::Deliver { stream: 0, step: 1 },
+        Operation::Finish { stream: 0 },
+        Operation::Evict,
+        Operation::Read,
+        Operation::Read,
+    ];
+
+    // Act / Assert
+    if let Err(error) = run_sequence(&operations) {
+        panic!("{error:?}");
+    }
+}
+
+#[test]
+fn a_reopened_run_does_not_reset_after_reading_its_first_object() {
+    // Arrange: run 0 aborts with 0 and 2, both evicted while subgroup 1 keeps
+    // the group live; run 1 receives 0
+    let operations = [
+        Operation::Open {
+            stream: 0,
+            group_id: 0,
+            subgroup_id: 1,
+        },
+        Operation::Open {
+            stream: 1,
+            group_id: 0,
+            subgroup_id: 0,
+        },
+        Operation::Deliver { stream: 1, step: 1 },
+        Operation::Deliver { stream: 1, step: 1 },
+        Operation::Reset { stream: 1 },
+        Operation::Evict,
+        Operation::Open {
+            stream: 2,
+            group_id: 0,
+            subgroup_id: 0,
+        },
+        Operation::Deliver { stream: 2, step: 1 },
+        Operation::Read,
+        Operation::Read,
+    ];
+
+    // Act / Assert
+    if let Err(error) = run_sequence(&operations) {
+        panic!("{error:?}");
     }
 }

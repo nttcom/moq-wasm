@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::RangeInclusive,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use tokio::time::Instant;
@@ -62,8 +62,14 @@ pub(super) struct Ledger {
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
+    /// The largest Object ID evicted from each run of a Stream subgroup; an
+    /// open group can outlive many objects, so only the high-water mark is kept.
+    largest_evicted_object_ids: BTreeMap<(SubgroupKey, usize), u64>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
-    pub(super) groups_closed_since_eviction: Vec<u64>,
+    /// Shared with the egress readers of each group; a live token keeps the
+    /// group's run records from being forgotten.
+    pub(super) group_run_tokens: HashMap<u64, Weak<()>>,
+    pub(super) groups_pending_forget: Vec<u64>,
     pub(super) known_ranges: KnownRanges,
     pub(super) eviction_queues: EvictionQueues,
     pub(super) next_open_epoch: u64,
@@ -99,18 +105,35 @@ impl Ledger {
         open + closed >= MAX_SUBGROUPS_PER_GROUP
     }
 
+    pub(super) fn hold_group_runs(&mut self, group_id: u64) -> Arc<()> {
+        if let Some(token) = self.group_run_tokens.get(&group_id).and_then(Weak::upgrade) {
+            return token;
+        }
+        let token = Arc::new(());
+        self.group_run_tokens
+            .insert(group_id, Arc::downgrade(&token));
+        token
+    }
+
     pub(super) fn forget_runs_of_vanished_groups(&mut self, removed: &[moqt::object::Location]) {
+        self.group_run_tokens
+            .retain(|_, token| token.strong_count() > 0);
         let mut group_ids: Vec<u64> = removed.iter().map(|at| at.group_id).collect();
-        group_ids.append(&mut self.groups_closed_since_eviction);
+        group_ids.append(&mut self.groups_pending_forget);
         group_ids.sort_unstable();
         group_ids.dedup();
         for group_id in group_ids {
+            let held = self.group_run_tokens.contains_key(&group_id);
             if self
                 .group_objects(group_id, ObjectCursor::At(0))
                 .next()
                 .is_some()
                 || self.live_groups.contains_key(&group_id)
             {
+                continue;
+            }
+            if held {
+                self.groups_pending_forget.push(group_id);
                 continue;
             }
             for keys in subgroup_keys_of(group_id) {
@@ -120,11 +143,37 @@ impl Ledger {
                 self.finished_subgroups
                     .extract_if(keys.clone(), |_| true)
                     .for_each(drop);
+                let largest_keys = (*keys.start(), 0)..=(*keys.end(), usize::MAX);
+                self.largest_evicted_object_ids
+                    .extract_if(largest_keys, |_, _| true)
+                    .for_each(drop);
                 self.reopened_run_first_object_ids
                     .extract_if(keys, |_, _| true)
                     .for_each(drop);
             }
         }
+    }
+
+    pub(super) fn record_evicted(&mut self, key: SubgroupKey, object_id: u64) {
+        if !matches!(key, SubgroupKey::Stream { .. }) {
+            return;
+        }
+        let generation = self
+            .reopened_run_first_object_ids
+            .get(&key)
+            .and_then(|first_object_ids| {
+                first_object_ids
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, first)| **first <= ObjectCursor::At(object_id))
+                    .map(|(index, _)| index + 1)
+            })
+            .unwrap_or(0);
+        self.largest_evicted_object_ids
+            .entry((key, generation))
+            .and_modify(|largest| *largest = (*largest).max(object_id))
+            .or_insert(object_id);
     }
 
     pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {
@@ -147,15 +196,22 @@ impl Ledger {
             let status_objects: Vec<_> = self
                 .group_objects(group_id, ObjectCursor::At(0))
                 .filter(|object| object.persisted)
-                .map(|object| (object.received_at, object.object.location))
+                .map(|object| {
+                    (
+                        object.received_at,
+                        object.object.location,
+                        object.subgroup_key(),
+                    )
+                })
                 .collect();
-            for (received_at, at) in status_objects {
+            for (received_at, at, key) in status_objects {
                 if Some(at) == newest_of_live_track {
                     self.eviction_queues.return_arrival((received_at, at));
                 } else {
                     self.eviction_queues
                         .forget_memory_payload((received_at, at));
                     self.objects.remove(&at);
+                    self.record_evicted(key, at.object_id);
                     removed.push(at);
                 }
             }
@@ -250,14 +306,23 @@ impl Ledger {
             .map(|(_, object)| object)
     }
 
+    pub(super) fn largest_evicted_in_run(
+        &self,
+        key: SubgroupKey,
+        generation: usize,
+    ) -> Option<u64> {
+        self.largest_evicted_object_ids
+            .get(&(key, generation))
+            .copied()
+    }
+
     pub(super) fn next_subgroup_object(
         &self,
         key: SubgroupKey,
         from: ObjectCursor,
-        now: Instant,
     ) -> Option<Arc<CachedObject>> {
         self.group_objects(key.group_id(), from)
-            .find(|object| object.subgroup_key() == key && !object.is_expired(now))
+            .find(|object| object.subgroup_key() == key)
             .cloned()
     }
 

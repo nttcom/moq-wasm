@@ -144,6 +144,7 @@ impl<'a> FetchCursor<'a> {
                     return Ok(Some(object));
                 }
                 NextObject::Aborted => return Err(FetchInterrupted::Incomplete),
+                NextObject::Evicted { .. } => unreachable!("a group read reports eviction"),
                 // Group reads return only cached objects: FETCH never serves
                 // an object whose payload is still arriving.
                 NextObject::Partial(_) => unreachable!("a group read returned a partial object"),
