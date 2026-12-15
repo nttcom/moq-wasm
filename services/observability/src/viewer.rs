@@ -1,8 +1,8 @@
-use auth_token::{Access, VtsVerifyError};
+use auth_token::{ANONYMOUS_APP_ID, Access, VtsVerifyError};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
 
-use crate::{ANONYMOUS_APP_ID, app_verifier::AppVerifier};
+use crate::app_verifier::AppVerifier;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
