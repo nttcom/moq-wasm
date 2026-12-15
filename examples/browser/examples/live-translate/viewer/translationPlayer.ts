@@ -32,6 +32,7 @@ type Translation = {
   selectedAtMs: number
   audio: AddedAudioTrack | undefined
   crossfadeTimer?: ReturnType<typeof setTimeout>
+  closeTimer?: ReturnType<typeof setTimeout>
   closed?: boolean
 }
 
@@ -76,6 +77,7 @@ export class TranslationPlayer {
   private changes: Promise<void> = Promise.resolve()
   private translation: Translation | undefined
   private incoming: Translation | undefined
+  private readonly retiring = new Set<Translation>()
   private droppedLateTranslatedAudio = 0
   private monitorOriginal = false
   private lastSwitchSeconds: number | undefined
@@ -249,13 +251,15 @@ export class TranslationPlayer {
   }
 
   private reset(): void {
-    for (const translation of [this.translation, this.incoming]) {
+    for (const translation of [this.translation, this.incoming, ...this.retiring]) {
       if (translation) {
         translation.closed = true
         clearTimeout(translation.crossfadeTimer)
+        clearTimeout(translation.closeTimer)
       }
     }
     this.translation = this.incoming = undefined
+    this.retiring.clear()
     this.captions?.lane.close()
     this.captions = undefined
     this.view = undefined
@@ -299,6 +303,11 @@ export class TranslationPlayer {
     const player = this.player
     if (!player) {
       return
+    }
+    const retiring = [...this.retiring].find((candidate) => candidate.trackName === option.track.name)
+    if (retiring) {
+      clearTimeout(retiring.closeTimer)
+      await this.close(retiring)
     }
     const translation: Translation = {
       lang: option.lang,
@@ -378,7 +387,11 @@ export class TranslationPlayer {
       return
     }
     translation.audio?.setVolume(0, CROSSFADE_TIME_CONSTANT_SECONDS)
-    setTimeout(() => void this.queue(() => this.close(translation)), RETIRED_TRANSLATION_CLOSE_DELAY_MS)
+    this.retiring.add(translation)
+    translation.closeTimer = setTimeout(
+      () => void this.queue(() => this.close(translation)),
+      RETIRED_TRANSLATION_CLOSE_DELAY_MS
+    )
   }
 
   private async close(translation: Translation | undefined): Promise<void> {
@@ -386,7 +399,9 @@ export class TranslationPlayer {
       return
     }
     translation.closed = true
+    this.retiring.delete(translation)
     clearTimeout(translation.crossfadeTimer)
+    clearTimeout(translation.closeTimer)
     this.droppedLateTranslatedAudio += translation.audio?.droppedLate ?? 0
     await translation.audio?.close()
     this.callbacks.onLog('info', `unsubscribed ${translation.trackName}`)

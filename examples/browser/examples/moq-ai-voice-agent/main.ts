@@ -17,6 +17,7 @@ import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { randomName } from '../../utils/randomName'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { type TranscriptTurn, transcriptTurns } from './transcript'
+import { TranscriptFollower } from './transcriptFollower'
 import { t } from '../../utils/i18n'
 
 const ROOM = pageRoomId()
@@ -39,6 +40,7 @@ let audioContext: AudioContext | undefined
 let broadcast: LocalBroadcast | undefined
 let microphone: LocalSource | undefined
 let room: BroadcastWatch | undefined
+let transcript: TranscriptFollower | undefined
 let muted = false
 
 startPageTelemetry('moq-ai-voice-agent', () => urlInput.value.trim())
@@ -71,13 +73,32 @@ async function join(): Promise<void> {
       label: 'Mic',
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
+    transcript = new TranscriptFollower(
+      joined,
+      BOT_NAMESPACE,
+      TRANSCRIPT_TRACK,
+      (object) => {
+        for (const turn of transcriptTurns(object.objectPayload)) {
+          showTurn(turn)
+        }
+      },
+      (error) => {
+        if (error instanceof SessionClosedError) {
+          if (session === joined) {
+            void leave(getErrorMessage(error), 'error')
+          }
+        } else {
+          console.warn('[moq-ai-voice-agent] transcript read ended', error)
+        }
+      }
+    )
     room = await watchBroadcasts(joined, ROOM_NAMESPACE, {
       audioContext,
       filter: (namespace) => botTypeOf(ROOM_NAMESPACE, namespace) === BOT_TYPE,
       onAdd: (remote) => {
         setBotStatus(true)
         remote.listen({ onSourceAdd: (view) => botPlayer.append(view.element) })
-        void followTranscript(joined)
+        transcript?.follow()
       },
       onRemove: () => setBotStatus(false)
     })
@@ -95,13 +116,16 @@ async function join(): Promise<void> {
 
 async function leave(text: string, state: StatusState): Promise<void> {
   const leaving = session
+  const leavingTranscript = transcript
   session = undefined
+  transcript = undefined
   botButton.setInRoom(false)
   await room?.close().catch(() => undefined)
   room = undefined
   await broadcast?.close().catch(() => undefined)
   broadcast = undefined
   microphone = undefined
+  await leavingTranscript?.close().catch(() => undefined)
   leaving?.close()
   await audioContext?.close().catch(() => undefined)
   audioContext = undefined
@@ -121,25 +145,6 @@ async function toggleMute(): Promise<void> {
   muted = !muted
   await microphone.setMuted('audio', muted)
   muteButton.textContent = muted ? t('ミュート解除', 'Unmute') : t('ミュート', 'Mute')
-}
-
-async function followTranscript(joined: MoqSession): Promise<void> {
-  try {
-    const subscription = await joined.subscribe(BOT_NAMESPACE, TRANSCRIPT_TRACK)
-    for await (const object of subscription) {
-      for (const turn of transcriptTurns(object.objectPayload)) {
-        showTurn(turn)
-      }
-    }
-  } catch (error) {
-    if (error instanceof SessionClosedError) {
-      if (session === joined) {
-        await leave(getErrorMessage(error), 'error')
-      }
-    } else {
-      console.warn('[moq-ai-voice-agent] transcript read ended', error)
-    }
-  }
 }
 
 function showTurn(turn: TranscriptTurn): void {
