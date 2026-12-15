@@ -27,7 +27,6 @@ pub(crate) fn make_header_with(group_id: u64, subgroup_id: u64, ends_group: bool
     SubgroupPart::Header(subgroup_start(group_id, subgroup_id, ends_group))
 }
 
-/// An object of subgroup 0 of `group_id`.
 pub(crate) fn make_payload_object(group_id: u64, object_id: u64, payload: Bytes) -> SubgroupPart {
     SubgroupPart::Object(
         stream_object_with_payload(group_id, object_id, payload)
@@ -56,8 +55,6 @@ pub(crate) fn make_status_object(
     SubgroupPart::Object(status_object(group_id, object_id, status).object.clone())
 }
 
-/// The start of object `object_id` of subgroup 0 whose `payload_len` bytes
-/// follow as `make_payload_piece`s.
 pub(crate) fn make_object_start(group_id: u64, object_id: u64, payload_len: usize) -> SubgroupPart {
     SubgroupPart::ObjectStart {
         object: arriving_object(group_id, object_id),

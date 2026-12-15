@@ -11,9 +11,6 @@ use crate::modules::domain::object_cursor::ObjectCursor;
 pub(crate) struct DeliveryControl {
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
-    /// The subscription's Start Location (§9.7), before egress raises it
-    /// past the Largest Object. `None` when no Location follows the one its
-    /// filter starts after, so it delivers nothing; see `starts_before`.
     pub(crate) start: Option<Location>,
     /// The first group past the subscription; `None` is open-ended.
     pub(crate) end_group: Option<u64>,
@@ -22,8 +19,6 @@ pub(crate) struct DeliveryControl {
     /// back, draft-18 §10.9.1, or Forward turned on) sends only the objects
     /// after it, as a new subscription would; FETCH serves the rest.
     pub(crate) largest_at_update: Option<Location>,
-    /// Counts the updates that moved the Start Location back, so egress
-    /// restarts delivery even when it sees only the latest state.
     pub(crate) restarts: u64,
     /// Counts the updates that turned Forward from 0 to 1. A stream opened
     /// before the latest one is not continued: Forward 0 sends no object
@@ -36,7 +31,6 @@ pub(crate) struct DeliveryControl {
 }
 
 impl DeliveryControl {
-    /// `largest` is the Largest Location the subscription was accepted with.
     /// An AbsoluteRange End Group is the last group included (§9.7).
     pub(crate) fn new(
         subscriber_priority: u8,
@@ -45,7 +39,6 @@ impl DeliveryControl {
         largest: Option<Location>,
     ) -> Self {
         let end_group = match filter_type {
-            // No group follows the largest Group ID, so ending there is open-ended.
             FilterType::AbsoluteRange { end_group, .. } => end_group.checked_add(1),
             _ => None,
         };
@@ -87,9 +80,6 @@ impl DeliveryControl {
         }
     }
 
-    /// What an update asks for when the track's Largest Object is `largest`:
-    /// its Subscriber Priority, its Forward State and the range of `filter`,
-    /// resolved like a SUBSCRIBE's; `None` keeps the current range.
     pub(crate) fn requested(
         &self,
         subscriber_priority: u8,
@@ -112,7 +102,6 @@ impl DeliveryControl {
         }
     }
 
-    /// Whether `requested` moves the Start Location back or the End Group out.
     pub(crate) fn widens_to(&self, requested: &Self) -> bool {
         let end_moves_out = match (self.end_group, requested.end_group) {
             (Some(current), Some(requested)) => requested > current,
@@ -130,9 +119,6 @@ impl DeliveryControl {
         self.end_group.is_some_and(|end| group_id >= end)
     }
 
-    /// Takes `requested`, which the session's draft has already allowed (see
-    /// `widens_to`); counts a Start Location moved back in `restarts` and
-    /// Forward 0→1 in `resumes`.
     pub(crate) fn apply_update(&mut self, requested: DeliveryControl) {
         let restarts = self.restarts + u64::from(starts_before(requested.start, self.start));
         let resumes = self.resumes + u64::from(!self.forward && requested.forward);
@@ -143,10 +129,6 @@ impl DeliveryControl {
         };
     }
 
-    /// Where a subgroup of `group_id` continues once an update lets it be
-    /// delivered again: `unsent`, or past the Largest Object at that update
-    /// if later. `None` when nothing of the group is left: `unsent` is past
-    /// it, or the whole group lies at or before that Largest Object.
     pub(crate) fn resume_object_id(&self, group_id: u64, unsent: ObjectCursor) -> Option<u64> {
         let resumed = match self.largest_at_update {
             Some(largest) if group_id < largest.group_id => return None,
@@ -159,8 +141,6 @@ impl DeliveryControl {
     }
 }
 
-/// Whether Start Location `start` precedes `other`, with `None` (delivers
-/// nothing) after every Location: the reverse of `Option`'s order.
 pub(crate) fn starts_before(start: Option<Location>, other: Option<Location>) -> bool {
     match (start, other) {
         (Some(start), Some(other)) => start < other,

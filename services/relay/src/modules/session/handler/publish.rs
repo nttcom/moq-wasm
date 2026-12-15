@@ -25,7 +25,6 @@ pub(crate) trait PublishHandler: 'static + Send + Sync + Debug {
         filter_type: FilterType,
     ) -> UpstreamSubscription;
     async fn accept_data_receiver(&self);
-    /// `forward` is the Forward State the subscription starts in.
     async fn ok(
         &self,
         subscription: &UpstreamSubscription,

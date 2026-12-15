@@ -12,8 +12,6 @@ pub(crate) const UNKNOWN_STREAM_COUNT: u64 = (1 << 62) - 1;
 #[derive(Default)]
 pub(crate) struct DeliveryStats {
     streams_opened: AtomicU64,
-    /// Stream opens that have not returned, including those dropped midway,
-    /// which may have opened a stream without counting it.
     opens_unfinished: AtomicU64,
     streams_reset: AtomicU64,
     bytes_sent: AtomicU64,
@@ -25,7 +23,6 @@ pub(crate) struct DeliveryStats {
 pub(crate) struct DeliveryCounters {
     pub(crate) streams_reset: u64,
     pub(crate) bytes_sent: u64,
-    /// Datagrams dropped as larger than the downstream session allows.
     pub(crate) datagrams_dropped: u64,
     pub(crate) last_sent_received_at: Option<Instant>,
 }
@@ -57,16 +54,11 @@ impl DeliveryStats {
         self.streams_opened.load(Ordering::Acquire)
     }
 
-    /// Guards one stream open; dropping the guard before `completed` makes
-    /// the Stream Count unknown.
     pub(crate) fn begin_open(&self) -> StreamOpen<'_> {
         self.opens_unfinished.fetch_add(1, Ordering::AcqRel);
         StreamOpen { stats: self }
     }
 
-    /// The Stream Count of the subscription's PUBLISH_DONE: the streams
-    /// opened, or `UNKNOWN_STREAM_COUNT` while an open is in flight or once
-    /// one was abandoned midway.
     pub(crate) fn stream_count(&self) -> u64 {
         if self.opens_unfinished.load(Ordering::Acquire) > 0 {
             UNKNOWN_STREAM_COUNT
@@ -93,7 +85,6 @@ pub(crate) struct StreamOpen<'a> {
 }
 
 impl StreamOpen<'_> {
-    /// The open returned, with a stream or without one.
     pub(crate) fn completed(self) {
         self.stats.opens_unfinished.fetch_sub(1, Ordering::AcqRel);
     }

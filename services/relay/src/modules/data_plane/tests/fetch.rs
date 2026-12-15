@@ -12,8 +12,6 @@ use crate::modules::test_support::relay_harness::{
     },
 };
 
-/// The forwarding preference a FETCH from the cache gives a draft-14 FETCH
-/// copy at {1, 2} in subgroup 2.
 async fn served_forwarding_of_a_fetched_copy(harness: &RelayHarness) -> ForwardingPreference {
     harness
         .cache()
@@ -191,7 +189,6 @@ async fn aborted_upstream_stream_resets_the_fetch_stream() {
     ));
 }
 
-/// Groups 0 and 2 closed, group 1 never received.
 async fn harness_missing_group_1() -> RelayHarness {
     let harness = RelayHarness::new();
     for (group_id, object_count) in [(0, 2), (2, 1)] {
@@ -269,8 +266,6 @@ async fn a_fetch_reporting_unknown_stops_once_the_sender_has_reset() {
     );
 }
 
-/// Group 0 with object 0 closed, group 1 with object 0 open, group 2 with
-/// object 0 closed; returns group 1's stream.
 async fn harness_with_open_group_1() -> (RelayHarness, UpstreamSubgroupStream) {
     let harness = RelayHarness::new();
     let group0 = harness.open_upstream_stream();

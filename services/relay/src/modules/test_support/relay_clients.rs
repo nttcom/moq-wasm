@@ -64,8 +64,6 @@ pub(crate) async fn fetch_current_group(
     objects
 }
 
-/// A client that announces `NAMESPACE` and serves `TRACK` from `origin`,
-/// reporting the Request ID of every UNSUBSCRIBE the relay sends it.
 pub(crate) struct TrackPublisher {
     pub(crate) origin: OriginalPublisher,
     unsubscribe_receiver: mpsc::UnboundedReceiver<u64>,
@@ -77,7 +75,6 @@ impl TrackPublisher {
         Self::serve(relay, OriginalPublisher::default()).await
     }
 
-    /// Serves `origin`, whose `TRACK` may already hold objects.
     pub(crate) async fn serve(relay: &RunningRelay, origin: OriginalPublisher) -> Self {
         let session = connect_client(relay).await;
         origin

@@ -1,14 +1,3 @@
-//! Checks the cache's subgroup bookkeeping against a model after every
-//! operation, over random sequences of live streams opening, delivering,
-//! finishing and resetting subgroups, FETCH fills and evictions. Several
-//! streams may deliver one subgroup, as publishers of one track send the same
-//! objects (§2.1); each delivers in ascending order and may start late or skip
-//! ids.
-//!
-//! After each operation, the model decides for every subgroup and run what a
-//! live egress reading it gets next, which positions are known and the largest
-//! location; each opening checks the run it announces.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::pin,
@@ -31,27 +20,18 @@ use crate::modules::{
     },
 };
 
-/// The first group and the last two a draft-18 publisher can send.
 const GROUP_IDS: [u64; 3] = [0, u64::MAX - 1, u64::MAX];
 const SUBGROUPS: u64 = 2;
 const STREAMS: usize = 4;
-/// The sequence number of a subgroup's last object.
 const LAST_SEQUENCE: u64 = 5;
-/// The Object ID of subgroup 0's last object; the last subgroup's is
-/// `u64::MAX`.
 const TOP: u64 = u64::MAX - SUBGROUPS + 1;
-/// Stands in for every Object ID from `MIDDLE` to `TOP - 1`, where no object
-/// is.
 const MIDDLE: u64 = SUBGROUPS * LAST_SEQUENCE;
 const TTL: Duration = Duration::from_secs(10);
 
-/// Every position of a group the model decides, in order.
 fn positions() -> impl Iterator<Item = u64> {
     (0..=MIDDLE).chain(TOP..=u64::MAX)
 }
 
-/// Subgroup `s` holds `SUBGROUPS * n + s` below `LAST_SEQUENCE` and `TOP + s`
-/// at it, so subgroups of one group never share an ID.
 fn object_id(subgroup_id: u64, sequence: u64) -> u64 {
     if sequence == LAST_SEQUENCE {
         TOP + subgroup_id
@@ -60,8 +40,6 @@ fn object_id(subgroup_id: u64, sequence: u64) -> u64 {
     }
 }
 
-/// The exclusive End Location of the positions `position` stands for; for
-/// `u64::MAX` it is Object ID 0, which ends with the group.
 fn end_of(group_id: u64, position: u64) -> Location {
     match position {
         MIDDLE => location(group_id, TOP),
@@ -77,26 +55,26 @@ enum Operation {
         group_id: u64,
         subgroup_id: u64,
     },
-    /// The stream's next object, `step` sequence numbers after its last one
-    /// (or at `step - 1` for its first).
-    Deliver { stream: usize, step: u64 },
-    /// FIN: the stream ended cleanly.
-    Finish { stream: usize },
-    /// The stream ended without a FIN: reset, stop or decode error.
-    Reset { stream: usize },
-    /// A FETCH fill stores an object without any stream.
+    Deliver {
+        stream: usize,
+        step: u64,
+    },
+    Finish {
+        stream: usize,
+    },
+    Reset {
+        stream: usize,
+    },
     Fill {
         group_id: u64,
         subgroup_id: u64,
         sequence: u64,
     },
-    /// Every cached object passes the TTL and is evicted.
     Evict,
 }
 
 fn operation() -> impl Strategy<Value = Operation> {
     let stream = 0..STREAMS;
-    // Mostly the next object, sometimes a skipped id or a late start.
     let step = prop_oneof![6 => Just(1u64), 2 => Just(2u64), 1 => Just(3u64)];
     prop_oneof![
         4 => (stream.clone(), select(GROUP_IDS.to_vec()), 0..SUBGROUPS).prop_map(|(stream, group_id, subgroup_id)| {
@@ -112,12 +90,10 @@ fn operation() -> impl Strategy<Value = Operation> {
     ]
 }
 
-/// The streams open on a subgroup since it last had none.
 #[derive(Debug)]
 struct ModelOpening {
     id: u64,
     streams: usize,
-    /// The smallest first Object ID any stream of the opening delivered.
     earliest_first_object_id: Option<u64>,
 }
 
@@ -126,7 +102,6 @@ struct ModelSubgroup {
     opening: Option<ModelOpening>,
     finished: bool,
     aborted: bool,
-    /// Where each run after the first starts.
     reopened_runs: Vec<ObjectCursor>,
 }
 
@@ -140,7 +115,6 @@ struct Stream<'a> {
     guard: OpenSubgroupGuard<'a>,
     group_id: u64,
     subgroup_id: u64,
-    /// The opening it belongs to; `None` for a stream of a finished subgroup.
     opening_id: Option<u64>,
     first_object_id: Option<u64>,
     last_sequence: Option<u64>,
@@ -152,12 +126,8 @@ struct Harness<'a> {
     subgroup_opened_receiver: Receiver<SubgroupRun>,
     streams: Vec<Option<Stream<'a>>>,
     subgroups: BTreeMap<(u64, u64), ModelSubgroup>,
-    /// Cached objects as group, subgroup and Object ID.
     objects: BTreeSet<(u64, u64, u64)>,
-    /// Known positions of `positions()`.
     known: BTreeSet<(u64, u64)>,
-    /// Per live group, right after the largest Object ID a stream delivered
-    /// while the group was live.
     live_frontiers: BTreeMap<u64, ObjectCursor>,
     next_opening_id: u64,
 }
@@ -234,7 +204,6 @@ impl<'a> Harness<'a> {
                 for (group_id, _, object_id) in std::mem::take(&mut self.objects) {
                     self.known.remove(&(group_id, object_id));
                 }
-                // A group with neither objects nor open subgroups is forgotten.
                 for group_id in GROUP_IDS {
                     if !self.group_is_live(group_id) {
                         for subgroup_id in 0..SUBGROUPS {
@@ -265,11 +234,9 @@ impl<'a> Harness<'a> {
             .get_mut(&(group_id, subgroup_id))
             .unwrap_or_else(|| unreachable!("the model holds every subgroup"));
         let opening_id = if subgroup.finished {
-            // A later stream only re-delivers objects already complete.
             None
         } else {
             if subgroup.opening.is_none() && subgroup.aborted {
-                // The new run starts past every object the earlier runs left.
                 subgroup.aborted = false;
                 let start = after_cached_objects.max(subgroup.latest_run_start());
                 subgroup.reopened_runs.push(start);
@@ -352,8 +319,6 @@ impl<'a> Harness<'a> {
             .subgroups
             .get_mut(&(group_id, stream.subgroup_id))
             .unwrap_or_else(|| unreachable!("the model holds every subgroup"));
-        // A stream of a finished subgroup or of an opening that already closed
-        // closes nothing.
         let Some(opening) = subgroup
             .opening
             .as_mut()
@@ -362,9 +327,6 @@ impl<'a> Harness<'a> {
             return;
         };
         opening.streams -= 1;
-        // A FIN completes the subgroup, even with other streams open, only when
-        // its stream started at the opening's earliest first object or no stream
-        // delivered one.
         let completes = fin
             && opening.earliest_first_object_id.is_none_or(|earliest| {
                 stream
@@ -390,8 +352,6 @@ impl<'a> Harness<'a> {
         let group_aborted =
             (0..SUBGROUPS).any(|subgroup_id| self.subgroups[&(group_id, subgroup_id)].aborted);
         if !group_aborted {
-            // The last subgroup closing with none aborted decides every position
-            // from the live frontier on.
             self.known.extend(
                 positions()
                     .filter(|position| ObjectCursor::At(*position) >= frontier)

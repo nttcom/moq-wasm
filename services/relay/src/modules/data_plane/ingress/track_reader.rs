@@ -20,17 +20,10 @@ use crate::modules::{
 
 #[derive(Debug)]
 pub(crate) enum TrackReadExit {
-    /// The ingest's stop signal fired.
     Stopped,
-    /// Every stream accepted was read, and the upstream subscription ended:
-    /// with the PUBLISH_DONE that ended it, if one was handed over.
     Finished(Option<UpstreamEnd>),
 }
 
-/// Ingests one upstream subscription: each subgroup stream is read in a task
-/// of its own, the datagrams here, in arrival order. The track counts as live
-/// in the cache from its first data on.
-///
 /// Once `end_receiver` hands over the subscription's PUBLISH_DONE, the
 /// streams it counts may still be inbound (draft-18 §10.11): reading goes on
 /// until that many streams have been accepted and read, or the data receiver
@@ -122,7 +115,6 @@ pub(crate) async fn read_track(
                     break false;
                 }
                 Ok(None) => {
-                    // The accepted streams are still read.
                     tracing::debug!(track_namespace = %ingest.track_key.track_namespace, track_name = %ingest.track_key.track_name, "upstream subscription ended");
                     receiving = false;
                 }
@@ -144,7 +136,6 @@ pub(crate) async fn read_track(
     }
     TrackReadExit::Finished(match ending {
         Some((end, _)) => Some(end),
-        // A PUBLISH_DONE handed over while the reading finished.
         None if end_open => {
             end_receiver.close();
             end_receiver.try_recv().ok()

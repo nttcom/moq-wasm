@@ -11,8 +11,6 @@ use crate::modules::{
     session::session_repository::SessionAdded,
 };
 
-/// Runs one `SessionWorker` per session added to the repository and reaps
-/// the workers as their sessions end.
 pub(crate) struct SessionWorkers {
     join_handle: tokio::task::JoinHandle<()>,
 }
@@ -144,8 +142,6 @@ mod tests {
             recorded
         }
 
-        /// Waits until `session_id`'s worker has handled every earlier event,
-        /// by queueing its disconnection behind them.
         async fn wait_until_handled(
             &self,
             session_id: SessionId,
@@ -157,8 +153,6 @@ mod tests {
                 .expect("the session should leave after its earlier events");
         }
 
-        /// Every worker holds a clone of `RelayContext`, so the cache store's
-        /// extra references count the live workers.
         fn live_worker_count(&self) -> usize {
             Arc::strong_count(&self.cache_store) - self.cache_store_references_without_workers
         }

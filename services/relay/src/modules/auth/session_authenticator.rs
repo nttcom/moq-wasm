@@ -18,12 +18,9 @@ use crate::{
 
 pub(crate) struct SessionAuthenticator {
     pub(crate) verifier: Arc<dyn TokenVerifier>,
-    /// `RELAY_AUTH_DISABLED`: every client session is unrestricted whatever
-    /// token it sends.
     pub(crate) disabled: bool,
 }
 
-/// Rejects every token, so the inter-relay endpoint admits no relay.
 struct AuthenticationDisabled;
 
 #[async_trait]
@@ -42,7 +39,6 @@ pub(crate) struct Rejected {
 }
 
 impl SessionAuthenticator {
-    /// `None` disables authentication.
     pub(crate) fn from_config(auth: Option<&AuthConfig>) -> anyhow::Result<Self> {
         let Some(auth) = auth else {
             return Ok(Self {

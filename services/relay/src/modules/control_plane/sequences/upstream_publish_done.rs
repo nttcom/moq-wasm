@@ -29,8 +29,6 @@ impl UpstreamPublishDone {
             .await;
     }
 
-    /// Ends the upstream subscription PUBLISH_DONE ended with `end`, and the
-    /// downstream subscriptions of its track when no publisher is left.
     pub(crate) async fn finish(
         &self,
         ctx: &RelayContext,
@@ -99,8 +97,6 @@ mod tests {
             .await;
     }
 
-    /// `ctx` with a cache of its own, so ending the track leaves `ctx`'s
-    /// cache alone.
     fn relay_context(ctx: &UpstreamReleaseContext) -> RelayContext {
         RelayContext {
             cache_store: Arc::new(TrackCacheStore::new()),

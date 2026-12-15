@@ -26,8 +26,6 @@ pub(crate) fn subgroup_key(group_id: u64, subgroup_id: u64) -> SubgroupKey {
     }
 }
 
-/// Leaves group `group_id` tracking `MAX_SUBGROUPS_PER_GROUP` subgroups without
-/// objects: subgroup 0 aborted, the rest finished.
 pub(crate) fn fill_group_with_subgroups(cache: &TrackCache, group_id: u64) {
     for subgroup_id in 0..MAX_SUBGROUPS_PER_GROUP as u64 {
         let open = cache.open_subgroup(subgroup_key(group_id, subgroup_id));
@@ -48,7 +46,6 @@ pub(crate) fn stream_object(group_id: u64, object_id: u64) -> CachedObject {
     stream_object_with_payload(group_id, object_id, Bytes::from_static(b"payload"))
 }
 
-/// Object `object_id` of subgroup 0 of `group_id` before any payload arrived.
 pub(crate) fn arriving_object(group_id: u64, object_id: u64) -> Object {
     Object {
         payload: Bytes::new(),
@@ -66,8 +63,6 @@ pub(crate) fn stream_object_in_subgroup(
     cached
 }
 
-/// A draft-14 FETCH copy, which carries no forwarding preference: a
-/// datagram object comes in the subgroup of its Object ID.
 pub(crate) fn fetched_copy_in_subgroup(
     group_id: u64,
     subgroup_id: u64,
@@ -106,8 +101,6 @@ pub(crate) fn datagram_object(group_id: u64, object_id: u64) -> CachedObject {
     cached
 }
 
-/// Opens subgroup 0 of `group_id` as live ingest, inserts the objects, and
-/// hands back the open subgroup so the caller decides when it closes.
 pub(crate) fn open_group<'a>(
     cache: &'a TrackCache,
     group_id: u64,

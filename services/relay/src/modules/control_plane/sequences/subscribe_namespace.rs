@@ -25,10 +25,8 @@ use moqt::{
 
 pub(crate) struct SubscribeNameSpace;
 
-/// What a namespace subscription is offered: the tracks and namespaces under
-/// `prefix`, less those under `already_offered`, the prefix it was moved
-/// from, which were offered when it got that prefix. draft-18 §10.9.2:
-/// updating the prefix has no effect on existing subscriptions.
+/// draft-18 §10.9.2: updating the prefix has no effect on existing
+/// subscriptions.
 #[derive(Clone, Copy)]
 struct Offer<'a> {
     prefix: &'a TrackNamespace,
@@ -152,8 +150,6 @@ impl SubscribeNameSpace {
                     .await;
                 return;
             }
-            // Nothing moves; registering and then releasing the same prefix
-            // would drop the subscription.
             PrefixMove::Unchanged => {
                 handler.ok().await;
                 return;
@@ -221,8 +217,6 @@ impl SubscribeNameSpace {
             .await;
     }
 
-    /// Registers the prefix's route for a client subscription; withdraws the
-    /// subscription when the route cannot be registered.
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.subscribe_namespace.register_route",
@@ -268,7 +262,6 @@ impl SubscribeNameSpace {
         skip_all,
         fields(session_id = %session_id, track_namespace_prefix = %offer.prefix)
     )]
-    /// Returns the namespaces it sent PUBLISH_NAMESPACE for.
     async fn forward_matching_publications(
         &self,
         ctx: &RelayContext,
@@ -321,9 +314,6 @@ impl SubscribeNameSpace {
         namespaces
     }
 
-    /// Subscribes each namespace other relays publish under the prefix at
-    /// those relays, so their NAMESPACE and NAMESPACE_DONE reach the client as
-    /// from any publisher. A relay subscriber is skipped (split horizon).
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.subscribe_namespace.subscribe_remote_namespaces",
@@ -363,8 +353,6 @@ impl SubscribeNameSpace {
         // first and covers them; subscribed after them, it would be refused as
         // overlapping (draft-18 §10.18).
         track_namespaces.sort_unstable();
-        // The route registry lists this relay's own namespaces too, which
-        // `local_namespaces` holds.
         for track_namespace in track_namespaces {
             if offer.was_offered(&track_namespace) || local_namespaces.contains(&track_namespace) {
                 continue;
@@ -374,9 +362,6 @@ impl SubscribeNameSpace {
     }
 }
 
-/// Forgets the namespaces recorded as announced on a refused subscription,
-/// since moqt drops them with the request. Call it after sending the error:
-/// until then moqt still holds them.
 fn forget_refused_announcements(
     ctx: &RelayContext,
     session_id: SessionId,
@@ -443,13 +428,8 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &Tra
     }
 }
 
-/// Unsubscribes each of `replaced` and returns the namespaces they brought.
 /// Call before subscribing the wider namespace (draft-18 §10.18 refuses an
-/// overlap). Their publications leave the registry here. The
-/// PUBLISH_NAMESPACEs the unsubscribe ended, heard yet or not, are ignored
-/// with their PUBLISH_NAMESPACE_DONEs, so clients keep the namespaces the
-/// wider subscription announces again; any other PUBLISH_NAMESPACE_DONE
-/// under them waits for `NamespaceState::finish_replacement`.
+/// overlap).
 async fn end_replaced_subscriptions(
     ctx: &RelayContext,
     session_id: SessionId,
@@ -467,7 +447,6 @@ async fn end_replaced_subscriptions(
             .unsubscribe_namespace(session_id, track_namespace_prefix.clone())
             .await
         {
-            // Includes those announced but not heard of yet.
             Ok(ended) => ctx.namespaces.state().supersede(session_id, ended),
             Err(error) => {
                 tracing::debug!(%error, session_id, %track_namespace_prefix, "failed to unsubscribe the replaced namespace subscription")
@@ -477,10 +456,6 @@ async fn end_replaced_subscriptions(
     superseded
 }
 
-/// Sends client subscribers PUBLISH_NAMESPACE_DONE for each of
-/// `track_namespaces` the route registry no longer lists under
-/// `replacement`; a listed one is kept because `replacement` announces it
-/// again after its answer. When `replacement` was refused, withdraws all.
 async fn withdraw_unpublished(
     ctx: &RelayContext,
     replacement: &TrackNamespace,
@@ -564,8 +539,6 @@ mod tests {
         },
     };
 
-    /// Publishes `ns/alice` from inside SUBSCRIBE_NAMESPACE_OK: after the
-    /// subscription is registered and before the existing namespaces are read.
     struct AnnouncingWhileAnswered {
         ctx: DownstreamPublishContext,
     }
@@ -696,8 +669,6 @@ mod tests {
         );
     }
 
-    /// Calls `handle` with an inter-relay connection manager that reaches the
-    /// sessions of `ctx`'s repository.
     async fn handle_subscribe_namespace(
         ctx: &DownstreamPublishContext,
         route_registry: Arc<dyn RelayRouteRegistry>,
@@ -809,7 +780,6 @@ mod tests {
 
     const PUBLISHER_RELAY_SESSION: SessionId = 40;
 
-    /// Adds the session this relay dialed to `relay-b`.
     async fn dial_publisher_relay(
         ctx: &DownstreamPublishContext,
         inter_relay_connection_manager: &Arc<InterRelayConnectionManager>,
@@ -907,13 +877,8 @@ mod tests {
         assert!(publisher_relay.namespace_subscriptions().is_empty());
     }
 
-    /// Request ID of the PUBLISH_NAMESPACE the publisher relay sent on the
-    /// narrower subscription.
     const NARROWER_REQUEST_ID: u64 = 7;
 
-    /// A client subscribing `ns` after this relay subscribed `narrower` at
-    /// relay-b, which announced `ns/bob/transcript` on it; the route registry
-    /// lists `listed` on relay-b.
     async fn subscribe_over_narrower_subscriptions(
         narrower: &[&str],
         listed: &[&str],
@@ -954,7 +919,6 @@ mod tests {
         (ctx, manager, publisher_relay)
     }
 
-    /// `ctx` reaching other relays through `manager`.
     fn relay_context_on(
         ctx: &DownstreamPublishContext,
         manager: &Arc<InterRelayConnectionManager>,
@@ -998,9 +962,6 @@ mod tests {
             .await;
     }
 
-    /// relay-b's PUBLISH_NAMESPACE_DONE for `ns/bob/transcript` on the
-    /// narrower request, then with `reannounced` its PUBLISH_NAMESPACE on the
-    /// wider subscription.
     async fn end_narrower_request(
         ctx: &DownstreamPublishContext,
         manager: &Arc<InterRelayConnectionManager>,
@@ -1289,9 +1250,8 @@ mod tests {
         assert_eq!(ctx.subscriber.publish_namespaces(), vec!["ns/alice"]);
     }
 
-    /// How long a PUBLISH that should not come is waited for. The tests that
-    /// wait run on paused time, which advances only once every task is
-    /// idle, so a PUBLISH on its way is sent before the wait ends.
+    /// The tests that wait run on paused time, which advances only once every
+    /// task is idle, so a PUBLISH on its way is sent before the wait ends.
     const NO_PUBLISH_TIMEOUT: Duration = Duration::from_millis(200);
 
     async fn subscribe_namespace(
@@ -1478,8 +1438,6 @@ mod tests {
             .await;
     }
 
-    /// Moves the session's subscription from `ns/old` to `ns/new`. `ns/old`
-    /// starts with the route the session's SUBSCRIBE_NAMESPACE registered.
     async fn routes_after_a_prefix_update(
         ctx: &DownstreamPublishContext,
     ) -> Arc<InMemoryRouteRegistry> {
@@ -1634,9 +1592,6 @@ mod tests {
         );
     }
 
-    /// A session that refuses every PUBLISH, so no subscription records that
-    /// it was offered a track, holding `interest` on "room", under which
-    /// "room/alice" publishes the track "video" and its namespace.
     async fn context_subscribed_to_room(interest: NamespaceInterest) -> DownstreamPublishContext {
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let track_key = TrackKey::new(ns("room/alice"), "video");

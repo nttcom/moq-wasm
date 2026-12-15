@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, ops::Bound};
 use moqt::object::GroupOrder;
 use tokio::sync::watch;
 
-/// Group id to its number of running send tasks, one per subgroup.
 type Running = BTreeMap<u64, usize>;
 
 /// Ranks a subscription's running groups by its Group Order, for
@@ -23,7 +22,6 @@ impl GroupPositions {
         }
     }
 
-    /// Counts `group_id` as running until the returned position is dropped.
     pub(super) fn enter(&self, group_id: u64) -> GroupPosition {
         self.running_sender
             .send_modify(|running| *running.entry(group_id).or_default() += 1);
@@ -55,7 +53,6 @@ impl GroupPosition {
     pub(super) async fn moved_from(&mut self, position: u64) {
         let (group_id, group_order) = (self.group_id, self.group_order);
         let at = |running: &Running| position_of(running, group_id, group_order);
-        // The sender lives in `self`, so the channel never closes.
         let _ = self
             .running_receiver
             .wait_for(|running| at(running) != position)

@@ -11,20 +11,14 @@ use crate::modules::{
     session::handler::{fetch::FetchHandler, subscribe_update::SubscribeUpdateHandler},
 };
 
-/// A request about a SUBSCRIBE that came while the SUBSCRIBE was pending,
-/// with the span of its event.
 pub(super) enum FollowUp {
     /// draft-18 §10.12.2: a Joining FETCH of a Pending subscription waits
     /// until the subscription is established or the request ends.
     JoiningFetch(Box<dyn FetchHandler>, Span),
-    /// Applied once the subscription is established, as when the worker
-    /// handled the SUBSCRIBE before reading it (draft-18 §10.9).
     Update(Box<dyn SubscribeUpdateHandler>, Span),
 }
 
 impl FollowUp {
-    /// The SUBSCRIBE a FETCH or an update is about; `None` for a Standalone
-    /// FETCH.
     fn subscribe_request_id(&self) -> Option<u64> {
         match self {
             Self::JoiningFetch(handler, _) => match handler.fetch_params() {
@@ -41,20 +35,13 @@ impl FollowUp {
     }
 }
 
-/// A SUBSCRIBE of the session waiting off the worker, with the requests
-/// about it that wait for its answer, in arrival order.
 pub(super) struct Pending {
     pub(super) subscribe: PendingSubscribe,
-    /// The span of the SUBSCRIBE's event, which its every step runs in.
     pub(super) span: Span,
     pub(super) follow_ups: Vec<FollowUp>,
     wait: AbortHandle,
 }
 
-/// One session's SUBSCRIBEs between their receipt and their answer, by
-/// Request ID, and the waits they run off the worker. Only the session's
-/// worker adds and takes them, so whether a SUBSCRIBE is pending cannot
-/// change between a check and what the worker does about it.
 #[derive(Default)]
 pub(super) struct PendingSubscribes {
     by_request: HashMap<u64, Pending>,
@@ -62,7 +49,6 @@ pub(super) struct PendingSubscribes {
 }
 
 impl PendingSubscribes {
-    /// Keeps `subscribe` pending while `wait` runs, in `span`.
     pub(super) fn wait(
         &mut self,
         subscribe: PendingSubscribe,
@@ -85,8 +71,6 @@ impl PendingSubscribes {
         );
     }
 
-    /// Holds `follow_up` when the SUBSCRIBE it is about is pending;
-    /// otherwise hands it back to be handled now.
     pub(super) fn hold(&mut self, follow_up: FollowUp) -> Option<FollowUp> {
         let Some(pending) = follow_up
             .subscribe_request_id()
@@ -98,15 +82,12 @@ impl PendingSubscribes {
         None
     }
 
-    /// Takes the SUBSCRIBE `request_id` out of the pending ones and stops its
-    /// wait.
     pub(super) fn take(&mut self, request_id: u64) -> Option<Pending> {
         let pending = self.by_request.remove(&request_id)?;
         pending.wait.abort();
         Some(pending)
     }
 
-    /// Takes out every pending SUBSCRIBE and stops their waits.
     pub(super) fn take_all(&mut self) -> Vec<Pending> {
         self.waits.abort_all();
         self.by_request
@@ -115,8 +96,6 @@ impl PendingSubscribes {
             .collect()
     }
 
-    /// The next pending SUBSCRIBE whose wait ended, taken out with how it
-    /// ended. `None` while no wait runs. Cancel safe.
     pub(super) async fn next_wait_end(
         &mut self,
         session_id: SessionId,
@@ -140,8 +119,8 @@ impl PendingSubscribes {
                     )
                 }
             };
-            // A wait that ended as its SUBSCRIBE was taken out finds nothing
-            // under its Request ID: moqt never hands the relay a Request ID twice.
+            // A Request ID is never reused within a session (draft-14 §9.1,
+            // draft-18 §10.1).
             if let Some(pending) = self.by_request.remove(&request_id) {
                 return Some((pending, end));
             }
@@ -191,9 +170,6 @@ mod tests {
         peer
     }
 
-    /// The relay with a publisher of `ns` and a subscriber whose SUBSCRIBE
-    /// of `track()` waits for the publisher's answer; returns the
-    /// SUBSCRIBE's Request ID.
     async fn subscribe_waiting_for_its_publisher()
     -> (RunningSessionWorkers, ScriptedPeer, ScriptedPeer, u64) {
         let workers = RunningSessionWorkers::start();

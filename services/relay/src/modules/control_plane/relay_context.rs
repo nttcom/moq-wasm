@@ -16,9 +16,6 @@ use crate::modules::{
     namespace_registry::NamespaceRegistry,
 };
 
-/// The relay's shared state and services. `RelayServer` builds one; every
-/// session worker holds a clone and hands it to the sequences, which clone it
-/// into the tasks they spawn.
 #[derive(Clone)]
 pub(crate) struct RelayContext {
     pub(crate) forwarder: ControlMessageForwarder,
@@ -32,6 +29,5 @@ pub(crate) struct RelayContext {
     pub(crate) inter_relay_connection_manager: Arc<InterRelayConnectionManager>,
     pub(crate) token_verifier: Arc<dyn TokenVerifier>,
     pub(crate) fetch_fill_timeout: Duration,
-    /// The most the relay holds a SUBSCRIBE for a publisher (draft-18 §10.2.6).
     pub(crate) rendezvous_timeout: Duration,
 }

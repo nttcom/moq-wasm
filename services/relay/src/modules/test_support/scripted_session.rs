@@ -1,7 +1,3 @@
-//! A session whose peer the test plays. Everything the relay sends the peer
-//! is logged in order, and a request of the relay waits until the test
-//! answers it, so the test decides the order in which answers reach the relay.
-
 use std::{
     collections::BTreeMap,
     sync::{
@@ -55,8 +51,6 @@ use crate::modules::{
     },
 };
 
-/// A message the relay sent the peer: an answer to one of the peer's
-/// requests, or a request or notification of the relay's own.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sent {
     PublishNamespaceOk {
@@ -143,9 +137,6 @@ struct PeerState {
     /// The relay's requests take the odd Request IDs and the peer's the even
     /// ones, as a server's and a client's do.
     next_relay_request_id: AtomicU64,
-    /// The prefixes of the peer's namespace subscriptions, which a draft-18
-    /// session holds from sending SUBSCRIBE_NAMESPACE until its
-    /// UNSUBSCRIBE_NAMESPACE or the relay's refusal.
     namespace_subscriptions: Mutex<Vec<TrackNamespace>>,
 }
 
@@ -166,8 +157,6 @@ impl PeerState {
     }
 }
 
-/// The test's hold on a scripted session: it sends the peer's messages,
-/// answers the relay's requests and reads what the relay sent.
 #[derive(Clone)]
 pub(crate) struct ScriptedPeer {
     state: Arc<PeerState>,
@@ -176,7 +165,6 @@ pub(crate) struct ScriptedPeer {
 }
 
 impl ScriptedPeer {
-    /// A client session to add to the repository, with its peer.
     pub(crate) fn new_session(session_id: SessionId) -> (NewSession, Self) {
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
         let state = Arc::new(PeerState {
@@ -208,13 +196,11 @@ impl ScriptedPeer {
         self.state.sent.lock().unwrap().clone()
     }
 
-    /// The Request IDs of the relay's SUBSCRIBEs the peer has yet to answer.
     pub(crate) fn pending_subscribes(&self) -> Vec<u64> {
         let pending = self.state.pending_subscribes.lock().unwrap();
         pending.keys().copied().collect()
     }
 
-    /// The Request IDs of the relay's PUBLISHes the peer has yet to answer.
     pub(crate) fn pending_publishes(&self) -> Vec<u64> {
         let pending = self.state.pending_publishes.lock().unwrap();
         pending.keys().copied().collect()
@@ -295,7 +281,6 @@ impl ScriptedPeer {
         ));
     }
 
-    /// Returns the Request ID of the PUBLISH.
     pub(crate) fn publish(&self, track_key: &TrackKey) -> u64 {
         let request_id = self.request_id();
         self.send(MoqtSessionEvent::Publish(Box::new(ScriptedPublish {
@@ -306,15 +291,10 @@ impl ScriptedPeer {
         request_id
     }
 
-    /// Ends the upstream subscription `request_id`, the peer's PUBLISH or a
-    /// SUBSCRIBE of the relay it accepted.
     pub(crate) fn publish_done(&self, request_id: u64) {
         self.publish_done_counting(request_id, 0);
     }
 
-    /// `publish_done` counting `stream_count` streams the relay has yet to
-    /// read: the scripted data receiver never delivers them, so the relay
-    /// reads until its PUBLISH_DONE grace period ends.
     pub(crate) fn publish_done_counting(&self, request_id: u64, stream_count: u64) {
         self.send(MoqtSessionEvent::PublishDone {
             request_id,
@@ -326,13 +306,10 @@ impl ScriptedPeer {
         });
     }
 
-    /// Returns the Request ID of the SUBSCRIBE.
     pub(crate) fn subscribe(&self, track_key: &TrackKey) -> u64 {
         self.send_subscribe(track_key, None)
     }
 
-    /// A SUBSCRIBE asking the relay to wait up to `rendezvous_timeout` for a
-    /// publisher (draft-18 §10.2.6). Returns its Request ID.
     pub(crate) fn subscribe_awaiting(
         &self,
         track_key: &TrackKey,
@@ -356,8 +333,6 @@ impl ScriptedPeer {
         request_id
     }
 
-    /// A Relative Joining FETCH of the current group of the subscription
-    /// `joining_request_id`. Returns the FETCH's Request ID.
     pub(crate) fn joining_fetch(&self, joining_request_id: u64) -> u64 {
         let request_id = self.request_id();
         self.send(MoqtSessionEvent::Fetch(Box::new(ScriptedFetch {
@@ -372,8 +347,6 @@ impl ScriptedPeer {
         self.send(MoqtSessionEvent::Unsubscribe { request_id });
     }
 
-    /// A draft-18 REQUEST_UPDATE setting the Forward State of the peer's
-    /// SUBSCRIBE `subscription_request_id`.
     pub(crate) fn update_forward(&self, subscription_request_id: u64, forward: bool) {
         self.send(MoqtSessionEvent::SubscribeUpdate(Box::new(
             MockSubscribeUpdateHandler::new(
@@ -385,8 +358,6 @@ impl ScriptedPeer {
         )));
     }
 
-    /// Closes the session: the relay's requests still unanswered fail, as on
-    /// a closed connection.
     pub(crate) fn disconnect(&self) {
         self.state.pending_subscribes.lock().unwrap().clear();
         self.state.pending_publishes.lock().unwrap().clear();
@@ -907,7 +878,7 @@ impl SubscribeHandler for ScriptedSubscribe {
         None
     }
 
-    fn delivery_timeout(&self) -> Option<u64> {
+    fn delivery_timeout_ms(&self) -> Option<u64> {
         None
     }
 

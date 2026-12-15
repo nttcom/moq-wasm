@@ -9,7 +9,6 @@ use crate::modules::{
 
 use super::{TrackCache, location};
 
-/// One step of a FETCH response that waits for nothing.
 #[derive(Debug, Clone)]
 pub(crate) enum PlannedFetch {
     Object(Arc<CachedObject>),
@@ -75,7 +74,6 @@ impl TrackCache {
     }
 }
 
-/// The positions a FETCH response covers, `end` exclusive.
 struct Region {
     start: moqt::object::Location,
     end: LocationCursor,
@@ -100,7 +98,6 @@ impl Region {
         }
     }
 
-    /// The last position the response covers.
     fn last(&self) -> moqt::object::Location {
         match (self.descending, self.end) {
             (true, _) => self.last_in(self.start.group_id),
@@ -112,13 +109,10 @@ impl Region {
         }
     }
 
-    /// The position delivered right before `next`.
     fn last_before(&self, next: moqt::object::Location) -> moqt::object::Location {
         if next.object_id > self.first_in(next.group_id) {
             return location(next.group_id, next.object_id - 1);
         }
-        // The previous position lies in a neighbouring group of the
-        // response, so the ± 1 below stays in range.
         if self.descending {
             self.last_in(next.group_id + 1)
         } else {
@@ -126,8 +120,6 @@ impl Region {
         }
     }
 
-    /// Whether every position delivered between `prev` (or the start of the
-    /// response) and `next` (or its end) is known.
     fn gap_known(
         &self,
         known: &KnownRanges,
@@ -142,8 +134,6 @@ impl Region {
                 at_next.unwrap_or(self.end),
             );
         }
-        // Descending: the rest of prev's group, then the groups below it,
-        // then next's group up to next.
         if let (Some(prev), Some(next)) = (prev, next)
             && prev.group_id == next.group_id
         {
@@ -185,7 +175,6 @@ mod tests {
         },
     };
 
-    /// Groups 0 and 2 closed with objects 0 and 1; group 1 was never seen.
     fn cache_missing_group_1() -> TrackCache {
         let cache = TrackCache::new();
         insert_closed_group(&cache, 0, &[0, 1]);
@@ -411,14 +400,8 @@ mod tests {
         use super::*;
         use crate::modules::test_support::location_strategies::{Groups, groups, last_held};
 
-        /// The groups the cache holds objects and known ranges in.
         const GROUPS: u64 = 6;
 
-        /// The steps a FETCH of `start..end` (FETCH_OK End Location encoding)
-        /// gets, from every position it covers in delivery order: each
-        /// unexpired cached object, and one unknown stretch through the
-        /// position before the next object, or the last position, for any
-        /// run of positions holding an expired object or not known.
         fn expected_steps(
             groups: Groups,
             objects: &BTreeMap<Location, bool>,
@@ -469,18 +452,13 @@ mod tests {
         #[derive(Debug)]
         struct Case {
             groups: Groups,
-            /// Each cached object and whether it expired.
             objects: BTreeMap<Location, bool>,
             known: Vec<(LocationCursor, LocationCursor)>,
             start: Location,
-            /// In FETCH_OK End Location encoding, where Object ID 0 stands
-            /// for the whole group.
             end: Location,
             descending: bool,
         }
 
-        /// A FETCH's `start` and a valid `end` for it, drawn by construction
-        /// so no input is discarded.
         fn fetch_range(groups: Groups) -> impl Strategy<Value = (Location, Location)> {
             groups.stand_in().prop_flat_map(move |start| {
                 let ends: Vec<Location> = groups

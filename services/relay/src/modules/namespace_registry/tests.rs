@@ -24,8 +24,6 @@ const PUBLISHER: SessionId = 2;
 
 type Sessions = Arc<tokio::sync::Mutex<SessionRepository>>;
 
-/// A registry where `PUBLISHER`, a client, publishes `NAMESPACE`, and the
-/// repository holding `SUBSCRIBER`.
 fn registry_with_session(
     peer: SessionPeer,
     session: Box<dyn Session>,

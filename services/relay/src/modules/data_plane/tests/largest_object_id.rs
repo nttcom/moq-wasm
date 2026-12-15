@@ -1,6 +1,3 @@
-//! An object at Object ID u64::MAX, the last of its group: a draft-18
-//! publisher reaches it through Object ID deltas.
-
 use std::time::Duration;
 
 use moqt::object::SubgroupPart;

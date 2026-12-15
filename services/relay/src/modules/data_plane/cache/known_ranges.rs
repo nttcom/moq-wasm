@@ -4,17 +4,12 @@ use moqt::object::Location;
 
 use crate::modules::domain::location_cursor::LocationCursor;
 
-/// Half-open ranges of known positions: key = start, value = exclusive end.
-/// Ranges are disjoint and never adjacent, so a contiguous known span is a
-/// single entry and only the last entry starting at or before a position can
-/// hold it.
 #[derive(Debug, Default)]
 pub(crate) struct KnownRanges {
     ranges: BTreeMap<Location, LocationCursor>,
 }
 
 impl KnownRanges {
-    /// `insert_until` for a FETCH range with End Location `end`.
     pub(crate) fn insert(&mut self, start: Location, end: Location) {
         self.insert_until(LocationCursor::At(start), LocationCursor::fetch_end(end));
     }
@@ -32,7 +27,6 @@ impl KnownRanges {
         {
             start = prev_start;
         }
-        // A range starting at `end` is adjacent, so it merges too.
         let through_end = match end {
             LocationCursor::At(end) => Bound::Included(end),
             LocationCursor::PastLast => Bound::Unbounded,
@@ -67,15 +61,11 @@ impl KnownRanges {
         }
     }
 
-    /// Whether every position of the FETCH range `start` to End Location
-    /// `end` is known; an empty range is not.
     pub(crate) fn contains_range(&self, start: Location, end: Location) -> bool {
         let end = LocationCursor::fetch_end(end);
         LocationCursor::At(start) < end && self.covers_until(LocationCursor::At(start), end)
     }
 
-    /// Whether every position of the half-open range `start..end` is known;
-    /// an empty range is.
     pub(crate) fn covers_until(&self, start: LocationCursor, end: LocationCursor) -> bool {
         let LocationCursor::At(start) = start else {
             return true;
@@ -86,8 +76,6 @@ impl KnownRanges {
                 .is_some_and(|range_end| end <= range_end)
     }
 
-    /// Positions below that end are fully decided: an absent object there is
-    /// known-nonexistent, so readers never need to wait on them.
     pub(crate) fn end_of_range_containing(&self, location: Location) -> Option<LocationCursor> {
         let (_, &range_end) = self.ranges.range(..=location).next_back()?;
         (LocationCursor::At(location) < range_end).then_some(range_end)

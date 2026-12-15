@@ -1,8 +1,9 @@
+use std::time::Duration;
+
 use moqt::{RequestErrorCode, object::ContentExists};
 use tokio::task::JoinHandle;
 use tracing::{Instrument, Span};
 
-use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
@@ -25,11 +26,9 @@ use crate::modules::{
     session::subscription::UpstreamSubscription,
 };
 
-/// Sends the track's upstream SUBSCRIBE to every publisher (draft-14 §8.4),
-/// each in its own `PendingProducerTask`, so a relay that cannot be reached
-/// or a session that never answers holds back no other. `new_group_request`
-/// is the NEW_GROUP_REQUEST of the SUBSCRIBE that creates the track, which
-/// the upstream SUBSCRIBEs carry too (draft-18 §10.2.13).
+/// Sends the track's upstream SUBSCRIBE to every publisher (draft-14 §8.4).
+/// `new_group_request` is the NEW_GROUP_REQUEST of the SUBSCRIBE that creates
+/// the track, which the upstream SUBSCRIBEs carry too (draft-18 §10.2.13).
 pub(crate) fn subscribe_publishers(
     ctx: &RelayContext,
     entry: &TrackEntry,
@@ -70,30 +69,17 @@ pub(crate) fn subscribe_initiated(
     }
 }
 
-/// One upstream SUBSCRIBE in flight, counted among the track's pending
-/// producers. SUBSCRIBE_OK starts the ingest and adds the producer; the first
-/// producer completes the track's creation. A publisher the track no longer
-/// takes is unsubscribed. A refusal as malformed latches the track
-/// (draft-18 §2.4.2): its creation fails with MALFORMED_TRACK, every
-/// producer is released, and a publisher answering later finds no track to
-/// feed and is unsubscribed. A SUBSCRIBE whose place the publisher's PUBLISH
-/// of the track took leaves its pending producer to that PUBLISH, which the
-/// publisher's worker handles (`InMemoryLocalPubSubDirectory::publish_handled`).
-/// The wait lasts at most `DEFAULT_RENDEZVOUS_TIMEOUT`, as only a publisher
-/// that keeps draft-18 §5.1 sends the PUBLISH its DUPLICATE_SUBSCRIPTION
-/// refusal promises.
+pub(crate) const PUBLISH_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A refusal as malformed latches the track (draft-18 §2.4.2).
 pub(crate) struct PendingProducerTask {
     _join_handle: JoinHandle<()>,
 }
 
-/// What came of one upstream SUBSCRIBE.
 enum Outcome {
-    /// Its pending producer ends; `Some` carries a failure a subscriber
-    /// waiting for the track should hear about.
     Ended(Option<CreationFailure>),
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
-    /// (draft-18 §5.1), and the pending producer was left to that PUBLISH:
-    /// its handling, or the publisher's cleanup, ended it or will.
+    /// (draft-18 §5.1), and the pending producer was left to that PUBLISH.
     HandedToPublish,
 }
 
@@ -186,8 +172,6 @@ impl PendingProducerTask {
         if !ctx.directory.take_by_publish(entry, publisher_session_id) {
             return Outcome::Ended(None);
         }
-        // A session leaves the repository before its cleanup ends the waits
-        // for its PUBLISHes, so either the cleanup or this check ends this one.
         let publisher_left = !ctx
             .forwarder
             .repository
@@ -197,7 +181,7 @@ impl PendingProducerTask {
         if publisher_left && ctx.directory.end_publish_wait(entry, publisher_session_id) {
             return Outcome::Ended(None);
         }
-        tokio::time::sleep(DEFAULT_RENDEZVOUS_TIMEOUT).await;
+        tokio::time::sleep(PUBLISH_HANDOFF_TIMEOUT).await;
         if ctx.directory.end_publish_wait(entry, publisher_session_id) {
             tracing::warn!(
                 publisher_session_id = %publisher_session_id,
@@ -380,11 +364,6 @@ async fn unsubscribe(
     }
 }
 
-/// Ends the registered upstream subscription, and with it its ingest, when
-/// the publisher session has left the repository; returns true in that case.
-/// Call it after the producer was added: a session leaves the repository
-/// before its cleanup reads the directory, so either this check or the
-/// cleanup sees the producer.
 async fn end_if_publisher_gone(
     table: &InMemoryLocalPubSubDirectory,
     forwarder: &ControlMessageForwarder,
@@ -442,7 +421,6 @@ mod tests {
 
     const SUBSCRIBER_SESSION: SessionId = 2;
     const LATE_PUBLISHER_SESSION: SessionId = 3;
-    /// The mock answers every SUBSCRIBE with request id 1.
     const LATE_UPSTREAM_REQUEST_ID: u64 = 1;
 
     fn deps(
@@ -455,8 +433,6 @@ mod tests {
         }
     }
 
-    /// Runs one `PendingProducerTask` against `session`, which answers
-    /// SUBSCRIBE_OK, until the task ends.
     async fn answer_from(
         table: Arc<InMemoryLocalPubSubDirectory>,
         publisher_session_id: SessionId,
@@ -471,7 +447,6 @@ mod tests {
         answer_through(table, repository, publisher_session_id).await;
     }
 
-    /// `answer_from` the publisher session of `repository`.
     async fn answer_through(
         table: Arc<InMemoryLocalPubSubDirectory>,
         repository: Arc<tokio::sync::Mutex<SessionRepository>>,

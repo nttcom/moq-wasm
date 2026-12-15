@@ -44,8 +44,6 @@ impl PublishNamespace {
             return;
         }
         ctx.directory.note_publisher_appeared(track_namespace, None);
-        // Held until remote subscriber relays are told, so they get this
-        // PUBLISH_NAMESPACE after the DONE of an earlier withdrawal.
         let _reconciled = if is_origin {
             let Some(reconciled) = self.register_route(ctx, session_id, handler).await else {
                 return;
@@ -78,10 +76,6 @@ impl PublishNamespace {
         }
     }
 
-    /// A relay forwards a PUBLISH_NAMESPACE on whatever session it holds to
-    /// this relay, so the publishing relays are looked up in the route
-    /// registry and reached over the sessions this relay keeps per relay;
-    /// subscribing over the announcing session could duplicate one of them.
     async fn join_tracks_wanting_publisher_relays(
         ctx: &RelayContext,
         announcing_session_id: SessionId,
@@ -168,9 +162,6 @@ impl PublishNamespace {
         }
     }
 
-    /// Withdraws the publication when its route cannot be registered, from the
-    /// namespace subscribers too: one that subscribed while the route was
-    /// registering was told of it.
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.publish_namespace.register_route",

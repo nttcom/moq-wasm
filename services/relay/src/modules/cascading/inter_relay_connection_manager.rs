@@ -28,21 +28,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub(crate) struct InterRelayClientConfig {
-    /// Sent in CLIENT_SETUP; it grants full access, so it goes only to a relay
-    /// whose certificate passes `certificate_verification`.
     pub(crate) relay_token: String,
     pub(crate) certificate_verification: CertificateVerification,
-    /// The drafts offered to another relay's inner transport.
     pub(crate) versions: Vec<moqt::Version>,
 }
 
 #[derive(Default)]
 struct RelayDial {
-    /// Held while the relay is dialed, so the requests that need it at once
-    /// share one session: a track's upstream SUBSCRIBE is claimed per session.
     lock: tokio::sync::Mutex<()>,
-    /// A request that waited for a dial that failed fails with it instead of
-    /// dialing again a relay that does not answer.
     failures: AtomicU64,
 }
 
@@ -73,8 +66,6 @@ impl InterRelayConnectionManager {
             .collect()
     }
 
-    /// Makes `get_or_connect` return the session for the relay, as if it
-    /// had dialed it.
     #[cfg(test)]
     pub(crate) fn record_dialed(&self, relay_id: &str, session_id: SessionId) {
         self.sessions.insert(relay_id.to_string(), session_id);
@@ -108,8 +99,6 @@ impl InterRelayConnectionManager {
     async fn dial(&self, relay: &RelayInfo) -> anyhow::Result<SessionId> {
         let session_id = generate_session_id();
         let relay_hostname = relay_hostname();
-        // A session outlives the request that dials it, so its span roots its own trace.
-        // moqt creates its session span inside this one.
         let session_span = tracing::info_span!(
             parent: None,
             "relay.inter_relay.session",

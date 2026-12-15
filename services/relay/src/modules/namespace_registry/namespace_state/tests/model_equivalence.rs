@@ -1,6 +1,3 @@
-//! Checks every transition and query of `NamespaceState` against a model
-//! over flat sets of `/`-joined paths, over random sequences of them.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use moqt::namespace::NamespaceInterest;
@@ -12,28 +9,21 @@ use crate::modules::{
     test_support::{ns, ns_path},
 };
 
-/// The `/`-joined paths of `namespaces`, the form the model keeps.
 fn paths(namespaces: Vec<TrackNamespace>) -> Vec<String> {
     namespaces.iter().map(ns_path).collect()
 }
 
 const NAMESPACES: [&str; 5] = ["a", "a/b", "a/b/c", "a/c", "ab"];
-/// The empty prefix covers every namespace; "ab" shares a leading string, not
-/// a leading field, with "a".
 const PREFIXES: [&str; 6] = ["", "a", "a/b", "a/b/c", "a/c", "ab"];
 const INTERESTS: [NamespaceInterest; 3] = [
     NamespaceInterest::Namespaces,
     NamespaceInterest::Tracks,
     NamespaceInterest::NamespacesAndTracks,
 ];
-/// Sessions 1 and 2 are clients, 3 and 4 relays.
 const SESSIONS: [SessionId; 4] = [1, 2, 3, 4];
-/// The publisher route of each namespace, then the subscriber route of each
-/// prefix.
 const ROUTES: usize = NAMESPACES.len() + PREFIXES.len();
 const REQUEST_IDS: u64 = 3;
 
-/// `(is_publisher_route, namespace or prefix)`
 fn route_key(route: usize) -> (bool, &'static str) {
     match NAMESPACES.get(route) {
         Some(track_namespace) => (true, track_namespace),
@@ -154,7 +144,6 @@ enum Operation {
     FinishReplacement {
         session: SessionId,
     },
-    /// `registers` is false when the route registry refuses a registration.
     ReconcileRoute {
         route: usize,
         registers: bool,
@@ -235,7 +224,6 @@ fn operation() -> impl Strategy<Value = Operation> {
     ]
 }
 
-/// What each transition returns, so the model's and the state's compare.
 #[derive(Debug, PartialEq, Eq)]
 enum Output {
     None,
@@ -251,18 +239,13 @@ enum Output {
 
 #[derive(Default)]
 struct Model {
-    /// (namespace, session, Request ID)
     publications: BTreeSet<(String, SessionId, u64)>,
-    /// (prefix, session, interest index) → forward
     subscriptions: BTreeMap<(String, SessionId, usize), bool>,
     announced: BTreeSet<(SessionId, String)>,
     relay_subscribed: BTreeSet<(SessionId, String)>,
     superseded: BTreeSet<(SessionId, u64)>,
-    /// session → (replaced prefixes, withdrawals deferred under them)
     replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
-    /// `route_key`s of the routes held in the route registry
     held_routes: BTreeSet<(bool, String)>,
-    /// watched namespace → passes in a row that found nobody watching it
     watched_routes: BTreeMap<String, u8>,
 }
 

@@ -20,9 +20,6 @@ pub(crate) struct FetchCursor<'a> {
 struct GroupCursor {
     group_id: u64,
     reopen_count: usize,
-    /// Where the decided positions of the group end. Reads inside it never
-    /// wait; `TrackCache::evict` is what ends it sooner, by removing an object
-    /// of the range.
     known_end: Option<LocationCursor>,
     next: ObjectCursor,
     end_exclusive: Option<u64>,
@@ -50,7 +47,6 @@ impl GroupCursor {
             .is_some_and(|end| end > LocationCursor::At(location(self.group_id, u64::MAX)))
     }
 
-    /// Where the decided positions from `cursor` end now.
     fn decided_until(&self, ledger: &Ledger, cursor: ObjectCursor) -> Option<LocationCursor> {
         let ObjectCursor::At(object_id) = cursor else {
             return None;

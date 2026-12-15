@@ -24,8 +24,6 @@ impl Segment {
         }
     }
 
-    /// Set before the file is removed, so the cache can drop the objects
-    /// that point into it.
     pub(super) fn mark_deleted(&self) {
         self.deleted.store(true, Ordering::Release);
     }
@@ -35,7 +33,6 @@ impl Segment {
     }
 }
 
-/// Where the disk cache wrote a cached object's payload.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredPayload {
     pub(super) segment: Arc<Segment>,

@@ -10,13 +10,9 @@ use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key:
 /// MAX_CACHE_DURATION (draft-14 §8.1 makes caching optional).
 pub(crate) const RETENTION_LIMIT: Duration = Duration::from_secs(3600);
 
-/// How an ingest stamps the objects it caches.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CacheStamp {
-    /// The upstream subscription's or fetch's MAX_CACHE_DURATION.
     pub(crate) max_cache_duration: Option<Duration>,
-    /// The upstream is a client publisher; the payload goes to disk when
-    /// this relay has a disk cache.
     pub(crate) persist: bool,
     /// The upstream session does not compare the status of duplicates
     /// (draft-18 §9.1).
@@ -43,12 +39,7 @@ pub(crate) struct CachedObject {
     /// be forwarded. Set when the subscription or fetch it arrived on carried
     /// MAX_CACHE_DURATION.
     pub(crate) expires_at: Option<Instant>,
-    /// From a client publisher on a relay with a disk cache: the payload goes
-    /// to disk on insert. A status object of such a track outlives the memory
-    /// TTL without a disk copy while its group holds a payload.
     pub(crate) persisted: bool,
-    /// Where the disk cache wrote the payload. Past the memory TTL
-    /// `object.payload` is emptied and `load` reads it from here.
     pub(crate) stored: Option<StoredPayload>,
     /// From a draft-14 FETCH, which carries no forwarding preference: a
     /// datagram object is in the subgroup of its Object ID (§10.4.4).
@@ -71,8 +62,6 @@ impl CachedObject {
         }
     }
 
-    /// The object to send downstream, read back from disk if its payload
-    /// left memory.
     pub(crate) async fn load(&self) -> anyhow::Result<Object> {
         let mut object = self.object.clone();
         if self.object.payload.is_empty()
@@ -99,22 +88,17 @@ impl CachedObject {
         object
     }
 
-    /// The copy that keeps only `stored`, freeing the payload in memory.
     pub(crate) fn without_memory_payload(&self) -> Self {
         let mut object = self.clone();
         object.object.payload = Bytes::new();
         object
     }
 
-    /// How long the disk cache keeps the payload: MAX_CACHE_DURATION, at
-    /// most `RETENTION_LIMIT`.
     pub(crate) fn retained_until(&self) -> Instant {
         self.expires_at
             .unwrap_or(self.received_at + RETENTION_LIMIT)
     }
 
-    /// When the object expires unless its disk copy is deleted first:
-    /// MAX_CACHE_DURATION, or the retention limit of a disk copy.
     pub(crate) fn expiry(&self) -> Option<Instant> {
         if self.stored.is_some() {
             Some(self.retained_until())
@@ -123,15 +107,11 @@ impl CachedObject {
         }
     }
 
-    /// Past MAX_CACHE_DURATION, or a disk copy past the retention limit or
-    /// already deleted: such an object is never handed out again, and a
-    /// FETCH over it goes upstream.
     pub(crate) fn is_expired(&self, now: Instant) -> bool {
         self.expiry().is_some_and(|expiry| now >= expiry)
             || self.stored.as_ref().is_some_and(StoredPayload::is_lost)
     }
 
-    /// The End of Group status object a FIN implies for `start`'s subgroup.
     pub(crate) fn end_of_group(start: &SubgroupStart, object_id: u64) -> Self {
         Self::from_object(Object {
             location: moqt::object::Location {
@@ -177,8 +157,6 @@ impl CachedObject {
             || self.payload_differs(other)
     }
 
-    /// A payload on disk is compared by length only: reading it back for a
-    /// duplicate that arrives after the memory TTL is not worth the I/O.
     fn payload_differs(&self, other: &Self) -> bool {
         if !self.is_on_disk_only() && !other.is_on_disk_only() {
             self.object.payload != other.object.payload

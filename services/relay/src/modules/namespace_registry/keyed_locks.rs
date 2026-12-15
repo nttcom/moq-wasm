@@ -1,8 +1,5 @@
 use std::{collections::HashMap, hash::Hash, sync::Arc};
 
-/// One async lock per key, made on first use and dropped once nobody holds
-/// or awaits it. It orders work on a key that awaits between its steps and
-/// guards no state.
 pub(crate) struct KeyedLocks<K> {
     locks: std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -45,8 +42,6 @@ pub(crate) struct KeyedGuard<'a, K: Eq + Hash + Clone> {
 }
 
 impl<K: Eq + Hash + Clone> Drop for KeyedGuard<'_, K> {
-    /// A caller clones a key's lock only under the map's lock, so a lock the
-    /// map alone still references has nobody holding or awaiting it.
     fn drop(&mut self) {
         drop(self.guard.take());
         let mut locks = self.locks.locks();

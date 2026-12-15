@@ -1,8 +1,5 @@
 local self_relay_id = ARGV[1]
 local result = {}
--- A relay can register under multiple overlapping prefixes (e.g. both "a" and "a/b").
--- Since we scan all prefix levels of the queried namespace, the same relay may appear
--- in more than one KEYS entry, so we deduplicate by relay_id here.
 local seen = {}
 
 for i = 1, #KEYS do

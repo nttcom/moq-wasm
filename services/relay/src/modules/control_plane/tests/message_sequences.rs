@@ -1,24 +1,3 @@
-//! Drives the control plane as it runs in production — session workers,
-//! sequences, directory and cache — with random sequences of the messages
-//! client sessions send, and checks what each peer was sent. The relay's
-//! requests to a peer wait for an answer the sequence gives later, so the
-//! answers reach the relay in any order and other sessions' messages come in
-//! between.
-//!
-//! A step lets the relay run until it can go on only with another message
-//! or answer, then checks every peer's messages: each answer and
-//! notification is one the peer's own messages call for, a subscriber of a
-//! track is served by a publisher or told that the track ended, the relay
-//! holds no upstream subscription nobody needs, and the routes and the
-//! namespaces a peer was told of are the ones the sessions' requests give.
-//! A relay that does not come to rest fails the step.
-//!
-//! The peers are clients of one relay and send no object, FETCH or update.
-//! The route registry answers at once and a SUBSCRIBE waits for its
-//! publisher off its session's worker, so the relay has handled every
-//! message sent, and a peer may go on, or UNSUBSCRIBE, while its SUBSCRIBE
-//! is unanswered.
-
 use crate::modules::test_support::ns;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -29,7 +8,7 @@ use std::{
 use moqt::{RequestErrorCode, namespace::NamespaceInterest};
 use proptest::{collection::vec, prelude::*, sample::Index};
 
-use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
+use crate::modules::control_plane::sequences::subscribe::pending_producer_task::PUBLISH_HANDOFF_TIMEOUT;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     data_plane::PUBLISH_DONE_GRACE_PERIOD,
@@ -42,10 +21,7 @@ use crate::modules::{
 };
 
 const NAMESPACES: [&str; 2] = ["app/room", "app/lobby"];
-/// Each track as the index of its namespace and its name.
 const TRACKS: [(usize, &str); 3] = [(0, "video"), (0, "audio"), (1, "video")];
-/// `app` covers both namespaces, so it overlaps the other prefixes. A client
-/// is not authorized for the empty prefix.
 const PREFIXES: [&str; 3] = ["app/room", "app/lobby", "app"];
 const INTERESTS: [NamespaceInterest; 3] = [
     NamespaceInterest::Namespaces,
@@ -53,10 +29,7 @@ const INTERESTS: [NamespaceInterest; 3] = [
     NamespaceInterest::NamespacesAndTracks,
 ];
 const SLOTS: usize = 3;
-/// Answering every request can start more, as a SUBSCRIBE looks its track up
-/// again; this many rounds answer them all.
 const QUIET_ROUNDS: usize = 16;
-/// Far more turns than the longest chain of tasks waking one another.
 const SETTLE_TURNS: usize = 1_000;
 
 fn track_key(track: usize) -> TrackKey {
@@ -119,8 +92,6 @@ impl Relay {
     }
 }
 
-/// A runtime on which a run depends only on the messages and answers the
-/// test gives: one thread, a paused clock and a fixed seed for `select!`.
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -130,10 +101,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Lets every task run until none can go on without the test. The clock
-/// stands still meanwhile, so no timeout ends a wait. Fails when the relay
-/// is still running after `SETTLE_TURNS` turns of the scheduler: a task that
-/// never comes to rest is waiting in a busy loop.
 async fn settle() -> Result<(), TestCaseError> {
     let metrics = tokio::runtime::Handle::current().metrics();
     for _ in 0..SETTLE_TURNS {
@@ -177,8 +144,6 @@ enum Operation {
         track: usize,
         refused: bool,
     },
-    /// A peer ends an upstream subscription it serves: a PUBLISH of its own
-    /// or a SUBSCRIBE of the relay it accepted.
     PublishDone {
         pick: Index,
     },
@@ -186,8 +151,6 @@ enum Operation {
         slot: usize,
         track: usize,
     },
-    /// A peer ends a subscription it receives: a SUBSCRIBE of its own or a
-    /// PUBLISH of the relay it accepted.
     Unsubscribe {
         pick: Index,
     },
@@ -199,7 +162,6 @@ enum Operation {
         pick: Index,
         answer: PublishAnswer,
     },
-    /// The peer leaves, and its slot connects again as a new session.
     Disconnect {
         slot: usize,
     },
@@ -244,7 +206,6 @@ enum State {
     Live,
 }
 
-/// A subscription of a track between the relay and a peer, until it ends.
 #[derive(Clone, Copy, Debug)]
 struct Subscription {
     track: usize,
@@ -260,27 +221,15 @@ impl Subscription {
     }
 }
 
-/// What one peer knows: its own messages and the relay's.
 struct Slot {
     session_id: SessionId,
     peer: ScriptedPeer,
-    /// How many of the relay's messages the peer has read.
     read: usize,
-    /// The peer's PUBLISH_NAMESPACEs the relay accepted, by Request ID, each
-    /// with its namespace. A peer may hold several of one namespace.
     namespaces: BTreeMap<u64, usize>,
-    /// The peer's namespace subscriptions, as prefix and interest, once the
-    /// relay accepted them.
     namespace_subscriptions: BTreeSet<(usize, usize)>,
-    /// The namespaces the relay announced to the peer and has not withdrawn.
     announced: BTreeSet<usize>,
-    /// The subscriptions the peer serves as a publisher, by Request ID: its
-    /// PUBLISHes (even) and the relay's SUBSCRIBEs (odd).
     upstreams: BTreeMap<u64, Subscription>,
-    /// The subscriptions the peer receives, by Request ID: its SUBSCRIBEs
-    /// (even) and the relay's PUBLISHes (odd).
     downstreams: BTreeMap<u64, Subscription>,
-    /// The peer disconnected; its slot is yet to connect again.
     left: bool,
 }
 
@@ -337,7 +286,6 @@ impl Slot {
             })
     }
 
-    /// The interest of the peer's subscription that is offered the track.
     fn track_subscription(&self, track: usize) -> Option<NamespaceInterest> {
         self.namespace_subscriptions
             .iter()
@@ -445,7 +393,6 @@ impl Harness {
                 let (slot, prefix, interest) = held[pick.index(held.len())];
                 let slot = &mut self.slots[slot];
                 slot.namespace_subscriptions.remove(&(prefix, interest));
-                // The namespaces announced under a subscription end with it.
                 if INTERESTS[interest].includes_namespaces() {
                     slot.announced
                         .retain(|namespace| !NAMESPACES[*namespace].starts_with(PREFIXES[prefix]));
@@ -503,8 +450,6 @@ impl Harness {
                     .insert(request_id, Subscription::pending(track));
             }
             Operation::Unsubscribe { pick } => {
-                // The peer's SUBSCRIBE may still be unanswered; the relay's
-                // PUBLISH (odd) ends only once accepted.
                 let received = self.picked(
                     pick,
                     |slot| &slot.downstreams,
@@ -572,7 +517,6 @@ impl Harness {
         }
     }
 
-    /// A subscription the peer may end, picked from the map `of` gives.
     fn picked(
         &self,
         pick: Index,
@@ -590,8 +534,6 @@ impl Harness {
         (!endable.is_empty()).then(|| endable[pick.index(endable.len())])
     }
 
-    /// A request of the relay a peer has yet to answer, picked from the map
-    /// `of` gives.
     fn unanswered(
         &self,
         pick: Index,
@@ -610,7 +552,6 @@ impl Harness {
         (!pending.is_empty()).then(|| pending[pick.index(pending.len())])
     }
 
-    /// Each peer reads what the relay sent it since the last step.
     fn read(&mut self) -> Result<(), TestCaseError> {
         for slot in 0..SLOTS {
             if self.slots[slot].left {
@@ -745,8 +686,6 @@ impl Harness {
                     interest != Some(NamespaceInterest::Tracks) || !slot.publishes(track),
                     "session {session_id} got PUBLISH for {track_key}, which it publishes itself"
                 );
-                // A PUBLISH the peer has yet to answer may be one of a track
-                // that ended since, so it bars no PUBLISH of the track.
                 prop_assert!(
                     !slot.receives(track),
                     "session {session_id} got PUBLISH for {track_key}, which it already receives"
@@ -789,8 +728,6 @@ impl Harness {
         Ok(())
     }
 
-    /// What holds whenever the relay can go on only with another message or
-    /// answer.
     fn check(&self) -> Result<(), TestCaseError> {
         for track in 0..TRACKS.len() {
             let track_key = track_key(track);
@@ -942,8 +879,6 @@ impl Harness {
         self.check()
     }
 
-    /// Every peer accepts what the relay still asks of it, until the relay
-    /// asks nothing more; then every peer leaves.
     async fn finish(&mut self) -> Result<(), TestCaseError> {
         for _ in 0..QUIET_ROUNDS {
             let mut answered = false;
@@ -1358,9 +1293,6 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_r
     });
 }
 
-/// A relay whose SUBSCRIBE of `room/video` to `publisher` a subscriber's
-/// SUBSCRIBE of it waits for; returns the subscriber's Request ID and the
-/// relay's.
 async fn subscribe_through_publisher(
     publisher: &ScriptedPeer,
     subscriber: &ScriptedPeer,
@@ -1562,7 +1494,7 @@ fn a_subscriber_waiting_for_a_publish_that_never_follows_its_duplicate_refusal_h
         settle().await.unwrap();
 
         // Act: no PUBLISH follows
-        tokio::time::sleep(DEFAULT_RENDEZVOUS_TIMEOUT - Duration::from_millis(1)).await;
+        tokio::time::sleep(PUBLISH_HANDOFF_TIMEOUT - Duration::from_millis(1)).await;
         settle().await.unwrap();
         let before_the_bound = subscriber.sent();
         tokio::time::sleep(Duration::from_millis(1)).await;

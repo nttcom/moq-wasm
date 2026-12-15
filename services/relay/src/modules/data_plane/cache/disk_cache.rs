@@ -22,10 +22,7 @@ pub(crate) use stored_payload::StoredPayload;
 
 const SEGMENT_EXTENSION: &str = "seg";
 
-/// Removes the segments a previous run left behind; payloads are not kept
-/// across restarts. Only `*.seg` files directly in `dir` are touched, so a
-/// misconfigured directory loses nothing else.
-pub(crate) async fn prepare_directory(dir: &Path) -> anyhow::Result<()> {
+pub(crate) async fn create_directory_without_segments(dir: &Path) -> anyhow::Result<()> {
     tokio::fs::create_dir_all(dir).await?;
     let mut entries = tokio::fs::read_dir(dir).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -50,7 +47,6 @@ enum DiskCommand {
     PurgeTrack(TrackKey),
 }
 
-/// Hands payloads to the `DiskCacheTask`, the only writer of the directory.
 #[derive(Clone)]
 pub(crate) struct DiskCache {
     command_sender: mpsc::Sender<DiskCommand>,
@@ -69,17 +65,13 @@ impl DiskCache {
     }
 }
 
-/// A track's link to the disk cache, held by its `TrackCache`.
 pub(crate) struct DiskSink {
     pub(crate) disk: DiskCache,
     pub(crate) track_key: TrackKey,
-    /// Weak so that the store can still drop a drained track.
     pub(crate) cache: Weak<TrackCache>,
 }
 
 impl DiskSink {
-    /// Never waits: when the task falls behind, the object stays in memory
-    /// only and leaves the cache at the memory TTL.
     pub(crate) fn write(&self, object: &CachedObject) {
         if object.object.payload.is_empty() {
             return;
@@ -96,8 +88,6 @@ impl DiskSink {
         }
     }
 
-    /// Deletes the track's segments. Missed when the queue is full, in which
-    /// case they go at their expiry instead.
     pub(crate) fn purge(&self) {
         let command = DiskCommand::PurgeTrack(self.track_key.clone());
         if self.disk.command_sender.try_send(command).is_err() {

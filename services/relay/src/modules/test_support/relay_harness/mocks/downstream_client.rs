@@ -21,11 +21,8 @@ pub(crate) enum Sent {
     Reset(DataStreamResetCode),
 }
 
-/// The first value a draft-14 varint cannot carry.
 pub(crate) const DRAFT14_VARINT_LIMIT: u64 = 1 << 62;
 
-/// Fails, as moqt's draft-14 encoder does, on a Group ID, Subgroup ID or
-/// Object ID of 2^62 or more, or extension headers draft-14 cannot carry.
 fn refuse_as_draft14(part: &SubgroupPart) -> anyhow::Result<()> {
     let object = match part {
         SubgroupPart::Header(start) => {
@@ -108,7 +105,6 @@ impl DataSender for MockDataSender {
     }
 }
 
-/// Takes a datagram whose payload is at most `payload_limit` bytes.
 struct MockDatagramSender {
     sent: mpsc::UnboundedSender<Sent>,
     payload_limit: usize,
@@ -218,8 +214,6 @@ impl MockPublisher {
         )
     }
 
-    /// A subscriber that never grants stream credit: each stream open reports
-    /// its priority, then waits forever.
     pub(crate) fn stalling_stream_opens(self) -> Self {
         Self {
             stall_opens: true,
@@ -227,8 +221,6 @@ impl MockPublisher {
         }
     }
 
-    /// A subscriber whose streams take a header and then no more: each
-    /// object write waits forever, as it does on a full send buffer.
     pub(crate) fn stalling_writes(self) -> Self {
         Self {
             stall_writes: true,
@@ -236,7 +228,6 @@ impl MockPublisher {
         }
     }
 
-    /// A subscriber that never acknowledges a closed stream's data.
     pub(crate) fn withholding_acknowledgements(self) -> Self {
         Self {
             withhold_acknowledgements: true,
@@ -244,8 +235,6 @@ impl MockPublisher {
         }
     }
 
-    /// A draft-14 subscriber: a send fails, as moqt's does, on a value of
-    /// 2^62 or more.
     pub(crate) fn refusing_draft14_values(self) -> Self {
         Self {
             refuses_draft14_values: true,
@@ -253,8 +242,6 @@ impl MockPublisher {
         }
     }
 
-    /// `channel`, to a session whose datagrams take at most `limit` bytes of
-    /// payload.
     pub(crate) fn channel_taking_datagrams_up_to(limit: usize) -> (Self, MockPublisherObservers) {
         let (publisher, observers) = Self::channel();
         (
@@ -359,8 +346,6 @@ pub(crate) enum FetchSent {
     Reset(DataStreamResetCode),
 }
 
-/// The draft whose rule `MockFetchSender::report_unknown_range` follows, as
-/// `moqt::fetch::FetchDataSender` does.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum UnknownRangeDraft {
     /// No End of Unknown Range: every range resets the response. An object
@@ -369,17 +354,12 @@ pub(crate) enum UnknownRangeDraft {
     /// A range is marked unless it ends in the group of the previous object
     /// or marker (§11.4.4.2), which resets the response.
     Draft18,
-    /// Every range is marked, which no draft does: for tests about the
-    /// objects alone.
     AnyRange,
 }
 
-/// Records what reaches the wire: a range the draft cannot mark shows up as
-/// the reset with UNKNOWN_OBJECT_STATUS.
 pub(crate) struct MockFetchSender {
     sent: mpsc::UnboundedSender<FetchSent>,
     draft: UnknownRangeDraft,
-    /// The location of the previous object or marker.
     previous: std::sync::Mutex<Option<moqt::object::Location>>,
 }
 

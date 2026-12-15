@@ -34,8 +34,6 @@ impl Route<'_> {
         }
     }
 
-    /// Logs a failure: the route expires as the heartbeat no longer
-    /// refreshes it.
     async fn unregister(&self, route_registry: &dyn RelayRouteRegistry) {
         match self {
             Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
@@ -67,7 +65,6 @@ impl Route<'_> {
         }
     }
 
-    /// Fails only when the route could not be registered.
     async fn change(
         &self,
         route_registry: &dyn RelayRouteRegistry,
@@ -83,12 +80,6 @@ impl Route<'_> {
     }
 }
 
-/// Keeps the namespace and track routes this relay holds in the route
-/// registry to what its clients want. A reconcile follows each change to a
-/// route's clients: on the route's turn it rereads them and registers or
-/// withdraws the route to match, so two crossing changes leave the route
-/// clients want. The namespace registry holds the namespace routes; this
-/// holds the track routes.
 pub(crate) struct NamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
     held_tracks: std::sync::Mutex<HashSet<TrackKey>>,
@@ -111,11 +102,6 @@ impl NamespaceRoutes {
         ))
     }
 
-    /// Registers the namespace's publisher route while a client publishes the
-    /// namespace and withdraws it once none does. Fails only when the route
-    /// could not be registered; a failed withdrawal is logged. The returned
-    /// turn keeps the namespace's next reconcile waiting, so the caller tells
-    /// remote subscriber relays of this route change before that one.
     pub(crate) async fn reconcile_publisher<'a>(
         &self,
         track_namespace: &TrackNamespace,
@@ -128,8 +114,6 @@ impl NamespaceRoutes {
         .await
     }
 
-    /// `reconcile_publisher` for the prefix's subscriber route, held while a
-    /// client subscribes to the prefix.
     pub(crate) async fn reconcile_subscriber(
         &self,
         track_namespace_prefix: &TrackNamespace,
@@ -162,8 +146,6 @@ impl NamespaceRoutes {
         })
     }
 
-    /// `reconcile_publisher` for the track's publisher route, held while a
-    /// client PUBLISHes the track here.
     pub(crate) async fn reconcile_track(
         &self,
         track_key: &TrackKey,
@@ -185,10 +167,6 @@ impl NamespaceRoutes {
         Ok(change == RouteChange::Withdraw)
     }
 
-    /// `reconcile_track` for a caller that removed a client's PUBLISH from the
-    /// directory. It logs a failure instead of returning it: a registration
-    /// here is for another client's PUBLISH, whose own `reconcile_track`
-    /// registers the route or rejects that PUBLISH.
     pub(crate) async fn withdraw_track(
         &self,
         track_key: &TrackKey,
@@ -211,7 +189,6 @@ impl NamespaceRoutes {
     }
 }
 
-/// Holds the route's turn until dropped.
 pub(crate) struct ReconciledRoute<'a> {
     pub(crate) withdrawn: bool,
     _turn: KeyedGuard<'a, NamespaceRoute>,

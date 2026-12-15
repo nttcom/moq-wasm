@@ -30,10 +30,8 @@ fn resolve_start_location(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SchedulerExit {
-    /// Every group of the subscription's range has been scheduled.
     EndGroupReached,
     OpenEventsClosed,
-    /// The upstream ended and every group it opened has been scheduled.
     UpstreamEnded,
 }
 
@@ -42,12 +40,10 @@ pub(crate) struct GroupSendTask {
     pub(crate) key: SubgroupKey,
     pub(crate) generation: usize,
     pub(crate) object_id: ObjectCursor,
-    /// `DeliveryControl::resumes` when the task was scheduled.
     pub(crate) resumes: u64,
 }
 
 struct StartLocationProgress {
-    /// `None` accepts no group.
     start: Option<moqt::object::Location>,
     start_group_seen: bool,
 }
@@ -60,8 +56,6 @@ impl StartLocationProgress {
         }
     }
 
-    /// Moves the start to a later Start Location from a SUBSCRIBE_UPDATE;
-    /// an earlier one leaves it unchanged.
     fn raise(&mut self, start: Option<moqt::object::Location>) {
         if starts_before(self.start, start) {
             *self = Self::new(start);
@@ -86,12 +80,8 @@ pub(crate) struct EgressScheduler {
     cache: Arc<TrackCache>,
     group_order: GroupOrder,
     sender: mpsc::Sender<GroupSendTask>,
-    /// Largest Object at SUBSCRIBE processing time; `None` when no content
-    /// has been delivered yet.
     largest_location: Option<moqt::object::Location>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
-    /// Turns true once the track's last upstream ended: no group opens after
-    /// the open events already queued.
     upstream_end_receiver: watch::Receiver<bool>,
 }
 
@@ -127,8 +117,6 @@ impl EgressScheduler {
         }
         let mut progress = StartLocationProgress::new(start);
         let mut restarts = (control.restarts, control.resumes);
-        // Checked before readiness: an update and the groups it lets in can
-        // arrive once the subscriber is told, and the loop sees both.
         let range_ended = self.range_ended(&progress, &control);
         let _ = ready_sender.send(());
         if range_ended {
@@ -140,8 +128,6 @@ impl EgressScheduler {
         let mut delivery_control_open = true;
         let mut last_event_group_id = None;
         loop {
-            // The open events of every group the upstream opened were queued
-            // before it ended.
             if upstream_ended && receiver.is_empty() {
                 return SchedulerExit::UpstreamEnded;
             }
@@ -207,9 +193,6 @@ impl EgressScheduler {
                         let start =
                             resolve_start_location(control.start, &control.largest_at_update);
                         progress = StartLocationProgress::new(start);
-                        // A subgroup already scheduled continues in its own
-                        // task (see `GroupSender`); this schedules those that
-                        // opened meanwhile or lay outside the range.
                         if control.forward {
                             self.schedule_cached_objects(&start, &control, &mut scheduled)
                                 .await;
@@ -225,9 +208,6 @@ impl EgressScheduler {
         }
     }
 
-    /// Live groups arrive in ascending order, so once the cache has opened a
-    /// group at or past the End Group no further group can enter the range;
-    /// a start at or past the End Group leaves nothing to deliver at all.
     fn range_ended(&self, progress: &StartLocationProgress, control: &DeliveryControl) -> bool {
         let Some(end_group) = control.end_group else {
             return false;
@@ -238,10 +218,6 @@ impl EgressScheduler {
             || !self.cache.groups_at_or_after(end_group).is_empty()
     }
 
-    /// Schedules cached groups past the last received open event, since the
-    /// dropped events follow it. Starting there rather than at the Start
-    /// Location keeps groups opened while Forward was 0 unsent. Duplicates are
-    /// filtered by the `scheduled` map.
     async fn recover_lagged_groups(
         &self,
         last_event_group_id: Option<u64>,
@@ -266,18 +242,9 @@ impl EgressScheduler {
             .await;
     }
 
-    /// Schedules every cached group at or after the filter Start Location and
-    /// before the End Group of `control`, in the subscription's Group Order.
-    ///
     /// The Start Location is a lower bound (§9.7), not a group that has to
     /// exist: group ids may start anywhere and skip values (§2.3.1), so the
     /// first cached group can lie above the start group.
-    ///
-    /// With starts clamped to the subscribe-time Largest Object this never
-    /// replays the past; what it covers is delivery that events cannot:
-    /// the rest of the group already open at the Start Location (its open
-    /// event predates this scheduler), groups arriving between the
-    /// subscribe-time snapshot and event subscription, and lag recovery.
     async fn schedule_cached_objects(
         &self,
         start: &Option<moqt::object::Location>,
@@ -289,7 +256,6 @@ impl EgressScheduler {
         };
         let mut group_ids = self.cache.groups_at_or_after(start.group_id);
         group_ids.retain(|&group_id| !control.is_past_end(group_id));
-        // §7.1: Descending sends groups with higher group IDs first.
         if matches!(self.group_order, GroupOrder::Descending) {
             group_ids.reverse();
         }
@@ -299,17 +265,12 @@ impl EgressScheduler {
             } else {
                 ObjectCursor::At(0)
             };
-            // Skip a closed subgroup with nothing at or after the start, such as one
-            // only a FETCH filled. Its task would end at once, and its live stream's
-            // open event would then be dropped as a duplicate.
             for run in self.cache.subgroup_runs_in_group(group_id, object_id) {
                 let _ = self.schedule(run, object_id, control, scheduled).await;
             }
         }
     }
 
-    /// A reopened run resumes from where the key's previous task started, so the
-    /// subscription's start clamp still holds, but never below the run itself.
     async fn schedule(
         &self,
         run: SubgroupRun,
@@ -624,9 +585,6 @@ mod tests {
         assert_eq!(task.key, stream_key(5));
     }
 
-    // The cached counterpart of the event case above: a first group that was
-    // ingested before the scheduler subscribed to open events is only
-    // reachable through the cache, and its id need not be the start group.
     #[tokio::test]
     async fn start_location_is_lower_bound_for_first_cached_group() {
         // Arrange: no content at subscribe time, group 5 already cached and closed
@@ -802,10 +760,6 @@ mod tests {
         );
     }
 
-    // A group cached before the scheduler subscribed to open events is reachable
-    // only through the cache, whatever the Group Order. A returning publisher
-    // causes this: the cache keeps the previous publisher's groups, so the
-    // subscribe-time Largest Object lies in an old group.
     #[tokio::test]
     async fn descending_order_schedules_every_cached_group_after_the_largest_newest_first() {
         // Arrange: open group 3 holds the Largest Object; groups 7 and 9 arrived before egress started

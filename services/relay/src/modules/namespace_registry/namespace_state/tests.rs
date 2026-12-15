@@ -218,7 +218,7 @@ fn only_a_client_subscription_of_the_prefix_makes_a_client_subscriber() {
 
 #[test]
 fn unsubscribe_reports_when_last_client_leaves() {
-    // Arrange: Register two client subscribers for the same namespace prefix.
+    // Arrange
     let mut state = NamespaceState::default();
     subscribe(
         &mut state,
@@ -233,13 +233,13 @@ fn unsubscribe_reports_when_last_client_leaves() {
         namespaces_and_tracks(SessionPeer::Client),
     );
 
-    // Act: Remove subscribers one by one.
+    // Act
     let still_has_clients =
         state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks);
     let clients_became_empty =
         state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks);
 
-    // Assert: Only the final unsubscribe reports that no client remains.
+    // Assert
     assert!(!still_has_clients);
     assert!(clients_became_empty);
     assert!(!state.subscriptions.contains_key(&ns("room")));
@@ -247,7 +247,7 @@ fn unsubscribe_reports_when_last_client_leaves() {
 
 #[test]
 fn unsubscribe_ignores_remaining_relay_subscribers() {
-    // Arrange: Register a client subscriber alongside a relay subscriber.
+    // Arrange
     let mut state = NamespaceState::default();
     subscribe(
         &mut state,
@@ -262,11 +262,11 @@ fn unsubscribe_ignores_remaining_relay_subscribers() {
         namespaces_and_tracks(SessionPeer::Relay),
     );
 
-    // Act: Remove the final client subscriber while the relay subscriber remains.
+    // Act
     let clients_became_empty =
         state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks);
 
-    // Assert: The client-origin route can be cleaned up independently of relay subscribers.
+    // Assert
     assert!(clients_became_empty);
     let room_subscribers =
         state.subscribers(&ns("room/member"), NamespaceInterest::NamespacesAndTracks);
@@ -301,7 +301,7 @@ fn namespace_subscribers_match_the_prefix_field_by_field() {
 
 #[test]
 fn remove_session_reports_empty_client_prefix_even_when_relay_subscriber_remains() {
-    // Arrange: Register one client-origin subscriber and one relay-origin subscriber.
+    // Arrange
     let mut state = NamespaceState::default();
     subscribe(
         &mut state,
@@ -316,10 +316,10 @@ fn remove_session_reports_empty_client_prefix_even_when_relay_subscriber_remains
         namespaces_and_tracks(SessionPeer::Relay),
     );
 
-    // Act: Disconnect the client-origin subscriber.
+    // Act
     let removed = state.remove_session(1);
 
-    // Assert: Redis cleanup is requested while the relay subscriber stays registered locally.
+    // Assert
     assert_eq!(removed.client_prefixes, [ns("room")]);
     let room_subscribers =
         state.subscribers(&ns("room/member"), NamespaceInterest::NamespacesAndTracks);
@@ -329,7 +329,7 @@ fn remove_session_reports_empty_client_prefix_even_when_relay_subscriber_remains
 
 #[test]
 fn remove_session_does_not_report_relay_only_prefixes() {
-    // Arrange: Register only relay-origin subscribers for the prefix.
+    // Arrange
     let mut state = NamespaceState::default();
     subscribe(
         &mut state,
@@ -344,10 +344,10 @@ fn remove_session_does_not_report_relay_only_prefixes() {
         namespaces_and_tracks(SessionPeer::Relay),
     );
 
-    // Act: Disconnect one relay subscriber.
+    // Act
     let removed = state.remove_session(1);
 
-    // Assert: No Redis cleanup is requested because no client ever owned the route.
+    // Assert
     assert!(removed.client_prefixes.is_empty());
     let room_subscribers =
         state.subscribers(&ns("room/member"), NamespaceInterest::NamespacesAndTracks);
@@ -356,15 +356,15 @@ fn remove_session_does_not_report_relay_only_prefixes() {
 
 #[test]
 fn remove_session_reports_publish_namespace_when_last_client_publisher_leaves() {
-    // Arrange: Register one client-origin publisher and one relay-origin publisher.
+    // Arrange
     let mut state = NamespaceState::default();
     state.publish(1, SessionPeer::Client, 0, &ns("room/member"));
     state.publish(2, SessionPeer::Relay, 0, &ns("room/member"));
 
-    // Act: Disconnect the client-origin publisher.
+    // Act
     let removed = state.remove_session(1);
 
-    // Assert: Redis cleanup is requested while the relay publisher stays registered locally.
+    // Assert
     assert_eq!(removed.publications, [ns("room/member")]);
     assert!(
         state
@@ -392,23 +392,22 @@ fn remove_session_reports_a_relay_namespace_when_its_last_publisher_leaves() {
 
 #[test]
 fn purge_relay_publications_drops_uncovered_relay_entries() {
-    // Arrange: A relay-origin namespace learned over an inter-relay session,
-    // alongside a local client publisher in another namespace.
+    // Arrange
     let mut state = NamespaceState::default();
     state.publish(10, SessionPeer::Relay, 0, &ns("research/ghost"));
     state.publish(1, SessionPeer::Client, 0, &ns("research/local"));
 
-    // Act: The last client subscriber for the prefix is gone.
+    // Act
     state.purge_relay_publications(&ns("research"));
 
-    // Assert: The relay-origin ghost is dropped, the client publisher stays.
+    // Assert
     assert!(!state.publications.contains_key(&ns("research/ghost")));
     assert!(state.publications.contains_key(&ns("research/local")));
 }
 
 #[test]
 fn purge_relay_publications_keeps_entries_covered_by_client_prefix() {
-    // Arrange: A relay-origin namespace still watched via another client prefix.
+    // Arrange
     let mut state = NamespaceState::default();
     state.publish(10, SessionPeer::Relay, 0, &ns("research/ghost"));
     subscribe(
@@ -418,25 +417,25 @@ fn purge_relay_publications_keeps_entries_covered_by_client_prefix() {
         namespaces_and_tracks(SessionPeer::Client),
     );
 
-    // Act: Purge for the same prefix while the client subscriber remains.
+    // Act
     state.purge_relay_publications(&ns("research"));
 
-    // Assert: The covered namespace must not be purged.
+    // Assert
     assert!(state.publications.contains_key(&ns("research/ghost")));
 }
 
 #[test]
 fn unpublish_reports_when_last_client_leaves() {
-    // Arrange: Register two client publishers for the same namespace.
+    // Arrange
     let mut state = NamespaceState::default();
     state.publish(1, SessionPeer::Client, 0, &ns("room/member"));
     state.publish(2, SessionPeer::Client, 0, &ns("room/member"));
 
-    // Act: Remove publishers one by one.
+    // Act
     let first = state.unpublish(1, None, &ns("room/member"));
     let last = state.unpublish(2, None, &ns("room/member"));
 
-    // Assert: Only the final withdrawal reports that no client remains.
+    // Assert
     assert_eq!(first, PeerRemoval::ClientsRemain);
     assert_eq!(last, PeerRemoval::NoClientsRemain);
     assert!(!state.publications.contains_key(&ns("room/member")));
@@ -497,15 +496,15 @@ fn unpublish_reports_a_session_that_never_published_it() {
 
 #[test]
 fn unpublish_ignores_remaining_relay_publishers() {
-    // Arrange: Register a client publisher alongside a relay publisher.
+    // Arrange
     let mut state = NamespaceState::default();
     state.publish(1, SessionPeer::Client, 0, &ns("room/member"));
     state.publish(2, SessionPeer::Relay, 0, &ns("room/member"));
 
-    // Act: Withdraw the final client publisher while the relay publisher remains.
+    // Act
     let removal = state.unpublish(1, None, &ns("room/member"));
 
-    // Assert: Route cleanup is allowed while the relay publisher stays registered.
+    // Assert
     assert_eq!(removal, PeerRemoval::NoClientsRemain);
     assert!(
         state

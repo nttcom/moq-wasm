@@ -2,8 +2,7 @@ use crate::modules::{control_plane::relay_context::RelayContext, domain::session
 
 /// Unsubscribes the tracks a publisher announced with PUBLISH that nobody on
 /// this draining relay subscribes to, so a publisher that also publishes on
-/// the relay named by GOAWAY stops sending them here (draft-22 §7.6.1). The
-/// tracks still watched are released when their last subscriber leaves.
+/// the relay named by GOAWAY stops sending them here (draft-22 §7.6.1).
 pub(crate) struct ReleaseUnwatchedPublishes;
 
 impl ReleaseUnwatchedPublishes {

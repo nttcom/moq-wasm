@@ -30,8 +30,6 @@ fn with_unencodable_extension(mut object: Object) -> Object {
     object
 }
 
-/// Ignores reprioritizations: a stream may open while an earlier group's
-/// task is still ending and move ahead once it is gone.
 async fn next_steps(egress: &mut EgressRunnerHandle, count: usize) -> Vec<String> {
     let mut steps = Vec::new();
     while steps.len() < count {
@@ -66,7 +64,7 @@ async fn a_subgroup_object_with_an_unencodable_extension_is_skipped_and_the_rest
     upstream.send(SubgroupPart::Object(object(0, 2)));
     upstream.fin();
 
-    // Assert: draft-14 §10.4.2: a skipped object resets the stream and the rest of the subgroup opens a new one
+    // Assert: draft-14 §10.4.3: a skipped object resets the stream and the rest of the subgroup opens a new one
     assert_eq!(
         next_steps(&mut egress, 6).await,
         vec![
