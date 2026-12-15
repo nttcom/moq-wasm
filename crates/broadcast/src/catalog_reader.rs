@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use moqt::{
-    Session, Subscriber, TrackName, TrackNamespace, TrackReader, subscribe::SubscribeOption,
+    Session, Subscriber, Subscription, TrackName, TrackNamespace, TrackReader,
+    subscribe::SubscribeOption,
 };
 use msf::Catalog;
 
@@ -12,22 +13,41 @@ use crate::{
 /// Yields the catalog's current group from the joining FETCH
 /// (draft-ietf-moq-msf-02 §5), then later objects from the subscription,
 /// whose first stream arrives with the next catalog object, up to 30 s later.
+/// Dropping it ends the subscription.
 pub struct CatalogReader {
     track_namespace: TrackNamespace,
     reader: TrackReader,
+    active: Option<ActiveSubscription>,
+}
+
+struct ActiveSubscription {
+    subscriber: Subscriber,
+    subscription: Subscription,
+}
+
+impl ActiveSubscription {
+    async fn unsubscribe(&self) {
+        if let Err(error) = self.subscriber.unsubscribe(&self.subscription).await {
+            tracing::debug!(
+                request_id = self.subscription.request_id(),
+                %error,
+                "catalog UNSUBSCRIBE failed"
+            );
+        }
+    }
 }
 
 impl CatalogReader {
     pub async fn open(session: &Session, namespace: &str) -> Result<Self> {
-        Self::open_with_subscriber(&mut session.subscriber(), namespace).await
+        Self::open_with_subscriber(session.subscriber(), namespace).await
     }
 
     pub(crate) async fn open_with_subscriber(
-        subscriber: &mut Subscriber,
+        mut subscriber: Subscriber,
         namespace: &str,
     ) -> Result<Self> {
         let track_namespace = parse_namespace_path(namespace);
-        let (_, reader) = subscriber
+        let (subscription, reader) = subscriber
             .subscribe_current_group(
                 track_namespace.clone(),
                 TrackName::from(msf::CATALOG_TRACK_NAME),
@@ -43,7 +63,22 @@ impl CatalogReader {
         Ok(Self {
             track_namespace,
             reader,
+            active: Some(ActiveSubscription {
+                subscriber,
+                subscription,
+            }),
         })
+    }
+
+    /// Unsubscribes the catalog track and returns `subscriber` for the tracks
+    /// read next.
+    pub(crate) async fn into_subscriber(mut self) -> Subscriber {
+        let active = self
+            .active
+            .take()
+            .expect("a CatalogReader holds its subscription until consumed");
+        active.unsubscribe().await;
+        active.subscriber
     }
 
     /// `Ok(None)` once the catalog track has ended.
@@ -70,6 +105,22 @@ impl CatalogReader {
             );
         }
         Ok(None)
+    }
+}
+
+impl Drop for CatalogReader {
+    fn drop(&mut self) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        drop(moqt::executor::spawn(
+            "broadcast-catalog-unsubscribe",
+            async move { active.unsubscribe().await },
+        ));
     }
 }
 
@@ -200,6 +251,68 @@ mod tests {
                 }),
                 audio: None,
             })
+        );
+        session.close().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_a_reader_ends_its_catalog_subscription() {
+        // Arrange
+        let mut publisher = FakePublisher::spawn("catalog-reader-drop");
+        let origin = publisher.origin.clone();
+        origin
+            .ensure_track(&TRACK_NAMESPACE, &CATALOG, 0, Retention::NewestOnly)
+            .await
+            .unwrap();
+        origin
+            .write(
+                &TRACK_NAMESPACE,
+                &CATALOG,
+                OutgoingObject::plain(GroupBoundary::Next, catalog(1)),
+            )
+            .await
+            .unwrap();
+        let mut subscribed = origin.subscribed(&TRACK_NAMESPACE, &CATALOG).await;
+        let (session, first) = open_reader(&mut publisher).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !*subscribed.borrow_and_update() {
+                subscribed.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the publisher did not see the first subscription");
+
+        // Act: drop the first reader, then open a second one on the same session
+        drop(first);
+        let unsubscribed = tokio::time::timeout(Duration::from_secs(5), async {
+            while *subscribed.borrow_and_update() {
+                subscribed.changed().await.unwrap();
+            }
+        })
+        .await;
+        let second = CatalogReader::open(&session, NAMESPACE).await.unwrap();
+        assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
+        let live_after_reopen = *subscribed.borrow_and_update();
+        drop(second);
+        let unsubscribed_again = tokio::time::timeout(Duration::from_secs(5), async {
+            while *subscribed.borrow_and_update() {
+                subscribed.changed().await.unwrap();
+            }
+        })
+        .await;
+
+        // Assert: no subscription stays live after its reader is dropped
+        assert!(
+            unsubscribed.is_ok(),
+            "the first catalog subscription is still live after dropping its reader"
+        );
+        assert!(
+            live_after_reopen,
+            "the second catalog subscription is not live"
+        );
+        assert!(
+            unsubscribed_again.is_ok(),
+            "the second catalog subscription is still live after dropping its reader"
         );
         session.close().await;
     }
