@@ -3,7 +3,7 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use broadcast::parse_namespace_path;
 use moqt::{
-    RequestFailure, Session, Subscriber, Subscription, TrackName,
+    RequestErrorCode, RequestFailure, Session, Subscriber, Subscription, TrackName,
     executor::{self, AbortOnDrop},
     fetch::{Fetch, FetchOption},
     object::ContentExists,
@@ -56,9 +56,24 @@ impl ArchiveTrack {
         let task = executor::spawn("recorder-archive-track", async move {
             if current_group && task_subscription.content_exists() != ContentExists::False {
                 let fetched = async {
-                    let handle = subscriber
+                    let handle = match subscriber
                         .fetch_relative_joining(&task_subscription, 0, FetchOption::default())
-                        .await?;
+                        .await
+                    {
+                        Ok(handle) => handle,
+                        // A short-retention track may replace or expire the
+                        // object SUBSCRIBE_OK reported before the FETCH is
+                        // served; the live subscription still works.
+                        Err(error) if nothing_cached(&error) => {
+                            tracing::debug!(
+                                track_namespace = %task_subscription.track_namespace(),
+                                track_name = %task_subscription.track_name(),
+                                "no cached objects for the current group; continuing live"
+                            );
+                            return anyhow::Ok(());
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                     let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
                     while let Fetch::Object(object) = receiver.receive().await? {
                         if sender.send(Ok(Event::Object(object))).await.is_err() {
@@ -275,6 +290,18 @@ impl CatalogStream {
     }
 }
 
+/// Whether a FETCH rejection means the range held no cached objects; draft-18
+/// carries it as `InvalidRange`, which folds together with `NoObjects`.
+fn nothing_cached(error: &RequestFailure) -> bool {
+    matches!(
+        error,
+        RequestFailure::Rejected {
+            code: RequestErrorCode::NoObjects | RequestErrorCode::InvalidRange,
+            ..
+        }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
@@ -287,7 +314,9 @@ mod tests {
     use super::*;
     use crate::{
         relay::RelayConnection,
-        test_support::{FakePublisher, datagram_publisher, reset_stream_publisher},
+        test_support::{
+            FakePublisher, datagram_publisher, gated_fetch_publisher, reset_stream_publisher,
+        },
     };
 
     async fn next_payload(stream: &mut CatalogStream) -> Option<Bytes> {
@@ -490,6 +519,133 @@ mod tests {
 
         // Assert: the reset group 0 neither fails the track nor ends a subgroup
         assert_eq!(ended, 1);
+        connection.close().await;
+    }
+
+    #[test]
+    fn only_a_missing_cache_range_is_not_a_failure() {
+        // Arrange
+        let rejected = |code| RequestFailure::Rejected {
+            request_id: 1,
+            code,
+            reason: String::new(),
+        };
+
+        // Act / Assert
+        assert!(nothing_cached(&rejected(RequestErrorCode::NoObjects)));
+        assert!(nothing_cached(&rejected(RequestErrorCode::InvalidRange)));
+        assert!(!nothing_cached(&rejected(RequestErrorCode::Unauthorized)));
+        assert!(!nothing_cached(&RequestFailure::Timeout));
+    }
+
+    #[tokio::test]
+    async fn an_object_replaced_before_the_fetch_leaves_the_live_subscription_running() {
+        // Arrange: a NewestOnly track replaces the object SUBSCRIBE_OK named as largest before the joining FETCH is served
+        let mut publisher = gated_fetch_publisher(
+            "anon/test",
+            "catalog",
+            Retention::NewestOnly,
+            OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"first")),
+        )
+        .await;
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let mut track = ArchiveTrack::subscribe(
+            &connection.session,
+            "anon/test",
+            "catalog",
+            FilterType::LargestObject,
+            true,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut publisher.fetch_held)
+            .await
+            .unwrap()
+            .unwrap();
+        publisher
+            .origin
+            .write(
+                &parse_namespace_path("anon/test"),
+                &TrackName::from("catalog"),
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"second")),
+            )
+            .await
+            .unwrap();
+
+        // Act: the origin answers the joining FETCH with NoObjects after the replacement
+        publisher.release_fetch.send(()).unwrap();
+        let object = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match track.next().await {
+                    Ok(Some(Event::Object(object))) => break object,
+                    Ok(Some(_)) => continue,
+                    Ok(None) => panic!("the live subscription ended after the failed FETCH"),
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // Assert: the failed FETCH leaves a gap, and the live subscription delivers the newer object
+        assert_eq!(object.payload, &b"second"[..]);
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_fetch_rejected_for_another_reason_fails_the_track() {
+        // Arrange
+        let mut publisher = gated_fetch_publisher(
+            "anon/test",
+            "catalog",
+            Retention::NewestOnly,
+            OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"first")),
+        )
+        .await;
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let mut track = ArchiveTrack::subscribe(
+            &connection.session,
+            "anon/test",
+            "catalog",
+            FilterType::LargestObject,
+            true,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut publisher.fetch_held)
+            .await
+            .unwrap()
+            .unwrap();
+        publisher
+            .origin
+            .end_track(
+                &parse_namespace_path("anon/test"),
+                &TrackName::from("catalog"),
+            )
+            .await
+            .unwrap();
+
+        // Act: the ended track's subscription is gone, so the FETCH is rejected as invalid
+        publisher.release_fetch.send(()).unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), track.next())
+            .await
+            .unwrap();
+
+        // Assert
+        let Err(error) = event else {
+            panic!("a track event arrived after a fatal FETCH rejection");
+        };
+        assert!(matches!(
+            error.downcast_ref::<RequestFailure>(),
+            Some(RequestFailure::Rejected {
+                code: moqt::RequestErrorCode::InvalidJoiningRequestId,
+                ..
+            })
+        ));
         connection.close().await;
     }
 }
