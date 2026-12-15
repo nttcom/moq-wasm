@@ -54,6 +54,7 @@ sequenceDiagram
 - **Service-owned body types**: Services choose their body type (`Full<Bytes>` for JSON, boxed body for SSE in `live-translate`, `Either` for streamed replay in `recorder`). Services using non-`Full<Bytes>` bodies map the JSON helpers.
 - **Drop stops accept only**: Dropping `HttpServer` aborts the accept loop; open connections are not tracked and run to completion.
 - **Service-specific headers stay out**: Headers such as `Cache-Control: no-store` (`console`), allow-listed CORS (`recorder`), and `Access-Control-Max-Age` (`observability`) are set by each service.
+- **Header read timeout**: hyper's `TokioTimer` is installed and `header_read_timeout` is fixed at 620 s, above the load balancer's 600 s keep-alive. The timer runs only while waiting for a request head, from when a connection becomes idle, so a stalled header is closed in bounded time while an idle keep-alive connection survives past the load balancer's idle limit. Request bodies and responses, including long streamed responses, are not timed.
 
 ## Dependencies
 - `hyper`, `hyper-util`, `http-body-util`: [hyper.md](hyper.md)
