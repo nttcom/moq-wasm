@@ -58,6 +58,7 @@ Use only field names from this table; add new names here before using them:
 | `token_relay_id` | Relay ID named by `AUTH_RELAY_TOKEN` |
 | `app_count` | Number of apps in the loaded registry |
 | `rtmp_app` | RTMP application name |
+| `rtmp_command` | RTMP AMF0 command name received from the publisher |
 | `publish_mode` | RTMP publish mode (`Live`, `Record`, `Append`) |
 | `rtmp_message_type_id` / `payload_bytes` | RTMP message type ID and payload size in bytes of an unhandled message |
 | `recording_content` | Broadcast content a recording selects (`Camera`, `ScreenShare`) |

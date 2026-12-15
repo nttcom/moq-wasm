@@ -179,8 +179,11 @@ pub async fn handle_event(
                 "playback not supported",
             )?);
         }
-        other => {
-            tracing::debug!(remote_address = %label, event = ?other, "unhandled RTMP event");
+        ServerSessionEvent::UnhandleableAmf0Command { command_name, .. } => {
+            tracing::debug!(remote_address = %label, rtmp_command = %command_name, "unhandled RTMP event");
+        }
+        _ => {
+            tracing::debug!(remote_address = %label, "unhandled RTMP event");
         }
     }
 
@@ -274,13 +277,19 @@ mod tests {
         };
 
         // Act
-        handle_event(&mut session, &mut queue, event, "127.0.0.1:1234", &mut state)
-            .await
-            .unwrap();
+        handle_event(
+            &mut session,
+            &mut queue,
+            event,
+            "127.0.0.1:1234",
+            &mut state,
+        )
+        .await
+        .unwrap();
 
         // Assert
         let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-        assert!(output.contains("releaseStream"), "{output}");
+        assert!(output.contains("rtmp_command=releaseStream"), "{output}");
         assert!(!output.contains("secret-stream-key"), "{output}");
     }
 
