@@ -113,12 +113,12 @@ impl InterRelayConnectionManager {
         let session_span = tracing::info_span!(
             parent: None,
             "relay.inter_relay.session",
-            relay_id = %relay.relay_id,
+            peer_relay_id = %relay.relay_id,
             session_id = session_id,
             session_peer = "relay",
             relay_hostname = %relay_hostname,
-            relay_host = %relay.host,
-            relay_port = relay.port,
+            peer_relay_host = %relay.host,
+            peer_relay_port = relay.port,
         );
         // quinn spawns the endpoint driver in the span current at creation, which
         // would hold the dialing request's span open for the endpoint's lifetime.
@@ -152,9 +152,9 @@ impl InterRelayConnectionManager {
         });
         self.sessions.insert(relay.relay_id.clone(), session_id);
         tracing::info!(
-            relay_id = %relay.relay_id,
-            relay_host = %relay.host,
-            relay_port = relay.port,
+            peer_relay_id = %relay.relay_id,
+            peer_relay_host = %relay.host,
+            peer_relay_port = relay.port,
             session_id = session_id,
             "inter-relay QUIC session established"
         );

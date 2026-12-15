@@ -32,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
             temporary_app_secret,
         }),
     );
-    tracing::info!(port, "vts listening");
+    tracing::info!(listen_port = port, "vts listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("vts shutting down");

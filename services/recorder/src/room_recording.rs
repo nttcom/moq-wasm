@@ -183,7 +183,7 @@ async fn follow_members(
                 break;
             }
             close = session.closed() => {
-                tracing::warn!(%close, "room session closed");
+                tracing::warn!(error = %close, "room session closed");
                 if archive_target.is_some() {
                     failure = Some(anyhow::anyhow!("relay session closed: {close}"));
                 }
@@ -237,7 +237,7 @@ async fn follow_members(
                     && archive_target.is_some()
                 {
                     if event_sources.insert(namespace.clone()) {
-                        tracing::info!(%namespace, "recording the policy bot");
+                        tracing::info!(track_namespace = %namespace, "recording the policy bot");
                         members.spawn(record_member(
                             Arc::clone(session),
                             namespace,
@@ -256,7 +256,7 @@ async fn follow_members(
                 if !recorded.insert(namespace.clone()) {
                     continue;
                 }
-                tracing::info!(%namespace, "recording a participant");
+                tracing::info!(track_namespace = %namespace, "recording a participant");
                 members.spawn(record_member(
                     Arc::clone(session),
                     namespace,
@@ -277,7 +277,7 @@ async fn follow_members(
                     .await?;
             }
             SessionEvent::PublishNamespaceDone(handler) => {
-                tracing::info!(namespace = %handler.track_namespace, "participant left");
+                tracing::info!(track_namespace = %handler.track_namespace, "participant left");
             }
             SessionEvent::Disconnected() => {
                 if archive_target.is_some() {

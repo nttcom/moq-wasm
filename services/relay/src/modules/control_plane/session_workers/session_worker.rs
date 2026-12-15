@@ -263,7 +263,11 @@ impl SessionWorker {
             }
             SessionEvent::ProtocolViolationDetected { reason } => {
                 self.session_span.in_scope(|| {
-                    tracing::error!(session_id, %reason, "protocol violation detected; closing session");
+                    tracing::error!(
+                        session_id,
+                        error = %reason,
+                        "protocol violation detected; closing session"
+                    );
                 });
                 self.ctx
                     .forwarder
@@ -307,7 +311,7 @@ impl SessionWorker {
             let reject_span = tracing::info_span!(
                 parent: &event_span,
                 "relay.session.unauthorized_request",
-                reason = denied.reason,
+                error_reason = denied.reason,
             );
             reject_unauthorized(event, denied)
                 .instrument(reject_span)
@@ -519,7 +523,7 @@ impl SessionWorker {
                 event_span.in_scope(|| {
                     tracing::error!(
                         session_id,
-                        %reason,
+                        error = %reason,
                         "protocol violation detected; closing session"
                     );
                 });
@@ -575,8 +579,8 @@ impl SessionWorker {
             }
             Err(rejected) => {
                 tracing::warn!(
-                    code = ?rejected.code,
-                    reason = %rejected.reason,
+                    error_code = ?rejected.code,
+                    error_reason = %rejected.reason,
                     "authorization token refresh rejected"
                 );
                 handler.error(rejected.code, rejected.reason).await

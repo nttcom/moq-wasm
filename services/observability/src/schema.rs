@@ -145,13 +145,16 @@ pub async fn apply(clickhouse: &ClickHouse) -> anyhow::Result<()> {
         if has_settings(&engine_of(clickhouse, table).await?, table) {
             continue;
         }
-        tracing::info!(table = table.name, "rebuilding table to apply its settings");
+        tracing::info!(
+            table_name = table.name,
+            "rebuilding table to apply its settings"
+        );
         let started = Instant::now();
         for statement in rebuild_statements(database, table) {
             clickhouse.execute(&statement).await?;
         }
         tracing::info!(
-            table = table.name,
+            table_name = table.name,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "table rebuilt"
         );
@@ -179,7 +182,7 @@ async fn wait_for_otel_logs(clickhouse: &ClickHouse) -> anyhow::Result<()> {
         }
         if !logged {
             tracing::info!(
-                table = OTEL_LOGS,
+                table_name = OTEL_LOGS,
                 "waiting for the collector to create its table"
             );
             logged = true;

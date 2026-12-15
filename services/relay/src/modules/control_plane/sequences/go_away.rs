@@ -28,7 +28,7 @@ impl GoAway {
         }
         let fed_tracks = table.tracks_fed_by(session_id);
         tracing::info!(
-            tracks = fed_tracks.len(),
+            track_count = fed_tracks.len(),
             "upstream relay is going away; subscribing the other publishers of its tracks"
         );
         for entry in fed_tracks {

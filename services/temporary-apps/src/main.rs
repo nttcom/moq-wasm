@@ -54,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
         proxy_hops,
         bots,
     );
-    tracing::info!(port, "temporary-apps listening");
+    tracing::info!(listen_port = port, "temporary-apps listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("temporary-apps shutting down");

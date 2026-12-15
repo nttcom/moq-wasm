@@ -93,7 +93,7 @@ pub(crate) async fn connect_relay(
         .get_or_connect(relay)
         .await
         .inspect_err(
-            |err| tracing::warn!(error = ?err, relay_id = %relay.relay_id, "failed to connect relay"),
+            |err| tracing::warn!(error = ?err, peer_relay_id = %relay.relay_id, "failed to connect relay"),
         )
         .ok()
 }

@@ -127,7 +127,7 @@ impl Session for moqt::Session {
                 }
                 // Dropping its handler gives the answer moqt documents for it.
                 event => {
-                    tracing::warn!(?event, "session event the relay does not handle");
+                    tracing::warn!(session_event = ?event, "session event the relay does not handle");
                     continue;
                 }
             };

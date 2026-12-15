@@ -60,7 +60,7 @@ pub(crate) async fn drain_client_sessions(
         client_sessions = sessions.len(),
         relay_sessions = relay_sessions.len(),
         migration_target = target.as_deref().unwrap_or(""),
-        timeout_secs = timeout.as_secs(),
+        drain_timeout_secs = timeout.as_secs(),
         "sending GOAWAY to every session"
     );
     for (session, mailbox_sender) in &sessions {
@@ -97,7 +97,7 @@ pub(crate) async fn drain_client_sessions(
 
     let remaining = repo.lock().await.sessions_with_peer(SessionPeer::Client);
     tracing::warn!(
-        remaining = remaining.len(),
+        remaining_client_sessions = remaining.len(),
         "drain timed out; closing the remaining client sessions with GOAWAY_TIMEOUT"
     );
     for (_, session) in remaining {

@@ -99,55 +99,7 @@ Logs export over OTLP without inheriting span fields:
 - Relay request spans continue the client's trace when the request carries `TRACE_CONTEXT`.
 
 ### Field Vocabulary
-Use only field names from this table; add new names here before using them:
-
-| Field | Meaning |
-| --- | --- |
-| `session_id` | Session the event is about |
-| `publisher_session_id` / `subscriber_session_id` | Both sessions of a track when both are involved |
-| `session_peer` | `client` or `relay` |
-| `app_id` | Application of the session's token |
-| `expires_at` | Unix time a token expires |
-| `client_id` | Browser page load ID sent with telemetry |
-| `request_id` | Draft Request ID (not `subscribe_id`) |
-| `message_type` | Control message type when not named in the message |
-| `track_namespace` / `track_name` | Track identifier (not `track_key` or `namespace`) |
-| `video_track_name` / `audio_track_name` | Video and audio track names of one source when both are logged |
-| `track_namespace_prefix` | `SUBSCRIBE_NAMESPACE` prefix |
-| `media_source` | Broadcast source in a browser, named by video track (`camera`, `screen`, …) |
-| `ready_state` | `MediaStreamTrack.readyState` (`live` or `ended`) |
-| `call_id` / `direction` / `call_end_reason` | SIP gateway call ID, `outbound`/`inbound`, and end reason (`hangup`, `timeout`, `limit`, `gateway`, or SIP status) |
-| `sip_call_id` / `sip_status` | SIP dialog Call-ID and response status |
-| `bot_id` / `bot_type` / `bot_state` | Bot ID, type (`recorder`, …), and reported state (`running`, `finished`, …) |
-| `recording_id` / `stop_reason` | Recorder recording ID and why it stopped (`SIGTERM`, `bot-dispatcher`, a limit) |
-| `file_path` / `object_key` | Local file path and object storage key |
-| `track_alias` | Track alias on the session |
-| `group_id` / `subgroup_id` / `object_id` | Object Group ID, Subgroup ID, and Object ID |
-| `forward` | Forward State set by a message or held by a subscription |
-| `new_group_request` | `NEW_GROUP_REQUEST` value: largest known Group ID + 1, or `0` |
-| `supported_versions` / `selected_version` | Versions offered by `CLIENT_SETUP` and picked by `SERVER_SETUP` |
-| `error` | Failure, formatted as `%error` or `?error` |
-| `dropped_records` | Telemetry records evicted before they were reported |
-| `memory_cache_bytes` | Summed in-memory payload bytes across cached tracks after an eviction pass |
-| `is_relay` | Whether the token's app is a relay |
-| `outcome` | Request result (`ok`, `rejected`, `timeout`, `failed`) or service call result (`relay.vts.verify`: `verified`/`unauthorized`/`unavailable`; `vts.request`: `verified`/`malformed_token`/`unknown_app`/`invalid_signature`) |
-| `relay_hostname` | Relay host on every root span (carried on each stdout line) |
-| `url` / `fallback_url` | Connection URL and `wss://` fallback URL |
-| `retry_delay_ms` | Milliseconds before the next reconnect attempt |
-| `http_status` | HTTP response status from a service the process calls |
-| `encoding` | RTP encoding name of an RTSP or RTP stream (`H264`, `MPEG4-GENERIC`, …) |
-| `profile_token` / `profile_name` | ONVIF media profile token and name |
-| `soap_operation` / `ptz_command` | ONVIF SOAP operation and received PTZ command |
-| `transport` | Opened transport: `QUIC`, `WebTransport`, or `WebSocket` |
-| `remote_address` / `previous_remote_address` | Peer address (or SIP trunk TLS address) and the address replaced on migration |
-| `duration_ms` | Milliseconds from writing a request to receiving its response |
-| `timeout_ms` | Milliseconds the relay holds a `SUBSCRIBE` for a publisher: the requested `RENDEZVOUS_TIMEOUT` capped by the relay (draft-18 §10.2.6) |
-| `wasm_load_wait_ms` | Milliseconds `MoqSession.connect` waited for wasm to load |
-| `driver` | Namespace driving a robot relative to its room (`operators/<id>`, `bots/policy`); omitted when idle |
-| `hold_reason` | Why a robot holds still: `stale` (no driver or no fresh action) or `session` (relay session ended) |
-| `control_reason` | Robot `control` record reason: `action`, `left`, `stale`, or `episode` |
-| `episode_id` | Robot's open episode ID |
-| `loop_latency_ms` | `now − basis` of an applied robot action (ms from observation to arrival on robot clock) |
+Use only field names from `.agents/rules/log-fields.md`. Read it before adding or renaming a log or span field, and add new names there before using them.
 
 ## 8. Git Conventions
 - **Commits**: English, Conventional Commits `type(scope): description`.
