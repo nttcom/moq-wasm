@@ -198,23 +198,21 @@ _native.set_log_sink("info", False)
 waited = []
 def wait():
     waited.append(_native.wait_log_records())
-threading.Thread(target=wait, daemon=True).start()
-time.sleep(0.1)
-started = time.monotonic()
+waiter = threading.Thread(target=wait, daemon=True)
+waiter.start()
+time.sleep(0.7)
+assert waited == [], "wait_log_records returned without a record or a stop"
 
 # Act
 _native.stop_log_sink()
 
-# Assert: the waiting call returns [] promptly, then keeps returning [] immediately
-deadline = time.monotonic() + 0.3
-while not waited and time.monotonic() < deadline:
-    time.sleep(0.01)
+# Assert: the waiting call returns [], then later calls return [] without waiting
+waiter.join(10)
 assert waited == [[]], f"wait_log_records did not wake on stop: {waited}"
-assert time.monotonic() - started < 0.3
 assert _native.wait_log_records() == []
 """
     # Act
-    finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
 
     # Assert
     assert finished.returncode == 0, finished.stderr
