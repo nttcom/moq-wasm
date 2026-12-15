@@ -9,6 +9,6 @@ Enforcing all of it on 2026-12-02 failed `cargo test -p recorder` (`a_catalog_th
 
 ## Plan
 
-First give the remaining callers one subscription per track: the MP4 room recording above and Python SDK followers of one track (`sdk/python/python/moq_wasm/_session.py`, `tests/test_subscription.py`, `tests/test_media_source.py`).
+First give the remaining callers one subscription per track: the MP4 room recording above, Python SDK followers of one track (`sdk/python/python/moq_wasm/_session.py`, `tests/test_subscription.py`, `tests/test_media_source.py`), and `CatalogReader::open`, which drops its `Subscription` (`crates/broadcast/src/catalog_reader.rs:17`).
 Then refuse a request into a role whose holders are non-empty, in `TrackSubscriptions::sent` and `received`; draft-14 keeps INTERNAL_ERROR.
 Open: on draft-18 a re-SUBSCRIBE right after an UNSUBSCRIBE (a stream reset) may reach the peer first and be refused.
