@@ -47,7 +47,9 @@ pub struct Mp4Index {
 }
 
 impl Mp4Index {
-    pub fn parse(moov: &[u8]) -> Result<Self> {
+    /// Parses the `moov` atom of a file of `file_size` bytes. Fails when the
+    /// sample table places a sample past the end of the file.
+    pub fn parse(moov: &[u8], file_size: u64) -> Result<Self> {
         let (size, kind) = peek(moov).context("moov atom header is truncated")?;
         ensure!(kind == b"moov", "expected a moov atom");
         ensure!(size <= moov.len(), "moov atom is truncated");
@@ -74,9 +76,9 @@ impl Mp4Index {
             };
             let stbl = find_path(trak.payload, &[b"mdia", b"minf", b"stbl"])
                 .context("trak has no stbl")?;
-            let table = read_sample_table(stbl.payload)?;
+            let table = read_sample_table(stbl.payload, file_size)?;
             let edit_shift = read_edit_shift(trak.payload, movie_timescale, track.timescale)?;
-            samples.extend(table.expand(kind, track.timescale, edit_shift)?);
+            samples.extend(table.expand(kind, track.timescale, edit_shift, file_size)?);
         }
         ensure!(
             video.is_some() || audio.is_some(),
@@ -144,7 +146,13 @@ struct SampleTable {
 }
 
 impl SampleTable {
-    fn expand(&self, kind: SampleKind, timescale: u32, edit_shift: i64) -> Result<Vec<RawSample>> {
+    fn expand(
+        &self,
+        kind: SampleKind,
+        timescale: u32,
+        edit_shift: i64,
+        file_size: u64,
+    ) -> Result<Vec<RawSample>> {
         let mut samples = Vec::with_capacity(self.sizes.len());
         let mut decode_time = 0_i64;
         let mut next_sample = 0_usize;
@@ -170,6 +178,13 @@ impl SampleTable {
                         .unwrap_or(0) as i64;
                     let dts = decode_time - edit_shift;
                     let pts = dts + composition;
+                    let end = offset
+                        .checked_add(u64::from(size))
+                        .context("sample offset overflow")?;
+                    ensure!(
+                        end <= file_size,
+                        "sample at offset {offset} with size {size} passes the {file_size}-byte file"
+                    );
                     samples.push(RawSample {
                         kind,
                         offset,
@@ -181,9 +196,7 @@ impl SampleTable {
                             sync.binary_search(&(next_sample as u32 + 1)).is_ok()
                         }),
                     });
-                    offset = offset
-                        .checked_add(u64::from(size))
-                        .context("sample offset overflow")?;
+                    offset = end;
                     decode_time += duration;
                     next_sample += 1;
                 }
@@ -286,7 +299,7 @@ fn read_edit_shift(trak: &[u8], movie_timescale: u32, media_timescale: u32) -> R
     Ok(shift)
 }
 
-fn read_sample_table(stbl: &[u8]) -> Result<SampleTable> {
+fn read_sample_table(stbl: &[u8], file_size: u64) -> Result<SampleTable> {
     let stsz = find_full_atom(stbl, "stsz")?.context("stbl has no stsz")?;
     let uniform_size = read_u32(stsz.body, 0)?;
     let sample_count = read_u32(stsz.body, 4)? as usize;
@@ -298,6 +311,11 @@ fn read_sample_table(stbl: &[u8]) -> Result<SampleTable> {
     );
 
     let sizes = if uniform_size != 0 {
+        let total = u64::from(uniform_size) * sample_count as u64;
+        ensure!(
+            total <= file_size,
+            "stsz declares {total} sample bytes, past the {file_size}-byte file"
+        );
         vec![uniform_size; sample_count]
     } else {
         let body = stsz.body.get(4..).context("stsz is truncated")?;
@@ -407,7 +425,7 @@ mod tests {
         mp4::Demuxer,
         parameter_sets::NalDecoderConfig,
         sample::MediaEvent,
-        test_support::{FIXTURE_MP3_MP4, FIXTURE_PROGRESSIVE_MP4},
+        test_support::{FIXTURE_MP3_MP4, FIXTURE_PROGRESSIVE_MP4, atom_offsets},
     };
 
     fn moov(file: &[u8]) -> &[u8] {
@@ -419,6 +437,10 @@ mod tests {
             offset += size;
         }
         panic!("fixture has no moov atom");
+    }
+
+    fn parse_file(file: &[u8]) -> Result<Mp4Index> {
+        Mp4Index::parse(moov(file), file.len() as u64)
     }
 
     fn of_kind(index: &Mp4Index, kind: SampleKind) -> Vec<&IndexedSample> {
@@ -436,7 +458,7 @@ mod tests {
     #[test]
     fn indexes_the_tracks_of_a_progressive_file_in_decode_order() {
         // Arrange / Act
-        let index = Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4)).unwrap();
+        let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
 
         // Assert
         let video = of_kind(&index, SampleKind::Video);
@@ -464,7 +486,7 @@ mod tests {
     #[test]
     fn applies_composition_offsets_and_edit_lists_to_b_frame_video() {
         // Arrange
-        let index = Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4)).unwrap();
+        let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
         let video = of_kind(&index, SampleKind::Video);
         let audio = of_kind(&index, SampleKind::Audio);
 
@@ -480,8 +502,8 @@ mod tests {
     #[test]
     fn reorder_delay_is_the_largest_lead_of_presentation_over_decode_time() {
         // Arrange
-        let b_frames = Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4)).unwrap();
-        let no_b_frames = Mp4Index::parse(moov(FIXTURE_MP3_MP4)).unwrap();
+        let b_frames = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
+        let no_b_frames = parse_file(FIXTURE_MP3_MP4).unwrap();
 
         // Act
         let delays = (b_frames.reorder_delay(), no_b_frames.reorder_delay());
@@ -500,7 +522,7 @@ mod tests {
     #[test]
     fn converts_video_samples_to_annex_b_with_parameter_sets_on_keyframes() {
         // Arrange
-        let index = Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4)).unwrap();
+        let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
         let video = of_kind(&index, SampleKind::Video);
         let config = index.video.as_ref().unwrap();
 
@@ -522,7 +544,7 @@ mod tests {
     #[test]
     fn indexes_mp3_audio_as_raw_frames() {
         // Arrange / Act
-        let index = Mp4Index::parse(moov(FIXTURE_MP3_MP4)).unwrap();
+        let index = parse_file(FIXTURE_MP3_MP4).unwrap();
 
         // Assert
         assert_eq!(
@@ -556,6 +578,41 @@ mod tests {
 
         // Assert
         assert_eq!(values, [10, 10, 10, 20]);
+    }
+
+    #[test]
+    fn rejects_a_sample_that_passes_the_file_end() {
+        // Arrange
+        let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
+        let last_end = index
+            .samples()
+            .iter()
+            .map(|sample| sample.offset + u64::from(sample.size))
+            .max()
+            .unwrap();
+
+        // Act / Assert
+        assert!(
+            Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4), last_end - 1).is_err(),
+            "the last sample ends at {last_end}"
+        );
+        assert!(Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4), last_end).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_uniform_sample_table_that_outgrows_the_file() {
+        // Arrange: stsz claims u32::MAX one-byte samples and stts agrees
+        let mut moov = moov(FIXTURE_PROGRESSIVE_MP4).to_vec();
+        let stsz = atom_offsets(&moov, b"stsz")[0];
+        let stts = atom_offsets(&moov, b"stts")[0];
+        moov[stsz + 12..stsz + 16].copy_from_slice(&1u32.to_be_bytes());
+        moov[stsz + 16..stsz + 20].copy_from_slice(&u32::MAX.to_be_bytes());
+        moov[stts + 12..stts + 16].copy_from_slice(&1u32.to_be_bytes());
+        moov[stts + 16..stts + 20].copy_from_slice(&u32::MAX.to_be_bytes());
+
+        // Act / Assert
+        let result = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64);
+        assert!(result.is_err());
     }
 
     #[test]
@@ -689,6 +746,8 @@ mod tests {
                 })
         }
 
+        const FIXTURE_FILE_SIZE: u64 = FIXTURE_PROGRESSIVE_MP4.len() as u64;
+
         proptest! {
             #[test]
             fn the_index_starts_at_zero_and_keeps_each_samples_times(track in track()) {
@@ -696,7 +755,9 @@ mod tests {
                 let table = track.table();
 
                 // Act
-                let raw = table.expand(SampleKind::Video, track.timescale, track.edit_shift).unwrap();
+                let raw = table
+                    .expand(SampleKind::Video, track.timescale, track.edit_shift, u64::MAX)
+                    .unwrap();
                 let (indexed, _) = rebase(raw);
 
                 // Assert: samples keep their order, place and the gaps between
@@ -716,13 +777,47 @@ mod tests {
             #[test]
             fn a_malformed_sample_table_is_an_error_not_a_panic(
                 writes in vec((any::<Index>(), boundary_u32()), 1..4),
+                file_size in prop_oneof![Just(0u64), Just(FIXTURE_FILE_SIZE)],
             ) {
                 // Arrange
                 let moov = moov(FIXTURE_PROGRESSIVE_MP4);
                 let moov = overwrite_words(moov, &sample_table_words(moov), &writes);
 
                 // Act / Assert: any result but a panic holds
-                let _ = Mp4Index::parse(&moov);
+                let _ = Mp4Index::parse(&moov, file_size);
+            }
+
+            #[test]
+            fn an_accepted_index_keeps_every_sample_within_the_file(
+                writes in vec((any::<Index>(), boundary_u32()), 0..=4),
+                file_size in prop_oneof![
+                    Just(0u64),
+                    Just(1),
+                    Just(FIXTURE_FILE_SIZE - 1),
+                    Just(FIXTURE_FILE_SIZE),
+                    Just(FIXTURE_FILE_SIZE + 1),
+                    0..=FIXTURE_FILE_SIZE * 2,
+                ],
+            ) {
+                // Arrange
+                let moov = moov(FIXTURE_PROGRESSIVE_MP4);
+                let moov = overwrite_words(moov, &sample_table_words(moov), &writes);
+
+                // Act
+                let parsed = Mp4Index::parse(&moov, file_size);
+
+                // Assert
+                if let Ok(index) = parsed {
+                    for sample in index.samples() {
+                        prop_assert!(
+                            sample.offset + u64::from(sample.size) <= file_size,
+                            "sample at offset {} with size {} passes the {}-byte file",
+                            sample.offset,
+                            sample.size,
+                            file_size
+                        );
+                    }
+                }
             }
         }
     }
