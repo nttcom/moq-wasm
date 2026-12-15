@@ -4,27 +4,25 @@
 //
 // Code mapping:
 // - `GroupCutover::{waiting_after, take_previous, take_current,
-//   release_previous}` (group_cutover.rs:40-102). Before KEEP_NEWEST
+//   previous_owes_group}` (group_cutover.rs). Before KEEP_NEWEST
 //   `previous_ended` forgot `newest` while waiting.
-// - `SinkCutover::takes` (domains/connection.rs:163-171) calls
+// - `SinkCutover::takes` (domains/connection.rs) calls
 //   `take_previous`/`take_current` under the `GroupCutover` mutex with
-//   `group_of` (connection.rs:156-161): the group of a datagram or of a
+//   `group_of` (connection.rs): the group of a datagram or of a
 //   subgroup stream, even one that starts mid-group. Before CUT_FROM_START
 //   `take_current` also took the object ID, `0` for a subgroup stream.
-// - `current_start` is `first_whole_group` (session/migration_task.rs:814-825):
+// - `current_start` is `first_whole_group` (session/migration_task.rs):
 //   the first group the new subscription delivers whole.
-// - `release_when_idle` (session/migration_task.rs:629-652) calls
-//   `release_previous` once no subgroup stream is open on the previous
-//   connection; `release_previous` only signals the cutover and keeps it
-//   waiting while no group before it is owed, so the next group from either
-//   connection still races. `Router::retire` (migration_task.rs:360-379)
-//   closes the previous connection.
+// - `release_when_quiet` (session/migration_task.rs) asks
+//   `previous_owes_group` once no subgroup stream is open on the previous
+//   connection, and releases it only after a quiet period; `releasePrevious`
+//   here is that release. `Router::retire` (migration_task.rs) closes the
+//   previous connection.
 //
 // One action = one hold of the `GroupCutover` mutex: one object (datagram)
-// or one subgroup stream reaching a sink, one `release_previous` that
-// returned true, or one `retire`. A subgroup stream is modeled as
-// arriving whole at once; `release_when_idle` only runs while no stream is
-// open, so it never interleaves with one.
+// or one subgroup stream reaching a sink, one release, or one `retire`. A
+// subgroup stream is modeled as arriving whole at once; `release_when_quiet`
+// only releases while no stream is open, so it never interleaves with one.
 //
 // The peers are nondeterministic: both connections deliver any object of the
 // track in any order (streams and datagrams reorder), each at most once; the
@@ -67,7 +65,7 @@ module group_cutover {
   // router, not state of `GroupCutover`.
   type PreviousSide =
     | PLive      // delivering; the cutover may still be waiting for it
-    | PReleased  // `release_previous` returned true
+    | PReleased  // `release_when_quiet` released it
     | PEnded     // `retire` closed the connection
 
   type Loc = (int, int)
@@ -77,9 +75,6 @@ module group_cutover {
     newest: int,
     currentStart: int,
     cut: Cutover,
-    // The `cut_over` oneshot was dropped: the cutover was fixed or the
-    // previous connection was released.
-    signalled: bool,
     previous: PreviousSide,
     // The new subscription's first location.
     first: Loc,
@@ -153,7 +148,6 @@ module group_cutover {
     val st = {
       ...s,
       cut: At(c),
-      signalled: true,
       curSent: s.curSent.union(objects),
       takenCur: if (take) s.takenCur.union(Set(g)) else s.takenCur,
     }
@@ -188,9 +182,9 @@ module group_cutover {
     },
   }
 
-  // `release_when_idle`: `release_previous` returned true. A false return
-  // changes nothing and is not an action. Releasing keeps a waiting cutover
-  // waiting so the next group from either connection still races.
+  // `release_when_quiet`: the quiet period passed while no group before the
+  // cutover was owed. The old cutover stays waiting so the next group from
+  // either connection still races.
   action releasePrevious: bool = all {
     s.previous == PLive,
     match s.cut {
@@ -200,7 +194,7 @@ module group_cutover {
       }
       | Waiting => all {
         not(s.newest >= 0 and s.newest + 1 < s.currentStart),
-        s' = { ...s, previous: PReleased, signalled: true },
+        s' = { ...s, previous: PReleased },
       }
     },
   }
@@ -231,7 +225,6 @@ module group_cutover {
         newest: newest0,
         currentStart: firstWholeGroup((fg, fo)),
         cut: Waiting,
-        signalled: false,
         previous: PLive,
         first: (fg, fo),
         prevSent: before0,

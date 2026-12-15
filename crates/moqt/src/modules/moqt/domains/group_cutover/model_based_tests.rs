@@ -23,7 +23,6 @@ struct ModelState {
     taken_prev: BTreeSet<u64>,
     taken_cur: BTreeSet<u64>,
     duplicated: bool,
-    signalled: bool,
 }
 
 struct Driver {
@@ -65,8 +64,8 @@ impl Driver {
                 }
             }
             "releasePrevious" => assert!(
-                self.cutover.release_previous(),
-                "release_previous kept the previous subscription"
+                !self.cutover.previous_owes_group(),
+                "the previous subscription still owed a group"
             ),
             "previousEnds" => {}
             other => panic!("unknown action {other}"),
@@ -85,7 +84,7 @@ impl Driver {
             "the newest group the previous one handed out"
         );
         let signalled = matches!(self.cut_over_receiver.try_recv(), Err(TryRecvError::Closed));
-        assert_eq!(signalled, model.signalled, "cut_over dropped");
+        assert_eq!(signalled, model.cut.is_some(), "cut_over dropped");
         assert_eq!(self.seen, model.seen, "the objects handed out");
         assert_eq!(
             self.taken_prev, model.taken_prev,
@@ -144,7 +143,6 @@ fn model_state(state: &Value) -> ModelState {
         taken_prev: groups(&s["takenPrev"]),
         taken_cur: groups(&s["takenCur"]),
         duplicated: boolean(&s["duplicated"]),
-        signalled: boolean(&s["signalled"]),
     }
 }
 

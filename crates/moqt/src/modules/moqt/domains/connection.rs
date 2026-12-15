@@ -106,6 +106,8 @@ pub(crate) struct CutoverStart {
     pub(crate) sender: IncomingObjectSender,
     pub(crate) shared: Arc<std::sync::Mutex<GroupCutover>>,
     pub(crate) previous_open_subgroups: OpenSubgroups,
+    pub(crate) previous_arrived_streams: watch::Sender<u64>,
+    pub(crate) progress: watch::Sender<u64>,
 }
 
 pub(crate) struct SinkCutover {
@@ -500,11 +502,9 @@ impl Connection {
     ) -> Option<CutoverStart> {
         let mut sinks = self.object_sinks.lock().await;
         let (_, receiver) = sinks.receiver_mut(wire_request_id)?;
-        let shared = Arc::new(std::sync::Mutex::new(GroupCutover::waiting_after(
-            receiver.newest_group,
-            current_start,
-            cut_over,
-        )));
+        let cutover = GroupCutover::waiting_after(receiver.newest_group, current_start, cut_over);
+        let progress = cutover.progress();
+        let shared = Arc::new(std::sync::Mutex::new(cutover));
         receiver.cutover = Some(SinkCutover {
             shared: shared.clone(),
             previous: true,
@@ -514,6 +514,8 @@ impl Connection {
             sender: receiver.sender.clone(),
             shared,
             previous_open_subgroups: receiver.open_subgroups.clone(),
+            previous_arrived_streams: receiver.arrived_streams.clone(),
+            progress,
         })
     }
 
