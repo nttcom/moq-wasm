@@ -7,9 +7,8 @@ use crate::logging::mark_current_span_failed;
 #[async_trait]
 pub(crate) trait TrackStatusHandler: 'static + Send + Sync {
     fn request_id(&self) -> u64;
-    fn track_namespace(&self) -> &str;
-    fn track_namespace_tuple(&self) -> &[String];
-    fn track_name(&self) -> &str;
+    fn track_namespace(&self) -> &moqt::TrackNamespace;
+    fn track_name(&self) -> &moqt::TrackName;
     fn authorization_tokens(&self) -> &[AuthorizationToken];
     async fn ok(
         &self,
@@ -30,15 +29,11 @@ impl TrackStatusHandler for moqt::subscribe::TrackStatusHandler {
         self.request_id()
     }
 
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &moqt::TrackNamespace {
         self.track_namespace()
     }
 
-    fn track_namespace_tuple(&self) -> &[String] {
-        self.track_namespace_tuple()
-    }
-
-    fn track_name(&self) -> &str {
+    fn track_name(&self) -> &moqt::TrackName {
         self.track_name()
     }
 

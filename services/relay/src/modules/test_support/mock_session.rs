@@ -1,6 +1,6 @@
 use moqt::publish::PublishDoneCode;
 use moqt::{RequestErrorCode, TrackProperties};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use moqt::{
     TerminationErrorCode,
@@ -13,7 +13,10 @@ use tokio::sync::{mpsc, oneshot};
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     domain::{
-        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
+        publish_done_reason::PublishDoneReason,
+        session_id::SessionId,
+        session_peer::SessionPeer,
+        track_key::{TrackName, TrackNamespace},
     },
     session::{
         Session,
@@ -40,7 +43,7 @@ use crate::modules::{
         subscriber::Subscriber,
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
-    test_support::relay_harness::fixtures::subscription::make_subscription,
+    test_support::{ns, ns_path, relay_harness::fixtures::subscription::make_subscription},
 };
 
 pub(crate) const PUBLISH_REQUEST_ID: u64 = 8;
@@ -48,8 +51,8 @@ pub(crate) const PUBLISH_TRACK_ALIAS: u64 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SentPublish {
-    pub(crate) track_namespace: String,
-    pub(crate) track_name: String,
+    pub(crate) track_namespace: TrackNamespace,
+    pub(crate) track_name: TrackName,
     pub(crate) content_exists: ContentExists,
     pub(crate) track_properties: TrackProperties,
     pub(crate) forward: bool,
@@ -714,7 +717,7 @@ struct MockUpstreamPublisher {
 impl Publisher for MockUpstreamPublisher {
     async fn send_publish_namespace(
         &self,
-        namespaces: String,
+        namespaces: TrackNamespace,
     ) -> anyhow::Result<PublishNamespaceResponse> {
         if let Some(delay) = &self.publish_namespace_delay {
             delay.acquire().await?.forget();
@@ -723,7 +726,7 @@ impl Publisher for MockUpstreamPublisher {
             .namespace_announcements
             .lock()
             .unwrap()
-            .push(format!("publish {namespaces}"));
+            .push(format!("publish {}", ns_path(&namespaces)));
         if let Some(gate) = &self.publish_namespace_gate {
             gate.acquire().await?.forget();
         }
@@ -732,24 +735,24 @@ impl Publisher for MockUpstreamPublisher {
 
     async fn send_subscribed_namespace(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
     ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
         self.send_publish_namespace(namespace).await.map(Some)
     }
 
-    async fn send_publish_namespace_done(&self, namespace: String) -> anyhow::Result<()> {
+    async fn send_publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.recorded
             .namespace_announcements
             .lock()
             .unwrap()
-            .push(format!("done {namespace}"));
+            .push(format!("done {}", ns_path(&namespace)));
         Ok(())
     }
 
     async fn send_publish(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
@@ -849,15 +852,15 @@ struct MockUpstreamSubscriber {
 impl Subscriber for MockUpstreamSubscriber {
     async fn send_subscribe(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         _option: moqt::subscribe::SubscribeOption,
     ) -> Result<UpstreamSubscription, moqt::RequestFailure> {
         self.recorded
             .subscribed_track_names
             .lock()
             .unwrap()
-            .push(track_name.clone());
+            .push(track_name.to_str().unwrap_or_default().to_string());
         let content_exists = match &self.answer_subscribe {
             Some(SubscribeAnswer::SubscribeOk(answer_subscribe)) => answer_subscribe(),
             Some(SubscribeAnswer::SubscribeOkAfter(gate)) => {
@@ -921,7 +924,7 @@ impl Subscriber for MockUpstreamSubscriber {
         Ok(())
     }
 
-    async fn send_subscribe_namespace(&self, namespace: String) -> anyhow::Result<()> {
+    async fn send_subscribe_namespace(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         let gate = self
             .recorded
             .namespace_subscription_gate
@@ -935,7 +938,7 @@ impl Subscriber for MockUpstreamSubscriber {
             .namespace_subscriptions
             .lock()
             .unwrap()
-            .push(format!("subscribe {namespace}"));
+            .push(format!("subscribe {}", ns_path(&namespace)));
         if self
             .recorded
             .refuses_namespace_subscriptions
@@ -946,12 +949,15 @@ impl Subscriber for MockUpstreamSubscriber {
         Ok(())
     }
 
-    async fn send_unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<u64>> {
+    async fn send_unsubscribe_namespace(
+        &self,
+        namespace: TrackNamespace,
+    ) -> anyhow::Result<Vec<u64>> {
         self.recorded
             .namespace_subscriptions
             .lock()
             .unwrap()
-            .push(format!("unsubscribe {namespace}"));
+            .push(format!("unsubscribe {}", ns_path(&namespace)));
         Ok(std::mem::take(
             &mut *self.recorded.ended_by_namespace_unsubscribe.lock().unwrap(),
         ))
@@ -977,8 +983,8 @@ impl Subscriber for MockUpstreamSubscriber {
 
     async fn send_fetch(
         &mut self,
-        _track_namespace: String,
-        _track_name: String,
+        _track_namespace: TrackNamespace,
+        _track_name: TrackName,
         _start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
@@ -1145,16 +1151,14 @@ impl SubscribeHandler for MockSubscribeHandler {
         100
     }
 
-    fn track_namespace(&self) -> &str {
-        "ns"
+    fn track_namespace(&self) -> &TrackNamespace {
+        static TRACK_NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| ns("ns"));
+        &TRACK_NAMESPACE
     }
 
-    fn track_namespace_tuple(&self) -> &[String] {
-        &[]
-    }
-
-    fn track_name(&self) -> &str {
-        "track"
+    fn track_name(&self) -> &TrackName {
+        static TRACK_NAME: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("track"));
+        &TRACK_NAME
     }
 
     fn _subscriber_priority(&self) -> u8 {
@@ -1277,8 +1281,8 @@ impl MockFetchHandler {
 impl Default for MockFetchHandler {
     fn default() -> Self {
         Self::fetching(moqt::fetch::FetchParams::Standalone {
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: ns("ns"),
+            track_name: TrackName::from("track"),
             start_location: moqt::object::Location {
                 group_id: 0,
                 object_id: 0,
@@ -1444,9 +1448,8 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
 
 #[derive(Debug)]
 pub(crate) struct MockPublishHandler {
-    track_namespace: String,
-    track_namespace_tuple: Vec<String>,
-    track_name: String,
+    track_namespace: TrackNamespace,
+    track_name: TrackName,
     track_alias: u64,
     forward: bool,
 }
@@ -1454,9 +1457,8 @@ pub(crate) struct MockPublishHandler {
 impl MockPublishHandler {
     pub(crate) fn new(track_namespace: &str, track_name: &str, track_alias: u64) -> Self {
         Self {
-            track_namespace: track_namespace.to_string(),
-            track_namespace_tuple: track_namespace.split('/').map(str::to_string).collect(),
-            track_name: track_name.to_string(),
+            track_namespace: ns(track_namespace),
+            track_name: TrackName::from(track_name),
             track_alias,
             forward: true,
         }
@@ -1474,15 +1476,11 @@ impl PublishHandler for MockPublishHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &TrackNamespace {
         &self.track_namespace
     }
 
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
-    }
-
-    fn track_name(&self) -> &str {
+    fn track_name(&self) -> &TrackName {
         &self.track_name
     }
 
@@ -1545,16 +1543,14 @@ impl PublishHandler for MockPublishHandler {
 }
 
 pub(crate) struct MockPublishNamespaceHandler {
-    track_namespace: String,
-    track_namespace_tuple: Vec<String>,
+    track_namespace: TrackNamespace,
     request_id: u64,
 }
 
 impl MockPublishNamespaceHandler {
     pub(crate) fn new(track_namespace: &str) -> Self {
         Self {
-            track_namespace: track_namespace.to_string(),
-            track_namespace_tuple: track_namespace.split('/').map(str::to_string).collect(),
+            track_namespace: ns(track_namespace),
             request_id: 0,
         }
     }
@@ -1572,12 +1568,8 @@ impl PublishNamespaceHandler for MockPublishNamespaceHandler {
     fn request_id(&self) -> u64 {
         self.request_id
     }
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &TrackNamespace {
         &self.track_namespace
-    }
-
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
     }
 
     async fn ok(&self) -> Result<(), moqt::TransportSendError> {
@@ -1597,9 +1589,8 @@ impl PublishNamespaceHandler for MockPublishNamespaceHandler {
 /// `answers`, `None` for REQUEST_OK and the code for REQUEST_ERROR.
 #[derive(Clone)]
 pub(crate) struct MockSubscribeNamespaceUpdateHandler {
-    pub(crate) track_namespace_prefix: String,
-    pub(crate) new_track_namespace_prefix: String,
-    pub(crate) new_track_namespace_prefix_tuple: Vec<String>,
+    pub(crate) track_namespace_prefix: TrackNamespace,
+    pub(crate) new_track_namespace_prefix: TrackNamespace,
     pub(crate) interest: NamespaceInterest,
     pub(crate) answers: Arc<Mutex<Vec<Option<RequestErrorCode>>>>,
     /// What `ok` reports.
@@ -1613,13 +1604,8 @@ impl MockSubscribeNamespaceUpdateHandler {
         interest: NamespaceInterest,
     ) -> Self {
         Self {
-            track_namespace_prefix: track_namespace_prefix.to_string(),
-            new_track_namespace_prefix: new_track_namespace_prefix.to_string(),
-            new_track_namespace_prefix_tuple: new_track_namespace_prefix
-                .split('/')
-                .filter(|field| !field.is_empty())
-                .map(str::to_string)
-                .collect(),
+            track_namespace_prefix: ns(track_namespace_prefix),
+            new_track_namespace_prefix: ns(new_track_namespace_prefix),
             interest,
             answers: Arc::default(),
             ok_answer: PrefixUpdateAnswer::Accepted,
@@ -1633,16 +1619,12 @@ impl MockSubscribeNamespaceUpdateHandler {
 
 #[async_trait::async_trait]
 impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
-    fn track_namespace_prefix(&self) -> &str {
+    fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.track_namespace_prefix
     }
 
-    fn new_track_namespace_prefix(&self) -> &str {
+    fn new_track_namespace_prefix(&self) -> &TrackNamespace {
         &self.new_track_namespace_prefix
-    }
-
-    fn new_track_namespace_prefix_tuple(&self) -> &[String] {
-        &self.new_track_namespace_prefix_tuple
     }
 
     fn interest(&self) -> NamespaceInterest {
@@ -1666,8 +1648,7 @@ pub(crate) type SentMessages = Arc<Mutex<Vec<&'static str>>>;
 /// otherwise; its responses go to `sent`.
 #[derive(Clone)]
 pub(crate) struct MockSubscribeNamespaceHandler {
-    pub(crate) track_namespace_prefix: String,
-    pub(crate) track_namespace_prefix_tuple: Vec<String>,
+    pub(crate) track_namespace_prefix: TrackNamespace,
     pub(crate) interest: NamespaceInterest,
     pub(crate) forward: bool,
     pub(crate) sent: SentMessages,
@@ -1678,12 +1659,7 @@ impl MockSubscribeNamespaceHandler {
     /// The empty prefix stands for the empty tuple.
     pub(crate) fn new(track_namespace_prefix: &str) -> Self {
         Self {
-            track_namespace_prefix: track_namespace_prefix.to_string(),
-            track_namespace_prefix_tuple: track_namespace_prefix
-                .split('/')
-                .filter(|field| !field.is_empty())
-                .map(str::to_string)
-                .collect(),
+            track_namespace_prefix: ns(track_namespace_prefix),
             interest: NamespaceInterest::NamespacesAndTracks,
             forward: true,
             sent: SentMessages::default(),
@@ -1698,12 +1674,8 @@ impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
         None
     }
 
-    fn track_namespace_prefix(&self) -> &str {
+    fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.track_namespace_prefix
-    }
-
-    fn track_namespace_prefix_tuple(&self) -> &[String] {
-        &self.track_namespace_prefix_tuple
     }
 
     fn interest(&self) -> NamespaceInterest {

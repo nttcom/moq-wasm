@@ -1,14 +1,19 @@
 use anyhow::{Context, Result};
-use moqt::{Session, Subscriber, TrackReader, subscribe::SubscribeOption};
+use moqt::{
+    Session, Subscriber, TrackName, TrackNamespace, TrackReader, subscribe::SubscribeOption,
+};
 use msf::Catalog;
 
-use crate::selection::{Selection, TrackChoice, select_tracks};
+use crate::{
+    namespace_path::parse_namespace_path,
+    selection::{Selection, TrackChoice, select_tracks},
+};
 
 /// Yields the catalog's current group from the joining FETCH
 /// (draft-ietf-moq-msf-02 §5), then later objects from the subscription,
 /// whose first stream arrives with the next catalog object, up to 30 s later.
 pub struct CatalogReader {
-    namespace: String,
+    track_namespace: TrackNamespace,
     reader: TrackReader,
 }
 
@@ -21,10 +26,11 @@ impl CatalogReader {
         subscriber: &mut Subscriber,
         namespace: &str,
     ) -> Result<Self> {
+        let track_namespace = parse_namespace_path(namespace);
         let (_, reader) = subscriber
             .subscribe_current_group(
-                namespace.to_string(),
-                msf::CATALOG_TRACK_NAME.to_string(),
+                track_namespace.clone(),
+                TrackName::from(msf::CATALOG_TRACK_NAME),
                 SubscribeOption::default(),
             )
             .await
@@ -35,7 +41,7 @@ impl CatalogReader {
                 )
             })?;
         Ok(Self {
-            namespace: namespace.to_string(),
+            track_namespace,
             reader,
         })
     }
@@ -59,7 +65,7 @@ impl CatalogReader {
                 return Ok(Some(selection));
             }
             tracing::info!(
-                track_namespace = self.namespace,
+                track_namespace = %self.track_namespace,
                 "waiting for the catalog to list a selectable track"
             );
         }
@@ -69,7 +75,10 @@ impl CatalogReader {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{Arc, LazyLock},
+        time::Duration,
+    };
 
     use bytes::Bytes;
     use mediapack::loc::VideoCodec;
@@ -81,6 +90,10 @@ mod tests {
     use crate::test_support::{FakePublisher, connect};
 
     const NAMESPACE: &str = "anon/room/alice";
+    static TRACK_NAMESPACE: LazyLock<TrackNamespace> =
+        LazyLock::new(|| parse_namespace_path(NAMESPACE));
+    static CATALOG: LazyLock<TrackName> =
+        LazyLock::new(|| TrackName::from(msf::CATALOG_TRACK_NAME));
 
     fn catalog(generated_at_ms: u64) -> Bytes {
         Bytes::from(serde_json::to_vec(&Catalog::new(Vec::new(), generated_at_ms)).unwrap())
@@ -126,13 +139,13 @@ mod tests {
         let mut publisher = FakePublisher::spawn("catalog-reader-joined");
         let origin = publisher.origin.clone();
         origin
-            .ensure_track(NAMESPACE, msf::CATALOG_TRACK_NAME, 0, Retention::NewestOnly)
+            .ensure_track(&TRACK_NAMESPACE, &CATALOG, 0, Retention::NewestOnly)
             .await
             .unwrap();
         let write = |group, payload| {
             origin.write(
-                NAMESPACE,
-                msf::CATALOG_TRACK_NAME,
+                &TRACK_NAMESPACE,
+                &CATALOG,
                 OutgoingObject::plain(group, payload),
             )
         };
@@ -158,13 +171,13 @@ mod tests {
         let mut publisher = FakePublisher::spawn("catalog-reader-skips");
         let origin = publisher.origin.clone();
         origin
-            .ensure_track(NAMESPACE, msf::CATALOG_TRACK_NAME, 0, Retention::NewestOnly)
+            .ensure_track(&TRACK_NAMESPACE, &CATALOG, 0, Retention::NewestOnly)
             .await
             .unwrap();
         let write = |group, payload| {
             origin.write(
-                NAMESPACE,
-                msf::CATALOG_TRACK_NAME,
+                &TRACK_NAMESPACE,
+                &CATALOG,
                 OutgoingObject::plain(group, payload),
             )
         };
@@ -197,13 +210,13 @@ mod tests {
         let mut publisher = FakePublisher::spawn("catalog-reader-ends");
         let origin = publisher.origin.clone();
         origin
-            .ensure_track(NAMESPACE, msf::CATALOG_TRACK_NAME, 0, Retention::NewestOnly)
+            .ensure_track(&TRACK_NAMESPACE, &CATALOG, 0, Retention::NewestOnly)
             .await
             .unwrap();
         let write = |group, payload| {
             origin.write(
-                NAMESPACE,
-                msf::CATALOG_TRACK_NAME,
+                &TRACK_NAMESPACE,
+                &CATALOG,
                 OutgoingObject::plain(group, payload),
             )
         };
@@ -212,10 +225,7 @@ mod tests {
 
         // Act: a subscription stream lets PUBLISH_DONE end the track without the 10 s grace
         write(GroupBoundary::Within, catalog(2)).await.unwrap();
-        origin
-            .end_track(NAMESPACE, msf::CATALOG_TRACK_NAME)
-            .await
-            .unwrap();
+        origin.end_track(&TRACK_NAMESPACE, &CATALOG).await.unwrap();
         let selection = next_selection(&mut reader).await;
 
         // Assert

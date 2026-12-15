@@ -46,7 +46,8 @@ impl MediaBroadcast {
     /// the catalog, then PUBLISH_NAMESPACE_DONE follows unless
     /// `Session.unannounce` withdrew the namespace already, and the session
     /// stops answering for its tracks; later frames raise. Logs a failing
-    /// step instead of raising it. Does nothing the second time.
+    /// step instead of raising it. A later call awaits the first close and
+    /// logs its failure too.
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let closing = self.broadcast.close();
         self.scope.future_into_py(py, async move {
@@ -204,7 +205,7 @@ impl MediaSource {
                 .await
                 .ok_or_else(|| PyRuntimeError::new_err("the media source stopped publishing"))?;
             Ok(Demand {
-                track_name: demand.track_name,
+                track_name: String::from_utf8_lossy(demand.track_name.as_bytes()).into_owned(),
                 wanted: demand.wanted,
             })
         })

@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 pub(crate) mod answer_at_withdrawal;
 pub(crate) mod control_message_strategies;
 pub(crate) mod holding_close;
@@ -665,7 +666,7 @@ pub(crate) async fn subscribe_requested(
     let mut subscriber = client.subscriber();
     let request = tokio::spawn(async move {
         subscriber
-            .subscribe("ns".into(), "track".into(), option)
+            .subscribe(TrackNamespace::from(["ns"]), "track".into(), option)
             .await
     });
     let SessionEvent::Subscribe(handler) = next_event(server).await else {
@@ -709,8 +710,8 @@ pub(crate) async fn wait_for_draft14_response(session: &SessionContext, request_
 
 pub(crate) async fn raw_draft18_subscribe(
     session: &Session,
-    track_namespace: &str,
-    track_name: &str,
+    track_namespace: &TrackNamespace,
+    track_name: &TrackName,
 ) -> (StreamSender, MessageReceiver) {
     let connection = session.context().connection();
     let request_id = connection.control.take_request_id().await;
@@ -718,8 +719,8 @@ pub(crate) async fn raw_draft18_subscribe(
     let sender = StreamSender::new(send_stream);
     let subscribe = draft18::messages::encode_subscribe(&Subscribe {
         request_id,
-        track_namespace: vec![track_namespace.to_string()],
-        track_name: track_name.to_string(),
+        track_namespace: track_namespace.clone(),
+        track_name: track_name.clone(),
         subscriber_priority: 128,
         group_order: GroupOrder::Ascending,
         forward: true,
@@ -738,7 +739,7 @@ pub(crate) async fn raw_draft18_subscribe(
 pub(crate) async fn wait_for_control_delivery(sender: &Session, receiver: &Session) {
     let _pending = sender
         .publisher()
-        .begin_publish_namespace("delivery-marker".to_string())
+        .begin_publish_namespace(TrackNamespace::from(["delivery-marker"]))
         .await
         .unwrap();
     let SessionEvent::PublishNamespace(_) = next_event(receiver).await else {
@@ -917,10 +918,17 @@ pub(crate) async fn connected_sessions_following_go_away(
         .unwrap()
 }
 
-pub(crate) async fn subscribe_namespace_accepted(client: &Session, server: &Session, prefix: &str) {
+pub(crate) async fn subscribe_namespace_accepted(
+    client: &Session,
+    server: &Session,
+    prefix: &[&str],
+) {
     let subscriber = client.subscriber();
     let (subscribed, ()) = tokio::join!(
-        subscriber.subscribe_namespace(prefix.into(), NamespaceInterest::NamespacesAndTracks),
+        subscriber.subscribe_namespace(
+            TrackNamespace::from(prefix),
+            NamespaceInterest::NamespacesAndTracks
+        ),
         async {
             let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
                 panic!("expected SUBSCRIBE_NAMESPACE");
@@ -964,7 +972,11 @@ pub(crate) async fn published_track_between(client: Session, server: Session) ->
     let publisher = client.publisher();
     let (published, accepted) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         tokio::join!(
-            publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                PublishOption::default()
+            ),
             accept_publish(&server)
         )
     })
@@ -989,7 +1001,11 @@ pub(crate) async fn subscribed_track(name: &str, version: Version) -> Subscribed
     let mut subscriber = client.subscriber();
     let (subscribed, ()) = within(async {
         tokio::join!(
-            subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()),
+            subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default()
+            ),
             async {
                 let SessionEvent::Subscribe(handler) = next_event(&server).await else {
                     panic!("expected SUBSCRIBE from the client");
@@ -1222,7 +1238,7 @@ pub(crate) async fn fetch_answered_with(
     let (handle, sender) = within(async {
         tokio::join!(
             subscriber.fetch(
-                "ns".into(),
+                TrackNamespace::from(["ns"]),
                 "track".into(),
                 location(0, 0),
                 end,
@@ -1329,8 +1345,8 @@ pub(crate) async fn take_data_receiver(
 pub(crate) fn subscription(request_id: u64, track_alias: u64) -> Subscription {
     Subscription::SubscriberInitiated(crate::SubscriberInitiatedSubscription {
         request_id,
-        track_namespace: "ns".to_string(),
-        track_name: "track".to_string(),
+        track_namespace: TrackNamespace::from(["ns"]),
+        track_name: TrackName::from("track"),
         track_alias,
         expires: 0,
         group_order: crate::object::GroupOrder::Ascending,
@@ -1405,7 +1421,7 @@ async fn fetched_stream_between(client: Session, server: Session) -> FetchedStre
     let (handle, sender) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         tokio::join!(
             subscriber.fetch(
-                "ns".into(),
+                TrackNamespace::from(["ns"]),
                 "track".into(),
                 location(0, 0),
                 end,

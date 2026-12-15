@@ -22,7 +22,7 @@ use std::env;
 use std::time::Duration;
 
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session,
+    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace,
     object::{
         ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
         StreamDataSenderFactory, Subgroup, SubgroupStart, TrackData,
@@ -111,8 +111,8 @@ async fn alice(
     let publisher = session.publisher();
     let subscription = publisher
         .publish(
-            NAMESPACE.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(TRACK_NAME),
             PublishOption::default(),
         )
         .await?;
@@ -138,8 +138,8 @@ async fn carol(go_rx: oneshot::Receiver<()>) -> anyhow::Result<()> {
     let publisher = session.publisher();
     let subscription = match publisher
         .publish(
-            NAMESPACE.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(TRACK_NAME),
             PublishOption::default(),
         )
         .await
@@ -170,8 +170,8 @@ async fn bob(
     let mut subscriber = session.subscriber();
     let subscription = subscriber
         .subscribe(
-            NAMESPACE.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;

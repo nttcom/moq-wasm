@@ -3,9 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::modules::moqt::domains::join_namespace;
 use crate::{
-    RequestErrorCode, Session, SessionEvent,
+    RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
         client::{
             event_handler::{EventHandler, HandlerId},
@@ -33,7 +32,7 @@ pub enum WatchEvent {
 pub struct TrackWatch {
     session: Arc<Session>,
     routes: Arc<Routes>,
-    prefix: String,
+    prefix: TrackNamespace,
     handler: HandlerId,
     events: Mutex<mpsc::UnboundedReceiver<Watched>>,
     closed: watch::Sender<bool>,
@@ -42,17 +41,16 @@ pub struct TrackWatch {
 impl TrackWatch {
     // On wasm32 the PUBLISH handler is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(super) fn new(session: Arc<Session>, routes: Arc<Routes>, prefix: Vec<String>) -> Self {
+    pub(super) fn new(session: Arc<Session>, routes: Arc<Routes>, prefix: TrackNamespace) -> Self {
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
-        let joined = join_namespace(&prefix);
         let handler = routes.add_handler(Arc::new(WatchTaker {
-            prefix,
+            prefix: prefix.clone(),
             event_sender,
         }));
         Self {
             session,
             routes,
-            prefix: joined,
+            prefix,
             handler,
             events: Mutex::new(event_receiver),
             closed: watch::channel(false).0,
@@ -104,11 +102,11 @@ pub struct PublishRequest {
 }
 
 impl PublishRequest {
-    pub fn namespace(&self) -> &[String] {
-        &self.handler.track_namespace_tuple
+    pub fn namespace(&self) -> &TrackNamespace {
+        &self.handler.track_namespace
     }
 
-    pub fn track(&self) -> &str {
+    pub fn track(&self) -> &TrackName {
         &self.handler.track_name
     }
 
@@ -155,7 +153,7 @@ enum Watched {
 }
 
 struct WatchTaker {
-    prefix: Vec<String>,
+    prefix: TrackNamespace,
     event_sender: mpsc::UnboundedSender<Watched>,
 }
 
@@ -165,10 +163,10 @@ impl EventHandler for WatchTaker {
     async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
         let namespace = match &event {
             SessionEvent::PublishNamespace(handler) => {
-                Some((handler.track_namespace_tuple.clone(), true))
+                Some((handler.track_namespace.clone(), true))
             }
             SessionEvent::PublishNamespaceDone(handler) => {
-                Some((handler.track_namespace_tuple.clone(), false))
+                Some((handler.track_namespace.clone(), false))
             }
             _ => None,
         };
@@ -182,7 +180,7 @@ impl EventHandler for WatchTaker {
         }
         match event {
             SessionEvent::Publish(handler)
-                if handler.track_namespace_tuple.starts_with(&self.prefix)
+                if handler.track_namespace.starts_with(&self.prefix)
                     && !self.event_sender.is_closed() =>
             {
                 let _ = self.event_sender.send(Watched::Publish(Box::new(handler)));
@@ -240,7 +238,11 @@ mod tests {
     ) -> Result<(), PublishTrackError> {
         publisher
             .original_publisher()
-            .publish(publisher.moqt_session(), &namespace.join("/"), track)
+            .publish(
+                publisher.moqt_session(),
+                &TrackNamespace::from(namespace),
+                &TrackName::from(track),
+            )
             .await
     }
 
@@ -271,7 +273,7 @@ mod tests {
         // Act
         let (published, request) = tokio::join!(publish(&publisher, ALICE, TRACK), async {
             let request = next_track(&watch).await;
-            let names = (request.namespace().to_vec(), request.track().to_string());
+            let names = (request.namespace().clone(), request.track().clone());
             let options = GroupStartOptions {
                 priority: 0,
                 delivery_timeout: Some(Duration::from_millis(300)),
@@ -286,10 +288,7 @@ mod tests {
         assert!(published.is_ok());
         assert_eq!(
             (namespace, track),
-            (
-                vec!["room".to_string(), "alice".to_string()],
-                TRACK.to_string()
-            )
+            (TrackNamespace::from(ALICE), TrackName::from(TRACK))
         );
         assert_eq!(
             object.map(|object| object.payload),
@@ -310,7 +309,7 @@ mod tests {
         let withdrawn = next_namespace(&watch).await;
 
         // Assert
-        let alice = vec!["room".to_string(), "alice".to_string()];
+        let alice = TrackNamespace::from(ALICE);
         assert_eq!(
             (published, withdrawn),
             (
@@ -354,14 +353,14 @@ mod tests {
         let outside = within(publish(&publisher, &["room", "bob"], TRACK)).await;
         let (_, handed_over) = tokio::join!(publish(&publisher, ALICE, TRACK), async {
             let request = next_track(&watch).await;
-            let namespace = request.namespace().to_vec();
+            let namespace = request.namespace().clone();
             request.reject().await.unwrap();
             namespace
         });
 
         // Assert: the session itself rejected the PUBLISH outside the prefix
         assert_eq!(rejection(outside).code, RequestErrorCode::Uninterested);
-        assert_eq!(handed_over, ["room", "alice"]);
+        assert_eq!(handed_over, TrackNamespace::from(ALICE));
     }
 
     #[tokio::test]
@@ -391,7 +390,10 @@ mod tests {
         let SessionEvent::UnsubscribeNamespace(handler) = unsubscribed else {
             panic!("expected UNSUBSCRIBE_NAMESPACE, got {unsubscribed:?}");
         };
-        assert_eq!(handler.track_namespace_prefix, "room");
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["room"])
+        );
     }
 
     #[tokio::test]

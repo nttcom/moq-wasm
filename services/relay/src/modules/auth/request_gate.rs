@@ -6,31 +6,31 @@ use crate::modules::{
         authorize::{Denied, Operation, authorize},
         verified_token::VerifiedToken,
     },
+    domain::track_key::TrackNamespace,
     session::moqt_session_event::MoqtSessionEvent,
 };
 
-pub(crate) fn requested_access(event: &MoqtSessionEvent) -> Option<(Operation, Vec<String>)> {
+pub(crate) fn requested_access(event: &MoqtSessionEvent) -> Option<(Operation, TrackNamespace)> {
     match event {
         MoqtSessionEvent::PublishNamespace(handler) => {
-            Some((Operation::Publish, handler.track_namespace_tuple().to_vec()))
+            Some((Operation::Publish, handler.track_namespace().clone()))
         }
         MoqtSessionEvent::PublishNamespaceDone(handler) => {
-            Some((Operation::Publish, handler.track_namespace_tuple.to_vec()))
+            Some((Operation::Publish, handler.track_namespace.clone()))
         }
         MoqtSessionEvent::Publish(handler) => {
-            Some((Operation::Publish, handler.track_namespace_tuple().to_vec()))
+            Some((Operation::Publish, handler.track_namespace().clone()))
         }
-        MoqtSessionEvent::Subscribe(handler) => Some((
-            Operation::Subscribe,
-            handler.track_namespace_tuple().to_vec(),
-        )),
+        MoqtSessionEvent::Subscribe(handler) => {
+            Some((Operation::Subscribe, handler.track_namespace().clone()))
+        }
         MoqtSessionEvent::SubscribeNamespace(handler) => Some((
             Operation::Subscribe,
-            handler.track_namespace_prefix_tuple().to_vec(),
+            handler.track_namespace_prefix().clone(),
         )),
         MoqtSessionEvent::SubscribeNamespaceUpdate(handler) => Some((
             Operation::Subscribe,
-            handler.new_track_namespace_prefix_tuple().to_vec(),
+            handler.new_track_namespace_prefix().clone(),
         )),
         MoqtSessionEvent::Fetch(handler) => match handler.fetch_params() {
             FetchParams::Standalone {
@@ -39,14 +39,10 @@ pub(crate) fn requested_access(event: &MoqtSessionEvent) -> Option<(Operation, V
             FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
         },
         // With a token it refreshes the session's token and reads no track.
-        MoqtSessionEvent::TrackStatus(handler) => {
-            handler.authorization_tokens().is_empty().then(|| {
-                (
-                    Operation::Subscribe,
-                    handler.track_namespace_tuple().to_vec(),
-                )
-            })
-        }
+        MoqtSessionEvent::TrackStatus(handler) => handler
+            .authorization_tokens()
+            .is_empty()
+            .then(|| (Operation::Subscribe, handler.track_namespace().clone())),
         // These are only logged, or act on what is registered under their own session.
         MoqtSessionEvent::GoAway(_)
         | MoqtSessionEvent::PublishNamespaceCancel(_)
@@ -81,7 +77,7 @@ pub(crate) async fn reject_unauthorized(event: MoqtSessionEvent, denied: Denied)
         // PUBLISH_NAMESPACE_DONE has no error response (draft-14 §9.26).
         tracing::warn!(
             reason = denied.reason,
-            track_namespace = handler.track_namespace,
+            track_namespace = %handler.track_namespace,
             "PUBLISH_NAMESPACE_DONE denied; dropped"
         );
         return;
@@ -145,6 +141,9 @@ mod tests {
     use moqt::namespace::PublishNamespaceDoneHandler;
 
     use super::{authorize_request, reject_unauthorized};
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::domain::track_key::TrackNamespace;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
             test_support::{
@@ -163,10 +162,9 @@ mod tests {
         app_token(Some("site1"), Some("site1"))
     }
 
-    fn publish_namespace_done(track_namespace: &str) -> MoqtSessionEvent {
+    fn publish_namespace_done(track_namespace: &TrackNamespace) -> MoqtSessionEvent {
         MoqtSessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
-            track_namespace: track_namespace.to_string(),
-            track_namespace_tuple: track_namespace.split('/').map(str::to_string).collect(),
+            track_namespace: track_namespace.clone(),
             request_id: None,
         })
     }
@@ -177,7 +175,8 @@ mod tests {
         let token = site1_token();
 
         // Act
-        let result = authorize_request(Some(&token), &publish_namespace_done("APP/site1/cam1"));
+        let result =
+            authorize_request(Some(&token), &publish_namespace_done(&ns("APP/site1/cam1")));
 
         // Assert
         assert!(result.is_ok());
@@ -189,7 +188,7 @@ mod tests {
         let token = site1_token();
 
         // Act
-        let result = authorize_request(Some(&token), &publish_namespace_done("APP/site2"));
+        let result = authorize_request(Some(&token), &publish_namespace_done(&ns("APP/site2")));
 
         // Assert
         assert!(result.is_err());
@@ -198,7 +197,7 @@ mod tests {
     #[test]
     fn publish_namespace_done_without_a_token_is_denied() {
         // Act
-        let result = authorize_request(None, &publish_namespace_done("APP/site1"));
+        let result = authorize_request(None, &publish_namespace_done(&ns("APP/site1")));
 
         // Assert
         assert!(result.is_err());
@@ -207,7 +206,7 @@ mod tests {
     #[tokio::test]
     async fn denied_publish_namespace_done_is_dropped_without_a_response() {
         // Arrange
-        let event = publish_namespace_done("APP/site2");
+        let event = publish_namespace_done(&ns("APP/site2"));
         let denied = authorize_request(Some(&site1_token()), &event).unwrap_err();
 
         // Act / Assert: returns instead of reaching the unreachable arm
@@ -224,17 +223,15 @@ mod tests {
         // Act
         let published_namespace = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            publisher
-                .publisher()
-                .publish_namespace("nonexistent/x".to_string()),
+            publisher.publisher().publish_namespace(ns("nonexistent/x")),
         )
         .await
         .unwrap();
         let published = tokio::time::timeout(
             REQUEST_TIMEOUT,
             publisher.publisher().publish(
-                "OTHER/room".to_string(),
-                "video".to_string(),
+                ns("OTHER/room"),
+                TrackName::from("video"),
                 PublishOption::default(),
             ),
         )
@@ -243,8 +240,8 @@ mod tests {
         let subscribed = tokio::time::timeout(
             REQUEST_TIMEOUT,
             subscriber.subscriber().subscribe(
-                "OTHER/room".to_string(),
-                "video".to_string(),
+                ns("OTHER/room"),
+                TrackName::from("video"),
                 SubscribeOption::default(),
             ),
         )
@@ -265,9 +262,7 @@ mod tests {
         // Act
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            client
-                .publisher()
-                .publish_namespace("APP/site1/cam1".to_string()),
+            client.publisher().publish_namespace(ns("APP/site1/cam1")),
         )
         .await
         .unwrap();
@@ -284,9 +279,7 @@ mod tests {
         // Act
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            client
-                .publisher()
-                .publish_namespace("APP/site2".to_string()),
+            client.publisher().publish_namespace(ns("APP/site2")),
         )
         .await
         .unwrap();
@@ -306,10 +299,9 @@ mod tests {
         // Act
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            client.subscriber().subscribe_namespace(
-                "APP/site1".to_string(),
-                NamespaceInterest::NamespacesAndTracks,
-            ),
+            client
+                .subscriber()
+                .subscribe_namespace(ns("APP/site1"), NamespaceInterest::NamespacesAndTracks),
         )
         .await
         .unwrap();
@@ -326,10 +318,9 @@ mod tests {
         // Act
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            client.subscriber().subscribe_namespace(
-                "OTHER/site1".to_string(),
-                NamespaceInterest::NamespacesAndTracks,
-            ),
+            client
+                .subscriber()
+                .subscribe_namespace(ns("OTHER/site1"), NamespaceInterest::NamespacesAndTracks),
         )
         .await
         .unwrap();
@@ -350,8 +341,8 @@ mod tests {
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
             client.publisher().publish(
-                "APP/site1".to_string(),
-                "video".to_string(),
+                ns("APP/site1"),
+                TrackName::from("video"),
                 PublishOption::default(),
             ),
         )
@@ -371,8 +362,8 @@ mod tests {
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
             client.publisher().publish(
-                "APP".to_string(),
-                "video".to_string(),
+                ns("APP"),
+                TrackName::from("video"),
                 PublishOption::default(),
             ),
         )
@@ -396,8 +387,8 @@ mod tests {
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
             subscriber.subscribe(
-                "APP/site2/x".to_string(),
-                "video".to_string(),
+                ns("APP/site2/x"),
+                TrackName::from("video"),
                 SubscribeOption::default(),
             ),
         )
@@ -419,11 +410,9 @@ mod tests {
         // Act
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            client.subscriber().track_status(
-                "APP/site1/x".to_string(),
-                "video".to_string(),
-                vec![],
-            ),
+            client
+                .subscriber()
+                .track_status(ns("APP/site1/x"), TrackName::from("video"), vec![]),
         )
         .await
         .unwrap();
@@ -443,11 +432,9 @@ mod tests {
         // Act
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            client.subscriber().track_status(
-                "APP/site2/x".to_string(),
-                "video".to_string(),
-                vec![],
-            ),
+            client
+                .subscriber()
+                .track_status(ns("APP/site2/x"), TrackName::from("video"), vec![]),
         )
         .await
         .unwrap();
@@ -469,8 +456,8 @@ mod tests {
         let result = tokio::time::timeout(
             REQUEST_TIMEOUT,
             subscriber.fetch(
-                "APP/site2/x".to_string(),
-                "video".to_string(),
+                ns("APP/site2/x"),
+                TrackName::from("video"),
                 Location {
                     group_id: 0,
                     object_id: 0,

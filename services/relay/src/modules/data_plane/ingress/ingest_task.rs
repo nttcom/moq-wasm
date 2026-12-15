@@ -238,6 +238,7 @@ mod tests {
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         session::{Session, data_receiver::stream_receiver::StreamReceiver},
         test_support::{
@@ -289,7 +290,7 @@ mod tests {
         let (publisher_mailbox_sender, _publisher_mailbox_receiver) = mpsc::unbounded_channel();
         let ingest = IngestTask::run(
             IngestStart {
-                track_key: TrackKey::new("ns", "track"),
+                track_key: TrackKey::new(ns("ns"), "track"),
                 subscriber_session_id: 3,
                 publisher_session_id,
                 subscriber: session.as_subscriber(),

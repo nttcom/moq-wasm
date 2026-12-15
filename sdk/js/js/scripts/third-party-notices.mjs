@@ -6,7 +6,6 @@
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { build } from 'vite'
 
 const packageDir = resolve(import.meta.dirname, '..')
 const cargo = (args) =>
@@ -46,6 +45,7 @@ export function bundledCrates() {
 // npm packages whose modules end up in a chunk of the SDK's own Vite build,
 // built again in memory. Vite's `build.license` skips the worker bundles.
 export async function bundledPackages() {
+  const { build } = await import('vite')
   const dirs = new Set()
   const collect = {
     name: 'collect-bundled-packages',
@@ -128,17 +128,16 @@ const entry = (dependency) =>
 const byName = (a, b) =>
   a.name.localeCompare(b.name) || a.version.localeCompare(b.version, undefined, { numeric: true })
 
-if (process.argv[1] === import.meta.filename) {
-  const crates = bundledCrates().sort(byName)
-  const packages = (await bundledPackages()).sort(byName)
+export function renderNotices(crates, packages = []) {
   const bundles = packages.length > 0 ? ', and dist bundles the following npm packages' : ''
+  return `\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates${bundles}. A crate or package offered under several licenses is used under the MIT License.
+
+${[...[...crates].sort(byName), ...[...packages].sort(byName)].map(entry).join('\n\n')}`
+}
+
+if (process.argv[1] === import.meta.filename) {
   writeFileSync(
     join(packageDir, 'THIRD_PARTY_NOTICES.md'),
-    `# Third-party notices
-
-\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates${bundles}. A crate or package offered under several licenses is used under the MIT License.
-
-${[...crates, ...packages].map(entry).join('\n\n')}
-`
+    `# Third-party notices\n\n${renderNotices(bundledCrates(), await bundledPackages())}\n`
   )
 }

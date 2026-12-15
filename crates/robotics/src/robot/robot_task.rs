@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Result, bail};
 use broadcast::Broadcast;
 use moqt::{
+    TrackNamespace,
     client::{self, GroupStartOptions, PublishRequest, TrackWatch, WatchEvent},
     namespace::NamespaceEvent,
     publish::GroupBoundary,
@@ -170,10 +171,10 @@ impl RobotLoop {
         }
         if event.active {
             if self.candidates.insert(sender) {
-                tracing::debug!(track_namespace = %event.namespace.join("/"), "driver candidate joined");
+                tracing::debug!(track_namespace = %event.namespace, "driver candidate joined");
             }
         } else if self.candidates.remove(&sender) {
-            tracing::debug!(track_namespace = %event.namespace.join("/"), "driver candidate left");
+            tracing::debug!(track_namespace = %event.namespace, "driver candidate left");
             self.driver_tracks.remove(&sender);
             let outputs = self.arbiter.left(now_ms(), &sender);
             self.act(outputs).await;
@@ -184,11 +185,11 @@ impl RobotLoop {
     /// track's priority and with the action age as its DELIVERY TIMEOUT;
     /// rejects every other track.
     async fn track(&mut self, request: PublishRequest) {
-        let namespace = request.namespace().to_vec();
+        let namespace = request.namespace().clone();
         let sender = relative_to(&self.room, &namespace).filter(|sender| is_candidate(sender));
         let Some(sender) = sender.filter(|_| request.track() == TrackKind::Action.name()) else {
             if let Err(error) = request.reject().await {
-                tracing::debug!(%error, track_namespace = %namespace.join("/"), "PUBLISH not rejected");
+                tracing::debug!(%error, track_namespace = %namespace, "PUBLISH not rejected");
             }
             return;
         };
@@ -200,11 +201,11 @@ impl RobotLoop {
         let subscription = match request.accept_current_group(options).await {
             Ok(subscription) => subscription,
             Err(error) => {
-                tracing::warn!(%error, track_namespace = %namespace.join("/"), track_name = TrackKind::Action.name(), "driver track not accepted");
+                tracing::warn!(%error, track_namespace = %namespace, track_name = TrackKind::Action.name(), "driver track not accepted");
                 return;
             }
         };
-        tracing::debug!(track_namespace = %namespace.join("/"), track_name = TrackKind::Action.name(), "driver track read");
+        tracing::debug!(track_namespace = %namespace, track_name = TrackKind::Action.name(), "driver track read");
         let task = DriverTrackTask::run(DriverTrack {
             subscription,
             namespace,
@@ -220,7 +221,9 @@ impl RobotLoop {
             .action(now_ms(), &record.sender, &record.action);
         if outputs.is_empty() {
             tracing::debug!(
-                track_namespace = %format!("{}/{}", self.room.join("/"), record.sender),
+                track_namespace = %TrackNamespace::from_fields(
+                    self.room.iter().map(String::as_str).chain(record.sender.split('/'))
+                ),
                 "action dropped"
             );
         }
@@ -261,7 +264,7 @@ impl RobotLoop {
         .await?;
         self.next_episode_id += 1;
         self.episode = Some(id);
-        tracing::info!(track_namespace = %self.namespace_path(), episode_id = id, "episode started");
+        tracing::info!(track_namespace = %self.track_namespace(), episode_id = id, "episode started");
         let outputs = self.arbiter.start_episode(now_ms(), policy_enabled);
         self.act(outputs).await;
         Ok(id)
@@ -278,7 +281,7 @@ impl RobotLoop {
             Episode::End { id, success },
         )
         .await?;
-        tracing::info!(track_namespace = %self.namespace_path(), episode_id = id, "episode ended");
+        tracing::info!(track_namespace = %self.track_namespace(), episode_id = id, "episode ended");
         let outputs = self.arbiter.end_episode(now_ms());
         self.episode = None;
         self.act(outputs).await;
@@ -290,7 +293,7 @@ impl RobotLoop {
             match output {
                 Output::Apply(applied) => {
                     tracing::debug!(
-                        track_namespace = %self.namespace_path(),
+                        track_namespace = %self.track_namespace(),
                         driver = %applied.driver,
                         loop_latency_ms = applied.loop_latency_ms,
                         "action applied"
@@ -303,7 +306,7 @@ impl RobotLoop {
                 }
                 Output::Hold(reason) => {
                     tracing::info!(
-                        track_namespace = %self.namespace_path(),
+                        track_namespace = %self.track_namespace(),
                         driver = self.arbiter.driver(),
                         hold_reason = reason.name(),
                         episode_id = self.episode,
@@ -315,7 +318,7 @@ impl RobotLoop {
                     // A stale driver is logged by its hold.
                     if control.reason != ControlReason::Stale {
                         tracing::info!(
-                            track_namespace = %self.namespace_path(),
+                            track_namespace = %self.track_namespace(),
                             driver = control.driver.as_deref(),
                             control_reason = control.reason.name(),
                             episode_id = self.episode,
@@ -330,24 +333,25 @@ impl RobotLoop {
                     )
                     .await
                     {
-                        tracing::warn!(%error, track_namespace = %self.namespace_path(), "control record not sent");
+                        tracing::warn!(%error, track_namespace = %self.track_namespace(), "control record not sent");
                     }
                 }
             }
         }
     }
 
-    fn namespace_path(&self) -> String {
-        self.broadcast.namespace().join("/")
+    fn track_namespace(&self) -> TrackNamespace {
+        TrackNamespace::from(self.broadcast.namespace())
     }
 }
 
-/// `namespace` relative to `room`, `None` outside it or for the room itself.
-fn relative_to(room: &[String], namespace: &[String]) -> Option<String> {
-    namespace
-        .strip_prefix(room)
-        .filter(|relative| !relative.is_empty())
-        .map(|relative| relative.join("/"))
+/// `namespace` relative to `room`. `None` for a namespace outside `room`, `room` itself, or one with a
+/// field outside UTF-8, which no candidate has.
+fn relative_to(room: &[String], namespace: &TrackNamespace) -> Option<String> {
+    let fields = namespace.utf8_fields()?;
+    let in_room =
+        fields.len() > room.len() && fields.iter().zip(room).all(|(field, room)| field == room);
+    in_room.then(|| fields[room.len()..].join("/"))
 }
 
 /// A tenth of the hold timeout, between 1 ms and `MAX_TICK_PERIOD_MS`, so a
@@ -367,14 +371,20 @@ mod tests {
         let room = elements("anon/lab");
 
         // Act
-        let operator = relative_to(&room, &elements("anon/lab/operators/alice"));
-        let room_itself = relative_to(&room, &room);
-        let other_room = relative_to(&room, &elements("anon/kitchen/operators/alice"));
+        let namespace = |path| TrackNamespace::from(elements(path));
+        let operator = relative_to(&room, &namespace("anon/lab/operators/alice"));
+        let room_itself = relative_to(&room, &namespace("anon/lab"));
+        let other_room = relative_to(&room, &namespace("anon/kitchen/operators/alice"));
+        let not_utf8 = relative_to(
+            &room,
+            &TrackNamespace::from_fields([&b"anon"[..], b"lab", b"operators", b"\xff"]),
+        );
 
         // Assert
         assert_eq!(operator.as_deref(), Some("operators/alice"));
         assert_eq!(room_itself, None);
         assert_eq!(other_room, None);
+        assert_eq!(not_utf8, None);
     }
 
     #[test]

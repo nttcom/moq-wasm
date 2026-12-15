@@ -125,6 +125,7 @@ impl TrackCacheStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         domain::single_preference::SinglePreference,
         test_support::relay_harness::fixtures::cached_object::insert_closed_group,
@@ -135,7 +136,7 @@ mod tests {
     fn an_ended_session_leaves_no_single_preference_behind() {
         // Arrange
         let store = TrackCacheStore::new();
-        let cache = store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         cache.fix_single_preference(2, SinglePreference::Datagrams);
         cache.fix_single_preference(3, SinglePreference::Datagrams);
 
@@ -157,7 +158,7 @@ mod tests {
     async fn evict_removes_unreferenced_track() {
         // Arrange: a track held only by the store (the returned Arc is dropped immediately)
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         store.get_or_create(&key);
         // Act
         store.evict(Duration::from_secs(10));
@@ -171,7 +172,7 @@ mod tests {
         // only the store holds the track (strong_count == 1).
         let ttl = Duration::from_secs(30);
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         insert_closed_group(&store.get_or_create(&key), 0, &[0]);
 
         // Act / Assert: within the TTL the track must survive to serve FETCH.
@@ -189,8 +190,12 @@ mod tests {
     fn occupancy_sums_every_cached_track() {
         // Arrange
         let store = TrackCacheStore::new();
-        insert_closed_group(&store.get_or_create(&TrackKey::new("ns", "a")), 0, &[0, 1]);
-        insert_closed_group(&store.get_or_create(&TrackKey::new("ns", "b")), 0, &[0]);
+        insert_closed_group(
+            &store.get_or_create(&TrackKey::new(ns("ns"), "a")),
+            0,
+            &[0, 1],
+        );
+        insert_closed_group(&store.get_or_create(&TrackKey::new(ns("ns"), "b")), 0, &[0]);
 
         // Act
         let occupancy = store.occupancy();
@@ -214,7 +219,7 @@ mod tests {
         // publisher has left, so only the store holds it
         let ttl = Duration::from_secs(30);
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         store.get_or_create(&key).mark_malformed();
 
         // Act
@@ -236,7 +241,7 @@ mod tests {
     async fn evict_keeps_referenced_track() {
         // Arrange: a track someone else still holds (simulating an active ingress/egress)
         let store = TrackCacheStore::new();
-        let key = TrackKey::new("ns", "track");
+        let key = TrackKey::new(ns("ns"), "track");
         let _held = store.get_or_create(&key);
         // Act
         store.evict(Duration::from_secs(10));

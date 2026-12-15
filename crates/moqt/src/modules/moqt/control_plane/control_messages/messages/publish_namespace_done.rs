@@ -2,13 +2,15 @@ use crate::modules::moqt::control_plane::control_messages::util;
 use anyhow::Context;
 use bytes::BytesMut;
 
+use crate::modules::moqt::names::TrackNamespace;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishNamespaceDone {
-    pub track_namespace: Vec<String>,
+    pub track_namespace: TrackNamespace,
 }
 
 impl PublishNamespaceDone {
-    pub fn new(track_namespace: Vec<String>) -> Self {
+    pub fn new(track_namespace: TrackNamespace) -> Self {
         Self { track_namespace }
     }
 
@@ -30,10 +32,11 @@ impl PublishNamespaceDone {
 #[cfg(test)]
 mod tests {
     use super::PublishNamespaceDone;
+    use crate::modules::moqt::names::TrackNamespace;
 
     #[test]
     fn encode() {
-        let message = PublishNamespaceDone::new(vec!["room".to_string(), "member".to_string()]);
+        let message = PublishNamespaceDone::new(TrackNamespace::from(["room", "member"]));
         let buf = message.encode().unwrap();
 
         let expected = [2, 4, 114, 111, 111, 109, 6, 109, 101, 109, 98, 101, 114];
@@ -49,7 +52,7 @@ mod tests {
 
         assert_eq!(
             message,
-            PublishNamespaceDone::new(vec!["room".to_string(), "member".to_string()])
+            PublishNamespaceDone::new(TrackNamespace::from(["room", "member"]))
         );
     }
 }
