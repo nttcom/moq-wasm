@@ -61,15 +61,21 @@ impl Publish {
                     track_name = %upstream_subscription.track_name(),
                     "failed to register upstream subscription"
                 );
-                if handler
+                if let Err(error) = handler
                     .error(
                         RequestErrorCode::InternalError,
                         "Failed to start ingress for published track".to_string(),
                     )
                     .await
-                    .is_err()
                 {
-                    tracing::error!("failed to send PUBLISH_ERROR. close session.");
+                    tracing::debug!(
+                        ?error,
+                        session_id = %session_id,
+                        track_namespace = %upstream_subscription.track_namespace(),
+                        track_name = %upstream_subscription.track_name(),
+                        track_alias = %upstream_subscription.track_alias(),
+                        "failed to send PUBLISH_ERROR"
+                    );
                 }
                 return;
             }
@@ -92,8 +98,15 @@ impl Publish {
         self.notify_namespace_subscribers(ctx, &track_key, is_client_session, handler._forward())
             .await;
 
-        if handler.ok(&upstream_subscription, forward).await.is_err() {
-            tracing::error!("failed to send PUBLISH_OK. close session.");
+        if let Err(error) = handler.ok(&upstream_subscription, forward).await {
+            tracing::debug!(
+                ?error,
+                session_id = %session_id,
+                track_namespace = %upstream_subscription.track_namespace(),
+                track_name = %upstream_subscription.track_name(),
+                track_alias = %upstream_subscription.track_alias(),
+                "failed to send PUBLISH_OK"
+            );
             return;
         }
         tracing::info!(
@@ -147,15 +160,21 @@ impl Publish {
             cache_store.publisher_left(track_key);
         }
         namespace_routes.withdraw_track(track_key, table).await;
-        if handler
+        if let Err(error) = handler
             .error(
                 RequestErrorCode::InternalError,
                 "failed to register the track route".to_string(),
             )
             .await
-            .is_err()
         {
-            tracing::error!("failed to send PUBLISH_ERROR. close session.");
+            tracing::debug!(
+                ?error,
+                session_id = %session_id,
+                track_namespace = %handler.track_namespace(),
+                track_name = %handler.track_name(),
+                track_alias = %handler.track_alias(),
+                "failed to send PUBLISH_ERROR"
+            );
         }
         false
     }
