@@ -443,11 +443,18 @@ impl TrackCache {
                 ledger.eviction_queues.forget_segments();
             }
             for at in ledger.eviction_queues.take_expired(now) {
-                if ledger
-                    .objects
-                    .get(&at)
-                    .is_some_and(|object| object.is_expired(now))
-                {
+                let Some(object) = ledger.objects.get(&at) else {
+                    continue;
+                };
+                if !object.is_expired(now) {
+                    continue;
+                }
+                let past_max_cache_duration = object
+                    .expires_at
+                    .is_some_and(|expires_at| now >= expires_at);
+                if Some(at) == newest_of_live_track && !past_max_cache_duration {
+                    ledger.eviction_queues.return_expiry((now, at));
+                } else {
                     remove(ledger, at);
                 }
             }

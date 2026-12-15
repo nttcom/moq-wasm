@@ -264,6 +264,76 @@ async fn idle_live_track_for_the_retention_limit(track: &DiskBackedTrack) {
     tokio::time::advance(RETENTION_LIMIT).await;
 }
 
+/// A live track that sent a payload, then nothing for the retention limit.
+async fn idle_live_payload_track_for_the_retention_limit(track: &DiskBackedTrack) {
+    track.harness.cache().begin_live_ingest();
+    ingest_group(&track.harness, 0, b"an hour").await;
+    wait_until_stored(track.harness.cache(), location(0, 0)).await;
+    evict_past_memory_ttl(&track.harness).await;
+    tokio::time::pause();
+    tokio::time::advance(RETENTION_LIMIT).await;
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn a_live_tracks_newest_payload_object_stays_at_the_retention_limit() {
+    // Arrange
+    let track = disk_backed_track("retention-limit-newest-payload", u64::MAX, PERSIST);
+    idle_live_payload_track_for_the_retention_limit(&track).await;
+
+    // Act
+    track.harness.cache().evict(Duration::ZERO);
+
+    // Assert: the payload's disk copy expired, but its location stays for Content Exists
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(0, 0))
+    );
+}
+
+// current_thread: `tokio::time::pause` needs it.
+#[tokio::test]
+async fn the_kept_newest_payload_object_leaves_once_a_newer_object_arrives() {
+    // Arrange: group 0's payload was kept as the newest object past the retention limit
+    let track = disk_backed_track("newer-than-kept-payload", u64::MAX, PERSIST);
+    idle_live_payload_track_for_the_retention_limit(&track).await;
+    track.harness.cache().evict(Duration::ZERO);
+    tokio::time::resume();
+    ingest_group(&track.harness, 1, b"newer").await;
+    wait_until_stored(track.harness.cache(), location(1, 0)).await;
+
+    // Act
+    evict_past_memory_ttl(&track.harness).await;
+
+    // Assert
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(1, 0))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_tracks_newest_payload_object_stays_when_the_byte_cap_deletes_its_segment() {
+    // Arrange: the payload exceeds the cap, so its segment is deleted after the write
+    let track = disk_backed_track("byte-cap-newest-payload", 6, PERSIST);
+    track.harness.cache().begin_live_ingest();
+    ingest_group(&track.harness, 0, b"first!!").await;
+    wait_until_stored(track.harness.cache(), location(0, 0)).await;
+    track.dir.wait_until_no_segments().await;
+
+    // Act
+    track.harness.cache().evict(Duration::from_secs(60));
+
+    // Assert
+    assert_eq!(track.harness.cache().occupancy().objects, 1);
+    assert_eq!(
+        track.harness.cache().largest_location(),
+        Some(location(0, 0))
+    );
+}
+
 // current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_live_tracks_newest_end_of_group_outlives_its_group_payload_at_the_retention_limit() {
