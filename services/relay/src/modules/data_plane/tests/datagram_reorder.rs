@@ -311,6 +311,59 @@ async fn a_late_joiner_does_not_replay_old_datagrams() {
 }
 
 #[tokio::test]
+async fn a_start_at_or_before_the_largest_object_does_not_replay_old_datagrams() {
+    // Arrange: the group is still open when the subscriber joins with a start inside it
+    let harness = RelayHarness::new();
+    let upstream = harness.start_track_ingest();
+    for object_id in [0, 2, 1] {
+        send_datagram(&harness, &upstream, 1, object_id).await;
+    }
+    let mut egress = harness
+        .start_egress_with_filter(
+            FilterType::AbsoluteStart {
+                location: location(1, 0),
+            },
+            Some(location(1, 2)),
+        )
+        .await;
+
+    // Act
+    send_datagram(&harness, &upstream, 1, 3).await;
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 3)]).await;
+}
+
+#[tokio::test]
+async fn a_start_moved_back_delivers_datagrams_after_the_largest_object_of_an_open_group() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness
+        .start_egress_with_filter(
+            FilterType::AbsoluteStart {
+                location: location(1, 10),
+            },
+            None,
+        )
+        .await;
+    let upstream = harness.start_track_ingest();
+    send_datagram(&harness, &upstream, 1, 0).await;
+    send_datagram(&harness, &upstream, 1, 10).await;
+    expect_datagrams_exactly(&mut egress, &[(1, 10)]).await;
+
+    // Act
+    let mut moved_back = DeliveryControl::from_subscribe_update(true, location(1, 0), 0);
+    moved_back.largest_at_update = Some(location(1, 3));
+    egress.apply_subscribe_update(moved_back);
+    for object_id in [2, 5, 4] {
+        send_datagram(&harness, &upstream, 1, object_id).await;
+    }
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 4), (1, 5)]).await;
+}
+
+#[tokio::test]
 async fn status_datagrams_are_delivered_once_in_arrival_order() {
     // Arrange
     let harness = RelayHarness::new();

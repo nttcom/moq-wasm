@@ -24,7 +24,7 @@ use crate::modules::{
         },
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, starts_before},
         delivery_stats::DeliveryStats,
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
@@ -44,7 +44,7 @@ use super::{
     group_positions::{GroupPosition, GroupPositions},
     preemptible_streams::{PreemptibleStream, PreemptibleStreams},
     runner::Downstream,
-    scheduler::GroupSendTask,
+    scheduler::{GroupSendTask, resolve_start_location},
 };
 
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
@@ -140,6 +140,7 @@ struct SubgroupSource {
     cache: Arc<TrackCache>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     resumes: u64,
+    restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<GroupPosition>,
     _group_runs: GroupRunsToken,
@@ -354,21 +355,37 @@ impl SubgroupSource {
 struct ArrivingDatagrams {
     source: SubgroupSource,
     from_seq: u64,
+    start: Option<moqt::object::Location>,
     resume_after: Option<moqt::object::Location>,
 }
 
 impl ArrivingDatagrams {
-    fn new(source: SubgroupSource, from_seq: u64) -> Self {
+    fn new(source: SubgroupSource, object_id: ObjectCursor) -> Self {
+        let group_id = source.key.group_id();
         Self {
             source,
-            from_seq,
+            from_seq: 0,
+            start: object_id
+                .object_id()
+                .map(|object_id| moqt::object::Location {
+                    group_id,
+                    object_id,
+                }),
             resume_after: None,
         }
     }
 
-    fn admitted(&self, location: moqt::object::Location) -> bool {
-        let control = self.source.delivery_control_receiver.borrow();
-        control.start.is_none_or(|start| location >= start)
+    fn admitted(&mut self, location: moqt::object::Location) -> bool {
+        let control = *self.source.delivery_control_receiver.borrow();
+        if control.restarts != self.source.restarts {
+            self.source.restarts = control.restarts;
+            let restarted = resolve_start_location(control.start, &control.largest_at_update);
+            if starts_before(restarted, self.start) {
+                self.start = restarted;
+            }
+        }
+        self.start.is_some_and(|start| location >= start)
+            && control.start.is_some_and(|start| location >= start)
             && self.resume_after.is_none_or(|after| location > after)
     }
 
@@ -480,6 +497,7 @@ impl GroupSender {
             cache: self.cache.clone(),
             delivery_control_receiver: self.delivery_control_receiver.clone(),
             resumes: task.resumes,
+            restarts: task.restarts,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
             position,
             _group_runs: self.cache.hold_group_runs(task.key.group_id()),
@@ -582,7 +600,6 @@ impl GroupSender {
                                     delivery_stats: self.delivery_stats.clone(),
                                     unencodable: self.unencodable.clone(),
                                 },
-                                1,
                             ));
                         }
                         (SubgroupKey::Datagram { .. }, true) => {
@@ -591,10 +608,10 @@ impl GroupSender {
                                 .publisher
                                 .new_datagram(&self.downstream.subscription);
                             joinset.spawn(Self::send_arriving_datagrams(
-                                ArrivingDatagramSendTask {
+                                DatagramSendTask {
                                     track_alias,
                                     source: self.source(&task, None),
-                                    from_seq: 1,
+                                    object_id: task.object_id,
                                     sender,
                                     delivery_stats: self.delivery_stats.clone(),
                                     unencodable: self.unencodable.clone(),
@@ -1082,16 +1099,17 @@ impl GroupSender {
         }
     }
 
-    async fn send_datagrams_on_streams(task: StreamSendTask, from_seq: u64) {
+    async fn send_datagrams_on_streams(task: StreamSendTask) {
         let StreamSendTask {
             source,
+            object_id,
             factory,
             delivery_stats,
             unencodable,
             ..
         } = task;
         let group_id = source.key.group_id();
-        let mut datagrams = ArrivingDatagrams::new(source, from_seq);
+        let mut datagrams = ArrivingDatagrams::new(source, object_id);
         while let Some(object) = datagrams.next().await {
             let object_id = object.object.location.object_id;
             let Some(subgroup_id) = converted_datagram_subgroup(object_id) else {
@@ -1262,16 +1280,16 @@ impl GroupSender {
         }
     }
 
-    async fn send_arriving_datagrams(task: ArrivingDatagramSendTask) {
-        let ArrivingDatagramSendTask {
+    async fn send_arriving_datagrams(task: DatagramSendTask) {
+        let DatagramSendTask {
             track_alias,
             source,
-            from_seq,
+            object_id,
             mut sender,
             delivery_stats,
             unencodable,
         } = task;
-        let mut datagrams = ArrivingDatagrams::new(source, from_seq);
+        let mut datagrams = ArrivingDatagrams::new(source, object_id);
         while let Some(object) = datagrams.next().await {
             let group_id = object.object.location.group_id;
             if !Self::send_datagram_object(
@@ -1294,15 +1312,6 @@ struct DatagramSendTask {
     track_alias: u64,
     source: SubgroupSource,
     object_id: ObjectCursor,
-    sender: Box<dyn DatagramSender>,
-    delivery_stats: Arc<DeliveryStats>,
-    unencodable: Unencodable,
-}
-
-struct ArrivingDatagramSendTask {
-    track_alias: u64,
-    source: SubgroupSource,
-    from_seq: u64,
     sender: Box<dyn DatagramSender>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
@@ -1564,6 +1573,7 @@ mod tests {
             generation,
             object_id: ObjectCursor::At(0),
             resumes: 0,
+            restarts: 0,
         }
     }
 
