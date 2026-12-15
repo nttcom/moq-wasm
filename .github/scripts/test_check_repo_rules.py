@@ -39,6 +39,30 @@ class FixedWaits(unittest.TestCase):
         self.assertEqual(keys(TEST_FILE, line.format("slow decoder")), ["time.sleep(1)"])
 
 
+class LogFields(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(Path(__file__).parents[2])
+
+    def test_unknown_fields_and_values_in_the_message_are_reported(self):
+        for source, key in (
+            ('tracing::info!(request_id, %reason, "refused");', "field reason"),
+            ('warn!(namespace = %join(a, b), "refused");', "field namespace"),
+            ('tracing::error!("failed: {error}");', 'message "failed: {error}"'),
+            ('info_span!("relay.session", session.id = 1);', "field session.id"),
+            ('#[tracing::instrument(skip_all, fields(uid = 1))]', "field uid"),
+        ):
+            self.assertEqual(keys("crates/moqt/src/a.rs", source), [key])
+
+    def test_vocabulary_debug_logs_and_format_arguments_are_not_reported(self):
+        for source in (
+            'tracing::info!(target: "a", error = %format!("{error:#}"), request_id = 1, "refused"); // info!(x)',
+            'tracing::debug!(reason, "refused {}", 1);',
+            '#[tracing::instrument(level = "debug", fields(uid = 1))]',
+        ):
+            self.assertEqual(keys("crates/moqt/src/a.rs", source), [])
+
+
 class AgainstBase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

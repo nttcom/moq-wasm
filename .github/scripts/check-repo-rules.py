@@ -4,7 +4,8 @@
 Usage: check-repo-rules.py BASE
 
 Compares the files that differ from BASE, so violations BASE already has are not reported.
-Rules: fixed waits in Python tests.
+Rules: fixed waits in Python tests; names outside .agents/rules/log-fields.md and values inside the
+message in INFO and above logs and spans of crates/, services/, and sdk/.
 
 A line may break a rule on purpose when it, or the line above, carries a comment
 `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
@@ -62,7 +63,78 @@ def fixed_waits(source):
 
 WAIT_ADVICE = "await the event itself, or take the `virtual_clock` fixture (sdk/python/tests/conftest.py)"
 
-RULES = [(is_python_test, fixed_waits)]
+LOG_FIELDS = ".agents/rules/log-fields.md"
+LOG_CALL = re.compile(r"\b(?:(?:info|warn|error)(?:_span)?!|instrument)\s*\(")
+STRING = re.compile(r'r(?P<hashes>#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"', re.S)
+# Strings and character literals first, so a `//` inside one is not taken for a comment.
+COMMENT = re.compile(rf"({STRING.pattern}|'(?:\\.|[^'\\])')|//[^\n]*", re.S)
+
+
+def is_production_rust(path):
+    return path.endswith(".rs") and path.startswith(("crates/", "services/", "sdk/"))
+
+
+def arguments(source, start):
+    """Splits the argument list that opens just before `start` at its top-level commas."""
+    parts, depth, begin, at = [], 0, start, start
+    while at < len(source):
+        if string := STRING.match(source, at):
+            at = string.end()
+            continue
+        # A quote character is the only literal that would unbalance the scan.
+        if source.startswith("'\"'", at):
+            at += 3
+            continue
+        character = source[at]
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif character == "," and depth == 0:
+            parts.append(source[begin:at].strip())
+            begin = at + 1
+        at += 1
+    return [part for part in [*parts, source[begin:at].strip()] if part]
+
+
+def log_fields(source):
+    """Fields and messages of INFO and above events and spans that break AGENTS.md §7."""
+    vocabulary = set()
+    for row in read(LOG_FIELDS).splitlines():
+        if row.startswith("| `"):
+            vocabulary.update(re.findall(r"`([^`]+)`", row.split("|")[1]))
+    source = COMMENT.sub(lambda match: match[1] or " " * len(match[0]), source)
+
+    found = []
+    for call in LOG_CALL.finditer(source):
+        line = source.count("\n", 0, call.start()) + 1
+        parts = arguments(source, call.end())
+        is_span = not call[0].startswith(("info!", "warn!", "error!"))
+        if call[0].startswith("instrument"):
+            if any(re.fullmatch(r'level = "(debug|trace)"', part) for part in parts):
+                continue
+            fields = next((part for part in parts if part.startswith("fields(")), None)
+            parts = arguments(fields, len("fields(")) if fields else []
+        for part in parts:
+            if STRING.match(part):
+                # A span's name comes before its fields; an event's message after them.
+                if is_span:
+                    continue
+                if re.search(r"(?<!\{)\{(?!\{)", part):
+                    found.append(Violation(line, f"message {part}", f"{part} holds a value: log it as a field"))
+                break
+            if re.match(r"(target|parent|name):", part):
+                continue
+            field = re.match(r"[%?]?([\w.]+)", part)
+            if field and field[1] not in vocabulary:
+                advice = f"log field `{field[1]}` is not in {LOG_FIELDS}: use its name for this value, or add a row"
+                found.append(Violation(line, f"field {field[1]}", advice))
+    return found
+
+
+RULES = [(is_python_test, fixed_waits), (is_production_rust, log_fields)]
 
 
 def violations(path, source):
