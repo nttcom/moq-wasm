@@ -44,10 +44,6 @@ impl RenditionFanout {
             })
             .collect();
         let task = tokio::spawn(async move {
-            // Building the pipeline loads the GStreamer plugins. It runs off the
-            // input's task because a stall there delays the first sample's push,
-            // which takes the capture origin late and stamps the backlog read
-            // after it into the future.
             let built = task::spawn_blocking(move || {
                 Transcoder::new(&renditions).map(|transcoder| (transcoder, renditions))
             })

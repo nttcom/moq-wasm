@@ -9,8 +9,7 @@ use crate::listen::{ingest_publisher::IngestOptions, namespace::split_namespace}
 const DEFAULT_NAMESPACE: &str = "anon/srt/live";
 /// A keyframe arrives as a burst of several hundred kilobytes in a few
 /// milliseconds; srt-tokio's default 64 KiB socket buffer overflows whenever
-/// the reader is not scheduled at once, and the lost datagrams are rarely
-/// recovered before their delivery time.
+/// the reader is not scheduled at once.
 const UDP_RECEIVE_BUFFER: ByteCount = ByteCount(4 * 1024 * 1024);
 const ACCESS_CONTROL_PREFIX: &str = "#!::";
 
@@ -28,7 +27,6 @@ pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()
 }
 
 async fn handle_request(request: ConnectionRequest, options: IngestOptions) {
-    // The stream ID may carry a token, so only what it names is logged.
     let stream_id = request.stream_id().map(ToString::to_string);
     let stream = StreamRequest::parse(stream_id.as_deref());
     let remote = request.remote();
@@ -44,7 +42,6 @@ async fn publish(
     stream: StreamRequest,
 ) -> Result<()> {
     let remote = request.remote();
-    // Connected before the caller may send, so no media waits for the relay.
     let mut publisher = options
         .publisher(
             format!("srt {remote} {}", stream.namespace.join("/")),
@@ -91,7 +88,6 @@ async fn publish(
 #[derive(Debug, PartialEq)]
 struct StreamRequest {
     namespace: Vec<String>,
-    /// The `s` (session) key, presented to the relay in place of `--auth-token`.
     token: Option<String>,
 }
 

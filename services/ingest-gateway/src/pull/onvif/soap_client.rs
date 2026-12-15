@@ -11,8 +11,6 @@ pub(crate) fn build(target: &Target) -> Result<Client> {
         .context("http client build failed")
 }
 
-/// Returns the response body; an HTTP status of 400 or above is logged and returned
-/// as an error.
 pub(crate) async fn send(
     client: &Client,
     target: &Target,

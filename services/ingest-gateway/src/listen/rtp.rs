@@ -21,14 +21,9 @@ use crate::listen::{
 /// milliseconds. The kernel default buffer (208 KiB on Linux) overflows
 /// whenever the reader is not scheduled at once, and RTP has no retransmission.
 const UDP_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
-/// RTP carries no end-of-stream signal, so silence this long ends the broadcast.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHANNEL_CAPACITY: usize = 1_024;
 
-/// Receives the RTP session described by `sdp_path` and publishes it under
-/// `namespace`, one broadcast per run of datagrams from one sender: a gap of
-/// `IDLE_TIMEOUT` or a new SSRC starts the next. Fails when the SDP cannot
-/// be read, lists no stream `mediapack::rtp` carries, or a port cannot be bound.
 pub async fn run_rtp_listener(
     sdp_path: PathBuf,
     namespace: Vec<String>,
@@ -77,8 +72,6 @@ pub fn parse_namespace(text: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
-/// Returns the demuxer for the next stream when a restarted sender ended
-/// this one.
 async fn publish(
     mut demuxer: rtp::Demuxer,
     packet_receiver: &mut mpsc::Receiver<Bytes>,
@@ -89,9 +82,6 @@ async fn publish(
     let mut publisher = options
         .publisher(format!("rtp {label}"), None, namespace)
         .await?;
-    // The writer stamps capture times from its first push, so the datagrams
-    // that queued while the relay session opened would be stamped late; the
-    // stream starts with the next one.
     while packet_receiver.try_recv().is_ok() {}
     let mut packets = 0_u64;
     let mut discontinuities = 0_u64;
@@ -135,8 +125,6 @@ async fn publish(
     Ok(restarted_sender)
 }
 
-/// Binds the port on every interface and joins `destination` when it is a
-/// multicast group.
 async fn bind(port: u16, destination: Option<IpAddr>) -> Result<UdpSocket> {
     let (domain, unspecified) = match destination {
         Some(IpAddr::V6(_)) => (Domain::IPV6, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
