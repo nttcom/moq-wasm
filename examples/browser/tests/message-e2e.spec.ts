@@ -1,8 +1,35 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { expect, test, type Locator } from '@playwright/test'
+import { MESSAGE_INDEX_PATH } from '../playwright.helpers'
 import { arrangeMessageE2ESession, messageE2EConfig, type MessagePageModel } from './message-e2e-arrange'
 
 const TRACK_NAME = 'e2e_track'
 const PAYLOAD = 'e2e-hello'
+const REPO_ROOT = resolve(__dirname, '..', '..', '..')
+const REFRESH_APP_ID = process.env.MESSAGE_E2E_REFRESH_APP_ID!
+// Each token outlives the one before it, and the keeper asks for them in turn.
+const TOKEN_TTLS_SECONDS = [8, 16, 24, 40, 60, 90, 120, 180]
+
+function mintToken(ttlSeconds: number): string {
+  const apps = JSON.parse(readFileSync(resolve(REPO_ROOT, 'services/vts/apps.example.json'), 'utf8')) as {
+    appId: string
+    secret: string
+  }[]
+  const secret = apps.find((app) => app.appId === REFRESH_APP_ID)!.secret
+  return execFileSync(
+    resolve(REPO_ROOT, 'target/debug/auth-token'),
+    ['--app-id', REFRESH_APP_ID, '--publish', '', '--subscribe', '', '--ttl', `${ttlSeconds}s`],
+    { encoding: 'utf8', env: { ...process.env, AUTH_TOKEN_SECRET: secret } }
+  ).trim()
+}
+
+function expiryOf(token: string): number {
+  const payload = token.split('.')[1]
+  return (JSON.parse(Buffer.from(payload, 'base64url').toString()) as { exp: number }).exp
+}
 
 async function send(client: MessagePageModel, button: Locator, label: string): Promise<void> {
   await button.click()
@@ -79,6 +106,77 @@ test.describe('MoqSession requests through the relay', () => {
 
       // Assert
       await expect(client.logPanel).not.toContainText('connection closed')
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('a short-lived function token is refreshed across its expiry on the same connection', async ({ browser }) => {
+    // Arrange: the message page's temporary access renews its token through the temporary-apps
+    // service, which the route stands in for with short-lived tokens.
+    const context = await browser.newContext()
+    const tokens = TOKEN_TTLS_SECONDS.map((ttlSeconds) => {
+      const token = mintToken(ttlSeconds)
+      return { token, expiresAt: expiryOf(token) }
+    })
+    const servedExpiries: number[] = []
+    await context.route('http://127.0.0.1:8083/**', async (route) => {
+      const next = tokens.shift()
+      if (!next) {
+        await route.fulfill({ status: 500, json: { error: 'no token left' } })
+        return
+      }
+      servedExpiries.push(next.expiresAt)
+      await route.fulfill({ json: { token: next.token, appId: REFRESH_APP_ID, expiresAt: next.expiresAt } })
+    })
+    await context.addInitScript(() => {
+      localStorage.setItem('moqt.accessMode', 'temporary')
+      const NativeWebTransport = window.WebTransport
+      let connections = 0
+      Object.defineProperty(window, '__webTransportConnections', { get: () => connections })
+      ;(window as unknown as { WebTransport: typeof WebTransport }).WebTransport = class extends NativeWebTransport {
+        constructor(...args: ConstructorParameters<typeof WebTransport>) {
+          super(...args)
+          connections += 1
+        }
+      } as unknown as typeof WebTransport
+    })
+    const page = await context.newPage()
+    const closedLogs: string[] = []
+    page.on('console', (message) => {
+      if (message.text().includes('connection closed')) {
+        closedLogs.push(message.text())
+      }
+    })
+
+    try {
+      const params = new URLSearchParams({
+        moqtUrl: messageE2EConfig.moqtUrl,
+        temporaryAppsUrl: 'http://127.0.0.1:8083'
+      })
+      await page.goto(`${MESSAGE_INDEX_PATH}?${params.toString()}`, { waitUntil: 'domcontentloaded' })
+      const sendStatus = page.locator('#send-status')
+
+      // Act: connect, then wait past the expiry of the token the session connected with
+      await page.locator('#connectBtn').click()
+      await expect(sendStatus).toHaveText('接続しました')
+      const connectedExpiresAt = servedExpiries.at(-1)!
+      await page.waitForFunction((expiresAt) => Date.now() / 1000 > expiresAt + 1, connectedExpiresAt, {
+        timeout: 120_000,
+        polling: 1_000
+      })
+      await page.locator('#watch-prefix').fill(`${REFRESH_APP_ID}/e2e`)
+      await page.locator('#watchBtn').click()
+
+      // Assert: the relay session stayed on its one transport connection with a newer token
+      await expect(sendStatus).toHaveText('SUBSCRIBE_NAMESPACE を送信しました')
+      const connections = await page.evaluate(
+        () => (window as unknown as { __webTransportConnections: number }).__webTransportConnections
+      )
+      expect(connections).toBe(1)
+      expect(servedExpiries.length).toBeGreaterThanOrEqual(3)
+      expect(Math.max(...servedExpiries)).toBeGreaterThan(connectedExpiresAt)
+      expect(closedLogs).toEqual([])
     } finally {
       await context.close()
     }

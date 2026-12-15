@@ -182,7 +182,7 @@ const watch = await watchBroadcasts(session, room, {
 
 ## Authentication
 
-Pass a static JWT or an async provider to `MoqSession.connect` (called before every `CLIENT_SETUP`, including reconnects and `GOAWAY` moves):
+Pass a static JWT or an async provider to `MoqSession.connect`. The provider is called before every `CLIENT_SETUP` (including reconnects and `GOAWAY` moves) and during a session before its token expires, so it must return a token of the same app that expires later than the one the session has:
 
 ```js
 const session = await MoqSession.connect('https://relay.example.com:443', {
