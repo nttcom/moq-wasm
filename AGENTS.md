@@ -148,6 +148,63 @@ Use only field names from this table; add new names here before using them:
 | `control_reason` | Robot `control` record reason: `action`, `left`, `stale`, or `episode` |
 | `episode_id` | Robot's open episode ID |
 | `loop_latency_ms` | `now − basis` of an applied robot action (ms from observation to arrival on robot clock) |
+| `listen_address` | Bound address a listener listens on (`host:port`) |
+| `listen_port` / `inner_listen_port` | Bound listening port, and the relay's inner QUIC listening port |
+| `relay_id` | This relay's ID |
+| `peer_relay_id` / `peer_relay_host` / `peer_relay_port` | Another relay's ID, host, and port (a session peer, an upstream relay, or a dialed relay) |
+| `token_relay_id` | Relay ID named by `AUTH_RELAY_TOKEN` |
+| `app_count` | Number of apps in the loaded registry |
+| `rtmp_app` | RTMP application name |
+| `publish_mode` | RTMP publish mode (`Live`, `Record`, `Append`) |
+| `rtmp_message_type_id` / `payload_bytes` | RTMP message type ID and payload size in bytes of an unhandled message |
+| `recording_content` | Broadcast content a recording selects (`Camera`, `ScreenShare`) |
+| `file_paths` | Local file paths of a recording's segments |
+| `video_codec` | Video codec identifier of a catalog track or RTMP stream |
+| `width` / `height` | Video frame width and height in pixels of an ingested source |
+| `rendition` / `renditions` | Rendition name, or every rendition name, of an ingested video source |
+| `media_kind` | RTP media kind (`Video` or `Audio`) |
+| `packet_count` / `discontinuity_count` | Transport packets received on a stream, and discontinuities observed |
+| `rx_loss` / `rx_dropped` / `rx_retransmit` | SRT receiver packet counts: lost, dropped, and retransmitted |
+| `sender_restarted` | Whether an RTP sender restarted with a new SSRC |
+| `capture_origin_us` | Capture origin timestamp in microseconds of a recorded file |
+| `subscription_expires` | `Expires` value from an upstream `SUBSCRIBE_OK` (`0` when absent) |
+| `malformed_track` | Whether the upstream refusal was `MALFORMED_TRACK` |
+| `unsubscribe_reason` | Why an upstream `UNSUBSCRIBE` was sent |
+| `subscription_request_id` | Request ID of the subscription a `SUBSCRIBE_UPDATE` or joining `FETCH` targets |
+| `upstream_request_id` | Request ID a publisher assigned to the relay's upstream `SUBSCRIBE` or `FETCH` |
+| `upstream_relay_id` | Relay ID of the upstream publisher of a forwarded request |
+| `current_delivery_control` / `requested_delivery_control` | Subscription delivery control before an update, and the one the update requests |
+| `event_type` | `MoqtSessionEvent` kind of a `relay.session.event` span |
+| `session_event` | Session event the relay does not handle, formatted as `?event` |
+| `content_exists` | `Content Exists` parameter of a `PUBLISH` |
+| `group_order` | `Group Order` of a `PUBLISH` or `SUBSCRIBE` |
+| `filter_type` | `FilterType` of a `SUBSCRIBE` or `SUBSCRIBE_UPDATE` (`None` when unchanged) |
+| `subscriber_priority` | `Subscriber Priority` of a `SUBSCRIBE` or `SUBSCRIBE_UPDATE` |
+| `fetch_params` | `FetchParams` of a `FETCH` |
+| `new_session_uri` | New Session URI sent in `GOAWAY` |
+| `new_track_namespace_prefix` | New prefix requested by a `SUBSCRIBE_NAMESPACE` update |
+| `interest` | `NamespaceInterest` of a `SUBSCRIBE_NAMESPACE` or update |
+| `namespace_subscription` | `SUBSCRIBE_NAMESPACE` subscription state (interest, peer, forward) |
+| `released_upstream_subscriptions` | Upstream subscriptions released when a downstream subscription ended |
+| `stream_count` | `PUBLISH_DONE` Stream Count (streams opened, or 2^62-1 when unknown) |
+| `route_key` | Route registry key of a namespace or track route |
+| `table_name` | ClickHouse table name being created or rebuilt |
+| `elapsed_ms` | Milliseconds an operation took |
+| `otlp_metrics` / `otlp_logs` / `otlp_traces` | Whether OTLP metrics, logs, and traces export is configured |
+| `token_verification` | Whether VTS token verification is configured |
+| `client_sessions` / `relay_sessions` | Client and relay-peer session counts (at drain start) |
+| `remaining_client_sessions` | Client sessions still connected when the drain timeout expired |
+| `migration_target` | Migration target host in a drain (`""` when none) |
+| `drain_timeout_secs` | Shutdown drain timeout in seconds |
+| `track_count` | Number of tracks a departing upstream relay fed |
+| `disk_cache_dir` / `disk_cache_max_bytes` | Disk cache directory and byte limit |
+| `dropped_objects` | Objects left in memory because the disk cache write queue was full |
+| `lagged_messages` | Broadcast messages skipped by a lagging receiver |
+| `error_code` | MoQT request or termination error code |
+| `error_reason` | Reason phrase sent with a MoQT error or rejection |
+| `publish_done_status_code` | `PUBLISH_DONE` status code |
+| `last_location` | Last `Location` of a range a `FETCH` reports as unknown |
+| `http.request.method` / `url.path` / `http.response.status_code` | HTTP request method, path, and response status of a request span (OpenTelemetry semantic conventions) |
 
 ## 8. Git Conventions
 - **Commits**: English, Conventional Commits `type(scope): description`.

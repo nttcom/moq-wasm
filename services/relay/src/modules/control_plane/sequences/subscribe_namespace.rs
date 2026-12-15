@@ -58,7 +58,7 @@ impl SubscribeNameSpace {
         tracing::info!(
             session_id = %session_id,
             track_namespace_prefix = %track_namespace_prefix,
-            ?subscription,
+            namespace_subscription = ?subscription,
             "SUBSCRIBE_NAMESPACE received"
         );
         if !ctx
@@ -427,7 +427,7 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &Tra
                 .unsubscribe_at_relay(session_id, track_namespace);
             tracing::warn!(
                 %error,
-                relay_id = %relay.relay_id,
+                peer_relay_id = %relay.relay_id,
                 session_id = session_id,
                 %track_namespace,
                 "failed to subscribe the namespace at its publisher relay"

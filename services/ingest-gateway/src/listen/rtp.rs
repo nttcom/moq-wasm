@@ -44,11 +44,11 @@ pub async fn run_rtp_listener(
     let mut receive_tasks = JoinSet::new();
     for media in &description.media {
         if let Codec::Unsupported(encoding) = &media.codec {
-            tracing::warn!(%encoding, port = media.port, "RTP stream is not bridged");
+            tracing::warn!(%encoding, listen_port = media.port, "RTP stream is not bridged");
             continue;
         }
         let socket = bind(media.port, description.destination_of(media)).await?;
-        tracing::info!(port = media.port, kind = ?media.kind, "RTP listener started");
+        tracing::info!(listen_port = media.port, media_kind = ?media.kind, "RTP listener started");
         receive_tasks.spawn(receive_datagrams(socket, packet_sender.clone()));
     }
     drop(packet_sender);
@@ -113,7 +113,7 @@ async fn publish(
         if demuxer.discontinuities() > discontinuities {
             discontinuities = demuxer.discontinuities();
             tracing::warn!(
-                discontinuities,
+                discontinuity_count = discontinuities,
                 "RTP packets lost; frames are dropped until the next keyframe"
             );
         }
@@ -127,8 +127,8 @@ async fn publish(
     }
     tracing::info!(
         track_namespace = %label,
-        packets,
-        discontinuities,
+        packet_count = packets,
+        discontinuity_count = discontinuities,
         sender_restarted = restarted_sender.is_some(),
         "RTP stream ended"
     );

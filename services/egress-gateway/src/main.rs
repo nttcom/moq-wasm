@@ -100,7 +100,7 @@ async fn main() -> Result<()> {
         authorization_token: args.auth_token.map(Into::into),
         ..ClientConfig::default()
     })?;
-    tracing::info!(relay = %args.moqt_url, "connecting to relay");
+    tracing::info!(url = %args.moqt_url, "connecting to relay");
     let session = endpoint
         .connect(&args.moqt_url)
         .await

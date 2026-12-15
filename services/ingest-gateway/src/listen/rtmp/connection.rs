@@ -22,7 +22,7 @@ pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<(
     let listener = TcpListener::bind(&addr)
         .await
         .with_context(|| format!("bind RTMP listener on {addr}"))?;
-    tracing::info!(%addr, "RTMP listener started");
+    tracing::info!(listen_address = %addr, "RTMP listener started");
 
     loop {
         let (socket, peer) = match listener.accept().await {
@@ -106,7 +106,7 @@ async fn handle_results(
                 handle_event(session, &mut queue, event, label, state).await?;
             }
             ServerSessionResult::UnhandleableMessageReceived(payload) => {
-                tracing::warn!(remote_address = %label, type_id = payload.type_id, size = payload.data.len(), "unhandled RTMP message");
+                tracing::warn!(remote_address = %label, rtmp_message_type_id = payload.type_id, payload_bytes = payload.data.len(), "unhandled RTMP message");
             }
         }
     }

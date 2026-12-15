@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
         let registry = RegistryStore::new(registry)?;
         // Fail at startup rather than on the first launch request.
         let apps = registry.load().await?;
-        tracing::info!(apps = apps.len(), "registry loaded");
+        tracing::info!(app_count = apps.len(), "registry loaded");
         let signer = BotTokenSigner::new(
             registry,
             non_empty_env("BOT_DISPATCHER_TEMPORARY_APP_SECRET"),
@@ -90,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
     let _server = BotDispatcherServer::run(listener, bots, launch_auth);
-    tracing::info!(port, "bot-dispatcher listening");
+    tracing::info!(listen_port = port, "bot-dispatcher listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("bot-dispatcher shutting down");

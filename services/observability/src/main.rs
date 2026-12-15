@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
         },
     );
     tracing::info!(
-        http_port = config.http_port,
+        listen_port = config.http_port,
         otlp_metrics = config.otlp_metrics_endpoint.is_some(),
         otlp_logs = config.otlp_logs_endpoint.is_some(),
         otlp_traces = config.otlp_traces_endpoint.is_some(),

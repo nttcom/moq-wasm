@@ -173,7 +173,7 @@ impl EgressScheduler {
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(n, "egress scheduler receiver lagged");
+                        tracing::warn!(lagged_messages = n, "egress scheduler receiver lagged");
                         let control = *delivery_control_receiver.borrow();
                         if control.forward {
                             progress.raise(control.start);

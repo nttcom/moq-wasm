@@ -16,7 +16,7 @@ pub(crate) async fn serve(mut args: ServeArgs) -> Result<()> {
         .await
         .with_context(|| format!("cannot listen on {listen}"))?;
     let server = ApiServer::run(listener, recordings, allowed_origins);
-    tracing::info!(listen = %listen, "recording API listening");
+    tracing::info!(listen_address = %listen, "recording API listening");
     http_server::shutdown_signal().await?;
     tracing::info!("shutting down");
     drop(server);

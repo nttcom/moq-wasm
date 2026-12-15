@@ -10,7 +10,7 @@ pub struct Registry {
 impl Registry {
     pub async fn load(store: RegistryStore) -> anyhow::Result<Self> {
         let apps = store.load().await?;
-        tracing::info!(apps = apps.len(), "registry loaded");
+        tracing::info!(app_count = apps.len(), "registry loaded");
         Ok(Self {
             store,
             last_loaded: Mutex::new(Arc::new(apps)),

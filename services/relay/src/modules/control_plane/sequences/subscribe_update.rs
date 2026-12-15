@@ -68,8 +68,8 @@ impl SubscribeUpdate {
             tracing::warn!(
                 session_id,
                 subscription_request_id,
-                ?current,
-                ?requested,
+                current_delivery_control = ?current,
+                requested_delivery_control = ?requested,
                 "SUBSCRIBE_UPDATE widens the subscription"
             );
             return UpdateVerdict::CloseSession("the update widens the subscription");
@@ -91,7 +91,7 @@ impl SubscribeUpdate {
             tracing::info!(
                 session_id,
                 subscription_request_id,
-                ?requested,
+                requested_delivery_control = ?requested,
                 "downstream subscription updated"
             );
         }
