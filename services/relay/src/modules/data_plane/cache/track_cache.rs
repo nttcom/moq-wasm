@@ -56,7 +56,7 @@ use ledger::Ledger;
 #[cfg(test)]
 pub(crate) use ledger::MAX_SUBGROUPS_PER_GROUP;
 pub(crate) use open_subgroup::{
-    GroupRunsToken, NextObject, OpenSubgroupGuard, PartialObjectWriter, SubgroupRun,
+    GroupRunsToken, NextDatagram, NextObject, OpenSubgroupGuard, PartialObjectWriter, SubgroupRun,
 };
 pub(crate) use partial_object::{PartialEnd, PartialObject};
 
@@ -108,6 +108,7 @@ struct Eviction {
 impl Eviction {
     fn remove(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
         if let Some(object) = ledger.objects.remove(&at) {
+            ledger.forget_datagram_arrival(&object);
             ledger.record_evicted(object.subgroup_key(), at.object_id);
             ledger
                 .eviction_queues
@@ -323,6 +324,11 @@ impl TrackCache {
         let mut guard = self.write();
         let ledger = &mut *guard;
         let mut to_persist = None;
+        let mut notify = false;
+        let allocated_arrival = object
+            .is_datagram()
+            .then(|| ledger.allocate_datagram_arrival());
+        let mut recorded_arrival = None;
         let inserted = match ledger.objects.entry(at) {
             Entry::Occupied(existing) if existing.get().conflicts_with(&object) => {
                 drop(guard);
@@ -338,8 +344,11 @@ impl TrackCache {
                     // Group type, which FETCH cannot carry.
                     let mut upgraded = (**existing.get()).clone();
                     upgraded.object.forwarding = object.object.forwarding;
-                    if object.is_datagram() {
+                    if let Some(seq) = allocated_arrival {
+                        upgraded.datagram_arrival_seq = Some(seq);
                         upgraded.object.ends_group = object.object.ends_group;
+                        recorded_arrival = Some(seq);
+                        notify = true;
                     }
                     upgraded.forwarding_inferred = false;
                     *existing.get_mut() = Arc::new(upgraded);
@@ -347,6 +356,11 @@ impl TrackCache {
                 false
             }
             Entry::Vacant(slot) => {
+                let mut object = object;
+                if let Some(seq) = allocated_arrival {
+                    object.datagram_arrival_seq = Some(seq);
+                    recorded_arrival = Some(seq);
+                }
                 let object = Arc::new(object);
                 ledger.eviction_queues.track(&object);
                 if object.persisted {
@@ -358,6 +372,9 @@ impl TrackCache {
                 true
             }
         };
+        if let Some(seq) = recorded_arrival {
+            ledger.record_datagram_arrival(at, seq);
+        }
         if registers_knowledge {
             ledger.register_live_object(at);
         }
@@ -365,7 +382,7 @@ impl TrackCache {
         if let (Some(object), Some(disk)) = (to_persist, &self.disk) {
             disk.write(&object);
         }
-        if inserted {
+        if inserted || notify {
             self.notify.notify_waiters();
         }
         Ok(())
@@ -948,6 +965,57 @@ mod tests {
         // Assert: datagram-only contents never establish fetch coverage
         assert!(!cache.covers(location(0, 1), location(0, 4)));
         assert!(!cache.covers(location(0, 3), location(0, 4)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evicting_datagrams_releases_their_arrival_entries() {
+        // Arrange
+        let cache = TrackCache::new();
+        let _ = cache.insert_live(datagram_object(0, 0));
+        let _ = cache.insert_live(datagram_object(0, 1));
+        // Act: TTL removes both objects
+        tokio::time::advance(Duration::from_secs(11)).await;
+        cache.evict(Duration::from_secs(10));
+        // Assert
+        assert!(cache.read().datagram_arrivals.is_empty());
+        assert!(matches!(
+            cache
+                .next_datagram_or_wait(SubgroupKey::Datagram { group_id: 0 }, 0, 1)
+                .await,
+            Ok(crate::modules::data_plane::cache::track_cache::NextDatagram::Finished)
+        ));
+    }
+
+    #[test]
+    fn memory_cap_eviction_releases_the_datagram_arrival_entry() {
+        // Arrange
+        let cache = TrackCache::new();
+        let _ = cache.insert_live(datagram_object(0, 0));
+        let _ = cache.insert_live(datagram_object(0, 1));
+        // Act
+        let freed = cache.evict_oldest_payload_for_memory_cap();
+        // Assert
+        assert!(freed.is_some());
+        assert_eq!(cache.read().datagram_arrivals.len(), 1);
+    }
+
+    #[test]
+    fn a_late_datagram_after_eviction_starts_a_new_run() {
+        // Arrange
+        let cache = TrackCache::new();
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let open = cache.open_subgroup(key);
+        let _ = open.insert(datagram_object(0, 0));
+        open.finish();
+        cache.evict(Duration::ZERO);
+        let mut runs = cache.subscribe_subgroup_opened();
+        // Act
+        let reopened = cache.open_subgroup(key);
+        let _ = reopened.insert(datagram_object(0, 1));
+        // Assert
+        let run = runs.try_recv().expect("reopening announces a run");
+        assert!(run.generation > 0);
+        assert_eq!(run.first_object_id, ObjectCursor::At(0));
     }
 
     #[test]

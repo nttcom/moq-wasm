@@ -47,6 +47,8 @@ pub(crate) struct CachedObject {
     /// From a session that does not compare the status of duplicates
     /// (draft-18 §9.1).
     pub(crate) status_may_change: bool,
+    /// Position in the cache's arrival order; set for datagram objects.
+    pub(crate) datagram_arrival_seq: Option<u64>,
 }
 
 impl CachedObject {
@@ -59,6 +61,7 @@ impl CachedObject {
             stored: None,
             forwarding_inferred: false,
             status_may_change: false,
+            datagram_arrival_seq: None,
         }
     }
 

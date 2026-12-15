@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
+
+use moqt::{object::ObjectStatus, subscribe::FilterType};
+use proptest::prelude::*;
 
 use crate::modules::test_support::{
     relay_harness::{
@@ -8,14 +11,29 @@ use crate::modules::test_support::{
     within,
 };
 
+const QUIET_WINDOW: Duration = Duration::from_millis(200);
+
 async fn send_datagram(
     harness: &RelayHarness,
     upstream: &UpstreamTrack,
     group_id: u64,
     object_id: u64,
 ) {
-    upstream.datagram(datagram_object(group_id, object_id).object);
-    let expected = location(group_id, object_id);
+    send_object(
+        harness,
+        upstream,
+        datagram_object(group_id, object_id).object,
+    )
+    .await;
+}
+
+async fn send_object(
+    harness: &RelayHarness,
+    upstream: &UpstreamTrack,
+    object: moqt::object::Object,
+) {
+    let expected = object.location;
+    upstream.datagram(object);
     within(async {
         loop {
             if harness
@@ -32,6 +50,23 @@ async fn send_datagram(
     .await;
 }
 
+async fn expect_datagrams_exactly(egress: &mut EgressRunnerHandle, expected: &[(u64, u64)]) {
+    let mut missing = expected.to_vec();
+    while !missing.is_empty() {
+        match egress.expect_sent().await {
+            Sent::Datagram(object) => {
+                let sent = (object.location.group_id, object.location.object_id);
+                let Some(index) = missing.iter().position(|expected| *expected == sent) else {
+                    panic!("unexpected or duplicate datagram {sent:?}");
+                };
+                missing.swap_remove(index);
+            }
+            other => panic!("expected a datagram, got {other:?}"),
+        }
+    }
+    egress.assert_nothing_sent_within(QUIET_WINDOW).await;
+}
+
 /// The sends of different groups run apart, so their order is not kept.
 async fn expect_datagrams(egress: &mut EgressRunnerHandle, expected: &[(u64, u64)]) {
     let mut missing = expected.to_vec();
@@ -43,6 +78,304 @@ async fn expect_datagrams(egress: &mut EgressRunnerHandle, expected: &[(u64, u64
             }
             other => panic!("expected a datagram, got {other:?}"),
         }
+    }
+}
+
+#[tokio::test]
+async fn datagrams_reordered_within_a_group_are_all_delivered() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+
+    // Act
+    for (group_id, object_id) in [(1, 0), (1, 2), (1, 1)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+
+    // Assert
+    expect_datagrams(&mut egress, &[(1, 0), (1, 1), (1, 2)]).await;
+}
+
+#[tokio::test]
+async fn a_duplicate_datagram_is_sent_once() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+
+    // Act: the final distinct datagram flushes the duplicate through ingress
+    for (group_id, object_id) in [(1, 0), (1, 2), (1, 1), (1, 1), (1, 3)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 1), (1, 2), (1, 3)]).await;
+}
+
+#[tokio::test]
+async fn a_late_datagram_after_a_newer_group_is_delivered() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+
+    // Act
+    for (group_id, object_id) in [(0, 0), (1, 0), (0, 1), (1, 1), (1, 2), (2, 0)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+
+    // Assert
+    expect_datagrams_exactly(
+        &mut egress,
+        &[(0, 0), (0, 1), (1, 0), (1, 1), (1, 2), (2, 0)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_late_datagram_below_the_start_location_is_not_sent() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let filter = FilterType::AbsoluteStart {
+        location: location(1, 2),
+    };
+    let mut egress = harness.start_egress_with_filter(filter, None).await;
+    let upstream = harness.start_track_ingest();
+
+    // Act
+    for (group_id, object_id) in [(1, 3), (1, 1), (1, 2), (0, 1)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 2), (1, 3)]).await;
+}
+
+#[tokio::test]
+async fn a_datagram_past_the_end_group_is_not_sent() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let filter = FilterType::AbsoluteRange {
+        location: location(0, 0),
+        end_group: 1,
+    };
+    let mut egress = harness.start_egress_with_filter(filter, None).await;
+    let upstream = harness.start_track_ingest();
+
+    // Act
+    for (group_id, object_id) in [(0, 2), (1, 1), (0, 1), (2, 0)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+
+    // Assert: the groups before End Group arrive; group 2 ends the subscription
+    let mut missing = vec![(0, 1), (0, 2), (1, 1)];
+    while !missing.is_empty() {
+        match egress.expect_sent().await {
+            Sent::Datagram(object) => {
+                let sent = (object.location.group_id, object.location.object_id);
+                let Some(index) = missing.iter().position(|expected| *expected == sent) else {
+                    panic!("unexpected or duplicate datagram {sent:?}");
+                };
+                missing.swap_remove(index);
+            }
+            other => panic!("expected a datagram, got {other:?}"),
+        }
+    }
+    let publish_done = egress.expect_publish_done().await;
+    assert_eq!(
+        publish_done.status_code,
+        moqt::publish::PublishDoneCode::SubscriptionEnded
+    );
+    assert!(
+        egress
+            .sent_so_far()
+            .iter()
+            .all(|sent| !matches!(sent, Sent::Datagram(_)))
+    );
+}
+
+#[tokio::test]
+async fn a_late_joiner_does_not_replay_old_datagrams() {
+    // Arrange: groups 0 and 1 are cached before the subscriber joins
+    let harness = RelayHarness::new();
+    let upstream = harness.start_track_ingest();
+    for (group_id, object_id) in [(0, 0), (1, 1), (1, 0)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+    let mut egress = harness.start_egress(Some(location(1, 1))).await;
+
+    // Act
+    for (group_id, object_id) in [(1, 0), (0, 1), (1, 2), (2, 0)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+
+    // Assert: only objects after the subscribe-time Largest Object arrive
+    expect_datagrams_exactly(&mut egress, &[(1, 2), (2, 0)]).await;
+}
+
+#[tokio::test]
+async fn status_datagrams_are_delivered_once_in_arrival_order() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    let mut end_of_group = datagram_object(1, 1).object;
+    end_of_group.status = ObjectStatus::EndOfGroup;
+    end_of_group.payload = Default::default();
+    let mut end_of_track = datagram_object(1, 2).object;
+    end_of_track.status = ObjectStatus::EndOfTrack;
+    end_of_track.payload = Default::default();
+
+    // Act: status datagrams arrive around normal datagrams out of order
+    send_datagram(&harness, &upstream, 1, 0).await;
+    send_object(&harness, &upstream, end_of_track.clone()).await;
+    send_object(&harness, &upstream, end_of_group.clone()).await;
+
+    // Assert
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        match egress.expect_sent().await {
+            Sent::Datagram(object) => seen.push((object.location, object.status)),
+            other => panic!("expected a datagram, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            (location(1, 0), ObjectStatus::Normal),
+            (location(1, 2), ObjectStatus::EndOfTrack),
+            (location(1, 1), ObjectStatus::EndOfGroup),
+        ]
+    );
+    egress.assert_nothing_sent_within(QUIET_WINDOW).await;
+}
+
+#[tokio::test]
+async fn reordered_datagrams_keep_their_priorities() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    let mut high = datagram_object(1, 0).object;
+    high.publisher_priority = 7;
+    let mut low = datagram_object(1, 1).object;
+    low.publisher_priority = 200;
+
+    // Act
+    send_object(&harness, &upstream, high).await;
+    send_object(&harness, &upstream, low).await;
+    for _ in 0..2 {
+        match egress.expect_sent().await {
+            Sent::Datagram(object) => {
+                let expected = if object.location.object_id == 0 {
+                    7
+                } else {
+                    200
+                };
+                assert_eq!(object.location.group_id, 1);
+                assert_eq!(object.publisher_priority, expected);
+            }
+            other => panic!("expected a datagram, got {other:?}"),
+        }
+    }
+    egress.assert_nothing_sent_within(QUIET_WINDOW).await;
+}
+
+#[tokio::test]
+async fn reordered_datagrams_from_two_publishers_are_delivered_once() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let first = harness.start_track_ingest();
+    let second = harness.start_track_ingest();
+
+    // Act
+    send_datagram(&harness, &first, 1, 0).await;
+    send_datagram(&harness, &first, 1, 2).await;
+    send_datagram(&harness, &second, 1, 0).await;
+    send_datagram(&harness, &second, 1, 2).await;
+    send_datagram(&harness, &second, 1, 1).await;
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 1), (1, 2)]).await;
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn egress_sends_each_admitted_datagram_once_in_any_arrival_order(
+        arrivals in prop::collection::vec((0u8..3, 0u8..5), 1..=10),
+        (start_group, start_object) in (0u8..3, 0u8..5),
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async move {
+            // Arrange
+            let harness = RelayHarness::new();
+            let start = location(start_group as u64, start_object as u64);
+            let mut egress = harness
+                .start_egress_with_filter(
+                    FilterType::AbsoluteStart { location: start },
+                    None,
+                )
+                .await;
+            let upstream = harness.start_track_ingest();
+            let mut arrivals: Vec<(u64, u64)> = arrivals
+                .into_iter()
+                .map(|(group_id, object_id)| (group_id as u64, object_id as u64))
+                .collect();
+            // Barrier 2/9 is admitted by every generated filter and is sent last
+            // into the single ingest queue, after every duplicate.
+            arrivals.push((2, 9));
+            for &(group_id, object_id) in &arrivals {
+                send_datagram(&harness, &upstream, group_id, object_id).await;
+            }
+            let model: BTreeSet<(u64, u64)> = arrivals
+                .into_iter()
+                .filter(|&(group_id, object_id)| location(group_id, object_id) >= start)
+                .collect();
+            let mut missing: Vec<(u64, u64)> = model.into_iter().collect();
+
+            // Act
+            while !missing.is_empty() {
+                match tokio::time::timeout(Duration::from_secs(2), egress.expect_sent()).await {
+                    Ok(Sent::Datagram(object)) => {
+                        let sent = (object.location.group_id, object.location.object_id);
+                        let Some(index) = missing.iter().position(|expected| *expected == sent)
+                        else {
+                            prop_assert!(false, "unexpected or duplicate datagram {sent:?}");
+                            break;
+                        };
+                        missing.swap_remove(index);
+                    }
+                    Ok(other) => {
+                        prop_assert!(false, "expected a datagram, got {other:?}");
+                        break;
+                    }
+                    Err(_) => {
+                        prop_assert!(false, "timed out waiting for {missing:?}");
+                        break;
+                    }
+                }
+            }
+
+            // Assert: nothing beyond the admitted set was sent
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let extras: Vec<_> = egress
+                .sent_so_far()
+                .into_iter()
+                .filter(|sent| matches!(sent, Sent::Datagram(_)))
+                .collect();
+            prop_assert!(
+                extras.is_empty(),
+                "unexpected or duplicate datagrams after the model set: {extras:?}"
+            );
+            Ok(())
+        })?;
     }
 }
 
