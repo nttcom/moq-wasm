@@ -1429,7 +1429,7 @@ mod tests {
         assert!(
             init_data_list
                 .iter()
-                .all(|init_data| init_data.r#type == "inline")
+                .all(|init_data| init_data.r#type == msf::KnownInitDataType::Inline.into())
         );
         let mut ids: Vec<&str> = init_data_list
             .iter()

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::InitData;
+use crate::catalog::{InitData, KnownInitDataType};
 use crate::types::{KnownPackaging, KnownTrackRole, Packaging, TrackRole};
 
 /// An element of `depends` (draft-ietf-moq-msf-02 §5.2.15): a String names
@@ -198,7 +198,7 @@ impl Track {
         self.init_ref = Some(self.name.clone());
         InitData {
             id: self.name.clone(),
-            r#type: "inline".to_string(),
+            r#type: KnownInitDataType::Inline.into(),
             data,
         }
     }
@@ -372,7 +372,7 @@ mod tests {
             init_data,
             InitData {
                 id: "audio_cmaf".to_string(),
-                r#type: "inline".to_string(),
+                r#type: KnownInitDataType::Inline.into(),
                 data: "AAAA".to_string(),
             }
         );
