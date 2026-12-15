@@ -17,6 +17,10 @@ use self::{
 };
 use crate::RelayArgs;
 
+fn wall_clock() -> mediapack::Timestamp {
+    mediapack::Timestamp::from_micros(moqt::executor::system_time().as_micros() as u64)
+}
+
 #[derive(clap::Args, Debug)]
 #[command(group(
     ArgGroup::new("input")
