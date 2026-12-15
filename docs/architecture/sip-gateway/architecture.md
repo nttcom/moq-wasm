@@ -149,7 +149,7 @@ await call.hangUp()
 ### Media & Session Timers
 
 #### Media Pipeline
-- **Phone → MoQT**: 20 ms G.711 RTP → GStreamer (`mulawdec`/`alawdec`, `audioresample`, `opusenc`) → 48 kHz Opus LOC objects via `broadcast`. With `SIP_GATEWAY_NOISE_SUPPRESSION`, a buffer probe on `opusenc`'s sink pad runs `noise_suppressor::NoiseSuppressor` on the 48 kHz S16LE audio (10 ms more latency). Capture timestamps step 20 ms from first published frame (no RTCP SR).
+- **Phone → MoQT**: 20 ms G.711 RTP → GStreamer (`mulawdec`/`alawdec`, `audioresample`, `opusenc`) → 48 kHz Opus LOC objects via `broadcast`. Each G.711 RTP timestamp (8 kHz) maps to monotonic media time from 0 (wrap, reordering and gaps follow the timestamps; a stream restarted by SSRC or a jump beyond wall time advances by the wall time since the previous packet), set as the `appsrc` PTS and returned with each Opus sample; telephone-event packets are skipped. With `SIP_GATEWAY_NOISE_SUPPRESSION`, a buffer probe on `opusenc`'s sink pad runs `noise_suppressor::NoiseSuppressor` on the 48 kHz S16LE audio (10 ms more latency). Capture timestamps follow the phone's RTP clock (no RTCP SR).
 - **MoQT → Phone**: `BroadcastReader::run_with_subscriber` takes the call’s `client::Session::subscriber()` with `VideoChoice::Off` (prevents meeting peers from encoding video) → `opusdec` → 8 kHz G.711 → 20 ms playout buffer (starts at 40 ms, drops oldest down to 40 ms above 120 ms; emits comfort silence when empty so trunks do not drop idle RTP). Subscribed from `LargestObject` with short `DELIVERY TIMEOUT`.
 
 #### Teardown & RFC 4028 Session Timers (`sip_trunk/session_timer`)
@@ -168,7 +168,7 @@ await call.hangUp()
 | `call_auth.rs`, `calls.rs`, `webhook.rs` | VTS auth + app phone settings, active call limits, relay tokens, inbound `INVITE` + webhook |
 | `call.rs` (`state_track`, `phone_audio`, `peer_audio`, `peer_control`) | Single-call lifecycle, tracks, and bidirectional audio bridge |
 | `sip_trunk.rs` (`address_range`, `session_timer`) | `rsipstack` TLS endpoint, IP/CIDR allow-list, RFC 4028 timers |
-| `media/` (`rtp_leg`, `transcoder`, `playout`, `g711`, `dtmf`) | `rustrtc` SRTP/RTP leg, GStreamer transcoding, 40–120 ms playout buffer, G.711 helpers, RFC 4733 DTMF |
+| `media/` (`rtp_leg`, `rtp_clock`, `transcoder`, `playout`, `g711`, `dtmf`) | `rustrtc` SRTP/RTP leg, RTP timestamp clock, GStreamer transcoding, 40–120 ms playout buffer, G.711 helpers, RFC 4733 DTMF |
 
 #### Settings
 | Variable | Purpose |
