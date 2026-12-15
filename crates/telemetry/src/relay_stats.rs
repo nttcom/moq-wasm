@@ -1,8 +1,6 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-/// First namespace element of the former stats tracks; snapshots within the
-/// retention may still list it.
 pub const NAMESPACE_ROOT: &str = "observability";
 /// `EventName` of the OTLP log record that carries a snapshot.
 pub const EVENT_NAME: &str = "relay.stats.snapshot";
@@ -26,7 +24,6 @@ pub struct ProcessStats {
     pub cache_objects: u64,
     pub cache_payload_bytes: u64,
     /// Payload bytes in the relay's disk cache segments; 0 without one.
-    /// Defaulted so snapshots stored before the field existed still decode.
     #[serde(default)]
     pub disk_cache_bytes: u64,
     /// `RELAY_DISK_CACHE_BYTES`; 0 without a disk cache.
@@ -44,8 +41,6 @@ pub struct ProcessStats {
 pub enum SessionPeer {
     Client,
     Relay,
-    /// Ends of the former stats track; kept so snapshots within the retention
-    /// still decode.
     StatsPublisher,
     StatsSubscriber,
 }
