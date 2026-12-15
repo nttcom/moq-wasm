@@ -15,8 +15,6 @@ use crate::{
 pub(super) const VIDEO_TIMESCALE: u32 = 90_000;
 /// ISO/IEC 14496-1 Table 5: objectTypeIndication of MPEG-4 audio.
 const AAC_OBJECT_TYPE_INDICATION: u8 = 0x40;
-/// Opus in ISO BMFF (the Opus-in-ISOBMFF binding §4.3.2) always counts
-/// samples at 48 kHz, whatever rate the encoder was fed.
 const OPUS_TIMESCALE: u32 = 48_000;
 const MOVIE_TIMESCALE: u32 = 1_000;
 pub(super) const SYNC_SAMPLE_FLAGS: u32 = 0x0200_0000;
@@ -51,7 +49,6 @@ pub(super) fn init_segment(tracks: &[TrackInit]) -> Bytes {
     out.freeze()
 }
 
-/// Fails for an AV1 temporal unit whose OBUs do not parse.
 pub(super) fn video_fragment(
     sequence_number: u32,
     track_id: u32,
@@ -89,8 +86,6 @@ pub(super) fn video_fragment(
     ))
 }
 
-/// Fails for an MP3 frame without a valid header, an empty or truncated Opus
-/// packet, or A-law with no channels.
 pub(super) fn audio_fragment(
     sequence_number: u32,
     track_id: u32,
@@ -115,7 +110,6 @@ fn audio_timescale(config: &AudioConfig) -> u32 {
     }
 }
 
-/// The duration of one encoded frame in ticks of `audio_timescale`.
 fn audio_sample_duration(config: &AudioConfig, data: &[u8]) -> Result<u32> {
     match config {
         AudioConfig::Aac(_) => Ok(SAMPLES_PER_FRAME as u32),
@@ -639,7 +633,7 @@ mod tests {
 
     #[test]
     fn mp3_track_is_an_mp4a_entry_with_the_mpeg_audio_object_type() {
-        // Arrange: (sample rate, objectTypeIndication)
+        // Arrange
         let cases = [(44_100, 0x6B), (22_050, 0x69)];
 
         for (sample_rate, object_type_indication) in cases {
@@ -684,7 +678,7 @@ mod tests {
 
     #[test]
     fn opus_packet_duration_follows_the_toc_byte() {
-        // Arrange: (packet, expected 48 kHz ticks)
+        // Arrange
         let cases: [(&[u8], u32); 5] = [
             (&[0x00, 1, 2], 480),         // SILK 10 ms, one frame
             (&[0x68, 1, 2], 960),         // Hybrid 20 ms, one frame

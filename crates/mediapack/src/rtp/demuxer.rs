@@ -31,12 +31,8 @@ use crate::{
 pub struct Demuxer {
     description: SessionDescription,
     streams: BTreeMap<u8, Stream>,
-    /// Emitted with the first datagram, as the other demuxers announce the
-    /// streams when they first see them.
     announcement: Vec<MediaEvent>,
     discontinuities: u64,
-    /// SSRCs of the senders before the current one. `push` drops their late
-    /// packets so they cannot claim a stream of the current sender.
     retired: BTreeSet<u32>,
 }
 
@@ -57,25 +53,17 @@ enum StreamCodec {
     WholeFrames,
 }
 
-/// Bounds on the access unit being assembled, so a sender that never sets the
-/// marker bit nor changes the timestamp cannot grow it without limit.
 const MAX_ACCESS_UNIT_NALS: usize = 8192;
 const MAX_ACCESS_UNIT_LENGTH: usize = 16 * 1024 * 1024;
 
 struct VideoStream {
     depacketizer: h264::Depacketizer,
     parameter_sets: ParameterSetTracker,
-    /// NAL units of the access unit being assembled, which ends at the
-    /// marker bit or when a packet with another timestamp arrives.
     access_unit: Vec<Bytes>,
-    /// Total bytes of the NAL units in `access_unit`.
     access_unit_length: usize,
     access_unit_timestamp: Option<u32>,
     access_unit_pts: Timestamp,
-    /// A packet of this access unit was lost, so it is discarded when complete.
     corrupt: bool,
-    /// Frames predicted from a lost one are withheld until a keyframe starts
-    /// a decodable sequence again.
     awaiting_keyframe: bool,
 }
 
@@ -84,8 +72,6 @@ struct AudioStream {
     frame_duration: Timestamp,
 }
 
-/// Extends the 32-bit RTP timestamp past its wrap and measures it from the
-/// first packet of the stream.
 #[derive(Default)]
 struct StreamClock {
     origin: Option<u64>,
@@ -231,7 +217,6 @@ impl Demuxer {
 }
 
 impl Stream {
-    /// Returns 1 when the item reports lost packets, 0 otherwise.
     fn handle(&mut self, item: Ordered, events: &mut Vec<MediaEvent>) -> Result<u64> {
         match item {
             Ordered::Lost => {
@@ -488,7 +473,7 @@ mod tests {
 
     #[test]
     fn drops_the_frames_cut_by_a_loss_until_the_next_keyframe() {
-        // Arrange: the PPS packet of the first keyframe is lost
+        // Arrange
         let (mut packets, description) = mux(&source_events());
         let pps_index = packets
             .iter()
@@ -507,8 +492,6 @@ mod tests {
         assert_eq!(audio_samples(&events).len(), 2);
     }
 
-    /// Muxed source packets preceded by one video access unit made of `count`
-    /// packets carrying `payload`.
     fn after_an_unterminated_access_unit(
         payload: &[u8],
         count: usize,
@@ -545,7 +528,7 @@ mod tests {
         // Act
         let (events, discontinuities) = demux(&packets, &description);
 
-        // Assert: only the three source frames play
+        // Assert
         assert_eq!(discontinuities, 0);
         let video = video_samples(&events);
         assert_eq!(video.len(), 3);
@@ -562,7 +545,7 @@ mod tests {
         // Act
         let (events, discontinuities) = demux(&packets, &description);
 
-        // Assert: only the three source frames play
+        // Assert
         assert_eq!(discontinuities, 0);
         let video = video_samples(&events);
         assert_eq!(video.len(), 3);
@@ -571,7 +554,7 @@ mod tests {
 
     #[test]
     fn seeds_parameter_sets_from_the_session_description() {
-        // Arrange: a sender that announces SPS/PPS only in the SDP
+        // Arrange
         let (packets, description) = mux(&source_events());
         let bare_keyframe: Vec<&StreamPacket> = packets
             .iter()
@@ -585,7 +568,7 @@ mod tests {
             .flat_map(|packet| demuxer.push(&packet.data).unwrap())
             .collect();
 
-        // Assert: the keyframe carries the parameter sets in band and the config is announced once
+        // Assert
         assert_eq!(events[1], MediaEvent::VideoConfig(fixture_video_config()));
         assert_eq!(
             events
@@ -599,7 +582,7 @@ mod tests {
 
     #[test]
     fn leaves_a_restarted_sender_to_a_new_demuxer() {
-        // Arrange: a second muxer plays the restarted sender, with SSRC 7 and its own random sequence numbers
+        // Arrange
         let (first_run, description) = mux(&source_events());
         let mut restarted = Muxer::new(MuxerOptions {
             video_ssrc: Some(7),
@@ -619,7 +602,7 @@ mod tests {
             .find(|packet| packet.kind == MediaKind::Audio)
             .unwrap();
 
-        // Act: an audio packet of the old sender reaches the next demuxer first
+        // Act
         let detected = demuxer.is_new_source(&second_run[0].data);
         let mixed_in = demuxer.push(&second_run[0].data).unwrap();
         let mut next = demuxer.for_next_source();
@@ -631,7 +614,7 @@ mod tests {
             events.extend(next.push(&packet.data).unwrap());
         }
 
-        // Assert: the straggler neither claims the audio stream nor reads as a new source
+        // Assert
         assert!(!demuxer.is_new_source(&first_run[0].data));
         assert!(detected);
         assert!(mixed_in.is_empty());
@@ -693,7 +676,7 @@ mod tests {
             channels: 2,
         });
 
-        // Assert: the 20 ms between the frames survives on both clocks
+        // Assert
         for (events, config) in [
             (
                 &pcma,
@@ -761,9 +744,6 @@ mod tests {
             (0..length).map(move |index| ((seed as usize + index) % 255) as u8 + 1)
         }
 
-        /// NAL unit lengths, header byte included, weighted toward the 1200-byte
-        /// payload: whole units of 1197 to 1203 bytes, and FU-A units whose
-        /// 1198-byte fragments leave the last one within 3 bytes of full.
         fn nal_length() -> impl Strategy<Value = usize> {
             prop_oneof![
                 1..=16usize,
@@ -774,9 +754,6 @@ mod tests {
             ]
         }
 
-        /// AAC access unit lengths, weighted toward full 1196-byte fragments
-        /// after the 4-byte AU header section, and toward the 8191 bytes the
-        /// 13-bit AU-size holds.
         fn aac_length() -> impl Strategy<Value = usize> {
             prop_oneof![
                 1..=16usize,
@@ -787,8 +764,6 @@ mod tests {
             ]
         }
 
-        /// Each sample with the data the demuxer plays it as: a keyframe sent
-        /// without parameter sets gets those of the session description.
         fn video(start: u64) -> impl Strategy<Value = Vec<(VideoSample, Bytes)>> {
             let slice = (nal_length(), any::<u8>(), 0..NON_IDR_HEADERS.len());
             let frame = (
@@ -864,8 +839,6 @@ mod tests {
             audio_config: AudioSpecificConfig,
         }
 
-        /// Starts reach past the 2^32 ticks of the 90 kHz clock, so the muxer
-        /// truncates them to the 32-bit RTP timestamp.
         fn media() -> impl Strategy<Value = Media> {
             let sample_rate = prop_oneof![Just(48_000u32), Just(44_100), Just(16_000)];
             (0..100_000_000_000u64, sample_rate).prop_flat_map(|(start, sample_rate)| {
@@ -877,9 +850,6 @@ mod tests {
             })
         }
 
-        /// The first sequence number and timestamp of a stream. Half of them
-        /// lie just below the 16-bit and 32-bit wraps so the stream crosses
-        /// them; uniform starts almost never do.
         fn stream_start() -> impl Strategy<Value = (u16, u32)> {
             (
                 prop_oneof![u16::MAX - 64..=u16::MAX, any::<u16>()],
@@ -887,8 +857,6 @@ mod tests {
             )
         }
 
-        /// The muxer's packets with each stream moved to start at the given
-        /// sequence number and timestamp, as if the muxer had drawn them.
         fn muxed(
             media: &Media,
             starts: [(u16, u32); 2],
@@ -935,8 +903,6 @@ mod tests {
             (packets, description)
         }
 
-        /// `pts` as the demuxer reads it back: the whole ticks of `clock_rate`
-        /// the muxer rounded it to, counted from the stream's first sample.
         fn on_rtp_clock(pts: Timestamp, first: Timestamp, clock_rate: u32) -> Timestamp {
             Timestamp::from_ticks(pts.ticks(clock_rate) - first.ticks(clock_rate), clock_rate)
         }
@@ -971,9 +937,6 @@ mod tests {
                 .collect()
         }
 
-        /// Swaps the packets of each stream in disjoint adjacent pairs, one
-        /// flag per pair start. The first packet of a stream stays first: the
-        /// demuxer starts the stream there and drops earlier packets as late.
         fn swap_adjacent(packets: Vec<StreamPacket>, swaps: &[bool]) -> Vec<StreamPacket> {
             [MediaKind::Video, MediaKind::Audio]
                 .into_iter()
@@ -1010,7 +973,7 @@ mod tests {
                 // Act
                 let (events, discontinuities) = demux(&packets, &description);
 
-                // Assert: every packet also fits the payload bound
+                // Assert
                 prop_assert!(packets.iter().all(|packet| packet.data.len() <= HEADER_LENGTH + MAX_PAYLOAD));
                 prop_assert_eq!(discontinuities, 0);
                 prop_assert_eq!(video_samples(&events).into_iter().cloned().collect::<Vec<_>>(), expected_video(&media));

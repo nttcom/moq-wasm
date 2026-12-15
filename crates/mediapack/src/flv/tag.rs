@@ -78,8 +78,6 @@ pub fn parse_file_header(data: &[u8]) -> Result<Option<(StreamSet, usize)>> {
     )))
 }
 
-/// Length of the tag starting at `data`, or `None` while its header or body is
-/// still incomplete.
 pub(crate) fn complete_tag_length(data: &[u8]) -> Option<usize> {
     if data.len() < TAG_HEADER_LENGTH {
         return None;

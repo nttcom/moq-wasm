@@ -24,9 +24,6 @@ pub(crate) fn atoms(mut data: &[u8]) -> impl Iterator<Item = Atom<'_>> {
     })
 }
 
-/// Returns the size and kind of the atom starting at `data`, once its header is
-/// complete. A size of zero means "extends to the end of the file", which
-/// fragmented streams do not use.
 pub(crate) fn peek(data: &[u8]) -> Option<(usize, &[u8])> {
     if data.len() < HEADER_LENGTH {
         return None;

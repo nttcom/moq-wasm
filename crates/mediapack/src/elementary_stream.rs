@@ -6,7 +6,6 @@ use crate::{
     parameter_sets::{NalDecoderConfig, ParameterSetTracker},
 };
 
-/// A stream that shows no start code within this many bytes is not Annex-B.
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
 /// Reads a raw Annex-B elementary stream in chunks of any size and returns
@@ -14,8 +13,6 @@ const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 /// stream's codec. A keyframe without its parameter sets gets the last ones
 /// seen.
 pub struct ElementaryStreamDemuxer<C> {
-    /// Bytes from the last start code on; the NAL unit there may continue in
-    /// the next chunk.
     pending: BytesMut,
     access_unit: Vec<Bytes>,
     access_unit_has_slice: bool,
@@ -54,8 +51,6 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
         for nal in nal_units(&complete) {
             self.push_nal(complete.slice_ref(nal), &mut access_units)?;
         }
-        // The header of the next NAL unit already tells whether the access
-        // unit has ended, so it is reported without waiting for the rest.
         if let Some(next) = nal_units(&self.pending).next()
             && next.len() >= 2
             && self.access_unit_has_slice
@@ -87,8 +82,6 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
         Ok(())
     }
 
-    /// Parameter sets and SEI that no slice follows are not an access unit
-    /// and are dropped.
     fn finish_access_unit(&mut self, access_units: &mut Vec<Bytes>) -> Result<()> {
         let nals = std::mem::take(&mut self.access_unit);
         if !std::mem::take(&mut self.access_unit_has_slice) {
@@ -100,7 +93,6 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
     }
 }
 
-/// Where the last `00 00 01` starts, or the `00 00 00 01` around it.
 fn last_start_code(data: &[u8]) -> Option<usize> {
     let position = data.windows(3).rposition(|window| window == [0, 0, 1])?;
     Some(if position > 0 && data[position - 1] == 0 {
@@ -124,7 +116,6 @@ mod tests {
 
     type ElementaryStreamDemuxer = super::ElementaryStreamDemuxer<AvcDecoderConfigurationRecord>;
 
-    /// SPS, PPS and an IDR slice, then two P slices.
     fn stream() -> Bytes {
         with_start_codes([
             &FIXTURE_SPS[..],
@@ -193,7 +184,7 @@ mod tests {
 
     #[test]
     fn waits_for_a_whole_header_before_splitting() {
-        // Arrange: the chunk ends after the next NAL unit's first header byte
+        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
         let next_header = with_start_codes([&FIXTURE_PPS[..1]]);
 

@@ -43,7 +43,6 @@ pub(crate) const FIXTURE_HVCC: &[u8] = &[
 const HEVC_IDR_SLICE: u8 = 20;
 const HEVC_TRAILING_SLICE: u8 = 1;
 
-/// The first NAL unit of `FIXTURE_HEVC` with this nal_unit_type.
 pub(crate) fn hevc_fixture_nal(nal_unit_type: u8) -> Bytes {
     nal_units(FIXTURE_HEVC)
         .find(|nal| hevc::nal::nal_unit_type(nal) == Some(nal_unit_type))
@@ -212,8 +211,6 @@ pub(crate) fn ts_packet(
     packet
 }
 
-/// Packetises payloads into a transport stream whose continuity counters run
-/// on per PID, as a muxer's do.
 #[derive(Default)]
 pub(crate) struct TsStreamBuilder {
     bytes: Vec<u8>,
@@ -324,7 +321,6 @@ pub(crate) fn ivf_events(codec: loc::VideoCodec, fixture: &[u8]) -> Vec<MediaEve
     loc_events(codec, ivf_frames(fixture))
 }
 
-/// The keyframe and the inter frame of `FIXTURE_HEVC`.
 pub(crate) fn hevc_events() -> Vec<MediaEvent> {
     loc_events(
         loc::VideoCodec::H265,
@@ -332,7 +328,6 @@ pub(crate) fn hevc_events() -> Vec<MediaEvent> {
     )
 }
 
-/// What a LOC track of `payloads`, 33 ms apart, demuxes to.
 fn loc_events(codec: loc::VideoCodec, payloads: Vec<Bytes>) -> Vec<MediaEvent> {
     let mut demuxer = loc::Demuxer::video(codec);
     let mut events = Vec::new();
@@ -349,14 +344,10 @@ fn loc_events(codec: loc::VideoCodec, payloads: Vec<Bytes>) -> Vec<MediaEvent> {
     events
 }
 
-/// Where to cut a byte stream into chunks: each `Index` picks an offset in
-/// `0..=len`.
 pub(crate) fn cuts() -> impl proptest::strategy::Strategy<Value = Vec<proptest::sample::Index>> {
     proptest::collection::vec(proptest::prelude::any::<proptest::sample::Index>(), 0..16)
 }
 
-/// Feeds `bytes` to `push` in the chunks `cuts` makes, in order, and collects
-/// what every call returns, up to the first error.
 pub(crate) fn push_in_chunks<T>(
     bytes: &[u8],
     cuts: &[proptest::sample::Index],
@@ -375,8 +366,6 @@ pub(crate) fn push_in_chunks<T>(
     Ok(output)
 }
 
-/// A 32-bit length or count, biased toward the values at which a buffer ends
-/// or arithmetic overflows.
 pub(crate) fn boundary_u32() -> impl proptest::strategy::Strategy<Value = u32> {
     use proptest::prelude::*;
     prop_oneof![
@@ -392,7 +381,6 @@ pub(crate) fn boundary_u32() -> impl proptest::strategy::Strategy<Value = u32> {
     ]
 }
 
-/// Where each atom of `kind` starts in `file`, found by its type bytes.
 pub(crate) fn atom_offsets(file: &[u8], kind: &[u8; 4]) -> Vec<usize> {
     file.windows(4)
         .enumerate()
@@ -401,16 +389,12 @@ pub(crate) fn atom_offsets(file: &[u8], kind: &[u8; 4]) -> Vec<usize> {
         .collect()
 }
 
-/// The offsets of the 32-bit words of the atom starting at `offset`, its size
-/// first.
 pub(crate) fn atom_words(file: &[u8], offset: usize) -> impl Iterator<Item = usize> {
     let size = u32::from_be_bytes(file[offset..offset + 4].try_into().unwrap()) as usize;
     let end = (offset + size).min(file.len());
     (offset..end.saturating_sub(3)).step_by(4)
 }
 
-/// `file` with each value written big-endian over the 32-bit word at the
-/// offset its index picks from `words`.
 pub(crate) fn overwrite_words(
     file: &[u8],
     words: &[usize],

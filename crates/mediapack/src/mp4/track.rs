@@ -89,8 +89,6 @@ pub(super) fn read_track(trak: &Atom) -> Result<Option<(u32, Track)>> {
     )))
 }
 
-/// Keyframes carry the parameter sets of `config` in-band, as the LOC payload
-/// format and the other demuxers of this crate deliver them.
 pub(super) fn annexb_access_unit(
     config: &impl NalDecoderConfig,
     sample: &[u8],

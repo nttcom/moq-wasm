@@ -16,7 +16,6 @@ const MICROS_PER_SECOND: u64 = 1_000_000;
 /// align streams that share `cname`.
 pub(crate) struct SenderReport<'a> {
     pub(crate) ssrc: u32,
-    /// Microseconds since the Unix epoch.
     pub(crate) wallclock: Timestamp,
     pub(crate) rtp_timestamp: u32,
     pub(crate) packet_count: u32,
