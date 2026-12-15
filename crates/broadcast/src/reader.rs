@@ -43,15 +43,14 @@ impl BroadcastReader {
     /// Reads the same catalog and tracks as [`Self::run`] using only the
     /// subscriber. Keep its session alive until the reader finishes.
     pub async fn run_with_subscriber(
-        mut subscriber: Subscriber,
+        subscriber: Subscriber,
         namespace: &str,
         choice: TrackChoice<'_>,
     ) -> Result<Self> {
-        let tracks = CatalogReader::open_with_subscriber(&mut subscriber, namespace)
-            .await?
-            .next_selection(choice)
-            .await?
-            .context("catalog track ended before it listed a track to read")?;
+        let mut catalog = CatalogReader::open_with_subscriber(subscriber, namespace).await?;
+        let tracks = catalog.next_selection(choice).await;
+        let mut subscriber = catalog.into_subscriber().await;
+        let tracks = tracks?.context("catalog track ended before it listed a track to read")?;
         tracing::info!(
             namespace,
             video = tracks
