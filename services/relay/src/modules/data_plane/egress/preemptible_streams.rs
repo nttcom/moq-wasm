@@ -8,8 +8,6 @@ use std::{
 
 use tokio::sync::oneshot;
 
-/// A stream's transport priority (higher is sent first), then its
-/// registration order.
 type StreamRank = (i32, u64);
 
 /// The open subgroup streams a session's subscriptions with a DELIVERY
@@ -24,8 +22,6 @@ pub(crate) struct PreemptibleStreams {
 }
 
 impl PreemptibleStreams {
-    /// Lists a stream opened at `transport_priority` until the returned
-    /// handle is dropped.
     pub(super) fn register(self: &Arc<Self>, transport_priority: i32) -> PreemptibleStream {
         let rank = (
             transport_priority,
@@ -40,8 +36,6 @@ impl PreemptibleStreams {
         }
     }
 
-    /// Asks the lowest-priority listed stream below `transport_priority` to
-    /// reset, and unlists it. False when there is none.
     pub(super) fn preempt_below(&self, transport_priority: i32) -> bool {
         let mut streams = self.lock();
         let Some(lowest) = streams.first_entry() else {
@@ -50,7 +44,6 @@ impl PreemptibleStreams {
         if lowest.key().0 >= transport_priority {
             return false;
         }
-        // A dropped handle unlists itself, so the receiver is alive.
         let _ = lowest.remove().send(());
         true
     }
@@ -69,10 +62,8 @@ pub(super) struct PreemptibleStream {
 }
 
 impl PreemptibleStream {
-    /// Resolves once a higher-priority open asked this stream to reset.
     pub(super) async fn preempted(&mut self) {
         if (&mut self.preempt_receiver).await.is_err() {
-            // The sender lives in the list until it fires or this handle drops.
             std::future::pending().await
         }
     }
@@ -136,7 +127,6 @@ mod tests {
     }
 
     fn priority() -> impl Strategy<Value = i32> {
-        // Few priorities, so ties are common; the extremes are real priorities.
         prop_oneof![Just(i32::MIN), Just(i32::MAX), -3..=3i32]
     }
 
@@ -149,9 +139,6 @@ mod tests {
     }
 
     proptest! {
-        /// Model: a set of (priority, registration) of listed streams;
-        /// `preempt_below(p)` preempts its first element when that is below
-        /// `p`, and nothing else.
         #[test]
         fn preempts_exactly_the_lowest_listed_stream_below(steps in prop::collection::vec(step(), 0..60)) {
             let streams = Arc::new(PreemptibleStreams::default());

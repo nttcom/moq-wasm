@@ -25,9 +25,8 @@ use super::{
 };
 
 const COMMAND_CAPACITY: usize = 4096;
-/// A track starts a new segment file this often, so expiry and the byte cap
-/// free space in steps of about this much media.
 const SEGMENT_SPAN: Duration = Duration::from_secs(60);
+const WRITE_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 const EXPIRY_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(crate) struct DiskCacheTask {
@@ -36,7 +35,6 @@ pub(crate) struct DiskCacheTask {
 }
 
 impl DiskCacheTask {
-    /// `config.dir` must have gone through `prepare_directory`.
     pub(crate) fn run(config: DiskCacheConfig) -> Self {
         let (command_sender, mut command_receiver) = mpsc::channel(COMMAND_CAPACITY);
         let handle = DiskCache {
@@ -67,7 +65,7 @@ impl DiskCacheTask {
                         let drops = dropped_writes.load(Ordering::Relaxed);
                         if drops != reported_drops {
                             tracing::warn!(
-                                dropped = drops - reported_drops,
+                                dropped_objects = drops - reported_drops,
                                 "disk cache fell behind; objects stayed in memory only"
                             );
                             reported_drops = drops;
@@ -95,8 +93,6 @@ impl Drop for DiskCacheTask {
 
 struct SegmentFile {
     segment: Arc<Segment>,
-    /// Open only while this is the track's newest segment and no write to it
-    /// failed.
     file: Option<tokio::fs::File>,
     len: u64,
     opened_at: Instant,
@@ -106,7 +102,6 @@ struct SegmentFile {
 struct DiskState {
     config: DiskCacheConfig,
     tracks: HashMap<TrackKey, VecDeque<SegmentFile>>,
-    /// Shared with `DiskCache` for the stats snapshot.
     stored_bytes: Arc<AtomicU64>,
     next_segment_id: u64,
     last_write_warning: Option<Instant>,
@@ -138,10 +133,9 @@ impl DiskState {
         match self.append(track_key, &payload, retained_until, now).await {
             Ok(stored) => cache.record_stored(location, stored),
             Err(error) => {
-                // A full disk fails every write; one line per 10 s is enough.
                 if self
                     .last_write_warning
-                    .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(10))
+                    .is_none_or(|at| now.duration_since(at) >= WRITE_WARNING_INTERVAL)
                 {
                     tracing::warn!(
                         ?error,
@@ -192,7 +186,6 @@ impl DiskState {
         }
         .await;
         if let Err(error) = written {
-            // The file may hold a partial payload; later objects go to a new one.
             current.file = None;
             return Err(error.into());
         }
@@ -208,7 +201,6 @@ impl DiskState {
         })
     }
 
-    /// Deletes the oldest segments of any track until the total fits.
     async fn enforce_byte_cap(&mut self) {
         while self.stored_bytes() > self.config.max_bytes {
             let oldest = self
@@ -445,14 +437,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_directory_removes_only_segment_files() {
+    async fn create_directory_without_segments_removes_only_segment_files() {
         // Arrange
         let dir = TempDir::new("disk-cache-prepare");
         std::fs::write(dir.path().join("0.seg"), b"old").unwrap();
         std::fs::write(dir.path().join("keep.txt"), b"other").unwrap();
 
         // Act
-        super::super::prepare_directory(dir.path()).await.unwrap();
+        super::super::create_directory_without_segments(dir.path())
+            .await
+            .unwrap();
 
         // Assert
         assert!(!dir.path().join("0.seg").exists());

@@ -58,7 +58,6 @@ pub(crate) fn token(claims: &Value, secret: &str) -> String {
     sign_token(claims, secret).unwrap()
 }
 
-/// The values recorded on spans after their creation, by span name.
 #[derive(Clone, Default)]
 pub(crate) struct RecordedFields(Arc<Mutex<HashMap<&'static str, SpanFields>>>);
 

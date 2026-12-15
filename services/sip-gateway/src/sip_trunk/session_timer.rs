@@ -10,33 +10,25 @@ const OFFERED_INTERVAL_SECS: u32 = 1800;
 /// at most (RFC 4028 §10).
 const BYE_MARGIN_SECS: u32 = 32;
 
-/// Which side refreshes the session with a re-INVITE or UPDATE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refresher {
     Gateway,
     Trunk,
 }
 
-/// The session timer of a dialog (RFC 4028): the refresher refreshes it
-/// within each interval, and the other side ends the call when it does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionTimer {
     interval_secs: u32,
     pub(crate) refresher: Refresher,
 }
 
-/// What the gateway does with a session timer a trunk's INVITE asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InviteTimer {
-    /// The INVITE asks for none.
     None,
-    /// Shorter than `MIN_INTERVAL_SECS`: refused with 422 and `Min-SE`.
     TooShort,
     Accepted(SessionTimer),
 }
 
-/// The headers of the gateway's INVITE: it supports timers and asks for
-/// `OFFERED_INTERVAL_SECS`, leaving the refresher to the trunk.
 pub(crate) fn invite_headers() -> Vec<Header> {
     vec![
         Header::Supported("timer".into()),
@@ -45,15 +37,11 @@ pub(crate) fn invite_headers() -> Vec<Header> {
     ]
 }
 
-/// `Min-SE`, sent with the gateway's INVITE and its 422.
 pub(crate) fn min_se() -> Header {
     Header::Other("Min-SE".to_string(), MIN_INTERVAL_SECS.to_string())
 }
 
 impl SessionTimer {
-    /// The timer the trunk's 2xx to the gateway's INVITE settles; `None` when
-    /// the 2xx has no `Session-Expires`. Without a `refresher` the gateway,
-    /// the UAC, refreshes (RFC 4028 §7.2).
     pub(crate) fn from_answer(headers: &Headers) -> Option<Self> {
         let (interval_secs, refresher) = session_expires(headers)?;
         Some(Self {
@@ -65,9 +53,8 @@ impl SessionTimer {
         })
     }
 
-    /// The timer the trunk's INVITE asks for. Without a `refresher` the
-    /// gateway leaves it to the trunk, the UAC (RFC 4028 §9).
     pub(crate) fn for_invite(headers: &Headers) -> InviteTimer {
+        let supports_timer = supports_timer(headers);
         let Some((interval_secs, refresher)) = session_expires(headers) else {
             return InviteTimer::None;
         };
@@ -78,13 +65,15 @@ impl SessionTimer {
             interval_secs,
             refresher: match refresher {
                 Some(Role::Uas) => Refresher::Gateway,
-                Some(Role::Uac) | None => Refresher::Trunk,
+                Some(Role::Uac) => Refresher::Trunk,
+                None if supports_timer => Refresher::Trunk,
+                None => Refresher::Gateway,
             },
         })
     }
 
     /// `Session-Expires` with the refresher, named as the `uac` or `uas` of
-    /// the request it travels in or answers (RFC 4028 §4):
+    /// the request it travels in or answers (RFC 4028 §7.4):
     /// `gateway_sends_request` for the gateway's own refresh.
     pub(crate) fn session_expires(&self, gateway_sends_request: bool) -> Header {
         let refresher = if (self.refresher == Refresher::Gateway) == gateway_sends_request {
@@ -95,9 +84,6 @@ impl SessionTimer {
         Header::SessionExpires(format!("{};refresher={refresher}", self.interval_secs).into())
     }
 
-    /// How long until the gateway acts: when it refreshes, half the interval
-    /// (RFC 4028 §10); when the trunk does, the interval less
-    /// `min(32 s, interval / 3)`, after which the gateway ends the call.
     pub(crate) fn wait(&self) -> Duration {
         let secs = match self.refresher {
             Refresher::Gateway => self.interval_secs / 2,
@@ -111,6 +97,22 @@ impl SessionTimer {
 enum Role {
     Uac,
     Uas,
+}
+
+/// Whether `Supported` lists the `timer` option tag (RFC 4028 §9): option
+/// tags are comma-separated across any number of header lines, `k` is the
+/// compact form, and tags are compared without case.
+fn supports_timer(headers: &Headers) -> bool {
+    let lists_timer = |value: &str| {
+        value
+            .split(',')
+            .any(|tag| tag.trim().eq_ignore_ascii_case("timer"))
+    };
+    headers.iter().any(|header| match header {
+        Header::Supported(value) => lists_timer(value.value()),
+        Header::Other(name, value) if name.eq_ignore_ascii_case("k") => lists_timer(value),
+        _ => false,
+    })
 }
 
 /// The delta-seconds and the `refresher` of `Session-Expires`
@@ -145,6 +147,127 @@ mod tests {
         vec![Header::SessionExpires(session_expires.into())].into()
     }
 
+    fn invite_with(supported: &[Header], session_expires: &str) -> Headers {
+        let mut headers = Headers::default();
+        for header in supported {
+            headers.push(header.clone());
+        }
+        headers.push(Header::SessionExpires(session_expires.into()));
+        headers
+    }
+
+    #[test]
+    fn table2_chooses_the_refresher_from_supported_and_the_request_refresher() {
+        // Arrange: (UAC supports timer, refresher in request, expected gateway refresher).
+        // Rows with explicit refresher and no Supported are NA in Table 2; the
+        // gateway keeps honoring the explicit refresher.
+        let cases: &[(bool, Option<&str>, Refresher)] = &[
+            (false, None, Refresher::Gateway),
+            (false, Some("uac"), Refresher::Trunk),
+            (false, Some("uas"), Refresher::Gateway),
+            (true, None, Refresher::Trunk),
+            (true, Some("uac"), Refresher::Trunk),
+            (true, Some("uas"), Refresher::Gateway),
+        ];
+        for &(supports_timer, requested_refresher, expected) in cases {
+            let supported = if supports_timer {
+                vec![Header::Supported("timer".into())]
+            } else {
+                Vec::new()
+            };
+            let session_expires = match requested_refresher {
+                Some(refresher) => format!("600;refresher={refresher}"),
+                None => "600".to_string(),
+            };
+            let headers = invite_with(&supported, &session_expires);
+
+            // Act
+            let InviteTimer::Accepted(timer) = SessionTimer::for_invite(&headers) else {
+                panic!("a 600 s timer is accepted");
+            };
+
+            // Assert: the 200 OK Session-Expires and the gateway's refresh headers and timing.
+            assert_eq!(
+                timer.refresher, expected,
+                "supported={supports_timer} refresher={requested_refresher:?}"
+            );
+            let (answer_refresher, refresh_refresher, wait) = match expected {
+                Refresher::Gateway => ("uas", "uac", Duration::from_secs(300)),
+                Refresher::Trunk => ("uac", "uas", Duration::from_secs(568)),
+            };
+            assert_eq!(
+                timer.session_expires(false).value(),
+                format!("600;refresher={answer_refresher}")
+            );
+            assert_eq!(
+                timer.session_expires(true).value(),
+                format!("600;refresher={refresh_refresher}")
+            );
+            assert_eq!(timer.wait(), wait);
+        }
+    }
+
+    #[test]
+    fn supported_timer_is_read_from_all_option_list_forms() {
+        // Arrange: (description, Supported headers, gateway refreshes without an explicit refresher)
+        let cases: &[(&str, &[Header], bool)] = &[
+            ("absent", &[], true),
+            ("single tag", &[Header::Supported("timer".into())], false),
+            (
+                "comma-separated list",
+                &[Header::Supported("100rel, timer, replaces".into())],
+                false,
+            ),
+            (
+                "several header lines",
+                &[
+                    Header::Supported("100rel".into()),
+                    Header::Supported("timer".into()),
+                ],
+                false,
+            ),
+            (
+                "compact k header",
+                &[Header::Other("k".into(), "100rel, timer".into())],
+                false,
+            ),
+            (
+                "case-insensitive tag",
+                &[Header::Supported("TiMeR".into())],
+                false,
+            ),
+            (
+                "only a substring",
+                &[Header::Supported("pretimer, timerfoo".into())],
+                true,
+            ),
+        ];
+        for (description, supported, gateway_refreshes) in cases {
+            let headers = invite_with(supported, "600");
+
+            // Act
+            let InviteTimer::Accepted(timer) = SessionTimer::for_invite(&headers) else {
+                panic!("a 600 s timer is accepted");
+            };
+
+            // Assert
+            assert_eq!(
+                timer.refresher == Refresher::Gateway,
+                *gateway_refreshes,
+                "{description}"
+            );
+            assert_eq!(
+                timer.session_expires(false).value(),
+                if *gateway_refreshes {
+                    "600;refresher=uas"
+                } else {
+                    "600;refresher=uac"
+                },
+                "{description}"
+            );
+        }
+    }
+
     #[test]
     fn the_refresher_is_named_from_the_side_of_each_request() {
         // Act / Assert
@@ -163,7 +286,9 @@ mod tests {
     #[test]
     fn a_trunk_s_invite_refreshes_itself_unless_it_asks_the_gateway() {
         // Act / Assert
-        let InviteTimer::Accepted(timer) = SessionTimer::for_invite(&headers("600")) else {
+        let InviteTimer::Accepted(timer) =
+            SessionTimer::for_invite(&invite_with(&[Header::Supported("timer".into())], "600"))
+        else {
             panic!("a 600 s timer is accepted");
         };
         assert_eq!(timer.refresher, Refresher::Trunk);

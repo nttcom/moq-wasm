@@ -11,11 +11,7 @@ pub(crate) struct GoAway;
 
 impl GoAway {
     /// draft-14 §3.5: an upstream relay that is going away will close its
-    /// session. Before that happens, every track it feeds is offered to the
-    /// other publishers the resolver knows (local client publishers and the
-    /// relays still active in the route registry); a publisher that already
-    /// feeds the track is left alone. A client sending GOAWAY only announces
-    /// that it leaves; nothing is resolved for it.
+    /// session.
     pub(crate) async fn handle(&self, ctx: &RelayContext, session_id: SessionId) {
         let RelayContext {
             directory: table,
@@ -28,7 +24,7 @@ impl GoAway {
         }
         let fed_tracks = table.tracks_fed_by(session_id);
         tracing::info!(
-            tracks = fed_tracks.len(),
+            track_count = fed_tracks.len(),
             "upstream relay is going away; subscribing the other publishers of its tracks"
         );
         for entry in fed_tracks {
@@ -90,8 +86,6 @@ mod tests {
     const DEPARTING_RELAY: SessionId = 9;
     const OTHER_PUBLISHER: SessionId = 3;
 
-    /// `DEPARTING_RELAY` with the given peer feeding `ns/track`, and client
-    /// `OTHER_PUBLISHER` publishing the namespace and answering SUBSCRIBE.
     async fn context(departing_peer: SessionPeer) -> (RelayContext, RecordedControlMessages) {
         let mut repository = detached_session_repository();
         let (mut departing, _) = mock_new_session(DEPARTING_RELAY, VerifiedToken::full_access());

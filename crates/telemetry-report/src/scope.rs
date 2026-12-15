@@ -13,7 +13,6 @@ thread_local! {
     static TASK_SCOPE: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
-/// The token of each scope `new_token_scope` opened with one.
 static SCOPE_TOKENS: LazyLock<Mutex<HashMap<u64, Weak<Mutex<String>>>>> =
     LazyLock::new(Mutex::default);
 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(0);

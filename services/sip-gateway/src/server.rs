@@ -13,7 +13,6 @@ use crate::{
     calls::{CallRequest, Calls, PlaceError},
 };
 
-/// The HTTP API app servers place calls with.
 pub(crate) struct GatewayServer {
     _http: HttpServer,
 }

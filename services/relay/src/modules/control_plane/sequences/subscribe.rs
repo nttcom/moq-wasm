@@ -36,8 +36,6 @@ use self::{
 
 #[derive(Clone, Copy)]
 pub(crate) struct Subscribe {
-    /// The most the relay holds a SUBSCRIBE for a publisher to appear,
-    /// whatever RENDEZVOUS_TIMEOUT its subscriber asks for (draft-18 §10.2.6).
     pub(crate) rendezvous_timeout: Duration,
 }
 
@@ -49,14 +47,10 @@ impl Default for Subscribe {
     }
 }
 
-/// Another session's cleanup can remove the track between finding it and
-/// registering on it; each attempt finds or creates it again.
 pub(crate) const UPSTREAM_ATTEMPTS: usize = 3;
 
 enum Acceptance {
     Answered,
-    /// Sent SUBSCRIBE_ERROR, or failed to send the answer; the subscriber
-    /// has no consumer left.
     Refused,
     UpstreamGone,
 }
@@ -72,8 +66,7 @@ pub(super) fn cached_largest(
 
 /// The upstream SUBSCRIBE uses the Largest Object filter, which starts after
 /// the Largest Location its SUBSCRIBE_OK reports (§9.7), so the cache lacks
-/// that object until the track's next one; a catalog sends that only when it
-/// changes or, when its publisher refreshes it, up to 30 s later.
+/// that object until the track's next one.
 pub(super) fn existing_track_largest(
     cache_store: &TrackCacheStore,
     track_key: &TrackKey,
@@ -89,20 +82,15 @@ pub(super) fn is_latched_malformed(cache_store: &TrackCacheStore, track_key: &Tr
         .is_some_and(|cache| cache.is_malformed())
 }
 
-/// The track as found or created for a SUBSCRIBE, held wanting its producers
-/// (`reservation`) until the downstream subscription is registered on the
-/// entry it reserved.
 struct UpstreamTrackAccess {
     upstream_track: TrackState,
     largest_location: Option<Location>,
     reservation: TrackReservation,
 }
 
-/// A SUBSCRIBE being served, between its receipt and its answer.
 struct SubscribeRequest {
     handler: Box<dyn SubscribeHandler>,
     requester: SessionPeer,
-    /// Registrations on the track left to try (`UPSTREAM_ATTEMPTS`).
     acceptances_left: usize,
 }
 
@@ -115,27 +103,18 @@ impl SubscribeRequest {
     }
 }
 
-/// A SUBSCRIBE its session's worker keeps unanswered while it waits for a
-/// publisher or for its track's creation (`SubscribeWait`). The worker owns
-/// it, so the session's later requests find it in their order: an
-/// UNSUBSCRIBE `cancel`s it.
 pub(crate) struct PendingSubscribe {
     request: SubscribeRequest,
     awaiting: Awaiting,
 }
 
 enum Awaiting {
-    /// A publisher of the track (draft-18 §10.2.6); the hold is registered
-    /// until the waiter drops.
     Publisher(RendezvousWaiter),
     Creation(AwaitedTrack),
 }
 
-/// A track being created, reserved for a subscriber that waits for it.
 struct AwaitedTrack {
     reservation: TrackReservation,
-    /// Set for the SUBSCRIBE that started the creation: the cache's Largest
-    /// Location before its upstream SUBSCRIBEs.
     cache_before_subscribe: Option<Option<Location>>,
 }
 
@@ -144,8 +123,6 @@ impl PendingSubscribe {
         self.request.handler.subscribe_id()
     }
 
-    /// Leaves the SUBSCRIBE unanswered for good, as its subscriber cancelled
-    /// it or left, and lets go of the track reserved for it.
     pub(crate) async fn cancel(self, ctx: &RelayContext) {
         self.request.handler.cancelled();
         self.awaiting.release(ctx).await;
@@ -160,9 +137,6 @@ impl Awaiting {
     }
 }
 
-/// What a pending SUBSCRIBE waits for, run off its session's worker. It
-/// holds nothing of the track, so a wait dropped midway leaves nothing
-/// behind.
 pub(crate) enum SubscribeWait {
     Publisher {
         ctx: RelayContext,
@@ -174,10 +148,8 @@ pub(crate) enum SubscribeWait {
     Creation(watch::Receiver<CreationState>),
 }
 
-/// How a `SubscribeWait` ended.
 pub(crate) enum WaitEnd {
     Hold(HoldEnd),
-    /// The track was created or its entry went away.
     Creation,
     Failed(CreationFailure),
 }
@@ -207,20 +179,14 @@ impl SubscribeWait {
     }
 }
 
-/// Where a SUBSCRIBE stands after a step of `Subscribe`.
 pub(crate) enum SubscribeStep {
-    /// Answered, or given up on as its answer could not be sent.
     Answered,
-    /// Pending until the wait ends; `Subscribe::resume` goes on from there.
     Waiting(PendingSubscribe, Box<SubscribeWait>),
 }
 
-/// What a SUBSCRIBE finds for its track.
 enum Lookup {
-    /// draft-18 §2.4.2: the track is latched malformed.
     Malformed,
     Found(UpstreamTrackAccess),
-    /// The track is being created; the SUBSCRIBE waits on `creation`.
     Creating(AwaitedTrack, watch::Receiver<CreationState>),
 }
 
@@ -235,8 +201,6 @@ fn look_up_track(
     track_key: &TrackKey,
     new_group_request: Option<u64>,
 ) -> Lookup {
-    // A refusal as malformed removes the track, so a SUBSCRIBE that waited
-    // for its creation finds it latched instead.
     if is_latched_malformed(&ctx.cache_store, track_key) {
         return Lookup::Malformed;
     }
@@ -280,13 +244,13 @@ fn look_up_track(
     }
 }
 
-/// The track a SUBSCRIBE waited for, now that its creation ended without
-/// failing; `None` when its entry went away meanwhile.
-fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrackAccess> {
-    let upstream_track = ctx.directory.entry_state(track.reservation.entry())?;
-    // The creator advertises the Largest Location of subscribe time: the
-    // upstream SUBSCRIBE uses the Largest Object filter, so the objects a
-    // burst cached meanwhile are delivered, not skipped.
+fn created_track(
+    ctx: &RelayContext,
+    track: AwaitedTrack,
+) -> Result<UpstreamTrackAccess, TrackReservation> {
+    let Some(upstream_track) = ctx.directory.entry_state(track.reservation.entry()) else {
+        return Err(track.reservation);
+    };
     let largest_location = match track.cache_before_subscribe {
         Some(cache_before_subscribe) => {
             let upstream_largest = match upstream_track.content_exists() {
@@ -301,7 +265,7 @@ fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrac
             &upstream_track,
         ),
     };
-    Some(UpstreamTrackAccess {
+    Ok(UpstreamTrackAccess {
         upstream_track,
         largest_location,
         reservation: track.reservation,
@@ -309,9 +273,6 @@ fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrac
 }
 
 impl Subscribe {
-    /// Starts serving a SUBSCRIBE: answers it when its track is at hand or
-    /// cannot be had, and otherwise leaves it waiting for a publisher or for
-    /// the track's creation.
     pub(crate) async fn begin(
         &self,
         ctx: &RelayContext,
@@ -330,11 +291,9 @@ impl Subscribe {
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
         let Some(timeout) = self.hold(&*request.handler) else {
-            return self.serve(ctx, session_id, request).await;
+            return self.serve(ctx, session_id, request, None).await;
         };
         let track_key = request.track_key();
-        // Registered before the hold's first lookup, so a publisher
-        // appearing meanwhile wakes it.
         let waiter = ctx.directory.register_rendezvous_waiter(
             session_id,
             request.handler.subscribe_id(),
@@ -365,7 +324,6 @@ impl Subscribe {
         )
     }
 
-    /// Goes on with a pending SUBSCRIBE whose wait ended as `end`.
     pub(crate) async fn resume(
         &self,
         ctx: &RelayContext,
@@ -377,7 +335,7 @@ impl Subscribe {
         match (awaiting, end) {
             (Awaiting::Publisher(waiter), WaitEnd::Hold(HoldEnd::PublisherAppeared)) => {
                 drop(waiter);
-                self.serve(ctx, session_id, request).await
+                self.serve(ctx, session_id, request, None).await
             }
             (Awaiting::Publisher(_), WaitEnd::Hold(HoldEnd::TimedOut)) => {
                 self.timeout(session_id, &*request.handler).await;
@@ -426,24 +384,30 @@ impl Subscribe {
         }
     }
 
-    /// Serves the SUBSCRIBE with its track, or refuses it; waits when the
-    /// track is being created (`look_up_track`).
+    /// A `previous_reservation` is released after the lookup, so the lookup
+    /// still sees a track kept up only by it for an in-flight exact-match
+    /// upstream SUBSCRIBE.
     async fn serve(
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
         mut request: SubscribeRequest,
+        mut previous_reservation: Option<TrackReservation>,
     ) -> SubscribeStep {
         let track_key = request.track_key();
         loop {
             let new_group_request = request.handler.new_group_request();
-            let access = match look_up_track(
+            let lookup = look_up_track(
                 ctx,
                 session_id,
                 request.requester,
                 &track_key,
                 new_group_request,
-            ) {
+            );
+            if let Some(reservation) = previous_reservation.take() {
+                super::release_reservation(ctx, reservation).await;
+            }
+            let access = match lookup {
                 Lookup::Malformed => {
                     self.response_malformed(session_id, &*request.handler).await;
                     return SubscribeStep::Answered;
@@ -465,7 +429,6 @@ impl Subscribe {
         }
     }
 
-    /// Look up the track again if its entry went away during creation.
     async fn creation_ended(
         &self,
         ctx: &RelayContext,
@@ -473,18 +436,20 @@ impl Subscribe {
         mut request: SubscribeRequest,
         track: AwaitedTrack,
     ) -> SubscribeStep {
-        let Some(access) = created_track(ctx, track) else {
-            return self.serve(ctx, session_id, request).await;
+        let access = match created_track(ctx, track) {
+            Ok(access) => access,
+            Err(reservation) => {
+                return self
+                    .serve(ctx, session_id, request, Some(reservation))
+                    .await;
+            }
         };
         match self.accept(ctx, session_id, &mut request, access).await {
             Some(step) => step,
-            None => self.serve(ctx, session_id, request).await,
+            None => self.serve(ctx, session_id, request, None).await,
         }
     }
 
-    /// Registers the subscriber on the track it found and answers it.
-    /// `None` when the track went away first and the SUBSCRIBE is to look
-    /// it up again.
     async fn accept(
         &self,
         ctx: &RelayContext,
@@ -517,12 +482,9 @@ impl Subscribe {
                 &*request.handler,
             )
             .await;
+        super::release_reservation(ctx, access.reservation).await;
         match acceptance {
-            Acceptance::Answered => return Some(SubscribeStep::Answered),
-            Acceptance::Refused => {
-                super::release_reservation(ctx, access.reservation).await;
-                return Some(SubscribeStep::Answered);
-            }
+            Acceptance::Answered | Acceptance::Refused => return Some(SubscribeStep::Answered),
             Acceptance::UpstreamGone => {}
         }
         request.acceptances_left -= 1;
@@ -560,8 +522,6 @@ impl Subscribe {
         handler: &dyn SubscribeHandler,
     ) -> Acceptance {
         let track_key = entry.track_key.clone();
-        // The track may have been latched while the upstream SUBSCRIBE was
-        // in flight.
         if is_latched_malformed(&ctx.cache_store, &track_key) {
             self.response_malformed(session_id, handler).await;
             return Acceptance::Refused;
@@ -604,7 +564,7 @@ impl Subscribe {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(handler.delivery_timeout()),
+            .with_delivery_timeout(handler.delivery_timeout_ms()),
         ) else {
             tracing::debug!(
                 request_id = handler.subscribe_id(),
@@ -634,23 +594,12 @@ impl Subscribe {
         {
             return Acceptance::Refused;
         }
-        match ready_receiver.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::error!(
-                    ?error,
-                    request_id = handler.subscribe_id(),
-                    "failed to start egress runner"
-                );
-                return Acceptance::Answered;
-            }
-            Err(_) => {
-                tracing::debug!(
-                    request_id = handler.subscribe_id(),
-                    "downstream subscription removed before its egress runner became ready"
-                );
-                return Acceptance::UpstreamGone;
-            }
+        if ready_receiver.await.is_err() {
+            tracing::debug!(
+                request_id = handler.subscribe_id(),
+                "downstream subscription removed before its egress runner became ready"
+            );
+            return Acceptance::UpstreamGone;
         }
 
         if let Err(error) = handler
@@ -710,7 +659,6 @@ impl Subscribe {
             .await;
     }
 
-    /// Refuses the SUBSCRIBE with the failure of its track's creation.
     async fn refuse(
         &self,
         session_id: SessionId,
@@ -751,7 +699,7 @@ impl Subscribe {
             track_namespace = %track_namespace,
             track_name = %track_name,
             error_code = ?code,
-            reason_phrase = %reason_phrase,
+            error_reason = %reason_phrase,
             "Sending `SUBSCRIBE_ERROR`"
         );
         handler.error(code, reason_phrase).await
@@ -807,8 +755,6 @@ mod tests {
         }
     }
 
-    /// Finds or creates the track as `Subscribe::serve` does, waiting for
-    /// its creation in place of the session's worker.
     async fn upstream_track_access(
         ctx: &RelayContext,
         session_id: SessionId,
@@ -828,7 +774,7 @@ mod tests {
                     {
                         return Err(failure);
                     }
-                    if let Some(access) = created_track(ctx, track) {
+                    if let Ok(access) = created_track(ctx, track) {
                         return Ok(access);
                     }
                 }
@@ -836,8 +782,6 @@ mod tests {
         }
     }
 
-    /// Serves the SUBSCRIBE to its answer, waiting in place of the session's
-    /// worker.
     async fn serve_to_answer(
         ctx: &RelayContext,
         session_id: SessionId,
@@ -1841,8 +1785,6 @@ mod rendezvous_tests {
         },
     };
 
-    /// A draft-18 relay that holds a SUBSCRIBE for a publisher at most
-    /// `rendezvous_timeout` (draft-18 §10.2.6).
     fn relay_capping(rendezvous_timeout: Duration) -> RunningRelay {
         spawn_relay_offering_with_rendezvous(
             app_token(Some(""), Some("")),
@@ -2089,9 +2031,6 @@ mod rendezvous_tests {
         assert_eq!(&object.payload[..], b"catalog");
     }
 
-    /// A client session of `workers` holding a SUBSCRIBE of a track nobody
-    /// publishes for `rendezvous_timeout`, and the Request IDs of it and of a
-    /// Joining FETCH of it sent before its answer.
     async fn joining_fetch_of_held_subscribe(
         workers: &RunningSessionWorkers,
         rendezvous_timeout: Duration,

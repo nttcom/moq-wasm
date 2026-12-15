@@ -21,27 +21,15 @@ use crate::modules::{
     session::session_repository::SessionRepository,
 };
 
-/// The one owner of the relay's namespace state (`NamespaceState`). Callers
-/// change it only through its transitions, under one lock never held across
-/// an `.await`, and send what a transition calls for after releasing it.
-///
-/// Sends that must keep their order on a session take that session's turn,
-/// which orders them and guards no state.
 #[derive(Default)]
 pub(crate) struct NamespaceRegistry {
     state: std::sync::Mutex<NamespaceState>,
-    /// Held across the decision, the record and the send of each
-    /// PUBLISH_NAMESPACE and PUBLISH_NAMESPACE_DONE on a session, so the
-    /// session gets them in the order they were recorded.
     announcing: KeyedLocks<SessionId>,
     /// Held from reading or changing this relay's namespace subscriptions at
     /// a relay session until the SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE
     /// is answered or sent, so the publisher relay never gets one overlapping
     /// a subscription it holds (draft-18 §10.18).
     subscribing: KeyedLocks<SessionId>,
-    /// Held from reading whether clients want a namespace route until the
-    /// route registry took the change, so crossing reconciles leave the route
-    /// clients want.
     routes: KeyedLocks<NamespaceRoute>,
 }
 
@@ -52,10 +40,6 @@ impl NamespaceRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Serializes subscribing, replacing and ending this relay's namespace
-    /// subscriptions at the relay session: hold the guard from
-    /// `NamespaceState::subscribe_at_relay` and its kin until the
-    /// SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE is answered or sent.
     pub(crate) async fn lock_relay_session(
         &self,
         session_id: SessionId,
@@ -63,15 +47,10 @@ impl NamespaceRegistry {
         self.subscribing.lock(session_id).await
     }
 
-    /// The route's turn: hold it across `NamespaceState::route_change`, the
-    /// route registry call and `NamespaceState::route_changed`.
     pub(crate) async fn lock_route(&self, route: NamespaceRoute) -> KeyedGuard<'_, NamespaceRoute> {
         self.routes.lock(route).await
     }
 
-    /// Sends the announcement if `NamespaceState::decide` calls for it on the
-    /// session's turn. Returns whether it decided to send it, even when the
-    /// send then fails.
     pub(crate) async fn deliver(
         &self,
         sessions: &tokio::sync::Mutex<SessionRepository>,
@@ -94,8 +73,6 @@ impl NamespaceRegistry {
             ..
         } = announcement;
         let _turn = self.announcing.lock(session_id).await;
-        // Decided under the repository lock, so nothing is recorded for a
-        // session that left: it leaves the repository before this registry.
         let (publisher, delivery) = {
             let sessions = sessions.lock().await;
             let Some(publisher) = sessions.publisher(session_id) else {

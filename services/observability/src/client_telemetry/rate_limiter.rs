@@ -2,14 +2,10 @@ use std::{collections::HashMap, net::IpAddr, time::Duration};
 
 use tokio::time::Instant;
 
-/// Reports a client address may send in a burst.
 const BURST: f64 = 10.0;
-/// Reports a client address regains per second.
 const REFILL_PER_SECOND: f64 = 1.0;
-/// How often buckets that have refilled are forgotten.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// A token bucket per client address.
 pub(super) struct RateLimiter {
     state: std::sync::Mutex<State>,
 }
@@ -42,7 +38,6 @@ impl RateLimiter {
         }
     }
 
-    /// Takes one report from `address`'s bucket; `false` when it is empty.
     pub(super) fn allow(&self, address: IpAddr) -> bool {
         let now = Instant::now();
         let mut state = self
@@ -88,7 +83,7 @@ mod tests {
             assert!(limiter.allow(CLIENT));
         }
 
-        // Act / Assert: the burst is spent, other addresses are not affected
+        // Act / Assert
         assert!(!limiter.allow(CLIENT));
         assert!(limiter.allow(OTHER));
 

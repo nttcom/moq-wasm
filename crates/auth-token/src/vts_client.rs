@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Access, ClaimError, ClaimPolicy, SignedToken};
 
-/// The VTS answers a signature check at once; a request that takes this long
-/// is stuck.
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
@@ -18,7 +16,6 @@ pub enum VtsVerifyError {
     Unavailable(#[source] anyhow::Error),
 }
 
-/// Why `VtsClient::authorize` refused a token.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthorizeError {
@@ -38,7 +35,6 @@ pub enum AuthorizeError {
 }
 
 impl AuthorizeError {
-    /// The HTTP status and `error` code a service answers this failure with.
     pub fn http_error(&self) -> (StatusCode, &'static str) {
         match self {
             Self::MissingToken => (StatusCode::UNAUTHORIZED, "a bearer token is required"),

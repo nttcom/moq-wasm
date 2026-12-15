@@ -17,10 +17,6 @@ use crate::{
 
 pub(crate) const COMPOSITE_FILE_NAME: &str = "composite.mp4";
 
-/// Composites recording `args.id` from the files its manifest lists into
-/// `<app>/<id>/composite.mp4` in the store, reporting its progress in
-/// `state/<id>.composite.json`. The files are downloaded into `--work-dir`,
-/// which is removed afterwards.
 pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
     let store = RecordingStore::open(&args.store)?;
     store
@@ -79,7 +75,6 @@ async fn composite(store: &RecordingStore, id: &str, work_dir: &LocalPath) -> Re
     Ok(())
 }
 
-/// Leaves out a file that cannot be downloaded.
 async fn download_all(
     store: &RecordingStore,
     listed: Vec<ManifestFile>,

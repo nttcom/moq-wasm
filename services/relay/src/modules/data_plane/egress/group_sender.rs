@@ -43,10 +43,6 @@ use super::{
     scheduler::GroupSendTask,
 };
 
-/// Per subscription. Only a subscriber that stopped reading reaches it,
-/// since a live track keeps a few subgroups open; the scheduler then blocks
-/// on the task channel, and its lag scan schedules the missed groups that are
-/// still cached.
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 /// How long a group waits for stream credit. Past it:
 /// - without a DELIVERY TIMEOUT, the subscription must deliver every object
@@ -65,12 +61,10 @@ pub(crate) struct GroupSender {
     delivery_stats: Arc<DeliveryStats>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     group_positions: GroupPositions,
-    /// Set once the scheduler has scheduled its last task.
     schedule_over_sender: watch::Sender<bool>,
     unencodable: Unencodable,
 }
 
-/// Refuses an object the subscriber's draft cannot carry.
 #[derive(Clone)]
 struct Unencodable {
     track_key: TrackKey,
@@ -79,18 +73,13 @@ struct Unencodable {
     subscription_end_sender: mpsc::Sender<PublishDoneReason>,
 }
 
-/// What a send task loses to an object its subscriber's draft cannot carry.
 #[derive(Debug, PartialEq, Eq)]
 enum Refusal {
-    /// Only the object: the next one of the subgroup can be sent.
     Object,
-    /// The rest of its stream: the subgroup, or the whole subscription.
     Stream,
 }
 
 impl Unencodable {
-    /// Logs the refusal; for a Group ID or Object ID, also asks the runner to
-    /// end the subscription with PUBLISH_DONE INTERNAL_ERROR.
     fn refuse(&self, field: UnencodableObject, group_id: u64, object_id: Option<u64>) -> Refusal {
         let (track_namespace, track_name) =
             (&self.track_key.track_namespace, &self.track_key.track_name);
@@ -117,7 +106,6 @@ impl Unencodable {
                     %track_namespace, %track_name, group_id, object_id, error = %field,
                     "subscription ended: the subscriber's draft cannot carry an object's location"
                 );
-                // A failed send means an earlier refusal already queued the end, or the runner is gone.
                 let _ = self
                     .subscription_end_sender
                     .try_send(PublishDoneReason::unencodable_object());
@@ -126,7 +114,6 @@ impl Unencodable {
         }
     }
 
-    /// `refuse`, then resets `sender` with INTERNAL_ERROR.
     async fn refuse_and_reset(
         &self,
         field: UnencodableObject,
@@ -143,17 +130,13 @@ impl Unencodable {
     }
 }
 
-/// Where a send task reads its subgroup from: the cache, while the
-/// subscription forwards and its range holds the group.
 struct SubgroupSource {
     key: SubgroupKey,
     generation: usize,
     cache: Arc<TrackCache>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
-    /// `DeliveryControl::resumes` the task last delivered under.
     resumes: u64,
     schedule_over_receiver: watch::Receiver<bool>,
-    /// `None` for a datagram task, which opens no stream.
     position: Option<GroupPosition>,
 }
 
@@ -168,13 +151,9 @@ enum SubgroupNext {
     /// §11.4.3), and the subgroup may continue on a new stream (see
     /// `SubgroupSource::held`).
     Held,
-    /// The Subscriber Priority (draft-14 §7.1) or the group's position in the
-    /// subscription changed while the subgroup's stream is open.
     Reprioritized,
 }
 
-/// What `control` does to a subgroup of `group_id` whose task last delivered
-/// under `resumes` and has a stream open with `stream_priority`.
 fn interruption(
     control: &DeliveryControl,
     group_id: u64,
@@ -192,7 +171,6 @@ fn interruption(
     }
 }
 
-/// Never resolves when either argument is `None`.
 async fn position_moved(
     position: Option<&mut GroupPosition>,
     priority: Option<moqt::object::StreamPriority>,
@@ -211,8 +189,6 @@ impl SubgroupSource {
         Some(received_at + timeout)
     }
 
-    /// `stream_priority` is `None` while the task has no stream open for the
-    /// subgroup.
     async fn next(
         &mut self,
         from: ObjectCursor,
@@ -234,7 +210,6 @@ impl SubgroupSource {
                 .and_then(|control| of(&control));
             match interruption {
                 Some(interruption) => interruption,
-                // Without its registration neither the range nor the priority can change.
                 None => std::future::pending().await,
             }
         };
@@ -244,8 +219,6 @@ impl SubgroupSource {
             () = moved => SubgroupNext::Reprioritized,
             next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
                 match next {
-                    // `interrupted` read the control before this branch found the
-                    // object, so an update made in between still applies to it.
                     Ok(next) => interruption(
                         &self.delivery_control_receiver.borrow(),
                         group_id,
@@ -259,14 +232,6 @@ impl SubgroupSource {
         }
     }
 
-    /// Waits until an update releases the subgroup and returns where to
-    /// continue: `unsent`, or past the Largest Object at that update if
-    /// later (`DeliveryControl::resume_object_id`). `None` when nothing is
-    /// left to send: the subgroup ended while held, `unsent` is past the
-    /// group, its group lies past the End Group or at or before that Largest
-    /// Object, the registration is gone, or the scheduler has returned (no
-    /// update can release it then, and the runner sends PUBLISH_DONE only
-    /// after every task ends).
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
         let group_id = self.key.group_id();
         let releases = |control: &DeliveryControl| {
@@ -295,8 +260,6 @@ impl SubgroupSource {
             () = subgroup_ended => None,
             _ = schedule_over => None,
         };
-        // `released` read the control before the branch that ended the wait, so
-        // an update made in between still releases the subgroup.
         let control =
             released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
         if control.is_past_end(group_id) {
@@ -314,15 +277,12 @@ struct StreamSendTask {
     object_id: ObjectCursor,
     factory: SharedStreamSenderFactory,
     preemptible_streams: Arc<PreemptibleStreams>,
-    /// `Some` while a stream is open and its subscription has a DELIVERY TIMEOUT.
     preemptible: Option<PreemptibleStream>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
 }
 
 impl StreamSendTask {
-    /// The priority of a stream opened now, with the subscription's current
-    /// Subscriber Priority and the group's current position.
     fn stream_priority(
         &self,
         publisher_priority: u8,
@@ -515,15 +475,10 @@ impl GroupSender {
         span.record("end_reason", sent.end_reason);
     }
 
-    /// Sends the subgroup on a stream opened at its first object to send,
-    /// with the Subscriber Priority of that moment; an update that changes
-    /// the priority reaches the open stream before its next object. An
-    /// update that holds the subgroup (Forward 0, or the start moved past
-    /// its group) resets the stream. Once a later update releases it, the
-    /// subgroup continues on a new stream past the Largest Object at that
-    /// update: draft-18 §11.4.3 lets the publisher reopen a subgroup after
-    /// Forward 0→1, and §10.9.1 serves a start moved back like a new
-    /// subscription.
+    /// When an update resumes a held subgroup, it continues on a new
+    /// stream past the Largest Object at that update: draft-18 §11.4.3 lets
+    /// the publisher reopen a subgroup after Forward 0→1, and §10.9.1 serves
+    /// a start moved back like a new subscription.
     async fn send_stream(mut task: StreamSendTask) -> SentSubgroup {
         let SubgroupKey::Stream {
             group_id,
@@ -603,7 +558,6 @@ impl GroupSender {
                     if let (Some(sender), Some(priority)) =
                         (sender.as_mut(), stream_priority.as_mut())
                     {
-                        // A stream that did not take it fails at its next send.
                         Self::reprioritize(&task, sender, priority).await;
                     }
                     continue;
@@ -627,11 +581,7 @@ impl GroupSender {
                 }
             };
             if sender.is_none() {
-                // The open waits for the subscriber's stream credit, so only the
-                // priority is kept across it and the object is read again once the
-                // stream is open: holding the object would keep it alive past its
-                // cache expiry. Every object of a subgroup has this priority
-                // (draft-14 §10.4.2).
+                // Every object of a subgroup has this priority (draft-14 §10.4.2).
                 drop(next);
                 match Self::open_stream(&task, group_id, subgroup_id, publisher_priority, deadline)
                     .await
@@ -694,7 +644,6 @@ impl GroupSender {
                             .record_object_sent(object.payload_len(), object.received_at);
                         sent.object_count += 1;
                     }
-                    // Its payload could not be read: skipped, as an expired object is.
                     Err(error) => {
                         tracing::debug!(object_id, ?error, "skipping unloadable object")
                     }
@@ -756,10 +705,9 @@ impl GroupSender {
         }
     }
 
-    /// The end reason of the subgroup after sending `object_id` failed, or
-    /// `None` when the subscriber's draft cannot carry only that object: the
-    /// stream is then reset and gone, and the rest of the subgroup goes on a
-    /// new one (draft-14 §10.4.2 forbids skipping an object on the same stream).
+    /// `None` when the subscriber's draft cannot carry only that object: a later
+    /// object of the subgroup must then go on a new stream, as it is no longer
+    /// the next one of the reset stream (draft-14 §10.4.3).
     async fn object_send_failed(
         task: &StreamSendTask,
         sender: &mut Option<Box<dyn DataSender>>,
@@ -790,9 +738,6 @@ impl GroupSender {
         }
     }
 
-    /// Waits until the transport acknowledges every byte of the closed stream,
-    /// re-ranking it as its group's position moves, since its unacknowledged data
-    /// still competes for sending. False if `deadline` passes first.
     async fn drained(
         sender: &mut Box<dyn DataSender>,
         task: &mut StreamSendTask,
@@ -851,9 +796,6 @@ impl GroupSender {
         "delivery_timeout"
     }
 
-    /// Opens the downstream stream and sends the SUBGROUP_HEADER of its first
-    /// object, which carries `publisher_priority`. Fails with the end reason
-    /// of the subgroup.
     async fn open_stream(
         task: &StreamSendTask,
         group_id: u64,
@@ -871,8 +813,6 @@ impl GroupSender {
         let delivery_deadline = deadline.filter(|&deadline| deadline < credit_deadline);
         let mut open = std::pin::pin!(task.factory.next(priority));
         let mut first_poll = true;
-        // An open that cannot complete at once waits for stream credit, which
-        // the lowest-priority preemptible stream below it gives up.
         let open = std::future::poll_fn(|cx| {
             let polled = open.as_mut().poll(cx);
             if polled.is_pending()
@@ -908,7 +848,6 @@ impl GroupSender {
                     track_name = %unencodable.track_key.track_name, group_id,
                     "subscription too far behind: no stream credit for a group"
                 );
-                // A failed send means an earlier end is queued, or the runner is gone.
                 let _ = unencodable
                     .subscription_end_sender
                     .try_send(PublishDoneReason::too_far_behind());
@@ -951,18 +890,12 @@ impl GroupSender {
         }
     }
 
-    /// Sends each object of a datagram group alone on a subgroup stream in
-    /// the range reserved for converted datagrams, apart from every real
-    /// subgroup of the group (see `CONVERTED_DATAGRAM_SUBGROUPS`). An Object
-    /// ID past the range is dropped.
     async fn send_datagrams_on_streams(mut task: StreamSendTask) {
         let group_id = task.source.key.group_id();
         let mut cursor = task.object_id;
         loop {
             let object = match task.source.next(cursor, None).await {
                 SubgroupNext::Cache(NextObject::Object(object)) => object,
-                // Each object's stream is closed once it is sent, so a hold
-                // has no stream to reset.
                 SubgroupNext::Held => match task.source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1113,7 +1046,6 @@ struct DatagramSendTask {
     unencodable: Unencodable,
 }
 
-/// What a stream task sent, and why it ended.
 struct SentSubgroup {
     object_count: u64,
     end_reason: &'static str,
@@ -1139,20 +1071,22 @@ fn send_failure_reason(
             reason
         }
         None => {
-            tracing::error!(?object_id, %error, fault_reason, "failed to send on an egress stream");
+            tracing::error!(
+                ?object_id,
+                %error,
+                error_reason = fault_reason,
+                "failed to send on an egress stream"
+            );
             fault_reason
         }
     }
 }
 
 enum PartialForwardFailure {
-    /// The upstream stream ended inside the payload.
     Aborted,
     SendFailed(anyhow::Error),
 }
 
-/// The output of `work`, or `None` when a higher-priority open preempts the
-/// stream first; a preempted stream is reset as one past its delivery timeout.
 async fn unless_preempted<T>(
     preemptible: &mut Option<PreemptibleStream>,
     work: impl Future<Output = Option<T>>,
@@ -1185,7 +1119,6 @@ async fn within<T>(deadline: Option<Instant>, work: impl Future<Output = T>) -> 
     }
 }
 
-/// Sends `partial` up to its payload, then each payload piece as it arrives.
 async fn forward_partial(
     sender: &mut dyn DataSender,
     partial: &PartialObject,
@@ -1200,8 +1133,6 @@ async fn forward_partial(
     let mut progress_receiver = partial.subscribe();
     let (mut sent_pieces, mut sent_bytes) = (0, 0);
     loop {
-        // The writer sets `end` after its last piece, so one borrow sees
-        // every piece of an ended object.
         let (pieces, end) = {
             let progress = progress_receiver
                 .wait_for(|progress| progress.pieces.len() > sent_pieces || progress.end.is_some())
@@ -1513,8 +1444,6 @@ mod tests {
         delivery_control(true).with_delivery_timeout(Some(DELIVERY_TIMEOUT.as_millis() as u64))
     }
 
-    /// The next close or reset of the subscriber's streams, skipping the header
-    /// and objects sent before it.
     async fn next_end(sent: &mut mpsc::UnboundedReceiver<Sent>) -> Sent {
         loop {
             let next = within(sent.recv())

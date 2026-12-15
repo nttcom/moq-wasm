@@ -1,6 +1,5 @@
 use crate::media::g711::SAMPLES_PER_PACKET;
 
-/// A tone lasts this many 20 ms packets (100 ms).
 const TONE_PACKETS: u16 = 5;
 /// The final packet is sent three times, so a lost one does not leave the
 /// tone playing (RFC 4733 §2.5.1.4).
@@ -8,7 +7,6 @@ const END_PACKETS: u16 = 3;
 /// The volume field: the tone's power level, -10 dBm0 (RFC 4733 §2.3.4).
 const VOLUME: u8 = 10;
 
-/// One RFC 4733 telephone-event packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EventPacket {
     /// The first packet of the event (RTP marker bit, §2.5.1.2).
@@ -16,15 +14,12 @@ pub(crate) struct EventPacket {
     pub(crate) payload: [u8; 4],
 }
 
-/// The packets of one digit: `TONE_PACKETS` packets whose duration grows by
-/// 20 ms, then the final one, with the E bit, `END_PACKETS` times.
 pub(crate) struct DtmfTone {
     event: u8,
     sent: u16,
 }
 
 impl DtmfTone {
-    /// `None` for a character that is not a DTMF digit.
     pub(crate) fn new(digit: char) -> Option<Self> {
         Some(Self {
             event: event_code(digit)?,
@@ -99,9 +94,6 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever the digit: only the first packet starts the event, the
-        /// duration never shrinks, and the packets from the first with the E
-        /// bit on all carry it with the tone's whole duration.
         #[test]
         fn a_tone_starts_once_grows_and_ends_with_the_e_bit(
             digit in prop::sample::select("0123456789*#ABCD".chars().collect::<Vec<_>>()),

@@ -62,12 +62,9 @@ struct Unread {
 #[derive(Default)]
 struct UnreadState {
     demands: VecDeque<TrackDemand>,
-    /// Set once every sender of the changes is gone.
     ended: bool,
 }
 
-/// Moves the changes the broadcast sends into the unread ones, until every
-/// `DemandChanges` clone is dropped.
 struct DemandBoard {
     unread: Arc<Unread>,
     _join_handle: AbortOnDrop,

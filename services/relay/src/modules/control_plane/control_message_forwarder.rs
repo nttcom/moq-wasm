@@ -23,8 +23,6 @@ pub(crate) struct ControlMessageForwarder {
 }
 
 impl ControlMessageForwarder {
-    /// The repository drops a session once it closes, so a missing one
-    /// fails as closed.
     async fn publisher(&self, session_id: SessionId) -> Result<Box<dyn Publisher>, RequestFailure> {
         let publisher = self.repository.lock().await.publisher(session_id);
         publisher.ok_or(RequestFailure::SessionClosed(None))

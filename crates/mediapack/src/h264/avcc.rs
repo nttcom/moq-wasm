@@ -343,7 +343,7 @@ mod tests {
                 length in boundary_u32(),
                 rest in vec(any::<u8>(), 0..64),
             ) {
-                // Arrange: the length field keeps the low bytes of `length`
+                // Arrange
                 let field = &length.to_be_bytes()[4 - nal_length_size..];
                 let declared = field.iter().fold(0_u64, |value, byte| value << 8 | u64::from(*byte));
                 let avcc = [field, &rest].concat();

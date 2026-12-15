@@ -30,13 +30,10 @@ const CMAF_TRACK_SUFFIX: &str = "_cmaf";
 const TIMELINE_TRACK_SUFFIX: &str = "_timeline";
 const CHAT_TRACK_NAME: &str = "chat";
 const CHAT_EVENT_TYPE: &str = "io.skyway.research.moqt.chat.v1";
-/// The `framerate` listed for a video whose source does not cap its rate.
 const NOMINAL_FRAMERATE: u32 = 30;
-/// Upper estimates of the bitrate an encoder spends on one channel.
 const AAC_BITRATE_PER_CHANNEL: u64 = 128_000;
 const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
 
-/// Why `Broadcast::announce` failed.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AnnounceError {
@@ -74,18 +71,12 @@ pub struct Broadcast {
     lifecycle: Arc<Lifecycle>,
 }
 
-/// Shared by the clones of one `Broadcast`.
 struct Lifecycle {
-    /// `true` from the `close` call on.
     closed: watch::Sender<bool>,
-    /// The first `close` call's result, once it finishes.
     close_result: watch::Sender<Option<Result<(), String>>>,
-    /// The live `MediaSource`s, which `close` ends first.
     sources: Mutex<Vec<Weak<SourceEnding>>>,
 }
 
-/// Hands the first `close` call's result to later calls, or a failure when
-/// that call's future is dropped before it finishes.
 struct CloseOutcome(Option<Arc<Lifecycle>>);
 
 impl CloseOutcome {
@@ -146,7 +137,7 @@ impl Broadcast {
         self.relay.transport_stats()
     }
 
-    /// Ends the broadcast as MSF draft-02 §11.4 does. First each live
+    /// Ends the broadcast. First each live
     /// `MediaSource` on it ends its tracks with PUBLISH_DONE after the media
     /// it queued before, as `MediaSource::remove_track` does, withdrawing a
     /// PUBLISH still awaiting the relay's answer first; then PUBLISH_DONE
@@ -212,7 +203,6 @@ impl Broadcast {
         *self.lifecycle.closed.borrow()
     }
 
-    /// Has `close` end `source` while it lives.
     pub(crate) fn add_source(&self, source: &Arc<SourceEnding>) {
         let mut sources = self.lifecycle.sources.lock().unwrap();
         sources.retain(|known| match known.upgrade() {
@@ -261,10 +251,6 @@ impl Broadcast {
         self.relay.send_group(track_name, payload).await
     }
 
-    /// Registers the keyframe requests and the demand of a video track its
-    /// source encodes and, with `cmaf`, of its CMAF sibling, whose demand is
-    /// reported under the sibling's name. Call before the catalog update that
-    /// publishes them.
     pub(crate) async fn prepare_encoded_video(
         &self,
         track_name: &str,
@@ -274,7 +260,6 @@ impl Broadcast {
     ) -> Result<()> {
         let cmaf_name = cmaf.then(|| cmaf_track_name(track_name));
         for name in std::iter::once(track_name).chain(cmaf_name.as_deref()) {
-            // Dynamic groups (draft-18 §12.6).
             if let Some(requested) = keyframe_requests {
                 self.relay
                     .accept_new_group_requests(name, requested.clone())
@@ -287,10 +272,6 @@ impl Broadcast {
         Ok(())
     }
 
-    /// Has the track published on demand (draft-18 §10.10): the relay has it
-    /// sent only while a subscriber takes it, and `demand_sender` is sent
-    /// whether one does, now and at every change. Call before the catalog
-    /// update that publishes the track.
     pub(crate) async fn publish_on_demand(
         &self,
         track_name: &str,
@@ -301,13 +282,10 @@ impl Broadcast {
             .await
     }
 
-    /// Follows whether the relay takes the track, as `OriginalPublisher::subscribed`
-    /// says.
     pub(crate) async fn subscribed(&self, track_name: &str) -> watch::Receiver<bool> {
         self.relay.subscribed(track_name).await
     }
 
-    /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         self.relay.withdraw_publishes(track_names).await;
     }
@@ -446,13 +424,8 @@ impl Default for SourceTracks {
 pub(crate) struct AudioTrackInfo {
     pub(crate) label: String,
     pub(crate) config: AudioConfig,
-    /// Lists a CMAF sibling, for AAC only.
     pub(crate) cmaf: bool,
-    /// `SourceTracks::switching_set` of the track's source, whose render
-    /// group the track joins.
     pub(crate) switching_set: String,
-    /// `SourceTracks::video` of the track's source, whose media timeline
-    /// lists the track's groups.
     pub(crate) source: String,
 }
 
@@ -462,7 +435,6 @@ pub struct VideoTrackInfo {
     pub codec: String,
     pub width: u32,
     pub height: u32,
-    /// The configuration the CMAF sibling's init segment is muxed from.
     pub config: VideoConfig,
     /// Target bitrate in bits per second, known when the publisher encodes
     /// the track itself; the catalog lists an estimate otherwise.
@@ -525,21 +497,17 @@ pub(crate) fn timeline_track_name(source: &str) -> String {
 pub(crate) struct CatalogMetadata {
     pub(crate) video_tracks: BTreeMap<String, VideoTrackInfo>,
     pub(crate) audio_tracks: BTreeMap<String, AudioTrackInfo>,
-    /// The default `audio` was removed, so no placeholder stands in for it.
     default_audio_removed: bool,
-    /// The event timelines the publisher offered, by name, listed as given.
     event_timelines: BTreeMap<String, Track>,
 }
 
 impl CatalogMetadata {
-    /// Whether the catalog changed.
     pub(crate) fn offer_event_timeline(&mut self, track: Track) -> bool {
         self.event_timelines
             .insert(track.name.clone(), track.clone())
             != Some(track)
     }
 
-    /// Whether the catalog changed.
     pub(crate) fn remove_track(&mut self, track_name: &str) -> bool {
         if track_name == AUDIO_TRACK_NAME && !self.default_audio_removed {
             self.default_audio_removed = true;
@@ -570,7 +538,6 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
 
     let mut tracks = Vec::new();
     let mut init_data_list = Vec::new();
-    // Per source, the tracks its media timeline depends on (draft-ietf-moq-msf-02 §7.2).
     let mut source_track_names = BTreeMap::<&str, Vec<String>>::new();
     for (name, info) in &metadata.video_tracks {
         let alt_group = alt_groups.get(info.switching_set.as_str()).copied();
@@ -661,8 +628,6 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
     Ok(catalog)
 }
 
-/// Listed with the default `video` of a source whose audio track is named
-/// `audio` before its config arrives, so the two are published together.
 fn audio_placeholder(
     namespace: &Option<String>,
     metadata: &CatalogMetadata,
@@ -688,8 +653,6 @@ fn audio_placeholder(
     Some(audio)
 }
 
-/// A source's media timeline (draft-ietf-moq-msf-02 §7), listed while the
-/// catalog lists any of the source's tracks.
 fn timeline_track(namespace: &Option<String>, source: &str, depends: Vec<Dependency>) -> Track {
     let mut timeline = track(
         namespace,
@@ -728,8 +691,6 @@ fn video_mime_type(codec: &str) -> &'static str {
     }
 }
 
-/// The LOC `altGroup` of each switching set with more than one video track;
-/// its CMAF siblings take the next id, as each format forms its own set.
 fn alt_groups(metadata: &CatalogMetadata) -> BTreeMap<&str, u64> {
     let mut sizes = BTreeMap::<&str, usize>::new();
     for info in metadata.video_tracks.values() {
@@ -743,9 +704,6 @@ fn alt_groups(metadata: &CatalogMetadata) -> BTreeMap<&str, u64> {
         .collect()
 }
 
-/// One `renderGroup` per switching set (draft-ietf-moq-msf-02 §5.2.12): the
-/// video of a source, its renditions and its audio are rendered together. The
-/// numbers mean nothing beyond that grouping.
 fn render_groups(metadata: &CatalogMetadata) -> BTreeMap<&str, u64> {
     let switching_sets: BTreeSet<&str> = metadata
         .video_tracks
@@ -761,8 +719,6 @@ fn render_groups(metadata: &CatalogMetadata) -> BTreeMap<&str, u64> {
     switching_sets.into_iter().zip(1..).collect()
 }
 
-/// Per switching set, the largest video with a known bitrate, which
-/// `video_bitrate` scales to the videos without one.
 fn reference_videos(metadata: &CatalogMetadata) -> BTreeMap<&str, &VideoTrackInfo> {
     let mut references = BTreeMap::<&str, &VideoTrackInfo>::new();
     for info in metadata.video_tracks.values() {
@@ -779,10 +735,6 @@ fn reference_videos(metadata: &CatalogMetadata) -> BTreeMap<&str, &VideoTrackInf
     references
 }
 
-/// A video's maximum bitrate: the encoder's target; for a video the
-/// publisher relays without encoding it, the reference's bitrate scaled by
-/// pixel count, or without a reference, an estimate from codec, size and
-/// frame rate.
 fn video_bitrate(info: &VideoTrackInfo, framerate: u32, reference: Option<&VideoTrackInfo>) -> u64 {
     if let Some(bitrate) = info.bitrate {
         return bitrate;
@@ -804,7 +756,6 @@ fn pixels(info: &VideoTrackInfo) -> u64 {
     u64::from(info.width) * u64::from(info.height)
 }
 
-/// An audio track's maximum bitrate, estimated as no source states it.
 fn audio_bitrate(config: &AudioConfig) -> u64 {
     let per_channel = match config {
         AudioConfig::Pcma { sample_rate, .. } => u64::from(*sample_rate) * 8,
@@ -1002,7 +953,7 @@ mod tests {
 
     #[test]
     fn a_video_track_lists_the_frame_rate_its_publisher_caps_it_at_or_a_nominal_one() {
-        // Arrange: the camera is capped at 30 fps, its rendition at 2, the screen not at all
+        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([
                 (
@@ -1158,7 +1109,7 @@ mod tests {
 
     #[test]
     fn a_source_with_another_audio_name_lists_no_audio_placeholder() {
-        // Arrange: the default video names its audio `mic`, or has none
+        // Arrange
         for source_audio in [Some("mic".to_string()), None] {
             let metadata = CatalogMetadata {
                 video_tracks: BTreeMap::from([(
@@ -1478,7 +1429,7 @@ mod tests {
         assert!(
             init_data_list
                 .iter()
-                .all(|init_data| init_data.r#type == "inline")
+                .all(|init_data| init_data.r#type == msf::KnownInitDataType::Inline.into())
         );
         let mut ids: Vec<&str> = init_data_list
             .iter()

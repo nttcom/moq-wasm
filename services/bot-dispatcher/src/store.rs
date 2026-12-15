@@ -25,16 +25,11 @@ impl BotState {
     }
 }
 
-/// The proof a bot presents to `bot-dispatcher` when it asks for a token or
-/// reports a heartbeat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BotAuth {
-    /// The per-bot key alone (local and Kubernetes launchers).
     Key { key_sha256: String },
-    /// A Google ID token alone, for a record stored without a key.
     IdToken,
-    /// A Google ID token and the per-bot binding key (Cloud Run launcher).
     IdTokenAndKey { key_sha256: String },
 }
 
@@ -50,7 +45,6 @@ pub(crate) struct BotRecord {
     pub(crate) created_at_ms: u64,
     pub(crate) updated_at_ms: u64,
     pub(crate) auth: BotAuth,
-    /// What the bot's latest heartbeat reported it produces, specific to its type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<Map<String, Value>>,
 }
@@ -100,28 +94,11 @@ impl<'de> Deserialize<'de> for BotRecord {
     }
 }
 
-/// The room's current holder for one bot type.
 pub(crate) struct RoomHolder {
     pub(crate) id: String,
     version: UpdateVersion,
 }
 
-/// The objects `bot-dispatcher` keeps its state in, so that any number of instances
-/// answer alike:
-///
-/// - `bots/<id>.json`: the `BotRecord`, written from the launch request and
-///   then from the bot's heartbeats.
-/// - `bots/<id>.stop`: a request to stop the bot.
-/// - `rooms/<type>/<namespace prefix>`: the id of the room's latest bot of
-///   that type. It is created only if absent and replaced only at the version
-///   that was read, so one room runs at most one bot of each type; it is
-///   never deleted. A namespace prefix is one path element (its `/`
-///   percent-encoded).
-/// - `active/<type>/<app>/<id>`: an empty object for each bot of `<type>` in
-///   `<app>` that may still be active, so that counting and listing active
-///   bots reads only those. It is written at launch and on every heartbeat
-///   of a bot that has not ended, and deleted once the bot ends or is found
-///   silent past its timeout.
 #[derive(Clone)]
 pub(crate) struct BotStore {
     store: Arc<dyn ObjectStore>,
@@ -129,8 +106,6 @@ pub(crate) struct BotStore {
 }
 
 impl BotStore {
-    /// `gs://<bucket>/<prefix>` or `file:///<directory>`; credentials come
-    /// from the environment.
     pub(crate) fn open(url: &Url) -> Result<Self> {
         let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
             .with_context(|| format!("cannot use {url} as the bot store"))?;
@@ -191,10 +166,8 @@ impl BotStore {
         }
     }
 
-    /// Makes `id` the room's holder if the room has none (`replacing` is
-    /// `None`) or still has the holder that was read. `false` when another
-    /// request changed the holder first. A store without conditional updates
-    /// (a `file://` directory) replaces the holder unconditionally.
+    /// A store without conditional updates (a `file://` directory) replaces the
+    /// holder unconditionally.
     pub(crate) async fn take_room(
         &self,
         bot_type: &str,
@@ -244,8 +217,6 @@ impl BotStore {
         }
     }
 
-    /// The ids in the active index of `bot_type`, in `app_id` or, for `None`,
-    /// in any app.
     pub(crate) async fn active_ids(
         &self,
         bot_type: &str,

@@ -64,8 +64,8 @@ impl SessionIntake {
                 let description = format!("{:?}", rejected.code);
                 async {
                     tracing::warn!(
-                        code = ?rejected.code,
-                        reason = %rejected.reason,
+                        error_code = ?rejected.code,
+                        error_reason = %rejected.reason,
                         "session rejected at CLIENT_SETUP"
                     );
                     handshake.reject(rejected.code, &rejected.reason).await;
@@ -112,7 +112,6 @@ impl SessionIntake {
     }
 }
 
-/// The CLIENT_SETUP decision and the SERVER_SETUP that answers it.
 fn session_setup_span(
     session_id: SessionId,
     peer: SessionPeer,
@@ -198,8 +197,6 @@ impl SessionHandler {
                         .await;
                 });
             }
-            // Arrivals are refused at the transport until the sessions
-            // already accepted have all closed.
             tokio::select! {
                 _ = async {
                     while endpoint.accept().await.is_ok() {}

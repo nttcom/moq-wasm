@@ -18,8 +18,6 @@ use super::{
     SubgroupRun, eviction_queues::EvictionQueues, location, partial_object::PartialObject,
 };
 
-/// `epoch` tells a guard opened before the subgroup last closed apart from one
-/// of the current opening.
 pub(super) struct OpenSubgroup {
     pub(super) guards: usize,
     pub(super) epoch: u64,
@@ -54,30 +52,21 @@ fn subgroup_keys_of(group_id: u64) -> [RangeInclusive<SubgroupKey>; 2] {
     ]
 }
 
-/// The subgroups one group may track, open, finished or aborted; only a new
-/// stream subgroup is refused past it. Eviction keeps the group holding a live
-/// track's newest object, and with it these marks, so without a bound a
-/// publisher opening new Subgroup IDs in it grows them without end. draft-14
-/// sets no limit on Subgroup IDs.
+/// draft-14 sets no limit on the subgroups of a group.
 pub(crate) const MAX_SUBGROUPS_PER_GROUP: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Ledger {
     pub(super) objects: BTreeMap<moqt::object::Location, Arc<CachedObject>>,
-    /// Objects whose payload is still arriving. A location `objects` already
-    /// held when the object started never gets an entry.
     pub(super) partial_objects: BTreeMap<moqt::object::Location, Arc<PartialObject>>,
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
-    /// Groups whose last open subgroup closed since the last eviction.
     pub(super) groups_closed_since_eviction: Vec<u64>,
     pub(super) known_ranges: KnownRanges,
     pub(super) eviction_queues: EvictionQueues,
     pub(super) next_open_epoch: u64,
-    /// When the track's last publisher left; cleared when an ingest begins or
-    /// eviction purges the track.
     pub(super) publisher_left_at: Option<Instant>,
 }
 
@@ -110,9 +99,6 @@ impl Ledger {
         open + closed >= MAX_SUBGROUPS_PER_GROUP
     }
 
-    /// Checks only the groups of `removed` and the ones closed since the last
-    /// call: a group vanishes only when its last object leaves or its last
-    /// open subgroup closes.
     pub(super) fn forget_runs_of_vanished_groups(&mut self, removed: &[moqt::object::Location]) {
         let mut group_ids: Vec<u64> = removed.iter().map(|at| at.group_id).collect();
         group_ids.append(&mut self.groups_closed_since_eviction);
@@ -141,17 +127,11 @@ impl Ledger {
         }
     }
 
-    /// Whether an object of the group still holds a payload, in memory or on
-    /// disk.
     pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {
         self.group_objects(group_id, ObjectCursor::At(0))
             .any(|object| object.payload_len() > 0)
     }
 
-    /// A persisted track's status object outlives the memory TTL only beside
-    /// a payload of its group: removes those of the groups whose last payload
-    /// left with `removed`, and adds them to it. `newest_of_live_track` stays,
-    /// back in the arrivals so that a later pass judges it again.
     pub(super) fn remove_status_objects_of_emptied_groups(
         &mut self,
         removed: &mut Vec<moqt::object::Location>,
@@ -182,8 +162,6 @@ impl Ledger {
         }
     }
 
-    /// The run a reopened stream starts begins past every cached object of the
-    /// subgroup, so the object ids below it belong to the superseded runs.
     pub(super) fn start_run_if_reopening_aborted(&mut self, key: SubgroupKey) {
         if self.is_open(key) || !self.aborted_subgroups.remove(&key) {
             return;
@@ -272,7 +250,6 @@ impl Ledger {
             .map(|(_, object)| object)
     }
 
-    /// Skips objects past their MAX_CACHE_DURATION at `now`.
     pub(super) fn next_subgroup_object(
         &self,
         key: SubgroupKey,
@@ -304,7 +281,6 @@ impl Ledger {
         self.group_objects(group_id, from).next().cloned()
     }
 
-    /// Whether every position from `from` up to `until` in `group_id` is decided.
     pub(super) fn positions_decided(
         &self,
         group_id: u64,
@@ -337,7 +313,6 @@ impl Ledger {
     }
 
     pub(super) fn groups_in_range(&self, first_group_id: u64, last_group_id: u64) -> Vec<u64> {
-        // One lookup per cached group, not one step per cached object.
         let first_cached_group_from = |group_id: u64| {
             self.objects
                 .range(location(group_id, 0)..)
@@ -362,7 +337,6 @@ impl Ledger {
         self.objects.last_key_value().map(|(location, _)| *location)
     }
 
-    /// The newest object holding a payload, in memory or on disk.
     pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {
         self.objects
             .iter()
@@ -371,8 +345,6 @@ impl Ledger {
             .map(|(location, _)| *location)
     }
 
-    /// The oldest object holding an in-memory payload, except the locations a
-    /// live track keeps.
     pub(super) fn oldest_memory_payload(
         &self,
         exempt: [Option<moqt::object::Location>; 2],

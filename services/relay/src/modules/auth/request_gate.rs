@@ -38,12 +38,10 @@ pub(crate) fn requested_access(event: &MoqtSessionEvent) -> Option<(Operation, T
             } => Some((Operation::Subscribe, track_namespace)),
             FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
         },
-        // With a token it refreshes the session's token and reads no track.
         MoqtSessionEvent::TrackStatus(handler) => handler
             .authorization_tokens()
             .is_empty()
             .then(|| (Operation::Subscribe, handler.track_namespace().clone())),
-        // These are only logged, or act on what is registered under their own session.
         MoqtSessionEvent::GoAway(_)
         | MoqtSessionEvent::PublishNamespaceCancel(_)
         | MoqtSessionEvent::UnsubscribeNamespace(_)
@@ -76,13 +74,13 @@ pub(crate) async fn reject_unauthorized(event: MoqtSessionEvent, denied: Denied)
     if let MoqtSessionEvent::PublishNamespaceDone(handler) = &event {
         // PUBLISH_NAMESPACE_DONE has no error response (draft-14 §9.26).
         tracing::warn!(
-            reason = denied.reason,
+            error_reason = denied.reason,
             track_namespace = %handler.track_namespace,
             "PUBLISH_NAMESPACE_DONE denied; dropped"
         );
         return;
     }
-    tracing::warn!(reason = denied.reason, "request denied");
+    tracing::warn!(error_reason = denied.reason, "request denied");
     let reason = denied.reason.to_string();
     let sent = match event {
         MoqtSessionEvent::PublishNamespace(handler) => {

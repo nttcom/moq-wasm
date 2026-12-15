@@ -14,15 +14,13 @@ use super::{
 };
 use crate::listen::ingest_publisher::IngestOptions;
 
-/// A publisher streams media without pause, so a handshake that takes longer
-/// than this, or a session silent this long, belongs to a dead client.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<()> {
     let listener = TcpListener::bind(&addr)
         .await
         .with_context(|| format!("bind RTMP listener on {addr}"))?;
-    tracing::info!(%addr, "RTMP listener started");
+    tracing::info!(listen_address = %addr, "RTMP listener started");
 
     loop {
         let (socket, peer) = match listener.accept().await {
@@ -106,7 +104,7 @@ async fn handle_results(
                 handle_event(session, &mut queue, event, label, state).await?;
             }
             ServerSessionResult::UnhandleableMessageReceived(payload) => {
-                tracing::warn!(remote_address = %label, type_id = payload.type_id, size = payload.data.len(), "unhandled RTMP message");
+                tracing::warn!(remote_address = %label, rtmp_message_type_id = payload.type_id, payload_bytes = payload.data.len(), "unhandled RTMP message");
             }
         }
     }
@@ -154,7 +152,6 @@ mod tests {
         }
     }
 
-    /// Returns on EOF or a reset, whichever the closed server sends.
     async fn read_until_closed(client: &mut TcpStream) {
         let mut buf = [0u8; 4096];
         while matches!(client.read(&mut buf).await, Ok(read) if read > 0) {}
@@ -180,7 +177,7 @@ mod tests {
         read_until_closed(&mut client).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_client_silent_after_the_handshake_is_dropped() {
         // Arrange
         let (mut client, server) = connected_pair().await;
@@ -190,6 +187,11 @@ mod tests {
             (result, started.elapsed())
         });
         complete_client_handshake(&mut client).await;
+        // The server sends its first session packet only after the handshake timeout is gone,
+        // so reading it proves the handshake has completed before the clock pauses.
+        let mut first_packet_byte = [0u8; 1];
+        client.read_exact(&mut first_packet_byte).await.unwrap();
+        tokio::time::pause();
 
         // Act
         let (result, elapsed) = timeout(IDLE_TIMEOUT * 2, session)

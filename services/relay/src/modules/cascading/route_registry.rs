@@ -17,11 +17,7 @@ pub(crate) struct RelayInfo {
 
 #[async_trait]
 pub(crate) trait RelayRouteRegistry: Send + Sync {
-    /// Marks this relay as draining (draft-14 §3.5): other relays stop routing
-    /// new subscriptions to it and no longer name it as a migration target.
     async fn mark_draining(&self) -> anyhow::Result<()>;
-    /// The client-facing `host[:port]` of the other active relay with the
-    /// fewest client sessions, `None` when no other relay is active.
     async fn find_migration_target(&self) -> anyhow::Result<Option<String>>;
     async fn register_namespace_publisher(
         &self,
@@ -43,9 +39,6 @@ pub(crate) trait RelayRouteRegistry: Send + Sync {
         &self,
         track_key: &TrackKey,
     ) -> anyhow::Result<Vec<RelayInfo>>;
-    /// A relay watching a namespace (receiving one of its tracks for a client)
-    /// is told about every publisher that later announces it, like a
-    /// namespace subscriber.
     async fn register_watched_namespace(
         &self,
         track_namespace: &TrackNamespace,
@@ -66,8 +59,6 @@ pub(crate) trait RelayRouteRegistry: Send + Sync {
         &self,
         track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<()>;
-    /// The other relays whose clients subscribe to the namespace or a prefix
-    /// of it, or watch the namespace, each listed once.
     async fn find_namespace_subscribers(
         &self,
         track_namespace: &TrackNamespace,

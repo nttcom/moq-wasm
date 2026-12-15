@@ -4,8 +4,6 @@ use crate::modules::data_plane::cache::{
     track_cache::{OpenSubgroupGuard, TrackCache, TrackMalformed},
 };
 
-/// The group a track's datagrams are filling: it stays open in the cache
-/// until a datagram of another group arrives or the track's ingest ends.
 pub(crate) struct DatagramGroup<'a> {
     cache: &'a TrackCache,
     open: Option<(u64, OpenSubgroupGuard<'a>)>,

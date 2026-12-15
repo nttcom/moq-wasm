@@ -10,13 +10,10 @@ use crate::modules::{
 
 pub(crate) struct SubscribeUpdate;
 
-/// What the session worker does after an update.
 #[derive(Debug, PartialEq)]
 pub(crate) enum UpdateVerdict {
     Done,
-    /// End the subscription with this PUBLISH_DONE.
     EndSubscription(PublishDoneReason),
-    /// Close the session with PROTOCOL_VIOLATION for this reason.
     CloseSession(&'static str),
 }
 
@@ -68,8 +65,8 @@ impl SubscribeUpdate {
             tracing::warn!(
                 session_id,
                 subscription_request_id,
-                ?current,
-                ?requested,
+                current_delivery_control = ?current,
+                requested_delivery_control = ?requested,
                 "SUBSCRIBE_UPDATE widens the subscription"
             );
             return UpdateVerdict::CloseSession("the update widens the subscription");
@@ -91,7 +88,7 @@ impl SubscribeUpdate {
             tracing::info!(
                 session_id,
                 subscription_request_id,
-                ?requested,
+                requested_delivery_control = ?requested,
                 "downstream subscription updated"
             );
         }
@@ -122,7 +119,6 @@ mod tests {
     const SUBSCRIBER_SESSION: SessionId = 2;
     const SUBSCRIPTION: u64 = 100;
 
-    /// The subscription's current range repeated, as a draft-14 update does.
     const FROM_START: FilterType = FilterType::AbsoluteStart {
         location: Location {
             group_id: 0,
@@ -147,8 +143,6 @@ mod tests {
         }
     }
 
-    /// A subscription with `control` on a track whose cache holds group 3
-    /// with objects 0 and 1.
     fn subscription_with(control: DeliveryControl) -> Updated {
         let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let cache_store = TrackCacheStore::new();

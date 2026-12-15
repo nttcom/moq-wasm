@@ -19,7 +19,7 @@ use crate::{
 
 const MEDIA_CHANNEL_CAPACITY: usize = 256;
 /// Objects the relay has not sent this long after receiving them would
-/// play late, so it drops them (draft-14 §9.2.1.2). Same as the browser player.
+/// play late, so it drops them (draft-14 §9.2.1.2).
 const DELIVERY_TIMEOUT_MS: u64 = 2_000;
 
 /// Subscribes to an MSF broadcast and yields its media events: the LOC video
@@ -43,15 +43,14 @@ impl BroadcastReader {
     /// Reads the same catalog and tracks as [`Self::run`] using only the
     /// subscriber. Keep its session alive until the reader finishes.
     pub async fn run_with_subscriber(
-        mut subscriber: Subscriber,
+        subscriber: Subscriber,
         namespace: &str,
         choice: TrackChoice<'_>,
     ) -> Result<Self> {
-        let tracks = CatalogReader::open_with_subscriber(&mut subscriber, namespace)
-            .await?
-            .next_selection(choice)
-            .await?
-            .context("catalog track ended before it listed a track to read")?;
+        let mut catalog = CatalogReader::open_with_subscriber(subscriber, namespace).await?;
+        let tracks = catalog.next_selection(choice).await;
+        let mut subscriber = catalog.into_subscriber().await;
+        let tracks = tracks?.context("catalog track ended before it listed a track to read")?;
         tracing::info!(
             namespace,
             video = tracks

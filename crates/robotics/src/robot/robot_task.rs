@@ -28,10 +28,8 @@ use crate::{
     tracks::{TrackKind, now_ms, write_record},
 };
 
-/// The dead man is checked at least this often.
 const MAX_TICK_PERIOD_MS: u64 = 50;
 
-/// A call of the application that the robot's loop answers.
 pub(super) enum Request {
     StartEpisode {
         task: String,
@@ -44,7 +42,6 @@ pub(super) enum Request {
     },
 }
 
-/// Runs the robot's loop: the only owner of its `Arbiter`.
 pub(super) struct RobotTask {
     handle: JoinHandle<()>,
 }
@@ -63,8 +60,6 @@ impl Drop for RobotTask {
     }
 }
 
-/// Feeds the `Arbiter` what the room sends and the application asks, in one
-/// order, and acts on its outputs.
 pub(super) struct RobotLoop {
     session: Arc<client::Session>,
     broadcast: Broadcast,
@@ -74,14 +69,10 @@ pub(super) struct RobotLoop {
     request_receiver: mpsc::UnboundedReceiver<Request>,
     command_sender: mpsc::UnboundedSender<Command>,
     arbiter: Arbiter,
-    /// The candidates whose namespace is published, relative to the room.
     candidates: HashSet<String>,
-    /// The `action` track read per candidate; a PUBLISH of the track again
-    /// replaces its reader.
     driver_tracks: HashMap<String, DriverTrackTask>,
     record_sender: mpsc::UnboundedSender<DriverRecord>,
     record_receiver: mpsc::UnboundedReceiver<DriverRecord>,
-    /// The open episode's id.
     episode: Option<u64>,
     next_episode_id: u64,
 }
@@ -124,7 +115,6 @@ impl RobotLoop {
         }
     }
 
-    /// Returns once the relay session has ended, after the hold it causes.
     async fn run(mut self) {
         let mut ticks = tokio::time::interval(tick_period(self.config));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -181,9 +171,6 @@ impl RobotLoop {
         }
     }
 
-    /// Reads a candidate's `action` from the group its PUBLISH found, at the
-    /// track's priority and with the action age as its DELIVERY TIMEOUT;
-    /// rejects every other track.
     async fn track(&mut self, request: PublishRequest) {
         let namespace = request.namespace().clone();
         let sender = relative_to(&self.room, &namespace).filter(|sender| is_candidate(sender));
@@ -315,7 +302,6 @@ impl RobotLoop {
                     let _ = self.command_sender.send(Command::Hold(reason));
                 }
                 Output::Control(control) => {
-                    // A stale driver is logged by its hold.
                     if control.reason != ControlReason::Stale {
                         tracing::info!(
                             track_namespace = %self.track_namespace(),
@@ -345,8 +331,6 @@ impl RobotLoop {
     }
 }
 
-/// `namespace` relative to `room`. `None` for a namespace outside `room`, `room` itself, or one with a
-/// field outside UTF-8, which no candidate has.
 fn relative_to(room: &[String], namespace: &TrackNamespace) -> Option<String> {
     let fields = namespace.utf8_fields()?;
     let in_room =
@@ -354,8 +338,6 @@ fn relative_to(room: &[String], namespace: &TrackNamespace) -> Option<String> {
     in_room.then(|| fields[room.len()..].join("/"))
 }
 
-/// A tenth of the hold timeout, between 1 ms and `MAX_TICK_PERIOD_MS`, so a
-/// hold comes at most 10 % late.
 fn tick_period(config: ArbiterConfig) -> Duration {
     Duration::from_millis((config.hold_timeout_ms / 10).clamp(1, MAX_TICK_PERIOD_MS))
 }

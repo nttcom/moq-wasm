@@ -2,23 +2,17 @@ use std::ops::Bound;
 
 use moqt::object::Location;
 
-/// Where a reader of one group stands. Orders by position, past the group
-/// after every Object ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ObjectCursor {
-    /// Before this Object ID, which is still to be read.
     At(u64),
-    /// After Object ID `u64::MAX`, the group's last.
     PastGroup,
 }
 
 impl ObjectCursor {
-    /// Right after `object_id`: `PastGroup` after `u64::MAX`.
     pub(crate) fn after(object_id: u64) -> Self {
         object_id.checked_add(1).map_or(Self::PastGroup, Self::At)
     }
 
-    /// The first Object ID not yet read; `None` past the group.
     pub(crate) fn object_id(self) -> Option<u64> {
         match self {
             Self::At(object_id) => Some(object_id),
@@ -26,8 +20,6 @@ impl ObjectCursor {
         }
     }
 
-    /// The Locations of `group_id` from the cursor to the end of the group,
-    /// as `BTreeMap::range` bounds: empty past the group.
     pub(crate) fn rest_of_group(self, group_id: u64) -> (Bound<Location>, Bound<Location>) {
         let last = Location {
             group_id,

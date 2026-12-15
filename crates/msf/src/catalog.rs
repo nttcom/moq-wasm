@@ -10,7 +10,6 @@ use crate::validation;
 /// draft-ietf-moq-msf-02 §5: the catalog track MUST have this name.
 pub const CATALOG_TRACK_NAME: &str = "catalog";
 
-/// The catalog `version` (draft-ietf-moq-msf-02 §5.1.1).
 const MSF_VERSION: &str = "draft-02";
 
 /// An independent catalog (draft-ietf-moq-msf-02 §5.1).
@@ -63,13 +62,59 @@ impl fmt::Display for CatalogParseError {
 
 impl std::error::Error for CatalogParseError {}
 
+/// The `type` values draft-ietf-moq-msf-02 §5.1.7 defines for an
+/// `initDataList` entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KnownInitDataType {
+    Inline,
+    TrackProperty,
+    ObjectProperty,
+}
+
+/// The `type` of an `initDataList` entry (draft-ietf-moq-msf-02 §5.1.7),
+/// keeping a type the draft does not define.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InitDataType {
+    Known(KnownInitDataType),
+    Other(String),
+}
+
+impl KnownInitDataType {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::TrackProperty => "track-property",
+            Self::ObjectProperty => "object-property",
+        }
+    }
+}
+
+impl From<KnownInitDataType> for InitDataType {
+    fn from(init_data_type: KnownInitDataType) -> Self {
+        Self::Known(init_data_type)
+    }
+}
+
+impl InitDataType {
+    /// The string `serde_json` writes for this init data type.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(init_data_type) => init_data_type.as_str(),
+            Self::Other(value) => value,
+        }
+    }
+}
+
 /// An entry of `initDataList` (draft-ietf-moq-msf-02 §5.1.7), named by the
 /// `initRef` of the tracks it initializes (§5.2.14).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitData {
     pub id: String,
-    /// `inline`, the only type the draft defines, carries Base64 `data`.
-    pub r#type: String,
+    pub r#type: InitDataType,
+    /// Base64 for an `inline` entry; the hexadecimal property type for a
+    /// `track-property` or `object-property` entry.
     pub data: String,
 }
 
@@ -109,7 +154,6 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// The catalog as JSON, the pair of `parse`.
     pub fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("an MSF catalog holds string keys and JSON values only")
     }
@@ -120,14 +164,19 @@ impl Catalog {
             .filter(|track| track.packaging == Packaging::Known(KnownPackaging::Loc))
     }
 
-    /// The Base64 `data` of the `initDataList` entry `track`'s `initRef`
-    /// names (draft-ietf-moq-msf-02 §5.1.7, §5.2.14).
+    /// The `data` of the inline `initDataList` entry `track`'s `initRef`
+    /// names (draft-ietf-moq-msf-02 §5.1.7, §5.2.14). `None` for a
+    /// `track-property` or `object-property` entry: the track or its objects
+    /// carry that data (§12.2).
     pub fn init_data(&self, track: &Track) -> Option<&str> {
         let init_ref = track.init_ref.as_deref()?;
         self.init_data_list
             .iter()
             .flatten()
-            .find(|entry| entry.id == init_ref)
+            .find(|entry| {
+                entry.id == init_ref
+                    && entry.r#type == InitDataType::Known(KnownInitDataType::Inline)
+            })
             .map(|entry| entry.data.as_str())
     }
 }
@@ -139,18 +188,54 @@ mod tests {
 
     #[test]
     fn to_json_round_trips_through_parse() {
-        // Arrange: an unknown role and an inline init data entry
+        // Arrange: an unknown role and init data entries of every type, including one the draft does not define
         let mut track = Track::new("slides", KnownPackaging::Loc, true);
         track.role = Some(TrackRole::Other("slideshow".to_string()));
         let init_data = track.set_inline_init_data("ERA=".to_string());
         let mut catalog = Catalog::new(vec![track], 1_759_924_160_383);
-        catalog.init_data_list = Some(vec![init_data]);
+        catalog.init_data_list = Some(vec![
+            init_data,
+            InitData {
+                id: "track-property".to_string(),
+                r#type: KnownInitDataType::TrackProperty.into(),
+                data: "0F".to_string(),
+            },
+            InitData {
+                id: "object-property".to_string(),
+                r#type: KnownInitDataType::ObjectProperty.into(),
+                data: "0F".to_string(),
+            },
+            InitData {
+                id: "url".to_string(),
+                r#type: InitDataType::Other("url".to_string()),
+                data: "https://example.com/init.mp4".to_string(),
+            },
+        ]);
 
         // Act
         let payload = catalog.to_json();
 
         // Assert
         assert_eq!(Catalog::parse(&payload).unwrap(), catalog);
+    }
+
+    #[test]
+    fn as_str_is_the_string_serde_writes() {
+        // Arrange
+        let types = [
+            InitDataType::Known(KnownInitDataType::Inline),
+            InitDataType::Known(KnownInitDataType::TrackProperty),
+            InitDataType::Known(KnownInitDataType::ObjectProperty),
+            InitDataType::Other("url".to_string()),
+        ];
+
+        // Act / Assert
+        for init_data_type in &types {
+            assert_eq!(
+                serde_json::to_value(init_data_type).unwrap(),
+                init_data_type.as_str()
+            );
+        }
     }
 
     #[test]
@@ -297,21 +382,32 @@ mod tests {
     }
 
     #[test]
-    fn init_data_is_the_data_of_the_entry_init_ref_names() {
+    fn init_data_is_the_data_of_the_inline_entry_init_ref_names() {
         // Arrange
         let mut video = Track::new("video", KnownPackaging::Cmaf, true);
         let video_init = video.set_inline_init_data("VklE".to_string());
         let mut audio = Track::new("audio", KnownPackaging::Cmaf, true);
         let audio_init = audio.set_inline_init_data("QVVE".to_string());
+        let mut property = Track::new("property", KnownPackaging::Cmaf, true);
+        property.init_ref = Some("property-init".to_string());
         let mut dangling = Track::new("dangling", KnownPackaging::Cmaf, true);
         dangling.init_ref = Some("missing".to_string());
         let unreferenced = Track::new("plain", KnownPackaging::Cmaf, true);
         let mut catalog = Catalog::new(vec![], 0);
-        catalog.init_data_list = Some(vec![video_init, audio_init]);
+        catalog.init_data_list = Some(vec![
+            video_init,
+            audio_init,
+            InitData {
+                id: "property-init".to_string(),
+                r#type: KnownInitDataType::TrackProperty.into(),
+                data: "0F".to_string(),
+            },
+        ]);
 
         // Act / Assert
         assert_eq!(catalog.init_data(&audio), Some("QVVE"));
         assert_eq!(catalog.init_data(&video), Some("VklE"));
+        assert_eq!(catalog.init_data(&property), None);
         assert_eq!(catalog.init_data(&dangling), None);
         assert_eq!(catalog.init_data(&unreferenced), None);
     }
@@ -325,7 +421,10 @@ mod tests {
         let catalog: Catalog = serde_json::from_str(json).unwrap();
 
         // Assert
-        assert_eq!(catalog.init_data_list.unwrap()[0].r#type, "url");
+        assert_eq!(
+            catalog.init_data_list.unwrap()[0].r#type,
+            InitDataType::Other("url".to_string())
+        );
         assert_eq!(catalog.tracks[0].init_ref.as_deref(), Some("init-hd"));
     }
 }

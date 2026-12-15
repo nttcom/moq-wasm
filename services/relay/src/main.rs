@@ -10,8 +10,6 @@ use relay::ProcessGauges;
 use tokio::signal::unix::{SignalKind, signal};
 
 const CERT_DIR: &str = "keys";
-/// Bound on waiting for the CONNECTION_CLOSE of the sessions closed with
-/// GOAWAY_TIMEOUT to leave the socket before the process exits.
 const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// `docker stop` and Kubernetes stop the relay with SIGTERM, not SIGINT.
@@ -48,8 +46,6 @@ fn create_certs_for_test_if_needed(cert_dir: &Path) -> anyhow::Result<()> {
         tracing::debug!("certificates already exist");
         return Ok(());
     }
-    // Relays started together race to create `cert_dir`; the rename keeps it
-    // to one complete pair.
     static NEXT_STAGING: AtomicU64 = AtomicU64::new(0);
     let mut staging_name = cert_dir.file_name().unwrap_or_default().to_os_string();
     staging_name.push(format!(
@@ -108,8 +104,8 @@ async fn main() -> anyhow::Result<()> {
         });
 
     tracing::info!(
-        port = config.port,
-        inner_port = config.inner_port,
+        listen_port = config.port,
+        inner_listen_port = config.inner_port,
         "Relay server started with external QUIC + WebTransport and inner QUIC"
     );
     tracing::debug!("Ctrl+C or SIGTERM to shut down");

@@ -49,7 +49,7 @@ for track in parsed.loc_tracks() {
 | `Catalog`, `CATALOG_TRACK_NAME` | MSF `"catalog"` document (`new`, `parse`, `loc_tracks()`, `init_data()`) |
 | `Track`, `InitData` | Track entry with `cmaf_sibling()`, `set_inline_init_data()`, `has_role()`, and `dependencies()` |
 | `Dependency` | Inter-track reference (`TrackName(String)` or `RenderGroup(u64)`) with `Dependency::on_tracks()` |
-| `Packaging`, `KnownPackaging`, `TrackRole`, `KnownTrackRole` | Packaging (`loc`, `cmaf`, `mediatimeline`, `eventtimeline`) and track role enums with `Other(String)` fallback |
+| `Packaging`, `KnownPackaging`, `TrackRole`, `KnownTrackRole`, `InitDataType`, `KnownInitDataType` | Packaging (`loc`, `cmaf`, `mediatimeline`, `eventtimeline`), track role, and init data type (`inline`, `track-property`, `object-property`) enums with `Other(String)` fallback |
 
 ### Timelines, helpers & errors
 
@@ -66,7 +66,7 @@ for track in parsed.loc_tracks() {
 - **Version & deltas**: Requires `version: "draft-02"` (`UnsupportedVersion` otherwise) and rejects delta updates (`DeltaUpdate`).
 - **Names & namespaces**: Rejects empty track names, empty namespace segments, or namespaces with > 32 `/`-delimited segments.
 - **Dependencies**: Each `TrackName` entry in `depends` must resolve to exactly one other target track in the catalog (no self-references or ambiguous target names); each `RenderGroup` must exist on at least one track.
-- **Unresolved `initRef`**: Not rejected at parse time—`catalog.init_data(track)` returns `None`, so check the lookup result when initialization data is required.
+- **Unresolved `initRef`**: Not rejected at parse time—`catalog.init_data(track)` returns `None` for an unresolved reference or an entry whose type is not `inline`, so check the lookup result when initialization data is required.
 
 Required track fields by packaging and role:
 

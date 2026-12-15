@@ -23,9 +23,18 @@ pub(crate) struct ArchiveTrack {
     _task: Option<AbortOnDrop>,
     subscription: Option<Subscription>,
     subscriber: Option<Subscriber>,
-    /// The track name `subscribe` was given.
     pub(crate) name: String,
     receiver: mpsc::Receiver<Result<Event>>,
+}
+
+/// Whether a subscription starts with a joining FETCH of the current group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CurrentGroup {
+    Skipped,
+    /// A failed FETCH, other than one with nothing cached, fails the track.
+    Required,
+    /// A failed FETCH leaves the live subscription running.
+    Optional,
 }
 
 impl ArchiveTrack {
@@ -34,7 +43,7 @@ impl ArchiveTrack {
         namespace: &str,
         name: &str,
         filter_type: FilterType,
-        current_group: bool,
+        current_group: CurrentGroup,
     ) -> Result<Self, RequestFailure> {
         let mut subscriber = session.subscriber();
         let unsubscriber = session.subscriber();
@@ -54,16 +63,15 @@ impl ArchiveTrack {
         let (sender, receiver) = mpsc::channel(64);
         let task_subscription = subscription.clone();
         let task = executor::spawn("recorder-archive-track", async move {
-            if current_group && task_subscription.content_exists() != ContentExists::False {
+            if current_group != CurrentGroup::Skipped
+                && task_subscription.content_exists() != ContentExists::False
+            {
                 let fetched = async {
                     let handle = match subscriber
                         .fetch_relative_joining(&task_subscription, 0, FetchOption::default())
                         .await
                     {
                         Ok(handle) => handle,
-                        // A short-retention track may replace or expire the
-                        // object SUBSCRIBE_OK reported before the FETCH is
-                        // served; the live subscription still works.
                         Err(error) if nothing_cached(&error) => {
                             tracing::debug!(
                                 track_namespace = %task_subscription.track_namespace(),
@@ -75,17 +83,26 @@ impl ArchiveTrack {
                         Err(error) => return Err(error.into()),
                     };
                     let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
-                    while let Fetch::Object(object) = receiver.receive().await? {
-                        if sender.send(Ok(Event::Object(object))).await.is_err() {
-                            break;
+                    loop {
+                        match receiver.receive().await? {
+                            Fetch::Object(object) => {
+                                if sender.send(Ok(Event::Object(object))).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Fetch::UnknownRange { .. } => {}
+                            Fetch::End => break,
                         }
                     }
                     anyhow::Ok(())
                 }
                 .await;
                 if let Err(error) = fetched {
-                    let _ = sender.send(Err(error)).await;
-                    return;
+                    if current_group == CurrentGroup::Required {
+                        let _ = sender.send(Err(error)).await;
+                        return;
+                    }
+                    tracing::debug!(%error, "joining FETCH of the current group failed; continuing live");
                 }
             }
             let data = match subscriber.accept_data_receiver(&task_subscription).await {
@@ -122,7 +139,6 @@ impl ArchiveTrack {
                                             }
                                             break
                                         },
-                                        // As in moqt's TrackReader, a failed subgroup stream ends only that stream.
                                         Err(error) => { tracing::debug!(%error, "subgroup stream failed; the track goes on"); break; }
                                     }
                                 }
@@ -157,8 +173,6 @@ impl ArchiveTrack {
         self.receiver.poll_recv(cx).map(Option::transpose)
     }
 
-    /// Unsubscribes and waits for the UNSUBSCRIBE to be sent, so a later
-    /// SUBSCRIBE of the same track does not overlap it.
     pub(crate) async fn close(mut self) {
         drop(self._task.take());
         if let (Some(subscription), Some(subscriber)) =
@@ -189,25 +203,23 @@ impl Drop for ArchiveTrack {
     }
 }
 
-/// One `catalog` subscription shared by all archive recordings of a
-/// namespace, including later parts of one recording.
 pub(crate) struct CatalogFeed {
     readers: mpsc::UnboundedSender<mpsc::UnboundedSender<Result<Event, String>>>,
     _task: AbortOnDrop,
 }
 
 impl CatalogFeed {
-    /// Subscribes `catalog` from its current group.
     pub(crate) async fn subscribe(
         session: &Session,
         namespace: &str,
+        current_group: CurrentGroup,
     ) -> Result<Self, RequestFailure> {
         let track = ArchiveTrack::subscribe(
             session,
             namespace,
             "catalog",
             FilterType::LargestObject,
-            true,
+            current_group,
         )
         .await?;
         let (readers, mut new_readers) =
@@ -263,9 +275,6 @@ impl CatalogFeed {
         })
     }
 
-    /// A reader that starts with the latest catalog object and then receives
-    /// every later event; once the track ended, the latest object is all it
-    /// receives.
     pub(crate) fn reader(&self) -> Result<CatalogStream> {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.readers
@@ -275,7 +284,6 @@ impl CatalogFeed {
     }
 }
 
-/// The events one archive part reads from a shared `CatalogFeed`.
 pub(crate) struct CatalogStream {
     receiver: mpsc::UnboundedReceiver<Result<Event, String>>,
 }
@@ -291,7 +299,7 @@ impl CatalogStream {
 }
 
 /// Whether a FETCH rejection means the range held no cached objects; draft-18
-/// carries it as `InvalidRange`, which folds together with `NoObjects`.
+/// carries it as `InvalidRange`.
 fn nothing_cached(error: &RequestFailure) -> bool {
     matches!(
         error,
@@ -346,12 +354,10 @@ mod tests {
         let connection = RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
-        let feed = CatalogFeed::subscribe(&connection.session, "anon/test")
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test", CurrentGroup::Required)
             .await
             .unwrap();
         let mut first = feed.reader().unwrap();
-        // A track that ends without a stream keeps its subscription open for
-        // the PUBLISH_DONE grace period.
         let catalog = OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"catalog"));
         publisher
             .origin
@@ -393,7 +399,7 @@ mod tests {
             object(1, ObjectStatus::EndOfGroup, b""),
         ]);
         let connection = RelayConnection::connect(&url, false, None).await.unwrap();
-        let feed = CatalogFeed::subscribe(&connection.session, "anon/test")
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test", CurrentGroup::Required)
             .await
             .unwrap();
         let mut first = feed.reader().unwrap();
@@ -413,7 +419,6 @@ mod tests {
     async fn receives_datagrams_and_empty_status_objects_without_losing_fields() {
         // Arrange
         let mut headers = ExtensionHeaders::default();
-        // Two well-formed Key-Value-Pairs: moqt refuses malformed Immutable Properties.
         headers.push_immutable_extension(Bytes::from_static(&[0x02, 0x05, 0x0D, 0x02, b'a', b'b']));
         let first = Object {
             location: Location {
@@ -448,7 +453,7 @@ mod tests {
             "anon/test",
             "video",
             FilterType::LargestObject,
-            false,
+            CurrentGroup::Skipped,
         )
         .await
         .unwrap();
@@ -495,7 +500,7 @@ mod tests {
             "anon/test",
             "video",
             FilterType::LargestObject,
-            false,
+            CurrentGroup::Skipped,
         )
         .await
         .unwrap();
@@ -556,7 +561,7 @@ mod tests {
             "anon/test",
             "catalog",
             FilterType::LargestObject,
-            true,
+            CurrentGroup::Required,
         )
         .await
         .unwrap();
@@ -575,7 +580,7 @@ mod tests {
             .unwrap();
 
         // Act: the origin answers the joining FETCH with NoObjects after the replacement
-        publisher.release_fetch.send(()).unwrap();
+        publisher.release_fetch.send(None).unwrap();
         let object = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match track.next().await {
@@ -612,7 +617,7 @@ mod tests {
             "anon/test",
             "catalog",
             FilterType::LargestObject,
-            true,
+            CurrentGroup::Required,
         )
         .await
         .unwrap();
@@ -630,7 +635,7 @@ mod tests {
             .unwrap();
 
         // Act: the ended track's subscription is gone, so the FETCH is rejected as invalid
-        publisher.release_fetch.send(()).unwrap();
+        publisher.release_fetch.send(None).unwrap();
         let event = tokio::time::timeout(Duration::from_secs(5), track.next())
             .await
             .unwrap();
@@ -646,6 +651,52 @@ mod tests {
                 ..
             })
         ));
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_optional_current_group_that_cannot_be_fetched_leaves_the_catalog_running() {
+        // Arrange
+        let mut publisher = gated_fetch_publisher(
+            "anon/test",
+            "catalog",
+            Retention::NewestOnly,
+            OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"first")),
+        )
+        .await;
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test", CurrentGroup::Optional)
+            .await
+            .unwrap();
+        let mut reader = feed.reader().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut publisher.fetch_held)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Act
+        publisher
+            .release_fetch
+            .send(Some(RequestErrorCode::InternalError))
+            .unwrap();
+        publisher
+            .origin
+            .write(
+                &parse_namespace_path("anon/test"),
+                &TrackName::from("catalog"),
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"second")),
+            )
+            .await
+            .unwrap();
+        let mut payload = next_payload(&mut reader).await;
+        while payload.as_deref() == Some(b"") {
+            payload = next_payload(&mut reader).await;
+        }
+
+        // Assert
+        assert_eq!(payload.as_deref(), Some(&b"second"[..]));
         connection.close().await;
     }
 }

@@ -22,8 +22,6 @@ use speaker::Speakers;
 pub type EventSource = Box<dyn Iterator<Item = Result<MediaEvent>> + Send>;
 
 const INPUT_QUEUE_BYTES: u64 = 4 * 1024 * 1024;
-/// A frame followed by a longer gap (a camera turned off) is shown this
-/// long; the participant then leaves the stage until its next frame.
 const MAX_FRAME_DURATION: gst::ClockTime = gst::ClockTime::SECOND;
 /// Browsers send a screen share's frames only when the screen changes.
 const MAX_SCREEN_SHARE_FRAME_DURATION: gst::ClockTime = gst::ClockTime::from_seconds(5);
@@ -259,8 +257,6 @@ fn spawn_feeder(
         .context("spawn composite feeder")
 }
 
-/// A frame lasts until the next frame's decode time: decode-time spacing
-/// equals presentation-time spacing, also with B-frames.
 fn feed_video(
     source: &AppSrc,
     events: EventSource,
@@ -269,8 +265,6 @@ fn feed_video(
     last_frame_duration: gst::ClockTime,
 ) -> Result<()> {
     let mut held: Option<VideoSample> = None;
-    // A config applies after the held frame, which is pushed only once the
-    // next frame gives its duration.
     let mut next_caps = None;
     for event in events {
         match event? {
@@ -340,8 +334,6 @@ fn push(source: &AppSrc, buffer: gst::Buffer) -> Result<()> {
         .map_err(|error| anyhow!("push sample into compositor: {error:?}"))
 }
 
-/// H.264 and H.265 samples are Annex-B with in-band parameter sets, so a
-/// resolution change keeps the same caps.
 fn video_caps(config: &VideoConfig) -> gst::Caps {
     match config {
         VideoConfig::Avc(_) => gst::Caps::builder("video/x-h264")
@@ -426,8 +418,6 @@ mod tests {
             .collect()
     }
 
-    /// Where the last video frame of `events` ends, given the last frame
-    /// lasts one output frame.
     fn video_end(events: &[MediaEvent]) -> Timestamp {
         let last = events
             .iter()

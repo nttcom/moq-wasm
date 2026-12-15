@@ -7,8 +7,6 @@ use crate::{
     config::ClickHouseConfig,
 };
 
-/// An API server on a free port whose ClickHouse refuses every connection,
-/// with the server's base URL.
 pub(crate) async fn api_server(state: impl FnOnce(ClickHouse) -> ApiState) -> (String, ApiServer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -32,8 +30,6 @@ pub(crate) fn snapshot(timestamp_ms: u64) -> RelaySnapshot {
     }
 }
 
-/// The VTS `/verify` answer for a token of `app_id` issued a minute ago that
-/// lives another hour.
 pub(crate) fn vts_answer(app_id: &str, subscribe: Option<&str>) -> String {
     let now = auth_token::unix_now();
     serde_json::json!({

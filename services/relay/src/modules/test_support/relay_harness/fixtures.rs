@@ -6,8 +6,6 @@ pub(crate) mod subscription;
 use crate::modules::data_plane::cache::track_cache::PlannedFetch;
 pub(crate) use crate::modules::data_plane::cache::track_cache::location;
 
-/// The plan as Ok(object location) and Err(last position) for each unknown
-/// stretch.
 pub(crate) fn planned_steps(plan: Vec<PlannedFetch>) -> Vec<Result<(u64, u64), (u64, u64)>> {
     plan.into_iter()
         .map(|step| match step {

@@ -20,11 +20,8 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn forward(&self) -> bool;
     fn _filter_type(&self) -> FilterType;
     fn new_group_request(&self) -> Option<u64>;
-    /// The DELIVERY TIMEOUT parameter in milliseconds.
-    fn delivery_timeout(&self) -> Option<u64>;
-    /// The RENDEZVOUS_TIMEOUT parameter (draft-18 §10.2.6).
+    fn delivery_timeout_ms(&self) -> Option<u64>;
     fn rendezvous_timeout(&self) -> Option<Duration>;
-    /// Leaves the SUBSCRIBE unanswered for good: its subscriber cancelled it.
     fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
@@ -72,7 +69,7 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     fn new_group_request(&self) -> Option<u64> {
         self.new_group_request
     }
-    fn delivery_timeout(&self) -> Option<u64> {
+    fn delivery_timeout_ms(&self) -> Option<u64> {
         self.delivery_timeout
     }
     fn rendezvous_timeout(&self) -> Option<Duration> {
@@ -95,8 +92,6 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
-        // moqt sends the handler's `track_properties` field; the clone shares
-        // the original's response guard.
         let mut handler = self.clone();
         handler.track_properties = track_properties;
         moqt::subscribe::SubscribeHandler::ok_with_track_alias(

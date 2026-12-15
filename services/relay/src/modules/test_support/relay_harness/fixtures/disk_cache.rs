@@ -16,7 +16,6 @@ use crate::{
 
 use super::cached_object::stream_object_with_payload;
 
-/// A fresh directory under the system temp dir, removed on drop.
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
@@ -63,7 +62,6 @@ impl Drop for TempDir {
     }
 }
 
-/// A cache without a disk holding one in-memory object with `payload`.
 pub(crate) fn cache_with_object(payload: &'static [u8]) -> (Arc<TrackCache>, CachedObject) {
     let cache = Arc::new(TrackCache::new());
     let object = stream_object_with_payload(0, 0, Bytes::from_static(payload));

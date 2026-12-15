@@ -1,6 +1,3 @@
-//! Checks which publishers wake a SUBSCRIBE held for one (draft-18
-//! §10.2.6), and how long the hold is registered.
-
 use crate::modules::test_support::ns;
 use std::sync::Arc;
 
@@ -9,7 +6,6 @@ use crate::modules::{
     domain::{session_peer::SessionPeer, track_key::TrackKey},
 };
 
-/// Whether `waiter` was woken, without waiting.
 async fn woken(waiter: &RendezvousWaiter) -> bool {
     let wake = waiter.wake();
     tokio::select! {
@@ -19,7 +15,6 @@ async fn woken(waiter: &RendezvousWaiter) -> bool {
     }
 }
 
-/// Holds a client's SUBSCRIBE of `ns/track` for `session_id`.
 fn hold(table: &Arc<InMemoryLocalPubSubDirectory>, session_id: u64) -> RendezvousWaiter {
     table.register_rendezvous_waiter(
         session_id,

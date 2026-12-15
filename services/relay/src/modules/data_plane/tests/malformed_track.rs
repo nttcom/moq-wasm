@@ -19,8 +19,6 @@ fn empty_datagram(object_id: u64, status: ObjectStatus) -> Object {
     }
 }
 
-/// Sends datagram {0,0} as an empty Normal object, then as End of Group,
-/// then datagram {0,1}.
 async fn send_a_status_only_duplicate(upstream: &UpstreamTrack) {
     upstream.datagram(empty_datagram(0, ObjectStatus::Normal));
     upstream.datagram(empty_datagram(0, ObjectStatus::EndOfGroup));

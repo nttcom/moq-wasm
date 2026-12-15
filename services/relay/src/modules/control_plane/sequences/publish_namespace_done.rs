@@ -57,9 +57,6 @@ impl PublishNamespaceDone {
         let withdrawn_from =
             Self::notify_local_subscribers(ctx, session_id, is_client_session, track_namespace)
                 .await;
-        // The end of an earlier request read after the session's later
-        // PUBLISH_NAMESPACE of the namespace: the subscribers see the
-        // withdrawal and the publication in the order the session sent them.
         for subscriber_session_id in withdrawn_from {
             let announcement = Announcement {
                 session_id: subscriber_session_id,
@@ -88,8 +85,6 @@ impl PublishNamespaceDone {
         skip_all,
         fields(track_namespace = %track_namespace)
     )]
-    /// Tells the namespace subscribers the publisher session withdrew it
-    /// (`NamespaceState::withdrawals_of`); returns the subscribers told.
     pub(crate) async fn notify_local_subscribers(
         ctx: &RelayContext,
         publisher_session_id: SessionId,
@@ -137,11 +132,6 @@ impl PublishNamespaceDone {
         }
     }
 
-    /// Withdraws the publisher route unless a client published the namespace
-    /// again meanwhile; only once it is withdrawn, tells remote subscriber
-    /// relays the namespace is gone, so they can drop their local copy. The
-    /// route stays locked until they are told, so a later publisher's
-    /// PUBLISH_NAMESPACE reaches them after this DONE.
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.publish_namespace_done.withdraw_namespace_publication",
@@ -219,8 +209,6 @@ mod tests {
     const EARLIER_REQUEST: u64 = 0;
     const LATER_REQUEST: u64 = 2;
 
-    /// A context whose repository holds `NAMESPACE_SUBSCRIBER` and
-    /// `LEAVING_PUBLISHER`, a session of `publisher_peer`.
     async fn subscriber_context(
         namespaces: &Arc<NamespaceRegistry>,
         publisher_peer: SessionPeer,
@@ -246,8 +234,6 @@ mod tests {
         (ctx, recorded)
     }
 
-    /// Tells the namespace subscribers of `NAMESPACE`, as a client's
-    /// PUBLISH_NAMESPACE of it does.
     async fn announce(ctx: &RelayContext) {
         let announcements = ctx
             .namespaces
@@ -309,8 +295,6 @@ mod tests {
         namespaces
     }
 
-    /// The leaving publisher published the namespace again before its first
-    /// request's end was read.
     fn namespaces_published_twice_by_one_session() -> Arc<NamespaceRegistry> {
         let namespaces = namespaces_with_publishers(&[]);
         for request_id in [EARLIER_REQUEST, LATER_REQUEST] {
@@ -324,8 +308,6 @@ mod tests {
         namespaces
     }
 
-    /// The subscriber was told of the namespace by another relay, whose
-    /// publication this relay no longer holds.
     async fn announced_without_a_publisher(
         publisher_peer: SessionPeer,
     ) -> (RelayContext, RecordedControlMessages) {

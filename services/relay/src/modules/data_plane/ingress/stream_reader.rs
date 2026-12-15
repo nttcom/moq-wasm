@@ -17,10 +17,6 @@ use crate::modules::{
     session::{data_receiver::stream_receiver::StreamReceiver, session_event::SessionEvent},
 };
 
-/// A payload that makes no progress for this long means a dead path or a peer
-/// holding the relay's memory: a publisher already has the payload when it
-/// declares its length in the object's header. A stream idle between objects
-/// stays open, as a publisher may keep one open while muted.
 const STALLED_PAYLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct ReceivedHeader {
@@ -28,7 +24,6 @@ struct ReceivedHeader {
     prev_object_id: Option<u64>,
 }
 
-/// Records the stream's fields and end reason on `span`.
 pub(crate) async fn read_stream(
     ingest: TrackIngest,
     mut receiver: Box<dyn StreamReceiver>,
@@ -180,7 +175,7 @@ pub(crate) async fn read_stream(
             }
             Err(error) => {
                 span.record("end_reason", "receive_error");
-                tracing::error!(%track_key, %error, "failed to receive stream data");
+                tracing::error!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, %error, "failed to receive stream data");
                 return;
             }
         }

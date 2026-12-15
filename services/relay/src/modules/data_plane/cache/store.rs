@@ -43,7 +43,6 @@ impl TrackCacheStore {
     }
 
     pub(crate) fn get(&self, track_key: &TrackKey) -> Option<Arc<TrackCache>> {
-        // clone the Arc to drop the Ref and release the DashMap shard lock
         self.caches.get(track_key).map(|v| v.clone())
     }
 
@@ -62,14 +61,12 @@ impl TrackCacheStore {
             .clone()
     }
 
-    /// `session_id` ended: no track keeps what it fixed for that session.
     pub(crate) fn forget_downstream_session(&self, session_id: SessionId) {
         for cache in self.caches.iter() {
             cache.forget_downstream_session(session_id);
         }
     }
 
-    /// The track's last publisher left; see `TrackCache::publisher_left`.
     pub(crate) fn publisher_left(&self, track_key: &TrackKey) {
         if let Some(cache) = self.get(track_key) {
             cache.publisher_left();
@@ -97,7 +94,6 @@ impl TrackCacheStore {
     }
 
     pub(crate) fn evict(&self, ttl: Duration) {
-        // Snapshot handles so eviction runs without holding a shard lock.
         let entries: Vec<(TrackKey, Arc<TrackCache>)> = self
             .caches
             .iter()
@@ -107,19 +103,10 @@ impl TrackCacheStore {
             track.evict(ttl);
         }
         self.evict_memory_over_cap(&entries);
-        // The consumed snapshot drops each Arc with its iteration, so the
-        // strong_count check below sees only real holders.
         let empty_keys: Vec<TrackKey> = entries
             .into_iter()
             .filter_map(|(key, track)| track.is_removable(ttl).then_some(key))
             .collect();
-        // Remove only tracks that are drained and not latched within the TTL
-        // (is_removable): an unreferenced track must keep serving FETCH until
-        // then, and a latch must keep answering MALFORMED_TRACK. Both guards
-        // are re-checked under the shard lock because a session may attach,
-        // write, and detach in the gap since the loop above: with
-        // strong_count == 1 no other handle can write through, and the
-        // is_removable re-check keeps objects written in that gap.
         for key in empty_keys {
             self.caches.remove_if(&key, |_, track| {
                 Arc::strong_count(track) == 1 && track.is_removable(ttl)
@@ -127,8 +114,6 @@ impl TrackCacheStore {
         }
     }
 
-    /// Frees the oldest in-memory payloads across all tracks until their
-    /// summed payload bytes fit `memory_cache_bytes`.
     fn evict_memory_over_cap(&self, entries: &[(TrackKey, Arc<TrackCache>)]) {
         let mut total: u64 = entries
             .iter()

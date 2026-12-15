@@ -13,7 +13,7 @@ use mediapack::{
     mp4, mpegts,
 };
 use moqt::{
-    Endpoint, NATIVE, SessionEvent, TrackName, TrackObject,
+    Endpoint, NATIVE, RequestErrorCode, SessionEvent, TrackName, TrackObject,
     publish::{OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
@@ -27,15 +27,11 @@ use crate::{
     store::RecordingStore,
 };
 
-/// The tests write and read draft-14 messages.
 const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
 
 const FIXTURE_TS: &[u8] = include_bytes!("../../../crates/mediapack/fixtures/testsrc.ts");
 const CAPTURE_ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);
 
-/// The fixture's media events as LOC track objects, grouped per keyframe
-/// the way `broadcast` numbers them, plus the AAC config the catalog
-/// would carry.
 pub(crate) struct Fixture {
     pub(crate) events: Vec<MediaEvent>,
     pub(crate) video: Vec<TrackObject>,
@@ -142,8 +138,6 @@ pub(crate) fn opus_config() -> AudioConfig {
     }
 }
 
-/// A new empty directory under the system temp directory. The counter keeps
-/// tests running in parallel apart: the clock does not tick every nanosecond.
 pub(crate) fn scratch_dir() -> std::path::PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -159,8 +153,6 @@ pub(crate) fn scratch_dir() -> std::path::PathBuf {
     dir
 }
 
-/// `testsrc.ts` (H.264 + AAC from 1.4 s) as a recorded fragmented MP4 at
-/// `path`.
 pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
     let mut output = Vec::new();
     mediapack::transmux(
@@ -173,7 +165,6 @@ pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
     std::fs::write(path, output).unwrap();
 }
 
-/// The objects of each track of one archive, written in the order given.
 pub(crate) type StoredArchive<'a> = Vec<(&'a str, Vec<moqt::object::Object>)>;
 
 pub(crate) async fn stored_recording(
@@ -182,9 +173,6 @@ pub(crate) async fn stored_recording(
     stored_room(vec![("anon/room/alice", vec![tracks])]).await
 }
 
-/// A MoQ room recording `id` of `anon/room` in an in-memory store. Each of
-/// `members` is a namespace under `anon/room` with one camera archive per time
-/// it joined.
 pub(crate) async fn stored_room(
     members: Vec<(&str, Vec<StoredArchive<'_>>)>,
 ) -> (RecordingStore, StoredRecording) {
@@ -230,7 +218,6 @@ pub(crate) async fn stored_room(
     (store, recording)
 }
 
-/// A Normal object on subgroup 0.
 pub(crate) fn stored_object(
     group_id: u64,
     object_id: u64,
@@ -250,9 +237,6 @@ pub(crate) fn stored_object(
     }
 }
 
-/// Object 0 of group `group_id`, as `stored_object` builds it, as a room
-/// recording stores it: its Timestamp `timestamp_us` is media time since the
-/// recording started (`RecordingClock`).
 pub(crate) fn recorded_object(group_id: u64, timestamp_us: u64) -> moqt::object::Object {
     use mediapack::loc::{LocExtension, TIMESCALE_ID, TIMESTAMP_ID, to_extension_headers};
 
@@ -286,9 +270,6 @@ fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
     track
 }
 
-/// A camera archive as `stored_recording` writes it: one catalog object
-/// listing `video` and `video_timeline`, and one video group per second from
-/// group 10, whose Timestamps count from 0 as a recording's do.
 pub(crate) async fn recorded_camera() -> StoredRecording {
     use msf::{Catalog, KnownPackaging, KnownTrackRole, Track};
 
@@ -308,11 +289,6 @@ pub(crate) async fn recorded_camera() -> StoredRecording {
     recording
 }
 
-/// A meeting's recording: `anon/room/alice` joined twice with `video` and
-/// `audio`, over seconds 0 to 2 and 10 to 12 of the recording; `anon/room/bob`
-/// once with `video` alone over the same seconds as alice's first session;
-/// and the transcriber, whose `transcript` holds one object per document in
-/// one group.
 pub(crate) async fn recorded_meeting(documents: Vec<serde_json::Value>) -> StoredRecording {
     use msf::{Catalog, KnownPackaging, KnownTrackRole, Track};
 
@@ -363,8 +339,6 @@ pub(crate) fn transcript_record(m_ms: u64, speaker: &str) -> serde_json::Value {
 
 pub(crate) const TEMPORARY_APPS_URL: &str = "http://temporary-apps.invalid";
 
-/// A recording API over an in-memory store that accepts every request and
-/// renews temporary apps' tokens at `TEMPORARY_APPS_URL`.
 pub(crate) fn recordings(max_replays: usize) -> Recordings {
     let store_url = url::Url::parse("memory:///").unwrap();
     let config = ServeArgs {
@@ -381,8 +355,6 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
     Recordings::new(config, RecordingStore::open(&store_url).unwrap())
 }
 
-/// A server endpoint on a free port with a self-signed certificate, and its
-/// URL.
 fn test_server() -> (Endpoint<NATIVE>, String) {
     let CertificateFiles {
         cert_path,
@@ -412,8 +384,6 @@ async fn accept_session(endpoint: &Endpoint<NATIVE>) -> moqt::Session {
         .unwrap()
 }
 
-/// Accepts the session's first SUBSCRIBE; `None` when the session ends
-/// before one.
 async fn first_subscription(session: &moqt::Session) -> Option<moqt::Subscription> {
     while let Ok(event) = session.receive_event().await {
         if let SessionEvent::Subscribe(handler) = event {
@@ -427,14 +397,10 @@ async fn first_subscription(session: &moqt::Session) -> Option<moqt::Subscriptio
     None
 }
 
-/// A publisher that serves the tracks registered with `origin` to the one
-/// session that connects to `url`, as a relay would.
 pub(crate) struct FakePublisher {
     pub(crate) url: String,
     pub(crate) origin: OriginalPublisher,
-    /// The track name of each SUBSCRIBE, sent once `origin` serves it.
     pub(crate) served: mpsc::UnboundedReceiver<String>,
-    /// The most subscriptions one track had live at once.
     max_concurrent: Arc<Mutex<HashMap<String, usize>>>,
 }
 
@@ -520,18 +486,14 @@ impl FakePublisher {
     }
 }
 
-/// A publisher of `namespace`/`track` with one object `first`, whose first
-/// FETCH the session's server task holds before `origin` answers it.
 pub(crate) struct GatedFetchPublisher {
     pub(crate) url: String,
     pub(crate) origin: OriginalPublisher,
-    /// Fires once the first FETCH arrived and is held.
     pub(crate) fetch_held: oneshot::Receiver<()>,
-    pub(crate) release_fetch: oneshot::Sender<()>,
+    /// `Some` refuses the FETCH with that code instead of serving it.
+    pub(crate) release_fetch: oneshot::Sender<Option<RequestErrorCode>>,
 }
 
-/// Serves `namespace`/`track` from an `OriginalPublisher` holding `first` as
-/// its first group, with its first FETCH held until `release_fetch` fires.
 pub(crate) async fn gated_fetch_publisher(
     namespace: &str,
     track_name: &str,
@@ -558,10 +520,18 @@ pub(crate) async fn gated_fetch_publisher(
             match event {
                 SessionEvent::Fetch(handler) if held.is_some() => {
                     let _ = held.take().unwrap().send(());
-                    if let Some(release) = release.take() {
-                        let _ = release.await;
+                    let refusal = match release.take() {
+                        Some(release) => release.await.ok().flatten(),
+                        None => None,
+                    };
+                    if let Some(code) = refusal {
+                        handler
+                            .error(code, "refused by the test".into())
+                            .await
+                            .unwrap();
+                    } else {
+                        serving.handle(SessionEvent::Fetch(handler)).await;
                     }
-                    serving.handle(SessionEvent::Fetch(handler)).await;
                 }
                 event => {
                     serving.handle(event).await;
@@ -577,7 +547,6 @@ pub(crate) async fn gated_fetch_publisher(
     }
 }
 
-/// A publisher that sends the supplied datagrams after accepting a SUBSCRIBE.
 pub(crate) fn datagram_publisher(objects: Vec<moqt::object::Object>) -> String {
     let (endpoint, url) = test_server();
     tokio::spawn(async move {
@@ -594,9 +563,6 @@ pub(crate) fn datagram_publisher(objects: Vec<moqt::object::Object>) -> String {
     url
 }
 
-/// A publisher that, after accepting a SUBSCRIBE, sends `reset` on a subgroup
-/// stream, and once the returned sender fires resets that stream and sends
-/// `object` on a subgroup stream it closes.
 pub(crate) fn reset_stream_publisher(
     reset: moqt::object::Object,
     object: moqt::object::Object,

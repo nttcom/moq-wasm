@@ -9,8 +9,6 @@ use crate::modules::{domain::session_id::SessionId, session::Session};
 /// remote address is polled.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Logs each change of a session's remote address, which is how a QUIC
-/// connection migration or NAT rebinding of the peer shows on the relay.
 pub(crate) struct RemoteAddressWatchTask {
     join_handle: tokio::task::JoinHandle<()>,
 }

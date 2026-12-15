@@ -22,11 +22,10 @@ use crate::modules::{
 pub(crate) struct DownstreamPublish;
 
 impl DownstreamPublish {
-    /// A subscriber that already receives the track, e.g. from an earlier
-    /// publisher of it, gets no second PUBLISH. moqt refuses a PUBLISH of a
-    /// track the subscriber's SUBSCRIBE_TRACKS got PUBLISH_BLOCKED for
-    /// (draft-18 §6.1). `forward` is the Forward State the PUBLISH asks for
-    /// (draft-18 §10.19: its SUBSCRIBE_TRACKS's FORWARD).
+    /// moqt refuses a PUBLISH of a track the subscriber's SUBSCRIBE_TRACKS
+    /// got PUBLISH_BLOCKED for (draft-18 §6.1). `forward` is the Forward
+    /// State the PUBLISH asks for (draft-18 §10.19: its SUBSCRIBE_TRACKS's
+    /// FORWARD).
     #[tracing::instrument(
         level = "info",
         name = "relay.sequence.downstream_publish",
@@ -71,7 +70,6 @@ impl DownstreamPublish {
                 tracing::debug!("PUBLISH_BLOCKED went to the subscriber instead of the PUBLISH");
                 return Ok(());
             }
-            // moqt logs the PUBLISH_ERROR at INFO.
             Err(error @ moqt::RequestFailure::Rejected { .. }) => {
                 tracing::debug!(%error, "forwarded PUBLISH rejected");
                 return Ok(());
@@ -102,7 +100,7 @@ impl DownstreamPublish {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout()),
+            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms()),
         ) else {
             let track_ended = PublishDoneReason {
                 status_code: PublishDoneCode::TrackEnded,
@@ -188,7 +186,6 @@ mod tests {
             .await
     }
 
-    /// The egress runner holds the track cache while it runs.
     fn egress_runs(ctx: &DownstreamPublishContext, idle_cache_references: usize) -> bool {
         Arc::strong_count(&ctx.cache_store.get_or_create(&track_key())) > idle_cache_references + 1
     }

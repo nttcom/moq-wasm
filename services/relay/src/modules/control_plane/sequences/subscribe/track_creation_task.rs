@@ -8,21 +8,10 @@ use crate::modules::{
     domain::{publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer},
 };
 
-/// Creates a track whose creation a SUBSCRIBE started
-/// (`TrackLookup::Started`): resolves its publishers, sends each a SUBSCRIBE
-/// in a `PendingProducerTask`, then ends the creator's pending producer.
-/// With no publisher found, the creation fails unless a producer feeds the
-/// track or another upstream SUBSCRIBE for it is in flight.
-///
-/// It runs to its end whatever becomes of the SUBSCRIBE that started it:
-/// every subscriber of the track waits for the creation, and it holds one
-/// of the track's pending producers until it ends.
 pub(super) struct TrackCreationTask {
     _join_handle: JoinHandle<()>,
 }
 
-/// End the creator's pending producer even if the resolver unwinds.
-/// Otherwise every subscriber sharing this creation waits indefinitely.
 struct Creation<'a> {
     ctx: &'a RelayContext,
     entry: &'a TrackEntry,

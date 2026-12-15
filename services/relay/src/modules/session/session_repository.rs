@@ -15,14 +15,10 @@ use crate::modules::{
 
 pub(crate) struct SessionRepository {
     sessions: HashMap<SessionId, SessionEntry>,
-    /// Number of `SessionPeer::Client` sessions; a draining relay waits for
-    /// it to reach zero.
     client_session_count: watch::Sender<usize>,
     session_added_sender: mpsc::UnboundedSender<SessionAdded>,
 }
 
-/// Sent by `SessionRepository::add`; `SessionWorkers` spawns the session's
-/// worker from it.
 pub(crate) struct SessionAdded {
     pub(crate) session_id: SessionId,
     pub(crate) mailbox_receiver: mpsc::UnboundedReceiver<SessionEvent>,

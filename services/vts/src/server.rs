@@ -17,7 +17,6 @@ pub struct VtsServer {
 
 pub struct Secrets {
     pub registry: Registry,
-    /// The secret every temporary app's tokens are signed with.
     pub temporary_app_secret: Option<String>,
 }
 

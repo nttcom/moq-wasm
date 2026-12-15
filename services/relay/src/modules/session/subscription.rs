@@ -100,8 +100,7 @@ impl DownstreamSubscription {
         self.inner.subscriber_priority()
     }
 
-    /// The DELIVERY TIMEOUT of the PUBLISH_OK in milliseconds.
-    pub(crate) fn publish_ok_delivery_timeout(&self) -> Option<u64> {
+    pub(crate) fn publish_ok_delivery_timeout_ms(&self) -> Option<u64> {
         match &self.inner {
             moqt::Subscription::PublisherInitiated(subscription) => subscription.delivery_timeout,
             moqt::Subscription::SubscriberInitiated(_) => None,

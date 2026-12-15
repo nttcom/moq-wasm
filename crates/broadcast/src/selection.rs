@@ -82,8 +82,6 @@ pub enum AudioChoice<'a> {
     Off,
 }
 
-/// A source, named by its tracks' `renderGroup`; `None` names the tracks
-/// without one.
 type Source = Option<u64>;
 
 /// `Ok(None)` while the chosen source lists neither a video track nor an
@@ -140,7 +138,6 @@ pub fn select_video(catalog: &Catalog, choice: TrackChoice) -> Result<Option<Vid
         })
 }
 
-/// A missing field ranks last.
 fn rendition_rank(track: &Track, max_height: u32) -> (bool, i64, Reverse<u64>) {
     let height = i64::from(track.height.unwrap_or(u32::MAX));
     let fits = height <= i64::from(max_height);
@@ -161,7 +158,9 @@ fn video_track(track: &Track) -> Result<VideoTrack> {
     })
 }
 
-/// The audio track `select_tracks` picks.
+/// The audio track `select_tracks` picks. An AAC track without inline
+/// initialization data is not picked; malformed inline initialization data is
+/// an error.
 pub fn select_audio(catalog: &Catalog, choice: TrackChoice) -> Result<Option<AudioTrack>> {
     let name = match choice.audio {
         AudioChoice::Named(name) => name,
@@ -234,7 +233,6 @@ fn packaged(catalog: &Catalog, packaging: KnownPackaging) -> impl Iterator<Item 
     )
 }
 
-/// The LOC video and audio tracks of the source `choice` takes.
 fn source_tracks(catalog: &Catalog, choice: SourceChoice) -> impl Iterator<Item = &Track> {
     let main = main_source(catalog);
     let source = match choice {
@@ -246,7 +244,6 @@ fn source_tracks(catalog: &Catalog, choice: SourceChoice) -> impl Iterator<Item 
     media_tracks(catalog).filter(move |track| Some(track.render_group) == source)
 }
 
-/// `None` while no source is the main one (see `SourceChoice::Main`).
 fn main_source(catalog: &Catalog) -> Option<Source> {
     let default = media_tracks(catalog)
         .find(|track| {
@@ -261,7 +258,6 @@ fn main_source(catalog: &Catalog) -> Option<Source> {
     default
 }
 
-/// In the order the catalog lists them.
 fn sources(catalog: &Catalog) -> Vec<Source> {
     let mut sources = Vec::new();
     for track in media_tracks(catalog) {
@@ -278,9 +274,6 @@ fn media_tracks(catalog: &Catalog) -> impl Iterator<Item = &Track> {
     })
 }
 
-/// `Ok(None)` for an AAC track without a resolvable `initRef` and for codecs
-/// other than AAC, Opus, G.711 A-law and MP3; `Err` for an entry that is
-/// present but broken.
 fn audio_config(catalog: &Catalog, track: &Track) -> Result<Option<AudioConfig>> {
     let codec = track.codec.as_deref().unwrap_or_default();
     if codec.starts_with("mp4a.40.") {
@@ -387,8 +380,6 @@ mod tests {
         }
     }
 
-    /// A meeting participant's catalog as `broadcast` numbers it: the screen
-    /// share's `renderGroup` sorts first.
     fn meeting() -> Catalog {
         catalog(vec![
             in_source(
@@ -671,6 +662,59 @@ mod tests {
                 }),
             })
         );
+    }
+
+    #[test]
+    fn skips_an_aac_track_whose_init_data_is_not_inline() {
+        // Arrange: draft-ietf-moq-msf-02 §12.2 carries the AAC config in the track or its objects
+        for init_type in ["track-property", "object-property"] {
+            let json = serde_json::json!({
+                "version": "draft-02",
+                "tracks": [
+                    {
+                        "name": "video",
+                        "packaging": "loc",
+                        "role": "video",
+                        "isLive": true,
+                        "codec": "avc1.42C01E",
+                        "bitrate": 1_000_000,
+                        "framerate": 30
+                    },
+                    {
+                        "name": "audio_aac",
+                        "packaging": "loc",
+                        "role": "audio",
+                        "isLive": true,
+                        "codec": "mp4a.40.2",
+                        "bitrate": 128_000,
+                        "samplerate": 48_000,
+                        "channelConfig": "stereo",
+                        "initRef": "aac-init"
+                    },
+                    {
+                        "name": "audio",
+                        "packaging": "loc",
+                        "role": "audio",
+                        "isLive": true,
+                        "codec": "opus",
+                        "bitrate": 64_000,
+                        "samplerate": 48_000,
+                        "channelConfig": "stereo"
+                    }
+                ],
+                "initDataList": [{"id": "aac-init", "type": init_type, "data": "0F"}]
+            });
+            let catalog = Catalog::parse(&serde_json::to_vec(&json).unwrap()).unwrap();
+
+            // Act
+            let selection = select_tracks(&catalog, choice(SourceChoice::Main, 720))
+                .unwrap()
+                .unwrap();
+
+            // Assert
+            assert_eq!(selection.video.unwrap().name, "video");
+            assert_eq!(selection.audio.unwrap().name, "audio");
+        }
     }
 
     #[test]

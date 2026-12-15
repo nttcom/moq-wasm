@@ -9,8 +9,6 @@ const METADATA_TOKEN_URL: &str =
 const METADATA_IDENTITY_URL: &str =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity";
 const REFRESH_BEFORE_EXPIRY: Duration = Duration::from_secs(60);
-/// The metadata server is on the instance's own network; a request that takes
-/// this long is stuck.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The OAuth access token of the service account a Google Cloud workload runs

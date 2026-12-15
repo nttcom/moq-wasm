@@ -20,30 +20,20 @@ use super::{
 };
 
 pub(crate) enum RunnerExit {
-    /// The runner ended its subscription and sent PUBLISH_DONE: it delivered
-    /// the whole range, or the subscriber's draft cannot carry an object's
-    /// location. Its registration is still to be removed.
     SubscriptionEnded,
-    /// The registration was removed, or the track ended delivery.
     Stopped,
 }
 
-/// The session a runner delivers to, and the subscription it delivers.
 #[derive(Clone)]
 pub(crate) struct Downstream {
     pub(crate) session_id: SessionId,
     pub(crate) publisher: Arc<dyn Publisher>,
-    /// Shared by every subscription of the session.
     pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) subscription: DownstreamSubscription,
 }
 
-/// What ended the runner's wait first.
 enum FirstEnd {
-    /// The consumer's stop signal: the reason to send as PUBLISH_DONE, or
-    /// `None` when the consumer was dropped.
     Stopped(Option<PublishDoneReason>),
-    /// Like `Stopped`, before the delivery ran.
     StoppedBeforeStart(Option<PublishDoneReason>),
     Delivered(Option<PublishDoneReason>),
 }
@@ -57,7 +47,7 @@ struct Delivery {
     track_key: TrackKey,
     cache: Arc<TrackCache>,
     downstream: Downstream,
-    ready_sender: oneshot::Sender<anyhow::Result<()>>,
+    ready_sender: oneshot::Sender<()>,
     largest_location: Option<moqt::object::Location>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     delivery_stats: Arc<DeliveryStats>,
@@ -68,7 +58,7 @@ impl EgressRunner {
         track_key: TrackKey,
         cache: Arc<TrackCache>,
         downstream: Downstream,
-        ready_sender: oneshot::Sender<anyhow::Result<()>>,
+        ready_sender: oneshot::Sender<()>,
         largest_location: Option<moqt::object::Location>,
         signals: DownstreamRunnerSignals,
     ) -> Self {
@@ -100,8 +90,6 @@ impl EgressRunner {
         let downstream = delivery.downstream.clone();
         let delivery_stats = delivery.delivery_stats.clone();
 
-        // The delivery ends within the block, closing or resetting every
-        // stream it opened before PUBLISH_DONE counts them.
         let (reason, exit) = {
             let upstream_end_sender = watch::Sender::new(false);
             let mut delivery = std::pin::pin!(delivery.run(upstream_end_sender.subscribe()));
@@ -114,7 +102,6 @@ impl EgressRunner {
                 stop => FirstEnd::StoppedBeforeStart(stop.ok()),
             };
             match first {
-                // Never ready, so the subscription is refused instead.
                 FirstEnd::StoppedBeforeStart(reason) => {
                     tracing::debug!(
                         "downstream subscription ended before its egress runner started"
@@ -125,8 +112,6 @@ impl EgressRunner {
                     tracing::debug!("downstream subscription removed; egress runner stopped");
                     (None, RunnerExit::Stopped)
                 }
-                // The relay ends a subscription with UPDATE_FAILED while its
-                // upstream is live; every other reason means the upstream ended.
                 FirstEnd::Stopped(Some(end))
                     if end.status_code == PublishDoneCode::UpdateFailed =>
                 {
@@ -141,7 +126,6 @@ impl EgressRunner {
                     if delivered.is_err() {
                         tracing::debug!("cached objects not delivered within the grace period");
                     }
-                    // A delivery that ends the subscription itself says why.
                     (
                         Some(delivered.ok().flatten().unwrap_or(end)),
                         RunnerExit::Stopped,
@@ -153,7 +137,6 @@ impl EgressRunner {
                             tracing::info!("downstream subscription reached its End Group");
                             RunnerExit::SubscriptionEnded
                         }
-                        // Only `Unencodable::refuse` ends a delivery with INTERNAL_ERROR.
                         Some(PublishDoneCode::InternalError) => RunnerExit::SubscriptionEnded,
                         _ => RunnerExit::Stopped,
                     };
@@ -199,7 +182,6 @@ impl EgressRunner {
             )
             .await
         {
-            // A subscriber whose connection closed before its runner was stopped is routine.
             if subscriber_left_reason(&error).is_some() {
                 tracing::debug!(%error, "subscriber left before PUBLISH_DONE");
                 return;
@@ -215,8 +197,6 @@ impl EgressRunner {
 }
 
 impl Delivery {
-    /// Once `upstream_end_receiver` turns true, ends after delivering every
-    /// cached object of the range.
     async fn run(self, upstream_end_receiver: watch::Receiver<bool>) -> Option<PublishDoneReason> {
         let Self {
             track_key,
@@ -229,7 +209,7 @@ impl Delivery {
         } = self;
 
         if cache.is_malformed() {
-            let _ = ready_sender.send(Ok(()));
+            let _ = ready_sender.send(());
             return Some(EgressRunner::malformed(&track_key));
         }
 
@@ -255,8 +235,6 @@ impl Delivery {
         );
 
         tokio::select! {
-            // Drops the send tasks without draining their streams: the task that
-            // asked already reset its own.
             Some(reason) = subscription_end_receiver.recv() => Some(reason),
             (exit, ()) = async { tokio::join!(scheduler.run(ready_sender), group_sender.run()) } => {
                 // The scheduler dropping its task sender lets the group sender

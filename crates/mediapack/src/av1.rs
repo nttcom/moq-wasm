@@ -14,8 +14,6 @@ const CP_BT_709: u64 = 1;
 const TC_SRGB: u64 = 13;
 const MC_IDENTITY: u64 = 0;
 
-/// The sequence header fields an AV1CodecConfigurationRecord carries, plus
-/// the frame size and the OBU itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Av1Config {
     pub seq_profile: u8,
@@ -94,8 +92,7 @@ pub(crate) fn read_sequence_header(data: &Bytes) -> Result<Option<Av1Config>> {
         .transpose()
 }
 
-/// A temporal unit as an ISOBMFF sample, which the AV1-ISOBMFF binding §2.4
-/// forbids to carry temporal delimiters.
+/// AV1-ISOBMFF §2.4: a sample SHOULD NOT carry temporal delimiter OBUs.
 pub(crate) fn without_temporal_delimiters(data: &Bytes) -> Result<Bytes> {
     let mut sample = BytesMut::with_capacity(data.len());
     for obu in obus(data)? {
@@ -106,8 +103,6 @@ pub(crate) fn without_temporal_delimiters(data: &Bytes) -> Result<Bytes> {
     Ok(sample.freeze())
 }
 
-/// One OBU of a temporal unit, with the byte ranges of the whole OBU and of
-/// its payload.
 struct Obu {
     obu_type: u8,
     whole: Range<usize>,

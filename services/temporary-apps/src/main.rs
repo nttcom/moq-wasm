@@ -5,10 +5,8 @@ use telemetry_otlp::non_empty_env;
 use temporary_apps::{BotProxy, RateLimit, TemporaryApps, TemporaryAppsServer};
 use tokio::net::TcpListener;
 
-/// New temporary apps one client address may get per window.
 const MAX_ISSUES_PER_WINDOW: u32 = 30;
 const ISSUE_WINDOW: Duration = Duration::from_secs(60 * 60);
-/// Bots one client address may start per window.
 const MAX_LAUNCHES_PER_WINDOW: u32 = 10;
 
 #[tokio::main]
@@ -56,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
         proxy_hops,
         bots,
     );
-    tracing::info!(port, "temporary-apps listening");
+    tracing::info!(listen_port = port, "temporary-apps listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("temporary-apps shutting down");

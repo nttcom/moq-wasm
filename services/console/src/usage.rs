@@ -7,20 +7,13 @@ use reqwest::{StatusCode, Url};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The query parameters of `GET /api/apps/{appId}/usage` passed on to the
-/// observability server, which validates them.
 const RANGE_PARAMETERS: [&str; 3] = ["from", "to", "points"];
 
 pub(crate) enum UsageAnswer {
-    /// The observability server's JSON, passed to the page as is.
     Usage(Bytes),
-    /// The observability server refused the range.
     InvalidRange,
 }
 
-/// Reads an app's traffic from the observability server's `GET /api/usage`
-/// with a token the console signs for the app, so the server answers that
-/// app alone.
 pub(crate) struct ObservabilityClient {
     http: reqwest::Client,
     usage_url: Url,

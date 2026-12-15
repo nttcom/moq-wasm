@@ -12,18 +12,12 @@ use moqt::{
 
 use crate::token_renewal::TokenRenewal;
 
-/// The token a recording or a replay presents to the relay: the one the
-/// caller of the API sent, or the one `bot-dispatcher` signed for the recording.
 #[derive(Clone)]
 pub(crate) struct ServiceToken {
-    /// `None` only with `--insecure-skip-auth` or a `bot-dispatcher` without authorization.
     pub(crate) token: Option<String>,
-    /// Without it the relay ends the session when `token` expires.
     pub(crate) renewal: Option<TokenRenewal>,
 }
 
-/// The session follows the relay's GOAWAY by itself, so a recording outlives
-/// a relay drain.
 pub(crate) struct RelayConnection {
     pub(crate) session: Arc<Session>,
     _token_keeper: Option<TokenKeeper>,
@@ -42,7 +36,7 @@ impl RelayConnection {
             authorization_token: authorization_token.map(Into::into),
             ..ClientConfig::default()
         })?;
-        tracing::info!(relay = url, "connecting to relay");
+        tracing::info!(%url, "connecting to relay");
         let connecting = endpoint
             .connect(url)
             .await
@@ -82,24 +76,18 @@ impl RelayConnection {
     }
 }
 
-/// 2 seconds of video at 30 fps, the time within which the relay passes on
-/// only one request for a new group.
 const FETCHED_GROUP_OBJECTS: u64 = 60;
 
 pub(crate) struct Track {
     pub(crate) subscription: Subscription,
     pub(crate) reader: TrackReader,
-    /// The track name the subscribe function was given.
     pub(crate) name: String,
 }
 
-/// Subscribes from the largest object, which continues right after what
-/// `fetch_cached` returns. An audio object decodes alone, and a meeting
-/// participant who sends the audio as a single stream never starts a new
-/// group, so `NextGroupStart` (draft-ietf-moq-transport-14 §9.7) would deliver
-/// none of it.
 pub(crate) async fn subscribe(session: &Session, namespace: &str, name: &str) -> Result<Track> {
     let option = SubscribeOption {
+        // NextGroupStart would miss audio published as one endless group
+        // (draft-ietf-moq-transport-14 §9.7).
         filter_type: FilterType::LargestObject,
         ..SubscribeOption::default()
     };
@@ -119,10 +107,6 @@ pub(crate) async fn subscribe(session: &Session, namespace: &str, name: &str) ->
     })
 }
 
-/// Begins a live video recording at the first object of a group: the
-/// current group when it began within `FETCHED_GROUP_OBJECTS`, else a new
-/// group the publisher is asked to start. See
-/// `moqt::Subscriber::subscribe_group_start`.
 pub(crate) async fn subscribe_group_start(
     session: &Session,
     namespace: &str,
@@ -145,11 +129,7 @@ pub(crate) async fn subscribe_group_start(
     })
 }
 
-/// A standalone FETCH from the track's first location through the largest
-/// object the track's subscription reported (draft-14 §9.16.1: End Location is the last
-/// object plus one), so a `LargestObject` subscription continues where it
-/// ends. The relay serves what it caches and asks the publisher for the
-/// rest. `None` when the subscription reported no content.
+/// End Location is the last object plus one (draft-14 §9.16.1).
 pub(crate) async fn fetch_cached(
     session: &Session,
     track: &Track,

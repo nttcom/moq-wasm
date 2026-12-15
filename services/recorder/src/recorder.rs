@@ -8,13 +8,15 @@ use anyhow::{Context, Result};
 use broadcast::{
     CatalogReader,
     selection::{
-        AudioChoice, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio, select_video,
+        AudioChoice, Selection, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio,
+        select_tracks, select_video,
     },
 };
 use mediapack::Timestamp;
 use moqt::{
     Session, TrackObject,
     fetch::{Fetch, FetchDataReceiver},
+    object::ObjectStatus,
 };
 use msf::Catalog;
 use object_store::path::Path;
@@ -25,6 +27,7 @@ use tokio::{
 
 use crate::{
     Args,
+    archive_receiver::{CatalogFeed, CatalogStream, CurrentGroup, Event},
     recording::{Layout, RecordedFile, Recording, Uploader},
     relay::{self, RelayConnection, ServiceToken, Track},
     token_renewal::{TokenRenewal, read_token_file},
@@ -58,7 +61,6 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     result
 }
 
-/// What every broadcast of a recording shares.
 #[derive(Clone)]
 pub(crate) struct BroadcastOptions {
     pub(crate) content: Content,
@@ -71,26 +73,18 @@ pub(crate) struct BroadcastOptions {
     pub(crate) upload: Option<UploadTarget>,
 }
 
-/// Which source of a broadcast a recording reads (see `SourceChoice`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Content {
-    /// `SourceChoice::Main`, such as a meeting participant's camera and
-    /// microphone.
     Camera,
-    /// `SourceChoice::Other`, such as a meeting participant's screen share.
     ScreenShare,
 }
 
-/// Objects go under `prefix`, then the broadcast's namespace, then
-/// `screenshare` for `Content::ScreenShare`.
 #[derive(Clone)]
 pub(crate) struct UploadTarget {
     pub(crate) queue: UploadQueue,
     pub(crate) prefix: Path,
 }
 
-/// Records `args.namespace` until Ctrl-C or the end of the broadcast, then
-/// waits for the uploads.
 async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> {
     let upload_task = args
         .upload
@@ -118,12 +112,13 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
         .output
         .clone()
         .unwrap_or_else(|| default_output_path(&args.namespace, SystemTime::now()));
+    let catalog = CatalogFeed::subscribe(session, &args.namespace, CurrentGroup::Optional).await?;
     // One listener for the whole recording: tokio drops a SIGINT that arrives
     // while no listener is registered, such as between two `select!` polls.
     let mut interrupt = signal(SignalKind::interrupt())?;
     let (stop_sender, stop) = watch::channel(false);
     let result = {
-        let recording = record_broadcast(session, &args.namespace, path, &options, stop);
+        let recording = record_broadcast(session, &args.namespace, path, &options, &catalog, stop);
         tokio::pin!(recording);
         tokio::select! {
             result = &mut recording => result,
@@ -134,7 +129,6 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
             }
         }
     };
-    // The queues the options hold have to go before the upload task can end.
     drop(options);
     if let Some((task, _)) = upload_task {
         tracing::info!("waiting for the uploads to finish");
@@ -153,25 +147,21 @@ async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
     Ok(())
 }
 
-/// Records `namespace` into `path` until `stop` turns true, or until the
-/// catalog and every media track read have ended. A stop or the end of the
-/// catalog before it lists a track records nothing. A track the catalog
-/// unlists, or one that ends, is dropped; a later catalog that lists one adds
-/// it again. Returns every file written, in closing order.
 pub(crate) async fn record_broadcast(
     session: &Session,
     namespace: &str,
     path: PathBuf,
     options: &BroadcastOptions,
+    catalog: &CatalogFeed,
     mut stop: watch::Receiver<bool>,
 ) -> Result<Vec<RecordedFile>> {
-    let mut catalog = CatalogReader::open(session, namespace).await?;
+    let mut catalog = catalog.reader()?;
     let selection = tokio::select! {
-        selection = catalog.next_selection(choice(options)) => selection?,
+        selection = next_selection(&mut catalog, namespace, choice(options)) => selection?,
         _ = stop_requested(&mut stop) => return Ok(Vec::new()),
     };
     let Some(selection) = selection else {
-        tracing::info!(content = ?options.content, "catalog ended before it listed a track to record");
+        tracing::info!(recording_content = ?options.content, "catalog ended before it listed a track to record");
         return Ok(Vec::new());
     };
     tracing::info!(
@@ -216,7 +206,7 @@ pub(crate) async fn record_broadcast(
         uploader,
     )
     .await?;
-    tracing::info!(paths = ?recording.paths().collect::<Vec<_>>(), "recording started");
+    tracing::info!(file_paths = ?recording.paths().collect::<Vec<_>>(), "recording started");
     let cached = if options.from_cache {
         record_cached(
             session,
@@ -253,8 +243,6 @@ pub(crate) async fn record_broadcast(
     Ok(files)
 }
 
-/// A track named in the options is recorded only by the main source's
-/// recording.
 pub(crate) fn choice(options: &BroadcastOptions) -> TrackChoice<'_> {
     let (source, video_track, audio_track) = match options.content {
         Content::Camera => (
@@ -274,9 +262,6 @@ pub(crate) fn choice(options: &BroadcastOptions) -> TrackChoice<'_> {
     }
 }
 
-/// Writes the cached part of both tracks, in arrival order, before the live
-/// subscriptions are read; they continue where it ends. A failed FETCH leaves
-/// a gap before the live part instead of ending the recording.
 async fn record_cached(
     session: &Session,
     video: Option<&Track>,
@@ -310,9 +295,47 @@ async fn record_cached(
 }
 
 struct Subscriptions {
-    catalog: CatalogReader,
+    catalog: CatalogStream,
     video: Option<Track>,
     audio: Option<Track>,
+}
+
+/// The next catalog object a recording follows; status and empty objects are
+/// skipped, as are non-object events.
+async fn next_catalog(catalog: &mut CatalogStream) -> Result<Option<Catalog>> {
+    loop {
+        match catalog.next().await? {
+            Some(Event::Object(object))
+                if object.status == ObjectStatus::Normal && !object.payload.is_empty() =>
+            {
+                return Catalog::parse(&object.payload)
+                    .map(Some)
+                    .context("catalog is not MSF JSON");
+            }
+            Some(_) => {}
+            None => return Ok(None),
+        }
+    }
+}
+
+/// The tracks `choice` selects from the next catalog that lists any,
+/// skipping catalogs that list none; `Ok(None)` once the catalog track has
+/// ended.
+async fn next_selection(
+    catalog: &mut CatalogStream,
+    namespace: &str,
+    choice: TrackChoice<'_>,
+) -> Result<Option<Selection>> {
+    while let Some(catalog) = next_catalog(catalog).await? {
+        if let Some(selection) = select_tracks(&catalog, choice)? {
+            return Ok(Some(selection));
+        }
+        tracing::info!(
+            track_namespace = namespace,
+            "waiting for the catalog to list a selectable track"
+        );
+    }
+    Ok(None)
 }
 
 async fn record_live(
@@ -325,9 +348,6 @@ async fn record_live(
 ) -> Result<()> {
     let mut catalog_open = true;
     while catalog_open || tracks.video.is_some() || tracks.audio.is_some() {
-        // `biased` polls the catalog first: a track listed while the other
-        // track's first object is ready joins the file before that object is
-        // written.
         tokio::select! {
             biased;
             _ = stop_requested(stop) => {
@@ -335,10 +355,10 @@ async fn record_live(
                 return Ok(());
             }
             close = session.closed() => {
-                tracing::warn!(%close, "session closed");
+                tracing::warn!(error = %close, "session closed");
                 return Ok(());
             }
-            catalog = tracks.catalog.next(), if catalog_open => match catalog {
+            catalog = next_catalog(&mut tracks.catalog), if catalog_open => match catalog {
                 Ok(Some(catalog)) => follow_catalog(session, namespace, &catalog, tracks, options, recording).await?,
                 Ok(None) => catalog_open = false,
                 Err(error) => tracing::warn!(%error, "catalog read error"),
@@ -366,12 +386,6 @@ async fn record_live(
     Ok(())
 }
 
-/// Drops each track `catalog` no longer lists in the recording's source (see
-/// `keeps`), then adds a listed video or audio track where the recording
-/// reads none. A meeting participant who mutes or turns the camera off
-/// unlists the track before sending PUBLISH_DONE, and `moqt` reports the
-/// track end 10 s later; without the drop, turning it back on within those
-/// 10 s would go unnoticed.
 async fn follow_catalog(
     session: &Session,
     namespace: &str,
@@ -448,7 +462,6 @@ async fn add_listed_audio(
     Ok(Some(track))
 }
 
-/// Clears `fetch` once the FETCH ended or failed; status objects yield nothing.
 fn fetched_object(
     fetched: Result<Fetch>,
     track: &str,
@@ -494,7 +507,6 @@ async fn next_object(track: Option<&mut Track>) -> Result<Option<TrackObject>> {
     }
 }
 
-/// Resolves once `stop` turns true, or at once when its sender is gone.
 async fn stop_requested(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
 }

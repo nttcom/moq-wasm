@@ -5,13 +5,8 @@ use crate::modules::{
     namespace_registry::NamespaceRegistry,
 };
 
-/// Registers and withdraws the watched-namespace routes in the route
-/// registry; the namespace registry records which ones this relay holds.
-/// `watch` registers them as soon as a client asks for a track: one for the
-/// track's namespace and one for each of its prefixes, since a publisher of
-/// any of them serves the track (draft-18 §9.5). `reconcile` drops a route
-/// only after two passes in a row found no client watching the namespace, so
-/// a route registered just before its track exists survives.
+/// A publisher of a track's namespace or of any of its prefixes can serve the
+/// track (draft-18 §9.5).
 pub(crate) struct WatchedNamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
 }
@@ -45,8 +40,6 @@ impl WatchedNamespaceRoutes {
         }
     }
 
-    /// `watched` holds the namespaces of the tracks clients want; their
-    /// prefixes stay registered with them.
     pub(crate) async fn reconcile(
         &self,
         watched: &HashSet<TrackNamespace>,

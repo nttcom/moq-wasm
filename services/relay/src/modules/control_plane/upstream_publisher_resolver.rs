@@ -16,15 +16,12 @@ use crate::modules::{
     namespace_registry::NamespaceRegistry,
 };
 
-/// A remote relay is only dialled by whoever sends it the request, so a relay
-/// that does not answer delays nothing else.
 #[derive(Clone, Debug)]
 pub(crate) enum UpstreamPublisher {
     Session(SessionId),
     Relay(RelayInfo),
 }
 
-/// A publisher of a track with the namespace or track match that found it.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedPublisher {
     pub(crate) publisher: UpstreamPublisher,
@@ -56,11 +53,6 @@ impl UpstreamPublisherResolver {
         }
     }
 
-    /// Every publisher of the track: the local client publishers newest first
-    /// (session ids grow with time), then, for a client requester, every
-    /// remote relay publishing the namespace or the track. A relay requester
-    /// is served from local client publishers only, so a request never
-    /// travels from relay to relay and subscriptions cannot form a loop.
     #[tracing::instrument(
         level = "debug",
         name = "relay.upstream_publisher_resolver.resolve",
@@ -104,8 +96,7 @@ impl UpstreamPublisherResolver {
     }
 
     /// The relays publishing the track, its namespace, or a prefix of its
-    /// namespace (draft-18 §9.5). A relay holding several of those routes is
-    /// one publisher: one session leads to it.
+    /// namespace (draft-18 §9.5).
     async fn find_publisher_relays(&self, track_key: &TrackKey) -> Vec<ResolvedPublisher> {
         let mut relays: Vec<(RelayInfo, PublisherMatch)> = Vec::new();
         let mut add = |found: Vec<RelayInfo>, match_kind: PublisherMatch| {
@@ -197,7 +188,6 @@ mod tests {
         )
     }
 
-    /// Clients 3 and 5 and relay 7 publish `ns`.
     fn namespaces_with_publishers() -> NamespaceRegistry {
         let namespaces = NamespaceRegistry::default();
         {

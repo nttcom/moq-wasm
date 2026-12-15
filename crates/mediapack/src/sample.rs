@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn gives_back_the_tick_a_timestamp_was_made_from() {
-        // Arrange: one AAC frame at 48 kHz and one 30 fps frame at 90 kHz
+        // Arrange
         let aac_frame = Timestamp::from_ticks(1_024, 48_000);
         let video_frame = Timestamp::from_ticks(3_000, 90_000);
 

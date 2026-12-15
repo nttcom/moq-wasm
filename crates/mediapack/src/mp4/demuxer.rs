@@ -31,8 +31,6 @@ const SAMPLE_IS_NON_SYNC: u32 = 0x0001_0000;
 pub struct Demuxer {
     buffer: BytesMut,
     tracks: BTreeMap<u32, Track>,
-    /// A moof whose mdat has not arrived. Its runs are read with the mdat,
-    /// whose length bounds how many samples they can hold.
     pending_moof: Option<Bytes>,
 }
 
@@ -414,7 +412,6 @@ mod tests {
                 (index, right.is_keyframe, right.data.len())
             );
             assert_eq!(left.data, right.data, "sample {index}");
-            // Conversion through the muxer's 90 kHz timescale loses at most one tick.
             assert!(left.pts.micros().abs_diff(right.pts.micros()) <= 12);
             assert!(left.dts.micros().abs_diff(right.dts.micros()) <= 12);
         }
@@ -562,8 +559,6 @@ mod tests {
             push_in_chunks,
         };
 
-        /// The size of every fragment atom, and every field of the atoms that
-        /// describe a fragment's samples.
         fn fragment_words() -> Vec<usize> {
             let sizes = [b"moof", b"traf", b"mdat"]
                 .into_iter()
@@ -604,7 +599,7 @@ mod tests {
                 let file = overwrite_words(FIXTURE_MP4, &fragment_words(), &writes);
                 let mut demuxer = Demuxer::new();
 
-                // Act / Assert: any result but a panic holds
+                // Act / Assert
                 let _ = demuxer.push(&file).and_then(|_| demuxer.finish());
             }
         }

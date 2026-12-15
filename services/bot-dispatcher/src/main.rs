@@ -40,7 +40,6 @@ async fn main() -> anyhow::Result<()> {
     let metadata_token = Arc::new(MetadataToken::new(reqwest::Client::new()));
     let types = BotTypes::parse(&types_text, &metadata_token)?;
     let store = BotStore::open(&required("BOT_DISPATCHER_STORE_URL")?.parse()?)?;
-    // Without authorization the bots join with no token, so no app secret is read.
     let insecure =
         non_empty_env("BOT_DISPATCHER_INSECURE_SKIP_AUTH").is_some_and(|value| value == "true");
     let (signer, launch_auth) = if insecure {
@@ -56,9 +55,8 @@ async fn main() -> anyhow::Result<()> {
         })?
         .context("set BOT_DISPATCHER_REGISTRY_FILE or BOT_DISPATCHER_REGISTRY_BUCKET")?;
         let registry = RegistryStore::new(registry)?;
-        // Fail at startup rather than on the first launch request.
         let apps = registry.load().await?;
-        tracing::info!(apps = apps.len(), "registry loaded");
+        tracing::info!(app_count = apps.len(), "registry loaded");
         let signer = BotTokenSigner::new(
             registry,
             non_empty_env("BOT_DISPATCHER_TEMPORARY_APP_SECRET"),
@@ -90,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
     let _server = BotDispatcherServer::run(listener, bots, launch_auth);
-    tracing::info!(port, "bot-dispatcher listening");
+    tracing::info!(listen_port = port, "bot-dispatcher listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("bot-dispatcher shutting down");

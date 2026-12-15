@@ -26,20 +26,13 @@ pub(crate) struct EgressFetchRequest {
     pub(crate) wait: FetchWait,
 }
 
-/// How long a FETCH's delivery waits for objects of its range the cache
-/// does not hold yet (draft-18 §10.2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FetchWait {
-    /// Until they arrive.
     Unlimited,
-    /// Until the instant, after which the rest is reported as unknown.
     Until(tokio::time::Instant),
-    /// Not at all: what the cache holds now is served, each stretch it does
-    /// not know reported as unknown.
     Never,
 }
 
-/// Serves one FETCH from the cache over a new fetch stream of `publisher`.
 pub(crate) struct FetchDeliveryTask {
     _join_handle: JoinHandle<()>,
 }
@@ -105,7 +98,7 @@ pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn Fet
                 };
                 tracing::warn!(
                     request_id = request.request_id,
-                    ?interrupted,
+                    error = ?interrupted,
                     "fetch cannot be completed from cache; resetting fetch stream"
                 );
                 if let Err(e) = sender.reset(error_code).await {
@@ -118,9 +111,6 @@ pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn Fet
     finish(request, sender).await;
 }
 
-/// Sends what the cache holds now after `sent`, the last object already
-/// sent, each stretch it does not know reported as unknown; a sender that
-/// cannot express that has reset the response.
 async fn deliver_reporting_unknown(
     request: &EgressFetchRequest,
     sender: &dyn FetchSender,
@@ -155,7 +145,7 @@ async fn deliver_reporting_unknown(
                 Ok(_) => {
                     tracing::info!(
                         request_id = request.request_id,
-                        ?last,
+                        last_location = ?last,
                         "fetch range has objects of unknown status; the fetch stream was reset"
                     );
                     return;
@@ -197,8 +187,6 @@ async fn send_failed(
     }
 }
 
-/// A key that sorts locations as a FETCH in `group_order` delivers them:
-/// groups in that order, the objects of a group ascending.
 fn delivery_order(group_order: moqt::object::GroupOrder, at: moqt::object::Location) -> (u64, u64) {
     let group = match group_order {
         moqt::object::GroupOrder::Descending => u64::MAX - at.group_id,
@@ -207,8 +195,6 @@ fn delivery_order(group_order: moqt::object::GroupOrder, at: moqt::object::Locat
     (group, at.object_id)
 }
 
-/// The object in the form a FETCH from the cache gives it, or `None` once
-/// the response has been reset because the payload is lost.
 async fn load(
     request: &EgressFetchRequest,
     sender: &dyn FetchSender,

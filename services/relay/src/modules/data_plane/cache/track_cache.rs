@@ -32,7 +32,6 @@ use crate::modules::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TrackMalformed;
 
-/// How long a track's objects outlive its publisher.
 const PUBLISHER_GONE_GRACE: Duration = Duration::from_secs(10);
 
 pub(crate) fn location(group_id: u64, object_id: u64) -> moqt::object::Location {
@@ -64,14 +63,9 @@ pub(crate) struct TrackCache {
     notify: Notify,
     live_ingest_count: AtomicUsize,
     eviction_generation: AtomicU64,
-    /// When the track was found malformed; the latch is never cleared.
     malformed_at: std::sync::OnceLock<Instant>,
     malformed_notify: Notify,
-    /// The latest object live ingest inserted was a datagram.
     latest_live_datagram: AtomicBool,
-    /// The preference each downstream session that keeps one gets the
-    /// track in, fixed by its first subscription; dropped when the session
-    /// ends.
     single_preferences: std::sync::Mutex<HashMap<SessionId, SinglePreference>>,
     subgroup_opened_sender: broadcast::Sender<SubgroupRun>,
     ingress_stats: IngressStats,
@@ -82,13 +76,8 @@ pub(crate) struct TrackCache {
     track_properties: std::sync::Mutex<ServedTrackProperties>,
 }
 
-/// The track properties the relay serves downstream: those of the newest
-/// live publisher, as `UpstreamTrack::track_properties` picks for SUBSCRIBE_OK
-/// and the forwarded PUBLISH, then the last served once none is left.
 #[derive(Debug, Default)]
 struct ServedTrackProperties {
-    /// What each live publisher's SUBSCRIBE_OK or PUBLISH said; session ids
-    /// grow with time, so the last is the newest publisher's.
     publishers: BTreeMap<SessionId, TrackProperties>,
     served: TrackProperties,
 }
@@ -173,10 +162,8 @@ impl TrackCache {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A publisher's ingest started with what its SUBSCRIBE_OK or PUBLISH
-    /// said. Each set replaces the served one whole: draft-18 §2.5 forbids
-    /// merging sets. Cancels a pending purge from `publisher_left`, so the
-    /// objects the publisher fills in before its first live one stay.
+    /// draft-18 §2.5 forbids merging sets of unknown properties from different
+    /// messages.
     pub(crate) fn publisher_started(
         &self,
         publisher_session_id: SessionId,
@@ -190,15 +177,12 @@ impl TrackCache {
         served.follow_the_newest_publisher();
     }
 
-    /// The relay no longer routes the track from this publisher.
     pub(crate) fn publisher_stopped(&self, publisher_session_id: SessionId) {
         let mut served = self.served_track_properties();
         served.publishers.remove(&publisher_session_id);
         served.follow_the_newest_publisher();
     }
 
-    /// What an upstream FETCH_OK the relay forwarded said; it is served
-    /// only while no publisher is live, whose set SUBSCRIBE_OK carries.
     pub(crate) fn fetched_track_properties(&self, track_properties: TrackProperties) {
         let mut served = self.served_track_properties();
         if served.publishers.is_empty() {
@@ -225,9 +209,6 @@ impl TrackCache {
         self.subgroup_opened_sender.subscribe()
     }
 
-    // The ledger is never held across an await, so poisoning can only come from
-    // a panic inside a critical section; the data is still consistent enough
-    // to keep serving.
     fn read(&self) -> RwLockReadGuard<'_, Ledger> {
         self.ledger.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -257,8 +238,6 @@ impl TrackCache {
         }
     }
 
-    /// Fetch fill: the object is stored but proves nothing about its
-    /// neighbours until the fill completes (`insert_fetch_known_range`).
     pub(crate) fn insert(&self, object: CachedObject) -> Result<(), TrackMalformed> {
         self.insert_with_knowledge(object, false)
     }
@@ -282,8 +261,6 @@ impl TrackCache {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The preference the track goes in to `session_id`, a session that
-    /// keeps one: the one fixed earlier, or else `first`, which is kept.
     pub(crate) fn fix_single_preference(
         &self,
         session_id: SessionId,
@@ -391,8 +368,6 @@ impl TrackCache {
         Ok(())
     }
 
-    /// The disk cache wrote the payload of the object at `at`. Ignored when
-    /// the object left the cache, or was replaced, in the meantime.
     pub(crate) fn record_stored(&self, at: moqt::object::Location, stored: StoredPayload) {
         let mut guard = self.write();
         let ledger = &mut *guard;
@@ -478,9 +453,6 @@ impl TrackCache {
         }
     }
 
-    /// Visits only the objects that expired, lost their disk copy or passed
-    /// the memory TTL since the last call, and the rest of their groups. The
-    /// end-of-broadcast purge walks every object once.
     pub(crate) fn evict(&self, ttl: Duration) {
         let mut guard = self.write();
         let ledger = &mut *guard;
@@ -533,11 +505,8 @@ impl TrackCache {
             let payload_empty = object.object.payload.is_empty();
             let has_max_cache_duration = object.expires_at.is_some();
             if stored {
-                // Past the memory TTL only the disk copy is kept.
                 eviction.keep_only_on_disk(ledger, at);
             } else if persisted && payload_empty && ledger.group_holds_payload(at.group_id) {
-                // A status object needs no disk copy to stay beside the
-                // payloads of its group; it leaves with the last of them.
             } else if has_max_cache_duration {
                 // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
                 // longer or shorter, and the newest-object exception does
@@ -551,8 +520,6 @@ impl TrackCache {
         self.finish_eviction(ledger, eviction, newest_of_live_track, purge);
     }
 
-    /// The oldest in-memory payload the store-wide byte cap may evict, or
-    /// `None` when only exempt payloads of a live track remain.
     pub(crate) fn oldest_payload_for_memory_cap(
         &self,
     ) -> Option<(Instant, moqt::object::Location)> {
@@ -561,8 +528,6 @@ impl TrackCache {
         ledger.oldest_memory_payload(Self::live_exemptions(&ledger, live))
     }
 
-    /// Frees the oldest in-memory payload the store-wide byte cap may evict.
-    /// Returns the bytes freed, or `None` when only exempt payloads remain.
     pub(crate) fn evict_oldest_payload_for_memory_cap(&self) -> Option<u64> {
         let mut guard = self.write();
         let ledger = &mut *guard;
@@ -623,10 +588,6 @@ impl TrackCache {
         self.live_ingest_count.fetch_add(1, AtomicOrdering::Relaxed);
     }
 
-    /// A FETCH after the broadcast ended need not be served, so eviction
-    /// drops the objects and their disk segments once no publisher
-    /// started within `PUBLISHER_GONE_GRACE`; a publisher reconnecting in
-    /// that time keeps them.
     pub(crate) fn publisher_left(&self) {
         self.write().publisher_left_at = Some(Instant::now());
     }
@@ -636,12 +597,9 @@ impl TrackCache {
     }
 }
 
-/// Why a cache-served FETCH cannot be completed with a FIN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FetchInterrupted {
     Malformed,
-    /// An object of the range left the cache or its upstream subgroup ended
-    /// without a FIN, so objects may be missing.
     Incomplete,
 }
 
@@ -662,8 +620,6 @@ pub(crate) enum FetchRangeResolution {
 }
 
 impl TrackCache {
-    /// `upstream_largest` is the Largest Location an upstream SUBSCRIBE_OK
-    /// reported; the cache lacks the objects up to it until ingest catches up.
     pub(crate) fn resolve_fetch_range(
         &self,
         start: moqt::object::Location,
@@ -706,8 +662,6 @@ impl TrackCache {
         FetchRangeResolution::NotCovered
     }
 
-    /// The FETCH_OK End Location of a response serving only what the cache
-    /// holds, or `None` when it holds no object at or after `start`.
     pub(crate) fn known_end_location(
         &self,
         start: moqt::object::Location,
@@ -716,8 +670,6 @@ impl TrackCache {
         Self::fetch_end_location(&self.read(), start, end).ok()
     }
 
-    /// Unlike `moqt`, ends a request for the whole largest group at the group
-    /// once the cache knows all of it.
     fn fetch_end_location(
         ledger: &Ledger,
         start: moqt::object::Location,
@@ -743,9 +695,6 @@ impl TrackCache {
         if self.live_ingest_count.load(AtomicOrdering::Relaxed) == 0 {
             return false;
         }
-        // Object 0 of every group from start to end must lie in a known range.
-        // Group ids are wall-clock seeded and sparse, so skip to each range's
-        // end instead of testing every id.
         let mut group_id = start.group_id;
         while group_id <= end.group_id {
             let Some(range_end) = ledger
@@ -757,8 +706,6 @@ impl TrackCache {
             let LocationCursor::At(range_end) = range_end else {
                 return true;
             };
-            // When knowledge of a group stops inside the range, only an open
-            // subgroup of that group can bring the rest.
             if range_end.object_id != 0
                 && range_end < end
                 && !ledger.has_open_subgroup_in_group(range_end.group_id)
@@ -1835,7 +1782,7 @@ mod fetch_tests {
 
     #[tokio::test]
     async fn fetch_objects_filters_range_with_gaps() {
-        // Arrange: gapped object_ids 0, 3, 5, 8
+        // Arrange
         let cache = TrackCache::new();
         insert_closed_group(&cache, 0, &[0, 3, 5, 8]);
         // Act / Assert: start 3 inclusive, end 4 exclusive ends before the undecided 4
@@ -2070,7 +2017,6 @@ mod max_cache_duration_tests {
     }
     const RELAY_TTL: Duration = Duration::from_secs(10);
 
-    /// Group 0 closed with objects 0 and 1, both expiring `after` their receipt.
     fn closed_expiring_group(cache: &TrackCache, after: Duration) {
         let open = cache.open_subgroup(stream_key(0));
         let _ = open.insert(expiring_after(stream_object(0, 0), after));

@@ -13,12 +13,9 @@ use crate::{
     store::{BotAuth, BotRecord, BotState, BotStore},
 };
 
-/// A bot that has not reported for this long is taken as gone; the recorder
-/// reports every 5 s.
 const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
-/// The same for a bot that has not reported yet: the first execution of a job
-/// after its image changed imports the image first, which took almost 2 min
-/// for the AI bots' image.
+/// The first execution of a job after its image changed imports the image
+/// first, which took almost 2 min for the AI bots' image.
 const STARTUP_TIMEOUT_MS: u64 = 300_000;
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
@@ -26,13 +23,9 @@ const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
 #[derive(Debug)]
 pub(crate) enum StartError {
     UnknownType,
-    /// The prefix is not `<app>/<room>...` with non-empty elements.
     InvalidRoom,
-    /// The options are not ones the type's options table allows.
     InvalidOptions,
-    /// The room runs a bot of that type.
     Conflict,
-    /// The type runs `max_running` bots.
     Full,
     Internal(anyhow::Error),
 }
@@ -41,7 +34,6 @@ pub(crate) enum StartError {
 pub(crate) enum BotError {
     NotFound,
     Unauthorized,
-    /// The bot finished, failed or stopped reporting; it may not go on.
     Ended,
     Internal(anyhow::Error),
 }
@@ -52,7 +44,6 @@ impl From<anyhow::Error> for BotError {
     }
 }
 
-/// A bot as the app server sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct BotView {
     pub(crate) id: String,
@@ -72,8 +63,6 @@ pub(crate) struct BotView {
 pub(crate) struct StartRequest {
     pub(crate) namespace_prefix: String,
     pub(crate) options: Option<Value>,
-    /// Keeps the bot in a room without human members until its longest run,
-    /// for an app server that ends the bot itself.
     #[serde(default)]
     pub(crate) stay_when_empty: bool,
 }
@@ -82,8 +71,6 @@ pub(crate) struct StartRequest {
 pub(crate) struct Heartbeat {
     pub(crate) state: BotState,
     pub(crate) error: Option<String>,
-    /// What the bot produces, specific to its type. It replaces what the
-    /// last heartbeat reported, so `None` leaves the bot with none.
     pub(crate) output: Option<Map<String, Value>>,
 }
 
@@ -91,9 +78,7 @@ pub(crate) struct Bots {
     types: BotTypes,
     store: BotStore,
     signer: Option<BotTokenSigner>,
-    /// `None` accepts only the bots launched with a key, which present it.
     id_tokens: Option<IdTokenVerifier>,
-    /// The URL a bot calls back, passed to it as `--bot-dispatcher-url`.
     public_url: String,
 }
 
@@ -114,9 +99,6 @@ impl Bots {
         }
     }
 
-    /// Takes the room for `bot_type` and launches the bot. The caller has
-    /// checked that the app's launch token covers the request's
-    /// `namespace_prefix`.
     pub(crate) async fn start(
         &self,
         app_id: &str,
@@ -212,8 +194,6 @@ impl Bots {
             .map_err(StartError::Internal)
     }
 
-    /// The type's arguments followed by the ones every bot takes. A bot that
-    /// stays when its room empties gets its longest run as its grace period.
     fn bot_args(&self, kind: &BotType, record: &BotRecord, request: &StartRequest) -> Vec<String> {
         let grace = if request.stay_when_empty {
             kind.max_run
@@ -241,7 +221,6 @@ impl Bots {
         args
     }
 
-    /// The room's latest bot of `bot_type`.
     pub(crate) async fn latest(
         &self,
         bot_type: &str,
@@ -257,8 +236,6 @@ impl Bots {
         Ok(Some(self.view(&record, now_ms).await?))
     }
 
-    /// The room's latest bot of every type that ever had one there, in type
-    /// name order.
     pub(crate) async fn room(&self, namespace_prefix: &str, now_ms: u64) -> Result<Vec<BotView>> {
         let mut bots = Vec::new();
         for bot_type in self.types.names() {
@@ -267,9 +244,6 @@ impl Bots {
         Ok(bots)
     }
 
-    /// The bot as the app server sees it: a bot asked to stop shows as
-    /// stopping before its next heartbeat says so, and one that stopped
-    /// reporting as failed.
     pub(crate) async fn view(&self, record: &BotRecord, now_ms: u64) -> Result<BotView> {
         let (state, error) = if record.state.has_ended() {
             (record.state, record.error.clone())
@@ -295,7 +269,6 @@ impl Bots {
         })
     }
 
-    /// `None` for an id of another type.
     pub(crate) async fn record(&self, bot_type: &str, id: &str) -> Result<Option<BotRecord>> {
         Ok(self
             .store
@@ -304,13 +277,10 @@ impl Bots {
             .filter(|record| record.bot_type == bot_type))
     }
 
-    /// The bot stops at its next heartbeat.
     pub(crate) async fn stop(&self, id: &str) -> Result<()> {
         self.store.request_stop(id).await
     }
 
-    /// A new token for the bot to join its room with; `None` without a
-    /// signer, when the bot joins a relay without authorization with none.
     pub(crate) async fn token(
         &self,
         bot_type: &str,
@@ -340,8 +310,6 @@ impl Bots {
         ))
     }
 
-    /// Records what the bot reports; `true` asks it to stop, because the app
-    /// asked or it reached its type's longest run.
     pub(crate) async fn heartbeat(
         &self,
         bot_type: &str,
@@ -417,9 +385,6 @@ impl Bots {
         }
     }
 
-    /// The bots of `app_id` that have not ended and whose room is
-    /// `namespace_prefix` or under it by whole path elements, in type name
-    /// and then launch order.
     pub(crate) async fn active(
         &self,
         app_id: &str,
@@ -447,8 +412,6 @@ impl Bots {
         Ok(self.active_records(bot_type, None, now_ms).await?.len())
     }
 
-    /// The indexed bots of `bot_type` that are still active; drops the index
-    /// entries of the others.
     async fn active_records(
         &self,
         bot_type: &str,
@@ -544,7 +507,6 @@ mod tests {
         bot
     }
 
-    /// Starts a recorder in `room` whose key authenticates it alone.
     async fn started(test: &TestBots, room: &str) -> BotView {
         started_with_auth(
             test,
@@ -556,7 +518,6 @@ mod tests {
         .await
     }
 
-    /// Starts a recorder in `room` whose ID token and binding key `key` authenticate it.
     async fn started_cloud_run(test: &TestBots, room: &str, key: &str) -> BotView {
         started_with_auth(
             test,
@@ -1220,7 +1181,7 @@ mod tests {
             .start("app", "recorder", &allowed_options, NOW)
             .await;
 
-        // Assert: the refusal left no room holder and so no record; the room is still free
+        // Assert
         assert!(matches!(refused, Err(StartError::InvalidOptions)));
         assert!(holder.is_none());
         assert!(allowed.is_ok());

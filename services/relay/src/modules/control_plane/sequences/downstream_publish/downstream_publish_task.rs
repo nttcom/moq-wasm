@@ -7,8 +7,6 @@ use crate::modules::{
     domain::{session_id::SessionId, track_key::TrackKey},
 };
 
-/// Off the session worker so a namespace subscriber that answers PUBLISH late or never does not
-/// stall the session.
 pub(crate) struct DownstreamPublishTask {
     _join_handle: JoinHandle<()>,
 }
@@ -26,7 +24,6 @@ impl DownstreamPublishTask {
                     .send(&ctx, subscriber_session_id, &track_key, forward)
                     .await
                 {
-                    // moqt logs the PUBLISH_OK or PUBLISH_ERROR at INFO.
                     Ok(()) => tracing::debug!(
                         subscriber_session_id = %subscriber_session_id,
                         track_namespace = %track_key.track_namespace,

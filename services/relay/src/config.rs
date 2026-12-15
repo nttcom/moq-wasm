@@ -43,8 +43,6 @@ fn port_number(value: Option<String>, name: &str) -> anyhow::Result<Option<u16>>
         .transpose()
 }
 
-/// `None` when `RELAY_AUTH_DISABLED` is `true`: client sessions then reach
-/// every namespace, so the relay must stay standalone.
 fn auth_config(
     disabled: Option<String>,
     redis_url: Option<&str>,
@@ -158,15 +156,8 @@ impl CacheConfig {
 }
 
 pub(crate) const DEFAULT_FETCH_FILL_TIMEOUT: Duration = Duration::from_secs(20);
-/// The most the relay holds a SUBSCRIBE whose track has no publisher while
-/// its RENDEZVOUS_TIMEOUT asks it to wait (draft-18 §10.2.6). An upstream
-/// SUBSCRIBE that a publisher refused with DUPLICATE_SUBSCRIPTION waits as
-/// long for the PUBLISH that refusal promises (§5.1), whatever
-/// `RELAY_RENDEZVOUS_TIMEOUT_SECS` sets: no subscriber asked for that wait.
 pub(crate) const DEFAULT_RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `RELAY_MOQT_VERSIONS`, most preferred first. The endpoint picks the first draft it shares with the peer,
-/// so with `draft-14` first a peer offering both stays on draft-14.
 fn moqt_versions(value: Option<String>) -> anyhow::Result<Vec<moqt::Version>> {
     let Some(text) = value else {
         return Ok(moqt::DEFAULT_VERSIONS.to_vec());
@@ -177,7 +168,6 @@ fn moqt_versions(value: Option<String>) -> anyhow::Result<Vec<moqt::Version>> {
 }
 
 impl DiskCacheConfig {
-    /// `None` without a directory: the cache then stays in memory only.
     fn from_env_values(
         dir: Option<String>,
         max_bytes: Option<String>,
@@ -230,8 +220,6 @@ pub struct RelayConfig {
     pub moqt_versions: Vec<moqt::Version>,
 }
 
-/// Shared by `init_logging`, which runs before `RelayConfig::from_env`, so logs
-/// and config carry the same id.
 pub(crate) fn relay_id() -> String {
     non_empty_env("RELAY_ID").unwrap_or_else(|| "relay-local".to_string())
 }

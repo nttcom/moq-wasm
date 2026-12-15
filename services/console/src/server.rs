@@ -32,10 +32,7 @@ use crate::{
 };
 
 pub(crate) const CSRF_HEADER: &str = "x-console-request";
-/// The console signs a token per read of an app's usage or recordings, so it
-/// only has to outlive that request.
 const READ_TOKEN_TTL_SECONDS: u64 = 60;
-/// A recording plays from the signed Cloud Storage URL the recorder answers.
 const CONTENT_SECURITY: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub struct ConsoleState {
@@ -43,9 +40,7 @@ pub struct ConsoleState {
     store: RegistryStore,
     static_files: Option<StaticFiles>,
     relay_url: Option<String>,
-    /// Without it, an app's usage answers 503.
     observability: Option<ObservabilityClient>,
-    /// Without it, an app's recordings answer 503.
     recorder: Option<RecorderClient>,
 }
 
@@ -66,13 +61,11 @@ impl ConsoleState {
         }
     }
 
-    /// Fails when `base_url` is not a URL.
     pub fn with_observability(mut self, base_url: &str) -> anyhow::Result<Self> {
         self.observability = Some(ObservabilityClient::new(base_url)?);
         Ok(self)
     }
 
-    /// Fails when `base_url` is not an http(s) URL.
     pub fn with_recorder(mut self, base_url: &str) -> anyhow::Result<Self> {
         self.recorder = Some(RecorderClient::new(base_url)?);
         Ok(self)
@@ -93,7 +86,6 @@ impl ConsoleServer {
     }
 }
 
-/// The status and error code of a refused request.
 struct Refusal(StatusCode, &'static str);
 
 impl Refusal {
@@ -338,8 +330,6 @@ async fn app_recordings(
     }
 }
 
-/// Redirects to the signed URL the recorder answers, which a `<video>` or a
-/// download reads straight from Cloud Storage.
 async fn recording_file(
     headers: &HeaderMap,
     query: Option<&str>,
@@ -376,8 +366,6 @@ async fn recording_file(
 const RECORDER_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
 
-/// A token for the whole app, signed with its secret, with which a backend
-/// answers the app's data alone; `no_app` when the caller does not own it.
 async fn app_read_token(
     caller: &IapCaller,
     app_id: &str,

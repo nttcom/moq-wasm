@@ -7,7 +7,6 @@ use anyhow::Result;
 use serde::Deserialize;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-/// Deserialized from the viewer's command JSON, e.g. `{"type": "stop"}`.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Command {

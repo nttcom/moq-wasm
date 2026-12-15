@@ -7,10 +7,6 @@ use crate::modules::{
     session::moqt_session_event::MoqtSessionEvent,
 };
 
-/// A request's span roots its own trace, or continues the client's when the
-/// request carries TRACE_CONTEXT, and links to the session span. Only the
-/// lifecycle events `Disconnected` and `ProtocolViolation` are children of
-/// the session span.
 pub(super) fn session_event_span(
     session_id: SessionId,
     session_span: &Span,
@@ -48,7 +44,7 @@ pub(super) fn session_event_span(
             parent: session_span,
             "relay.session.event",
             session_id = %session_id,
-            event = "SubscribeNamespaceUpdate",
+            event_type = "SubscribeNamespaceUpdate",
             track_namespace_prefix = %handler.track_namespace_prefix(),
             new_track_namespace_prefix = %handler.new_track_namespace_prefix(),
             interest = ?handler.interest(),
@@ -65,7 +61,7 @@ pub(super) fn session_event_span(
             parent: session_span,
             "relay.session.event",
             session_id = %session_id,
-            event = "PublishBlocked",
+            event_type = "PublishBlocked",
             track_namespace = %handler.track_namespace,
             track_name = %handler.track_name,
         ),
@@ -158,7 +154,7 @@ pub(super) fn session_event_span(
             app_id,
             relay_hostname = relay_hostname(),
             request_id,
-            status_code = ?reason.status_code,
+            publish_done_status_code = ?reason.status_code,
             stream_count,
             error_reason = %reason.error_reason,
         ),
@@ -170,7 +166,7 @@ pub(super) fn session_event_span(
             relay_hostname = relay_hostname(),
             request_id = handler.request_id(),
             subscription_request_id = handler.subscription_request_id(),
-            filter = ?handler.filter(),
+            filter_type = ?handler.filter(),
             subscriber_priority = handler.subscriber_priority(),
             forward = handler.forward(),
         ),

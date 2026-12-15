@@ -24,15 +24,9 @@ pub(crate) struct FetchIngestStart {
     pub(crate) fill_budget: FillBudget,
 }
 
-/// How long a FETCH may wait for the objects the relay fetches upstream
-/// for it (draft-18 §10.2.5 FILL_TIMEOUT).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FillBudget {
-    /// The FETCH's FILL_TIMEOUT.
     requested: Option<Duration>,
-    /// When the wait ends, counted from the FETCH's arrival: FILL_TIMEOUT,
-    /// at most MOQT_FETCH_FILL_TIMEOUT_SECS, which also applies without
-    /// FILL_TIMEOUT. The objects not filled by then are reported as unknown.
     deadline: Instant,
 }
 
@@ -53,11 +47,6 @@ impl FillBudget {
         self.requested == Some(Duration::ZERO)
     }
 
-    /// How long a FETCH served from the cache waits for the objects live
-    /// ingest has yet to deliver. Without FILL_TIMEOUT the relay limit
-    /// applies only when the response can report the rest as unknown
-    /// (`marks_unknown_ranges`); otherwise stopping would reset it, so the
-    /// delivery waits for them.
     pub(crate) fn delivery_wait(&self, marks_unknown_ranges: bool) -> FetchWait {
         match self.requested {
             Some(Duration::ZERO) => FetchWait::Never,
@@ -67,18 +56,14 @@ impl FillBudget {
         }
     }
 
-    /// When a fill has to end.
     fn fill_deadline(&self) -> Instant {
         self.deadline
     }
 }
 
-/// What an ascending fill has shown known: every position from the start of
-/// the range up to `next`, except the ranges the response marked unknown.
 struct FillProgress {
     known: Vec<Range<LocationCursor>>,
     known_from: LocationCursor,
-    /// The position after the last object or marker received.
     next: LocationCursor,
     unknown_seen: bool,
 }
@@ -106,17 +91,12 @@ impl FillProgress {
         self.unknown_seen = true;
     }
 
-    /// The known ranges once the response ended at `end` (exclusive), or
-    /// stopped early when `end` is `None`.
     fn into_known(mut self, end: Option<LocationCursor>) -> Vec<Range<LocationCursor>> {
         self.known.push(self.known_from..end.unwrap_or(self.next));
         self.known
     }
 }
 
-/// Strict store-and-forward: delivery starts only after the response reached
-/// `Fetch::End` or the fill budget ran out, so first-byte latency equals the
-/// upstream transfer time.
 pub(crate) struct FetchIngest {
     _join_handle: JoinHandle<()>,
 }
@@ -139,8 +119,6 @@ impl FetchIngest {
                     Err(error) => Err(error),
                 };
                 if let Err(error) = filled {
-                    // These failures are request-scoped and expected (timeout, upstream reset).
-                    // Log the chain without anyhow's backtrace.
                     tracing::error!(error = %format!("{error:#}"), "fetch ingest failed");
                     let error_code = if cache.is_malformed() {
                         let publisher_mailbox_sender = session_repo
@@ -190,10 +168,6 @@ impl FetchIngest {
         Ok(())
     }
 
-    /// Fills the cache and returns the range to hand to egress once the fill
-    /// ended: as filled when the response covered all of it, or reporting the
-    /// rest as unknown when it marked objects unknown or the fill budget ran
-    /// out.
     async fn run_inner(
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
         start: FetchIngestStart,
@@ -242,8 +216,6 @@ impl FetchIngest {
         Ok(egress_start)
     }
 
-    /// Fills the cache until the response ends (FIN), the fill fails or it
-    /// is dropped when its budget runs out.
     async fn ingest_fetch_stream(
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
         start: &FetchIngestStart,
@@ -398,7 +370,7 @@ mod tests {
     async fn malformed_track_cancels_upstream_fetch_while_awaiting_data() {
         // Arrange: the track is latched malformed by conflicting duplicate objects.
         const UPSTREAM_SESSION: SessionId = 1;
-        const DOWNSTREAM_SESSION: SessionId = 2; // not registered: downstream reset is skipped
+        const UNREGISTERED_SESSION: SessionId = 2;
         const UPSTREAM_FETCH_REQUEST_ID: u64 = 7;
         let (session_repo, recorded, mut publisher_mailbox_receiver) =
             session_repository_with_upstream_session_and_mailbox(UPSTREAM_SESSION);
@@ -427,7 +399,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: DOWNSTREAM_SESSION,
+                subscriber_session_id: UNREGISTERED_SESSION,
                 request_id: 3,
                 cache: cache.clone(),
                 start_location: location(0, 0),
@@ -531,8 +503,6 @@ mod tests {
         }
     }
 
-    /// Fills a fresh cache for {0,0}..{0,3} from an upstream FETCH answered
-    /// with `response`, which then pends.
     async fn ingest(response: Vec<moqt::fetch::Fetch>, fill_budget: FillBudget) -> Ingested {
         ingest_into(
             Arc::new(TrackCache::new()),
@@ -543,7 +513,6 @@ mod tests {
         .await
     }
 
-    /// The upstream FETCH_OK says `track_properties`.
     async fn ingest_into(
         cache: Arc<TrackCache>,
         answer: FetchAnswer,
@@ -780,8 +749,6 @@ mod tests {
         assert!(FillBudget::new(Some(Duration::ZERO), Duration::from_secs(20)).forbids_waiting());
     }
 
-    /// A cache holding the live datagram {0,1}, filled from a response with
-    /// that object in subgroup 1.
     async fn fill_over_a_datagram(
         respond: fn(Vec<moqt::fetch::Fetch>) -> FetchAnswer,
     ) -> Arc<TrackCache> {
@@ -816,8 +783,6 @@ mod tests {
         assert!(cache.is_malformed());
     }
 
-    /// A cache filled from a response that holds {0,0} as an empty Normal
-    /// object, then as End of Group.
     async fn fill_with_a_status_only_duplicate(
         respond: fn(Vec<moqt::fetch::Fetch>) -> FetchAnswer,
     ) -> Arc<TrackCache> {
@@ -957,8 +922,6 @@ mod tests {
 
         const GROUPS: u64 = 4;
 
-        /// (groups, start, steps, end): a step maps a position to whether it
-        /// ends an unknown stretch rather than holding an object.
         type Case = (
             Groups,
             Location,

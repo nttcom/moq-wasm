@@ -47,10 +47,7 @@ use crate::modules::{
 use tokio::sync::oneshot;
 use tracing::Span;
 
-/// Records `upstream_relay_id` and `upstream_request_id` on the current
-/// span, which must declare both fields; the upstream relay records the same
-/// pair as `peer_relay_id` and `request_id`. Records nothing when the
-/// publisher is a client.
+/// `tracing` ignores a field the current span did not declare.
 pub(crate) async fn record_upstream_relay(
     forwarder: &ControlMessageForwarder,
     publisher_session_id: SessionId,
@@ -93,13 +90,11 @@ pub(crate) async fn connect_relay(
         .get_or_connect(relay)
         .await
         .inspect_err(
-            |err| tracing::warn!(error = ?err, relay_id = %relay.relay_id, "failed to connect relay"),
+            |err| tracing::warn!(error = ?err, peer_relay_id = %relay.relay_id, "failed to connect relay"),
         )
         .ok()
 }
 
-/// Delivers an announcement of `kind` to every relay whose clients subscribe
-/// to or watch the namespace.
 #[tracing::instrument(
     level = "debug",
     name = "relay.sequence.announce_to_subscriber_relays",
@@ -138,8 +133,6 @@ pub(crate) async fn announce_to_subscriber_relays(
     }
 }
 
-/// Removes a downstream subscription its subscriber was never told of, and
-/// releases the upstream subscriptions it leaves unneeded.
 pub(crate) async fn remove_downstream_subscription(
     ctx: &RelayContext,
     subscriber_session_id: SessionId,
@@ -159,8 +152,6 @@ pub(crate) async fn remove_downstream_subscription(
     .await;
 }
 
-/// Lets go of a track a subscriber reserved and registered no consumer on,
-/// and releases the upstream subscriptions it leaves unneeded.
 pub(crate) async fn release_reservation(ctx: &RelayContext, reservation: TrackReservation) {
     let Some(removed) = reservation.release() else {
         return;
@@ -189,8 +180,6 @@ pub(crate) async fn release_upstream_subscriptions(
     withdraw_released_track_route(&ctx.directory, &ctx.namespace_routes, track_key, released).await;
 }
 
-/// Some publisher still serves the track: an upstream subscription or a
-/// client publishing its namespace.
 pub(crate) fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
     ctx.directory.has_track(track_key)
         || ctx
@@ -199,9 +188,6 @@ pub(crate) fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> b
             .has_client_publisher(&track_key.track_namespace)
 }
 
-/// Withdraws the route of `track_key` when the directory released a PUBLISH
-/// of it and no client PUBLISHes it here any more: the directory forgot the
-/// PUBLISH, so its PUBLISH_DONE finds no producer to withdraw the route with.
 pub(crate) async fn withdraw_released_track_route(
     table: &InMemoryLocalPubSubDirectory,
     namespace_routes: &NamespaceRoutes,
@@ -216,8 +202,6 @@ pub(crate) async fn withdraw_released_track_route(
     }
 }
 
-/// Sends the UNSUBSCRIBE of a released upstream subscription; its ingest
-/// stopped with the producer the directory dropped.
 pub(crate) async fn release_upstream(
     forwarder: &ControlMessageForwarder,
     publisher_session_id: SessionId,
@@ -243,8 +227,6 @@ pub(crate) async fn release_upstream(
     }
 }
 
-/// Returns the Forward State for the PUBLISH_OK and unsubscribes the
-/// publisher's earlier upstream subscription of the track it replaces.
 pub(crate) async fn register_published_subscription(
     table: &InMemoryLocalPubSubDirectory,
     forwarder: &ControlMessageForwarder,
@@ -278,8 +260,6 @@ pub(crate) struct IngestRequest {
     pub(crate) subscription: UpstreamSubscription,
 }
 
-/// Starts reading the upstream subscription into the track's cache. `None`
-/// when the publisher session already left the repository.
 pub(crate) async fn start_ingest(
     forwarder: &ControlMessageForwarder,
     cache_store: &TrackCacheStore,
@@ -306,13 +286,9 @@ pub(crate) async fn start_ingest(
             repository
                 .session_span(publisher_session_id)
                 .unwrap_or_else(Span::none),
-            // Only the relay a client publishes to keeps the payloads on
-            // disk; downstream relays fetch from it.
             repository.is_client_session(publisher_session_id),
         )
     };
-    // The data receiver tells whether the upstream compares the status of
-    // duplicates; `read_track` sets it.
     let stamp = CacheStamp {
         max_cache_duration: subscription.max_cache_duration(),
         persist,
@@ -339,16 +315,12 @@ pub(crate) struct EgressRequest {
     pub(crate) request_id: u64,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
-    pub(crate) ready_sender: oneshot::Sender<anyhow::Result<()>>,
+    pub(crate) ready_sender: oneshot::Sender<()>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
     pub(crate) largest_location: Option<moqt::object::Location>,
 }
 
-/// Starts the egress runner of a registered downstream subscription. `false`
-/// when the subscriber session already left the repository; its cleanup may
-/// have run before the registration, so the registration is removed and its
-/// upstream subscriptions released here.
 pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
     let (publisher, subscriber_mailbox_sender) = {
         let repository = ctx.forwarder.repository.lock().await;
@@ -387,8 +359,6 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
     true
 }
 
-/// Serves a FETCH from the cache on the subscriber's session. `false` when
-/// the subscriber session already left the repository.
 pub(crate) async fn start_fetch_delivery(
     forwarder: &ControlMessageForwarder,
     request: EgressFetchRequest,

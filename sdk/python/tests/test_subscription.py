@@ -498,24 +498,28 @@ async def test_the_session_closing_lets_go_of_an_object_a_timed_out_read_left(re
 async def test_closed_followers_with_cancelled_reads_are_not_kept_by_their_live_session(relay_url):
     # Arrange: followers whose read was cancelled, and an object that reached the read each left
     namespace = [*room(), "alice"]
-    publisher, track = await publisher_with_track(relay_url, namespace)
+    publisher = await connect(relay_url)
+    names = [f"{TRACK}-{index}" for index in range(16)]
+    tracks = [await within(publisher.publish_track(namespace, name, retention_seconds=60)) for name in names]
+    await within(publisher.announce(namespace))
     subscriber = await connect(relay_url)
     existing = weakref.WeakSet(o for o in gc.get_objects() if isinstance(o, _Reads))
     broadcast = RemoteBroadcast(subscriber, namespace)
     followers = []
-    for _ in range(16):
+    for name in names:
         subscribed = asyncio.Event()
 
         async def on_subscribed(subscribed=subscribed) -> None:
             subscribed.set()
 
-        followers.append(broadcast.follow(TRACK, on_subscribed=on_subscribed))
+        followers.append(broadcast.follow(name, on_subscribed=on_subscribed))
         reading = asyncio.ensure_future(anext(followers[-1]))
         await within(subscribed.wait())
         reading.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await reading
-    await track.write(b"o0", new_group=True)
+    for track in tracks:
+        await track.write(b"o0", new_group=True)
     await asyncio.sleep(NOTHING_ARRIVES_SECONDS)
 
     # Act

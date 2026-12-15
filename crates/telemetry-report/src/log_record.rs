@@ -38,7 +38,6 @@ fn level_name(level: Level) -> &'static str {
     }
 }
 
-/// Collects the fields of an event or a span; an event's `message` is kept apart.
 #[derive(Default)]
 pub(crate) struct FieldVisitor {
     message: String,

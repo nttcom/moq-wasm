@@ -43,7 +43,6 @@ struct ClientCount {
 pub struct NamespaceQuery {
     pub from_ms: u64,
     pub to_ms: u64,
-    /// Only this app's namespaces and client sessions are read.
     pub app_id: String,
 }
 

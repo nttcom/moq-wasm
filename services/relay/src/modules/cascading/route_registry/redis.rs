@@ -16,12 +16,8 @@ use crate::modules::observability::stats_export_task::unix_millis_now;
 
 pub(crate) struct RedisRelayRouteRegistry {
     relay: RelayInfo,
-    /// The `host[:port]` clients connect to, named in GOAWAY by a draining
-    /// relay; distinct from `relay.host:relay.port`, which other relays dial.
     public_host: String,
     draining: AtomicBool,
-    /// Published with the heartbeat so that other relays can pick the least
-    /// loaded migration target.
     client_sessions: watch::Receiver<usize>,
     connection: redis::aio::ConnectionManager,
     owned_routes: tokio::sync::Mutex<HashSet<String>>,
@@ -56,8 +52,6 @@ impl RedisRelayRouteRegistry {
         Ok(registry)
     }
 
-    /// Written to the `status` field of the relay hash; `find_active_routes`
-    /// and the Lua scripts route only to `active` relays.
     fn status(&self) -> &'static str {
         if self.draining.load(Ordering::SeqCst) {
             Self::DRAINING_STATUS
@@ -206,9 +200,6 @@ impl RedisRelayRouteRegistry {
         format!("{}{relay_id}", Self::RELAY_KEY_PREFIX)
     }
 
-    /// The `active` relay other than `self` with the fewest client sessions,
-    /// the lowest relay id among equals; a relay that reports no count ranks
-    /// last.
     fn pick_migration_target(
         self_relay_id: &str,
         relays: &[(String, HashMap<String, String>)],
@@ -245,8 +236,6 @@ impl RedisRelayRouteRegistry {
         )
     }
 
-    /// Outside `PUBLISHER_NAMESPACE_KEY_PREFIX`, so a namespace subscriber
-    /// is not told about a namespace no publisher announced.
     fn publisher_track_key(track_key: &TrackKey) -> String {
         format!(
             "route:publisher:track:{}:{}",
@@ -354,7 +343,6 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         let mut track_namespaces = Vec::new();
 
         for key in keys {
-            // A key that does not parse was written in another format.
             let Some(track_namespace) = key
                 .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
                 .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())

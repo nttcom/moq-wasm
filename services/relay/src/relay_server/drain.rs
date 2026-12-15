@@ -21,12 +21,8 @@ async fn within_route_registry_timeout<T>(
 
 /// Session migration, draft-14 §3.5: the relay leaves the route registry's
 /// active set, tells every client session where to reconnect with GOAWAY and
-/// waits for the clients to close. Each client session's worker is told the
-/// GOAWAY was sent, so the tracks it publishes and nobody watches are
-/// unsubscribed. Clients still connected after `timeout` are closed with
-/// GOAWAY_TIMEOUT. Relay-peer sessions receive a GOAWAY with
-/// no URI, which makes the other relay subscribe the remaining publishers of
-/// the tracks this relay feeds it; nothing waits for them.
+/// waits for the clients to close. Clients still connected after `timeout`
+/// are closed with GOAWAY_TIMEOUT.
 pub(crate) async fn drain_client_sessions(
     repo: &Arc<tokio::sync::Mutex<SessionRepository>>,
     route_registry: &dyn RelayRouteRegistry,
@@ -60,7 +56,7 @@ pub(crate) async fn drain_client_sessions(
         client_sessions = sessions.len(),
         relay_sessions = relay_sessions.len(),
         migration_target = target.as_deref().unwrap_or(""),
-        timeout_secs = timeout.as_secs(),
+        drain_timeout_secs = timeout.as_secs(),
         "sending GOAWAY to every session"
     );
     for (session, mailbox_sender) in &sessions {
@@ -97,7 +93,7 @@ pub(crate) async fn drain_client_sessions(
 
     let remaining = repo.lock().await.sessions_with_peer(SessionPeer::Client);
     tracing::warn!(
-        remaining = remaining.len(),
+        remaining_client_sessions = remaining.len(),
         "drain timed out; closing the remaining client sessions with GOAWAY_TIMEOUT"
     );
     for (_, session) in remaining {

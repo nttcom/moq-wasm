@@ -178,8 +178,6 @@ fn track_stats(
     }
 }
 
-/// The `/`-joined form the stats consumers (console, app scoping in
-/// observability) read; bytes outside UTF-8 become U+FFFD.
 fn slash_joined(track_namespace: &TrackNamespace) -> String {
     track_namespace
         .fields()

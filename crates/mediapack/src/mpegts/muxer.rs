@@ -468,10 +468,6 @@ mod tests {
             })
         }
 
-        /// Both tracks start at `start`, so no timestamp precedes the first one
-        /// the demuxer reads. Half the starts lie within 0.1 s before the
-        /// 33-bit wrap so the samples can cross it; uniform starts almost
-        /// never do.
         fn media() -> impl Strategy<Value = (Vec<VideoSample>, Vec<AudioSample>)> {
             prop_oneof![0..1u64 << 33, (1u64 << 33) - 9_000..1u64 << 33]
                 .prop_flat_map(|start| (video(start), audio(start)))

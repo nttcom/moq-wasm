@@ -85,7 +85,6 @@ pub(crate) struct RunningRelay {
     pub(crate) port: u16,
     pub(crate) server: RelayServer,
     pub(crate) handler: SessionHandler,
-    /// Self-signed for `localhost` and `127.0.0.1`.
     pub(crate) cert_path: PathBuf,
     _cert_dir: TempDir,
 }
@@ -94,7 +93,6 @@ pub(crate) async fn spawn_relay_with_verifier(token: VerifiedToken) -> RunningRe
     spawn_relay(token, Arc::new(NoopRelayRouteRegistry)).await
 }
 
-/// The tests write and read draft-14 messages.
 pub(crate) const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
 
 pub(crate) async fn spawn_relay(
@@ -104,8 +102,6 @@ pub(crate) async fn spawn_relay(
     spawn_relay_offering(token, route_registry, TEST_VERSIONS)
 }
 
-/// A relay that accepts only draft-18 sessions; connect to it with
-/// `connect_draft18_client`.
 pub(crate) fn spawn_draft18_relay(token: VerifiedToken) -> RunningRelay {
     spawn_relay_offering(
         token,
@@ -127,7 +123,6 @@ pub(crate) fn spawn_relay_offering(
     )
 }
 
-/// `spawn_relay_offering` with the relay's RENDEZVOUS_TIMEOUT cap set.
 pub(crate) fn spawn_relay_offering_with_rendezvous(
     token: VerifiedToken,
     route_registry: Arc<dyn RelayRouteRegistry>,
@@ -158,16 +153,12 @@ fn serve_clients(relay: OfferingRelay) -> RunningRelay {
     }
 }
 
-/// A relay with no transport spawned yet; the certificate lives as long as
-/// `cert_dir`.
 pub(crate) struct OfferingRelay {
     pub(crate) server: RelayServer,
-    /// Self-signed for `localhost` and `127.0.0.1`.
     pub(crate) cert_path: PathBuf,
     pub(crate) cert_dir: TempDir,
 }
 
-/// A relay accepting `versions` whose verifier takes every token as `token`.
 pub(crate) fn relay_server_offering(
     token: VerifiedToken,
     route_registry: Arc<dyn RelayRouteRegistry>,
@@ -261,7 +252,6 @@ pub(crate) async fn connect_draft18_client(relay: &RunningRelay) -> Session {
     connect(relay.port, endpoint).await
 }
 
-/// `connect_client` selects draft-18 on a relay that accepts it.
 pub(crate) async fn connect_draft14_client(relay: &RunningRelay) -> Session {
     let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft14]);
     connect(relay.port, endpoint).await

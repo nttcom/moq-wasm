@@ -66,18 +66,13 @@ type StreamSource = mpsc::UnboundedReceiver<Box<dyn StreamReceiver>>;
 pub(crate) struct RecordedControlMessages {
     event_sender: mpsc::UnboundedSender<InjectedSessionEvent>,
     event_receiver: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<InjectedSessionEvent>>>,
-    /// Streams the next data receiver yields to the ingest; without them it
-    /// pends forever.
     stream_source: Arc<Mutex<Option<StreamSource>>>,
-    /// Request ids whose data receiver the ingest created.
     data_receivers: Arc<Mutex<Vec<u64>>>,
-    /// Request ids whose ingest dropped its data receiver.
     ingests_stopped: Arc<Mutex<Vec<u64>>>,
     unsubscribed_request_ids: Arc<Mutex<Vec<u64>>>,
     unsubscribe_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
-    /// Request ids of the FETCH responses the relay opened toward this session.
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
@@ -120,22 +115,18 @@ impl Default for RecordedControlMessages {
 }
 
 impl RecordedControlMessages {
-    /// Makes the session's next `receive_moqt_session_event` return `event`.
     pub(crate) fn send_event(&self, event: MoqtSessionEvent) {
         self.event_sender
             .send(Ok(event))
             .expect("the mock session owns the event receiver");
     }
 
-    /// Makes the session's `receive_moqt_session_event` fail once.
     pub(crate) fn fail_event_stream(&self) {
         self.event_sender
             .send(Err(anyhow::anyhow!("session event stream failed")))
             .expect("the mock session owns the event receiver");
     }
 
-    /// Makes each later UNSUBSCRIBE record its request id, then wait for one
-    /// notification on the returned gate before it returns.
     pub(crate) fn hold_unsubscribes(&self) -> Arc<tokio::sync::Notify> {
         let gate = Arc::new(tokio::sync::Notify::new());
         *self.unsubscribe_gate.lock().unwrap() = Some(gate.clone());
@@ -146,7 +137,6 @@ impl RecordedControlMessages {
         self.unsubscribed_request_ids.lock().unwrap().clone()
     }
 
-    /// The streams sent here reach the ingest of the next data receiver.
     pub(crate) fn feed_streams(&self) -> mpsc::UnboundedSender<Box<dyn StreamReceiver>> {
         let (stream_sender, stream_receiver) = mpsc::unbounded_channel();
         *self.stream_source.lock().unwrap() = Some(stream_receiver);
@@ -161,14 +151,12 @@ impl RecordedControlMessages {
         self.ingests_stopped.lock().unwrap().clone()
     }
 
-    /// Resolves once the ingest of `request_id` created its data receiver.
     pub(crate) async fn wait_ingest_started(&self, request_id: u64) {
         wait_until(|| self.data_receivers().contains(&request_id))
             .await
             .unwrap_or_else(|_| panic!("ingest of request {request_id} never started"));
     }
 
-    /// Resolves once the ingest of `request_id` dropped its data receiver.
     pub(crate) async fn wait_ingest_stopped(&self, request_id: u64) {
         wait_until(|| self.ingests_stopped().contains(&request_id))
             .await
@@ -179,12 +167,10 @@ impl RecordedControlMessages {
         self.fetch_senders_opened.lock().unwrap().clone()
     }
 
-    /// The FILL_TIMEOUT of each FETCH sent on the session.
     pub(crate) fn fetch_fill_timeouts(&self) -> Vec<Option<std::time::Duration>> {
         self.fetch_fill_timeouts.lock().unwrap().clone()
     }
 
-    /// The track name of each SUBSCRIBE sent on the session.
     pub(crate) fn subscribed_track_names(&self) -> Vec<String> {
         self.subscribed_track_names.lock().unwrap().clone()
     }
@@ -193,7 +179,6 @@ impl RecordedControlMessages {
         self.closes.lock().unwrap().clone()
     }
 
-    /// The New Session URIs of the GOAWAYs sent on the session.
     pub(crate) fn go_aways(&self) -> Vec<String> {
         self.go_aways.lock().unwrap().clone()
     }
@@ -216,33 +201,25 @@ impl RecordedControlMessages {
             .collect()
     }
 
-    /// `publish <namespace>` per PUBLISH_NAMESPACE and `done <namespace>` per
-    /// PUBLISH_NAMESPACE_DONE, in order.
     pub(crate) fn namespace_announcements(&self) -> Vec<String> {
         self.namespace_announcements.lock().unwrap().clone()
     }
 
-    /// Makes every later SUBSCRIBE_NAMESPACE fail after it is recorded.
     pub(crate) fn refuse_namespace_subscriptions(&self) {
         self.refuses_namespace_subscriptions
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Makes each later SUBSCRIBE_NAMESPACE wait for a permit of the returned
-    /// gate, in arrival order, before it is recorded as sent.
     pub(crate) fn hold_namespace_subscriptions(&self) -> Arc<tokio::sync::Semaphore> {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         *self.namespace_subscription_gate.lock().unwrap() = Some(gate.clone());
         gate
     }
 
-    /// Makes the next UNSUBSCRIBE_NAMESPACE report it ended the
-    /// PUBLISH_NAMESPACEs of `request_ids`.
     pub(crate) fn end_on_namespace_unsubscribe(&self, request_ids: &[u64]) {
         *self.ended_by_namespace_unsubscribe.lock().unwrap() = request_ids.to_vec();
     }
 
-    /// `subscribe <prefix>` or `unsubscribe <prefix>` per request, in order.
     pub(crate) fn namespace_subscriptions(&self) -> Vec<String> {
         self.namespace_subscriptions.lock().unwrap().clone()
     }
@@ -259,11 +236,9 @@ impl RecordedControlMessages {
 #[derive(Clone)]
 enum SubscribeAnswer {
     SubscribeOk(Arc<dyn Fn() -> ContentExists + Send + Sync>),
-    /// SUBSCRIBE_OK once the gate is notified.
     SubscribeOkAfter(Arc<tokio::sync::Notify>),
     Refuse(RequestErrorCode),
     RefuseAfter(Arc<tokio::sync::Notify>, RequestErrorCode),
-    /// Fails the SUBSCRIBE as moqt does, without an answer of the peer.
     Fail(Arc<dyn Fn() -> moqt::RequestFailure + Send + Sync>),
     Never,
 }
@@ -273,14 +248,8 @@ pub(crate) enum FetchAnswer {
     Never,
     Refuse(RequestErrorCode),
     FetchOk,
-    /// FETCH_OK, then a draft-14 response stream yielding these, then
-    /// nothing.
     Respond(Vec<moqt::fetch::Fetch>),
-    /// Like `Respond`, with objects that carry their forwarding preference
-    /// (draft-18).
     RespondWithPreference(Vec<moqt::fetch::Fetch>),
-    /// FETCH_OK, then a response stream on which moqt finds the track
-    /// malformed this way.
     Malformed(moqt::object::MalformedTrackError),
 }
 
@@ -292,10 +261,7 @@ pub(crate) struct MockUpstreamSession {
     answer_fetch: FetchAnswer,
     transport_stats: moqt::TransportStats,
     answer_publish: Option<PublishAnswer>,
-    /// Each PUBLISH_NAMESPACE, once recorded, takes a permit before it is sent.
     publish_namespace_gate: Option<Arc<tokio::sync::Semaphore>>,
-    /// Each PUBLISH_NAMESPACE takes a permit before it is recorded, unlike
-    /// `publish_namespace_gate`.
     publish_namespace_delay: Option<Arc<tokio::sync::Semaphore>>,
 }
 
@@ -382,7 +348,6 @@ pub(crate) fn recorded_session_answering_subscribe(
     (session, recorded)
 }
 
-/// Answers SUBSCRIBE_OK once `gate` is notified.
 pub(crate) fn recorded_session_answering_subscribe_after(
     gate: Arc<tokio::sync::Notify>,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
@@ -447,8 +412,6 @@ pub(crate) fn mock_session_answering_fetch(answer_fetch: FetchAnswer) -> Box<dyn
     })
 }
 
-/// `answer_publish` runs when PUBLISH arrives; `Ok(forward)` answers PUBLISH_OK
-/// with that Forward State and `Err` stands for PUBLISH_ERROR.
 pub(crate) fn mock_session_answering_publish(
     answer_publish: impl Fn() -> Result<bool, moqt::RequestFailure> + Send + Sync + 'static,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
@@ -460,7 +423,6 @@ pub(crate) fn mock_session_answering_publish(
     (session, recorded)
 }
 
-/// Holds each PUBLISH_NAMESPACE, after recording it, until `gate` has a permit.
 pub(crate) fn recorded_session_holding_publish_namespace(
     gate: Arc<tokio::sync::Semaphore>,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
@@ -536,7 +498,6 @@ pub(crate) fn session_repository_with_session_and_mailbox(
     (repository, mailbox_receivers.remove(0))
 }
 
-/// The mailbox receivers come in the order of `sessions`.
 pub(crate) fn session_repository_with_sessions_and_mailboxes(
     sessions: Vec<(SessionId, Box<dyn Session>)>,
     verified_token: VerifiedToken,
@@ -583,8 +544,6 @@ pub(crate) fn session_repository_with_upstream_session_and_mailbox(
     (repository, recorded, mailbox_receiver)
 }
 
-/// A repository with no session; every added session is announced on the
-/// returned receiver.
 pub(crate) fn session_repository() -> (SessionRepository, mpsc::UnboundedReceiver<SessionAdded>) {
     let (session_added_sender, session_added_receiver) = mpsc::unbounded_channel();
     (
@@ -593,12 +552,10 @@ pub(crate) fn session_repository() -> (SessionRepository, mpsc::UnboundedReceive
     )
 }
 
-/// A repository whose added sessions get no worker.
 pub(crate) fn detached_session_repository() -> SessionRepository {
     session_repository().0
 }
 
-/// Resolves `Ok` once `condition` holds, `Err` after one second.
 pub(crate) async fn wait_until(
     mut condition: impl FnMut() -> bool,
 ) -> Result<(), tokio::time::error::Elapsed> {
@@ -610,8 +567,6 @@ pub(crate) async fn wait_until(
     .await
 }
 
-/// The stream factory of a mock data receiver: yields the fed streams, or
-/// pends; records its drop as the end of the ingest.
 struct RecordingStreamFactory {
     request_id: u64,
     recorded: RecordedControlMessages,
@@ -1082,7 +1037,6 @@ impl UpstreamFetchReceiver for ScriptedFetchReceiver {
         self.carries_forwarding_preference
     }
 
-    /// `RespondWithPreference` stands for a draft-18 response.
     fn compares_duplicate_status(&self) -> bool {
         !self.carries_forwarding_preference
     }
@@ -1106,23 +1060,13 @@ impl UpstreamFetchReceiver for PendingFetchReceiver {
 #[derive(Clone)]
 pub(crate) struct MockSubscribeHandler {
     pub(crate) forward: bool,
-    /// `false` stands in for a subscriber whose draft cannot carry the
-    /// track's properties: `ok_with_track_alias` then refuses, as moqt's does.
     pub(crate) understands_track_properties: bool,
-    /// `true` stands in for a SUBSCRIBE_OK the subscriber's draft cannot
-    /// carry: `ok_with_track_alias` then answers INTERNAL_ERROR and fails,
-    /// as moqt's does.
     pub(crate) subscribe_ok_unencodable: bool,
-    /// The track properties of each SUBSCRIBE_OK sent.
     pub(crate) subscribe_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) subscribe_errors: Arc<Mutex<Vec<RequestErrorCode>>>,
-    /// Runs when the sequence allocates the track alias, i.e. after it found
-    /// the upstream and before it registers the downstream subscription.
     pub(crate) on_allocate_track_alias: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) trace_context: Option<moqt::TraceContext>,
-    /// Set once the SUBSCRIBE is recorded as cancelled by its subscriber.
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
-    /// The RENDEZVOUS_TIMEOUT the SUBSCRIBE asks for (draft-18 §10.2.6).
     pub(crate) rendezvous_timeout: Option<std::time::Duration>,
 }
 
@@ -1181,7 +1125,7 @@ impl SubscribeHandler for MockSubscribeHandler {
         None
     }
 
-    fn delivery_timeout(&self) -> Option<u64> {
+    fn delivery_timeout_ms(&self) -> Option<u64> {
         None
     }
 
@@ -1244,26 +1188,20 @@ impl SubscribeHandler for MockSubscribeHandler {
     }
 }
 
-/// `joining_rule` stands in for the session draft's Joining FETCH rule.
-/// Without `understands_track_properties`, `ok` refuses the FETCH as moqt
-/// does.
 #[derive(Clone)]
 pub(crate) struct MockFetchHandler {
     pub(crate) fetch_params: moqt::fetch::FetchParams,
     pub(crate) fill_timeout: Option<std::time::Duration>,
-    /// Stands in for the session draft: true for draft-18.
     pub(crate) marks_unknown_ranges: bool,
     pub(crate) understands_track_properties: bool,
     pub(crate) joining_rule:
         fn(moqt::fetch::JoinedSubscription) -> Result<(), moqt::fetch::JoiningFetchRefusal>,
-    /// The track properties of each FETCH_OK sent.
     pub(crate) fetch_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) errors: Arc<Mutex<Vec<RequestErrorCode>>>,
     pub(crate) oks: Arc<Mutex<Vec<moqt::object::Location>>>,
 }
 
 impl MockFetchHandler {
-    /// Permits every Joining FETCH.
     pub(crate) fn fetching(fetch_params: moqt::fetch::FetchParams) -> Self {
         Self {
             fetch_params,
@@ -1359,8 +1297,6 @@ impl FetchHandler for MockFetchHandler {
     }
 }
 
-/// An update of subscription `subscription_request_id` in a session of
-/// `draft`; `answers` records the Largest Object of every `ok`.
 pub(crate) struct MockSubscribeUpdateHandler {
     subscription_request_id: u64,
     subscriber_priority: u8,
@@ -1376,7 +1312,6 @@ pub(crate) enum UpdateDraft {
     Draft14,
     /// REQUEST_OK with LARGEST_OBJECT, widening allowed (draft-18 §10.9.1).
     Draft18,
-    /// A draft-18 update already answered REQUEST_ERROR TIMEOUT.
     Draft18TimedOut,
 }
 
@@ -1464,7 +1399,6 @@ impl MockPublishHandler {
         }
     }
 
-    /// A PUBLISH in Forward State 0, which publishes the track on demand.
     pub(crate) fn on_demand(mut self) -> Self {
         self.forward = false;
         self
@@ -1585,15 +1519,12 @@ impl PublishNamespaceHandler for MockPublishNamespaceHandler {
     }
 }
 
-/// A draft-18 update moving a namespace subscription; its answers go to
-/// `answers`, `None` for REQUEST_OK and the code for REQUEST_ERROR.
 #[derive(Clone)]
 pub(crate) struct MockSubscribeNamespaceUpdateHandler {
     pub(crate) track_namespace_prefix: TrackNamespace,
     pub(crate) new_track_namespace_prefix: TrackNamespace,
     pub(crate) interest: NamespaceInterest,
     pub(crate) answers: Arc<Mutex<Vec<Option<RequestErrorCode>>>>,
-    /// What `ok` reports.
     pub(crate) ok_answer: PrefixUpdateAnswer,
 }
 
@@ -1641,11 +1572,8 @@ impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
     }
 }
 
-/// The responses a `MockSubscribeNamespaceHandler` sent, in order.
 pub(crate) type SentMessages = Arc<Mutex<Vec<&'static str>>>;
 
-/// A namespace subscription as draft-14 makes it, unless the fields say
-/// otherwise; its responses go to `sent`.
 #[derive(Clone)]
 pub(crate) struct MockSubscribeNamespaceHandler {
     pub(crate) track_namespace_prefix: TrackNamespace,
@@ -1656,7 +1584,6 @@ pub(crate) struct MockSubscribeNamespaceHandler {
 }
 
 impl MockSubscribeNamespaceHandler {
-    /// The empty prefix stands for the empty tuple.
     pub(crate) fn new(track_namespace_prefix: &str) -> Self {
         Self {
             track_namespace_prefix: ns(track_namespace_prefix),

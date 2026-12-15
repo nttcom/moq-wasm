@@ -6,17 +6,12 @@ use job_launcher::JobLauncher;
 use serde::Deserialize;
 use serde_json::Value;
 
-/// What one kind of bot is and how it runs, read from the types file.
 pub(crate) struct BotType {
     pub(crate) launcher: JobLauncher,
-    /// The job's arguments before the ones `bot-dispatcher` adds.
     pub(crate) args: Vec<String>,
-    /// How long the room may have no human member before the bot ends.
     pub(crate) grace: Duration,
     pub(crate) max_run: Duration,
-    /// Bots of this type running at once, over every app.
     pub(crate) max_running: usize,
-    /// The values each option may take; `None` forwards any options.
     options: Option<BTreeMap<String, Vec<Value>>>,
 }
 
@@ -28,8 +23,6 @@ impl BotType {
         matches!(self.launcher, JobLauncher::CloudRun { .. })
     }
 
-    /// Whether a launch may pass `options` to the bot: absent options, or an
-    /// object whose every key the type's table names with one of its values.
     pub(crate) fn accepts(&self, options: Option<&Value>) -> bool {
         let (Some(table), Some(options)) = (&self.options, options) else {
             return true;
@@ -62,22 +55,12 @@ struct BotTypeEntry {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum LauncherEntry {
-    Local {
-        program: PathBuf,
-    },
-    CloudRun {
-        job: String,
-    },
-    /// The `batch/v1` Job manifest of the bot.
-    Kubernetes {
-        job: Value,
-    },
+    Local { program: PathBuf },
+    CloudRun { job: String },
+    Kubernetes { job: Value },
 }
 
 impl BotTypes {
-    /// A JSON object from type name to its entry. A type name is one
-    /// namespace element of `[a-z0-9-]`, since a bot publishes under
-    /// `<room>/bots/<type>`.
     pub(crate) fn parse(text: &str, metadata_token: &Arc<MetadataToken>) -> Result<Self> {
         let entries: BTreeMap<String, BotTypeEntry> =
             serde_json::from_str(text).context("invalid bot types")?;
@@ -131,7 +114,6 @@ impl BotTypes {
         self.0.get(name)
     }
 
-    /// The type names, in order.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }

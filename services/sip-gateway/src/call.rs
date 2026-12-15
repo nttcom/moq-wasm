@@ -36,52 +36,34 @@ use phone_audio::PhoneAudioTask;
 use state_track::StateTrack;
 pub(crate) use state_track::{CallState, EndReason};
 
-/// How long the trunk may take to answer an INVITE.
 pub(crate) const RINGING_TIMEOUT: Duration = Duration::from_secs(60);
-/// A call whose trunk sends no audio this long has lost its media path. Some
-/// trunks hang up on RTP inactivity as well; the gateway does not wait for them.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long the broadcast stays after `ended`, so a page whose
-/// `PhoneCall.join` finishes after the call already ended (a busy phone's
-/// immediate 486) still reads why it ended.
 const ENDED_LINGER: Duration = Duration::from_secs(5);
-/// A refresh answered 491 (both sides re-INVITE at once) is sent this many
-/// times at most.
 const REFRESH_ATTEMPTS: usize = 3;
 
 pub(crate) struct CallContext {
     pub(crate) trunk: SipTrunk,
     pub(crate) relay_url: String,
     pub(crate) verify_relay_certificate: bool,
-    /// The address the trunk sends media to, when it is not the bound one.
     pub(crate) media_address: Option<IpAddr>,
     pub(crate) max_duration: Duration,
-    /// Runs RNNoise on the phone's audio before it is published.
     pub(crate) noise_suppression: bool,
 }
 
-/// One call, from its INVITE to its end.
 pub(crate) struct CallPlan {
     pub(crate) slot: CallSlot,
     pub(crate) app_id: String,
     pub(crate) direction: Direction,
-    /// `<room>/phone/<call_id>`, the broadcast the gateway publishes.
     pub(crate) namespace: Vec<String>,
-    /// The broadcast the page publishes for this call.
     pub(crate) peer: Vec<String>,
     pub(crate) relay_token: Option<String>,
 }
 
 pub(crate) enum Direction {
-    /// The app server asked for a call to `to`, showing `from` as the caller:
-    /// the app's number, or a user name.
     Outbound { from: String, to: String },
-    /// The trunk's INVITE to one of the app's numbers, which the app's call
-    /// webhook answered.
     Inbound(AnsweringInvite),
 }
 
-/// An inbound INVITE whose SDP answer is built but not sent yet.
 pub(crate) struct AnsweringInvite {
     pub(crate) invite: InboundInvite,
     pub(crate) leg: RtpLeg,
@@ -98,8 +80,6 @@ impl Direction {
     }
 }
 
-/// Cancelling the slot's `hang_up` ends the call with BYE, or CANCEL while
-/// it rings.
 pub(crate) async fn run(context: Arc<CallContext>, plan: CallPlan) {
     let direction = plan.direction.label();
     let span = tracing::info_span!(
@@ -148,24 +128,20 @@ struct Call {
     dialog: InviteDialog,
     states: DialogStateReceiver,
     setup: Setup,
-    /// The gateway's SDP: its offer, or its answer to the trunk's. A refresh
-    /// sends it again unchanged.
     local_sdp: String,
-    /// Settled by the trunk's 2xx to the gateway's INVITE, or by the trunk's INVITE.
     timer: Option<SessionTimer>,
     peer_watch: PeerWatchTask,
     peer_audio: Option<mpsc::Receiver<PeerAudio>>,
     peer_commands: mpsc::Receiver<Command>,
 }
 
-/// What is left of the INVITE once it is sent or answered.
 enum Setup {
-    /// The trunk's final response, once it ends the dialog without a 2xx.
     Outbound {
         result: rsipstack::platform::JoinHandle<InviteAsyncResult>,
     },
-    /// Settled by the gateway's own answer.
-    Inbound { negotiated: Negotiated },
+    Inbound {
+        negotiated: Negotiated,
+    },
 }
 
 impl Call {
@@ -264,8 +240,6 @@ impl Call {
         reason
     }
 
-    /// The media an outbound call's 2xx or an inbound call's ACK settled, or
-    /// why the call ended before.
     async fn until_answered(
         &mut self,
         hang_up: &CancellationToken,
@@ -304,9 +278,6 @@ impl Call {
         }
     }
 
-    /// Applies the trunk's SDP answer and the session timer of its 2xx to an
-    /// outbound call; an inbound call's media was settled by the gateway's
-    /// own answer.
     async fn answered(
         &mut self,
         answer: &str,
@@ -437,9 +408,6 @@ impl Call {
         }
     }
 
-    /// Acts when the session timer fires: as the refresher, re-INVITEs with
-    /// the same SDP (again after a 491, RFC 3261 §14.1); otherwise the trunk
-    /// let the session expire. `false` when the call must end.
     async fn refresh(&self) -> bool {
         let Some(timer) = self
             .timer
@@ -475,8 +443,6 @@ impl Call {
         }
     }
 
-    /// Why the dialog ended before it was answered: for an outbound call
-    /// the trunk's final response, for an inbound one a CANCEL or BYE.
     async fn ended_unanswered(&mut self) -> EndReason {
         let Setup::Outbound { result } = &mut self.setup else {
             tracing::info!(call_id = %self.call_id, "CANCEL received");
@@ -517,7 +483,6 @@ impl Call {
     }
 }
 
-/// Refuses an inbound INVITE not answered yet.
 pub(crate) fn reject(dialog: &InviteDialog, status: StatusCode) {
     let sip_call_id = dialog.id().call_id;
     let sip_status = status.code();
