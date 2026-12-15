@@ -1,3 +1,4 @@
+use crate::modules::domain::track_key::TrackNamespace;
 pub(crate) mod downstream_publish;
 pub(crate) mod drain_release;
 pub(crate) mod fetch;
@@ -107,7 +108,7 @@ pub(crate) async fn connect_relay(
 )]
 pub(crate) async fn announce_to_subscriber_relays(
     ctx: &RelayContext,
-    track_namespace: &str,
+    track_namespace: &TrackNamespace,
     kind: AnnouncementKind,
 ) {
     let relays = match ctx
@@ -128,7 +129,7 @@ pub(crate) async fn announce_to_subscriber_relays(
         };
         let announcement = Announcement {
             session_id,
-            track_namespace: track_namespace.to_string(),
+            track_namespace: track_namespace.clone(),
             kind,
         };
         ctx.namespaces
@@ -415,6 +416,7 @@ mod tests {
 
     use super::*;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         directory::track::{ProducerState, SubscriptionInitiator},
         test_support::{
@@ -522,7 +524,7 @@ mod tests {
         };
         ctx.namespaces
             .state()
-            .publish(2, SessionPeer::Client, 0, "ns");
+            .publish(2, SessionPeer::Client, 0, &ns("ns"));
 
         // Act
         ctx.directory.remove_session(PUBLISHER_SESSION);

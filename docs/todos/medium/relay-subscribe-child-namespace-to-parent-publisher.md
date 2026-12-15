@@ -1,10 +1,10 @@
 # [S] Stop sending a child-namespace SUBSCRIBE only to a parent-namespace publisher that never answers
 
-Next: check which sessions `client_publishers_of` returns for `anon/e2e/<id>/phone/phone/call-1` at `services/relay/src/modules/control_plane/upstream_publisher_resolver.rs:69`, and in what order.
+Next: decide whether `Track::outlive_last_producer` (`services/relay/src/modules/directory/track.rs:401`) should keep a track whose publisher ended it for an upstream SUBSCRIBE in flight to a parent-namespace publisher.
 
 ## Goal
 
-`remote-broadcast-e2e.spec.ts` "a phone call that hangs up ends its control track after the hangup" passes reliably. Today it fails on master too (run 46828662607, PR #2320 run 46866302273): the relay sends SUBSCRIBE `catalog`/`call` in `.../phone/phone/call-1` to the camera page session, which publishes only `anon/e2e/<id>`, and it times out after 10 s.
+A subscriber hears PUBLISH_DONE as soon as the track's publisher ends it, even while a session that published a prefix of its namespace never answers. Today it waits for that SUBSCRIBE's 10 s timeout or the session's idle timeout; the phone hangup E2E failed on it (runs 46828662607, 49433288443) until it moved beside the media namespace.
 
 ## Plan
 

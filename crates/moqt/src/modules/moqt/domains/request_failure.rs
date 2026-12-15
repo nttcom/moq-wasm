@@ -59,11 +59,6 @@ pub enum RequestFailure {
     /// §10.18); draft-14 never returns it.
     #[error("no namespace subscription of the peer covers the namespace")]
     NoNamespaceSubscription,
-    /// A Track Namespace element passed to `moqt::client::Session` contains
-    /// `/`, which this crate joins elements with, so the request was not
-    /// sent.
-    #[error("a track namespace element contains '/'")]
-    InvalidNamespace,
     /// The connection has a subscription to the track in this request's role
     /// that the other kind of request started (a PUBLISH for a SUBSCRIBE, a
     /// SUBSCRIBE for a PUBLISH), which draft-18 §5.1 forbids (applied to

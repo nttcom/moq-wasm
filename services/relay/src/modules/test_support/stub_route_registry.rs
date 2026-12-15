@@ -7,7 +7,8 @@ use async_trait::async_trait;
 
 use crate::modules::{
     cascading::route_registry::{RelayInfo, RelayRouteRegistry},
-    domain::track_key::TrackKey,
+    domain::track_key::{TrackKey, TrackNamespace},
+    test_support::{ns, ns_path},
 };
 
 pub(crate) enum PublisherLookup {
@@ -45,7 +46,7 @@ pub(crate) struct StubRouteRegistry {
     unreachable: bool,
     /// The namespaces other relays publish; `None` leaves the namespace routes
     /// unused, so a call fails the test.
-    namespace_routes: Option<Vec<String>>,
+    namespace_routes: Option<Vec<TrackNamespace>>,
     /// The relays `find_namespace_subscribers` returns for any namespace;
     /// `None` makes it and `register_track_publisher` fail the test.
     namespace_subscriber_relay_ids: Option<Vec<&'static str>>,
@@ -80,7 +81,7 @@ impl StubRouteRegistry {
             namespace_routes: Some(
                 track_namespaces
                     .iter()
-                    .map(|namespace| namespace.to_string())
+                    .map(|namespace| ns(namespace))
                     .collect(),
             ),
             ..Self::new(PublisherLookup::MustNotBeCalled)
@@ -155,13 +156,13 @@ impl StubRouteRegistry {
 impl RelayRouteRegistry for StubRouteRegistry {
     async fn find_active_namespace_publishers(
         &self,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         let (namespace_relay_ids, _) = self.publisher_relay_ids()?;
         self.namespace_publisher_lookups
             .lock()
             .unwrap()
-            .push(track_namespace.to_string());
+            .push(ns_path(track_namespace));
         Ok(relays(namespace_relay_ids))
     }
 
@@ -185,19 +186,25 @@ impl RelayRouteRegistry for StubRouteRegistry {
         Ok(())
     }
 
-    async fn register_watched_namespace(&self, track_namespace: &str) -> anyhow::Result<()> {
+    async fn register_watched_namespace(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         self.watched_namespace_calls
             .lock()
             .unwrap()
-            .push(format!("register {track_namespace}"));
+            .push(format!("register {}", ns_path(track_namespace)));
         Ok(())
     }
 
-    async fn unregister_watched_namespace(&self, track_namespace: &str) -> anyhow::Result<()> {
+    async fn unregister_watched_namespace(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         self.watched_namespace_calls
             .lock()
             .unwrap()
-            .push(format!("unregister {track_namespace}"));
+            .push(format!("unregister {}", ns_path(track_namespace)));
         Ok(())
     }
 
@@ -216,13 +223,16 @@ impl RelayRouteRegistry for StubRouteRegistry {
         Ok(self.migration_target.clone())
     }
 
-    async fn register_namespace_publisher(&self, _track_namespace: &str) -> anyhow::Result<()> {
+    async fn register_namespace_publisher(
+        &self,
+        _track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         unimplemented!("not used with the stub route registry")
     }
 
     async fn register_namespace_subscriber(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<()> {
         assert!(
             self.namespace_routes.is_some(),
@@ -231,38 +241,41 @@ impl RelayRouteRegistry for StubRouteRegistry {
         self.namespace_subscriber_calls
             .lock()
             .unwrap()
-            .push(format!("register {track_namespace_prefix}"));
+            .push(format!("register {}", ns_path(track_namespace_prefix)));
         Ok(())
     }
 
     async fn find_namespace_publishers_by_prefix(
         &self,
-        _track_namespace_prefix: &str,
-    ) -> anyhow::Result<Vec<String>> {
+        _track_namespace_prefix: &TrackNamespace,
+    ) -> anyhow::Result<Vec<TrackNamespace>> {
         Ok(self
             .namespace_routes
             .clone()
             .expect("not used with the stub route registry"))
     }
 
-    async fn unregister_namespace_publisher(&self, _track_namespace: &str) -> anyhow::Result<()> {
+    async fn unregister_namespace_publisher(
+        &self,
+        _track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
         unimplemented!("not used with the stub route registry")
     }
 
     async fn unregister_namespace_subscriber(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<()> {
         self.namespace_subscriber_calls
             .lock()
             .unwrap()
-            .push(format!("unregister {track_namespace_prefix}"));
+            .push(format!("unregister {}", ns_path(track_namespace_prefix)));
         Ok(())
     }
 
     async fn find_namespace_subscribers(
         &self,
-        _track_namespace: &str,
+        _track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         let Some(relay_ids) = &self.namespace_subscriber_relay_ids else {
             unimplemented!("not used with the stub route registry")

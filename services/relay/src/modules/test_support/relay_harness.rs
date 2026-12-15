@@ -6,6 +6,7 @@ use moqt::object::SubgroupPart;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tracing::Span;
 
+use crate::modules::test_support::ns;
 use crate::modules::{
     data_plane::{
         cache::{
@@ -279,7 +280,7 @@ impl RelayHarness {
         let (stop_sender, stop_receiver) = watch::channel(false);
         Self {
             ingest: TrackIngest {
-                track_key: TrackKey::new("ns", "track"),
+                track_key: TrackKey::new(ns("ns"), "track"),
                 cache,
                 publisher_mailbox_sender,
                 stop_receiver,

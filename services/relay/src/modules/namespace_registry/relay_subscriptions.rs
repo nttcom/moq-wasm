@@ -1,9 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::modules::domain::{
-    session_id::SessionId,
-    track_key::{TrackNamespace, namespace_has_prefix},
-};
+use crate::modules::domain::{session_id::SessionId, track_key::TrackNamespace};
 
 /// The namespaces this relay subscribed with SUBSCRIBE_NAMESPACE at the relays
 /// publishing them. draft-18 withdraws a namespace only on the request that
@@ -31,10 +28,10 @@ impl RelaySubscriptions {
     pub(super) fn insert(
         &mut self,
         session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> Option<Vec<TrackNamespace>> {
         let covered = self.subscribed.iter().any(|(subscriber, held)| {
-            *subscriber == session_id && namespace_has_prefix(track_namespace, held)
+            *subscriber == session_id && track_namespace.starts_with(held)
         });
         if covered {
             return None;
@@ -43,7 +40,7 @@ impl RelaySubscriptions {
             .subscribed
             .iter()
             .filter(|(subscriber, held)| {
-                *subscriber == session_id && namespace_has_prefix(held, track_namespace)
+                *subscriber == session_id && held.starts_with(track_namespace)
             })
             .map(|(_, held)| held.clone())
             .collect();
@@ -51,7 +48,7 @@ impl RelaySubscriptions {
             self.subscribed.remove(&(session_id, held.clone()));
         }
         self.subscribed
-            .insert((session_id, track_namespace.to_string()));
+            .insert((session_id, track_namespace.clone()));
         if !replaced.is_empty() {
             self.replacing.insert(
                 session_id,
@@ -64,20 +61,22 @@ impl RelaySubscriptions {
         Some(replaced)
     }
 
-    pub(super) fn remove(&mut self, session_id: SessionId, track_namespace: &str) -> bool {
+    pub(super) fn remove(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> bool {
         self.subscribed
-            .remove(&(session_id, track_namespace.to_string()))
+            .remove(&(session_id, track_namespace.clone()))
     }
 
     pub(super) fn sessions_under_prefix(
         &self,
-        track_namespace_prefix: &str,
+        track_namespace_prefix: &TrackNamespace,
     ) -> BTreeSet<SessionId> {
         self.subscribed
             .iter()
-            .filter(|(_, track_namespace)| {
-                namespace_has_prefix(track_namespace, track_namespace_prefix)
-            })
+            .filter(|(_, track_namespace)| track_namespace.starts_with(track_namespace_prefix))
             .map(|(session_id, _)| *session_id)
             .collect()
     }
@@ -85,15 +84,15 @@ impl RelaySubscriptions {
     pub(super) fn remove_under_prefix(
         &mut self,
         session_id: SessionId,
-        track_namespace_prefix: &str,
-        still_wanted: impl Fn(&str) -> bool,
+        track_namespace_prefix: &TrackNamespace,
+        still_wanted: impl Fn(&TrackNamespace) -> bool,
     ) -> Vec<TrackNamespace> {
         let released: Vec<TrackNamespace> = self
             .subscribed
             .iter()
             .filter(|(subscriber, track_namespace)| {
                 *subscriber == session_id
-                    && namespace_has_prefix(track_namespace, track_namespace_prefix)
+                    && track_namespace.starts_with(track_namespace_prefix)
                     && !still_wanted(track_namespace)
             })
             .map(|(_, track_namespace)| track_namespace.clone())
@@ -128,7 +127,7 @@ impl RelaySubscriptions {
     pub(super) fn defer_withdrawal(
         &mut self,
         session_id: SessionId,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
     ) -> bool {
         let Some(replacement) = self.replacing.get_mut(&session_id) else {
             return false;
@@ -136,9 +135,9 @@ impl RelaySubscriptions {
         let replaced = replacement
             .prefixes
             .iter()
-            .any(|prefix| namespace_has_prefix(track_namespace, prefix));
+            .any(|prefix| track_namespace.starts_with(prefix));
         if replaced {
-            replacement.withdrawn.push(track_namespace.to_string());
+            replacement.withdrawn.push(track_namespace.clone());
         }
         replaced
     }
@@ -167,6 +166,7 @@ impl RelaySubscriptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::ns;
 
     const RELAY_A: SessionId = 1;
     const RELAY_B: SessionId = 2;
@@ -175,22 +175,31 @@ mod tests {
     fn a_namespace_is_subscribed_once_per_session() {
         // Arrange
         let mut subscriptions = RelaySubscriptions::default();
-        subscriptions.insert(RELAY_A, "room/alice");
+        subscriptions.insert(RELAY_A, &ns("room/alice"));
 
         // Act / Assert
-        assert_eq!(subscriptions.insert(RELAY_A, "room/alice"), None);
-        assert_eq!(subscriptions.insert(RELAY_B, "room/alice"), Some(vec![]));
+        assert_eq!(subscriptions.insert(RELAY_A, &ns("room/alice")), None);
+        assert_eq!(
+            subscriptions.insert(RELAY_B, &ns("room/alice")),
+            Some(vec![])
+        );
     }
 
     #[test]
     fn a_namespace_under_a_subscribed_one_is_not_subscribed_again() {
         // Arrange
         let mut subscriptions = RelaySubscriptions::default();
-        subscriptions.insert(RELAY_A, "room/alice");
+        subscriptions.insert(RELAY_A, &ns("room/alice"));
 
         // Act / Assert
-        assert_eq!(subscriptions.insert(RELAY_A, "room/alice/screen"), None);
-        assert_eq!(subscriptions.insert(RELAY_A, "room/alice2"), Some(vec![]));
+        assert_eq!(
+            subscriptions.insert(RELAY_A, &ns("room/alice/screen")),
+            None
+        );
+        assert_eq!(
+            subscriptions.insert(RELAY_A, &ns("room/alice2")),
+            Some(vec![])
+        );
     }
 
     #[test]
@@ -198,20 +207,20 @@ mod tests {
         // Arrange
         let mut subscriptions = RelaySubscriptions::default();
         for track_namespace in ["room/alice/screen", "room/alice/camera", "room/alice2"] {
-            subscriptions.insert(RELAY_A, track_namespace);
+            subscriptions.insert(RELAY_A, &ns(track_namespace));
         }
-        subscriptions.insert(RELAY_B, "room/alice/screen");
+        subscriptions.insert(RELAY_B, &ns("room/alice/screen"));
 
         // Act
-        let mut replaced = subscriptions.insert(RELAY_A, "room/alice").unwrap();
+        let mut replaced = subscriptions.insert(RELAY_A, &ns("room/alice")).unwrap();
 
         // Assert: room/alice2 lies outside room/alice; RELAY_B keeps its own
         replaced.sort();
-        assert_eq!(replaced, ["room/alice/camera", "room/alice/screen"]);
-        assert!(!subscriptions.remove(RELAY_A, "room/alice/screen"));
-        assert!(subscriptions.remove(RELAY_A, "room/alice"));
-        assert!(subscriptions.remove(RELAY_A, "room/alice2"));
-        assert!(subscriptions.remove(RELAY_B, "room/alice/screen"));
+        assert_eq!(replaced, [ns("room/alice/camera"), ns("room/alice/screen")]);
+        assert!(!subscriptions.remove(RELAY_A, &ns("room/alice/screen")));
+        assert!(subscriptions.remove(RELAY_A, &ns("room/alice")));
+        assert!(subscriptions.remove(RELAY_A, &ns("room/alice2")));
+        assert!(subscriptions.remove(RELAY_B, &ns("room/alice/screen")));
     }
 
     #[test]
@@ -236,20 +245,20 @@ mod tests {
     fn withdrawals_under_replaced_subscriptions_are_deferred_until_the_replacement_finishes() {
         // Arrange
         let mut subscriptions = RelaySubscriptions::default();
-        subscriptions.insert(RELAY_A, "room/alice/screen");
-        subscriptions.insert(RELAY_A, "room/alice");
+        subscriptions.insert(RELAY_A, &ns("room/alice/screen"));
+        subscriptions.insert(RELAY_A, &ns("room/alice"));
 
         // Act
         let deferred = ["room/alice/screen/hd", "room/alice/camera", "room/bob"]
-            .map(|track_namespace| subscriptions.defer_withdrawal(RELAY_A, track_namespace));
-        let other_session = subscriptions.defer_withdrawal(RELAY_B, "room/alice/screen/hd");
+            .map(|track_namespace| subscriptions.defer_withdrawal(RELAY_A, &ns(track_namespace)));
+        let other_session = subscriptions.defer_withdrawal(RELAY_B, &ns("room/alice/screen/hd"));
         let withdrawn = subscriptions.finish_replacement(RELAY_A);
 
         // Assert: only room/alice/screen was replaced; nothing is deferred once it finishes
         assert_eq!(deferred, [true, false, false]);
         assert!(!other_session);
-        assert_eq!(withdrawn, ["room/alice/screen/hd"]);
-        assert!(!subscriptions.defer_withdrawal(RELAY_A, "room/alice/screen/hd"));
+        assert_eq!(withdrawn, [ns("room/alice/screen/hd")]);
+        assert!(!subscriptions.defer_withdrawal(RELAY_A, &ns("room/alice/screen/hd")));
     }
 
     #[test]
@@ -257,33 +266,33 @@ mod tests {
         // Arrange
         let mut subscriptions = RelaySubscriptions::default();
         for track_namespace in ["room/alice", "room/bob", "lobby/carol"] {
-            subscriptions.insert(RELAY_A, track_namespace);
+            subscriptions.insert(RELAY_A, &ns(track_namespace));
         }
 
         // Act
-        let released = subscriptions.remove_under_prefix(RELAY_A, "room", |track_namespace| {
-            track_namespace == "room/bob"
+        let released = subscriptions.remove_under_prefix(RELAY_A, &ns("room"), |track_namespace| {
+            *track_namespace == ns("room/bob")
         });
 
         // Assert: only room/alice goes; room/bob is still wanted and lobby/carol lies elsewhere
-        assert_eq!(released, vec!["room/alice".to_string()]);
-        assert!(!subscriptions.remove(RELAY_A, "room/alice"));
-        assert!(subscriptions.remove(RELAY_A, "room/bob"));
-        assert!(subscriptions.remove(RELAY_A, "lobby/carol"));
+        assert_eq!(released, [ns("room/alice")]);
+        assert!(!subscriptions.remove(RELAY_A, &ns("room/alice")));
+        assert!(subscriptions.remove(RELAY_A, &ns("room/bob")));
+        assert!(subscriptions.remove(RELAY_A, &ns("lobby/carol")));
     }
 
     #[test]
     fn a_closed_session_drops_its_subscriptions_only() {
         // Arrange
         let mut subscriptions = RelaySubscriptions::default();
-        subscriptions.insert(RELAY_A, "room/alice");
-        subscriptions.insert(RELAY_B, "room/alice");
+        subscriptions.insert(RELAY_A, &ns("room/alice"));
+        subscriptions.insert(RELAY_B, &ns("room/alice"));
 
         // Act
         subscriptions.forget_session(RELAY_A);
 
         // Assert
-        assert!(!subscriptions.remove(RELAY_A, "room/alice"));
-        assert!(subscriptions.remove(RELAY_B, "room/alice"));
+        assert!(!subscriptions.remove(RELAY_A, &ns("room/alice")));
+        assert!(subscriptions.remove(RELAY_B, &ns("room/alice")));
     }
 }

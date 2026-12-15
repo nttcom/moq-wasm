@@ -7,8 +7,7 @@ use crate::logging::mark_current_span_failed;
 pub(crate) trait PublishNamespaceHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn request_id(&self) -> u64;
-    fn track_namespace(&self) -> &str;
-    fn track_namespace_tuple(&self) -> &[String];
+    fn track_namespace(&self) -> &moqt::TrackNamespace;
     async fn ok(&self) -> Result<(), moqt::TransportSendError>;
     async fn error(
         &self,
@@ -25,12 +24,8 @@ impl PublishNamespaceHandler for moqt::namespace::PublishNamespaceHandler {
     fn request_id(&self) -> u64 {
         moqt::namespace::PublishNamespaceHandler::request_id(self)
     }
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &moqt::TrackNamespace {
         &self.track_namespace
-    }
-
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
     }
 
     async fn ok(&self) -> Result<(), moqt::TransportSendError> {

@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
 use auth_token::{Claims, sign_token};
+use broadcast::{join_namespace, parse_namespace_path};
 use bytes::Bytes;
 use moqt::{
-    AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackReader,
-    Version,
+    AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackName,
+    TrackNamespace, TrackReader, Version,
     object::ExtensionHeaders,
     publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
@@ -19,6 +20,11 @@ use tokio::{
 use crate::{ConnectOptions, Session, connect};
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `namespace` in the form the tests compare: its UTF-8 fields joined.
+fn path(namespace: &TrackNamespace) -> String {
+    join_namespace(&namespace.utf8_fields().expect("test namespaces are UTF-8"))
+}
 
 pub(crate) struct TestRelay {
     url: String,
@@ -48,7 +54,8 @@ impl TestRelay {
                 match event {
                     SessionEvent::PublishNamespace(handler) => {
                         let namespace = handler.track_namespace.clone();
-                        let _ = request_sender.send(format!("PUBLISH_NAMESPACE {namespace}"));
+                        let _ =
+                            request_sender.send(format!("PUBLISH_NAMESPACE {}", path(&namespace)));
                         let session = session.clone();
                         let mut watching = watching_receiver.clone();
                         tokio::spawn(async move {
@@ -61,13 +68,13 @@ impl TestRelay {
                     SessionEvent::PublishNamespaceDone(handler) => {
                         let _ = request_sender.send(format!(
                             "PUBLISH_NAMESPACE_DONE {}",
-                            handler.track_namespace
+                            path(&handler.track_namespace)
                         ));
                     }
                     SessionEvent::SubscribeNameSpace(handler) => {
                         let _ = request_sender.send(format!(
                             "SUBSCRIBE_NAMESPACE {}",
-                            handler.track_namespace_prefix
+                            path(&handler.track_namespace_prefix)
                         ));
                         handler.ok().await.unwrap();
                         watching_sender.send_replace(true);
@@ -82,7 +89,11 @@ impl TestRelay {
                     SessionEvent::Publish(handler) => {
                         let _ = request_sender.send(format!(
                             "PUBLISH {}/{}",
-                            handler.track_namespace, handler.track_name
+                            path(&handler.track_namespace),
+                            handler
+                                .track_name
+                                .to_str()
+                                .expect("test track names are UTF-8")
                         ));
                         let published_sender = published_sender.clone();
                         tokio::spawn(async move {
@@ -108,7 +119,7 @@ impl TestRelay {
                             .collect();
                         let _ = request_sender.send(format!(
                             "TRACK_STATUS {} {}",
-                            handler.track_namespace(),
+                            path(handler.track_namespace()),
                             tokens.join(",")
                         ));
                         serving.handle(SessionEvent::TrackStatus(handler)).await;
@@ -150,10 +161,15 @@ impl TestRelay {
     }
 
     pub(crate) async fn publish_namespace(&mut self, namespace: &str) {
+        self.publish_track_namespace(parse_namespace_path(namespace))
+            .await;
+    }
+
+    pub(crate) async fn publish_track_namespace(&mut self, namespace: TrackNamespace) {
         let session = self.session().await;
         session
             .publisher()
-            .publish_namespace(namespace.to_string())
+            .publish_namespace(namespace)
             .await
             .unwrap();
     }
@@ -162,7 +178,7 @@ impl TestRelay {
         let session = self.session().await;
         session
             .publisher()
-            .publish_namespace_done(namespace.to_string())
+            .publish_namespace_done(parse_namespace_path(namespace))
             .await
             .unwrap();
     }
@@ -174,8 +190,10 @@ impl TestRelay {
         payload: &[u8],
         new_group: bool,
     ) {
+        let (namespace, track_name) =
+            (parse_namespace_path(namespace), TrackName::from(track_name));
         self.origin
-            .ensure_track(namespace, track_name, 0, Retention::For(TEST_TIMEOUT))
+            .ensure_track(&namespace, &track_name, 0, Retention::For(TEST_TIMEOUT))
             .await
             .unwrap();
         let object = OutgoingObject {
@@ -188,13 +206,19 @@ impl TestRelay {
             payload: Bytes::copy_from_slice(payload),
         };
         self.origin
-            .write(namespace, track_name, object)
+            .write(&namespace, &track_name, object)
             .await
             .unwrap();
     }
 
     pub(crate) async fn end_track(&self, namespace: &str, track_name: &str) {
-        self.origin.end_track(namespace, track_name).await.unwrap();
+        self.origin
+            .end_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from(track_name),
+            )
+            .await
+            .unwrap();
     }
 
     pub(crate) async fn subscribe(
@@ -205,8 +229,8 @@ impl TestRelay {
         let session = self.session().await;
         let mut subscriber = session.subscriber();
         let subscribing = subscriber.subscribe(
-            namespace.to_string(),
-            track_name.to_string(),
+            parse_namespace_path(namespace),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         );
         tokio::time::timeout(TEST_TIMEOUT, subscribing)
@@ -248,8 +272,8 @@ impl TestRelay {
         let mut subscriber = session.subscriber();
         let subscription = subscriber
             .subscribe(
-                namespace.to_string(),
-                track_name.to_string(),
+                parse_namespace_path(namespace),
+                TrackName::from(track_name),
                 SubscribeOption::default(),
             )
             .await

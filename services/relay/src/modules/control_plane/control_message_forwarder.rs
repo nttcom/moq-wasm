@@ -6,6 +6,7 @@ use moqt::{
     subscribe::{FilterType, SubscribeOption},
 };
 
+use crate::modules::domain::track_key::{TrackName, TrackNamespace};
 use crate::modules::{
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
     session::{
@@ -46,8 +47,8 @@ impl ControlMessageForwarder {
     pub(crate) async fn publish(
         &self,
         session_id: SessionId,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
@@ -91,8 +92,8 @@ impl ControlMessageForwarder {
     pub(crate) async fn subscribe(
         &self,
         session_id: SessionId,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         new_group_request: Option<u64>,
     ) -> Result<UpstreamSubscription, RequestFailure> {
         let mut subscriber = self.subscriber(session_id).await?;
@@ -151,8 +152,8 @@ impl ControlMessageForwarder {
     pub(crate) async fn fetch(
         &self,
         session_id: SessionId,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
@@ -195,7 +196,7 @@ impl ControlMessageForwarder {
     pub(crate) async fn subscribe_namespace(
         &self,
         session_id: SessionId,
-        track_namespace_prefix: String,
+        track_namespace_prefix: TrackNamespace,
     ) -> anyhow::Result<()> {
         let subscriber = self.subscriber(session_id).await?;
         subscriber
@@ -212,7 +213,7 @@ impl ControlMessageForwarder {
     pub(crate) async fn unsubscribe_namespace(
         &self,
         session_id: SessionId,
-        track_namespace_prefix: String,
+        track_namespace_prefix: TrackNamespace,
     ) -> anyhow::Result<Vec<u64>> {
         let subscriber = self.subscriber(session_id).await?;
         tracing::debug!("forwarding UNSUBSCRIBE_NAMESPACE");

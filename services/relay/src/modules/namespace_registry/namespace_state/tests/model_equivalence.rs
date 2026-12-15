@@ -1,5 +1,5 @@
 //! Checks every transition and query of `NamespaceState` against a model
-//! over flat sets, over random sequences of them.
+//! over flat sets of `/`-joined paths, over random sequences of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,15 @@ use moqt::namespace::NamespaceInterest;
 use proptest::{collection::vec, prelude::*};
 
 use super::super::*;
-use crate::modules::namespace_registry::routes::{NamespaceRoute, RouteChange};
+use crate::modules::{
+    namespace_registry::routes::{NamespaceRoute, RouteChange},
+    test_support::{ns, ns_path},
+};
+
+/// The `/`-joined paths of `namespaces`, the form the model keeps.
+fn paths(namespaces: Vec<TrackNamespace>) -> Vec<String> {
+    namespaces.iter().map(ns_path).collect()
+}
 
 const NAMESPACES: [&str; 5] = ["a", "a/b", "a/b/c", "a/c", "ab"];
 /// The empty prefix covers every namespace; "ab" shares a leading string, not
@@ -35,8 +43,8 @@ fn route_key(route: usize) -> (bool, &'static str) {
 
 fn namespace_route(route: usize) -> NamespaceRoute {
     match route_key(route) {
-        (true, track_namespace) => NamespaceRoute::Publisher(track_namespace.to_string()),
-        (false, prefix) => NamespaceRoute::Subscriber(prefix.to_string()),
+        (true, track_namespace) => NamespaceRoute::Publisher(ns(track_namespace)),
+        (false, prefix) => NamespaceRoute::Subscriber(ns(prefix)),
     }
 }
 
@@ -235,8 +243,8 @@ enum Output {
     Withdrawal(Withdrawal),
     PrefixMove(PrefixMove),
     Decision(Result<Delivery, Skipped>),
-    Namespaces(Vec<TrackNamespace>),
-    Replaced(Option<Vec<TrackNamespace>>),
+    Namespaces(Vec<String>),
+    Replaced(Option<Vec<String>>),
     Removed(RemovedNamespaces),
     Route(Option<RouteChange>),
 }
@@ -244,18 +252,18 @@ enum Output {
 #[derive(Default)]
 struct Model {
     /// (namespace, session, Request ID)
-    publications: BTreeSet<(TrackNamespace, SessionId, u64)>,
+    publications: BTreeSet<(String, SessionId, u64)>,
     /// (prefix, session, interest index) → forward
-    subscriptions: BTreeMap<(TrackNamespacePrefix, SessionId, usize), bool>,
-    announced: BTreeSet<(SessionId, TrackNamespace)>,
-    relay_subscribed: BTreeSet<(SessionId, TrackNamespace)>,
+    subscriptions: BTreeMap<(String, SessionId, usize), bool>,
+    announced: BTreeSet<(SessionId, String)>,
+    relay_subscribed: BTreeSet<(SessionId, String)>,
     superseded: BTreeSet<(SessionId, u64)>,
     /// session → (replaced prefixes, withdrawals deferred under them)
-    replacing: BTreeMap<SessionId, (Vec<TrackNamespace>, Vec<TrackNamespace>)>,
+    replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
     /// `route_key`s of the routes held in the route registry
-    held_routes: BTreeSet<(bool, TrackNamespace)>,
+    held_routes: BTreeSet<(bool, String)>,
     /// watched namespace → passes in a row that found nobody watching it
-    watched_routes: BTreeMap<TrackNamespace, u8>,
+    watched_routes: BTreeMap<String, u8>,
 }
 
 impl Model {
@@ -293,8 +301,8 @@ impl Model {
             .collect()
     }
 
-    fn published_under(&self, prefix: &str) -> Vec<TrackNamespace> {
-        let namespaces: BTreeSet<TrackNamespace> = self
+    fn published_under(&self, prefix: &str) -> Vec<String> {
+        let namespaces: BTreeSet<String> = self
             .publications
             .iter()
             .filter(|(namespace, _, _)| has_prefix(namespace, prefix))
@@ -621,7 +629,7 @@ impl Model {
             }
             Operation::RemoveSession { session } => {
                 let peer = peer_of(*session);
-                let published: BTreeSet<TrackNamespace> = self
+                let published: BTreeSet<String> = self
                     .publications
                     .iter()
                     .filter(|(_, publisher, _)| publisher == session)
@@ -635,8 +643,9 @@ impl Model {
                         SessionPeer::Client => !self.has_client_publisher(track_namespace),
                         SessionPeer::Relay => self.publishers(track_namespace).next().is_none(),
                     })
+                    .map(|track_namespace| ns(&track_namespace))
                     .collect();
-                let prefixes: BTreeSet<TrackNamespacePrefix> = self
+                let prefixes: BTreeSet<String> = self
                     .subscriptions
                     .keys()
                     .map(|(prefix, _, _)| prefix.clone())
@@ -650,6 +659,7 @@ impl Model {
                 let client_prefixes = had_client
                     .into_iter()
                     .filter(|prefix| !self.has_client_subscriber(prefix))
+                    .map(|prefix| ns(&prefix))
                     .collect();
                 self.announced.retain(|(held, _)| held != session);
                 self.relay_subscribed.retain(|(held, _)| held != session);
@@ -662,7 +672,7 @@ impl Model {
             }
             Operation::SubscribeAtRelay { session, namespace } => {
                 let track_namespace = NAMESPACES[*namespace];
-                let held: Vec<TrackNamespace> = self
+                let held: Vec<String> = self
                     .relay_subscribed
                     .iter()
                     .filter(|(held, _)| held == session)
@@ -671,7 +681,7 @@ impl Model {
                 if held.iter().any(|held| has_prefix(track_namespace, held)) {
                     return Output::Replaced(None);
                 }
-                let replaced: Vec<TrackNamespace> = held
+                let replaced: Vec<String> = held
                     .into_iter()
                     .filter(|held| has_prefix(held, track_namespace))
                     .collect();
@@ -692,7 +702,7 @@ impl Model {
             ),
             Operation::ReleaseRelaySubscriptions { session, prefix } => {
                 let prefix = PREFIXES[*prefix];
-                let released: Vec<TrackNamespace> = self
+                let released: Vec<String> = self
                     .relay_subscribed
                     .iter()
                     .filter(|(held, track_namespace)| {
@@ -786,7 +796,7 @@ impl Model {
                         *unwatched_passes += 1;
                     }
                 }
-                let released: Vec<TrackNamespace> = self
+                let released: Vec<String> = self
                     .watched_routes
                     .iter()
                     .filter(|(_, unwatched_passes)| **unwatched_passes >= 2)
@@ -810,7 +820,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             *session,
             peer_of(*session),
             *request_id,
-            NAMESPACES[*namespace],
+            &ns(NAMESPACES[*namespace]),
         )),
         Operation::WithdrawPublication {
             session,
@@ -820,7 +830,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             *session,
             peer_of(*session),
             *request_id,
-            NAMESPACES[*namespace],
+            &ns(NAMESPACES[*namespace]),
         )),
         Operation::Subscribe {
             session,
@@ -829,7 +839,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             forward,
         } => Output::Bool(state.subscribe(
             *session,
-            PREFIXES[*prefix],
+            &ns(PREFIXES[*prefix]),
             NamespaceSubscription {
                 interest: INTERESTS[*interest],
                 peer: peer_of(*session),
@@ -843,15 +853,17 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             interest,
         } => Output::PrefixMove(state.add_moved_prefix(
             *session,
-            PREFIXES[*prefix],
-            PREFIXES[*new_prefix],
+            &ns(PREFIXES[*prefix]),
+            &ns(PREFIXES[*new_prefix]),
             INTERESTS[*interest],
         )),
         Operation::Unsubscribe {
             session,
             prefix,
             interest,
-        } => Output::Bool(state.unsubscribe(*session, PREFIXES[*prefix], INTERESTS[*interest])),
+        } => {
+            Output::Bool(state.unsubscribe(*session, &ns(PREFIXES[*prefix]), INTERESTS[*interest]))
+        }
         Operation::Decide {
             session,
             namespace,
@@ -874,12 +886,12 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             };
             Output::Decision(state.decide(&Announcement {
                 session_id: *session,
-                track_namespace: NAMESPACES[*namespace].to_string(),
+                track_namespace: ns(NAMESPACES[*namespace]),
                 kind,
             }))
         }
         Operation::NotCovered { session, namespace } => {
-            state.not_covered(*session, NAMESPACES[*namespace]);
+            state.not_covered(*session, &ns(NAMESPACES[*namespace]));
             Output::None
         }
         Operation::ForgetAnnounced {
@@ -887,26 +899,29 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             prefix,
             kept,
         } => {
-            state.forget_announced(*session, PREFIXES[*prefix], kept.map(|kept| PREFIXES[kept]));
+            let kept = kept.map(|kept| ns(PREFIXES[kept]));
+            state.forget_announced(*session, &ns(PREFIXES[*prefix]), kept.as_ref());
             Output::None
         }
         Operation::Purge { prefix } => {
-            state.purge_relay_publications(PREFIXES[*prefix]);
+            state.purge_relay_publications(&ns(PREFIXES[*prefix]));
             Output::None
         }
         Operation::RemoveSession { session } => Output::Removed(state.remove_session(*session)),
-        Operation::SubscribeAtRelay { session, namespace } => {
-            Output::Replaced(state.subscribe_at_relay(*session, NAMESPACES[*namespace]))
-        }
+        Operation::SubscribeAtRelay { session, namespace } => Output::Replaced(
+            state
+                .subscribe_at_relay(*session, &ns(NAMESPACES[*namespace]))
+                .map(paths),
+        ),
         Operation::UnsubscribeAtRelay { session, namespace } => {
-            Output::Bool(state.unsubscribe_at_relay(*session, NAMESPACES[*namespace]))
+            Output::Bool(state.unsubscribe_at_relay(*session, &ns(NAMESPACES[*namespace])))
         }
-        Operation::ReleaseRelaySubscriptions { session, prefix } => {
-            Output::Namespaces(state.release_relay_subscriptions_under(*session, PREFIXES[*prefix]))
-        }
-        Operation::SupersedeUnder { session, prefix } => {
-            Output::Namespaces(state.supersede_publications_under(*session, PREFIXES[*prefix]))
-        }
+        Operation::ReleaseRelaySubscriptions { session, prefix } => Output::Namespaces(paths(
+            state.release_relay_subscriptions_under(*session, &ns(PREFIXES[*prefix])),
+        )),
+        Operation::SupersedeUnder { session, prefix } => Output::Namespaces(paths(
+            state.supersede_publications_under(*session, &ns(PREFIXES[*prefix])),
+        )),
         Operation::Supersede {
             session,
             request_ids,
@@ -915,7 +930,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             Output::None
         }
         Operation::FinishReplacement { session } => {
-            Output::Namespaces(state.finish_replacement(*session))
+            Output::Namespaces(paths(state.finish_replacement(*session)))
         }
         Operation::ReconcileRoute { route, registers } => {
             let route = namespace_route(*route);
@@ -927,17 +942,19 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             }
             Output::Route(change)
         }
-        Operation::Watch { namespace } => Output::Bool(state.watch_route(NAMESPACES[*namespace])),
+        Operation::Watch { namespace } => {
+            Output::Bool(state.watch_route(&ns(NAMESPACES[*namespace])))
+        }
         Operation::ForgetWatched { namespace } => {
-            state.forget_watched_route(NAMESPACES[*namespace]);
+            state.forget_watched_route(&ns(NAMESPACES[*namespace]));
             Output::None
         }
         Operation::PassWatched { watched } => {
             let watched = watched
                 .iter()
-                .map(|namespace| NAMESPACES[*namespace].to_string())
+                .map(|namespace| ns(NAMESPACES[*namespace]))
                 .collect();
-            let mut released = state.pass_watched_routes(&watched);
+            let mut released = paths(state.pass_watched_routes(&watched));
             released.sort();
             Output::Namespaces(released)
         }
@@ -945,54 +962,54 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
 }
 
 fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
-    let announced: BTreeSet<(SessionId, TrackNamespace)> = state
+    let announced: BTreeSet<(SessionId, String)> = state
         .announced
         .iter()
         .flat_map(|(session, namespaces)| {
             namespaces
                 .iter()
-                .map(|namespace| (*session, namespace.clone()))
+                .map(|namespace| (*session, ns_path(namespace)))
         })
         .collect();
     prop_assert_eq!(&announced, &model.announced);
-    let held_routes: BTreeSet<(bool, TrackNamespace)> = state
+    let held_routes: BTreeSet<(bool, String)> = state
         .held_routes
         .iter()
         .map(|route| match route {
-            NamespaceRoute::Publisher(track_namespace) => (true, track_namespace.clone()),
-            NamespaceRoute::Subscriber(prefix) => (false, prefix.clone()),
+            NamespaceRoute::Publisher(track_namespace) => (true, ns_path(track_namespace)),
+            NamespaceRoute::Subscriber(prefix) => (false, ns_path(prefix)),
         })
         .collect();
     prop_assert_eq!(&held_routes, &model.held_routes);
     for track_namespace in NAMESPACES {
         prop_assert_eq!(
-            state.has_client_publisher(track_namespace),
+            state.has_client_publisher(&ns(track_namespace)),
             model.has_client_publisher(track_namespace)
         );
         for peer in [SessionPeer::Client, SessionPeer::Relay] {
             prop_assert_eq!(
-                state.announces_to(peer, track_namespace),
+                state.announces_to(peer, &ns(track_namespace)),
                 model.announces_to(peer, track_namespace)
             );
         }
         prop_assert_eq!(
-            state.client_publishers_of(track_namespace),
+            state.client_publishers_of(&ns(track_namespace)),
             model.client_publishers_of(track_namespace)
         );
         prop_assert_eq!(
-            state.is_watched_by_client(track_namespace),
+            state.is_watched_by_client(&ns(track_namespace)),
             model.is_watched_by_client(track_namespace)
         );
         for wanted in [NamespaceInterest::Namespaces, NamespaceInterest::Tracks] {
             prop_assert_eq!(
-                state.subscribers(track_namespace, wanted),
+                state.subscribers(&ns(track_namespace), wanted),
                 model.subscribers(track_namespace, wanted)
             );
         }
         let wanted = NamespaceInterest::NamespacesAndTracks;
         prop_assert_eq!(
             state
-                .subscribers(track_namespace, wanted)
+                .subscribers(&ns(track_namespace), wanted)
                 .into_keys()
                 .collect::<Vec<_>>(),
             model
@@ -1002,9 +1019,12 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
         );
     }
     for prefix in PREFIXES {
-        prop_assert_eq!(state.published_under(prefix), model.published_under(prefix));
         prop_assert_eq!(
-            state.has_client_subscriber(prefix),
+            paths(state.published_under(&ns(prefix))),
+            model.published_under(prefix)
+        );
+        prop_assert_eq!(
+            state.has_client_subscriber(&ns(prefix)),
             model.has_client_subscriber(prefix)
         );
         let relays: BTreeSet<SessionId> = model
@@ -1013,11 +1033,11 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
             .filter(|(_, track_namespace)| has_prefix(track_namespace, prefix))
             .map(|(session, _)| *session)
             .collect();
-        prop_assert_eq!(state.relays_subscribed_under(prefix), relays);
+        prop_assert_eq!(state.relays_subscribed_under(&ns(prefix)), relays);
         for session in SESSIONS {
             for (index, &interest) in INTERESTS.iter().enumerate() {
                 prop_assert_eq!(
-                    state.subscription(session, prefix, interest),
+                    state.subscription(session, &ns(prefix), interest),
                     model.subscription(session, prefix, index)
                 );
             }

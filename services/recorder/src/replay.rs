@@ -5,8 +5,9 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use broadcast::{join_namespace, parse_namespace_path};
 use moqt::{
-    RequestErrorCode, Session, SessionEvent,
+    RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     fetch::{
         FetchDataSender, FetchHandler, FetchParams, JoinPoint, resolve_fetch_range,
         resolve_joining_fetch,
@@ -75,7 +76,7 @@ impl ReplayTask {
             if let Err(error) = connection
                 .session
                 .publisher()
-                .publish_namespace(namespace.to_string())
+                .publish_namespace(parse_namespace_path(namespace))
                 .await
             {
                 connection.close().await;
@@ -147,7 +148,10 @@ impl ReplayTracks {
     }
 
     /// A built track hides the stored one of its name.
-    fn find(&self, namespace: &str, name: &str) -> Option<ReplayTrack> {
+    fn find(&self, namespace: &TrackNamespace, name: &TrackName) -> Option<ReplayTrack> {
+        // Recordings name tracks by UTF-8 paths, so no other name matches.
+        let namespace = join_namespace(&namespace.utf8_fields()?);
+        let name = name.to_str()?;
         if let Some(track) = self
             .built
             .iter()
@@ -329,7 +333,7 @@ fn fetch_target(
     else {
         unreachable!("only a Standalone Fetch joins no subscription");
     };
-    let track = tracks.find(&track_namespace.join("/"), track_name).ok_or((
+    let track = tracks.find(track_namespace, track_name).ok_or((
         RequestErrorCode::TrackDoesNotExist,
         "no such recorded track".to_string(),
     ))?;
@@ -554,7 +558,7 @@ mod tests {
             make(3, 2, Bytes::new(), ObjectStatus::EndOfTrack),
         ];
         let (store, recording) = stored_recording(vec![("video", objects.clone())]).await;
-        let namespace = recording.tracks[0].namespace.clone();
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
         let corrupt_key =
             object_store::path::Path::from(recording.tracks[0].chunks[0]["data"].as_str().unwrap());
         let pair = tokio::time::timeout(Duration::from_secs(5), connected_sessions())
@@ -662,7 +666,7 @@ mod tests {
             stored_object(7, 1, "g7b"),
         ];
         let (_store, recording) = stored_recording(vec![("video", objects.clone())]).await;
-        let namespace = recording.tracks[0].namespace.clone();
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
         let pair = connected_sessions().await;
         let server = pair.server.clone();
         let (_lease_sender, lease_receiver) = mpsc::channel(1);
@@ -714,7 +718,7 @@ mod tests {
         // window, so it runs until its stream is read
         let object = stored_object(0, 0, Bytes::from(vec![8; 4 * 1024 * 1024]));
         let (_store, recording) = stored_recording(vec![("video", vec![object.clone()])]).await;
-        let namespace = recording.tracks[0].namespace.clone();
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
         let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
         let pair = connected_sessions().await;
         let server = pair.server.clone();
@@ -815,7 +819,7 @@ mod tests {
             .session
             .subscriber()
             .subscribe_current_group(
-                namespace,
+                parse_namespace_path(&namespace),
                 "video_timeline".into(),
                 SubscribeOption::default(),
             )

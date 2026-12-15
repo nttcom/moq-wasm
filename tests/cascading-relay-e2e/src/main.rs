@@ -10,7 +10,7 @@ use anyhow::{Context as _, bail};
 use bytes::Bytes;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, Session, SessionEvent, Subscription,
-    TerminationErrorCode, TrackProperties, Version,
+    TerminationErrorCode, TrackName, TrackNamespace, TrackProperties, Version,
     fetch::{Fetch, FetchOption},
     namespace::NamespaceInterest,
     object::{
@@ -317,7 +317,7 @@ async fn run_prefix_scenario(
     let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
     publisher_session
         .publisher()
-        .publish_namespace(track_namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     let publisher_task = spawn_publisher_event_loop(publisher_session.clone(), TEST_PAYLOAD);
@@ -328,8 +328,8 @@ async fn run_prefix_scenario(
     tokio::time::timeout(
         Duration::from_secs(15),
         subscriber.subscribe(
-            format!("{track_namespace}/member"),
-            track_name.to_string(),
+            TrackNamespace::from_fields(format!("{track_namespace}/member").split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         ),
     )
@@ -357,8 +357,8 @@ async fn run_rendezvous_scenario(
     let publisher_task = spawn_publisher_event_loop(publisher_session.clone(), TEST_PAYLOAD);
     let mut subscriber = subscriber_session.subscriber();
     let subscribed = subscriber.subscribe(
-        track_namespace.to_string(),
-        track_name.to_string(),
+        TrackNamespace::from_fields(track_namespace.split('/')),
+        TrackName::from(track_name),
         SubscribeOption {
             rendezvous_timeout: Some(8_000),
             ..SubscribeOption::default()
@@ -368,7 +368,7 @@ async fn run_rendezvous_scenario(
         tokio::time::sleep(Duration::from_secs(1)).await;
         publisher_session
             .publisher()
-            .publish_namespace(track_namespace.to_string())
+            .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
             .await
     };
     let (subscribed, published) = tokio::time::timeout(Duration::from_secs(15), async {
@@ -397,13 +397,13 @@ async fn run_track_properties_scenario(
     let publisher_session = connect_with_retry(publisher_url).await?;
     let publisher = publisher_session.publisher();
     publisher
-        .publish_namespace(track_namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     let _published = publisher
         .publish(
-            track_namespace.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
             PublishOption {
                 track_properties: unknown_track_properties(),
                 ..PublishOption::default()
@@ -417,8 +417,8 @@ async fn run_track_properties_scenario(
     let subscription = tokio::time::timeout(
         Duration::from_secs(15),
         subscriber_session.subscriber().subscribe(
-            track_namespace.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
             SubscribeOption::default(),
         ),
     )
@@ -504,7 +504,7 @@ async fn run_publisher_leave_scenario(
     let publisher_session = connect_with_retry(publisher_url).await?;
     publisher_session
         .publisher()
-        .publish_namespace(track_namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -512,7 +512,10 @@ async fn run_publisher_leave_scenario(
     let subscriber_session = connect_with_retry(subscriber_url).await?;
     subscriber_session
         .subscriber()
-        .subscribe_namespace(room.to_string(), NamespaceInterest::Namespaces)
+        .subscribe_namespace(
+            TrackNamespace::from_fields(room.split('/')),
+            NamespaceInterest::Namespaces,
+        )
         .await
         .context("subscriber failed to subscribe namespace")?;
     tokio::time::timeout(
@@ -540,6 +543,7 @@ async fn next_namespace_event(
     track_namespace: &str,
     published: bool,
 ) -> anyhow::Result<()> {
+    let track_namespace = TrackNamespace::from_fields(track_namespace.split('/'));
     loop {
         match session.receive_event().await? {
             SessionEvent::PublishNamespace(handler) => {
@@ -632,7 +636,7 @@ async fn run_lost_route_restore_scenario(
     let publisher_session = connect_with_retry(publisher_url).await?;
     publisher_session
         .publisher()
-        .publish_namespace(track_namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     wait_for_hash_field(
@@ -700,15 +704,15 @@ async fn run_pub_sub_scenario(
     let publisher = publisher_session.publisher();
     if !matches!(publisher_setup, PublisherSetup::TrackOnly) {
         publisher
-            .publish_namespace(track_namespace.to_string())
+            .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
             .await
             .context("publisher failed to publish namespace")?;
     }
     let published_resource = if !matches!(publisher_setup, PublisherSetup::PublishNamespaceOnly) {
         let subscription = publisher
             .publish(
-                track_namespace.to_string(),
-                track_name.to_string(),
+                TrackNamespace::from_fields(track_namespace.split('/')),
+                TrackName::from(track_name),
                 moqt::publish::PublishOption::default(),
             )
             .await
@@ -742,7 +746,10 @@ async fn run_pub_sub_scenario(
         tracing::info!(track_namespace_prefix = %prefix, "subscriber sending SUBSCRIBE_NAMESPACE");
         subscriber_session
             .subscriber()
-            .subscribe_namespace(prefix.to_string(), NamespaceInterest::NamespacesAndTracks)
+            .subscribe_namespace(
+                TrackNamespace::from_fields(prefix.split('/')),
+                NamespaceInterest::NamespacesAndTracks,
+            )
             .await
             .context("subscriber failed to subscribe namespace")?;
     }
@@ -809,7 +816,7 @@ async fn run_namespace_catalog_track_scenario(
     let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
     publisher_session
         .publisher()
-        .publish_namespace(track_namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     let publisher_task =
@@ -820,7 +827,8 @@ async fn run_namespace_catalog_track_scenario(
 
     // Subscriber: SUBSCRIBE_NAMESPACE and wait for the matching PUBLISH_NAMESPACE.
     let subscriber_session = Arc::new(connect_with_retry(subscriber_url).await?);
-    let (discovered_tx, mut discovered_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (discovered_tx, mut discovered_rx) =
+        tokio::sync::mpsc::unbounded_channel::<TrackNamespace>();
     let subscriber_task =
         spawn_subscriber_namespace_discovery_loop(subscriber_session.clone(), discovered_tx);
 
@@ -828,7 +836,7 @@ async fn run_namespace_catalog_track_scenario(
     subscriber_session
         .subscriber()
         .subscribe_namespace(
-            track_namespace.to_string(),
+            TrackNamespace::from_fields(track_namespace.split('/')),
             NamespaceInterest::NamespacesAndTracks,
         )
         .await
@@ -838,7 +846,7 @@ async fn run_namespace_catalog_track_scenario(
         .await
         .context("timed out waiting for PUBLISH_NAMESPACE")?
         .context("subscriber namespace discovery loop closed before PUBLISH_NAMESPACE")?;
-    if !discovered.starts_with(track_namespace) {
+    if !discovered.starts_with(&TrackNamespace::from_fields(track_namespace.split('/'))) {
         bail!(
             "discovered namespace {discovered:?} does not match expected prefix {track_namespace:?}"
         );
@@ -902,7 +910,7 @@ fn spawn_catalog_track_publisher_loop(
                     let track_name = handler.track_name.clone();
                     let payload: &'static [u8] = if track_name == CATALOG_TRACK_NAME {
                         CATALOG_PAYLOAD
-                    } else if track_name == media_track_name {
+                    } else if track_name == *media_track_name {
                         TEST_PAYLOAD
                     } else {
                         tracing::warn!(%track_name, "publisher ignoring subscribe for unexpected track");
@@ -932,7 +940,7 @@ fn spawn_catalog_track_publisher_loop(
 /// namespace back to the scenario through `discovered_tx`.
 fn spawn_subscriber_namespace_discovery_loop(
     session: Arc<Session>,
-    discovered_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    discovered_tx: tokio::sync::mpsc::UnboundedSender<TrackNamespace>,
 ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
     tokio::spawn(async move {
         loop {
@@ -978,13 +986,13 @@ async fn run_joined_subscribe_joining_fetch_scenario(
     let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
     let publisher = publisher_session.publisher();
     publisher
-        .publish_namespace(track_namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     let published = publisher
         .publish(
-            track_namespace.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
             moqt::publish::PublishOption::default(),
         )
         .await
@@ -1047,7 +1055,11 @@ async fn subscribe_largest_object(
     tracing::info!(%track_namespace, %track_name, "subscriber sending SUBSCRIBE");
     Ok(session
         .subscriber()
-        .subscribe(track_namespace.to_string(), track_name.to_string(), option)
+        .subscribe(
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
+            option,
+        )
         .await?)
 }
 
@@ -1098,7 +1110,7 @@ async fn run_ordered_objects_scenario(
     let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
     publisher_session
         .publisher()
-        .publish_namespace(track_namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     let publisher_task = spawn_ordered_objects_publisher_loop(publisher_session.clone(), count);
@@ -1228,7 +1240,11 @@ async fn subscribe_and_receive_ordered_objects(
     tracing::info!(%track_namespace, %track_name, count, "subscriber sending SUBSCRIBE for ordered objects");
     let subscription = session
         .subscriber()
-        .subscribe(track_namespace, track_name, option)
+        .subscribe(
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
+            option,
+        )
         .await
         .context("subscriber failed to subscribe")?;
     let mut receiver = session
@@ -1408,7 +1424,11 @@ where
         );
         let subscription = session
             .subscriber()
-            .subscribe(track_namespace, track_name, option)
+            .subscribe(
+                TrackNamespace::from_fields(track_namespace.split('/')),
+                TrackName::from(track_name),
+                option,
+            )
             .await
             .context("subscriber failed to subscribe")?;
         tracing::info!(
@@ -1496,15 +1516,20 @@ async fn redis_connection(redis_url: &str) -> anyhow::Result<redis::aio::Connect
     Ok(redis::aio::ConnectionManager::new(client).await?)
 }
 
+// Route keys hold names in their draft-18 §1.5 form.
 fn namespace_subscription_key(prefix: &str) -> String {
+    let prefix = TrackNamespace::from_fields(prefix.split('/'));
     format!("route:subscriber:namespace:{prefix}")
 }
 
 fn namespace_publisher_key(track_namespace: &str) -> String {
+    let track_namespace = TrackNamespace::from_fields(track_namespace.split('/'));
     format!("route:publisher:namespace:{track_namespace}")
 }
 
 fn track_publisher_key(track_namespace: &str, track_name: &str) -> String {
+    let track_namespace = TrackNamespace::from_fields(track_namespace.split('/'));
+    let track_name = TrackName::from(track_name);
     format!("route:publisher:track:{track_namespace}:{track_name}")
 }
 

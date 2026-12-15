@@ -17,6 +17,7 @@ use crate::modules::{
             },
         },
         data_plane::object::{MAX_WIRE_DECLARED_LENGTH, declared_length},
+        names::{TrackName, TrackNamespace},
     },
 };
 
@@ -249,9 +250,9 @@ pub(crate) fn put_reason_phrase(buf: &mut impl BufMut, reason: &str) {
 
 const TRACK_NAMESPACE_FIELDS: RangeInclusive<u64> = 0..=name_reader::MAX_TRACK_NAMESPACE_FIELDS;
 
-pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<Vec<String>, DecodeError> {
+pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<TrackNamespace, DecodeError> {
     let namespace = name_reader::get_track_namespace(buf, get_name_length, TRACK_NAMESPACE_FIELDS)?;
-    if namespace.iter().any(String::is_empty) {
+    if namespace.fields().iter().any(Bytes::is_empty) {
         return Err(DecodeError::protocol_violation(
             "empty track namespace field",
         ));
@@ -261,24 +262,24 @@ pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<Vec<String>, Dec
 
 pub(crate) fn put_track_namespace(
     buf: &mut impl BufMut,
-    namespace: &[String],
+    namespace: &TrackNamespace,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        !namespace.iter().any(String::is_empty),
+        !namespace.fields().iter().any(Bytes::is_empty),
         "empty track namespace field"
     );
     name_reader::check_track_namespace(namespace, TRACK_NAMESPACE_FIELDS)?;
-    put_vi64(buf, namespace.len() as u64);
-    for field in namespace {
+    put_vi64(buf, namespace.fields().len() as u64);
+    for field in namespace.fields() {
         put_vi64(buf, field.len() as u64);
-        buf.put_slice(field.as_bytes());
+        buf.put_slice(field);
     }
     Ok(())
 }
 
 pub(crate) fn get_full_track_name(
     buf: &mut impl Buf,
-) -> Result<(Vec<String>, String), DecodeError> {
+) -> Result<(TrackNamespace, TrackName), DecodeError> {
     let namespace = get_track_namespace(buf)?;
     let name = name_reader::get_track_name(buf, get_name_length, &namespace)?;
     Ok((namespace, name))
@@ -286,18 +287,19 @@ pub(crate) fn get_full_track_name(
 
 pub(crate) fn put_full_track_name(
     buf: &mut impl BufMut,
-    namespace: &[String],
-    name: &str,
+    namespace: &TrackNamespace,
+    name: &TrackName,
 ) -> anyhow::Result<()> {
     name_reader::check_track_name(namespace, name)?;
     put_track_namespace(buf, namespace)?;
-    put_vi64(buf, name.len() as u64);
+    put_vi64(buf, name.as_bytes().len() as u64);
     buf.put_slice(name.as_bytes());
     Ok(())
 }
 
 #[cfg(test)]
 pub(super) mod tests {
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use bytes::{Bytes, BytesMut};
 
     use super::{
@@ -521,26 +523,26 @@ pub(super) mod tests {
     #[test]
     fn a_full_track_name_round_trips() {
         // Arrange
-        let namespace = vec!["live".to_string(), "room".to_string()];
+        let namespace = TrackNamespace::from(["live", "room"]);
         let mut buf = BytesMut::new();
 
         // Act
-        put_full_track_name(&mut buf, &namespace, "video").unwrap();
+        put_full_track_name(&mut buf, &namespace, &TrackName::from("video")).unwrap();
         let decoded = get_full_track_name(&mut buf.freeze());
 
         // Assert
-        assert_eq!(decoded, Ok((namespace, "video".to_string())));
+        assert_eq!(decoded, Ok((namespace, TrackName::from("video"))));
     }
 
     #[test]
     fn a_namespace_or_full_track_name_with_an_empty_field_is_not_encoded() {
         // Arrange
-        let namespace = vec!["live".to_string(), String::new()];
+        let namespace = TrackNamespace::from(["live", ""]);
         let mut buf = BytesMut::new();
 
         // Act
         let namespace_result = put_track_namespace(&mut buf, &namespace);
-        let full_name_result = put_full_track_name(&mut buf, &namespace, "video");
+        let full_name_result = put_full_track_name(&mut buf, &namespace, &TrackName::from("video"));
 
         // Assert
         assert!(namespace_result.is_err());
@@ -551,15 +553,19 @@ pub(super) mod tests {
     #[test]
     fn a_namespace_or_full_track_name_beyond_the_limits_is_not_encoded() {
         // Arrange
-        let too_many_fields = vec!["n".to_string(); 33];
-        let too_long = vec!["n".repeat(4097)];
+        let too_many_fields = TrackNamespace::from(["n"; 33]);
+        let too_long = TrackNamespace::from(["n".repeat(4097)]);
         let mut buf = BytesMut::new();
 
         // Act
         let results = [
             put_track_namespace(&mut buf, &too_many_fields),
             put_track_namespace(&mut buf, &too_long),
-            put_full_track_name(&mut buf, &["n".repeat(4000)], &"t".repeat(97)),
+            put_full_track_name(
+                &mut buf,
+                &TrackNamespace::from(["n".repeat(4000)]),
+                &TrackName::from("t".repeat(97)),
+            ),
         ];
 
         // Assert
@@ -573,11 +579,11 @@ pub(super) mod tests {
         let mut buf = BytesMut::new();
 
         // Act
-        put_track_namespace(&mut buf, &[]).unwrap();
+        put_track_namespace(&mut buf, &TrackNamespace::default()).unwrap();
         let decoded = get_track_namespace(&mut buf.freeze());
 
         // Assert
-        assert_eq!(decoded, Ok(Vec::new()));
+        assert_eq!(decoded, Ok(TrackNamespace::default()));
     }
 
     #[test]
@@ -604,7 +610,7 @@ pub(super) mod tests {
     fn a_full_track_name_beyond_4096_bytes_is_a_protocol_violation() {
         // Arrange: written by hand, since the encoder refuses it
         let mut buf = BytesMut::new();
-        put_track_namespace(&mut buf, &["n".repeat(4000)]).unwrap();
+        put_track_namespace(&mut buf, &TrackNamespace::from(["n".repeat(4000)])).unwrap();
         put_vi64(&mut buf, 97);
         buf.extend_from_slice("t".repeat(97).as_bytes());
 

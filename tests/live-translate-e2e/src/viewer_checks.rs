@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use mediapack::loc::{LocObject, from_extension_headers};
-use moqt::{ClientConfig, Endpoint, QUIC, Session, subscribe::SubscribeOption};
+use moqt::{
+    ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace, subscribe::SubscribeOption,
+};
 use msf::{CATALOG_TRACK_NAME, Catalog};
 
 use crate::{source_streamer::SOURCE_AUDIO_TRACK, unix_micros};
@@ -56,8 +58,8 @@ async fn first_catalog_object(session: &Session, namespace: &str) -> Result<moqt
     let mut subscriber = session.subscriber();
     let (subscription, mut reader) = subscriber
         .subscribe_current_group(
-            namespace.to_string(),
-            CATALOG_TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(CATALOG_TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;
@@ -99,8 +101,8 @@ async fn check_unknown_language_is_rejected(session: &Session, namespace: &str) 
     let result = session
         .subscriber()
         .subscribe(
-            namespace.to_string(),
-            "audio_fr".to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from("audio_fr"),
             SubscribeOption::default(),
         )
         .await;
@@ -116,8 +118,8 @@ async fn check_translated_timestamps(session: &Session, namespace: &str) -> Resu
     let mut subscriber = session.subscriber();
     let subscription = subscriber
         .subscribe(
-            namespace.to_string(),
-            "audio_en".to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from("audio_en"),
             SubscribeOption::default(),
         )
         .await?;

@@ -18,20 +18,23 @@ pub(crate) type PublishNamespaceResponse = Pin<Box<dyn Future<Output = anyhow::R
 pub(crate) trait Publisher: 'static + Send + Sync {
     async fn send_publish_namespace(
         &self,
-        namespaces: String,
+        namespaces: moqt::TrackNamespace,
     ) -> anyhow::Result<PublishNamespaceResponse>;
     /// `send_publish_namespace` restricted to the peer's namespace
     /// subscriptions: returns `None`, sending nothing, when none covers the
     /// namespace (draft-18 §10.18).
     async fn send_subscribed_namespace(
         &self,
-        namespace: String,
+        namespace: moqt::TrackNamespace,
     ) -> anyhow::Result<Option<PublishNamespaceResponse>>;
-    async fn send_publish_namespace_done(&self, namespace: String) -> anyhow::Result<()>;
+    async fn send_publish_namespace_done(
+        &self,
+        namespace: moqt::TrackNamespace,
+    ) -> anyhow::Result<()>;
     async fn send_publish(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
@@ -62,7 +65,7 @@ pub(crate) trait Publisher: 'static + Send + Sync {
 impl Publisher for moqt::Publisher {
     async fn send_publish_namespace(
         &self,
-        namespaces: String,
+        namespaces: moqt::TrackNamespace,
     ) -> anyhow::Result<PublishNamespaceResponse> {
         let pending = self.begin_publish_namespace(namespaces).await?;
         Ok(Box::pin(async move { Ok(pending.accepted().await?) }))
@@ -70,7 +73,7 @@ impl Publisher for moqt::Publisher {
 
     async fn send_subscribed_namespace(
         &self,
-        namespace: String,
+        namespace: moqt::TrackNamespace,
     ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
         match self.begin_publish_subscribed_namespace(namespace).await {
             Ok(pending) => Ok(Some(Box::pin(async move { Ok(pending.accepted().await?) }))),
@@ -79,14 +82,17 @@ impl Publisher for moqt::Publisher {
         }
     }
 
-    async fn send_publish_namespace_done(&self, namespace: String) -> anyhow::Result<()> {
+    async fn send_publish_namespace_done(
+        &self,
+        namespace: moqt::TrackNamespace,
+    ) -> anyhow::Result<()> {
         self.publish_namespace_done(namespace).await
     }
 
     async fn send_publish(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,

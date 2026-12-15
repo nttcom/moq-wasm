@@ -18,7 +18,7 @@ use http_server::{HttpServer, bearer_token, error_response, json_response, read_
 use hyper::StatusCode;
 use mediapack::{AudioConfig, AudioSample, MediaEvent, Timestamp};
 use moqt::{
-    CertificateVerification, ClientConfig,
+    CertificateVerification, ClientConfig, TrackNamespace,
     client::{self, GroupStartOptions, NamespaceWatch, PublishTrackOptions, Subscription},
 };
 use serde_json::{Value, json};
@@ -440,7 +440,10 @@ async fn until_namespace(phones: &NamespaceWatch, namespace: &[&str], active: bo
     timeout(STATE_TIMEOUT, async {
         loop {
             match phones.next().await {
-                Some(event) if event.namespace == namespace && event.active == active => {
+                Some(event)
+                    if event.namespace == TrackNamespace::from(namespace)
+                        && event.active == active =>
+                {
                     return Ok(());
                 }
                 Some(_) => {}
