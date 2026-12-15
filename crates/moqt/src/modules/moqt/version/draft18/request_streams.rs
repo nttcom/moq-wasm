@@ -4,7 +4,7 @@ mod updates;
 
 use std::sync::{Arc, Weak};
 
-use futures::future::select;
+use futures::{FutureExt, future::select};
 use tracing::{Instrument, Span};
 
 use incoming::IncomingRequestTask;
@@ -117,17 +117,26 @@ async fn receive_unless_cancelled(
     reader_stop: &tokio::sync::Notify,
     room: impl Future<Output = ()>,
 ) -> Option<Result<Option<Message>, StreamReceiveError>> {
-    tokio::select! {
+    let stopped = reader_stop.notified();
+    tokio::pin!(stopped);
+    let received = tokio::select! {
         biased;
-        () = reader_stop.notified() => {
+        () = &mut stopped => {
             receiver.stop(super::cancelled());
-            None
+            return None;
         }
         received = async {
             room.await;
             receiver.receive().await
-        } => Some(received),
+        } => received,
+    };
+    // A cancel can land after `stopped` was polled and before the receive
+    // completes in the same poll; the end read then answers its reset.
+    let ended = matches!(received, Ok(None) | Err(StreamReceiveError::Closed(_)));
+    if ended && stopped.now_or_never().is_some() {
+        return None;
     }
+    Some(received)
 }
 
 pub(crate) fn run_control_receiver(
@@ -218,5 +227,36 @@ async fn accept_request_streams(connection: Weak<Connection>) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, task::Poll};
+
+    use super::receive_unless_cancelled;
+    use crate::modules::{
+        moqt::version::draft18::message_stream::{MessageDecoder, MessageReceiver},
+        transport::transport_receive_stream::MockTransportReceiveStream,
+    };
+
+    #[tokio::test]
+    async fn a_stream_end_read_after_a_cancel_lands_mid_poll_reads_as_cancelled() {
+        // Arrange: the cancel lands after `reader_stop` was polled, and the peer's half ends in the same poll, as its FIN answering the cancel's reset
+        let reader_stop = Arc::new(tokio::sync::Notify::new());
+        let cancel = reader_stop.clone();
+        let mut receive_stream = MockTransportReceiveStream::new();
+        receive_stream.expect_poll_read().returning(move |_, _| {
+            cancel.notify_one();
+            Poll::Ready(Ok(()))
+        });
+        let mut receiver = MessageReceiver::new(Box::new(receive_stream), MessageDecoder);
+
+        // Act
+        let received =
+            receive_unless_cancelled(&mut receiver, &reader_stop, std::future::ready(())).await;
+
+        // Assert
+        assert!(received.is_none(), "{received:?}");
     }
 }
