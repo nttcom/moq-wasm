@@ -1,14 +1,17 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use moqt::{object::ObjectStatus, subscribe::FilterType};
+use moqt::{object::ObjectStatus, publish::PublishDoneCode, subscribe::FilterType};
 use proptest::prelude::*;
 
-use crate::modules::test_support::{
-    relay_harness::{
-        EgressRunnerHandle, RelayHarness, Sent, UpstreamTrack,
-        fixtures::{cached_object::datagram_object, location},
+use crate::modules::{
+    domain::delivery_control::DeliveryControl,
+    test_support::{
+        relay_harness::{
+            EgressRunnerHandle, RelayHarness, Sent, UpstreamTrack,
+            fixtures::{cached_object::datagram_object, location},
+        },
+        within,
     },
-    within,
 };
 
 const QUIET_WINDOW: Duration = Duration::from_millis(200);
@@ -150,6 +153,99 @@ async fn a_late_datagram_below_the_start_location_is_not_sent() {
 
     // Assert
     expect_datagrams_exactly(&mut egress, &[(1, 2), (1, 3)]).await;
+}
+
+#[tokio::test]
+async fn a_paused_datagram_subscription_delivers_on_resume() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    send_datagram(&harness, &upstream, 1, 0).await;
+    match egress.expect_sent().await {
+        Sent::Datagram(object) => assert_eq!(object.location, location(1, 0)),
+        other => panic!("expected a datagram, got {other:?}"),
+    }
+    egress.pause();
+
+    // Act
+    send_datagram(&harness, &upstream, 1, 1).await;
+    egress.assert_nothing_sent_within(QUIET_WINDOW).await;
+    egress.resume(None);
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 1)]).await;
+}
+
+#[tokio::test]
+async fn a_resumed_datagram_subscription_skips_objects_up_to_the_largest_object() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    send_datagram(&harness, &upstream, 1, 0).await;
+    match egress.expect_sent().await {
+        Sent::Datagram(object) => assert_eq!(object.location, location(1, 0)),
+        other => panic!("expected a datagram, got {other:?}"),
+    }
+    egress.pause();
+    send_datagram(&harness, &upstream, 1, 1).await;
+    send_datagram(&harness, &upstream, 1, 2).await;
+
+    // Act
+    egress.resume(Some(location(1, 1)));
+
+    // Assert: 1/1 is at or before the Largest Object at the update
+    expect_datagrams_exactly(&mut egress, &[(1, 2)]).await;
+}
+
+#[tokio::test]
+async fn an_update_ending_the_range_ends_an_open_datagram_group() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    send_datagram(&harness, &upstream, 3, 0).await;
+    match egress.expect_sent().await {
+        Sent::Datagram(object) => assert_eq!(object.location, location(3, 0)),
+        other => panic!("expected a datagram, got {other:?}"),
+    }
+
+    // Act
+    egress.apply_subscribe_update(DeliveryControl::from_subscribe_update(
+        true,
+        location(0, 0),
+        3,
+    ));
+
+    // Assert
+    let publish_done = egress.expect_publish_done().await;
+    assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
+}
+
+#[tokio::test]
+async fn a_paused_datagram_group_ends_when_its_end_group_moves_back() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    send_datagram(&harness, &upstream, 3, 0).await;
+    match egress.expect_sent().await {
+        Sent::Datagram(object) => assert_eq!(object.location, location(3, 0)),
+        other => panic!("expected a datagram, got {other:?}"),
+    }
+    egress.pause();
+
+    // Act
+    egress.apply_subscribe_update(DeliveryControl::from_subscribe_update(
+        false,
+        location(0, 0),
+        3,
+    ));
+
+    // Assert
+    let publish_done = egress.expect_publish_done().await;
+    assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
 }
 
 #[tokio::test]
