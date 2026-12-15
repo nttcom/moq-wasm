@@ -147,7 +147,7 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
     }
     let page_token = bearer_token(&head.headers);
     let app_id = match page_token.map(|token| state.issuer.verify(token, unix_now())) {
-        Some(Ok(app_id)) => app_id,
+        Some(Ok(claims)) => claims.app_id,
         Some(Err(RefreshError::Internal(error))) => return internal_error(&error),
         _ => {
             tracing::info!(bot_type, error = "invalid_token", "bot request refused");
@@ -315,6 +315,26 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let refreshed = response.json::<Value>().await.unwrap();
         assert_eq!(refreshed["appId"], issued["appId"]);
+    }
+
+    #[tokio::test]
+    async fn post_tokens_refresh_returns_401_for_a_launch_token() {
+        // Arrange
+        let server = start_server(10, None).await;
+        let token = TemporaryApps::new(SECRET.into())
+            .sign_launch("temp-x", unix_now())
+            .unwrap();
+        let body = json!({ "token": token }).to_string();
+
+        // Act
+        let response = post(&server, "/tokens/refresh", "192.0.2.1", body).await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({ "error": "invalid_token" })
+        );
     }
 
     #[tokio::test]

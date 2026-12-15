@@ -1691,6 +1691,7 @@ mod fetch_tests {
         // Arrange: a fill-only group carrying positive knowledge about non-existence
         let cache = TrackCache::new();
         let _ = cache.insert(status_object(0, 2, ObjectStatus::DoesNotExist));
+        cache.insert_fetch_known_range(location(0, 0), location(0, 3));
         // Act
         let objects = fetch(&cache, location(0, 0), location(0, 3)).await;
         // Assert
@@ -1717,9 +1718,26 @@ mod fetch_tests {
         // Arrange: gapped object_ids 0, 3, 5, 8
         let cache = TrackCache::new();
         insert_closed_group(&cache, 0, &[0, 3, 5, 8]);
-        // Act / Assert: start 3 inclusive, end 8 exclusive
-        let objects = fetch(&cache, location(0, 3), location(0, 8)).await;
-        assert_eq!(object_ids(&objects), vec![(0, 3), (0, 5)]);
+        // Act / Assert: start 3 inclusive, end 4 exclusive ends before the undecided 4
+        let objects = fetch(&cache, location(0, 3), location(0, 4)).await;
+        assert_eq!(object_ids(&objects), vec![(0, 3)]);
+    }
+
+    #[tokio::test]
+    async fn fetch_objects_is_incomplete_across_an_undecided_gap() {
+        // Arrange: gapped object_ids 0, 3, 5, 8; ids 4 and 6..7 are undecided
+        let cache = TrackCache::new();
+        insert_closed_group(&cache, 0, &[0, 3, 5, 8]);
+        // Act
+        let result = fetch_all(
+            &cache,
+            location(0, 3),
+            location(0, 8),
+            moqt::object::GroupOrder::Ascending,
+        )
+        .await;
+        // Assert: a FIN would claim the undecided gap does not exist
+        assert!(matches!(result, Err(FetchInterrupted::Incomplete)));
     }
 
     #[tokio::test]

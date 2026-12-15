@@ -608,7 +608,7 @@ mod tests {
             },
             version::Version,
         },
-        test_support::datagram_object,
+        test_support::{datagram_object, in_memory_draft18_sessions},
     };
 
     const TRACK_ALIAS: u64 = 5;
@@ -651,6 +651,23 @@ mod tests {
             open_subgroups: OpenSubgroups::new(),
             arrived_streams: watch::Sender::new(0),
         }
+    }
+
+    #[tokio::test]
+    async fn a_connection_maps_its_requests_between_logical_and_wire_ids() {
+        // Arrange
+        let (client, _server) = in_memory_draft18_sessions().await;
+        let connection = client.context().connection();
+        let logical = connection.register_request(3);
+
+        // Act
+        let issued = connection.issued_request_id(logical);
+        let wire = connection.wire_request_id(logical);
+
+        // Assert
+        assert_eq!(logical, LogicalId::new(3));
+        assert_eq!(issued, Some(3));
+        assert_eq!(wire, Some(3));
     }
 
     #[test]
