@@ -15,7 +15,7 @@ use crate::media::{
     dtmf::DtmfTone,
     playout::Playout,
     rtp_leg::{Negotiated, RtpSender},
-    transcoder::Transcoder,
+    transcoder::{TranscodedAudio, Transcoder},
 };
 
 const PEER_AUDIO_CAPACITY: usize = 64;
@@ -159,7 +159,7 @@ impl PlayoutTask {
         let codec = negotiated.codec;
         let join_handle = tokio::spawn(async move {
             let mut tone: Option<DtmfTone> = None;
-            let (g711_sender, mut g711_receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+            let (g711_sender, mut g711_receiver) = mpsc::unbounded_channel::<TranscodedAudio>();
             let mut transcoder = None;
             let mut playout = Playout::new(codec);
             let mut interval = tokio::time::interval(PACKET_INTERVAL);
@@ -189,7 +189,7 @@ impl PlayoutTask {
                             tracing::warn!(%error, "audio to the phone dropped");
                         }
                     }
-                    Some(encoded) = g711_receiver.recv() => playout.push(&encoded),
+                    Some(encoded) = g711_receiver.recv() => playout.push(&encoded.data),
                     Some(audio) = audio_receiver.recv() => match audio {
                         PeerAudio::Channels(channels) => {
                             transcoder = Transcoder::opus_to_g711(codec, channels, g711_sender.clone())
