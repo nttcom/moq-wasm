@@ -161,7 +161,7 @@ pub(crate) async fn record_broadcast(
         _ = stop_requested(&mut stop) => return Ok(Vec::new()),
     };
     let Some(selection) = selection else {
-        tracing::info!(content = ?options.content, "catalog ended before it listed a track to record");
+        tracing::info!(recording_content = ?options.content, "catalog ended before it listed a track to record");
         return Ok(Vec::new());
     };
     tracing::info!(
@@ -206,7 +206,7 @@ pub(crate) async fn record_broadcast(
         uploader,
     )
     .await?;
-    tracing::info!(paths = ?recording.paths().collect::<Vec<_>>(), "recording started");
+    tracing::info!(file_paths = ?recording.paths().collect::<Vec<_>>(), "recording started");
     let cached = if options.from_cache {
         record_cached(
             session,
@@ -355,7 +355,7 @@ async fn record_live(
                 return Ok(());
             }
             close = session.closed() => {
-                tracing::warn!(%close, "session closed");
+                tracing::warn!(error = %close, "session closed");
                 return Ok(());
             }
             catalog = next_catalog(&mut tracks.catalog), if catalog_open => match catalog {

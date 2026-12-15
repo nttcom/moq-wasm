@@ -64,8 +64,8 @@ impl SessionIntake {
                 let description = format!("{:?}", rejected.code);
                 async {
                     tracing::warn!(
-                        code = ?rejected.code,
-                        reason = %rejected.reason,
+                        error_code = ?rejected.code,
+                        error_reason = %rejected.reason,
                         "session rejected at CLIENT_SETUP"
                     );
                     handshake.reject(rejected.code, &rejected.reason).await;

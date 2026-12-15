@@ -36,7 +36,7 @@ impl RelayConnection {
             authorization_token: authorization_token.map(Into::into),
             ..ClientConfig::default()
         })?;
-        tracing::info!(relay = url, "connecting to relay");
+        tracing::info!(%url, "connecting to relay");
         let connecting = endpoint
             .connect(url)
             .await

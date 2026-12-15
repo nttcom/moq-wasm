@@ -104,8 +104,8 @@ async fn main() -> anyhow::Result<()> {
         });
 
     tracing::info!(
-        port = config.port,
-        inner_port = config.inner_port,
+        listen_port = config.port,
+        inner_listen_port = config.inner_port,
         "Relay server started with external QUIC + WebTransport and inner QUIC"
     );
     tracing::debug!("Ctrl+C or SIGTERM to shut down");

@@ -65,7 +65,7 @@ impl DiskCacheTask {
                         let drops = dropped_writes.load(Ordering::Relaxed);
                         if drops != reported_drops {
                             tracing::warn!(
-                                dropped = drops - reported_drops,
+                                dropped_objects = drops - reported_drops,
                                 "disk cache fell behind; objects stayed in memory only"
                             );
                             reported_drops = drops;

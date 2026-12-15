@@ -1071,7 +1071,12 @@ fn send_failure_reason(
             reason
         }
         None => {
-            tracing::error!(?object_id, %error, fault_reason, "failed to send on an egress stream");
+            tracing::error!(
+                ?object_id,
+                %error,
+                error_reason = fault_reason,
+                "failed to send on an egress stream"
+            );
             fault_reason
         }
     }

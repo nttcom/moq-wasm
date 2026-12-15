@@ -175,7 +175,7 @@ pub(crate) async fn read_stream(
             }
             Err(error) => {
                 span.record("end_reason", "receive_error");
-                tracing::error!(%track_key, %error, "failed to receive stream data");
+                tracing::error!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, %error, "failed to receive stream data");
                 return;
             }
         }

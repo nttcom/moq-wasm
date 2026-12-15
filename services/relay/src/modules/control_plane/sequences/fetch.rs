@@ -149,7 +149,7 @@ impl Fetch {
                     None => {
                         tracing::error!(
                             session_id,
-                            %reason,
+                            error = %reason,
                             "protocol violation detected; closing session"
                         );
                         forwarder
@@ -506,9 +506,19 @@ impl Fetch {
     ) -> Result<FetchTarget, FetchError> {
         let rejected = |error: JoiningFetchError| {
             if error == JoiningFetchError::NothingPublished {
-                tracing::debug!(session_id, joining_request_id, %error, "Joining fetch rejected");
+                tracing::debug!(
+                    session_id,
+                    subscription_request_id = joining_request_id,
+                    %error,
+                    "Joining fetch rejected"
+                );
             } else {
-                tracing::warn!(session_id, joining_request_id, %error, "Joining fetch rejected");
+                tracing::warn!(
+                    session_id,
+                    subscription_request_id = joining_request_id,
+                    %error,
+                    "Joining fetch rejected"
+                );
             }
             FetchError::Joining(error)
         };

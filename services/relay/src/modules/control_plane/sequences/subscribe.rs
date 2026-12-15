@@ -699,7 +699,7 @@ impl Subscribe {
             track_namespace = %track_namespace,
             track_name = %track_name,
             error_code = ?code,
-            reason_phrase = %reason_phrase,
+            error_reason = %reason_phrase,
             "Sending `SUBSCRIBE_ERROR`"
         );
         handler.error(code, reason_phrase).await

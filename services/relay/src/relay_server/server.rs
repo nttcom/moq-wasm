@@ -100,7 +100,7 @@ impl RelayServer {
         let authenticator = SessionAuthenticator::from_config(config.auth.as_ref())?;
         if let Some(disk_cache) = &config.disk_cache {
             create_directory_without_segments(&disk_cache.dir).await?;
-            tracing::info!(dir = %disk_cache.dir.display(), max_bytes = disk_cache.max_bytes, "disk cache enabled");
+            tracing::info!(disk_cache_dir = %disk_cache.dir.display(), disk_cache_max_bytes = disk_cache.max_bytes, "disk cache enabled");
         }
         let server = Self::new_with_deps(
             key_path,
@@ -207,7 +207,7 @@ impl RelayServer {
         key_path: &str,
     ) -> anyhow::Result<SessionHandler> {
         tracing::debug!(
-            port,
+            listen_port = port,
             session_peer = accepted_peer.kind(),
             supported_versions = ?self.versions,
             "spawning transport handler"
