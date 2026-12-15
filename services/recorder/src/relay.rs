@@ -86,6 +86,8 @@ pub(crate) struct Track {
 
 pub(crate) async fn subscribe(session: &Session, namespace: &str, name: &str) -> Result<Track> {
     let option = SubscribeOption {
+        // NextGroupStart would miss audio published as one endless group
+        // (draft-ietf-moq-transport-14 §9.7).
         filter_type: FilterType::LargestObject,
         ..SubscribeOption::default()
     };
