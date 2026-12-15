@@ -48,9 +48,7 @@ impl TrackWriter {
 
     fn next_subscriber<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let writer = self.writer.clone();
-        pyo3_async_runtimes::tokio::future_into_py(
-            py,
-            async move { Ok(writer.next_subscriber().await) },
-        )
+        self.scope
+            .future_into_py(py, async move { Ok(writer.next_subscriber().await) })
     }
 }

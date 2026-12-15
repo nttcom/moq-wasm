@@ -6,6 +6,7 @@ mod log_sink;
 mod media_broadcast;
 mod namespace_watch;
 mod noise_suppressor;
+mod runtime;
 mod scope;
 mod session;
 mod subscription;
@@ -15,6 +16,7 @@ use pyo3::prelude::*;
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    runtime::detach_at_exit(module)?;
     module.add_function(wrap_pyfunction!(session::connect, module)?)?;
     module.add_function(wrap_pyfunction!(catalog::parse_catalog, module)?)?;
     module.add_function(wrap_pyfunction!(log_sink::set_log_sink, module)?)?;

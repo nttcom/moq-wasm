@@ -89,7 +89,7 @@ async def test_a_namespace_watch_collected_without_close_unsubscribes(relay_url)
 
 def test_a_call_that_ends_after_the_interpreter_finalized_leaves_the_exit_clean():
     # Arrange: C exit handlers run after the interpreter finalized, the last registered first: closing
-    # stdout tells the test so, and the sleep keeps the process alive until the call ends
+    # stdout signals the finalization, and the sleep keeps the process alive until the call ends
     script = """
 import asyncio, ctypes, sys
 from moq_wasm import _native
@@ -121,7 +121,7 @@ loop.close()
             process.stdin.flush()
             process.stdout.read()
 
-            # Act: the call fails
+            # Act: fail the call in flight
             connection.close()
             stderr = process.stderr.read()
 
@@ -142,7 +142,7 @@ async def start_connecting():
 sys.setswitchinterval(1000)
 loop = asyncio.new_event_loop()
 loop.run_until_complete(start_connecting())
-deadline = time.monotonic() + 0.5
+deadline = time.monotonic() + 2
 while time.monotonic() < deadline:
     pass
 
@@ -165,7 +165,7 @@ if child:
         raise
 
     # Assert
-    assert stdout == "0\n"
+    assert (process.returncode, stdout) == (0, "0\n")
 
 
 def test_a_call_made_after_the_exit_hook_raises_instead_of_waiting_forever():
