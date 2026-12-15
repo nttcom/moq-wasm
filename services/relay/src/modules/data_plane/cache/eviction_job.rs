@@ -35,8 +35,9 @@ mod tests {
     use crate::{
         config::CacheConfig,
         modules::{
-            data_plane::cache::store::TrackCacheStore, domain::track_key::TrackKey,
-            test_support::relay_harness::fixtures::cached_object::insert_closed_group,
+            data_plane::cache::store::TrackCacheStore,
+            domain::track_key::TrackKey,
+            test_support::{ns, relay_harness::fixtures::cached_object::insert_closed_group},
         },
     };
 
@@ -51,7 +52,7 @@ mod tests {
             evict_interval: Duration::from_secs(1),
         };
         let job = EvictionJob::run(store.clone(), config);
-        let live_key = TrackKey::new("ns", "live");
+        let live_key = TrackKey::new(ns("ns"), "live");
         insert_closed_group(&store.get_or_create(&live_key), 0, &[0]);
 
         // Act / Assert: the running job evicts the track
@@ -63,7 +64,7 @@ mod tests {
 
         // Arrange: a fresh track after the job is dropped
         drop(job);
-        let kept_key = TrackKey::new("ns", "kept");
+        let kept_key = TrackKey::new(ns("ns"), "kept");
         insert_closed_group(&store.get_or_create(&kept_key), 0, &[0]);
 
         // Act / Assert: no eviction runs without the job
