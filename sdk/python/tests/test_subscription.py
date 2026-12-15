@@ -8,7 +8,7 @@ import pytest
 import moq_wasm
 from moq_wasm._subscription import _cancel, _Reads
 from moq_wasm.media import RemoteBroadcast
-from tests.cancellation import cancel_as_it_resumes, read
+from tests.cancellation import CancellableTask, read
 from tests.relay_sessions import TRACK, close_all, connect, publisher_with_track, room, within
 
 NOTHING_ARRIVES_SECONDS = 1
@@ -297,8 +297,8 @@ async def test_an_object_a_cancelled_read_took_goes_to_the_next_read(relay_url):
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     objects = await within(subscriber.subscribe(namespace, TRACK))
-    reading = asyncio.create_task(read(objects))
-    cancelled = cancel_as_it_resumes(reading)
+    reading = CancellableTask(read(objects))
+    cancelled = reading.cancel_as_it_resumes()
 
     # Act
     await within(track.write(b"one", new_group=True))
@@ -307,7 +307,7 @@ async def test_an_object_a_cancelled_read_took_goes_to_the_next_read(relay_url):
 
     # Assert
     with pytest.raises(asyncio.CancelledError):
-        await reading
+        await reading.task
     assert (await within(anext(objects))).payload == b"one"
     await close_all(subscriber, publisher)
 
@@ -320,8 +320,8 @@ async def test_an_object_a_cancelled_read_of_a_group_took_goes_to_the_next_read(
     groups = (await within(subscriber.subscribe(namespace, TRACK))).groups()
     await within(track.write(b"one", new_group=True))
     group = await within(anext(groups))
-    reading = asyncio.create_task(read(group))
-    cancelled = cancel_as_it_resumes(reading)
+    reading = CancellableTask(read(group))
+    cancelled = reading.cancel_as_it_resumes()
 
     # Act
     await within(cancelled)
@@ -329,7 +329,7 @@ async def test_an_object_a_cancelled_read_of_a_group_took_goes_to_the_next_read(
 
     # Assert
     with pytest.raises(asyncio.CancelledError):
-        await reading
+        await reading.task
     assert (await within(anext(group))).payload == b"one"
     await close_all(subscriber, publisher)
 
@@ -340,8 +340,8 @@ async def test_a_group_a_cancelled_read_took_goes_to_the_next_groups_call(relay_
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     subscription = await within(subscriber.subscribe(namespace, TRACK))
-    reading = asyncio.create_task(read(subscription.groups()))
-    cancelled = cancel_as_it_resumes(reading)
+    reading = CancellableTask(read(subscription.groups()))
+    cancelled = reading.cancel_as_it_resumes()
 
     # Act
     await within(track.write(b"one", new_group=True))
@@ -349,7 +349,7 @@ async def test_a_group_a_cancelled_read_took_goes_to_the_next_groups_call(relay_
 
     # Assert
     with pytest.raises(asyncio.CancelledError):
-        await reading
+        await reading.task
     group = await within(anext(subscription.groups()))
     assert (await within(anext(group))).payload == b"one"
     await close_all(subscriber, publisher)
@@ -362,15 +362,15 @@ async def test_an_object_a_cancelled_read_of_a_fetch_took_goes_to_the_next_read(
     late = await connect(relay_url)
     whole_group = moq_wasm.Location(group_id, 0)
     fetch = await within(late.fetch(namespace, TRACK, whole_group, whole_group))
-    reading = asyncio.create_task(read(fetch))
-    cancelled = cancel_as_it_resumes(reading)
+    reading = CancellableTask(read(fetch))
+    cancelled = reading.cancel_as_it_resumes()
 
     # Act
     await within(cancelled)
 
     # Assert
     with pytest.raises(asyncio.CancelledError):
-        await reading
+        await reading.task
     assert [obj.payload async for obj in fetch] == [b"o0", b"o1"]
     await close_all(late, *reversed(sessions))
 
