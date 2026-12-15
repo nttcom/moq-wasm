@@ -1,11 +1,12 @@
 use async_trait::async_trait;
+use auth_token::ANONYMOUS_APP_ID;
 use moqt::{
     RequestErrorCode,
     namespace::{NamespaceInterest, PrefixUpdateAnswer},
 };
 
 use crate::modules::{
-    auth::verified_token::{ANONYMOUS_APP_ID, VerifiedToken},
+    auth::verified_token::VerifiedToken,
     domain::track_key::TrackNamespace,
     session::{
         handler::{

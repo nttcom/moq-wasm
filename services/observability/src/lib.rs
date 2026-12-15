@@ -13,5 +13,3 @@ pub mod snapshot_history;
 mod test_support;
 pub mod usage;
 mod viewer;
-
-const ANONYMOUS_APP_ID: &str = "anon";

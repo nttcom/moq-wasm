@@ -4,7 +4,7 @@ mod report;
 
 use std::{net::IpAddr, sync::Arc};
 
-use auth_token::VtsVerifyError;
+use auth_token::{ANONYMOUS_APP_ID, VtsVerifyError};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{HeaderMap, StatusCode, body::Incoming};
 
@@ -12,7 +12,7 @@ use rate_limiter::RateLimiter;
 use report::parse_report;
 use telemetry::client_report::ClientReport;
 
-use crate::{ANONYMOUS_APP_ID, app_verifier::AppVerifier, otlp};
+use crate::{app_verifier::AppVerifier, otlp};
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
 

@@ -1,8 +1,8 @@
 use std::time::SystemTime;
 
-pub(crate) type NamespacePath = Vec<String>;
+use auth_token::ANONYMOUS_APP_ID;
 
-pub(crate) const ANONYMOUS_APP_ID: &str = "anon";
+pub(crate) type NamespacePath = Vec<String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VerifiedToken {

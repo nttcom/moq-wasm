@@ -25,6 +25,9 @@ pub use vts_client::{AuthorizeError, VtsClient, VtsVerifyError};
 /// registered one.
 pub const TEMPORARY_APP_ID_PREFIX: &str = "temp-";
 
+/// The `appId` shared by anonymous clients and their telemetry.
+pub const ANONYMOUS_APP_ID: &str = "anon";
+
 /// The current time in Unix seconds, the unit of `iat` and `exp`; 0 when the
 /// system clock is before the Unix epoch.
 pub fn unix_now() -> u64 {
