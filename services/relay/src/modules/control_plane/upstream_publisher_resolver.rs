@@ -1,6 +1,11 @@
 use std::sync::Arc;
 
-use crate::modules::domain::track_key::{TrackName, TrackNamespace};
+use crate::modules::domain::{
+    publisher_match::PublisherMatch,
+    session_id::SessionId,
+    session_peer::SessionPeer,
+    track_key::{TrackKey, TrackName, TrackNamespace},
+};
 use crate::modules::{
     cascading::{
         inter_relay_connection_manager::InterRelayConnectionManager,
@@ -8,7 +13,6 @@ use crate::modules::{
     },
     control_plane::sequences::connect_relay,
     directory::InMemoryLocalPubSubDirectory,
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
     namespace_registry::NamespaceRegistry,
 };
 
@@ -18,6 +22,22 @@ use crate::modules::{
 pub(crate) enum UpstreamPublisher {
     Session(SessionId),
     Relay(RelayInfo),
+}
+
+/// A publisher of a track with the namespace or track match that found it.
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedPublisher {
+    pub(crate) publisher: UpstreamPublisher,
+    pub(crate) match_kind: PublisherMatch,
+}
+
+impl ResolvedPublisher {
+    pub(crate) fn new(publisher: UpstreamPublisher, match_kind: PublisherMatch) -> Self {
+        Self {
+            publisher,
+            match_kind,
+        }
+    }
 }
 
 pub(crate) struct UpstreamPublisherResolver {
@@ -54,50 +74,66 @@ impl UpstreamPublisherResolver {
         track_namespace: &TrackNamespace,
         track_name: &TrackName,
         requester: SessionPeer,
-    ) -> Vec<UpstreamPublisher> {
-        let mut local = namespaces.state().client_publishers_of(track_namespace);
-        local.extend(
-            table.client_track_publishers(&TrackKey::new(
-                track_namespace.clone(),
-                track_name.clone(),
-            )),
-        );
-        let mut publishers: Vec<UpstreamPublisher> = local
-            .into_iter()
-            .rev()
-            .map(UpstreamPublisher::Session)
-            .collect();
+    ) -> Vec<ResolvedPublisher> {
+        let track_key = TrackKey::new(track_namespace.clone(), track_name.clone());
+        let mut publishers: Vec<ResolvedPublisher> = {
+            let state = namespaces.state();
+            let mut local = state.client_publishers_of(track_namespace);
+            let exact_track = table.client_track_publishers(&track_key);
+            local.extend(exact_track.iter().copied());
+            local
+                .into_iter()
+                .rev()
+                .map(|session_id| {
+                    let match_kind = if state.session_publishes(track_namespace, session_id)
+                        || exact_track.contains(&session_id)
+                    {
+                        PublisherMatch::Exact
+                    } else {
+                        PublisherMatch::Prefix
+                    };
+                    ResolvedPublisher::new(UpstreamPublisher::Session(session_id), match_kind)
+                })
+                .collect()
+        };
         if requester == SessionPeer::Relay {
             return publishers;
         }
-        publishers.extend(
-            self.find_publisher_relays(&TrackKey::new(track_namespace.clone(), track_name.clone()))
-                .await
-                .into_iter()
-                .map(UpstreamPublisher::Relay),
-        );
+        publishers.extend(self.find_publisher_relays(&track_key).await);
         publishers
     }
 
     /// The relays publishing the track, its namespace, or a prefix of its
     /// namespace (draft-18 §9.5). A relay holding several of those routes is
     /// one publisher: one session leads to it.
-    async fn find_publisher_relays(&self, track_key: &TrackKey) -> Vec<RelayInfo> {
-        let mut relays: Vec<RelayInfo> = Vec::new();
-        let mut add = |found: Vec<RelayInfo>| {
+    async fn find_publisher_relays(&self, track_key: &TrackKey) -> Vec<ResolvedPublisher> {
+        let mut relays: Vec<(RelayInfo, PublisherMatch)> = Vec::new();
+        let mut add = |found: Vec<RelayInfo>, match_kind: PublisherMatch| {
             for relay in found {
-                if !relays.iter().any(|known| known.relay_id == relay.relay_id) {
-                    relays.push(relay);
+                if let Some((_, known_match)) = relays
+                    .iter_mut()
+                    .find(|(known, _)| known.relay_id == relay.relay_id)
+                {
+                    if match_kind == PublisherMatch::Exact {
+                        *known_match = PublisherMatch::Exact;
+                    }
+                } else {
+                    relays.push((relay, match_kind));
                 }
             }
         };
         for track_namespace in track_key.track_namespace.prefixes() {
+            let match_kind = if track_namespace == track_key.track_namespace {
+                PublisherMatch::Exact
+            } else {
+                PublisherMatch::Prefix
+            };
             match self
                 .route_registry
                 .find_active_namespace_publishers(&track_namespace)
                 .await
             {
-                Ok(found) => add(found),
+                Ok(found) => add(found, match_kind),
                 Err(err) => {
                     tracing::warn!(error = ?err, %track_namespace, "failed to find publisher relays")
                 }
@@ -108,7 +144,7 @@ impl UpstreamPublisherResolver {
             .find_active_track_publishers(track_key)
             .await
         {
-            Ok(found) => add(found),
+            Ok(found) => add(found, PublisherMatch::Exact),
             Err(err) => tracing::warn!(
                 error = ?err,
                 track_namespace = %track_key.track_namespace,
@@ -117,6 +153,11 @@ impl UpstreamPublisherResolver {
             ),
         }
         relays
+            .into_iter()
+            .map(|(relay, match_kind)| {
+                ResolvedPublisher::new(UpstreamPublisher::Relay(relay), match_kind)
+            })
+            .collect()
     }
 
     pub(crate) async fn session_of(&self, publisher: &UpstreamPublisher) -> Option<SessionId> {
@@ -168,11 +209,11 @@ mod tests {
         namespaces
     }
 
-    fn session_ids(publishers: &[UpstreamPublisher]) -> Vec<SessionId> {
+    fn session_ids(publishers: &[ResolvedPublisher]) -> Vec<SessionId> {
         publishers
             .iter()
-            .filter_map(|publisher| match publisher {
-                UpstreamPublisher::Session(publisher_session_id) => Some(*publisher_session_id),
+            .filter_map(|resolved| match resolved.publisher {
+                UpstreamPublisher::Session(publisher_session_id) => Some(publisher_session_id),
                 UpstreamPublisher::Relay(_) => None,
             })
             .collect()
@@ -244,10 +285,10 @@ mod tests {
         assert!(resolved.is_empty());
     }
 
-    fn relay_ids(publishers: &[UpstreamPublisher]) -> Vec<String> {
+    fn relay_ids(publishers: &[ResolvedPublisher]) -> Vec<String> {
         publishers
             .iter()
-            .filter_map(|publisher| match publisher {
+            .filter_map(|resolved| match &resolved.publisher {
                 UpstreamPublisher::Relay(relay) => Some(relay.relay_id.clone()),
                 UpstreamPublisher::Session(_) => None,
             })
@@ -367,5 +408,39 @@ mod tests {
 
         // Assert
         assert_eq!(session_ids(&resolved), vec![2, 1]);
+    }
+
+    #[tokio::test]
+    async fn marks_a_parent_namespace_publisher_as_a_prefix_match() {
+        // Arrange: client 3 publishes the parent namespace and client 5 the track's exact namespace
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
+        {
+            let mut state = namespaces.state();
+            state.publish(3, SessionPeer::Client, 0, &ns("room"));
+            state.publish(5, SessionPeer::Client, 0, &ns("room/member"));
+        }
+        let resolver = make_resolver(PublisherLookup::NotFound);
+
+        // Act
+        let resolved = resolver
+            .resolve(
+                &table,
+                &namespaces,
+                &ns("room/member"),
+                &TrackName::from("video"),
+                SessionPeer::Client,
+            )
+            .await;
+
+        // Assert: draft-18 §9.5, draft-14 §8.4; both receive the SUBSCRIBE, only the exact match holds the track
+        assert_eq!(session_ids(&resolved), vec![5, 3]);
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|resolved| resolved.match_kind)
+                .collect::<Vec<_>>(),
+            vec![PublisherMatch::Exact, PublisherMatch::Prefix]
+        );
     }
 }
