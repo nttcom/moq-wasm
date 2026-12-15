@@ -1,5 +1,4 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
-use crate::modules::moqt::domains::join_namespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::{
     Arc,
@@ -120,9 +119,9 @@ impl SubscribeHandler {
             session_context,
             guard,
             request_id: request_id.get(),
-            track_namespace: join_namespace(&subscribe_message.track_namespace),
-            track_namespace_tuple: subscribe_message.track_namespace,
-            track_name: subscribe_message.track_name,
+            track_namespace: subscribe_message.track_namespace.to_string(),
+            track_namespace_tuple: subscribe_message.track_namespace.to_strings(),
+            track_name: subscribe_message.track_name.to_string_lossy(),
             subscriber_priority: subscribe_message.subscriber_priority,
             group_order: subscribe_message.group_order,
             forward: subscribe_message.forward,

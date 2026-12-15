@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 pub(crate) mod fetch;
 pub(crate) mod namespace;
 pub(crate) mod subscribe;
@@ -77,13 +78,13 @@ impl Subscriber {
         authorization_tokens: Vec<AuthorizationToken>,
     ) -> Result<TrackStatusOk, RequestFailure> {
         let connection = self.session.connection();
-        let vec_namespace = namespace_tuple(&track_namespace);
+        let vec_namespace = TrackNamespace::from(namespace_tuple(&track_namespace));
         let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
         let track_status = Subscribe {
             request_id,
             track_namespace: vec_namespace,
-            track_name,
+            track_name: track_name.into(),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: false,

@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
 pub(crate) mod error_codes;
@@ -56,8 +57,8 @@ enum LateResponseAction {
     Discard,
     Unsubscribe,
     Unsubscribed,
-    UnsubscribeNamespace { namespace: Vec<String> },
-    PublishNamespaceDone { namespace: Vec<String> },
+    UnsubscribeNamespace { namespace: TrackNamespace },
+    PublishNamespaceDone { namespace: TrackNamespace },
     PublishDone,
     FetchCancel,
 }
@@ -888,6 +889,7 @@ fn close_on_mismatched_late_response(
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use std::{
         pin::Pin,
         sync::{Arc, atomic::Ordering},
@@ -1120,7 +1122,7 @@ mod tests {
             &context.connection(),
             REQUEST_ID,
             LateResponseAction::UnsubscribeNamespace {
-                namespace: vec!["room".to_string(), "a".to_string()],
+                namespace: TrackNamespace::from(["room", "a"]),
             },
             ResponseMessage::SubscribeNameSpaceOk(REQUEST_ID),
         )
@@ -1145,7 +1147,7 @@ mod tests {
             &context.connection(),
             REQUEST_ID,
             LateResponseAction::PublishNamespaceDone {
-                namespace: vec!["room".to_string(), "a".to_string()],
+                namespace: TrackNamespace::from(["room", "a"]),
             },
             ResponseMessage::PublishNamespaceOk(REQUEST_ID),
         )
@@ -1284,8 +1286,8 @@ mod tests {
     fn track_status(request_id: u64) -> Subscribe {
         Subscribe {
             request_id,
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: false,
@@ -1550,7 +1552,7 @@ mod tests {
         let reservation = channel.reserve_request_id().await.unwrap();
         let request = OutgoingRequest::SubscribeNamespace(SubscribeNamespace {
             request_id: reservation.request_id(),
-            track_namespace_prefix: vec![],
+            track_namespace_prefix: TrackNamespace::default(),
             authorization_token: vec![],
             trace_context: None,
         });
@@ -1597,8 +1599,8 @@ mod tests {
         let channel = ControlChannel::of(&connection);
         let reservation = channel.reserve_request_id().await.unwrap();
         let request = OutgoingRequest::Subscribe(Subscribe {
-            track_namespace: vec!["n".repeat(4000)],
-            track_name: "t".repeat(97),
+            track_namespace: TrackNamespace::from(["n".repeat(4000)]),
+            track_name: TrackName::from("t".repeat(97)),
             ..track_status(reservation.request_id())
         });
 

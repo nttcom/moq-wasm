@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 pub(crate) mod answer_at_withdrawal;
 pub(crate) mod control_message_strategies;
 pub(crate) mod model_traces;
@@ -717,8 +718,8 @@ pub(crate) async fn raw_draft18_subscribe(
     let sender = StreamSender::new(send_stream);
     let subscribe = draft18::messages::encode_subscribe(&Subscribe {
         request_id,
-        track_namespace: vec![track_namespace.to_string()],
-        track_name: track_name.to_string(),
+        track_namespace: TrackNamespace::from([track_namespace]),
+        track_name: TrackName::from(track_name),
         subscriber_priority: 128,
         group_order: GroupOrder::Ascending,
         forward: true,

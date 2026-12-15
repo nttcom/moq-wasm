@@ -46,6 +46,7 @@ use crate::modules::moqt::control_plane::{
     error_codes::{PublishDoneCode, RequestErrorCode},
     redirect::Redirect,
 };
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 pub(crate) const SETUP: u64 = 0x2F00;
 pub(crate) const GOAWAY: u64 = 0x10;
@@ -221,7 +222,7 @@ pub(crate) struct RequestUpdateMessage {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SubscribeTracksMessage {
     pub(crate) request_id: u64,
-    pub(crate) track_namespace_prefix: Vec<String>,
+    pub(crate) track_namespace_prefix: TrackNamespace,
     pub(crate) authorization_tokens: Vec<AuthorizationToken>,
     pub(crate) forward: bool,
     pub(crate) trace_context: Option<TraceContext>,
@@ -229,8 +230,8 @@ pub(crate) struct SubscribeTracksMessage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PublishBlockedMessage {
-    pub(crate) track_namespace_suffix: Vec<String>,
-    pub(crate) track_name: String,
+    pub(crate) track_namespace_suffix: TrackNamespace,
+    pub(crate) track_name: TrackName,
 }
 
 #[derive(Debug, PartialEq)]
@@ -246,8 +247,8 @@ pub(crate) enum Message {
     FetchOk(FetchOkMessage),
     TrackStatus(Subscribe),
     PublishNamespace(PublishNamespace),
-    Namespace(Vec<String>),
-    NamespaceDone(Vec<String>),
+    Namespace(TrackNamespace),
+    NamespaceDone(TrackNamespace),
     SubscribeNamespace(SubscribeNamespace),
     SubscribeTracks(SubscribeTracksMessage),
     PublishBlocked(PublishBlockedMessage),
@@ -563,8 +564,8 @@ fn subscribe_parameters(subscribe: &Subscribe) -> Vec<Parameter> {
 fn encode_full_track_name_request(
     message_type: u64,
     request_id: u64,
-    namespace: &[String],
-    name: &str,
+    namespace: &TrackNamespace,
+    name: &TrackName,
     parameters: &[Parameter],
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
@@ -726,8 +727,8 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
         STANDALONE => {
             let (track_namespace, track_name) = get_full_track_name(buf)?;
             FetchParams::Standalone {
-                track_namespace,
-                track_name,
+                track_namespace: track_namespace.to_strings(),
+                track_name: track_name.to_string_lossy(),
                 start_location: get_location(buf)?,
                 end_location: get_location(buf)?,
             }
@@ -783,7 +784,11 @@ pub(crate) fn encode_fetch(fetch: &Fetch) -> anyhow::Result<BytesMut> {
             end_location,
         } => {
             put_vi64(&mut payload, STANDALONE);
-            put_full_track_name(&mut payload, track_namespace, track_name)?;
+            put_full_track_name(
+                &mut payload,
+                &TrackNamespace::from(track_namespace.as_slice()),
+                &TrackName::from(track_name.as_str()),
+            )?;
             put_location(&mut payload, start_location);
             put_location(&mut payload, end_location);
         }
@@ -818,7 +823,7 @@ pub(crate) fn encode_fetch(fetch: &Fetch) -> anyhow::Result<BytesMut> {
 fn encode_namespace_request(
     message_type: u64,
     request_id: u64,
-    namespace: &[String],
+    namespace: &TrackNamespace,
     tokens: &[AuthorizationToken],
     trace_context: &Option<TraceContext>,
 ) -> anyhow::Result<BytesMut> {
@@ -867,15 +872,18 @@ pub(crate) fn encode_subscribe_tracks(
 }
 
 pub(crate) fn encode_publish_blocked(
-    suffix: &[String],
-    track_name: &str,
+    suffix: &TrackNamespace,
+    track_name: &TrackName,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_full_track_name(&mut payload, suffix, track_name)?;
     frame(PUBLISH_BLOCKED, &payload)
 }
 
-pub(crate) fn encode_namespace(message_type: u64, suffix: &[String]) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_namespace(
+    message_type: u64,
+    suffix: &TrackNamespace,
+) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_track_namespace(&mut payload, suffix)?;
     frame(message_type, &payload)
@@ -1094,8 +1102,8 @@ fn get_redirect(buf: &mut Bytes) -> Result<Redirect, DecodeError> {
     let (track_namespace, track_name) = get_full_track_name(buf)?;
     Ok(Redirect {
         connect_uri,
-        track_namespace,
-        track_name,
+        track_namespace: track_namespace.to_strings(),
+        track_name: track_name.to_string_lossy(),
     })
 }
 
@@ -1105,7 +1113,11 @@ fn put_redirect(buf: &mut BytesMut, redirect: &Redirect) -> anyhow::Result<()> {
         "Connect URI longer than 8192 bytes"
     );
     put_string(buf, &redirect.connect_uri);
-    put_full_track_name(buf, &redirect.track_namespace, &redirect.track_name)
+    put_full_track_name(
+        buf,
+        &TrackNamespace::from(redirect.track_namespace.as_slice()),
+        &TrackName::from(redirect.track_name.as_str()),
+    )
 }
 
 pub(crate) fn encode_publish_done(
@@ -1208,8 +1220,8 @@ mod tests {
     fn subscribe() -> Subscribe {
         Subscribe {
             request_id: 4,
-            track_namespace: vec!["live".to_string(), "room".to_string()],
-            track_name: "video".to_string(),
+            track_namespace: TrackNamespace::from(["live", "room"]),
+            track_name: TrackName::from("video"),
             subscriber_priority: 7,
             group_order: GroupOrder::Descending,
             forward: false,
@@ -1280,8 +1292,8 @@ mod tests {
         // Arrange
         let publish = Publish {
             request_id: 2,
-            track_namespace_tuple: vec!["live".to_string()],
-            track_name: "audio".to_string(),
+            track_namespace_tuple: TrackNamespace::from(["live"]),
+            track_name: TrackName::from("audio"),
             track_alias: 11,
             content_exists: ContentExists::True {
                 location: location(5, 6),
@@ -1321,13 +1333,13 @@ mod tests {
         };
         let publish_namespace = PublishNamespace {
             request_id: 8,
-            track_namespace: vec!["live".to_string()],
+            track_namespace: TrackNamespace::from(["live"]),
             authorization_token: vec![AuthorizationToken::use_value_utf8("jwt")],
             trace_context: traceparent(),
         };
         let subscribe_namespace = SubscribeNamespace {
             request_id: 10,
-            track_namespace_prefix: vec![],
+            track_namespace_prefix: TrackNamespace::default(),
             authorization_token: vec![],
             trace_context: traceparent(),
         };
@@ -1372,14 +1384,17 @@ mod tests {
     #[test]
     fn publish_blocked_round_trips_with_its_full_track_name() {
         // Act
-        let decoded = decode(encode_publish_blocked(&["room".to_string()], "video").unwrap());
+        let decoded = decode(
+            encode_publish_blocked(&TrackNamespace::from(["room"]), &TrackName::from("video"))
+                .unwrap(),
+        );
 
         // Assert: §10.20
         assert_eq!(
             decoded,
             Message::PublishBlocked(PublishBlockedMessage {
-                track_namespace_suffix: vec!["room".to_string()],
-                track_name: "video".to_string(),
+                track_namespace_suffix: TrackNamespace::from(["room"]),
+                track_name: TrackName::from("video"),
             })
         );
     }
@@ -1390,7 +1405,7 @@ mod tests {
             // Arrange
             let subscribe_tracks = SubscribeTracksMessage {
                 request_id: 12,
-                track_namespace_prefix: vec!["live".to_string()],
+                track_namespace_prefix: TrackNamespace::from(["live"]),
                 authorization_tokens: vec![AuthorizationToken::use_value_utf8("jwt")],
                 forward,
                 trace_context: traceparent(),
@@ -1986,7 +2001,12 @@ mod tests {
         subscribe_ok.put_slice(properties);
         let mut publish = BytesMut::new();
         put_vi64(&mut publish, 1);
-        put_full_track_name(&mut publish, &["ns".to_string()], "track").unwrap();
+        put_full_track_name(
+            &mut publish,
+            &TrackNamespace::from(["ns"]),
+            &TrackName::from("track"),
+        )
+        .unwrap();
         put_vi64(&mut publish, 2);
         put_parameters(&mut publish, &[Parameter::Forward(true)]).unwrap();
         publish.put_slice(properties);

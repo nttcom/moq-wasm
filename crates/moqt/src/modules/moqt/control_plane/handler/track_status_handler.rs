@@ -1,4 +1,3 @@
-use crate::modules::moqt::domains::join_namespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -53,9 +52,9 @@ impl TrackStatusHandler {
                 .connection()
                 .register_request(track_status.request_id)
                 .get(),
-            track_namespace: join_namespace(&track_status.track_namespace),
-            track_namespace_tuple: track_status.track_namespace,
-            track_name: track_status.track_name,
+            track_namespace: track_status.track_namespace.to_string(),
+            track_namespace_tuple: track_status.track_namespace.to_strings(),
+            track_name: track_status.track_name.to_string_lossy(),
             subscriber_priority: track_status.subscriber_priority,
             group_order: track_status.group_order,
             forward: track_status.forward,

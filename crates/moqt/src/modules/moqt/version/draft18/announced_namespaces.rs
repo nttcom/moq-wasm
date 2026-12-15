@@ -1,20 +1,21 @@
 use std::collections::HashMap;
 
 use crate::modules::moqt::control_plane::enums::RequestId;
+use crate::modules::moqt::names::TrackNamespace;
 
 #[derive(Debug, Default)]
 pub(super) struct AnnouncedNamespaces(std::sync::Mutex<Announced>);
 
 #[derive(Debug, Default)]
 struct Announced {
-    namespaces: HashMap<Vec<String>, RequestId>,
+    namespaces: HashMap<TrackNamespace, RequestId>,
     ended: bool,
 }
 
 impl AnnouncedNamespaces {
     pub(super) fn announce(
         &self,
-        namespace: Vec<String>,
+        namespace: TrackNamespace,
         announce: impl FnOnce() -> RequestId,
     ) -> bool {
         let mut announced = self.lock();
@@ -30,7 +31,7 @@ impl AnnouncedNamespaces {
 
     pub(super) fn withdraw(
         &self,
-        namespace: &[String],
+        namespace: &TrackNamespace,
         withdraw: impl FnOnce(RequestId),
     ) -> Option<bool> {
         let mut announced = self.lock();
@@ -48,7 +49,7 @@ impl AnnouncedNamespaces {
         announced.namespaces.values().copied().collect()
     }
 
-    pub(super) fn withdraw_all(&self, mut withdraw: impl FnMut(Vec<String>, RequestId)) {
+    pub(super) fn withdraw_all(&self, mut withdraw: impl FnMut(TrackNamespace, RequestId)) {
         let mut announced = self.lock();
         announced.ended = true;
         for (namespace, request_id) in announced.namespaces.drain() {
@@ -63,6 +64,7 @@ impl AnnouncedNamespaces {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::names::TrackNamespace;
     use std::collections::HashMap;
 
     use proptest::{collection::vec, prelude::*};
@@ -92,7 +94,7 @@ mod tests {
         fn after_the_end_only_the_reported_namespaces_are_withdrawn(ops in namespace_ops()) {
             // Arrange
             let announced = AnnouncedNamespaces::default();
-            let mut model: HashMap<Vec<String>, u64> = HashMap::new();
+            let mut model: HashMap<TrackNamespace, u64> = HashMap::new();
             let (mut ended, mut next_request_id) = (false, 0);
             let mut reported: Option<Vec<u64>> = None;
 
@@ -102,7 +104,7 @@ mod tests {
                 // Act
                 match op {
                     NamespaceOp::Namespace(n) => {
-                        let namespace = vec![n.to_string()];
+                        let namespace = TrackNamespace::from([n.to_string()]);
                         let accepted = announced.announce(namespace.clone(), || {
                             next_request_id += 1;
                             raised.push(next_request_id);
@@ -115,7 +117,7 @@ mod tests {
                         }
                     }
                     NamespaceOp::NamespaceDone(n) => {
-                        let namespace = vec![n.to_string()];
+                        let namespace = TrackNamespace::from([n.to_string()]);
                         let withdrawn = announced.withdraw(&namespace, |request_id| raised.push(request_id));
                         // Assert
                         let expected = (!ended).then(|| model.remove(&namespace));

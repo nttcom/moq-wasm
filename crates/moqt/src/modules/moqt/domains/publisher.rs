@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -140,7 +141,7 @@ impl Publisher {
     /// still sending records the namespace after this withdrawal.
     pub async fn publish_namespace_done(&self, namespace: String) -> anyhow::Result<()> {
         self.session.withdraw_published_namespace(&namespace).await;
-        let vec_namespace = namespace_tuple(&namespace);
+        let vec_namespace = TrackNamespace::from(namespace_tuple(&namespace));
         for connection in self.session.live_connections() {
             connection
                 .control
@@ -164,7 +165,7 @@ impl Publisher {
             .connection()
             .control
             .notify(Notification::PublishNamespaceCancel {
-                namespace: namespace_tuple(&namespace),
+                namespace: TrackNamespace::from(namespace_tuple(&namespace)),
                 code,
                 reason: error_reason,
             })
@@ -343,7 +344,7 @@ pub(crate) async fn send_publish_namespace(
     namespace: String,
     request: fn(PublishNamespace) -> OutgoingRequest,
 ) -> Result<PendingPublishNamespace, RequestFailure> {
-    let vec_namespace = namespace_tuple(&namespace);
+    let vec_namespace = TrackNamespace::from(namespace_tuple(&namespace));
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending = connection
@@ -381,8 +382,8 @@ pub(crate) async fn send_publish(
     let request_id = reservation.request_id();
     let publish = Publish {
         request_id,
-        track_namespace_tuple: namespace_tuple(track_namespace),
-        track_name: track_name.to_string(),
+        track_namespace_tuple: TrackNamespace::from(namespace_tuple(track_namespace)),
+        track_name: track_name.into(),
         track_alias,
         content_exists: option.content_exists,
         forward: option.forward,

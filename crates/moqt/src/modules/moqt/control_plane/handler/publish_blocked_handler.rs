@@ -1,4 +1,4 @@
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 /// The publisher could not open the stream of the PUBLISH for a track the
 /// namespace subscription for `track_namespace_prefix` covers, and will send
@@ -13,11 +13,15 @@ pub struct PublishBlockedHandler {
 }
 
 impl PublishBlockedHandler {
-    pub(crate) fn new(prefix: &[String], suffix: &[String], track_name: String) -> Self {
+    pub(crate) fn new(
+        prefix: &TrackNamespace,
+        suffix: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> Self {
         Self {
-            track_namespace_prefix: join_namespace(prefix),
-            track_namespace: join_namespace(&[prefix, suffix].concat()),
-            track_name,
+            track_namespace_prefix: prefix.to_string(),
+            track_namespace: prefix.concat(suffix).to_string(),
+            track_name: track_name.to_string_lossy(),
         }
     }
 }

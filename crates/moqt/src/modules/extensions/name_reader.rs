@@ -5,6 +5,8 @@ use std::ops::RangeInclusive;
 use bytes::{Buf, Bytes};
 use thiserror::Error;
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
+
 pub(crate) const MAX_REASON_PHRASE_LENGTH: u64 = 1024;
 /// Lengths are compared as `u64` before the cast, since `as usize` keeps
 /// only the low 32 bits on wasm32.
@@ -36,9 +38,10 @@ fn take(buf: &mut impl Buf, len: usize) -> Result<Bytes, NameError> {
     Ok(buf.copy_to_bytes(len))
 }
 
-fn utf8(bytes: Bytes) -> Result<String, NameError> {
-    String::from_utf8(bytes.to_vec())
-        .map_err(|_| NameError::ProtocolViolation("track name field is not UTF-8"))
+fn utf8(bytes: Bytes) -> Result<Bytes, NameError> {
+    std::str::from_utf8(&bytes)
+        .map_err(|_| NameError::ProtocolViolation("track name field is not UTF-8"))?;
+    Ok(bytes)
 }
 
 pub(crate) fn get_reason_phrase<B: Buf>(buf: &mut B, get: GetInt<B>) -> Result<String, NameError> {
@@ -63,7 +66,7 @@ pub(crate) fn get_track_namespace<B: Buf>(
     buf: &mut B,
     get: GetInt<B>,
     fields: RangeInclusive<u64>,
-) -> Result<Vec<String>, NameError> {
+) -> Result<TrackNamespace, NameError> {
     let count = get_int(buf, get)?;
     if !fields.contains(&count) {
         return Err(NameError::ProtocolViolation(FIELD_COUNT_OUT_OF_RANGE));
@@ -78,26 +81,26 @@ pub(crate) fn get_track_namespace<B: Buf>(
         }
         namespace.push(utf8(take(buf, len as usize)?)?);
     }
-    Ok(namespace)
+    Ok(TrackNamespace::from_bytes(namespace))
 }
 
 pub(crate) fn get_track_name<B: Buf>(
     buf: &mut B,
     get: GetInt<B>,
-    namespace: &[String],
-) -> Result<String, NameError> {
+    namespace: &TrackNamespace,
+) -> Result<TrackName, NameError> {
     let len = get_int(buf, get)?;
     if byte_length(namespace).saturating_add(len) > MAX_FULL_TRACK_NAME_LENGTH {
         return Err(NameError::ProtocolViolation(FULL_TRACK_NAME_TOO_LONG));
     }
-    utf8(take(buf, len as usize)?)
+    Ok(TrackName::from(utf8(take(buf, len as usize)?)?))
 }
 
 pub(crate) fn check_track_namespace(
-    namespace: &[String],
+    namespace: &TrackNamespace,
     fields: RangeInclusive<u64>,
 ) -> Result<(), NameError> {
-    if !fields.contains(&(namespace.len() as u64)) {
+    if !fields.contains(&(namespace.fields().len() as u64)) {
         return Err(NameError::ProtocolViolation(FIELD_COUNT_OUT_OF_RANGE));
     }
     if byte_length(namespace) > MAX_FULL_TRACK_NAME_LENGTH {
@@ -106,15 +109,24 @@ pub(crate) fn check_track_namespace(
     Ok(())
 }
 
-pub(crate) fn check_track_name(namespace: &[String], name: &str) -> Result<(), NameError> {
-    if byte_length(namespace).saturating_add(name.len() as u64) > MAX_FULL_TRACK_NAME_LENGTH {
+pub(crate) fn check_track_name(
+    namespace: &TrackNamespace,
+    name: &TrackName,
+) -> Result<(), NameError> {
+    if byte_length(namespace).saturating_add(name.as_bytes().len() as u64)
+        > MAX_FULL_TRACK_NAME_LENGTH
+    {
         return Err(NameError::ProtocolViolation(FULL_TRACK_NAME_TOO_LONG));
     }
     Ok(())
 }
 
-fn byte_length(namespace: &[String]) -> u64 {
-    namespace.iter().map(|field| field.len() as u64).sum()
+fn byte_length(namespace: &TrackNamespace) -> u64 {
+    namespace
+        .fields()
+        .iter()
+        .map(|field| field.len() as u64)
+        .sum()
 }
 
 #[cfg(test)]
@@ -125,23 +137,22 @@ mod tests {
         NameError, check_track_name, check_track_namespace, get_track_name, get_track_namespace,
     };
     use crate::modules::extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt};
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
     fn get_varint(buf: &mut impl Buf) -> Option<u64> {
         buf.try_get_varint().ok()
     }
 
-    fn namespace_of(count: usize, total: usize) -> Vec<String> {
-        (0..count)
-            .map(|index| {
-                let share = total / count;
-                let len = if index == 0 {
-                    total - share * (count - 1)
-                } else {
-                    share
-                };
-                "n".repeat(len)
-            })
-            .collect()
+    fn namespace_of(count: usize, total: usize) -> TrackNamespace {
+        TrackNamespace::from_fields((0..count).map(|index| {
+            let share = total / count;
+            let len = if index == 0 {
+                total - share * (count - 1)
+            } else {
+                share
+            };
+            "n".repeat(len)
+        }))
     }
 
     #[test]
@@ -167,8 +178,11 @@ mod tests {
         let namespace = namespace_of(2, 4000);
 
         // Act / Assert
-        assert_eq!(check_track_name(&namespace, &"t".repeat(96)), Ok(()));
-        assert!(check_track_name(&namespace, &"t".repeat(97)).is_err());
+        assert_eq!(
+            check_track_name(&namespace, &TrackName::from("t".repeat(96))),
+            Ok(())
+        );
+        assert!(check_track_name(&namespace, &TrackName::from("t".repeat(97))).is_err());
     }
 
     const LENGTH_OVER_U32: u64 = (1 << 32) + 1;
@@ -199,7 +213,11 @@ mod tests {
         buf.put_u8(b't');
 
         // Act
-        let result = get_track_name(&mut buf.freeze(), get_varint, &["n".to_string()]);
+        let result = get_track_name(
+            &mut buf.freeze(),
+            get_varint,
+            &TrackNamespace::from_fields(["n"]),
+        );
 
         // Assert
         assert!(
@@ -220,13 +238,14 @@ mod tests {
         };
         use super::{get_varint, namespace_of};
         use crate::modules::extensions::buf_put_ext::BufPutExt;
+        use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use crate::modules::test_support::control_message_strategies::reason_phrase;
 
         fn byte_count() -> impl Strategy<Value = usize> {
             prop_oneof![4090..=4100usize, 0..=4200usize]
         }
 
-        fn namespace() -> impl Strategy<Value = Vec<String>> {
+        fn namespace() -> impl Strategy<Value = TrackNamespace> {
             (0..=34usize, byte_count()).prop_map(|(count, total)| namespace_of(count, total))
         }
 
@@ -234,11 +253,11 @@ mod tests {
             prop_oneof![Just(1..=32), Just(0..=32)]
         }
 
-        fn written_namespace(namespace: &[String]) -> BytesMut {
+        fn written_namespace(namespace: &TrackNamespace) -> BytesMut {
             let mut buf = BytesMut::new();
-            buf.put_varint(namespace.len() as u64).unwrap();
-            for field in namespace {
-                buf.put_string(field).unwrap();
+            buf.put_varint(namespace.fields().len() as u64).unwrap();
+            for field in namespace.fields() {
+                buf.put_length_prefixed(field).unwrap();
             }
             buf
         }
@@ -266,9 +285,9 @@ mod tests {
                 name_length in byte_count(),
             ) {
                 // Arrange
-                let name = "t".repeat(name_length);
+                let name = TrackName::from("t".repeat(name_length));
                 let mut buf = BytesMut::new();
-                buf.put_string(&name).unwrap();
+                buf.put_length_prefixed(name.as_bytes()).unwrap();
 
                 // Act
                 let checked = check_track_name(&namespace, &name);

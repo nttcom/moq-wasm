@@ -1,5 +1,4 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
-use crate::modules::moqt::domains::join_namespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -76,9 +75,9 @@ impl PublishHandler {
             guard,
             request_id,
             wire_track_alias: publish_message.track_alias,
-            track_namespace: join_namespace(&publish_message.track_namespace_tuple),
-            track_namespace_tuple: publish_message.track_namespace_tuple,
-            track_name: publish_message.track_name,
+            track_namespace: publish_message.track_namespace_tuple.to_string(),
+            track_namespace_tuple: publish_message.track_namespace_tuple.to_strings(),
+            track_name: publish_message.track_name.to_string_lossy(),
             track_alias,
             group_order: publish_message
                 .track_properties

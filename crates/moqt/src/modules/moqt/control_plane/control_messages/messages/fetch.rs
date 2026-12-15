@@ -3,6 +3,7 @@ use crate::modules::moqt::control_plane::control_messages::util;
 use anyhow::Context;
 use bytes::{Buf, BufMut, BytesMut};
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt, wire_enum::wire_enum},
     moqt::control_plane::control_messages::{
@@ -54,8 +55,8 @@ impl FetchParams {
                 let start_location = Location::decode(buf)?;
                 let end_location = Location::decode(buf)?;
                 Ok(FetchParams::Standalone {
-                    track_namespace,
-                    track_name,
+                    track_namespace: track_namespace.to_strings(),
+                    track_name: track_name.to_string_lossy(),
                     start_location,
                     end_location,
                 })
@@ -89,7 +90,11 @@ impl FetchParams {
                 end_location,
             } => {
                 payload.put_varint(FetchTypeValue::Standalone as u64)?;
-                util::put_full_track_name(&mut payload, track_namespace, track_name)?;
+                util::put_full_track_name(
+                    &mut payload,
+                    &TrackNamespace::from(track_namespace.as_slice()),
+                    &TrackName::from(track_name.as_str()),
+                )?;
                 payload.unsplit(start_location.encode()?);
                 payload.unsplit(end_location.encode()?);
             }

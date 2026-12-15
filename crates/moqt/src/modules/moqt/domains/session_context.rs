@@ -10,6 +10,7 @@ use std::{
 use tokio::sync::watch;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     modules::{
         executor,
@@ -322,7 +323,8 @@ impl SessionContext {
                 {
                     continue;
                 }
-                let done = PublishNamespaceDone::new(namespace_tuple(&namespace));
+                let done =
+                    PublishNamespaceDone::new(TrackNamespace::from(namespace_tuple(&namespace)));
                 if let Err(error) = connection
                     .control
                     .notify_end(Notification::PublishNamespaceDone(done))

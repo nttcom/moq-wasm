@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     SessionEvent,
-    modules::moqt::{
-        control_plane::{enums::RequestId, error_codes::RequestErrorCode},
-        domains::join_namespace,
-    },
+    modules::moqt::control_plane::{enums::RequestId, error_codes::RequestErrorCode},
 };
 
-pub(crate) type FullTrackName = (Vec<String>, String);
+pub(crate) type FullTrackName = (TrackNamespace, TrackName);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubscriptionRequest {
@@ -169,8 +167,8 @@ pub(crate) fn log_withdrawn(request_id: RequestId, track: &FullTrackName) {
     let (track_namespace, track_name) = track;
     tracing::info!(
         request_id,
-        track_namespace = %join_namespace(track_namespace),
-        track_name,
+        %track_namespace,
+        %track_name,
         "SUBSCRIBE withdrawn for a PUBLISH of its track"
     );
 }
@@ -191,10 +189,11 @@ pub(crate) async fn refuse_duplicate(event: SessionEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Admission, SubscriptionRequest, TrackSubscriptions};
+    use super::{Admission, FullTrackName, SubscriptionRequest, TrackSubscriptions};
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
-    fn track(name: &str) -> (Vec<String>, String) {
-        (vec!["ns".to_string()], name.to_string())
+    fn track(name: &str) -> FullTrackName {
+        (TrackNamespace::from(["ns"]), TrackName::from(name))
     }
 
     #[test]
@@ -619,9 +618,10 @@ mod tests {
     }
 
     mod properties {
+        use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use proptest::{collection::vec, prelude::*};
 
-        use super::super::{Admission, SubscriptionRequest, TrackSubscriptions};
+        use super::super::{Admission, FullTrackName, SubscriptionRequest, TrackSubscriptions};
 
         const TRACKS: u8 = 2;
 
@@ -744,8 +744,11 @@ mod tests {
             ]
         }
 
-        fn track(id: u8) -> (Vec<String>, String) {
-            (vec!["ns".to_string()], id.to_string())
+        fn track(id: u8) -> FullTrackName {
+            (
+                TrackNamespace::from(["ns"]),
+                TrackName::from(id.to_string()),
+            )
         }
 
         proptest! {
