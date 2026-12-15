@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use mediapack::{
-    MediaEvent, Timestamp,
+    AudioSample, MediaEvent, Timestamp, VideoSample,
     rtp::{self, Codec, MediaDescription, SessionDescription},
 };
 use socket2::{Domain, Protocol, Socket, Type};
@@ -217,14 +217,16 @@ async fn pump(
                 }
                 packets += 1;
                 for event in demuxer.push_arrived(&arrived.datagram, arrived.at)? {
-                    push(event, arrived.at)?;
+                    let at = arrival_of(&demuxer, &event, arrived.at);
+                    push(event, at)?;
                 }
                 deadline = Instant::now() + idle_timeout;
             }
             DatagramKind::Rtcp => match demuxer.push_rtcp(&arrived.datagram, arrived.at) {
                 Ok(events) => {
                     for event in events {
-                        push(event, arrived.at)?;
+                        let at = arrival_of(&demuxer, &event, arrived.at);
+                        push(event, at)?;
                     }
                 }
                 Err(err) => tracing::warn!(error = ?err, "ignoring malformed RTCP datagram"),
@@ -247,7 +249,8 @@ async fn pump(
         }
     }
     for event in demuxer.finish()? {
-        push(event, finished_at)?;
+        let at = arrival_of(&demuxer, &event, finished_at);
+        push(event, at)?;
     }
     tracing::info!(
         track_namespace = %label,
@@ -257,6 +260,17 @@ async fn pump(
         "RTP stream ended"
     );
     Ok(restarted_sender)
+}
+
+/// The writer anchors capture time to the first sample's arrival, so the time a
+/// sample was held for its sender report must not count.
+fn arrival_of(demuxer: &rtp::Demuxer, event: &MediaEvent, received_at: Timestamp) -> Timestamp {
+    match event {
+        MediaEvent::Video(VideoSample { pts, .. }) | MediaEvent::Audio(AudioSample { pts, .. }) => {
+            demuxer.arrival_of(*pts).unwrap_or(received_at)
+        }
+        _ => received_at,
+    }
 }
 
 async fn bind(port: u16, destination: Option<IpAddr>) -> Result<UdpSocket> {
@@ -355,42 +369,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pump_publishes_the_first_keyframe_with_its_datagram_s_arrival_time() {
-        // Arrange
+    async fn the_hold_for_a_sender_report_does_not_delay_the_first_arrival_time() {
+        // Arrange: no report ever comes, and the second datagram ends the hold
         let (packets, description) = muxed_fixture();
         let base = Timestamp::from_micros(BASE_TIME_US);
-        let mut arrived: Vec<Arrived> = packets
+        let mut arrived = packets
             .iter()
+            .filter(|packet| packet.kind == rtp::MediaKind::Video)
             .enumerate()
             .map(|(index, packet)| Arrived {
-                at: at(base, index as u64 * 1_000),
+                at: at(base, index.min(1) as u64 * 1_500_000),
                 datagram: packet.data.clone(),
                 kind: DatagramKind::Rtp,
-            })
-            .collect();
-        let mut reference = rtp::Demuxer::new(&description).unwrap();
-        let mut expected = None;
-        for (index, packet) in packets.iter().enumerate() {
-            let events = reference.push(&packet.data).unwrap();
-            if events
-                .iter()
-                .any(|event| matches!(event, MediaEvent::Video(sample) if sample.is_keyframe))
-            {
-                expected = Some(arrived[index].at);
-                break;
-            }
-        }
-        let expected = expected.expect("the fixture has a keyframe");
-        let video = first_packet(&packets, rtp::MediaKind::Video);
-        let report = sender_report(rtp_ssrc(&video.data), expected, rtp_timestamp(&video.data));
-        arrived.push(Arrived {
-            at: expected,
-            datagram: report,
-            kind: DatagramKind::Rtcp,
-        });
-        arrived.sort_by_key(|arrived| arrived.at);
-        let first = arrived.remove(0);
-        let (sender, mut packet_receiver) = mpsc::channel(arrived.len() + 1);
+            });
+        let first = arrived.next().unwrap();
+        let (sender, mut packet_receiver) = mpsc::channel(packets.len());
         for arrived in arrived {
             sender.send(arrived).await.unwrap();
         }
@@ -406,7 +399,9 @@ mod tests {
             IDLE_TIMEOUT,
             "test",
             |event, at| {
-                published.push((event, at));
+                if let MediaEvent::Video(sample) = event {
+                    published.push((sample.pts, at));
+                }
                 Ok(())
             },
         )
@@ -414,12 +409,73 @@ mod tests {
 
         // Assert
         assert!(result.unwrap().is_none());
-        let (first_video, stamp) = published
-            .iter()
-            .find(|(event, _)| matches!(event, MediaEvent::Video(_)))
-            .expect("the keyframe must be published");
-        assert!(matches!(first_video, MediaEvent::Video(sample) if sample.is_keyframe));
-        assert_eq!(*stamp, expected);
+        assert_eq!(published.first(), Some(&(Timestamp::ZERO, base)));
+    }
+
+    #[tokio::test]
+    async fn a_sender_report_moves_the_later_audio_by_its_capture_time() {
+        // Arrange: audio starts 2 s after video, and each is followed by its report
+        let (packets, description) = muxed_fixture();
+        let base = Timestamp::from_micros(BASE_TIME_US);
+        let mut arrived = Vec::new();
+        for (kind, offset_us) in [
+            (rtp::MediaKind::Video, 0),
+            (rtp::MediaKind::Audio, 2_000_000),
+        ] {
+            let at = at(base, offset_us);
+            let data = &first_packet(&packets, kind).data;
+            let report = sender_report(rtp_ssrc(data), at, rtp_timestamp(data));
+            arrived.extend(
+                packets
+                    .iter()
+                    .filter(|packet| packet.kind == kind)
+                    .map(|packet| Arrived {
+                        at,
+                        datagram: packet.data.clone(),
+                        kind: DatagramKind::Rtp,
+                    }),
+            );
+            arrived.push(Arrived {
+                at,
+                datagram: report,
+                kind: DatagramKind::Rtcp,
+            });
+        }
+        let first = arrived.remove(0);
+        let (sender, mut packet_receiver) = mpsc::channel(arrived.len());
+        for arrived in arrived {
+            sender.send(arrived).await.unwrap();
+        }
+        drop(sender);
+        let (mut video_pts, mut audio_pts) = (None, None);
+
+        // Act
+        let result = pump(
+            rtp::Demuxer::new(&description).unwrap(),
+            first,
+            &mut packet_receiver,
+            IDLE_TIMEOUT,
+            "test",
+            |event, _| {
+                match event {
+                    MediaEvent::Video(sample) => _ = video_pts.get_or_insert(sample.pts),
+                    MediaEvent::Audio(sample) => _ = audio_pts.get_or_insert(sample.pts),
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .await;
+
+        // Assert
+        assert!(result.unwrap().is_none());
+        assert_eq!(
+            audio_pts
+                .unwrap()
+                .micros()
+                .checked_sub(video_pts.unwrap().micros()),
+            Some(2_000_000)
+        );
     }
 
     #[tokio::test]
