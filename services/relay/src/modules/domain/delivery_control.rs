@@ -11,19 +11,13 @@ use crate::modules::domain::object_cursor::ObjectCursor;
 pub(crate) struct DeliveryControl {
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
-    /// The subscription's Start Location (§9.7), before egress raises it
-    /// past the Largest Object. `None` when no Location follows the one its
-    /// filter starts after, so it delivers nothing; see `starts_before`.
     pub(crate) start: Option<Location>,
-    /// The first group past the subscription; `None` is open-ended.
-    pub(crate) end_group: Option<u64>,
+    pub(crate) end_group_exclusive: Option<u64>,
     /// The track's Largest Object when the subscription was accepted or last
     /// updated. Delivery restarted by an update (a Start Location moved
     /// back, draft-18 §10.9.1, or Forward turned on) sends only the objects
     /// after it, as a new subscription would; FETCH serves the rest.
     pub(crate) largest_at_update: Option<Location>,
-    /// Counts the updates that moved the Start Location back, so egress
-    /// restarts delivery even when it sees only the latest state.
     pub(crate) restarts: u64,
     /// Counts the updates that turned Forward from 0 to 1. A stream opened
     /// before the latest one is not continued: Forward 0 sends no object
@@ -36,7 +30,6 @@ pub(crate) struct DeliveryControl {
 }
 
 impl DeliveryControl {
-    /// `largest` is the Largest Location the subscription was accepted with.
     /// An AbsoluteRange End Group is the last group included (§9.7).
     pub(crate) fn new(
         subscriber_priority: u8,
@@ -44,8 +37,7 @@ impl DeliveryControl {
         filter_type: &FilterType,
         largest: Option<Location>,
     ) -> Self {
-        let end_group = match filter_type {
-            // No group follows the largest Group ID, so ending there is open-ended.
+        let end_group_exclusive = match filter_type {
             FilterType::AbsoluteRange { end_group, .. } => end_group.checked_add(1),
             _ => None,
         };
@@ -53,7 +45,7 @@ impl DeliveryControl {
             subscriber_priority,
             forward,
             start: filter_type.start_location(largest),
-            end_group,
+            end_group_exclusive,
             largest_at_update: largest,
             restarts: 0,
             resumes: 0,
@@ -79,7 +71,7 @@ impl DeliveryControl {
             subscriber_priority: 128,
             forward,
             start: Some(start),
-            end_group: (end_group != 0).then_some(end_group),
+            end_group_exclusive: (end_group != 0).then_some(end_group),
             largest_at_update: None,
             restarts: 0,
             resumes: 0,
@@ -87,9 +79,6 @@ impl DeliveryControl {
         }
     }
 
-    /// What an update asks for when the track's Largest Object is `largest`:
-    /// its Subscriber Priority, its Forward State and the range of `filter`,
-    /// resolved like a SUBSCRIBE's; `None` keeps the current range.
     pub(crate) fn requested(
         &self,
         subscriber_priority: u8,
@@ -112,9 +101,8 @@ impl DeliveryControl {
         }
     }
 
-    /// Whether `requested` moves the Start Location back or the End Group out.
     pub(crate) fn widens_to(&self, requested: &Self) -> bool {
-        let end_moves_out = match (self.end_group, requested.end_group) {
+        let end_moves_out = match (self.end_group_exclusive, requested.end_group_exclusive) {
             (Some(current), Some(requested)) => requested > current,
             (Some(_), None) => true,
             (None, _) => false,
@@ -127,12 +115,9 @@ impl DeliveryControl {
     }
 
     pub(crate) fn is_past_end(&self, group_id: u64) -> bool {
-        self.end_group.is_some_and(|end| group_id >= end)
+        self.end_group_exclusive.is_some_and(|end| group_id >= end)
     }
 
-    /// Takes `requested`, which the session's draft has already allowed (see
-    /// `widens_to`); counts a Start Location moved back in `restarts` and
-    /// Forward 0→1 in `resumes`.
     pub(crate) fn apply_update(&mut self, requested: DeliveryControl) {
         let restarts = self.restarts + u64::from(starts_before(requested.start, self.start));
         let resumes = self.resumes + u64::from(!self.forward && requested.forward);
@@ -143,10 +128,6 @@ impl DeliveryControl {
         };
     }
 
-    /// Where a subgroup of `group_id` continues once an update lets it be
-    /// delivered again: `unsent`, or past the Largest Object at that update
-    /// if later. `None` when nothing of the group is left: `unsent` is past
-    /// it, or the whole group lies at or before that Largest Object.
     pub(crate) fn resume_object_id(&self, group_id: u64, unsent: ObjectCursor) -> Option<u64> {
         let resumed = match self.largest_at_update {
             Some(largest) if group_id < largest.group_id => return None,
@@ -159,8 +140,6 @@ impl DeliveryControl {
     }
 }
 
-/// Whether Start Location `start` precedes `other`, with `None` (delivers
-/// nothing) after every Location: the reverse of `Option`'s order.
 pub(crate) fn starts_before(start: Option<Location>, other: Option<Location>) -> bool {
     match (start, other) {
         (Some(start), Some(other)) => start < other,
@@ -197,7 +176,7 @@ mod tests {
 
         // Assert
         assert_eq!(control.start, Some(location(6, 0)));
-        assert_eq!(control.end_group, None);
+        assert_eq!(control.end_group_exclusive, None);
     }
 
     #[test]
@@ -270,7 +249,7 @@ mod tests {
         let control = DeliveryControl::from_subscribe_update(true, location(0, 0), 0);
 
         // Assert
-        assert_eq!(control.end_group, None);
+        assert_eq!(control.end_group_exclusive, None);
     }
 
     #[test]
@@ -443,7 +422,11 @@ mod tests {
         // Assert
         assert!(!control.widens_to(&requested));
         assert_eq!(
-            (requested.forward, requested.start, requested.end_group),
+            (
+                requested.forward,
+                requested.start,
+                requested.end_group_exclusive
+            ),
             (false, Some(location(3, 0)), Some(8))
         );
         assert_eq!(requested.largest_at_update, Some(location(5, 2)));
@@ -460,7 +443,7 @@ mod tests {
         // Assert
         assert_eq!(control.subscriber_priority, 7);
         assert_eq!(
-            (control.start, control.end_group),
+            (control.start, control.end_group_exclusive),
             (Some(location(3, 0)), Some(8))
         );
         assert_eq!((control.restarts, control.resumes), (0, 0));

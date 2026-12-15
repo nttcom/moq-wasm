@@ -101,10 +101,6 @@ mod tests {
         },
     };
 
-    /// A client that announces `NAMESPACE` and serves `TRACK`, a track with
-    /// dynamic groups, from `origin`; `requested` is notified when a request
-    /// for a new group reaches it, once per group. `request_updates` counts
-    /// the REQUEST_UPDATEs it receives, each of which carries such a request.
     struct DynamicGroupPublisher {
         session: Arc<Session>,
         origin: OriginalPublisher,
@@ -158,7 +154,6 @@ mod tests {
             }
         }
 
-        /// Sends PUBLISH for the track and writes its first group.
         async fn publish(&self) {
             within(
                 self.origin
@@ -169,7 +164,6 @@ mod tests {
             self.write_group().await;
         }
 
-        /// Writes a group long enough for the origin to end it on request.
         async fn write_group(&self) {
             for object_id in 0..MIN_GROUP_OBJECTS {
                 let group = if object_id == 0 {
@@ -191,8 +185,6 @@ mod tests {
                 .is_ok()
         }
 
-        /// The REQUEST_UPDATEs received, after waiting long enough for one
-        /// the relay sent to arrive.
         async fn request_updates(&self) -> usize {
             tokio::time::sleep(Duration::from_millis(500)).await;
             self.request_updates.load(Ordering::Relaxed)

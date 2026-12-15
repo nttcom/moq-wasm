@@ -30,20 +30,13 @@ pub(crate) struct EgressStart {
     pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) subscriber_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) cache: Arc<TrackCache>,
-    /// The request that starts the egress; the egress outlives it and links to it.
     pub(crate) parent_span: Span,
     pub(crate) ready_sender: oneshot::Sender<anyhow::Result<()>>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
-    /// From LargestLocation of SUBSCRIBE_OK; `None` when no content has been
-    /// delivered yet.
     pub(crate) largest_location: Option<moqt::object::Location>,
 }
 
-/// The egress runner of one downstream subscription. The consumer's stop
-/// sender ends it; a runner that ends the subscription itself sends
-/// `DownstreamSubscriptionEnded` to the subscriber session's mailbox, whose
-/// worker then removes the consumer.
 pub(crate) struct EgressTask {
     _join_handle: JoinHandle<()>,
 }
@@ -51,8 +44,6 @@ pub(crate) struct EgressTask {
 impl EgressTask {
     pub(crate) fn run(start: EgressStart) -> Self {
         let track_alias = start.downstream_subscription.track_alias();
-        // The track outlives the request that starts it, so its span roots its
-        // own trace, linked to the request.
         let egress_track_span = tracing::info_span!(
             parent: None,
             "relay.dataplane.egress.track",

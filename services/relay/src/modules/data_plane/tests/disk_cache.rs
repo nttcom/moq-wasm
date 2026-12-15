@@ -63,7 +63,6 @@ fn disk_backed_track_with_memory_cap(
     }
 }
 
-/// Group `group_id` with one object holding `payload`, closed upstream.
 async fn ingest_group(harness: &RelayHarness, group_id: u64, payload: &'static [u8]) {
     let stream = harness.open_upstream_stream();
     stream.header(group_id);
@@ -72,8 +71,6 @@ async fn ingest_group(harness: &RelayHarness, group_id: u64, payload: &'static [
     harness.wait_group_closed(group_id).await;
 }
 
-/// Group `group_id` with one object holding `payload`, then an End of
-/// Group status object, which has no payload.
 async fn ingest_group_ended_by_end_of_group(
     harness: &RelayHarness,
     group_id: u64,
@@ -86,7 +83,6 @@ async fn ingest_group_ended_by_end_of_group(
     harness.wait_group_closed(group_id).await;
 }
 
-/// Lets the objects age past a zero memory TTL, then evicts.
 async fn evict_past_memory_ttl(harness: &RelayHarness) {
     tokio::time::sleep(Duration::from_millis(5)).await;
     harness.cache().evict(Duration::ZERO);
@@ -156,12 +152,9 @@ async fn a_persisted_group_holding_no_payload_leaves_at_the_memory_ttl() {
     assert!(track.harness.cache().is_empty());
 }
 
-/// Two groups whose payloads share one segment, which the byte cap deleted
-/// when the second payload went over it.
 async fn ingest_past_the_byte_cap(track: &DiskBackedTrack) {
     ingest_group(&track.harness, 0, b"first!").await;
     ingest_group(&track.harness, 1, b"second").await;
-    // The cap is enforced right after the second write is recorded.
     wait_until_stored(track.harness.cache(), location(1, 0)).await;
     track.dir.wait_until_no_segments().await;
 }
@@ -196,7 +189,6 @@ async fn objects_whose_segment_the_byte_cap_deleted_leave_the_cache() {
     assert!(track.harness.cache().is_empty());
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_persisted_object_leaves_the_cache_at_the_retention_limit() {
     // Arrange
@@ -230,7 +222,6 @@ async fn the_end_of_group_leaves_with_the_segment_the_byte_cap_deleted() {
     assert!(track.harness.cache().is_empty());
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn the_end_of_group_of_a_persisted_group_leaves_with_it_at_the_retention_limit() {
     // Arrange
@@ -268,8 +259,6 @@ async fn a_live_tracks_newest_payload_and_end_of_group_stay_when_the_payload_nev
     );
 }
 
-/// A live track that sent group 0, ended by an End of Group, then nothing
-/// for the retention limit, as a catalog that does not change.
 async fn idle_live_track_for_the_retention_limit(track: &DiskBackedTrack) {
     track.harness.cache().begin_live_ingest();
     ingest_group_ended_by_end_of_group(&track.harness, 0, b"an hour").await;
@@ -279,7 +268,6 @@ async fn idle_live_track_for_the_retention_limit(track: &DiskBackedTrack) {
     tokio::time::advance(RETENTION_LIMIT).await;
 }
 
-/// A live track that sent a payload, then nothing for the retention limit.
 async fn idle_live_payload_track_for_the_retention_limit(track: &DiskBackedTrack) {
     track.harness.cache().begin_live_ingest();
     ingest_group(&track.harness, 0, b"an hour").await;
@@ -289,7 +277,6 @@ async fn idle_live_payload_track_for_the_retention_limit(track: &DiskBackedTrack
     tokio::time::advance(RETENTION_LIMIT).await;
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_live_tracks_newest_payload_object_stays_at_the_retention_limit() {
     // Arrange
@@ -307,7 +294,6 @@ async fn a_live_tracks_newest_payload_object_stays_at_the_retention_limit() {
     );
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn the_kept_newest_payload_object_leaves_once_a_newer_object_arrives() {
     // Arrange: group 0's payload was kept as the newest object past the retention limit
@@ -349,7 +335,6 @@ async fn a_live_tracks_newest_payload_object_stays_when_the_byte_cap_deletes_its
     );
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_live_tracks_newest_end_of_group_outlives_its_group_payload_at_the_retention_limit() {
     // Arrange
@@ -367,7 +352,6 @@ async fn a_live_tracks_newest_end_of_group_outlives_its_group_payload_at_the_ret
     );
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn the_kept_end_of_group_leaves_once_a_newer_object_arrives() {
     // Arrange: group 0's End of Group was kept as the newest object past its payload
@@ -389,7 +373,6 @@ async fn the_kept_end_of_group_leaves_once_a_newer_object_arrives() {
     );
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_track_whose_publisher_left_loses_its_persisted_objects_after_the_grace_period() {
     // Arrange
@@ -413,7 +396,6 @@ async fn a_track_whose_publisher_left_loses_its_persisted_objects_after_the_grac
     track.dir.wait_until_no_segments().await;
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_downstream_relay_drops_the_track_of_a_publisher_gone_past_the_grace_period() {
     // Arrange: a downstream relay's ingest, which keeps its objects in memory only
@@ -430,7 +412,6 @@ async fn a_downstream_relay_drops_the_track_of_a_publisher_gone_past_the_grace_p
     assert!(track.harness.cache().is_empty());
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_publisher_returning_within_the_grace_period_keeps_the_persisted_objects() {
     // Arrange
@@ -455,7 +436,6 @@ async fn a_publisher_returning_within_the_grace_period_keeps_the_persisted_objec
     );
 }
 
-// current_thread: `tokio::time::pause` needs it.
 #[tokio::test]
 async fn a_publisher_returning_after_the_grace_period_keeps_what_it_fills_before_its_first_live_object()
  {

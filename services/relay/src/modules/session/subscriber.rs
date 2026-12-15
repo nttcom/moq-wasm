@@ -31,13 +31,8 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
         subscription: &UpstreamSubscription,
         forward: bool,
     ) -> anyhow::Result<()>;
-    /// SUBSCRIBE_NAMESPACE for namespaces only; returns once the publisher
-    /// accepts it.
     async fn send_subscribe_namespace(&self, namespace: moqt::TrackNamespace)
     -> anyhow::Result<()>;
-    /// Returns the Request IDs of the PUBLISH_NAMESPACEs it ended; a
-    /// PUBLISH_NAMESPACE_DONE event follows for each unless the connection
-    /// is lost.
     async fn send_unsubscribe_namespace(
         &self,
         namespace: moqt::TrackNamespace,

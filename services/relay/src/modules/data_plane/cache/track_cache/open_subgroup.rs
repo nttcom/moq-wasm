@@ -22,15 +22,11 @@ use super::{TrackCache, TrackMalformed, location};
 
 const FINISHED_SUBGROUP_EPOCH: u64 = 0;
 
-/// Live-ingest ownership of one subgroup; dropping it closes the subgroup so
-/// every exit path of a reader closes exactly once. Only `finish` marks the
-/// subgroup complete (upstream FIN or End of Group); a plain drop — reset,
-/// stop, decode error, task abort — leaves its tail unknown (draft-14 §10.4.3).
-/// Every publisher of a track sends the same objects (§2.1), so the FIN of a
-/// stream that delivered the subgroup from its earliest object seen completes
-/// it for all streams. A stream that joined later started mid-subgroup and
-/// proves nothing below its first object, so its FIN only closes itself. The
-/// subgroup is aborted when its last stream ends without such a FIN.
+/// Only `finish` marks the subgroup complete (upstream FIN or End of Group); a
+/// plain drop — reset, stop, decode error, task abort — leaves its tail unknown
+/// (draft-14 §10.4.3). Every publisher of a track sends the same objects
+/// (§2.1), so the FIN of a stream that delivered the subgroup from its earliest
+/// object seen completes it for all streams.
 pub(crate) struct OpenSubgroupGuard<'a> {
     cache: &'a TrackCache,
     key: SubgroupKey,
@@ -53,9 +49,6 @@ impl<'a> OpenSubgroupGuard<'a> {
         self.finished = true;
     }
 
-    /// Starts `object` (without its payload) whose `payload_len` bytes follow
-    /// through the returned writer. Unless the cache holds the object or
-    /// another stream is delivering it, egress can forward it from now on.
     pub(crate) fn begin_object(
         &self,
         object: moqt::object::Object,
@@ -72,8 +65,6 @@ impl<'a> OpenSubgroupGuard<'a> {
     }
 }
 
-/// Receives the payload of one object of a live stream. Dropping it before
-/// `finish` aborts the object for the egress streams forwarding it.
 pub(crate) struct PartialObjectWriter<'a> {
     cache: &'a TrackCache,
     partial: Arc<PartialObject>,
@@ -86,13 +77,10 @@ impl PartialObjectWriter<'_> {
         self.partial.append(data);
     }
 
-    /// Call after the last piece is appended; returns the object with its
-    /// whole payload.
     pub(crate) fn assemble(&self) -> moqt::object::Object {
         self.partial.assemble()
     }
 
-    /// Call once the assembled object is in the cache.
     pub(crate) fn finish(mut self) {
         self.finished = true;
     }
@@ -122,8 +110,6 @@ impl Drop for OpenSubgroupGuard<'_> {
     }
 }
 
-/// One upstream delivery of a subgroup: generation 0 is its first live stream,
-/// and every live stream reopening it after an abort starts the next generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SubgroupRun {
     pub(crate) key: SubgroupKey,
@@ -134,7 +120,6 @@ pub(crate) struct SubgroupRun {
 #[derive(Debug)]
 pub(crate) enum NextObject {
     Object(Arc<CachedObject>),
-    /// The next object is still arriving; forward it as it does.
     Partial(Arc<PartialObject>),
     Finished,
     Aborted,
@@ -185,15 +170,11 @@ enum Opened {
 }
 
 impl TrackCache {
-    /// A stream subgroup some publisher already finished stays finished: a later
-    /// stream for it only re-delivers objects that are already complete.
     pub(crate) fn open_subgroup(&self, key: SubgroupKey) -> OpenSubgroupGuard<'_> {
         let opened = open_in(&mut self.write(), key);
         self.guard_for(key, opened)
     }
 
-    /// `open_subgroup` for a subgroup stream; `None` for a Subgroup ID new to its
-    /// group once the group tracks `MAX_SUBGROUPS_PER_GROUP` subgroups.
     pub(crate) fn open_stream_subgroup(&self, key: SubgroupKey) -> Option<OpenSubgroupGuard<'_>> {
         let opened = {
             let mut ledger = self.write();
@@ -319,7 +300,6 @@ impl TrackCache {
                 ledger.aborted_subgroups.insert(key);
             }
             let group_complete = stream_group_closed && !ledger.is_group_aborted(group_id);
-            // A frontier past the group leaves no Object ID to mark known.
             if group_complete && let Some(frontier) = knowledge_frontier.object_id() {
                 ledger
                     .known_ranges
@@ -450,7 +430,7 @@ mod tests {
 
     #[tokio::test]
     async fn next_subgroup_object_or_wait_returns_exact_match() {
-        // Arrange: objects at ids 0, 3, 5
+        // Arrange
         let cache = TrackCache::new();
         let _open = open_group(&cache, 0, &[0, 3, 5]);
         // Act
@@ -458,13 +438,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        // Assert: the exact id is returned (inclusive lower bound)
+        // Assert
         assert_eq!(object.object.location.object_id, 3);
     }
 
     #[tokio::test]
     async fn next_subgroup_object_or_wait_skips_gap_to_next_id() {
-        // Arrange: objects at ids 0, 3, 5 (no object at 1, 2, 4)
+        // Arrange
         let cache = TrackCache::new();
         let _open = open_group(&cache, 0, &[0, 3, 5]);
         // Act
@@ -478,7 +458,7 @@ mod tests {
 
     #[tokio::test]
     async fn next_subgroup_object_or_wait_is_finished_when_closed_and_exhausted() {
-        // Arrange: one object at id 0, then the subgroup finishes
+        // Arrange
         let cache = TrackCache::new();
         open_group(&cache, 0, &[0]).finish();
         // Act / Assert

@@ -16,8 +16,6 @@ use crate::modules::{
 
 const NO_PUBLISH_DONE_WINDOW: Duration = Duration::from_millis(200);
 
-/// `(datagram, group, object)` of each object sent downstream, sorted: the
-/// datagram and stream senders run apart, so their order is not kept.
 async fn sent_objects(egress: &mut EgressRunnerHandle, count: usize) -> Vec<(bool, u64, u64)> {
     let mut sent = Vec::new();
     while sent.len() < count {
@@ -182,8 +180,6 @@ async fn a_single_preference_subscription_that_began_with_a_datagram_gets_stream
     assert!(!harness.is_track_malformed());
 }
 
-/// The Subgroup IDs of the next `streams` streams sent downstream, each
-/// one header, one object and a FIN.
 async fn subgroup_ids_of_streams(egress: &mut EgressRunnerHandle, streams: usize) -> Vec<u64> {
     let mut subgroup_ids = Vec::new();
     for _ in 0..streams {
@@ -235,8 +231,6 @@ async fn a_converted_datagram_goes_on_a_reserved_subgroup_apart_from_the_real_su
     assert!(!harness.is_track_malformed());
 }
 
-/// `(group, object, forwarding preference)` of each object live egress sent
-/// downstream, the converted datagrams' subgroup streams included, sorted.
 async fn sent_forwarding(
     egress: &mut EgressRunnerHandle,
     count: usize,
@@ -259,8 +253,6 @@ async fn sent_forwarding(
     sent
 }
 
-/// The same for a FETCH of groups 0 and 1 from the cache to the session of
-/// `harness.start_single_preference_egress`.
 async fn fetched_forwarding(harness: &RelayHarness) -> Vec<(u64, u64, ForwardingPreference)> {
     let fetch = harness.start_fetch_reporting_unknown(
         location(0, 0),

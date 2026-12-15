@@ -7,9 +7,6 @@ use crate::modules::{
     session::session_closed::is_session_closed,
 };
 
-/// Moves a publisher's upstream subscription to the Forward State
-/// `Track::upstream_forward` gives. Runs in the publisher's session worker,
-/// after the PUBLISH_OK that established the subscription.
 pub(crate) struct UpstreamForward;
 
 impl UpstreamForward {
@@ -91,8 +88,6 @@ mod tests {
         },
     };
 
-    /// Sends PUBLISH for the track in Forward State `forward` and returns
-    /// the Forward State its PUBLISH_OK gave the subscription.
     async fn publish_track(publisher: &Session, forward: bool) -> bool {
         let option = PublishOption {
             forward,
@@ -108,8 +103,6 @@ mod tests {
         matches!(published, Subscription::PublisherInitiated(published) if published.forward)
     }
 
-    /// Below the 10 s control message timeout, so a worker blocked on the
-    /// REQUEST_OK fails the test.
     const NEXT_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
     async fn next_forward_update(publisher: &Session) -> bool {
@@ -126,8 +119,6 @@ mod tests {
             .is_ok()
     }
 
-    /// The Forward State of the track `publisher` publishes on demand: in its
-    /// PUBLISH_OK, once `subscriber` subscribed, and once it unsubscribed.
     async fn forward_states(publisher: &Session, subscriber: &Session) -> [bool; 3] {
         let published = publish_track(publisher, false).await;
         let subscription = subscribe_track(subscriber, SubscribeOption::default()).await;

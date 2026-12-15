@@ -8,20 +8,12 @@ use crate::modules::{
     domain::{session_peer::SessionPeer, track_key::TrackKey},
 };
 
-/// How a SUBSCRIBE's hold for a publisher ended (draft-18 §10.2.6).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HoldEnd {
     PublisherAppeared,
     TimedOut,
 }
 
-/// Waits until the track has a publisher, at most `timeout`. Register the
-/// hold that `wake` wakes before calling, so a publisher appearing during
-/// the first lookup wakes it.
-///
-/// For a client, the namespace is marked watched first, so a publisher on
-/// another relay is announced here (PUBLISH_NAMESPACE or PUBLISH) and
-/// wakes the hold; one that appeared before is found by the lookup.
 pub(super) async fn wait_for_publisher(
     ctx: &RelayContext,
     track_key: &TrackKey,

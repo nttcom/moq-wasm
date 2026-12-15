@@ -11,11 +11,6 @@ use crate::modules::{
     namespace_registry::namespace_state::RemovedNamespaces,
 };
 
-/// Idempotent: safe to call when the session is already absent. The session
-/// leaves the repository before the directory and the namespace registry, so
-/// a publisher joining a track concurrently either is found by
-/// `remove_session` or finds its session gone, and no announcement is
-/// recorded for it after.
 pub(super) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
     let was_client = {
         let mut repository = ctx.forwarder.repository.lock().await;

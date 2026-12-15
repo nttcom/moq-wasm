@@ -6,7 +6,6 @@ use tracing::{
 };
 use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
-/// An event's message and the name of the span it was written in.
 type LoggedEvent = (String, Option<&'static str>);
 
 #[derive(Clone, Default)]

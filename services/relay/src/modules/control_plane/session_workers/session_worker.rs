@@ -52,11 +52,6 @@ use crate::modules::{
     },
 };
 
-/// Handles one session's events strictly in order: each handler, including
-/// its peer round-trips, completes before the next event is pulled. A
-/// SUBSCRIBE that waits for a publisher or for its track's creation stays
-/// pending meanwhile (`PendingSubscribes`), and the worker goes on with it
-/// when the wait ends, in order with the session's events.
 pub(super) struct SessionWorker {
     session_id: SessionId,
     session_span: Span,
@@ -91,7 +86,6 @@ impl SessionWorker {
             tokio::select! {
                 biased;
                 event = mailbox_receiver.recv() => {
-                    // The entry owns the sender, so `None` means the session left.
                     let Some(event) = event else { break };
                     worker.handle_relay_event(event).await;
                 }
@@ -124,21 +118,16 @@ impl SessionWorker {
                 },
             }
         }
-        // Only a session that left by its mailbox closing still has SUBSCRIBEs pending.
         worker.cancel_pending_subscribes().await;
 
         session_id
     }
 
-    /// Cancels the session's pending SUBSCRIBEs, then cleans the session up.
     async fn leave(&mut self) {
         self.cancel_pending_subscribes().await;
         cleanup_session(self.session_id, &self.ctx).await;
     }
 
-    /// Leaves every pending SUBSCRIBE unanswered for good and lets go of the
-    /// tracks reserved for them; the requests waiting for their answers are
-    /// dropped with the session.
     async fn cancel_pending_subscribes(&mut self) {
         for pending in self.pending_subscribes.take_all() {
             pending
@@ -155,7 +144,6 @@ impl SessionWorker {
         }
     }
 
-    /// Goes on with a pending SUBSCRIBE whose wait ended.
     async fn resume_subscribe(&mut self, pending: Pending, end: WaitEnd) {
         let Pending {
             subscribe,
@@ -171,10 +159,6 @@ impl SessionWorker {
         self.settle_subscribe(step, span, follow_ups).await;
     }
 
-    /// Keeps a SUBSCRIBE that waits pending, with the requests about it;
-    /// once it is answered, handles those requests in arrival order: against
-    /// its subscription if it was accepted, or as requests about an unknown
-    /// one otherwise.
     async fn settle_subscribe(
         &mut self,
         step: SubscribeStep,
@@ -558,7 +542,6 @@ impl SessionWorker {
                             expires_at = ?token.expires_at,
                             "authorization token refreshed"
                         );
-                        // The token refresh answers for no track.
                         handler
                             .ok(0, ContentExists::False, moqt::TrackProperties::default())
                             .await
@@ -588,7 +571,6 @@ impl SessionWorker {
     }
 }
 
-/// The track of a PUBLISH event.
 fn published_track(event: &MoqtSessionEvent) -> Option<TrackKey> {
     match event {
         MoqtSessionEvent::Publish(handler) => Some(TrackKey::new(
@@ -620,7 +602,6 @@ mod tests {
         },
     };
 
-    /// Starts at group 1 so that `end_before_start` leaves nothing to deliver.
     fn from_group_1() -> SubscribeOption {
         SubscribeOption {
             filter_type: FilterType::AbsoluteStart {
@@ -675,8 +656,6 @@ mod tests {
         assert_eq!(done.track_namespace, ns("APP/room/x"));
     }
 
-    /// `APP/room/x` is published, then watched under `APP/room`; returns once
-    /// the watcher has received its PUBLISH_NAMESPACE.
     async fn watched_after_its_publication() -> (RunningRelay, Session, Session) {
         let (relay, watcher) = spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
         let announcer = connect_client(&relay).await;

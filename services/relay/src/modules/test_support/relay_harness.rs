@@ -55,7 +55,6 @@ use self::{
 };
 
 pub(crate) const OBJECT_COUNT: usize = 50;
-/// The session egress and FETCH deliveries of the harness serve.
 const DOWNSTREAM_SESSION_ID: SessionId = 2;
 const RECV_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -85,22 +84,18 @@ impl EgressRunnerHandle {
         let _ = stop_sender.send(end);
     }
 
-    /// Applies a SUBSCRIBE_UPDATE the way the directory registration does.
     pub(crate) fn apply_subscribe_update(&self, update: DeliveryControl) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(update);
         });
     }
 
-    /// An update that turns Forward to 0 and keeps the range.
     pub(crate) fn pause(&self) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(control.requested(control.subscriber_priority, false, None, None));
         });
     }
 
-    /// An update that turns Forward to 1 while the track's Largest Object is
-    /// `largest`, and keeps the range.
     pub(crate) fn resume(&self, largest: Option<moqt::object::Location>) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(control.requested(
@@ -112,7 +107,6 @@ impl EgressRunnerHandle {
         });
     }
 
-    /// An update that changes the Subscriber Priority and keeps the rest.
     pub(crate) fn update_subscriber_priority(&self, subscriber_priority: u8) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(control.requested(
@@ -143,12 +137,10 @@ impl EgressRunnerHandle {
         );
     }
 
-    /// Everything sent downstream and not yet received by the test.
     pub(crate) fn sent_so_far(&mut self) -> Vec<Sent> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
-    /// Call after PUBLISH_DONE; the runner sends it only once its streams are done.
     pub(crate) fn assert_nothing_more_sent(&mut self) {
         let sent = self.sent.try_recv();
         assert!(sent.is_err(), "nothing may follow PUBLISH_DONE: {sent:?}");
@@ -230,7 +222,6 @@ impl FetchDeliveryHandle {
         }
     }
 
-    /// Everything sent, once the delivery has finished.
     pub(crate) async fn finished(mut self) -> Vec<FetchSent> {
         tokio::time::timeout(RECV_TIMEOUT, &mut self.join_handle)
             .await
@@ -274,7 +265,6 @@ impl RelayHarness {
         )
     }
 
-    /// Ingests into `cache`, a store's cache when the test needs its disk.
     pub(crate) fn with_cache(cache: Arc<TrackCache>, stamp: CacheStamp) -> Self {
         let (publisher_mailbox_sender, publisher_mailbox_receiver) = mpsc::unbounded_channel();
         let (stop_sender, stop_receiver) = watch::channel(false);
@@ -312,12 +302,10 @@ impl RelayHarness {
         })
     }
 
-    /// Ingests an upstream subscription until the returned track is dropped.
     pub(crate) fn start_track_ingest(&self) -> UpstreamTrack {
         self.start_ingest_of(UpstreamTrack::channel())
     }
 
-    /// `start_track_ingest` of a draft-18 subscription.
     pub(crate) fn start_draft18_track_ingest(&self) -> UpstreamTrack {
         self.start_ingest_of(UpstreamTrack::draft18_channel())
     }
@@ -335,8 +323,6 @@ impl RelayHarness {
         upstream
     }
 
-    /// Ingests an upstream subscription whose PUBLISH_DONE goes through the
-    /// returned sender; the handle yields how the ingest ended.
     pub(crate) fn start_ending_track_ingest(
         &self,
     ) -> (
@@ -445,8 +431,6 @@ impl RelayHarness {
             .await
     }
 
-    /// Egress to a downstream that drops a datagram of more than `limit`
-    /// bytes of payload as too large.
     pub(crate) async fn start_egress_taking_datagrams_up_to(
         &self,
         limit: usize,
@@ -459,7 +443,6 @@ impl RelayHarness {
         .await
     }
 
-    /// Egress to a subscriber that never grants stream credit.
     pub(crate) async fn start_egress_stalling_stream_opens(&self) -> EgressRunnerHandle {
         let (publisher, observers) = MockPublisher::channel();
         self.start_egress_to(
@@ -470,14 +453,10 @@ impl RelayHarness {
         .await
     }
 
-    /// Egress to a downstream that keeps every track to one forwarding
-    /// preference, as a draft-14 session does.
     pub(crate) async fn start_single_preference_egress(&self) -> EgressRunnerHandle {
         self.start_single_preference_egress_after(None).await
     }
 
-    /// `start_single_preference_egress` of a subscription whose SUBSCRIBE_OK
-    /// stated `largest_location`.
     pub(crate) async fn start_single_preference_egress_after(
         &self,
         largest_location: Option<moqt::object::Location>,
@@ -490,8 +469,6 @@ impl RelayHarness {
         .await
     }
 
-    /// `start_single_preference_egress` to a draft-14 session, whose sends
-    /// fail on a value of 2^62 or more.
     pub(crate) async fn start_draft14_egress(&self) -> EgressRunnerHandle {
         let (publisher, observers) = MockPublisher::channel_mixing(false);
         self.start_egress_to(
@@ -570,8 +547,6 @@ impl RelayHarness {
         )
     }
 
-    /// `start_fetch` to a draft-14 session, whose sends fail on a value of
-    /// 2^62 or more.
     pub(crate) fn start_draft14_fetch(
         &self,
         start_location: moqt::object::Location,
@@ -585,8 +560,6 @@ impl RelayHarness {
         )
     }
 
-    /// A draft-18 fetch in `group_order` that waits for objects until
-    /// `deadline`, then reports the rest as unknown.
     pub(crate) fn start_fetch_waiting_until(
         &self,
         range: std::ops::Range<moqt::object::Location>,
@@ -601,8 +574,6 @@ impl RelayHarness {
         )
     }
 
-    /// A fetch that reports what the cache lacks as unknown, as a session of
-    /// `draft` can.
     pub(crate) fn start_fetch_reporting_unknown(
         &self,
         start_location: moqt::object::Location,
@@ -617,7 +588,6 @@ impl RelayHarness {
         )
     }
 
-    /// `range.end` is the FETCH_OK End Location.
     fn spawn_fetch(
         &self,
         range: std::ops::Range<moqt::object::Location>,

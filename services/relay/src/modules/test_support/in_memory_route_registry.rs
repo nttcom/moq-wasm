@@ -21,8 +21,6 @@ pub(crate) struct Routes {
     pub(crate) track_publishers: HashSet<TrackKey>,
 }
 
-/// A route registry that keeps what the relay registers, as Redis does, and
-/// lists no other relay but `namespace_subscriber_relay`.
 #[derive(Default)]
 pub(crate) struct InMemoryRouteRegistry {
     routes: Mutex<Routes>,
@@ -37,15 +35,12 @@ impl InMemoryRouteRegistry {
         self.lock().clone()
     }
 
-    /// The next route registration or withdrawal waits for `notify_one` on
-    /// the returned `Notify` before it takes effect.
     pub(crate) fn hold_next_route_call(&self) -> Arc<Notify> {
         let released = Arc::new(Notify::new());
         *self.held_call.lock().unwrap() = Some(released.clone());
         released
     }
 
-    /// Clients of the relay `relay_id` subscribe to every namespace.
     pub(crate) fn with_namespace_subscriber_relay(relay_id: &str) -> Self {
         Self {
             namespace_subscriber_relay: Some(RelayInfo {
@@ -57,7 +52,6 @@ impl InMemoryRouteRegistry {
         }
     }
 
-    /// `hold_next_route_call` for the next `find_namespace_subscribers`.
     pub(crate) fn hold_next_subscriber_lookup(&self) -> Arc<Notify> {
         let released = Arc::new(Notify::new());
         *self.held_subscriber_lookup.lock().unwrap() = Some(released.clone());

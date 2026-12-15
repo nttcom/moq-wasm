@@ -41,14 +41,8 @@ pub(crate) struct StubRouteRegistry {
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
     migration_target: Option<String>,
     draining: AtomicBool,
-    /// `mark_draining` and `find_migration_target` never return, as when
-    /// Redis cannot be reached.
     unreachable: bool,
-    /// The namespaces other relays publish; `None` leaves the namespace routes
-    /// unused, so a call fails the test.
     namespace_routes: Option<Vec<TrackNamespace>>,
-    /// The relays `find_namespace_subscribers` returns for any namespace;
-    /// `None` makes it and `register_track_publisher` fail the test.
     namespace_subscriber_relay_ids: Option<Vec<&'static str>>,
 }
 
@@ -68,7 +62,6 @@ impl StubRouteRegistry {
         }
     }
 
-    /// Clients of the relays `relay_ids` subscribe to every namespace.
     pub(crate) fn with_namespace_subscribers(relay_ids: Vec<&'static str>) -> Self {
         Self {
             namespace_subscriber_relay_ids: Some(relay_ids),
@@ -88,7 +81,6 @@ impl StubRouteRegistry {
         }
     }
 
-    /// `track_namespaces` are published on the relays `relay_ids`.
     pub(crate) fn with_remote_namespaces(
         track_namespaces: &[&str],
         relay_ids: Vec<&'static str>,

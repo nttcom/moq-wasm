@@ -19,8 +19,6 @@ pub(crate) fn unix_millis_now() -> u64 {
 }
 
 impl StatsExportTask {
-    /// Sends one snapshot per second as an OTLP log record, and its process
-    /// stats as gauges.
     pub(crate) fn run(
         collector: StatsCollector,
         event_logger: EventLogger,

@@ -117,9 +117,6 @@ mod real_sessions {
         }
     }
 
-    /// Accepts the relay's SUBSCRIBE and, once `go` fires, writes object 0 on
-    /// a subgroup stream, closes it and sends PUBLISH_DONE with Stream Count 1
-    /// right away.
     fn serve_one_object_then_publish_done(publisher: Session, go: oneshot::Receiver<()>) {
         tokio::spawn(async move {
             let event = publisher.receive_event().await.unwrap();
@@ -155,8 +152,6 @@ mod real_sessions {
         });
     }
 
-    /// The subscriber's view of the subscription: the Stream Count of its
-    /// PUBLISH_DONE and the first object it reads, as (Group ID, Object ID).
     async fn object_sent_just_before_publish_done(
         relay: &RunningRelay,
         connect: impl AsyncFn(&RunningRelay) -> Session,

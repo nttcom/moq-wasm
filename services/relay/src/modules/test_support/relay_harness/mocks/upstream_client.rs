@@ -30,12 +30,9 @@ impl StreamReceiver for MockStreamReceiver {
     }
 }
 
-/// Feeds a stream reader the objects moqt would hand it: the header, then
-/// objects whose ids follow the previous one unless a gap is asked for.
 pub(crate) struct UpstreamSubgroupStream {
     sender: mpsc::UnboundedSender<ReceiveResult>,
     reader: JoinHandle<()>,
-    /// The group of the header sent and the next object id.
     start: Mutex<Option<(u64, u64)>>,
 }
 
@@ -71,7 +68,6 @@ impl UpstreamSubgroupStream {
         self.object_with_gap(0, index);
     }
 
-    /// Skips `gap` object ids before this object.
     pub(crate) fn object_with_gap(&self, gap: u64, index: usize) {
         self.send_payload(gap, ordered_payload(index));
     }
@@ -109,7 +105,6 @@ impl UpstreamSubgroupStream {
         )));
     }
 
-    /// moqt found the track malformed reading the stream.
     pub(crate) fn malformed_track(&self, error: moqt::object::MalformedTrackError) {
         self.push(Err(moqt::object::StreamReceiveError::MalformedTrack(error)));
     }
@@ -132,9 +127,6 @@ impl UpstreamSubgroupStream {
     }
 }
 
-/// Feeds an ingest what moqt's `DataReceiver` would hand it: the subgroup
-/// streams and datagrams of one upstream subscription, which ends when this
-/// is dropped.
 pub(crate) struct UpstreamTrack {
     sender: mpsc::UnboundedSender<UpstreamData>,
 }
@@ -156,12 +148,10 @@ impl DataReceiver for ChannelDataReceiver {
 }
 
 impl UpstreamTrack {
-    /// A draft-14 subscription.
     pub(crate) fn channel() -> (Self, Box<dyn DataReceiver>) {
         Self::channel_comparing_duplicate_status(true)
     }
 
-    /// A draft-18 subscription, whose duplicates may differ in status.
     pub(crate) fn draft18_channel() -> (Self, Box<dyn DataReceiver>) {
         Self::channel_comparing_duplicate_status(false)
     }
@@ -185,8 +175,6 @@ impl UpstreamTrack {
             .expect("ingress should be reading this track");
     }
 
-    /// The ingest reads the stream in a task of its own, so the returned
-    /// stream's `wait_reader_end` resolves at once.
     pub(crate) fn open_stream(&self) -> UpstreamSubgroupStream {
         UpstreamSubgroupStream::open(|receiver| {
             self.sender
@@ -197,8 +185,6 @@ impl UpstreamTrack {
     }
 }
 
-/// An upstream subscription that ends at once: with the malformed track
-/// error it holds, or plainly with `None`.
 pub(crate) struct FailingUpstream(pub(crate) Option<MalformedTrackError>);
 
 #[async_trait::async_trait]

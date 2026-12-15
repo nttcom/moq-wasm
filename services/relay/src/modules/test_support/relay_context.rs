@@ -22,16 +22,10 @@ use crate::{
 };
 
 impl RelayContext {
-    /// `for_test_on` with no route registry.
     pub(crate) fn for_test(repository: Arc<tokio::sync::Mutex<SessionRepository>>) -> Self {
         Self::for_test_on(repository, Arc::new(NoopRelayRouteRegistry))
     }
 
-    /// Wired as `RelayServer` wires it, over `repository` and
-    /// `route_registry`, with an empty directory, namespace registry and
-    /// cache. Its inter-relay
-    /// connection manager dials no relay; call `record_dialed` to make it
-    /// return a relay session of `repository`. Token refreshes are refused.
     pub(crate) fn for_test_on(
         repository: Arc<tokio::sync::Mutex<SessionRepository>>,
         route_registry: Arc<dyn RelayRouteRegistry>,

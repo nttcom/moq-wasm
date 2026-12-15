@@ -7,10 +7,6 @@ use crate::modules::{
     session::moqt_session_event::MoqtSessionEvent,
 };
 
-/// A request's span roots its own trace, or continues the client's when the
-/// request carries TRACE_CONTEXT, and links to the session span. Only the
-/// lifecycle events `Disconnected` and `ProtocolViolation` are children of
-/// the session span.
 pub(super) fn session_event_span(
     session_id: SessionId,
     session_span: &Span,

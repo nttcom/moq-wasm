@@ -119,9 +119,6 @@ impl Publish {
         );
     }
 
-    /// Runs after the PUBLISH joins the directory, so a concurrent withdrawal
-    /// sees this client and keeps the route. Returns `false` after rejecting
-    /// the PUBLISH with PUBLISH_ERROR.
     #[tracing::instrument(
         level = "debug",
         name = "relay.sequence.publish.register_route",
@@ -318,8 +315,6 @@ impl Publish {
                 session_id = session_id,
                 "forwarding PUBLISH to remote relay"
             );
-            // A track published on demand stays on demand on the remote
-            // relay, which asks for it only while a client there takes it.
             let _publish_task = DownstreamPublishTask::run(
                 ctx.clone(),
                 session_id,

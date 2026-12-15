@@ -112,7 +112,6 @@ impl SessionIntake {
     }
 }
 
-/// The CLIENT_SETUP decision and the SERVER_SETUP that answers it.
 fn session_setup_span(
     session_id: SessionId,
     peer: SessionPeer,
@@ -198,8 +197,6 @@ impl SessionHandler {
                         .await;
                 });
             }
-            // Arrivals are refused at the transport until the sessions
-            // already accepted have all closed.
             tokio::select! {
                 _ = async {
                     while endpoint.accept().await.is_ok() {}

@@ -33,41 +33,25 @@ use crate::modules::{
 };
 use tokio::sync::{Notify, watch};
 
-/// One entry of `upstream_tracks`. A track removed and created again under
-/// the same key is another entry, so whoever found the first one acts on
-/// none of the second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrackEntry {
     pub(crate) track_key: TrackKey,
     generation: u64,
 }
 
-/// What a SUBSCRIBE finds for its track. Each holds a `TrackReservation`,
-/// so the track wants its producers for the caller already.
 pub(crate) enum TrackLookup {
-    /// Producers feed the track.
     Ready(TrackState, TrackReservation),
-    /// Another SUBSCRIBE is creating the track; wait on its creation.
     Creating(watch::Receiver<CreationState>, TrackReservation),
-    /// The caller is to create the track: resolve its publishers and send
-    /// them SUBSCRIBE, or abandon the creation when there is none.
     Started(watch::Receiver<CreationState>, TrackReservation),
 }
 
-/// What `add_upstream_subscription_to_track` did with a producer.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ProducerJoin {
     Added,
-    /// The entry is gone, the publisher already feeds it, or the track does
-    /// not want it.
     NotTaken,
-    /// The publisher ended the subscription with PUBLISH_DONE before it
-    /// joined.
     Ended,
 }
 
-/// A forwarded PUBLISH between its send and its answer; dropping it lets the
-/// track forward another PUBLISH to the session.
 pub(crate) struct ForwardedPublish {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     entry: TrackEntry,
@@ -88,12 +72,6 @@ impl Drop for ForwardedPublish {
     }
 }
 
-/// Keeps a track wanting its producers for a subscriber that found it and is
-/// about to register its consumer. Dropping it only gives the reservation
-/// back, which suits a subscriber whose consumer is registered or whose entry
-/// is gone; a subscriber leaving without a consumer calls `release`
-/// (`sequences::release_reservation`), which lets go of the producers the
-/// track no longer wants too.
 pub(crate) struct TrackReservation {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     entry: TrackEntry,
@@ -106,10 +84,6 @@ impl TrackReservation {
         &self.entry
     }
 
-    /// For a subscriber that keeps no consumer of the track: releases its
-    /// reservation and the upstream subscriptions the track no longer wants,
-    /// like `end_downstream_subscription`. The caller sends their
-    /// UNSUBSCRIBEs. `None` when the entry is gone.
     pub(crate) fn release(mut self) -> Option<RemovedDownstreamSubscription> {
         self.released = true;
         let mut track = self.directory.occupied_track(&self.entry)?;
@@ -132,8 +106,6 @@ impl Drop for TrackReservation {
     }
 }
 
-/// A SUBSCRIBE held awaiting a publisher (draft-18 §10.2.6), registered
-/// until it drops.
 pub(crate) struct RendezvousWaiter {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     key: (SessionId, u64),
@@ -141,29 +113,21 @@ pub(crate) struct RendezvousWaiter {
 }
 
 impl RendezvousWaiter {
-    /// What wakes the holder, which waits apart from the registration.
     pub(crate) fn wake(&self) -> RendezvousWake {
         RendezvousWake(self.publisher_appeared.clone())
     }
 }
 
-/// Wakes the holder of a `RendezvousWaiter`.
 pub(crate) struct RendezvousWake(Arc<Notify>);
 
 impl RendezvousWake {
-    /// Waits until a publisher of the track's namespace or a PUBLISH of the
-    /// track appeared since the last call. The publisher may have left
-    /// again, so the holder resolves the publishers before serving.
     pub(crate) async fn publisher_appeared(&self) {
         self.0.notified().await;
     }
 }
 
-/// One entry of `rendezvous_waiters`.
 struct RendezvousWaiterEntry {
     track_key: TrackKey,
-    /// Whether the subscriber is a client, whose wait the route registry
-    /// learns of (`watched_namespaces`).
     requester: SessionPeer,
     publisher_appeared: Arc<Notify>,
 }
@@ -184,13 +148,8 @@ pub(crate) struct DownstreamSubscriptionState {
 pub(crate) struct InMemoryLocalPubSubDirectory {
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
-    /// The track of each consumer, keyed like `Track::consumers`. A track
-    /// entry is locked before this index.
     consumer_tracks: DashMap<(SessionId, u64), TrackKey>,
-    /// The SUBSCRIBEs held awaiting a publisher (draft-18 §10.2.6), by
-    /// subscriber session and request.
     rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
-    /// Unix milliseconds of the start of the drain.
     draining_since_ms: OnceLock<u64>,
 }
 
@@ -219,14 +178,12 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// `None` once the entry is gone, even when another one replaced it.
     fn track_mut(&self, entry: &TrackEntry) -> Option<RefMut<'_, TrackKey, Track>> {
         self.upstream_tracks
             .get_mut(&entry.track_key)
             .filter(|track| track.generation == entry.generation)
     }
 
-    /// `track_mut` for a caller that may remove the entry.
     fn occupied_track(&self, entry: &TrackEntry) -> Option<OccupiedEntry<'_, TrackKey, Track>> {
         match self.upstream_tracks.entry(entry.track_key.clone()) {
             Entry::Occupied(track) if track.get().generation == entry.generation => Some(track),
@@ -269,9 +226,6 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// Registers a SUBSCRIBE of `track_key` held awaiting a publisher
-    /// (draft-18 §10.2.6). Register before resolving the publishers, so that
-    /// one appearing meanwhile wakes the waiter.
     pub(crate) fn register_rendezvous_waiter(
         self: &Arc<Self>,
         session_id: SessionId,
@@ -365,8 +319,6 @@ impl InMemoryLocalPubSubDirectory {
                 .extend(downstream_subscriptions);
         }
 
-        // The PUBLISHes that took the place of the relay's SUBSCRIBEs to the
-        // session go unhandled now.
         let awaited: Vec<_> = self
             .upstream_tracks
             .iter()
@@ -387,7 +339,6 @@ impl InMemoryLocalPubSubDirectory {
         removed
     }
 
-    /// The tracks under the prefix that a publisher feeds.
     pub(crate) fn published_tracks_under(
         &self,
         track_namespace_prefix: &TrackNamespace,
@@ -432,7 +383,6 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
-    /// The client sessions that PUBLISH the track here.
     pub(crate) fn client_track_publishers(&self, track_key: &TrackKey) -> BTreeSet<SessionId> {
         self.upstream_tracks
             .get(track_key)
@@ -465,8 +415,6 @@ impl InMemoryLocalPubSubDirectory {
             .collect()
     }
 
-    /// The namespaces clients want tracks of: those of tracks with a client
-    /// consumer and of client SUBSCRIBEs held awaiting a publisher.
     pub(crate) fn watched_namespaces(&self) -> HashSet<TrackNamespace> {
         self.upstream_tracks
             .iter()
@@ -481,8 +429,6 @@ impl InMemoryLocalPubSubDirectory {
             .collect()
     }
 
-    /// The tracks the session holds a producer of, whatever its initiator
-    /// (PUBLISH or SUBSCRIBE).
     pub(crate) fn tracks_fed_by(&self, publisher_session_id: SessionId) -> Vec<TrackEntry> {
         self.upstream_tracks
             .iter()
@@ -491,7 +437,6 @@ impl InMemoryLocalPubSubDirectory {
             .collect()
     }
 
-    /// One entry per publisher feeding each track.
     pub(crate) fn active_upstream_tracks(&self) -> Vec<(SessionId, TrackKey)> {
         self.upstream_tracks
             .iter()
@@ -528,7 +473,6 @@ impl InMemoryLocalPubSubDirectory {
             .collect()
     }
 
-    /// While true, this relay owns the track's route.
     pub(crate) fn has_client_published_track(&self, track_key: &TrackKey) -> bool {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
             track
@@ -541,7 +485,6 @@ impl InMemoryLocalPubSubDirectory {
         self.upstream_tracks.contains_key(track_key)
     }
 
-    /// `None` for a track no producer feeds yet (see `TrackLookup`).
     pub(crate) fn track_state(&self, track_key: &TrackKey) -> Option<TrackState> {
         self.upstream_tracks
             .get(track_key)
@@ -556,18 +499,12 @@ impl InMemoryLocalPubSubDirectory {
             .map(|track| Self::entry_of(track_key, &track))
     }
 
-    /// `track_state` of `entry`; `None` once it is gone.
     pub(crate) fn entry_state(&self, entry: &TrackEntry) -> Option<TrackState> {
         self.track_mut(entry)
             .filter(|track| !track.producers.is_empty())
             .map(|track| track.state())
     }
 
-    /// Finds the track for a SUBSCRIBE from a `requester` peer, or starts its
-    /// creation: the entry is inserted `Creating` so that the SUBSCRIBEs
-    /// that follow wait for this one instead of subscribing upstream again.
-    /// A `Started` creator counts as one pending producer and must call
-    /// `pending_producer_ended` after sending its upstream SUBSCRIBEs.
     pub(crate) fn track_or_begin_creation(
         self: &Arc<Self>,
         track_key: &TrackKey,
@@ -612,7 +549,6 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// See `Track::begin_upstream_subscribe`; false when the entry is gone.
     pub(crate) fn begin_upstream_subscribe(
         &self,
         entry: &TrackEntry,
@@ -634,10 +570,6 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// An upstream SUBSCRIBE for the track ended without a producer. Returns
-    /// true when it ended a track its last producer left (see
-    /// `Track::outlive_last_producer`); the caller then tells the cache its
-    /// publisher left.
     pub(crate) fn pending_producer_ended(
         &self,
         entry: &TrackEntry,
@@ -671,7 +603,6 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// See `Track::take_by_publish`; false when the entry is gone.
     pub(crate) fn take_by_publish(
         &self,
         entry: &TrackEntry,
@@ -681,7 +612,6 @@ impl InMemoryLocalPubSubDirectory {
             .is_some_and(|mut track| track.take_by_publish(publisher_session_id))
     }
 
-    /// See `Track::end_publish_wait`; false when the entry is gone.
     pub(crate) fn end_publish_wait(
         &self,
         entry: &TrackEntry,
@@ -691,10 +621,6 @@ impl InMemoryLocalPubSubDirectory {
             .is_some_and(|mut track| track.end_publish_wait(publisher_session_id).is_some())
     }
 
-    /// The relay handled a PUBLISH of the track from `publisher_session_id`,
-    /// whatever its outcome, which ends the pending producer of an upstream
-    /// SUBSCRIBE whose place it took (`Track::publish_handled`). Returns
-    /// true like `pending_producer_ended`.
     pub(crate) fn publish_handled(
         &self,
         publisher_session_id: SessionId,
@@ -709,10 +635,6 @@ impl InMemoryLocalPubSubDirectory {
         self.end_pending_producer(track, None, match_kind)
     }
 
-    /// The upstream subscriptions to send `new_group_request` on, for a
-    /// track whose Largest Group is `largest_group`: those of its publishers
-    /// with dynamic groups when its `NewGroupRequestGate` admits the request,
-    /// which is then recorded as sent; none otherwise.
     pub(crate) fn admit_new_group_request(
         &self,
         track_key: &TrackKey,
@@ -733,8 +655,6 @@ impl InMemoryLocalPubSubDirectory {
         subscriptions
     }
 
-    /// Records the NEW_GROUP_REQUEST the upstream SUBSCRIBEs creating the
-    /// track carry.
     pub(crate) fn record_new_group_request(&self, entry: &TrackEntry, new_group_request: u64) {
         if let Some(mut track) = self.track_mut(entry) {
             track
@@ -743,9 +663,6 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// Records the Largest Group in the SUBSCRIBE_OK of an upstream SUBSCRIBE
-    /// that carried a NEW_GROUP_REQUEST. Call it before the SUBSCRIBE_OK's
-    /// producer is added, which lets the subscribers' requests through.
     pub(crate) fn new_group_request_subscribe_answered(
         &self,
         entry: &TrackEntry,
@@ -793,9 +710,6 @@ impl InMemoryLocalPubSubDirectory {
         )
     }
 
-    /// Marks a PUBLISH for the track as on its way to `session_id`, so no
-    /// second one is sent meanwhile. `None` when the track is gone, the
-    /// session already receives it, or a PUBLISH to it is already on its way.
     pub(crate) fn begin_forwarded_publish(
         self: &Arc<Self>,
         track_key: &TrackKey,
@@ -812,11 +726,9 @@ impl InMemoryLocalPubSubDirectory {
             })
     }
 
-    /// Registers the producer of a PUBLISH and returns the Forward State it
-    /// starts in, with the publisher's earlier producer of the track it
-    /// replaces. moqt admits the PUBLISH only once the publisher's earlier
-    /// subscription of the track has ended (draft-18 §5.1), so that producer
-    /// at most still reads the streams its PUBLISH_DONE counted.
+    /// moqt admits the PUBLISH only once the publisher's earlier subscription
+    /// of the track has ended (draft-18 §5.1), so that producer at most still
+    /// reads the streams its PUBLISH_DONE counted.
     pub(crate) fn register_published_subscription(
         &self,
         track_key: TrackKey,
@@ -832,7 +744,6 @@ impl InMemoryLocalPubSubDirectory {
         joined
     }
 
-    /// Inserts a producer of either initiator.
     #[cfg(test)]
     pub(crate) fn register_upstream_subscription(
         &self,
@@ -856,8 +767,6 @@ impl InMemoryLocalPubSubDirectory {
             .take_upstream_forward_update(publisher_session_id)
     }
 
-    /// Whether `add_upstream_subscription_to_track` would take a producer
-    /// from this publisher now.
     pub(crate) fn track_takes_publisher(
         &self,
         entry: &TrackEntry,
@@ -868,8 +777,6 @@ impl InMemoryLocalPubSubDirectory {
             .is_some_and(|track| track.takes(publisher_session_id, publisher_peer))
     }
 
-    /// The first producer of a track being created completes the creation.
-    /// A producer not added is dropped, which stops its ingest.
     pub(crate) fn add_upstream_subscription_to_track(
         &self,
         entry: &TrackEntry,
@@ -910,8 +817,6 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
-    /// Leaves the track's downstream registrations to their subscribers: a
-    /// malformed track ends their runners on its own.
     pub(crate) fn remove_upstream_track(&self, track_key: &TrackKey) -> Vec<(SessionId, Producer)> {
         self.upstream_tracks
             .remove(track_key)
@@ -919,11 +824,6 @@ impl InMemoryLocalPubSubDirectory {
             .unwrap_or_default()
     }
 
-    /// Hands the PUBLISH_DONE `end` of the upstream subscription to its
-    /// producer's ingest, which reads the streams still inbound before the
-    /// subscription ends (see `IngestTask::end_upstream`). Returns `end` when
-    /// no producer has the subscription or its ingest has finished: then
-    /// `end_upstream_subscription` ends it at once.
     pub(crate) fn drain_upstream_subscription(
         &self,
         publisher_session_id: SessionId,
@@ -960,9 +860,6 @@ impl InMemoryLocalPubSubDirectory {
             })
             .map(|entry| entry.key().clone());
         let Some(track_key) = track_key else {
-            // No producer has it yet: its SUBSCRIBE_OK may still be on its way
-            // to `add_upstream_subscription_to_track`, so every track
-            // subscribing to the publisher records the end.
             for mut track in self.upstream_tracks.iter_mut() {
                 track.upstream_subscription_ended(publisher_session_id, upstream_request_id);
             }
@@ -972,8 +869,6 @@ impl InMemoryLocalPubSubDirectory {
         Some(track_key)
     }
 
-    /// The downstream subscriptions are swept while the track entry is still
-    /// held, so a track recreated under the same key keeps its own.
     fn end_publisher_subscription(
         &self,
         track_key: &TrackKey,
@@ -992,10 +887,6 @@ impl InMemoryLocalPubSubDirectory {
         Some(removed)
     }
 
-    /// `entry` is the track entry the subscriber found; returns `None` when
-    /// it is gone. The returned
-    /// stop receiver resolves once the registration is removed, however that happens; the
-    /// subscription's egress runner lives exactly until then.
     pub(crate) fn register_downstream_subscription(
         &self,
         entry: &TrackEntry,
@@ -1005,9 +896,6 @@ impl InMemoryLocalPubSubDirectory {
         subscription: DownstreamSubscription,
         delivery_control: DeliveryControl,
     ) -> Option<DownstreamRunnerSignals> {
-        // The track entry stays locked until the consumer is inserted: a
-        // concurrent removal of the track either finds it or makes this
-        // registration fail.
         let track_key = subscription.track_key.clone();
         let mut track = self.track_mut(entry)?;
         let (consumer, signals) = Consumer::new(subscription, subscriber_peer, delivery_control);
@@ -1018,11 +906,6 @@ impl InMemoryLocalPubSubDirectory {
         Some(signals)
     }
 
-    /// Applies an update to the registration's delivery control (see
-    /// `DeliveryControl::apply_update`). `told_largest` is the Largest
-    /// Location the update's answer gave the subscriber, if it gave one; an
-    /// update that turns Forward on makes it the Joining Location. Returns
-    /// `false` when no such downstream subscription is registered.
     pub(crate) fn update_downstream_delivery(
         &self,
         downstream_session_id: SessionId,
@@ -1045,15 +928,6 @@ impl InMemoryLocalPubSubDirectory {
         true
     }
 
-    /// The last downstream subscriber leaving releases the track's
-    /// SUBSCRIBE-initiated upstream subscriptions, and the last client
-    /// subscriber leaving releases those from relays: a relay's upstream
-    /// subscription only serves this relay's clients, so two relays feeding
-    /// each other never keep a track alive between them. PUBLISH-initiated
-    /// subscriptions stay until their publisher ends them, except while the
-    /// relay drains, when the last downstream subscriber releases them too.
-    /// Relay subscribers left on a track whose every upstream subscription
-    /// was released end with TRACK_ENDED.
     pub(crate) fn remove_downstream_subscription(
         &self,
         downstream_session_id: SessionId,
@@ -1062,10 +936,6 @@ impl InMemoryLocalPubSubDirectory {
         self.end_downstream_subscription(downstream_session_id, downstream_subscribe_id, None)
     }
 
-    /// Removes the registration like `remove_downstream_subscription`; `end`,
-    /// when given, goes to its egress runner, which answers it with
-    /// PUBLISH_DONE once its streams are done. Without it the subscriber
-    /// ended the subscription and no PUBLISH_DONE is sent.
     pub(crate) fn end_downstream_subscription(
         &self,
         downstream_session_id: SessionId,
@@ -1094,10 +964,6 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
-    /// Removes the producers the track no longer wants after a subscriber
-    /// left and returns their upstream subscriptions to UNSUBSCRIBE. Ends and
-    /// removes the track when no producer is left, unless its remaining
-    /// subscribers wait for an upstream SUBSCRIBE in flight.
     fn release_unwanted_producers(
         &self,
         mut entry: OccupiedEntry<'_, TrackKey, Track>,
@@ -1128,9 +994,6 @@ impl InMemoryLocalPubSubDirectory {
                 !released
             });
         }
-        // With subscribers left, a track that had no producer already waits
-        // (kept by `outlive_last_producer`); one that just lost its last
-        // producer waits only while an upstream SUBSCRIBE is in flight.
         if !track.producers.is_empty() {
             track.report_upstream_forward(&track_key);
         } else if !(downstream_remains
@@ -1147,8 +1010,6 @@ impl InMemoryLocalPubSubDirectory {
         released_upstream_subscriptions
     }
 
-    /// Ends every consumer of `track`, whose last producer ended, with the
-    /// PUBLISH_DONE reason `end`. The caller holds the track's entry.
     fn end_downstream_subscriptions(
         &self,
         track: &mut Track,
@@ -2320,8 +2181,6 @@ mod tests {
         assert!(!table.track_takes_publisher(&entry, 3, SessionPeer::Client));
     }
 
-    /// A track that a client SUBSCRIBE found ready, then removed when its
-    /// only publisher left, and created again by a relay's SUBSCRIBE.
     fn recreated_after_a_client_found_it() -> (
         Arc<InMemoryLocalPubSubDirectory>,
         TrackReservation,
@@ -2529,8 +2388,6 @@ mod tests {
         assert!(!table.has_client_published_track(&track_key));
     }
 
-    /// A track a client PUBLISHed and the one downstream subscription 100 of
-    /// session 2.
     fn published_track_with_one_subscriber(
         draining: bool,
     ) -> (InMemoryLocalPubSubDirectory, TrackKey) {

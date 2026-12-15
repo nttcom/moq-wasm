@@ -1,24 +1,18 @@
 use moqt::object::Location;
 
-/// A position in a track: before a Location, or past the last one. Ends
-/// half-open ranges of Locations, so a range through group `u64::MAX`
-/// (draft-18 Group IDs are vi64) has an end. Variant order puts `PastLast`
-/// after every `At`.
+/// Ends half-open ranges of Locations, so a range through group `u64::MAX`
+/// (draft-18 Group IDs are vi64) has an end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LocationCursor {
-    /// Before this Location.
     At(Location),
-    /// After [`Location::MAX`].
     PastLast,
 }
 
 impl LocationCursor {
-    /// Right after `at`: `PastLast` after [`Location::MAX`].
     pub(crate) fn after(at: Location) -> Self {
         at.next().map_or(Self::PastLast, Self::At)
     }
 
-    /// Right after the last Object ID of `group_id`.
     pub(crate) fn after_group(group_id: u64) -> Self {
         Self::after(Location {
             group_id,

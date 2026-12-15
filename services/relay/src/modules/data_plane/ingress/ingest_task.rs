@@ -18,7 +18,6 @@ use crate::modules::{
     },
 };
 
-/// What every reader of one publisher's track shares.
 #[derive(Clone)]
 pub(crate) struct TrackIngest {
     pub(crate) track_key: TrackKey,
@@ -40,7 +39,6 @@ pub(crate) struct IngestStart {
     pub(crate) publisher_session_span: Span,
 }
 
-/// The PUBLISH_DONE that ended an upstream subscription.
 #[derive(Debug)]
 pub(crate) struct UpstreamEnd {
     pub(crate) reason: PublishDoneReason,
@@ -49,25 +47,17 @@ pub(crate) struct UpstreamEnd {
     pub(crate) stream_count: u64,
 }
 
-/// The ingest of one publisher's track: waits for the publisher's data
-/// receiver, then reads every subgroup stream or datagram into the track's
-/// cache. Dropping it stops the readers.
 pub(crate) struct IngestTask {
     publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
-    /// `None` once the subscription's PUBLISH_DONE was handed over.
     end_sender: Option<oneshot::Sender<UpstreamEnd>>,
     _stop_sender: watch::Sender<bool>,
     _join_handle: JoinHandle<()>,
 }
 
 impl IngestTask {
-    /// Only links `request_span`: a clone kept by the task would hold the
-    /// request span open until the track ends.
     pub(crate) fn run(start: IngestStart, request_span: &Span) -> Self {
         let (stop_sender, stop_receiver) = watch::channel(false);
         let (end_sender, end_receiver) = oneshot::channel();
-        // The ingest outlives the request that starts it, so its span roots
-        // its own trace, linked to the request and to the publisher session.
         let span = tracing::info_span!(
             parent: None,
             "relay.upstream.ingress",
@@ -90,14 +80,9 @@ impl IngestTask {
         }
     }
 
-    /// Hands the subscription's PUBLISH_DONE to the ingest, which reads the
-    /// streams still inbound and then sends `UpstreamSubscriptionDrained` to
-    /// the publisher's mailbox. Returns `end` when the ingest has already
-    /// finished, so nothing is left to read.
     pub(crate) fn end_upstream(&mut self, end: UpstreamEnd) -> Result<(), UpstreamEnd> {
         match self.end_sender.take() {
             Some(end_sender) => end_sender.send(end),
-            // A repeated PUBLISH_DONE: the first one's drain goes on.
             None => Ok(()),
         }
     }
@@ -186,8 +171,6 @@ impl IngestTask {
     }
 }
 
-/// The publisher's track properties count in the cache's served set while
-/// its ingest runs (see `TrackCache::publisher_started`).
 struct ServingPublisher<'a> {
     cache: &'a TrackCache,
     publisher_session_id: SessionId,
@@ -215,7 +198,6 @@ impl Drop for ServingPublisher<'_> {
 
 #[cfg(test)]
 impl IngestTask {
-    /// An ingest that reads nothing, for producers under test.
     pub(crate) fn idle() -> Self {
         Self::idle_notifying(mpsc::unbounded_channel().0)
     }
@@ -272,9 +254,6 @@ mod tests {
         }
     }
 
-    /// Starts the ingest of `publisher_session_id`, whose upstream request id
-    /// equals its session id, and waits until it created the publisher's
-    /// data receiver.
     async fn start(cache: &Arc<TrackCache>, publisher_session_id: SessionId) -> UpstreamPublisher {
         start_in_request(cache, publisher_session_id, &Span::none()).await
     }

@@ -16,10 +16,6 @@ use crate::modules::{
     },
 };
 
-// An anonymous session may only reach `anon/...`, so its SUBSCRIBE_NAMESPACE
-// for the root is served as one for `anon`: clients that subscribe to the root
-// unconditionally (moq-rs does on every session) still discover anonymous
-// broadcasts instead of being refused.
 fn is_anonymous_root(
     token: Option<&VerifiedToken>,
     track_namespace_prefix: &TrackNamespace,
@@ -73,8 +69,6 @@ pub(crate) fn scope_anonymous_root_subscription(
     }
 }
 
-/// An anonymous session's update from or to the root prefix, scoped to
-/// `anon` as its SUBSCRIBE_NAMESPACE for the root is.
 struct AnonymousRootSubscribeNamespaceUpdate {
     inner: Box<dyn SubscribeNamespaceUpdateHandler>,
     track_namespace_prefix: TrackNamespace,

@@ -15,89 +15,54 @@ use crate::modules::{
     },
 };
 
-/// One PUBLISH_NAMESPACE: the session that sent it and its Request ID.
-/// A session's earlier PUBLISH_NAMESPACE of a namespace can be withdrawn
-/// after its later one was accepted.
 type NamespacePublication = (SessionId, u64);
 
-/// A namespace's publications and the peer of each publisher. Client
-/// publishers own the namespace's route.
 type NamespacePublishers = BTreeMap<NamespacePublication, SessionPeer>;
 
 /// The subscriptions to one prefix, one per session and interest: a draft-18
-/// session holds its SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS apart. Client
-/// subscriptions own the prefix's route.
+/// session holds its SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS apart.
 type PrefixSubscriptions = HashMap<(SessionId, NamespaceInterest), NamespaceSubscription>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NamespaceSubscription {
     pub(crate) interest: NamespaceInterest,
     pub(crate) peer: SessionPeer,
-    /// The Forward State of the PUBLISH messages it receives.
     pub(crate) forward: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerRemoval {
-    /// Nothing changed.
     NotRegistered,
     ClientsRemain,
     NoClientsRemain,
 }
 
-/// What `NamespaceState::withdraw_publication` did with a
-/// PUBLISH_NAMESPACE_DONE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Withdrawal {
-    /// It ends a namespace subscription this relay replaced at another relay
-    /// (`subscribe_namespace::end_replaced_subscriptions`); the wider
-    /// subscription announces the namespace again.
     Ignored,
-    /// The namespace came on a subscription being replaced, so whether clients
-    /// lose it waits for the wider subscription's answer
-    /// (`finish_replacement`).
     Deferred,
-    /// A client withdrew a namespace it does not publish.
     NotPublished,
     Withdrawn(PeerRemoval),
 }
 
-/// What `NamespaceState::add_moved_prefix` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrefixMove {
-    /// The session holds no such subscription.
     NotHeld,
     Unchanged,
-    /// The new prefix overlaps another subscription of the session.
     Overlaps,
-    /// The subscription now holds the new prefix too, until the old one is
-    /// released.
     Added(NamespaceSubscription),
 }
 
-/// What a session's departure withdrew.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RemovedNamespaces {
-    /// The namespaces whose announcements or routes may need withdrawal: a
-    /// client's whose last client publisher left, a relay's whose last
-    /// publisher left.
     pub(crate) publications: Vec<TrackNamespace>,
-    /// The prefixes whose last client subscription was the session's.
     pub(crate) client_prefixes: Vec<TrackNamespacePrefix>,
 }
 
-/// The relay's namespace state: the namespaces each session publishes, the
-/// namespace subscriptions each session holds, the namespaces announced to
-/// each session, this relay's own namespace subscriptions at other relays,
-/// and the namespace routes it holds in the route registry. Each method is one transition or query, so a caller that holds
-/// `NamespaceRegistry::state` decides on all of it at once and sends after
-/// releasing it.
 #[derive(Default)]
 pub(crate) struct NamespaceState {
     publications: BTreeMap<TrackNamespace, NamespacePublishers>,
     subscriptions: BTreeMap<TrackNamespacePrefix, PrefixSubscriptions>,
-    /// Per session, the namespaces this relay sent PUBLISH_NAMESPACE for and
-    /// has not withdrawn.
     announced: HashMap<SessionId, BTreeSet<TrackNamespace>>,
     relay_subscriptions: RelaySubscriptions,
     held_routes: HashSet<NamespaceRoute>,
@@ -123,13 +88,11 @@ fn is_watched_by_client(
     })
 }
 
-/// Whether a subscription of `interest` receives any of what `wanted` asks for.
 fn covers(interest: NamespaceInterest, wanted: NamespaceInterest) -> bool {
     (wanted.includes_namespaces() && interest.includes_namespaces())
         || (wanted.includes_tracks() && interest.includes_tracks())
 }
 
-/// Removes every publication of the session; returns its peer when it had one.
 fn remove_session_publications(
     publishers: &mut NamespacePublishers,
     session_id: SessionId,
@@ -146,10 +109,6 @@ fn remove_session_publications(
 }
 
 impl NamespaceState {
-    /// Registers a PUBLISH_NAMESPACE, unless a relay sent it on a namespace
-    /// subscription this relay replaced, which ended it before it was heard:
-    /// the wider subscription announces the namespace again. Returns whether
-    /// it registered it.
     pub(crate) fn publish(
         &mut self,
         session_id: SessionId,
@@ -172,10 +131,8 @@ impl NamespaceState {
     }
 
     /// Applies a PUBLISH_NAMESPACE_DONE of the session's request `request_id`,
-    /// or of all its publications of the namespace when `request_id` is
-    /// `None` (draft-14). A relay may withdraw a namespace this relay never
-    /// registered for it, so only a client's DONE requires its own
-    /// publication.
+    /// or of all its publications of the namespace when `request_id` is `None`
+    /// (draft-14).
     pub(crate) fn withdraw_publication(
         &mut self,
         session_id: SessionId,
@@ -206,9 +163,6 @@ impl NamespaceState {
         }
     }
 
-    /// Removes the session's publication `request_id` of the namespace, or all
-    /// of them when `None`. `NoClientsRemain` tells the caller it may withdraw
-    /// the namespace's route.
     pub(crate) fn unpublish(
         &mut self,
         session_id: SessionId,
@@ -238,16 +192,12 @@ impl NamespaceState {
         self.publications.contains_key(track_namespace)
     }
 
-    /// Another relay is told only of namespaces a client publishes here
-    /// (split horizon).
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
         self.publications
             .get(track_namespace)
             .is_some_and(has_client)
     }
 
-    /// A client subscriber is told of a namespace while anyone publishes it, a
-    /// relay subscriber while a client does (split horizon).
     pub(crate) fn announces_to(
         &self,
         subscriber_peer: SessionPeer,
@@ -259,8 +209,6 @@ impl NamespaceState {
         }
     }
 
-    /// `Client` when a session other than `session_id` publishes the
-    /// namespace as a client, else `Relay` when one does as a relay.
     fn other_publisher(
         &self,
         track_namespace: &TrackNamespace,
@@ -322,17 +270,10 @@ impl NamespaceState {
             .collect()
     }
 
-    /// Whether a client's namespace subscription covers the namespace.
     pub(crate) fn is_watched_by_client(&self, track_namespace: &TrackNamespace) -> bool {
         is_watched_by_client(&self.subscriptions, track_namespace)
     }
 
-    /// Drops relay-origin publications under the prefix once no client
-    /// subscriber covers them anymore. Relay-learned namespaces are only
-    /// withdrawn by a best-effort PUBLISH_NAMESPACE_DONE, which can be missed
-    /// when the remote publisher and the local subscriber leave at the same
-    /// time; purging here lets the next subscriber re-learn them from the
-    /// route registry instead of a stale local copy.
     pub(crate) fn purge_relay_publications(&mut self, track_namespace_prefix: &TrackNamespace) {
         let purged: Vec<TrackNamespace> = self
             .published_under(track_namespace_prefix)
@@ -458,16 +399,12 @@ impl NamespaceState {
             .copied()
     }
 
-    /// Whether a client subscribes to exactly this prefix; such a client owns
-    /// the prefix's route.
     pub(crate) fn has_client_subscriber(&self, track_namespace_prefix: &TrackNamespace) -> bool {
         self.subscriptions
             .get(track_namespace_prefix)
             .is_some_and(has_client_subscription)
     }
 
-    /// Returns true when no client subscriber remains for the prefix, i.e. the
-    /// caller may withdraw the prefix's route.
     pub(crate) fn unsubscribe(
         &mut self,
         session_id: SessionId,
@@ -485,9 +422,6 @@ impl NamespaceState {
         no_clients_remain
     }
 
-    /// The sessions with a subscription to a prefix of `track_namespace` that
-    /// asks for what `wanted` does, each with that subscription. A session has
-    /// at most one of them, since overlapping ones are refused.
     pub(crate) fn subscribers(
         &self,
         track_namespace: &TrackNamespace,
@@ -502,9 +436,6 @@ impl NamespaceState {
             .collect()
     }
 
-    /// The PUBLISH_NAMESPACEs a new publication may owe its namespace
-    /// subscribers. A namespace another relay announced reaches client
-    /// subscribers only (split horizon).
     pub(crate) fn announcements_of(
         &self,
         track_namespace: &TrackNamespace,
@@ -525,11 +456,6 @@ impl NamespaceState {
             .collect()
     }
 
-    /// The PUBLISH_NAMESPACE_DONEs owed to the namespace subscribers once the
-    /// publisher session withdrew it, as if none of the session's publications
-    /// of it remained. The publisher session is one of them when it
-    /// subscribes to the namespace, since its own namespace was announced to
-    /// it (draft-14 §9.28, draft-18 §10.18).
     pub(crate) fn withdrawals_of(
         &self,
         track_namespace: &TrackNamespace,
@@ -550,9 +476,6 @@ impl NamespaceState {
             .collect()
     }
 
-    /// Decides the announcement now and records what it sends, so the next
-    /// one on the session sees it. Call on the session's turn
-    /// (`NamespaceRegistry::deliver`).
     pub(crate) fn decide(&mut self, announcement: &Announcement) -> Result<Delivery, Skipped> {
         let Announcement {
             session_id,
@@ -647,18 +570,10 @@ impl NamespaceState {
         removed
     }
 
-    /// For a `Delivery::SubscribedNamespace` moqt did not send because no
-    /// namespace subscription of the session covers the namespace.
     pub(crate) fn not_covered(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) {
         self.forget_one(session_id, track_namespace);
     }
 
-    /// Call after UNSUBSCRIBE_NAMESPACE, after a refused SUBSCRIBE_NAMESPACE
-    /// once its error is sent (until then moqt holds the namespaces announced
-    /// on it), or after a prefix update with the prefix it moved away from and
-    /// `kept_prefix` the one it moved to; otherwise a later
-    /// SUBSCRIBE_NAMESPACE for the prefix gets no PUBLISH_NAMESPACE for these
-    /// namespaces.
     pub(crate) fn forget_announced(
         &mut self,
         session_id: SessionId,
@@ -677,7 +592,6 @@ impl NamespaceState {
         }
     }
 
-    /// Forgets the session, which left the session repository.
     pub(crate) fn remove_session(&mut self, session_id: SessionId) -> RemovedNamespaces {
         let mut removed = RemovedNamespaces::default();
         self.publications.retain(|track_namespace, publishers| {
@@ -706,10 +620,7 @@ impl NamespaceState {
 
     /// Holds the namespace for the relay session and returns the narrower
     /// subscriptions of the session it replaces, which the caller ends before
-    /// subscribing it: draft-18 §10.18 refuses an overlapping one. Returns
-    /// `None` when a subscription of the session already covers it. Call under
-    /// `NamespaceRegistry::lock_relay_session`, and `finish_replacement` after
-    /// the answer when some were replaced.
+    /// subscribing it: draft-18 §10.18 refuses an overlapping one.
     pub(crate) fn subscribe_at_relay(
         &mut self,
         session_id: SessionId,
@@ -718,7 +629,6 @@ impl NamespaceState {
         self.relay_subscriptions.insert(session_id, track_namespace)
     }
 
-    /// Returns whether the relay session held the subscription.
     pub(crate) fn unsubscribe_at_relay(
         &mut self,
         session_id: SessionId,
@@ -735,8 +645,6 @@ impl NamespaceState {
             .sessions_under_prefix(track_namespace_prefix)
     }
 
-    /// Removes and returns the relay session's subscriptions under the prefix
-    /// that no client's namespace subscription covers anymore.
     pub(crate) fn release_relay_subscriptions_under(
         &mut self,
         session_id: SessionId,
@@ -750,10 +658,6 @@ impl NamespaceState {
         )
     }
 
-    /// Removes the relay session's publications under a subscription it
-    /// replaces and returns their namespaces; those PUBLISH_NAMESPACEs and
-    /// their PUBLISH_NAMESPACE_DONEs are ignored from now on. Call before
-    /// ending the replaced subscription.
     pub(crate) fn supersede_publications_under(
         &mut self,
         session_id: SessionId,
@@ -780,8 +684,6 @@ impl NamespaceState {
         withdrawn
     }
 
-    /// `supersede_publications_under` for the PUBLISH_NAMESPACEs an
-    /// UNSUBSCRIBE_NAMESPACE ended, heard of yet or not.
     pub(crate) fn supersede(
         &mut self,
         session_id: SessionId,
@@ -790,15 +692,10 @@ impl NamespaceState {
         self.relay_subscriptions.supersede(session_id, request_ids);
     }
 
-    /// Ends the relay session's replacement and returns the namespaces whose
-    /// withdrawal `withdraw_publication` deferred.
     pub(crate) fn finish_replacement(&mut self, session_id: SessionId) -> Vec<TrackNamespace> {
         self.relay_subscriptions.finish_replacement(session_id)
     }
 
-    /// What brings the route in the route registry to what clients want.
-    /// Call on the route's turn (`NamespaceRegistry::lock_route`), and
-    /// `route_changed` once the route registry took the change.
     pub(crate) fn route_change(&self, route: &NamespaceRoute) -> Option<RouteChange> {
         let wanted = match route {
             NamespaceRoute::Publisher(track_namespace) => {
@@ -818,19 +715,14 @@ impl NamespaceState {
         };
     }
 
-    /// Marks the namespace watched by a client; returns whether its route is
-    /// to be registered, since it was not watched yet.
     pub(crate) fn watch_route(&mut self, track_namespace: &TrackNamespace) -> bool {
         self.watched_routes.watch(track_namespace)
     }
 
-    /// Forgets a watched namespace whose route failed to register.
     pub(crate) fn forget_watched_route(&mut self, track_namespace: &TrackNamespace) {
         self.watched_routes.forget(track_namespace);
     }
 
-    /// One pass over the namespaces clients watch: returns and forgets those
-    /// whose routes no client wanted at this pass or the one before.
     pub(crate) fn pass_watched_routes(
         &mut self,
         watched: &HashSet<TrackNamespace>,
@@ -838,8 +730,6 @@ impl NamespaceState {
         self.watched_routes.pass(watched)
     }
 
-    /// Whether no session left anything behind. Watched-namespace routes
-    /// outlive their watchers until two passes find nobody watching them.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.publications.is_empty()

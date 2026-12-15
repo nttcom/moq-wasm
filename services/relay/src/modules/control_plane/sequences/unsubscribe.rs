@@ -6,11 +6,6 @@ use crate::modules::{
 pub(crate) struct Unsubscribe;
 
 impl Unsubscribe {
-    /// Removes the downstream subscription `subscribe_id` and releases the
-    /// upstream subscriptions it leaves unneeded; runs for an UNSUBSCRIBE,
-    /// for a subscription whose egress runner delivered its whole range, and
-    /// for one the relay ends with PUBLISH_DONE `end` (see
-    /// `InMemoryLocalPubSubDirectory::end_downstream_subscription`).
     pub(crate) async fn handle(
         &self,
         ctx: &RelayContext,

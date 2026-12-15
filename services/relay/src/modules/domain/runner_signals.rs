@@ -7,7 +7,6 @@ use crate::modules::domain::{
     publish_done_reason::PublishDoneReason,
 };
 
-/// The receiving ends of a consumer's signals, which its egress runner selects on.
 pub(crate) struct DownstreamRunnerSignals {
     pub(crate) stop_receiver: oneshot::Receiver<PublishDoneReason>,
     pub(crate) delivery_control_receiver: watch::Receiver<DeliveryControl>,

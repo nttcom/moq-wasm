@@ -13,8 +13,6 @@ use crate::modules::{
     test_support::mock_session::session_repository,
 };
 
-/// The session workers as the relay runs them: a session added to `repo`
-/// gets its worker.
 pub(crate) struct RunningSessionWorkers {
     _session_workers: SessionWorkers,
     pub(crate) repo: Arc<tokio::sync::Mutex<SessionRepository>>,

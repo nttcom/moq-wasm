@@ -8,7 +8,6 @@ pub(crate) trait SubscribeNamespaceHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn track_namespace_prefix(&self) -> &moqt::TrackNamespace;
     fn interest(&self) -> NamespaceInterest;
-    /// The Forward State of the PUBLISH messages the subscription receives.
     fn forward(&self) -> bool;
     async fn ok(&self) -> Result<(), moqt::TransportSendError>;
     async fn error(

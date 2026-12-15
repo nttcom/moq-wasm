@@ -38,12 +38,10 @@ pub(crate) fn requested_access(event: &MoqtSessionEvent) -> Option<(Operation, T
             } => Some((Operation::Subscribe, track_namespace)),
             FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
         },
-        // With a token it refreshes the session's token and reads no track.
         MoqtSessionEvent::TrackStatus(handler) => handler
             .authorization_tokens()
             .is_empty()
             .then(|| (Operation::Subscribe, handler.track_namespace().clone())),
-        // These are only logged, or act on what is registered under their own session.
         MoqtSessionEvent::GoAway(_)
         | MoqtSessionEvent::PublishNamespaceCancel(_)
         | MoqtSessionEvent::UnsubscribeNamespace(_)

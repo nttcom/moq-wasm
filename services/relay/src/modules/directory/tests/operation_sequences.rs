@@ -1,10 +1,3 @@
-//! Checks the directory's bookkeeping against a model after every
-//! operation, over random sequences of the calls the control plane makes on
-//! it. A SUBSCRIBE and a PUBLISH run in steps, as their handlers await
-//! between their calls, and each upstream SUBSCRIBE of a
-//! `PendingProducerTask` is claimed and answered in steps of its own, so
-//! other sessions' calls interleave with them.
-
 use crate::modules::test_support::ns;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,17 +37,13 @@ use crate::modules::{
 };
 
 const NAMESPACES: [&str; 3] = ["room", "room/member", "lobby"];
-/// Each track as the index of its namespace and its name.
 const TRACKS: [(usize, &str); 3] = [(1, "video"), (1, "audio"), (2, "video")];
-/// The empty prefix covers both namespaces, so it overlaps the others.
 const PREFIXES: [&str; 3] = ["room", "lobby", ""];
 const INTERESTS: [NamespaceInterest; 3] = [
     NamespaceInterest::Namespaces,
     NamespaceInterest::Tracks,
     NamespaceInterest::NamespacesAndTracks,
 ];
-/// A slot whose session was removed connects again under a new, larger
-/// session id.
 const SLOT_PEERS: [SessionPeer; 3] = [SessionPeer::Client, SessionPeer::Client, SessionPeer::Relay];
 
 fn track_key(track: usize) -> TrackKey {
@@ -93,23 +82,19 @@ enum Operation {
     UnsubscribeNamespace {
         pick: Index,
     },
-    /// The first step of a PUBLISH: its upstream subscription is registered.
     Publish {
         slot: usize,
         track: usize,
         on_demand: bool,
     },
-    /// The first step of a SUBSCRIBE: the track is looked up or created.
     Subscribe {
         slot: usize,
         track: usize,
         forward: bool,
     },
-    /// The next step of the slot's SUBSCRIBE, or the end of its PUBLISH.
     Advance {
         slot: usize,
     },
-    /// The next step of an upstream SUBSCRIBE: its claim, then its answer.
     AnswerUpstream {
         pick: Index,
         accepted: bool,
@@ -117,12 +102,10 @@ enum Operation {
     PublishDone {
         pick: Index,
     },
-    /// UNSUBSCRIBE, or the relay ending the subscription with PUBLISH_DONE.
     Unsubscribe {
         pick: Index,
         publish_done: bool,
     },
-    /// The relay forwards a track's PUBLISH to a namespace subscriber.
     ForwardPublish {
         slot: usize,
         track: usize,
@@ -172,10 +155,8 @@ fn operation() -> impl Strategy<Value = Operation> {
 }
 
 enum SubscribeStage {
-    /// The SUBSCRIBE created the track and is to resolve its publishers.
     Starting(watch::Receiver<CreationState>, TrackReservation),
     Waiting(watch::Receiver<CreationState>, TrackReservation),
-    /// The SUBSCRIBE found the track and is to register its consumer.
     Ready(TrackReservation),
 }
 
@@ -190,12 +171,7 @@ struct PendingSubscribe {
 struct Slot {
     session_id: SessionId,
     peer: SessionPeer,
-    /// The SUBSCRIBE the session's worker is handling; it handles no other
-    /// event meanwhile.
     in_flight: Option<PendingSubscribe>,
-    /// Whether the worker is between the two steps of a PUBLISH: its upstream
-    /// subscription is registered and it awaits the UNSUBSCRIBE of the
-    /// subscription it replaced before it sends PUBLISH_OK.
     publishing: bool,
 }
 
@@ -215,9 +191,6 @@ struct ModelConsumer {
     stop_receiver: oneshot::Receiver<PublishDoneReason>,
 }
 
-/// A consumer the step may drop without PUBLISH_DONE: its subscriber ended
-/// it or left, or its track turned out malformed and its runner ends on its
-/// own.
 enum SilentEnd {
     Consumer(SessionId, u64),
     Subscriber(SessionId),
@@ -243,9 +216,7 @@ struct Harness {
     next_session_id: SessionId,
     next_request_id: u64,
     publish_namespaces: BTreeMap<(SessionId, usize), SessionPeer>,
-    /// (session, prefix, interest) with the subscription's peer.
     namespace_subscriptions: BTreeMap<(SessionId, usize, usize), SessionPeer>,
-    /// The upstream subscriptions, by track and publisher session.
     producers: BTreeMap<(usize, SessionId), (u64, SubscriptionInitiator)>,
     consumers: Vec<ModelConsumer>,
     upstream_subscribes: Vec<UpstreamSubscribe>,
@@ -285,7 +256,6 @@ impl Harness {
         self.next_request_id
     }
 
-    /// The slot's session when its worker can take an event.
     fn idle_session(&self, slot: usize) -> Option<(SessionId, SessionPeer)> {
         let slot = &self.slots[slot];
         (slot.in_flight.is_none() && !slot.publishing).then_some((slot.session_id, slot.peer))
@@ -304,7 +274,6 @@ impl Harness {
         request_id: u64,
         initiator: SubscriptionInitiator,
     ) -> Result<(), TestCaseError> {
-        // The initiator decides whether the caller withdraws the track's route.
         let removed = self.producers.remove(&(track, publisher_session_id));
         prop_assert_eq!(
             removed,
@@ -360,8 +329,6 @@ impl Harness {
         }
     }
 
-    /// The relay sessions a route registry would list for the namespace: the
-    /// relays publishing it here.
     fn publisher_relays(&self, namespace: usize) -> Vec<(SessionId, SessionPeer)> {
         self.publish_namespaces
             .iter()
@@ -372,8 +339,6 @@ impl Harness {
             .collect()
     }
 
-    /// The relay sessions a route registry would list for the track's
-    /// namespace and its prefixes, one per relay, preferring an exact match.
     fn relay_publishers(
         &self,
         track_namespace: &TrackNamespace,
@@ -407,9 +372,6 @@ impl Harness {
             .collect()
     }
 
-    /// The clients publishing the track's namespace or a prefix of it, or
-    /// PUBLISHing the track, as `UpstreamPublisherResolver::resolve` finds
-    /// them.
     fn upstream_publishers(&self, track: usize) -> BTreeSet<(SessionId, PublisherMatch)> {
         let track_key = track_key(track);
         let exact_track = self.directory.client_track_publishers(&track_key);
@@ -443,8 +405,6 @@ impl Harness {
             .map(|slot| slot.peer)
     }
 
-    /// `Subscribe`'s `look_up_track`; `None` when the SUBSCRIBE is answered
-    /// with an error.
     fn look_up(&self, track: usize, peer: SessionPeer) -> Option<SubscribeStage> {
         if self.malformed_tracks.contains(&track) {
             return None;
@@ -477,7 +437,6 @@ impl Harness {
                     .note_publisher_appeared(&ns(NAMESPACES[namespace]), None);
                 self.publish_namespaces
                     .insert((session_id, namespace), peer);
-                // `join_tracks_wanting_publishers`
                 let announced = ns(NAMESPACES[namespace]);
                 let (publishers, joining) = match peer {
                     SessionPeer::Client => (vec![(session_id, peer)], Some(session_id)),
@@ -770,8 +729,6 @@ impl Harness {
         Ok(Vec::new())
     }
 
-    /// One step of `Subscribe::begin` or `Subscribe::resume`; `None` once the
-    /// SUBSCRIBE is answered.
     fn advance_subscribe(
         &mut self,
         session_id: SessionId,
@@ -781,7 +738,6 @@ impl Harness {
         let track = pending.track;
         let track_key = track_key(track);
         pending.stage = match pending.stage {
-            // `TrackCreationTask`
             SubscribeStage::Starting(creation, reservation) => {
                 let mut publishers: Vec<_> = self
                     .upstream_publishers(track)
@@ -819,7 +775,6 @@ impl Harness {
                     }
                 }
             }
-            // `accept_downstream_subscription`
             SubscribeStage::Ready(reservation) => {
                 if self.malformed_tracks.contains(&track) {
                     return None;
@@ -852,7 +807,6 @@ impl Harness {
         Some(pending)
     }
 
-    /// One step of a `PendingProducerTask`.
     fn answer_upstream(&mut self, index: usize, accepted: bool) {
         let upstream = &mut self.upstream_subscribes[index];
         let publisher_session_id = upstream.publisher_session_id;
@@ -872,7 +826,6 @@ impl Harness {
             return;
         }
         let upstream = self.upstream_subscribes.remove(index);
-        // A removed session answers no SUBSCRIBE.
         let failure = if accepted && self.peer_of(publisher_session_id).is_some() {
             if self.directory.track_takes_publisher(
                 &upstream.entry,
@@ -907,8 +860,6 @@ impl Harness {
             .pending_producer_ended(&upstream.entry, failure, upstream.match_kind);
     }
 
-    /// `DownstreamPublish::send` to a namespace subscriber the relay offers
-    /// the track to.
     fn forward_publish(&mut self, slot: usize, track: usize, blocked: bool) {
         let Slot {
             session_id, peer, ..
@@ -957,7 +908,6 @@ impl Harness {
         }
     }
 
-    /// Nothing in the directory refers to a removed session.
     fn check_session_forgotten(&self, session_id: SessionId) -> Result<(), TestCaseError> {
         let directory = &self.directory;
         for entry in directory.upstream_tracks.iter() {
@@ -1005,8 +955,6 @@ impl Harness {
         Ok(())
     }
 
-    /// An upstream SUBSCRIBE for the track has yet to end, or the SUBSCRIBE
-    /// creating it has yet to resolve its publishers.
     fn awaits_producer(&self, track: usize) -> bool {
         self.upstream_subscribes
             .iter()
@@ -1026,8 +974,6 @@ impl Harness {
     fn check(&mut self, silent_ends: &[SilentEnd]) -> Result<(), TestCaseError> {
         let directory = self.directory.clone();
 
-        // Every upstream subscription the directory drops is handed to its
-        // caller, which unsubscribes it; none appears unasked.
         let producers: BTreeMap<_, _> = directory
             .upstream_tracks
             .iter()
@@ -1050,8 +996,6 @@ impl Harness {
             .collect();
         prop_assert_eq!(producers, self.producers.clone(), "upstream subscriptions");
 
-        // The upstream publishers of a track are the clients publishing its
-        // namespace or a prefix of it, or PUBLISHing it.
         for (track, _) in TRACKS.into_iter().enumerate() {
             let namespace = track_key(track).track_namespace;
             let mut expected: BTreeMap<SessionId, PublisherMatch> = self
@@ -1132,8 +1076,6 @@ impl Harness {
             .collect();
         prop_assert_eq!(&namespace_subscriptions, &self.namespace_subscriptions);
 
-        // A consumer leaves the directory only with PUBLISH_DONE, unless its
-        // subscriber ended it or left, or its track is malformed.
         let consumers: BTreeMap<_, _> = directory
             .upstream_tracks
             .iter()
@@ -1182,16 +1124,12 @@ impl Harness {
                     key
                 );
             }
-            // A track is fed, or a producer is still on its way to it:
-            // otherwise its consumers never get an object or PUBLISH_DONE.
             prop_assert!(
                 !entry.producers.is_empty() || self.awaits_producer(track),
                 "{} has no producer and awaits none, with {} consumers",
                 entry.key(),
                 entry.consumers.len()
             );
-            // An upstream SUBSCRIBE lasts only while someone it serves receives
-            // the track or is about to.
             for (publisher, producer) in &entry.producers {
                 if producer.state.initiator != SubscriptionInitiator::Subscriber {
                     continue;

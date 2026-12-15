@@ -2,8 +2,6 @@ use moqt::object::SubgroupPart;
 
 #[async_trait::async_trait]
 pub(crate) trait StreamReceiver: Send + Sync + 'static {
-    /// `Ok(None)` means the stream finished normally (FIN); errors keep the
-    /// transport-closed / decode-failed distinction from `StreamReceiveError`.
     async fn receive_object(
         &mut self,
     ) -> Result<Option<SubgroupPart>, moqt::object::StreamReceiveError>;

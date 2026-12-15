@@ -11,11 +11,7 @@ pub(crate) struct VerifiedToken {
     pub(crate) subscribe: Option<NamespacePath>,
     pub(crate) is_relay: bool,
     pub(crate) expires_at: Option<SystemTime>,
-    /// The peer relay of a relay session: the `relayId` claim of the token it
-    /// presented, or the relay this relay dialed. `None` for a client.
     pub(crate) relay_id: Option<String>,
-    /// Reaches every namespace without being a relay token. Set on every
-    /// client session when `RELAY_AUTH_DISABLED` is set.
     pub(crate) unrestricted: bool,
 }
 

@@ -23,7 +23,7 @@ use crate::{
             upstream_publisher_resolver::UpstreamPublisherResolver,
         },
         data_plane::cache::{
-            disk_cache::{DiskCacheTask, prepare_directory},
+            disk_cache::{DiskCacheTask, create_directory_without_segments},
             eviction_job::EvictionJob,
             store::TrackCacheStore,
         },
@@ -44,7 +44,6 @@ use crate::{
 
 pub(crate) struct DataPlaneConfig {
     pub(crate) cache: CacheConfig,
-    /// `config.dir` must have gone through `prepare_directory`.
     pub(crate) disk_cache: Option<DiskCacheConfig>,
     pub(crate) fetch_fill_timeout: Duration,
 }
@@ -55,10 +54,8 @@ pub(crate) struct RelayServerDeps {
     pub(crate) route_registry: Arc<dyn RelayRouteRegistry>,
     pub(crate) authenticator: SessionAuthenticator,
     pub(crate) inter_relay_client: InterRelayClientConfig,
-    /// See `RelayConfig::moqt_versions`; accepted on both transports.
     pub(crate) versions: Vec<moqt::Version>,
     pub(crate) data_plane: DataPlaneConfig,
-    /// See `RelayConfig::rendezvous_timeout`.
     pub(crate) rendezvous_timeout: Duration,
 }
 
@@ -67,7 +64,6 @@ pub struct RelayServer {
     authenticator: Arc<SessionAuthenticator>,
     key_path: String,
     cert_path: String,
-    /// `None` serves the client port's certificate on the inner port.
     inner_certificate: Option<CertificateFiles>,
     versions: Vec<moqt::Version>,
     _session_workers: SessionWorkers,
@@ -103,7 +99,7 @@ impl RelayServer {
         };
         let authenticator = SessionAuthenticator::from_config(config.auth.as_ref())?;
         if let Some(disk_cache) = &config.disk_cache {
-            prepare_directory(&disk_cache.dir).await?;
+            create_directory_without_segments(&disk_cache.dir).await?;
             tracing::info!(dir = %disk_cache.dir.display(), max_bytes = disk_cache.max_bytes, "disk cache enabled");
         }
         let server = Self::new_with_deps(
@@ -115,8 +111,6 @@ impl RelayServer {
                 route_registry,
                 authenticator,
                 inter_relay_client: InterRelayClientConfig {
-                    // Without authentication there is no REDIS_URL, so
-                    // the relay dials no other relay.
                     relay_token: config.auth.map(|auth| auth.relay_token).unwrap_or_default(),
                     certificate_verification: config.inner_certificate_verification,
                     versions: config.moqt_versions.clone(),

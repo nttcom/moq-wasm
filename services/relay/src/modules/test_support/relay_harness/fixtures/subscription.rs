@@ -48,8 +48,6 @@ pub(crate) fn make_subscription(
     DownstreamSubscription::from(subscriber_initiated(0, filter_type))
 }
 
-/// An upstream subscription identified by `request_id`, for directory entries
-/// whose tests only care which request is released.
 pub(crate) fn upstream_subscription(request_id: u64) -> UpstreamSubscription {
     UpstreamSubscription::from(subscriber_initiated(
         request_id,

@@ -34,7 +34,6 @@ pub(crate) enum SubscriptionInitiator {
     Subscriber,
 }
 
-/// What the relay knows about one publisher's subscription to a track.
 #[derive(Clone, Debug)]
 pub(crate) struct ProducerState {
     pub(crate) subscription: UpstreamSubscription,
@@ -42,17 +41,12 @@ pub(crate) struct ProducerState {
     pub(crate) content_exists: ContentExists,
     pub(crate) initiator: SubscriptionInitiator,
     pub(crate) peer: SessionPeer,
-    /// The Forward State the relay last asked the publisher for, in its
-    /// SUBSCRIBE, PUBLISH_OK or REQUEST_UPDATE.
     pub(crate) forward: bool,
     /// The publisher sent PUBLISH in Forward State 0: it sends the track
     /// only while the relay asks for it (draft-18 §10.10).
     pub(crate) on_demand: bool,
 }
 
-/// One publisher feeding a track: its upstream subscription and the ingest
-/// reading it into the track's cache. Dropping the producer stops the
-/// ingest; the UNSUBSCRIBE, when one is due, is sent by whoever removed it.
 pub(crate) struct Producer {
     pub(crate) state: ProducerState,
     pub(crate) ingest: IngestTask,
@@ -64,10 +58,6 @@ impl Producer {
     }
 }
 
-/// One subscriber receiving a track: its downstream subscription and the
-/// signals its egress runner lives by. Dropping the consumer stops the
-/// runner without PUBLISH_DONE (the subscriber ended the subscription);
-/// `end` stops it with the reason it sends as PUBLISH_DONE.
 pub(crate) struct Consumer {
     pub(crate) subscription: DownstreamSubscription,
     pub(crate) peer: SessionPeer,
@@ -105,9 +95,6 @@ impl Consumer {
         let _ = self.runner_stop_sender.send(reason);
     }
 
-    /// See `DeliveryControl::apply_update`. `told_largest` is the Largest
-    /// Location the update's answer gave the subscriber, if it gave one; an
-    /// update that turns Forward on makes it the Joining Location.
     pub(crate) fn update_delivery(
         &mut self,
         requested: DeliveryControl,
@@ -134,7 +121,6 @@ impl Consumer {
     }
 }
 
-/// Why a track's creation failed: the SUBSCRIBE_ERROR its subscribers get.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CreationFailure {
     pub(crate) code: RequestErrorCode,
@@ -157,8 +143,6 @@ impl CreationFailure {
     }
 }
 
-/// An upstream SUBSCRIBE_ERROR is relayed verbatim; an upstream timeout maps
-/// to TIMEOUT so one slow upstream request stays a request-scoped failure.
 impl From<moqt::RequestFailure> for CreationFailure {
     fn from(failure: moqt::RequestFailure) -> Self {
         Self {
@@ -168,9 +152,6 @@ impl From<moqt::RequestFailure> for CreationFailure {
     }
 }
 
-/// A track is `Creating` from the first SUBSCRIBE for it until a producer
-/// feeds it (`Created`) or every upstream SUBSCRIBE sent for it failed
-/// (`Failed`, after which the track entry is gone).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CreationState {
     Creating,
@@ -178,8 +159,6 @@ pub(crate) enum CreationState {
     Failed(CreationFailure),
 }
 
-/// Subscribers between finding the track and registering their consumer,
-/// by peer: the track wants its producers for them already.
 #[derive(Default)]
 struct Reservations {
     client: usize,
@@ -192,18 +171,10 @@ pub(crate) enum PendingProducersOutcome {
     Ended(PublishDoneReason),
 }
 
-/// The relay's upstream SUBSCRIBE to one publisher of a track, until its
-/// answer adds or drops the producer.
 enum UpstreamSubscribe {
     Unanswered {
-        /// Request IDs the publisher ended with PUBLISH_DONE meanwhile,
-        /// before any producer had them.
         ended: HashSet<u64>,
-        /// The relay handled the publisher's PUBLISH of the track meanwhile.
         publish_handled: bool,
-        /// The publisher's namespace or track match; only an exact match
-        /// keeps a track whose last producer left waiting for this SUBSCRIBE
-        /// (`Track::outlive_last_producer`).
         match_kind: PublisherMatch,
     },
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
@@ -231,29 +202,17 @@ impl PendingProducers {
     }
 }
 
-/// The relay's state for one track: every publisher feeding it and every
-/// subscriber receiving it (draft-14 §8.2). Session ids grow with time, so
-/// the last producer is the newest publisher's.
 pub(crate) struct Track {
     pub(crate) producers: BTreeMap<SessionId, Producer>,
     pub(crate) consumers: HashMap<(SessionId, u64), Consumer>,
     creation: watch::Sender<CreationState>,
-    /// Upstream SUBSCRIBEs sent for the track and not yet answered, each
-    /// until the PUBLISH that took its place is handled, if one did.
     pending_producers: PendingProducers,
-    /// Publisher sessions an upstream SUBSCRIBE is on its way to.
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
     last_failure: Option<CreationFailure>,
-    /// Read only while the track has no producer; every way the last
-    /// producer leaves sets it again or removes the track. While the track
-    /// is `Creating`, `Some` tells a track kept by `outlive_last_producer`
-    /// from one that never had a producer.
     last_producer_end: Option<PublishDoneReason>,
     reservations: Reservations,
-    /// Sessions a forwarded PUBLISH is on its way to.
     pending_consumers: HashSet<SessionId>,
     pub(crate) new_group_requests: NewGroupRequestGate,
-    /// Distinguishes this entry from one created later under the same key.
     pub(super) generation: u64,
 }
 
@@ -282,9 +241,6 @@ impl Track {
         self.creation.subscribe()
     }
 
-    /// The producer starts in the Forward State `upstream_forward` gives,
-    /// which is returned with the producer of the same publisher it replaces;
-    /// the replaced producer's ingest stops when the caller drops it.
     pub(crate) fn insert_producer(
         &mut self,
         publisher_session_id: SessionId,
@@ -311,12 +267,6 @@ impl Track {
         self.pending_producers.add(count, exact_count);
     }
 
-    /// Claims the upstream SUBSCRIBE to `publisher_session_id`. Returns
-    /// false when the publisher already feeds the track or another SUBSCRIBE
-    /// to it is in flight, its place taken by a PUBLISH or not: a second
-    /// subscription would start after the objects the first one carries and
-    /// could replace it. Pair with `end_upstream_subscribe` once the answer
-    /// is handled.
     pub(crate) fn begin_upstream_subscribe(
         &mut self,
         publisher_session_id: SessionId,
@@ -338,9 +288,6 @@ impl Track {
         true
     }
 
-    /// Records a PUBLISH_DONE that found no producer, in case it ends the
-    /// upstream SUBSCRIBE in flight to that publisher before its SUBSCRIBE_OK
-    /// is handled.
     pub(crate) fn upstream_subscription_ended(
         &mut self,
         publisher_session_id: SessionId,
@@ -369,10 +316,7 @@ impl Track {
     }
 
     /// The publisher's PUBLISH of the track took the place of the upstream
-    /// SUBSCRIBE to it (draft-18 §5.1). Returns true when the SUBSCRIBE's
-    /// pending producer is to wait for the relay to handle that PUBLISH
-    /// (`publish_handled`); false, ending the SUBSCRIBE, when the relay
-    /// handled it already.
+    /// SUBSCRIBE to it (draft-18 §5.1).
     pub(crate) fn take_by_publish(&mut self, publisher_session_id: SessionId) -> bool {
         match self.subscribing.get(&publisher_session_id) {
             Some(UpstreamSubscribe::Unanswered {
@@ -394,10 +338,6 @@ impl Track {
         }
     }
 
-    /// The relay handled a PUBLISH of the track from `publisher_session_id`,
-    /// whatever its outcome. Returns `Some(match_kind)` when it ends the wait
-    /// of the upstream SUBSCRIBE it took the place of (`end_publish_wait`):
-    /// the caller then ends its pending producer with that match.
     pub(crate) fn publish_handled(
         &mut self,
         publisher_session_id: SessionId,
@@ -412,9 +352,6 @@ impl Track {
         self.end_publish_wait(publisher_session_id)
     }
 
-    /// Ends the wait of the upstream SUBSCRIBE to `publisher_session_id`
-    /// whose place its PUBLISH took. Returns `Some(match_kind)` when there
-    /// was one: the caller then ends its pending producer with that match.
     pub(crate) fn end_publish_wait(
         &mut self,
         publisher_session_id: SessionId,
@@ -436,12 +373,6 @@ impl Track {
         )
     }
 
-    /// Keeps the track its last producer left while an upstream SUBSCRIBE to
-    /// a publisher of the exact namespace or track is in flight, so its
-    /// consumers wait for that publisher instead of ending; `end` ends them
-    /// if no producer comes of it. The track is `Creating` again, so a
-    /// SUBSCRIBE that finds it waits for that publisher too. Returns false,
-    /// keeping nothing, when no exact-match SUBSCRIBE is in flight.
     pub(crate) fn outlive_last_producer(&mut self, end: PublishDoneReason) -> bool {
         if self.pending_producers.exact == 0 {
             return false;
@@ -451,11 +382,6 @@ impl Track {
         true
     }
 
-    /// One upstream SUBSCRIBE ended without a producer; `match_kind` is how
-    /// its publisher matched the track. When it was the last one and the
-    /// track has no producer, the creation fails with the last failure, which
-    /// also ends a track kept by `outlive_last_producer`; the caller then
-    /// removes the entry.
     pub(crate) fn pending_producer_ended(
         &mut self,
         failure: Option<CreationFailure>,
@@ -508,8 +434,6 @@ impl Track {
         }
     }
 
-    /// The sessions that PUBLISHed the track, each with its peer: a producer
-    /// of initiator `Publisher` is the relay's whole record of a PUBLISH.
     pub(crate) fn publishers(&self) -> impl Iterator<Item = (SessionId, SessionPeer)> {
         self.producers
             .iter()
@@ -523,19 +447,14 @@ impl Track {
             .any(|consumer| consumer.peer == SessionPeer::Client)
     }
 
-    /// Someone receives the track or is about to register for it.
     pub(crate) fn downstream_remains(&self) -> bool {
         !self.consumers.is_empty() || self.reservations.client + self.reservations.relay > 0
     }
 
-    /// A client receives the track or is about to register for it.
     pub(crate) fn client_remains(&self) -> bool {
         self.has_client_consumer() || self.reservations.client > 0
     }
 
-    /// A relay's upstream subscription only serves this relay's clients, so a
-    /// relay publisher is wanted while a client watches the track and a
-    /// client publisher while anyone does.
     pub(crate) fn wants(&self, publisher_peer: SessionPeer) -> bool {
         match publisher_peer {
             SessionPeer::Client => self.downstream_remains(),
@@ -543,8 +462,6 @@ impl Track {
         }
     }
 
-    /// A track being created takes any publisher; one kept by
-    /// `outlive_last_producer` only a publisher someone still needs.
     pub(crate) fn takes(
         &self,
         publisher_session_id: SessionId,
@@ -568,10 +485,6 @@ impl Track {
             })
     }
 
-    /// Reports the track to the worker of every publisher whose upstream
-    /// subscription is not in the Forward State it belongs in. The worker
-    /// sends the update (`take_upstream_forward_update`), so the updates to
-    /// one publisher go out in the order they were decided.
     pub(crate) fn report_upstream_forward(&self, track_key: &TrackKey) {
         for producer in self.producers.values() {
             if producer.state.forward != self.upstream_forward(&producer.state) {
@@ -582,9 +495,6 @@ impl Track {
         }
     }
 
-    /// The upstream subscription of `publisher_session_id` and the Forward
-    /// State to update it to, which is recorded as asked for. `None` when it
-    /// is in the Forward State it belongs in.
     pub(crate) fn take_upstream_forward_update(
         &mut self,
         publisher_session_id: SessionId,
@@ -611,7 +521,6 @@ impl Track {
     }
 }
 
-/// A track as a sequence reads it: its producers without their ingests.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TrackState {
     pub(crate) producers: BTreeMap<SessionId, ProducerState>,
@@ -625,7 +534,6 @@ impl TrackState {
             })
     }
 
-    /// The largest Largest Location of its producers.
     pub(crate) fn largest_location(&self) -> Option<Location> {
         self.producers
             .values()
@@ -659,8 +567,6 @@ impl TrackState {
             .collect()
     }
 
-    /// The newest publisher's track properties, which the relay passes
-    /// downstream unchanged.
     pub(crate) fn track_properties(&self) -> TrackProperties {
         self.producers
             .values()
@@ -670,8 +576,6 @@ impl TrackState {
     }
 }
 
-/// What a Joining FETCH of the subscription resolves against (draft-14
-/// §9.16.2, draft-18 §10.12.2).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DownstreamSubscription {
     pub(crate) track_key: TrackKey,
@@ -688,8 +592,6 @@ pub(crate) struct ReleasedUpstreamSubscription {
     pub(crate) initiator: SubscriptionInitiator,
 }
 
-/// `released_upstream_subscriptions` lists the upstream subscriptions the
-/// removal left without the downstream subscriber they need.
 #[derive(Clone, Debug)]
 pub(crate) struct RemovedDownstreamSubscription {
     pub(crate) track_key: TrackKey,

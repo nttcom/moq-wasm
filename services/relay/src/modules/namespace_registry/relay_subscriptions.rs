@@ -10,17 +10,12 @@ use crate::modules::domain::{session_id::SessionId, track_key::TrackNamespace};
 #[derive(Default)]
 pub(super) struct RelaySubscriptions {
     subscribed: BTreeSet<(SessionId, TrackNamespace)>,
-    /// (session, Request ID) of PUBLISH_NAMESPACEs on replaced subscriptions;
-    /// they and their PUBLISH_NAMESPACE_DONE are ignored.
     superseded: BTreeSet<(SessionId, u64)>,
-    /// Per session, the subscriptions replaced by one not answered yet.
     replacing: BTreeMap<SessionId, Replacement>,
 }
 
 struct Replacement {
     prefixes: Vec<TrackNamespace>,
-    /// Namespaces under `prefixes` whose PUBLISH_NAMESPACE_DONE arrived before
-    /// the replacement was answered.
     withdrawn: Vec<TrackNamespace>,
 }
 

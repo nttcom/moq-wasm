@@ -4,26 +4,15 @@ use tokio::time::Instant;
 
 use crate::modules::data_plane::cache::{cached_object::CachedObject, disk_cache::StoredPayload};
 
-/// The cached objects eviction has to look at, so that it never walks the
-/// whole track. An entry can outlive its object, or name a location that
-/// now holds another object; the caller checks the object before acting.
 #[derive(Default)]
 pub(super) struct EvictionQueues {
-    /// Objects not yet past the memory TTL, by `received_at`.
     arrivals: BTreeSet<(Instant, moqt::object::Location)>,
-    /// Objects holding an in-memory payload, by `received_at`, kept past the
-    /// memory TTL so the store-wide byte cap can find the oldest.
     memory_payloads: BTreeSet<(Instant, moqt::object::Location)>,
-    /// By `CachedObject::expiry`.
     expiries: BTreeSet<(Instant, moqt::object::Location)>,
-    /// The objects stored in each disk segment, so the ones of a deleted
-    /// segment can be found. A segment leaves once deleted, so there are
-    /// about `RETENTION_LIMIT / SEGMENT_SPAN` of them.
     segments: Vec<SegmentObjects>,
 }
 
 struct SegmentObjects {
-    /// Any payload in the segment; they all share its deleted flag.
     payload: StoredPayload,
     locations: Vec<moqt::object::Location>,
 }
@@ -50,8 +39,6 @@ impl EvictionQueues {
         self.memory_payloads.iter().copied()
     }
 
-    /// Re-enters `object` into the arrivals, so a payload stored after the
-    /// memory TTL still leaves memory.
     pub(super) fn track_stored(&mut self, object: &CachedObject, stored: &StoredPayload) {
         self.track(object);
         let at = object.object.location;
@@ -91,8 +78,6 @@ impl EvictionQueues {
         self.expiries.insert(entry);
     }
 
-    /// Takes the locations whose expiry is at or before `now`, and those of
-    /// the deleted segments.
     pub(super) fn take_expired(&mut self, now: Instant) -> Vec<moqt::object::Location> {
         let mut expired = Vec::new();
         while let Some(&(expiry, at)) = self.expiries.first()
@@ -111,7 +96,6 @@ impl EvictionQueues {
         expired
     }
 
-    /// The locations `take_expired(now)` would take, without taking them.
     pub(super) fn expired_candidates(
         &self,
         now: Instant,
@@ -128,7 +112,6 @@ impl EvictionQueues {
             )
     }
 
-    /// The track's segments were purged along with its stored objects.
     pub(super) fn forget_segments(&mut self) {
         self.segments.clear();
     }

@@ -125,7 +125,6 @@ impl Session for moqt::Session {
                 moqt::SessionEvent::TrackStatus(track_status_handler) => {
                     MoqtSessionEvent::TrackStatus(Box::new(track_status_handler))
                 }
-                // Dropping its handler gives the answer moqt documents for it.
                 event => {
                     tracing::warn!(?event, "session event the relay does not handle");
                     continue;

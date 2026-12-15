@@ -37,7 +37,6 @@ pub(crate) async fn refresh_token(
             "token refresh is not supported on inter-relay sessions",
         ));
     }
-    // Without authentication the token is ignored.
     if current.unrestricted {
         return Ok(current.clone());
     }

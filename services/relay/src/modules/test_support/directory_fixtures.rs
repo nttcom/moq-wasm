@@ -45,8 +45,6 @@ pub(crate) const PUBLISHER_SESSION: SessionId = 1;
 pub(crate) const NAMESPACE_SUBSCRIBER_SESSION: SessionId = 2;
 pub(crate) const UPSTREAM_REQUEST_ID: u64 = 42;
 
-/// A namespace subscription as draft-14 makes it: namespaces and tracks,
-/// Forward State 1, the subscriber's own tracks echoed back.
 pub(crate) fn namespaces_and_tracks(peer: SessionPeer) -> NamespaceSubscription {
     NamespaceSubscription {
         interest: NamespaceInterest::NamespacesAndTracks,
@@ -55,8 +53,6 @@ pub(crate) fn namespaces_and_tracks(peer: SessionPeer) -> NamespaceSubscription 
     }
 }
 
-/// A draft-18 SUBSCRIBE_NAMESPACE (`Namespaces`) or SUBSCRIBE_TRACKS
-/// (`Tracks`, Forward State 1) of a client.
 pub(crate) fn client_subscription(interest: NamespaceInterest) -> NamespaceSubscription {
     NamespaceSubscription {
         interest,
@@ -69,7 +65,6 @@ pub(crate) fn track_key() -> TrackKey {
     TrackKey::new(ns("ns"), "track")
 }
 
-/// An open-ended subscription starting at {0, 0}.
 pub(crate) fn delivery_control(forward: bool) -> DeliveryControl {
     DeliveryControl::new(
         128,
@@ -79,7 +74,6 @@ pub(crate) fn delivery_control(forward: bool) -> DeliveryControl {
     )
 }
 
-/// A Largest Object subscription to `track_key` accepted at `joining_location`.
 pub(crate) fn downstream_subscription(
     track_key: TrackKey,
     joining_location: Option<moqt::object::Location>,
@@ -91,8 +85,6 @@ pub(crate) fn downstream_subscription(
     }
 }
 
-/// Registers the subscription on the entry its track has now, as a
-/// SUBSCRIBE that has just found it would.
 pub(crate) fn register_downstream(
     table: &InMemoryLocalPubSubDirectory,
     downstream_session_id: SessionId,
@@ -124,8 +116,6 @@ pub(crate) fn active_upstream(initiator: SubscriptionInitiator) -> ProducerState
     }
 }
 
-/// A SUBSCRIBE_OK'd upstream subscription whose answer said
-/// `track_properties`.
 pub(crate) fn upstream_carrying(track_properties: moqt::TrackProperties) -> ProducerState {
     ProducerState {
         subscription: upstream_subscription_with_track_properties(
@@ -167,8 +157,6 @@ pub(crate) struct UpstreamReleaseContext {
     pub(crate) recorded: RecordedControlMessages,
 }
 
-/// `PUBLISHER_SESSION` feeds `ns/track` through an ingest reading the mock
-/// session, so `recorded` sees the ingest start and stop.
 pub(crate) async fn upstream_release_context(
     initiator: SubscriptionInitiator,
 ) -> UpstreamReleaseContext {
@@ -185,7 +173,6 @@ pub(crate) async fn upstream_release_context(
 }
 
 impl UpstreamReleaseContext {
-    /// A relay context over this directory, cache and repository.
     pub(crate) fn relay_context(&self, namespace_routes: Arc<NamespaceRoutes>) -> RelayContext {
         RelayContext {
             directory: self.table.clone(),
@@ -195,7 +182,6 @@ impl UpstreamReleaseContext {
         }
     }
 
-    /// Adds a mock publisher session feeding the track through its own ingest.
     pub(crate) async fn add_publisher(
         &self,
         session_id: SessionId,
@@ -253,8 +239,6 @@ pub(crate) fn unused_inter_relay_client_config() -> InterRelayClientConfig {
     }
 }
 
-/// Dials no relay; call `InterRelayConnectionManager::record_dialed` to make
-/// it return a relay session of `repository`.
 pub(crate) fn inter_relay_connection_manager(
     repository: Arc<tokio::sync::Mutex<SessionRepository>>,
 ) -> Arc<InterRelayConnectionManager> {
@@ -273,8 +257,6 @@ pub(crate) struct DownstreamPublishContext {
 }
 
 impl DownstreamPublishContext {
-    /// A relay context over this directory, namespace registry, cache and
-    /// repository.
     pub(crate) fn relay_context(&self) -> RelayContext {
         RelayContext {
             directory: self.table.clone(),
@@ -284,8 +266,6 @@ impl DownstreamPublishContext {
         }
     }
 
-    /// Resolves once the forwarded PUBLISH `request_id` is registered for the
-    /// namespace subscriber.
     pub(crate) async fn wait_registered(&self, request_id: u64) {
         wait_until(|| {
             self.table
@@ -304,7 +284,6 @@ pub(crate) async fn downstream_publish_context(
     downstream_publish_context_for(SessionPeer::Client, table, answer_publish).await
 }
 
-/// `NAMESPACE_SUBSCRIBER_SESSION` is a session of `peer`.
 pub(crate) async fn downstream_publish_context_for(
     peer: SessionPeer,
     table: Arc<InMemoryLocalPubSubDirectory>,
@@ -314,7 +293,6 @@ pub(crate) async fn downstream_publish_context_for(
     downstream_publish_context_with_session(peer, table, session, subscriber)
 }
 
-/// `NAMESPACE_SUBSCRIBER_SESSION` is `session`, a session of `peer`.
 pub(crate) fn downstream_publish_context_with_session(
     peer: SessionPeer,
     table: Arc<InMemoryLocalPubSubDirectory>,

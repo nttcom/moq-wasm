@@ -7,12 +7,7 @@ pub(crate) struct NewGroupRequestGate {
 
 struct SentRequest {
     new_group_request: u64,
-    /// The Largest Group the request is outstanding at. Sent in a
-    /// REQUEST_UPDATE: the track's Largest Group at that time. Carried by
-    /// the upstream SUBSCRIBEs: the largest one their SUBSCRIBE_OKs reported
-    /// so far.
     largest_group: Option<u64>,
-    /// Whether the upstream SUBSCRIBEs that create the track carried it.
     in_subscribe: bool,
 }
 
@@ -40,10 +35,6 @@ impl NewGroupRequestGate {
         true
     }
 
-    /// Records the request the upstream SUBSCRIBEs that create the track
-    /// carry, sent without asking `admit` and before the track has a Largest
-    /// Group; `subscribe_answered` sets the Largest Group it is outstanding
-    /// at.
     pub(crate) fn record_in_subscribe(&mut self, new_group_request: u64) {
         self.last_sent = Some(SentRequest {
             new_group_request,
@@ -52,10 +43,6 @@ impl NewGroupRequestGate {
         });
     }
 
-    /// The SUBSCRIBE_OK of an upstream SUBSCRIBE that carried the recorded
-    /// request reported `largest_group`: the request is outstanding until
-    /// the track gets beyond it, since the publisher had that group when it
-    /// was asked. A request sent since is left as it is.
     pub(crate) fn subscribe_answered(&mut self, largest_group: Option<u64>) {
         if let Some(sent) = &mut self.last_sent
             && sent.in_subscribe

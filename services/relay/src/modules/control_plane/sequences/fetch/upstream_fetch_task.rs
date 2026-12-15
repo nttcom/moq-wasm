@@ -20,7 +20,6 @@ pub(super) struct UpstreamFetchStart {
     pub(super) fill_budget: FillBudget,
 }
 
-/// Off the session worker so a publisher that never answers FETCH does not stall the session.
 pub(super) struct UpstreamFetchTask {
     _join_handle: JoinHandle<()>,
 }
@@ -143,8 +142,6 @@ mod tests {
         },
     };
 
-    /// Runs to its end the upstream FETCH of `ns/track` from {0,0} to {1,0}
-    /// that session 2 asked for with `handler`.
     async fn forward_fetch(
         namespaces: Arc<NamespaceRegistry>,
         repository: Arc<tokio::sync::Mutex<SessionRepository>>,

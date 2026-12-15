@@ -1,13 +1,3 @@
-//! Checks what eviction keeps against a model after every operation, over
-//! random sequences of live and FETCH-filled objects, live ingest, the
-//! publisher leaving and returning, time passing and eviction passes.
-//!
-//! The model drops an object once it reaches its MAX_CACHE_DURATION or,
-//! without one, is older than the TTL, except the newest object while live
-//! ingest runs; once `PUBLISHER_GONE_GRACE` passes after the publisher left
-//! with no live ingest, it drops every object. A removed object takes its
-//! known position and payload bytes with it.
-
 use std::{collections::BTreeMap, time::Duration};
 
 use moqt::{TrackProperties, object::Location};
@@ -24,15 +14,11 @@ use crate::modules::{
 
 const TTL: Duration = Duration::from_secs(10);
 const GROUPS: u64 = 3;
-/// `u64::MAX - 1` rather than `u64::MAX`, so `object_id + 1` is a valid End
-/// Location.
 const OBJECT_IDS: [u64; 4] = [0, 1, 2, u64::MAX - 1];
-/// The payload length of every object `stream_object` makes.
 const PAYLOAD_LEN: u64 = b"payload".len() as u64;
 
 #[derive(Clone, Debug)]
 enum Operation {
-    /// An object live ingest received, or else a FETCH filled in.
     Insert {
         at: Location,
         max_cache_duration: Option<Duration>,
@@ -51,8 +37,6 @@ fn at() -> impl Strategy<Value = Location> {
         .prop_map(|(group_id, object_id)| location(group_id, object_id))
 }
 
-/// Durations around the TTL and `PUBLISHER_GONE_GRACE`, where a pass first
-/// keeps and then drops an object.
 fn duration() -> impl Strategy<Value = Duration> {
     select(vec![0, 1, 5, 9, 10, 11]).prop_map(Duration::from_secs)
 }
@@ -118,7 +102,6 @@ impl<'a> Harness<'a> {
         } else {
             self.cache.insert(object)
         };
-        // An identical duplicate leaves the first copy.
         self.objects.entry(at).or_insert(model).live |= live;
     }
 

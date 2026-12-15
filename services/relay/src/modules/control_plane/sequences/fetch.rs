@@ -57,11 +57,9 @@ enum FetchSource {
     Upstream,
 }
 
-/// Why no upstream FETCH was made; the downstream FETCH is already answered.
 #[derive(Debug, PartialEq)]
 enum NoUpstreamFetch {
     Refused,
-    /// Carries the publisher that refused.
     MalformedTrack(SessionId),
 }
 
@@ -70,8 +68,6 @@ enum FetchError {
     TrackNotFound,
     Joining(JoiningFetchError),
     JoinedNotForwarding,
-    /// A `JoiningFetchRefusal` variant this relay has no mapping for (the enum
-    /// is non_exhaustive).
     JoiningRefused,
     InvalidRange,
     NoObjects,
@@ -79,7 +75,6 @@ enum FetchError {
 }
 
 impl FetchError {
-    /// `None` when the FETCH is a protocol violation rather than a FETCH_ERROR.
     fn code(&self) -> Option<RequestErrorCode> {
         match self {
             Self::TrackNotFound => Some(RequestErrorCode::TrackDoesNotExist),
@@ -181,8 +176,6 @@ impl Fetch {
                 start_location,
                 end_location,
             }) => {
-                // The newest live publisher's set, as in SUBSCRIBE_OK; the
-                // cache keeps it for when no publisher is left.
                 let track_properties = table.track_state(&target.track_key).map_or_else(
                     || cache.track_properties(),
                     |upstream_track| upstream_track.track_properties(),
@@ -196,8 +189,6 @@ impl Fetch {
                         .await;
                     return;
                 }
-                // The relay does not yet track final End Of Track via PUBLISH_DONE,
-                // so local cache responses cannot assert it.
                 if let Err(e) = handler.ok(false, end_location, track_properties).await {
                     tracing::error!(error = ?e, "Failed to send FETCH_OK");
                     return;
@@ -230,9 +221,7 @@ impl Fetch {
     }
 
     /// draft-14 §8.4 lets the relay send an upstream FETCH to any matching
-    /// publisher. The publishers that answered SUBSCRIBE for the track are
-    /// known to be alive, so they are tried first, newest first, and only when
-    /// all of them fail are the other publishers of the track looked up.
+    /// publisher.
     async fn create_upstream_fetch(
         ctx: &RelayContext,
         requester: SessionPeer,
@@ -352,9 +341,6 @@ impl Fetch {
                 target.track_name.clone(),
                 target.start_location,
                 target.end_location,
-                // The fill proves positions known in Location order; egress
-                // serves the downstream's order. The downstream FILL_TIMEOUT
-                // bounds this relay's wait and is not forwarded.
                 moqt::fetch::FetchOption {
                     group_order: moqt::object::GroupOrder::Ascending,
                     ..moqt::fetch::FetchOption::default()
@@ -519,8 +505,6 @@ impl Fetch {
         table: &InMemoryLocalPubSubDirectory,
     ) -> Result<FetchTarget, FetchError> {
         let rejected = |error: JoiningFetchError| {
-            // A subscriber may write its Joining FETCH behind the SUBSCRIBE before it knows
-            // whether the track has content, so NothingPublished is expected.
             if error == JoiningFetchError::NothingPublished {
                 tracing::debug!(session_id, joining_request_id, %error, "Joining fetch rejected");
             } else {
@@ -608,11 +592,6 @@ mod tests {
 
     const CATALOG: &[u8] = b"catalog";
 
-    /// Evicts every cached object of `TRACK`, as TTL eviction does once each
-    /// has outlived the TTL. The newest object is evicted too because no
-    /// object reached the relay over the subscription, so the track does not
-    /// count as live; a catalog sent once is evicted the same way after
-    /// RELAY_CACHE_TTL_SECS.
     fn evict_every_object(relay: &RunningRelay) {
         let cache = relay
             .server
@@ -794,13 +773,10 @@ mod tests {
 
     struct HandledFetch {
         oks: Vec<moqt::object::Location>,
-        /// The relay started serving the FETCH to the subscriber.
         delivered: bool,
         upstream: RecordedControlMessages,
     }
 
-    /// Handles a FETCH of {0,0}..{2,0} with `fill_timeout` from session 2,
-    /// whose only publisher, session 5, answers `upstream`.
     async fn handle_fetch_with_fill_timeout(
         fill_timeout: Duration,
         cache_store: Arc<TrackCacheStore>,
@@ -813,8 +789,6 @@ mod tests {
         handle_fetch(handler, cache_store, upstream).await
     }
 
-    /// Handles `handler`'s FETCH from session 2, whose only publisher,
-    /// session 5, answers `upstream`.
     async fn handle_fetch(
         handler: MockFetchHandler,
         cache_store: Arc<TrackCacheStore>,
@@ -902,9 +876,6 @@ mod tests {
         assert!(handled.delivered);
     }
 
-    /// Fills `cache` so that a FETCH of {0,0}..{2,0} is served from it,
-    /// waiting for the rest of group 0, which live ingest holds open while
-    /// the guard lives.
     fn hold_group_0_open(cache: &TrackCache) -> OpenSubgroupGuard<'_> {
         cache.begin_live_ingest();
         let group0 = open_group(cache, 0, &[0, 1]);
@@ -948,8 +919,6 @@ mod tests {
         assert!(handled.delivered);
     }
 
-    /// A FETCH of {0,0}..{2,0} without FILL_TIMEOUT; `marks_unknown_ranges`
-    /// stands in for the draft.
     fn fetch_without_fill_timeout(marks_unknown_ranges: bool) -> MockFetchHandler {
         MockFetchHandler {
             marks_unknown_ranges,
@@ -1257,9 +1226,6 @@ mod tests {
         }
     }
 
-    /// The track properties of each FETCH_OK sent for a FETCH that the
-    /// cache of `ns/track` serves, which served `cached` from publisher 1
-    /// until it left.
     async fn fetch_oks_from_cache(
         table: InMemoryLocalPubSubDirectory,
         cached: moqt::TrackProperties,

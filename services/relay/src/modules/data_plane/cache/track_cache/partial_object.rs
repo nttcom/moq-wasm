@@ -1,17 +1,14 @@
 use bytes::{Bytes, BytesMut};
 use tokio::{sync::watch, time::Instant};
 
-/// An object whose payload is still arriving on a live stream.
 #[derive(Debug)]
 pub(crate) struct PartialObject {
-    /// The object without its payload.
     pub(crate) object: moqt::object::Object,
     pub(crate) payload_len: usize,
     pub(crate) received_at: Instant,
     progress_sender: watch::Sender<Progress>,
 }
 
-/// The pieces received so far and, once the object ended, how it ended.
 #[derive(Debug, Default)]
 pub(crate) struct Progress {
     pub(crate) pieces: Vec<Bytes>,
@@ -20,9 +17,7 @@ pub(crate) struct Progress {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PartialEnd {
-    /// Every payload byte arrived and the complete object is cached.
     Complete,
-    /// The upstream stream ended inside the payload.
     Aborted,
 }
 
@@ -45,7 +40,6 @@ impl PartialObject {
             .send_modify(|progress| progress.pieces.push(data));
     }
 
-    /// The object with the pieces received so far as its payload.
     pub(crate) fn assemble(&self) -> moqt::object::Object {
         let progress = self.progress_sender.borrow();
         let mut payload = BytesMut::with_capacity(self.payload_len);
@@ -58,7 +52,6 @@ impl PartialObject {
         }
     }
 
-    /// The first end wins: a completed object is not aborted afterwards.
     pub(crate) fn end(&self, end: PartialEnd) {
         self.progress_sender.send_if_modified(|progress| {
             let unset = progress.end.is_none();
