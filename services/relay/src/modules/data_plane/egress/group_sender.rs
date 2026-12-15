@@ -252,7 +252,6 @@ impl SubgroupSource {
             let of =
                 |control: &DeliveryControl| match interruption(control, group_id, resumes, None) {
                     Some(SubgroupNext::PastEnd) => Some(DatagramNext::PastEnd),
-                    Some(SubgroupNext::Held) => Some(DatagramNext::Held),
                     _ => None,
                 };
             let interruption = receiver
@@ -394,11 +393,14 @@ impl ArrivingDatagrams {
                 | DatagramNext::PastEnd => return None,
                 DatagramNext::Held => match self.source.held_datagram().await {
                     Some(largest) => {
-                        let group_id = self.source.key.group_id();
                         if let Some(largest) = largest {
-                            if group_id < largest.group_id
-                                || (group_id == largest.group_id && largest.object_id == u64::MAX)
-                            {
+                            let resumable = self
+                                .source
+                                .delivery_control_receiver
+                                .borrow()
+                                .resume_object_id(self.source.key.group_id(), ObjectCursor::At(0))
+                                .is_some();
+                            if !resumable {
                                 return None;
                             }
                             self.resume_after = Some(
@@ -574,10 +576,6 @@ impl GroupSender {
                         (SubgroupKey::Datagram { group_id }, false) => {
                             let factory = self.stream_factory(&mut stream_factory);
                             let position = self.group_positions.enter(group_id);
-                            let from_seq = self
-                                .cache
-                                .datagram_run_start_arrival(task.key, task.generation)
-                                .unwrap_or(1);
                             joinset.spawn(Self::send_datagrams_on_streams(
                                 StreamSendTask {
                                     source: self.source(&task, Some(position)),
@@ -588,7 +586,7 @@ impl GroupSender {
                                     delivery_stats: self.delivery_stats.clone(),
                                     unencodable: self.unencodable.clone(),
                                 },
-                                from_seq,
+                                1,
                             ));
                         }
                         (SubgroupKey::Datagram { .. }, true) => {
@@ -596,15 +594,11 @@ impl GroupSender {
                                 .downstream
                                 .publisher
                                 .new_datagram(&self.downstream.subscription);
-                            let from_seq = self
-                                .cache
-                                .datagram_run_start_arrival(task.key, task.generation)
-                                .unwrap_or(1);
                             joinset.spawn(Self::send_arriving_datagrams(
                                 ArrivingDatagramSendTask {
                                     track_alias,
                                     source: self.source(&task, None),
-                                    from_seq,
+                                    from_seq: 1,
                                     sender,
                                     delivery_stats: self.delivery_stats.clone(),
                                     unencodable: self.unencodable.clone(),

@@ -419,25 +419,6 @@ impl TrackCache {
         .await
     }
 
-    pub(crate) fn datagram_run_start_arrival(
-        &self,
-        key: SubgroupKey,
-        generation: usize,
-    ) -> Option<u64> {
-        let ledger = self.read();
-        if let Some(runs) = ledger.datagram_runs.get(&key) {
-            return runs
-                .iter()
-                .find(|run| run.generation == generation)
-                .map(|run| run.first_arrival);
-        }
-        if generation == 0 {
-            ledger.first_datagram_arrival(key.group_id())
-        } else {
-            None
-        }
-    }
-
     pub(crate) async fn next_datagram_or_wait(
         &self,
         key: SubgroupKey,
@@ -469,15 +450,6 @@ impl TrackCache {
                 return Some(NextDatagram::Finished);
             };
             let from = from_seq.max(start);
-            if let Some(end) = end
-                && from >= end
-            {
-                return Some(if superseded {
-                    NextDatagram::Aborted
-                } else {
-                    NextDatagram::Finished
-                });
-            }
             if let Some(((_, seq), at)) = ledger
                 .datagram_arrivals
                 .range((group_id, from)..)
@@ -511,12 +483,15 @@ impl TrackCache {
         key: SubgroupKey,
         generation: usize,
     ) -> Result<(), TrackMalformed> {
-        self.wait_until(|ledger| match ledger.datagram_runs.get(&key) {
-            Some(runs) => match runs.iter().position(|run| run.generation == generation) {
-                Some(index) => (runs[index].closed || index + 1 < runs.len()).then_some(()),
+        self.wait_until(|ledger| {
+            match ledger
+                .datagram_runs
+                .get(&key)
+                .and_then(|runs| runs.iter().find(|run| run.generation == generation))
+            {
+                Some(run) => run.closed.then_some(()),
                 None => Some(()),
-            },
-            None => Some(()),
+            }
         })
         .await
     }
