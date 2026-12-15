@@ -17,15 +17,12 @@ use crate::{ANONYMOUS_APP_ID, app_verifier::AppVerifier, otlp};
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
 pub struct ClientTelemetryConfig {
-    /// Without it, every report is anonymous.
     pub verifier: Option<Arc<AppVerifier>>,
     pub otlp_logs_endpoint: Option<String>,
     pub otlp_metrics_endpoint: Option<String>,
     pub otlp_traces_endpoint: Option<String>,
 }
 
-/// Receives the logs, player stats and spans clients post and forwards them to the
-/// collector as OTLP.
 pub struct ClientTelemetry {
     http: reqwest::Client,
     config: ClientTelemetryConfig,
@@ -66,7 +63,6 @@ impl Rejection {
 }
 
 impl ClientTelemetry {
-    /// `None` when no OTLP endpoint is set, so there is nowhere to forward to.
     pub fn new(config: ClientTelemetryConfig) -> Option<Self> {
         if config.otlp_logs_endpoint.is_none()
             && config.otlp_metrics_endpoint.is_none()
@@ -182,7 +178,6 @@ mod tests {
         StubServer::run(StatusCode::OK, "").await
     }
 
-    /// The URI and body of each request the collector received.
     fn forwarded(collector: &StubServer) -> Vec<(String, String)> {
         collector
             .requests()
@@ -194,8 +189,11 @@ mod tests {
             .collect()
     }
 
-    async fn observability(collector: &StubServer, vts_url: Option<String>) -> Observability {
-        let verifier = vts_url.map(|url| Arc::new(AppVerifier::new(url)));
+    async fn observability(
+        collector: &StubServer,
+        vts_verify_url: Option<String>,
+    ) -> Observability {
+        let verifier = vts_verify_url.map(|url| Arc::new(AppVerifier::new(url)));
         let client_telemetry = ClientTelemetry::new(ClientTelemetryConfig {
             verifier: verifier.clone(),
             otlp_logs_endpoint: Some(format!("{}/v1/logs", collector.url())),

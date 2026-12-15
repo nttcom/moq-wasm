@@ -6,19 +6,11 @@ use std::{
 
 use auth_token::{ClaimPolicy, SignedToken, VtsClient, VtsVerifyError};
 
-/// Verified tokens kept; past it, the cache starts over.
 const MAX_CACHED_TOKENS: usize = 1024;
-/// How long a verified token is answered from memory, so a rotated secret or
-/// a deleted app takes effect within it.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Verifies a client token through the VTS `POST /verify` and judges its
-/// claims as the relay does. A token that passed is answered from memory for
-/// [`CACHE_TTL`] while it still passes, so a page polling every second asks
-/// the VTS once a minute.
 pub struct AppVerifier {
     vts: VtsClient,
-    /// Each verified token with when the VTS verified it.
     verified: Mutex<HashMap<String, (SignedToken, SystemTime)>>,
 }
 

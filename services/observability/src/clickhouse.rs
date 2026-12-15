@@ -5,8 +5,6 @@ use serde::de::DeserializeOwned;
 
 use crate::config::ClickHouseConfig;
 
-/// A query over a day of snapshots finishes well within it; one that takes
-/// this long is stuck.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]

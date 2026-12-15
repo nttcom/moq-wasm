@@ -24,7 +24,6 @@ impl ReportBuffer {
         keep_newest(&mut self.lock().spans, span);
     }
 
-    /// The logs and the spans, emptying the buffer.
     pub fn take(&self) -> (Vec<ClientLog>, Vec<ClientSpan>) {
         let mut records = self.lock();
         (

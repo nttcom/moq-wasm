@@ -4,20 +4,14 @@ use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
 
 use crate::{ANONYMOUS_APP_ID, app_verifier::AppVerifier};
 
-/// Why a request may not read stats.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The `Authorization` header is not `Bearer <token>`, or the VTS or the
-    /// claim check rejected the token.
     Unauthorized,
-    /// The token's `subscribe` claim does not cover its whole app.
     Forbidden,
-    /// The token could not be verified: no VTS is configured or it failed.
     Unavailable,
 }
 
 impl Refusal {
-    /// The status and error code it answers with.
     pub(crate) fn response(&self) -> (StatusCode, &'static str) {
         match self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
@@ -30,9 +24,6 @@ impl Refusal {
     }
 }
 
-/// The app whose stats a request may read: `anon` without a token, else the
-/// app of a verified token whose `subscribe` claim covers the whole app
-/// (`""`), since a session belongs to an app, not to a namespace below it.
 pub(crate) async fn viewer_app(
     headers: &HeaderMap,
     verifier: Option<&AppVerifier>,
@@ -72,7 +63,6 @@ mod tests {
         headers
     }
 
-    /// The VTS must outlive the verifier's requests.
     async fn verifier_answering(status: StatusCode, body: String) -> (AppVerifier, StubServer) {
         let vts = StubServer::run(status, body).await;
         (AppVerifier::new(format!("{}/verify", vts.url())), vts)
