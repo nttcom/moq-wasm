@@ -5,6 +5,7 @@ use std::{
     future::Future,
     net::{IpAddr, SocketAddr},
     sync::Arc,
+    time::Duration,
 };
 
 use http_body_util::{BodyExt, Full, Limited};
@@ -18,15 +19,23 @@ use hyper::{
     server::conn::http1,
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
+    task::JoinHandle,
+};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub type JsonResponse = Response<Full<Bytes>>;
+
+/// Above the load balancer's 600 s keep-alive so idle connections survive until
+/// it closes them.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(620);
 
 /// Accepts connections on a listener and serves each over HTTP/1 on its own
 /// task. Dropping it stops accepting; connections already open run to their end.
@@ -55,21 +64,33 @@ impl HttpServer {
                     }
                 };
                 let handler = Arc::clone(&handler);
-                tokio::spawn(async move {
-                    let service = service_fn(move |request| {
-                        let response = handler(request, peer);
-                        async move { Ok::<_, Infallible>(response.await) }
-                    });
-                    if let Err(error) = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await
-                    {
-                        tracing::debug!(%peer, %error, "connection closed with error");
-                    }
-                });
+                tokio::spawn(serve_connection(stream, handler, peer));
             }
         });
         Self { accept_handle }
+    }
+}
+
+async fn serve_connection<S, H, F, B>(stream: S, handler: Arc<H>, peer: SocketAddr)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    H: Fn(Request<Incoming>, SocketAddr) -> F + Send + Sync + 'static,
+    F: Future<Output = Response<B>> + Send + 'static,
+    B: Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn Error + Send + Sync>>,
+{
+    let service = service_fn(move |request| {
+        let response = handler(request, peer);
+        async move { Ok::<_, Infallible>(response.await) }
+    });
+    if let Err(error) = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), service)
+        .await
+    {
+        tracing::debug!(%peer, %error, "connection closed with error");
     }
 }
 
@@ -211,18 +232,217 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+        time::Duration,
+    };
 
     use http_body_util::BodyExt;
+    use hyper::body::Frame;
     use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
+        io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
         net::TcpStream,
+        time::Sleep,
     };
 
     use super::*;
 
     async fn body_of(response: Response<Full<Bytes>>) -> Bytes {
         response.into_body().collect().await.unwrap().to_bytes()
+    }
+
+    fn start_connection<H, F, B>(handler: H) -> (DuplexStream, JoinHandle<()>)
+    where
+        H: Fn(Request<Incoming>, SocketAddr) -> F + Send + Sync + 'static,
+        F: Future<Output = Response<B>> + Send + 'static,
+        B: Body + Send + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let peer = "127.0.0.1:0".parse().unwrap();
+        let task = tokio::spawn(serve_connection(server, Arc::new(handler), peer));
+        (client, task)
+    }
+
+    async fn read_response<S>(stream: &mut S) -> String
+    where
+        S: AsyncRead + Unpin,
+    {
+        let mut response = Vec::new();
+        let header_end = loop {
+            let mut chunk = [0u8; 1024];
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "connection closed before response headers");
+            response.extend_from_slice(&chunk[..read]);
+            if let Some(index) = response.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&response[..header_end]).to_ascii_lowercase();
+        let content_length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map(|value| value.trim().parse::<usize>().unwrap())
+            .unwrap_or(0);
+        while response.len() < header_end + content_length {
+            let mut chunk = [0u8; 1024];
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "connection closed before response body");
+            response.extend_from_slice(&chunk[..read]);
+        }
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    async fn read_until<S>(stream: &mut S, needle: &[u8]) -> Vec<u8>
+    where
+        S: AsyncRead + Unpin,
+    {
+        let mut read = Vec::new();
+        while !read.windows(needle.len()).any(|window| window == needle) {
+            let mut chunk = [0u8; 1024];
+            let count = stream.read(&mut chunk).await.unwrap();
+            assert!(count > 0, "connection closed before {needle:?}");
+            read.extend_from_slice(&chunk[..count]);
+        }
+        read
+    }
+
+    struct DelayedBody {
+        sleep: Pin<Box<Sleep>>,
+        sent_first: bool,
+        sent_second: bool,
+    }
+
+    impl DelayedBody {
+        fn after(delay: Duration) -> Self {
+            Self {
+                sleep: Box::pin(tokio::time::sleep(delay)),
+                sent_first: false,
+                sent_second: false,
+            }
+        }
+    }
+
+    impl Body for DelayedBody {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            if !self.sent_first {
+                self.sent_first = true;
+                return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"first")))));
+            }
+            if !self.sent_second {
+                if self.sleep.as_mut().poll(cx).is_pending() {
+                    return Poll::Pending;
+                }
+                self.sent_second = true;
+                return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"second")))));
+            }
+            Poll::Ready(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_with_an_incomplete_header_is_closed_after_620_seconds() {
+        // Arrange
+        tokio::time::pause();
+        let (mut client, _connection) = start_connection(
+            |_request: Request<Incoming>, _peer: SocketAddr| async move { healthz_response() },
+        );
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+
+        // Act
+        let mut answer = Vec::new();
+        let read = tokio::time::timeout(
+            HEADER_READ_TIMEOUT + Duration::from_secs(1),
+            client.read_to_end(&mut answer),
+        );
+        tokio::pin!(read);
+        tokio::time::advance(HEADER_READ_TIMEOUT).await;
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+
+        // Assert
+        assert_eq!(
+            read.await
+                .expect("connection still open after 620 s")
+                .unwrap(),
+            0
+        );
+        assert!(answer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_idle_keep_alive_connection_serves_a_request_after_601_seconds() {
+        // Arrange
+        tokio::time::pause();
+        let (mut client, _connection) = start_connection(
+            |_request: Request<Incoming>, _peer: SocketAddr| async move { healthz_response() },
+        );
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+            .await
+            .unwrap();
+        let first = read_response(&mut client).await;
+        assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first}");
+        tokio::task::yield_now().await;
+
+        // Act
+        tokio::time::advance(Duration::from_secs(601)).await;
+        tokio::task::yield_now().await;
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut second = String::new();
+        client.read_to_string(&mut second).await.unwrap();
+
+        // Assert
+        assert!(second.starts_with("HTTP/1.1 200 OK\r\n"), "{second}");
+        assert!(second.ends_with(r#"{"status":"ok"}"#), "{second}");
+    }
+
+    #[tokio::test]
+    async fn a_response_streaming_longer_than_620_seconds_is_not_cut() {
+        // Arrange
+        tokio::time::pause();
+        let (mut client, _connection) = start_connection(
+            |_request: Request<Incoming>, _peer: SocketAddr| async move {
+                Response::new(DelayedBody::after(
+                    HEADER_READ_TIMEOUT + Duration::from_secs(1),
+                ))
+            },
+        );
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = read_until(&mut client, b"first").await;
+
+        // Act
+        tokio::time::advance(HEADER_READ_TIMEOUT + Duration::from_secs(1)).await;
+        let mut rest = String::new();
+        client.read_to_string(&mut rest).await.unwrap();
+        answer.extend_from_slice(rest.as_bytes());
+        let answer = String::from_utf8_lossy(&answer);
+
+        // Assert
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(answer.contains("5\r\nfirst\r\n"), "{answer}");
+        assert!(answer.contains("6\r\nsecond\r\n"), "{answer}");
+        assert!(answer.ends_with("0\r\n\r\n"), "{answer}");
     }
 
     #[tokio::test]
