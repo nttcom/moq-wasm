@@ -177,7 +177,7 @@ mod tests {
         read_until_closed(&mut client).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_client_silent_after_the_handshake_is_dropped() {
         // Arrange
         let (mut client, server) = connected_pair().await;
@@ -187,6 +187,11 @@ mod tests {
             (result, started.elapsed())
         });
         complete_client_handshake(&mut client).await;
+        // The server sends its first session packet only after the handshake timeout is gone,
+        // so reading it proves the handshake has completed before the clock pauses.
+        let mut first_packet_byte = [0u8; 1];
+        client.read_exact(&mut first_packet_byte).await.unwrap();
+        tokio::time::pause();
 
         // Act
         let (result, elapsed) = timeout(IDLE_TIMEOUT * 2, session)
