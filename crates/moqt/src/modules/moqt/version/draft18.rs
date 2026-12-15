@@ -37,7 +37,7 @@ use crate::{
                 namespace_interest::NamespaceInterest,
             },
             data_plane::stream::stream_sender::StreamSender,
-            domains::{connection::Connection, join_namespace, session_context::SessionContext},
+            domains::{connection::Connection, session_context::SessionContext},
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
                 track_subscriptions::{self, FullTrackName, TrackSubscriptions},
@@ -630,7 +630,7 @@ impl ControlChannel {
         track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<Vec<RequestId>, TransportSendError> {
-        let prefix = join_namespace(&track_namespace_prefix);
+        let prefix = track_namespace_prefix.clone();
         let mut kinds = Vec::new();
         if interest.includes_namespaces() {
             kinds.push(RequestStreamKind::SubscribeNamespace(
@@ -2656,7 +2656,7 @@ mod tests {
         let subscriber = server.subscriber();
         let subscribing = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
                 .await
         });
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
@@ -2669,11 +2669,11 @@ mod tests {
         let subscriber = server.subscriber();
         let resubscribing = tokio::spawn(async move {
             subscriber
-                .unsubscribe_namespace("live".into())
+                .unsubscribe_namespace(["live"].into())
                 .await
                 .unwrap();
             subscriber
-                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
                 .await
         });
         let old = next_event(&client).await;
@@ -2711,7 +2711,7 @@ mod tests {
         let subscriber = server.subscriber();
         let subscribing = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
                 .await
         });
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
@@ -2725,7 +2725,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let ended = server
             .subscriber()
-            .unsubscribe_namespace("live".into())
+            .unsubscribe_namespace(["live"].into())
             .await
             .unwrap();
         let elapsed = started.elapsed();
