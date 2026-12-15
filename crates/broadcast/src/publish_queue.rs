@@ -10,25 +10,13 @@ use tokio::sync::{
 
 use crate::broadcast::Broadcast;
 
-/// 30 fps video with 48 kHz AAC audio (1024 samples per frame) is about 77
-/// samples per second.
 const SAMPLES_PER_SECOND: usize = 77;
-/// A relay stall shorter than this is absorbed so the relay cache stays
-/// complete for FETCH; live viewers skip the backlog on the next keyframe. A
-/// longer stall drops media rather than holding back the ingest, whose SRT or
-/// RTMP sender gives up on a connection that is not drained.
 const CAPACITY: usize = 30 * SAMPLES_PER_SECOND;
-/// Codec configurations are never dropped, because a catalog that misses one
-/// leaves viewers unable to decode the media that follows; samples leave this
-/// many slots free for them.
 const CONFIG_HEADROOM: usize = 8;
 const DROP_LOG_INTERVAL: u64 = 500;
-/// Queued samples are delivered late by however long they sit here; a backlog
-/// this deep is worth attention well before anything is dropped.
 const BACKLOG_WARN_DEPTH: usize = 3 * SAMPLES_PER_SECOND;
 const BACKLOG_CLEARED_DEPTH: usize = BACKLOG_WARN_DEPTH / 2;
 
-/// What became of pushed media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PushOutcome {
@@ -45,13 +33,7 @@ pub enum PushOutcome {
     NoPicture,
 }
 
-/// Hands media to the publish task without ever waiting for the relay. When
-/// the queue is full, samples are dropped, and video stays dropped until a
-/// keyframe fits so that no viewer receives a group it cannot decode from its
-/// start. A source that sets `SourceTracks::keyframe_requests` is asked for a
-/// keyframe when the dropping starts and again each time a keyframe is dropped.
 pub(crate) struct PublishQueue {
-    /// Only for the transport statistics the logs carry.
     broadcast: Broadcast,
     keyframe_requests: Option<Arc<Notify>>,
     event_sender: mpsc::Sender<Queued>,
@@ -63,8 +45,6 @@ pub(crate) struct PublishQueue {
 
 pub(crate) enum Queued {
     Event(MediaEvent),
-    /// Taken after every event queued before it, so none of them publishes
-    /// the track again once it is removed.
     RemoveTrack {
         track_name: String,
         done_sender: oneshot::Sender<Result<()>>,
@@ -146,8 +126,6 @@ impl PublishQueue {
         }
     }
 
-    /// Waits for room rather than dropping, since a removal is never
-    /// repeated.
     pub(crate) fn remove_track(
         &self,
         track_name: String,
@@ -223,9 +201,6 @@ impl PublishQueue {
     }
 }
 
-/// `PublishQueue::remove_track` on the queue `event_sender` sends to,
-/// resolving to `None` when the publish task has stopped and so never takes
-/// the removal, and without a sender.
 pub(crate) async fn queue_removal(
     event_sender: Option<mpsc::Sender<Queued>>,
     track_name: String,
@@ -283,7 +258,6 @@ mod tests {
         MediaEvent::AudioConfig(AudioConfig::Aac(AudioSpecificConfig::new(2, 48_000, 1)))
     }
 
-    /// `name` keeps the relay's certificate apart from other tests'.
     async fn open_queue(
         name: &str,
         keyframe_requests: Option<Arc<Notify>>,

@@ -16,7 +16,6 @@ use crate::{
     writer::BroadcastWriter,
 };
 
-/// How a rendition finds the group id of its keyframes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenditionKeyframes {
     /// A keyframe takes the group id the source took at its presentation
@@ -48,19 +47,12 @@ pub struct RenditionTrack {
     broadcast: Broadcast,
     timing: SharedTiming,
     config: RenditionConfig,
-    /// The source's, whose alternate the rendition is.
     switching_set: String,
-    /// `SourceTracks::video` of the source, whose media timeline lists the
-    /// rendition's groups.
     source: String,
-    /// The source's `SourceTracks::video_still_frame_repeat`: the rendition
-    /// is encoded from the same frames.
     still_frame_repeat: Option<u64>,
     video_codec: VideoCodec,
     groups: StartedGroups,
     cmaf: Option<CmafVideo>,
-    /// The source's `SourceTracks::keyframe_requests`: the rendition keyframes
-    /// on the same frames as the source.
     keyframe_requests: Option<Arc<Notify>>,
     demand_sender: Option<mpsc::UnboundedSender<TrackDemand>>,
 }

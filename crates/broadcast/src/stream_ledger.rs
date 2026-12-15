@@ -7,9 +7,6 @@ use moqt::{executor, publish::WriteOutcome};
 
 const FINISHED_RETENTION: Duration = Duration::from_secs(5);
 
-/// Subgroup streams this publisher has opened, kept for a few seconds after
-/// they are finished so a viewer of the ledger sees groups end as well as
-/// start. Whether QUIC has delivered a finished stream is not observable here.
 #[derive(Clone, Default)]
 pub(crate) struct StreamLedger {
     records: Arc<Mutex<Vec<StreamRecord>>>,
@@ -79,9 +76,6 @@ impl StreamLedger {
         }
     }
 
-    /// Records an object `OriginalPublisher::write` wrote: the stream of a
-    /// group it starts opens, and a stream the peer stopped is finished.
-    /// `true` only for `WriteOutcome::Sent`.
     pub(crate) fn record_object(
         &self,
         track_name: &str,
@@ -103,8 +97,6 @@ impl StreamLedger {
         sent
     }
 
-    /// Records a group `OriginalPublisher::write_group` wrote, whose stream
-    /// opens and finishes at once. `true` only for `WriteOutcome::Sent`.
     pub(crate) fn record_group(
         &self,
         track_name: &str,

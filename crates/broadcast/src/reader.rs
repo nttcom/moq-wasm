@@ -19,7 +19,7 @@ use crate::{
 
 const MEDIA_CHANNEL_CAPACITY: usize = 256;
 /// Objects the relay has not sent this long after receiving them would
-/// play late, so it drops them (draft-14 §9.2.1.2). Same as the browser player.
+/// play late, so it drops them (draft-14 §9.2.1.2).
 const DELIVERY_TIMEOUT_MS: u64 = 2_000;
 
 /// Subscribes to an MSF broadcast and yields its media events: the LOC video

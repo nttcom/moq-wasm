@@ -42,17 +42,11 @@ impl BroadcastWriter {
     /// task stopped, and when codec configurations fill even the slots kept
     /// free for them.
     pub fn push(&mut self, event: MediaEvent) -> Result<PushOutcome> {
-        // Take the capture origin here: the publish task reaches the first sample
-        // only after connecting to the relay, which would stamp every sample into
-        // the future.
         if let MediaEvent::Video(VideoSample { pts, .. })
         | MediaEvent::Audio(AudioSample { pts, .. }) = &event
         {
             self.timing.capture_origin(*pts);
         }
-        // Number a keyframe's group here: the publish task reaches the sample
-        // only after the relay takes those queued before, and a `FollowSource`
-        // rendition looks the id up meanwhile.
         if let MediaEvent::Video(VideoSample {
             pts,
             is_keyframe: true,
@@ -70,8 +64,6 @@ impl BroadcastWriter {
         self.queue.remove_track(track_name.to_string())
     }
 
-    /// For `queue_removal`, without keeping the publish task running once the
-    /// writer is dropped.
     pub(crate) fn removal_sender(&self) -> mpsc::WeakSender<Queued> {
         self.queue.removal_sender()
     }
@@ -89,9 +81,6 @@ impl BroadcastWriter {
     }
 }
 
-/// Awaits `removal`, sent to the task that writes the track, or removes the
-/// track from `broadcast` at once when that task has stopped and so never
-/// takes it.
 pub(crate) async fn remove_track_after(
     removal: impl Future<Output = Option<Result<()>>>,
     broadcast: Broadcast,
@@ -108,9 +97,6 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
         match queued {
             Queued::Event(event) => {
                 if let Err(err) = tracks.push(&event).await {
-                    // The oneshot hands the cause to one later push; the pushes after it get a bare
-                    // "media publishing stopped", so log the cause here. The media of a
-                    // closed broadcast is dropped as `Broadcast::close` says.
                     if !tracks.broadcast().is_closed() {
                         tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
                     }
