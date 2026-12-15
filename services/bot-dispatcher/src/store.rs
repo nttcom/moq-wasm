@@ -25,7 +25,20 @@ impl BotState {
     }
 }
 
+/// The proof a bot presents to `bot-dispatcher` when it asks for a token or
+/// reports a heartbeat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum BotAuth {
+    /// The per-bot key alone (local and Kubernetes launchers).
+    Key { key_sha256: String },
+    /// A Google ID token alone, for a record stored without a key.
+    IdToken,
+    /// A Google ID token and the per-bot binding key (Cloud Run launcher).
+    IdTokenAndKey { key_sha256: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct BotRecord {
     pub(crate) id: String,
     pub(crate) bot_type: String,
@@ -36,12 +49,55 @@ pub(crate) struct BotRecord {
     pub(crate) error: Option<String>,
     pub(crate) created_at_ms: u64,
     pub(crate) updated_at_ms: u64,
-    /// SHA-256, in hex, of the key the bot authenticates with, when it was launched with one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) key_sha256: Option<String>,
+    pub(crate) auth: BotAuth,
     /// What the bot's latest heartbeat reported it produces, specific to its type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<Map<String, Value>>,
+}
+
+#[derive(Deserialize)]
+struct StoredBotRecord {
+    id: String,
+    bot_type: String,
+    app_id: String,
+    namespace_prefix: String,
+    state: BotState,
+    #[serde(default)]
+    error: Option<String>,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    #[serde(default)]
+    auth: Option<BotAuth>,
+    #[serde(default)]
+    key_sha256: Option<String>,
+    #[serde(default)]
+    output: Option<Map<String, Value>>,
+}
+
+impl<'de> Deserialize<'de> for BotRecord {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let stored = StoredBotRecord::deserialize(deserializer)?;
+        let auth = match (stored.auth, stored.key_sha256) {
+            (Some(auth), _) => auth,
+            (None, Some(key_sha256)) => BotAuth::Key { key_sha256 },
+            (None, None) => BotAuth::IdToken,
+        };
+        Ok(Self {
+            id: stored.id,
+            bot_type: stored.bot_type,
+            app_id: stored.app_id,
+            namespace_prefix: stored.namespace_prefix,
+            state: stored.state,
+            error: stored.error,
+            created_at_ms: stored.created_at_ms,
+            updated_at_ms: stored.updated_at_ms,
+            auth,
+            output: stored.output,
+        })
+    }
 }
 
 /// The room's current holder for one bot type.
@@ -259,7 +315,7 @@ mod tests {
     use crate::test_support::temporary_store;
 
     #[test]
-    fn a_record_stored_without_an_output_still_reads() {
+    fn a_record_stored_without_an_output_or_a_key_still_reads_as_id_token_only() {
         // Arrange
         let stored = r#"{"id": "b1", "bot_type": "recorder", "app_id": "app",
                          "namespace_prefix": "app/a", "state": "running",
@@ -270,6 +326,52 @@ mod tests {
 
         // Assert
         assert_eq!(record.output, None);
+        assert_eq!(record.auth, BotAuth::IdToken);
+    }
+
+    #[test]
+    fn a_record_stored_with_a_key_still_reads_as_key_only() {
+        // Arrange
+        let stored = r#"{"id": "b1", "bot_type": "recorder", "app_id": "app",
+                         "namespace_prefix": "app/a", "state": "running",
+                         "created_at_ms": 1, "updated_at_ms": 2, "key_sha256": "ab"}"#;
+
+        // Act
+        let record: BotRecord = serde_json::from_str(stored).unwrap();
+
+        // Assert
+        assert_eq!(
+            record.auth,
+            BotAuth::Key {
+                key_sha256: "ab".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn a_record_with_a_binding_key_round_trips() {
+        // Arrange
+        let record = BotRecord {
+            id: "b1".to_string(),
+            bot_type: "recorder".to_string(),
+            app_id: "app".to_string(),
+            namespace_prefix: "app/a".to_string(),
+            state: BotState::Running,
+            error: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            auth: BotAuth::IdTokenAndKey {
+                key_sha256: "ab".to_string(),
+            },
+            output: None,
+        };
+
+        // Act
+        let stored = serde_json::to_string(&record).unwrap();
+        let read: BotRecord = serde_json::from_str(&stored).unwrap();
+
+        // Assert
+        assert_eq!(read, record);
     }
 
     #[tokio::test]
@@ -340,7 +442,7 @@ mod tests {
             error: None,
             created_at_ms: 1,
             updated_at_ms: 1,
-            key_sha256: None,
+            auth: BotAuth::IdToken,
             output: None,
         };
         let removed = record("3", "recorder", "app");
