@@ -97,6 +97,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 ### Archiving (`format: "moq"`)
 - Records camera (including cataloged event timelines like `chat`), screen-share, transcriber, and robot `policy` archives as immutable payload chunks + JSON indexes straight to the object store (no local copy). Archive manifests index chunk object/Timestamp ranges and group starts.
+- **One catalog subscription**: a member's camera and screen-share archives and all archive parts share one `catalog` subscription; each part gets the latest catalog when it starts and every later event. A part unsubscribes its media and event-timeline tracks before returning, so the next part can subscribe the same tracks without overlap.
 - **Single recording clock (`RecordingClock`)**: Rewrites wall-clock LOC Timestamps into media time since `started_at_ms` (`Timescale = 1_000_000`, loc-04 §2.3.1.2) and event timeline `T` → `M` (msf-02 §8.2), dropping pre-start groups/events. Draft-14 extension encoding drops objects with draft-18 extension values ≥ 2^62 (`WARN`).
 - **Config/track switches**: Swapping a track or changing codec/config after media was stored closes the archive and starts `camera-<n>` / `screenshare-<n>` so each archive holds one track per kind (preserving `altGroup` time alignment §5.2.13).
 - **Integrity**: Identical duplicate objects keep the first payload; conflicting duplicates or any subscription/task/upload error fails the entire MoQ recording (unlike MP4, which skips failed participants). Room manifest is written last.
