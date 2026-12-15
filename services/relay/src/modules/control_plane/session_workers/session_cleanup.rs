@@ -11,6 +11,19 @@ use crate::modules::{
     namespace_registry::namespace_state::RemovedNamespaces,
 };
 
+pub(super) async fn abandon_session(session_id: SessionId, ctx: RelayContext) -> SessionId {
+    {
+        let repository = ctx.forwarder.repository.lock().await;
+        repository.close(
+            session_id,
+            moqt::TerminationErrorCode::InternalError,
+            "session worker failed",
+        );
+    }
+    cleanup_session(session_id, &ctx).await;
+    session_id
+}
+
 pub(super) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
     let was_client = {
         let mut repository = ctx.forwarder.repository.lock().await;

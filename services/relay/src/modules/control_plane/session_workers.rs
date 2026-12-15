@@ -3,9 +3,12 @@ mod session_cleanup;
 mod session_event_span;
 mod session_worker;
 
-use tokio::sync::mpsc;
+use std::collections::HashMap;
 
-use self::session_worker::SessionWorker;
+use tokio::sync::mpsc;
+use tokio::task::{Id, JoinError, JoinSet};
+
+use self::{session_cleanup::abandon_session, session_worker::SessionWorker};
 use crate::modules::{
     control_plane::relay_context::RelayContext, domain::session_id::SessionId,
     session::session_repository::SessionAdded,
@@ -13,6 +16,30 @@ use crate::modules::{
 
 pub(crate) struct SessionWorkers {
     join_handle: tokio::task::JoinHandle<()>,
+}
+
+fn handle_worker_exit(
+    result: Result<(Id, SessionId), JoinError>,
+    worker_sessions: &mut HashMap<Id, SessionId>,
+    ctx: &RelayContext,
+    workers: &mut JoinSet<SessionId>,
+) {
+    match result {
+        Ok((task_id, session_id)) => {
+            worker_sessions.remove(&task_id);
+            tracing::debug!(session_id, "session worker exited");
+        }
+        Err(error) => {
+            let Some(session_id) = worker_sessions.remove(&error.id()) else {
+                tracing::error!(?error, "session cleanup task failed");
+                return;
+            };
+            tracing::error!(session_id, ?error, "session worker panicked");
+            if error.is_panic() {
+                workers.spawn(abandon_session(session_id, ctx.clone()));
+            }
+        }
+    }
 }
 
 impl SessionWorkers {
@@ -23,18 +50,13 @@ impl SessionWorkers {
         let join_handle = tokio::task::Builder::new()
             .name("Relay Session Workers")
             .spawn(async move {
-                let mut workers: tokio::task::JoinSet<SessionId> = tokio::task::JoinSet::new();
+                let mut workers: JoinSet<SessionId> = JoinSet::new();
+                let mut worker_sessions: HashMap<Id, SessionId> = HashMap::new();
                 loop {
                     tokio::select! {
-                        result = workers.join_next(), if !workers.is_empty() => {
-                            match result {
-                                Some(Ok(session_id)) => {
-                                    tracing::debug!(session_id, "session worker exited");
-                                }
-                                Some(Err(error)) => {
-                                    tracing::error!(?error, "session worker panicked");
-                                }
-                                None => {}
+                        result = workers.join_next_with_id(), if !workers.is_empty() => {
+                            if let Some(result) = result {
+                                handle_worker_exit(result, &mut worker_sessions, &ctx, &mut workers);
                             }
                         }
                         session_added = session_added_receiver.recv() => {
@@ -42,11 +64,16 @@ impl SessionWorkers {
                                 tracing::debug!("session registration channel closed; awaiting the workers");
                                 break;
                             };
-                            workers.spawn(SessionWorker::run(session_id, mailbox_receiver, ctx.clone()));
+                            let task_id = workers
+                                .spawn(SessionWorker::run(session_id, mailbox_receiver, ctx.clone()))
+                                .id();
+                            worker_sessions.insert(task_id, session_id);
                         }
                     }
                 }
-                while workers.join_next().await.is_some() {}
+                while let Some(result) = workers.join_next_with_id().await {
+                    handle_worker_exit(result, &mut worker_sessions, &ctx, &mut workers);
+                }
             })
             .unwrap();
         Self { join_handle }
@@ -70,7 +97,10 @@ mod tests {
         auth::verified_token::VerifiedToken,
         domain::{session_id::SessionId, session_peer::SessionPeer},
         namespace_registry::namespace_state::NamespaceSubscription,
-        session::moqt_session_event::MoqtSessionEvent,
+        session::{
+            handler::publish_namespace::PublishNamespaceHandler,
+            moqt_session_event::MoqtSessionEvent,
+        },
         test_support::{
             directory_fixtures::{client_subscription, namespaces_and_tracks},
             mock_session::{
@@ -81,7 +111,7 @@ mod tests {
             stub_route_registry::StubRouteRegistry,
         },
     };
-    use moqt::namespace::NamespaceInterest;
+    use moqt::{TerminationErrorCode, TrackNamespace, namespace::NamespaceInterest};
 
     const WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -104,14 +134,19 @@ mod tests {
             recorded
         }
 
-        async fn register_publisher(&self, session_id: SessionId, track_namespace: &str) {
-            self.register_session(session_id).await;
+        async fn register_publisher(
+            &self,
+            session_id: SessionId,
+            track_namespace: &str,
+        ) -> RecordedControlMessages {
+            let recorded = self.register_session(session_id).await;
             self.namespaces.state().publish(
                 session_id,
                 SessionPeer::Client,
                 0,
                 &ns(track_namespace),
             );
+            recorded
         }
 
         async fn register_namespace_subscriber(
@@ -379,6 +414,62 @@ mod tests {
 
         // Assert
         assert!(workers.repo.lock().await.mailbox(5).is_none());
+    }
+
+    struct PanickingPublishNamespaceHandler;
+
+    #[async_trait::async_trait]
+    impl PublishNamespaceHandler for PanickingPublishNamespaceHandler {
+        fn trace_context(&self) -> Option<&moqt::TraceContext> {
+            None
+        }
+
+        fn request_id(&self) -> u64 {
+            0
+        }
+
+        fn track_namespace(&self) -> &TrackNamespace {
+            panic!("track_namespace panicked");
+        }
+
+        async fn ok(&self) -> Result<(), moqt::TransportSendError> {
+            Ok(())
+        }
+
+        async fn error(
+            &self,
+            _code: moqt::RequestErrorCode,
+            _reason_phrase: String,
+        ) -> Result<(), moqt::TransportSendError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_worker_panics_is_closed_and_cleaned_up() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let recorded = workers.register_publisher(1, "ns").await;
+        workers.wait_for_live_workers(1).await;
+
+        // Act
+        recorded.send_event(MoqtSessionEvent::PublishNamespace(Box::new(
+            PanickingPublishNamespaceHandler,
+        )));
+
+        // Assert
+        workers
+            .session_leaves(1)
+            .await
+            .expect("the panicked session should be cleaned up");
+        assert!(!workers.namespaces.state().has_publishers(&ns("ns")));
+        assert_eq!(
+            recorded.closes(),
+            vec![(
+                TerminationErrorCode::InternalError,
+                "session worker failed".to_string()
+            )]
+        );
     }
 
     #[tokio::test]
