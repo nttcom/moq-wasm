@@ -30,7 +30,7 @@ This media layer depends on `moqt`, `broadcast`, and `msf`, so it cannot live in
 
 ```toml
 [dependencies]
-moq-wasm = { git = "https://github.com/nttcom/moq-wasm", tag = "rust-sdk-v0.1.0" }
+moq-wasm = { git = "https://github.com/nttcom/moq-wasm", tag = "rust-sdk-v0.2.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
