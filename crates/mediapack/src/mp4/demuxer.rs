@@ -550,6 +550,24 @@ mod tests {
         assert!(demuxer.finish().is_err());
     }
 
+    #[test]
+    fn refuses_a_top_level_atom_with_a_size_below_its_header() {
+        for size in [0u32, 1, 7] {
+            // Arrange
+            let mut demuxer = Demuxer::new();
+
+            // Act
+            let result = demuxer.push(&[&size.to_be_bytes()[..], b"mdat"].concat());
+
+            // Assert
+            let error = result
+                .expect_err("invalid atom size is rejected on push")
+                .to_string();
+            assert!(error.contains("mdat"), "size {size}: {error}");
+            assert!(error.contains(&size.to_string()), "size {size}: {error}");
+        }
+    }
+
     mod properties {
         use proptest::{collection::vec, prelude::*, sample::Index};
 
