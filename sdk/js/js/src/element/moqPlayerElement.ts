@@ -37,7 +37,8 @@ export class MoqPlayerElement extends HTMLElement {
   private restartQueued = false
 
   /// The `token` attribute, unless a token or a function that returns one was set
-  /// here; the function is called before each CLIENT_SETUP.
+  /// here; the function is called before each CLIENT_SETUP and before the token
+  /// expires during a session.
   get token(): MoqConnectOptions['token'] {
     return this.tokenProperty ?? this.getAttribute('token') ?? undefined
   }

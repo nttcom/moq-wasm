@@ -3,11 +3,13 @@ use std::{sync::Arc, time::Duration};
 use js_sys::{Function, Promise, Uint8Array};
 use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers};
 use moqt::{
-    AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, TerminationErrorCode, Version,
+    AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, RefreshToken, TerminationErrorCode,
+    Version,
     client::{
         self, FetchError, FetchReadError, GroupReadError, GroupStartOptions, PublishTrackOptions,
         ReceivedObject, RequestError, SubscribeOptions, SubscriptionEvent,
     },
+    executor::{AbortOnDrop, spawn},
     object::{DataStreamResetCode, GroupOrder, Location},
     publish::Retention,
     subscribe::FilterType,
@@ -29,16 +31,18 @@ pub struct Session {
     scope: SessionScope,
     closed: Promise,
     _endpoint: Endpoint<BROWSER>,
+    _token_keeper: Option<AbortOnDrop>,
 }
 
 #[wasm_bindgen]
 impl Session {
     /// `token` is a string, a function returning a promise of one, which is
-    /// called before each CLIENT_SETUP, or `undefined`. The session follows
-    /// GOAWAY and reconnects by itself. `wasm_load_wait_ms` is how long the
-    /// caller waited for this module to load. `versions` names the drafts to
-    /// offer, most preferred first, each `draft-14` or `draft-18`;
-    /// `undefined` offers draft-18, then draft-14, and an unknown name rejects.
+    /// called before each CLIENT_SETUP and before the token expires while the
+    /// session lives, or `undefined`. The session follows GOAWAY and
+    /// reconnects by itself. `wasm_load_wait_ms` is how long the caller waited
+    /// for this module to load. `versions` names the drafts to offer, most
+    /// preferred first, each `draft-14` or `draft-18`; `undefined` offers
+    /// draft-18, then draft-14, and an unknown name rejects.
     pub async fn connect(
         url: String,
         token: JsValue,
@@ -49,7 +53,7 @@ impl Session {
         let scope = SessionScope::new();
         scope
             .scoped(async move {
-                let authorization_token = token_source(token, scope)?;
+                let (authorization_token, token_refresh) = token_source(token, scope)?;
                 tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
                 let endpoint = Endpoint::<BROWSER>::create_client(&ClientConfig {
                     authorization_token,
@@ -66,6 +70,47 @@ impl Session {
                 // The browser session is !Send, but wasm32 runs on one thread.
                 #[allow(clippy::arc_with_non_send_sync)]
                 let session = Arc::new(client::Session::new(session));
+                let token_keeper = token_refresh.and_then(|refresh| {
+                    let keeper = match session.keep_token_fresh(refresh.clone()) {
+                        Ok(keeper) => keeper,
+                        Err(error) => {
+                            tracing::debug!(
+                                error = %format!("{error:#}"),
+                                "in-session token refresh is off"
+                            );
+                            return None;
+                        }
+                    };
+                    let task = spawn("moq-wasm-token-keeper", {
+                        let session = session.clone();
+                        async move {
+                            let mut keeper = keeper;
+                            let mut generation = session.connection_generation();
+                            loop {
+                                tokio::select! {
+                                    _ = keeper.expired() => {}
+                                    _ = session.closed() => break,
+                                }
+                                if !session.moved_past(generation).await {
+                                    break;
+                                }
+                                generation = session.connection_generation();
+                                match session.keep_token_fresh(refresh.clone()) {
+                                    Ok(next) => keeper = next,
+                                    Err(error) => {
+                                        tracing::debug!(
+                                            error = %format!("{error:#}"),
+                                            "in-session token refresh is off"
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .abort_on_drop();
+                    Some(task)
+                });
                 let closed = future_to_promise(scope.scoped({
                     let closed = session.closed();
                     async move {
@@ -82,6 +127,7 @@ impl Session {
                     scope,
                     closed,
                     _endpoint: endpoint,
+                    _token_keeper: token_keeper,
                 })
             })
             .await
@@ -790,33 +836,43 @@ pub struct TransportStats {
 fn token_source(
     token: JsValue,
     scope: SessionScope,
-) -> Result<Option<AuthorizationTokenSource>, JsValue> {
+) -> Result<(Option<AuthorizationTokenSource>, Option<RefreshToken>), JsValue> {
     if token.is_undefined() || token.is_null() {
-        return Ok(None);
+        return Ok((None, None));
     }
     if let Some(token) = token.as_string() {
         scope.set_token(token.clone());
-        return Ok(Some(token.into()));
+        return Ok((Some(token.into()), None));
     }
     let Some(provider) = token.dyn_ref::<Function>().cloned() else {
         return Err(js_error("token must be a string or a function"));
     };
-    Ok(Some(AuthorizationTokenSource::provider(move || {
+    let source = AuthorizationTokenSource::provider({
         let provider = provider.clone();
-        async move {
-            let returned = provider
-                .call0(&JsValue::NULL)
-                .map_err(|error| anyhow::anyhow!("the token provider threw: {error:?}"))?;
-            let token = JsFuture::from(Promise::resolve(&returned))
-                .await
-                .map_err(|error| anyhow::anyhow!("the token provider rejected: {error:?}"))?;
-            let token = token
-                .as_string()
-                .ok_or_else(|| anyhow::anyhow!("the token provider resolved to a non-string"))?;
-            scope.set_token(token.clone());
-            Ok(token)
+        move || {
+            let provider = provider.clone();
+            async move { call_token_provider(&provider, scope).await }
         }
-    })))
+    });
+    let refresh = RefreshToken::new(move |_| {
+        let provider = provider.clone();
+        async move { call_token_provider(&provider, scope).await }
+    });
+    Ok((Some(source), Some(refresh)))
+}
+
+async fn call_token_provider(provider: &Function, scope: SessionScope) -> anyhow::Result<String> {
+    let returned = provider
+        .call0(&JsValue::NULL)
+        .map_err(|error| anyhow::anyhow!("the token provider threw: {error:?}"))?;
+    let token = JsFuture::from(Promise::resolve(&returned))
+        .await
+        .map_err(|error| anyhow::anyhow!("the token provider rejected: {error:?}"))?;
+    let token = token
+        .as_string()
+        .ok_or_else(|| anyhow::anyhow!("the token provider resolved to a non-string"))?;
+    scope.set_token(token.clone());
+    Ok(token)
 }
 
 /// `retention_ms` as `publishTrack` takes it: 60 s when absent, and only the
