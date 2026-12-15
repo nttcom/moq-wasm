@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use mediapack::MediaEvent;
 use moqt::{
+    TrackNamespace,
     executor::{self, AbortOnDrop},
-    namespace::join_namespace,
 };
 use tokio::sync::{
     Notify,
@@ -44,7 +44,7 @@ pub(super) struct RenditionTask {
     /// The latest configuration the full queue did not take, sent before the
     /// next keyframe that fits; the demuxer reports a configuration once.
     held_config: Option<RenditionCommand>,
-    track_namespace: String,
+    track_namespace: TrackNamespace,
     track_name: String,
 }
 
@@ -56,7 +56,7 @@ impl RenditionTask {
         keyframe_requests: Arc<Notify>,
     ) -> Self {
         let (command_sender, mut command_receiver) = mpsc::channel(CAPACITY);
-        let track_namespace = join_namespace(broadcast.namespace());
+        let track_namespace = TrackNamespace::from(broadcast.namespace());
         let join_handle = executor::spawn("media-source-rendition", {
             let track_namespace = track_namespace.clone();
             let track_name = track_name.clone();
@@ -65,7 +65,7 @@ impl RenditionTask {
                     match command {
                         RenditionCommand::Event(event) => {
                             if let Err(error) = track.push(event).await {
-                                tracing::warn!(error = %format!("{error:#}"), track_namespace, track_name, "rendition publishing stopped");
+                                tracing::warn!(error = %format!("{error:#}"), %track_namespace, track_name, "rendition publishing stopped");
                                 return;
                             }
                         }
@@ -151,7 +151,7 @@ impl RenditionTask {
     fn start_dropping(&mut self) {
         tracing::warn!(
             capacity = CAPACITY,
-            track_namespace = self.track_namespace,
+            track_namespace = %self.track_namespace,
             track_name = self.track_name,
             "rendition queue full: the relay is not keeping up, dropping frames until a keyframe fits"
         );

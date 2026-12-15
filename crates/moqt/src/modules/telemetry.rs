@@ -57,6 +57,7 @@ pub(crate) fn current_traceparent() -> Option<TraceContext> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use crate::{TrackName, TrackNamespace};
     use crate::SessionEvent;
     use crate::TraceContext;
     use crate::Version;
@@ -74,8 +75,8 @@ mod tests {
         let (client, server) = connected_sessions(name, version).await;
         let mut subscriber = client.subscriber();
         let mut request = Box::pin(subscriber.subscribe(
-            "ns".to_string(),
-            "track".to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
             SubscribeOption::default(),
         ));
         let event = send_without_waiting(&mut request, &server).await;
@@ -105,8 +106,9 @@ mod tests {
         let (client, server) =
             connected_sessions("trace-context-subscribe-tracks", Version::Draft18).await;
         let subscriber = client.subscriber();
-        let mut request =
-            Box::pin(subscriber.subscribe_namespace("ns".to_string(), NamespaceInterest::Tracks));
+        let mut request = Box::pin(
+            subscriber.subscribe_namespace(TrackNamespace::from(["ns"]), NamespaceInterest::Tracks),
+        );
 
         // Act
         let event = send_without_waiting(&mut request, &server).await;

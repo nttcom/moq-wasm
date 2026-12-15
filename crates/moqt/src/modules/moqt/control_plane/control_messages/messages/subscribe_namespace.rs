@@ -1,5 +1,6 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 use crate::modules::moqt::control_plane::control_messages::util;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::control_plane::control_messages::{
@@ -13,7 +14,7 @@ use bytes::BytesMut;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubscribeNamespace {
     pub request_id: u64,
-    pub track_namespace_prefix: Vec<String>,
+    pub track_namespace_prefix: TrackNamespace,
     pub authorization_token: Vec<AuthorizationToken>,
     pub trace_context: Option<TraceContext>,
 }
@@ -21,7 +22,7 @@ pub struct SubscribeNamespace {
 impl SubscribeNamespace {
     pub fn new(
         request_id: u64,
-        track_namespace_prefix: Vec<String>,
+        track_namespace_prefix: TrackNamespace,
         authorization_token: Vec<AuthorizationToken>,
     ) -> Self {
         SubscribeNamespace {
@@ -70,6 +71,7 @@ impl SubscribeNamespace {
 #[cfg(test)]
 mod tests {
     mod success {
+        use crate::modules::moqt::names::TrackNamespace;
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::{TEST_TRACEPARENT, TraceContext};
         use crate::modules::moqt::control_plane::control_messages::messages::subscribe_namespace::SubscribeNamespace;
         use bytes::BytesMut;
@@ -77,7 +79,7 @@ mod tests {
         #[test]
         fn packetize() {
             let request_id = 0;
-            let track_namespace_prefix = Vec::from(["test".to_string(), "test".to_string()]);
+            let track_namespace_prefix = TrackNamespace::from(["test", "test"]);
             let authorization_tokens = vec![];
             let subscribe_announces = SubscribeNamespace::new(
                 request_id,
@@ -99,7 +101,7 @@ mod tests {
             let subscribe_announces = SubscribeNamespace::decode(&mut cursor).unwrap();
 
             let request_id = 0;
-            let track_namespace_prefix = Vec::from(["test".to_string(), "test".to_string()]);
+            let track_namespace_prefix = TrackNamespace::from(["test", "test"]);
             let parameters = vec![];
             let expected_subscribe_announces =
                 SubscribeNamespace::new(request_id, track_namespace_prefix, parameters);
@@ -112,7 +114,7 @@ mod tests {
             // Arrange
             let message = SubscribeNamespace {
                 trace_context: TraceContext::parse(TEST_TRACEPARENT.as_bytes()),
-                ..SubscribeNamespace::new(1, vec!["room".to_string()], vec![])
+                ..SubscribeNamespace::new(1, TrackNamespace::from(["room"]), vec![])
             };
 
             // Act

@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session,
+    Session, TrackName, TrackNamespace,
     fetch::{Fetch, FetchDataReceiver, FetchOption},
     object::{
         ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
@@ -112,8 +112,8 @@ async fn publish_once(
     let publisher = session.publisher();
     let subscription = publisher
         .publish(
-            NAMESPACE.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(track_name),
             PublishOption::default(),
         )
         .await?;
@@ -135,8 +135,8 @@ async fn publish_malformed_immutable_extensions(track_name: &str) -> anyhow::Res
     let publisher = session.publisher();
     let subscription = publisher
         .publish(
-            NAMESPACE.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(track_name),
             PublishOption::default(),
         )
         .await?;
@@ -198,8 +198,8 @@ async fn run_fetch(
 ) -> anyhow::Result<Vec<(u64, u64, String)>> {
     let handle = subscriber
         .fetch(
-            NAMESPACE.to_string(),
-            track_name.to_string(),
+            TrackNamespace::from_fields(NAMESPACE.split('/')),
+            TrackName::from(track_name),
             start,
             end,
             FetchOption::default(),

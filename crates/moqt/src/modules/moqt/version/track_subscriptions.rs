@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     SessionEvent,
-    modules::moqt::{
-        control_plane::{enums::RequestId, error_codes::RequestErrorCode},
-        domains::join_namespace,
-    },
+    modules::moqt::control_plane::{enums::RequestId, error_codes::RequestErrorCode},
 };
 
-pub(crate) type FullTrackName = (Vec<String>, String);
+pub(crate) type FullTrackName = (TrackNamespace, TrackName);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubscriptionRequest {
@@ -169,8 +167,8 @@ pub(crate) fn log_withdrawn(request_id: RequestId, track: &FullTrackName) {
     let (track_namespace, track_name) = track;
     tracing::info!(
         request_id,
-        track_namespace = %join_namespace(track_namespace),
-        track_name,
+        %track_namespace,
+        %track_name,
         "SUBSCRIBE withdrawn for a PUBLISH of its track"
     );
 }
@@ -191,10 +189,11 @@ pub(crate) async fn refuse_duplicate(event: SessionEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Admission, SubscriptionRequest, TrackSubscriptions};
+    use super::{Admission, FullTrackName, SubscriptionRequest, TrackSubscriptions};
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
-    fn track(name: &str) -> (Vec<String>, String) {
-        (vec!["ns".to_string()], name.to_string())
+    fn track(name: &str) -> FullTrackName {
+        (TrackNamespace::from(["ns"]), TrackName::from(name))
     }
 
     #[test]
@@ -279,6 +278,7 @@ mod tests {
     }
 
     mod sessions {
+        use crate::TrackNamespace;
         use crate::{
             RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
             modules::test_support::{
@@ -300,13 +300,22 @@ mod tests {
 
         async fn subscribe(session: &Session) -> Result<Subscription, RequestFailure> {
             let mut subscriber = session.subscriber();
-            within(subscriber.subscribe("ns".into(), "track".into(), SubscribeOption::default()))
-                .await
+            within(subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default(),
+            ))
+            .await
         }
 
         async fn publish(session: &Session) -> Result<Subscription, RequestFailure> {
             let publisher = session.publisher();
-            within(publisher.publish("ns".into(), "track".into(), PublishOption::default())).await
+            within(publisher.publish(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                PublishOption::default(),
+            ))
+            .await
         }
 
         async fn accept_subscribe(session: &Session) {
@@ -335,7 +344,11 @@ mod tests {
                 let publisher = client.publisher();
                 let publishing = tokio::spawn(async move {
                     publisher
-                        .publish("ns".into(), "track".into(), PublishOption::default())
+                        .publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default(),
+                        )
                         .await
                 });
                 let SessionEvent::Publish(unanswered) = next_event(&server).await else {
@@ -395,7 +408,11 @@ mod tests {
                 let mut subscriber = client.subscriber();
                 let subscribing = tokio::spawn(async move {
                     subscriber
-                        .subscribe("ns".into(), "track".into(), SubscribeOption::default())
+                        .subscribe(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            SubscribeOption::default(),
+                        )
                         .await
                 });
                 let SessionEvent::Subscribe(_unanswered) = next_event(&server).await else {
@@ -407,7 +424,11 @@ mod tests {
                 let publisher = server.publisher();
                 let (published, _) = within(async {
                     tokio::join!(
-                        publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                        publisher.publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default()
+                        ),
                         accept_publish(&client)
                     )
                 })
@@ -561,6 +582,7 @@ mod tests {
     }
 
     mod crossed_subscribe_answer {
+        use crate::TrackNamespace;
         use crate::{
             RequestErrorCode, RequestFailure, SessionEvent,
             modules::test_support::{
@@ -583,7 +605,11 @@ mod tests {
                 let mut subscriber = client.subscriber();
                 let subscribing = tokio::spawn(async move {
                     subscriber
-                        .subscribe("ns".into(), "track".into(), SubscribeOption::default())
+                        .subscribe(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            SubscribeOption::default(),
+                        )
                         .await
                 });
                 let SessionEvent::Subscribe(handler) = next_event(&server).await else {
@@ -601,7 +627,11 @@ mod tests {
                 let publisher = server.publisher();
                 let (published, _) = within(async {
                     tokio::join!(
-                        publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                        publisher.publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default()
+                        ),
                         accept_publish(&client)
                     )
                 })
@@ -619,9 +649,10 @@ mod tests {
     }
 
     mod properties {
+        use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use proptest::{collection::vec, prelude::*};
 
-        use super::super::{Admission, SubscriptionRequest, TrackSubscriptions};
+        use super::super::{Admission, FullTrackName, SubscriptionRequest, TrackSubscriptions};
 
         const TRACKS: u8 = 2;
 
@@ -744,8 +775,11 @@ mod tests {
             ]
         }
 
-        fn track(id: u8) -> (Vec<String>, String) {
-            (vec!["ns".to_string()], id.to_string())
+        fn track(id: u8) -> FullTrackName {
+            (
+                TrackNamespace::from(["ns"]),
+                TrackName::from(id.to_string()),
+            )
         }
 
         proptest! {

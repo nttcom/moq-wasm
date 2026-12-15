@@ -33,7 +33,8 @@ use std::{
 use anyhow::{Context as _, bail, ensure};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, SessionEvent, Subscription, TrackObject, TrackProperties, TrackReader, Version,
+    Session, SessionEvent, Subscription, TrackName, TrackNamespace, TrackObject, TrackProperties,
+    TrackReader, Version,
     fetch::{Fetch, FetchOption, FetchParams},
     object::{
         ContentExists, ExtensionHeaders, ForwardingPreference, KeyValuePair, Location, Object,
@@ -107,8 +108,8 @@ impl ServedTrack {
         let subscription = session
             .publisher()
             .publish(
-                namespace.to_string(),
-                TRACK_NAME.to_string(),
+                TrackNamespace::from_fields(namespace.split('/')),
+                TrackName::from(TRACK_NAME),
                 PublishOption::default(),
             )
             .await
@@ -158,8 +159,8 @@ async fn subscribe(session: &Session, namespace: &str) -> anyhow::Result<TrackRe
     let mut subscriber = session.subscriber();
     let subscription = subscriber
         .subscribe(
-            namespace.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;
@@ -211,8 +212,8 @@ async fn fetch_ids(
     let mut subscriber = session.subscriber();
     let handle = subscriber
         .fetch(
-            namespace.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             Location {
                 group_id: 0,
                 object_id: 0,
@@ -360,7 +361,7 @@ async fn refuses_a_track_with_a_mandatory_track_property() -> anyhow::Result<()>
     let publisher = connect(Version::Draft18).await?;
     publisher
         .publisher()
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await
         .context("PUBLISH_NAMESPACE was not accepted")?;
     let answer = async {
@@ -466,8 +467,8 @@ async fn fetch_with_fill_timeout(fill_timeout: Duration) -> anyhow::Result<Fille
         let mut subscriber = session.subscriber();
         let handle = subscriber
             .fetch(
-                namespace.clone(),
-                TRACK_NAME.to_string(),
+                TrackNamespace::from_fields(namespace.split('/')),
+                TrackName::from(TRACK_NAME),
                 Location {
                     group_id: 0,
                     object_id: 0,

@@ -8,6 +8,8 @@ use moqt::{
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
+use crate::modules::domain::track_key::TrackName;
+use crate::modules::test_support::ns;
 use crate::modules::{
     auth::test_support::{RunningRelay, connect_client},
     test_support::within,
@@ -23,21 +25,21 @@ pub(crate) async fn subscribe_namespace(session: &Session, prefix: &str) {
     within(
         session
             .subscriber()
-            .subscribe_namespace(prefix.to_string(), NamespaceInterest::NamespacesAndTracks),
+            .subscribe_namespace(ns(prefix), NamespaceInterest::NamespacesAndTracks),
     )
     .await
     .unwrap();
 }
 
 pub(crate) async fn publish_namespace(session: &Session, namespace: &str) {
-    within(session.publisher().publish_namespace(namespace.to_string()))
+    within(session.publisher().publish_namespace(ns(namespace)))
         .await
         .unwrap();
 }
 
 pub(crate) async fn subscribe_track(session: &Session, option: SubscribeOption) -> Subscription {
     let mut subscriber = session.subscriber();
-    within(subscriber.subscribe(NAMESPACE.to_string(), TRACK.to_string(), option))
+    within(subscriber.subscribe(ns(NAMESPACE), TrackName::from(TRACK), option))
         .await
         .unwrap()
 }
@@ -79,7 +81,12 @@ impl TrackPublisher {
     pub(crate) async fn serve(relay: &RunningRelay, origin: OriginalPublisher) -> Self {
         let session = connect_client(relay).await;
         origin
-            .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
+            .ensure_track(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         publish_namespace(&session, NAMESPACE).await;

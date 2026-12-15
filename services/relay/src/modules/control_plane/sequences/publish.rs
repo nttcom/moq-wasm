@@ -38,8 +38,8 @@ impl Publish {
         let publisher_peer = super::session_peer(session_id, forwarder).await;
         let is_client_session = publisher_peer == SessionPeer::Client;
         let track_key = TrackKey::new(
-            upstream_subscription.track_namespace(),
-            upstream_subscription.track_name(),
+            upstream_subscription.track_namespace().clone(),
+            upstream_subscription.track_name().clone(),
         );
 
         let forward = match self
@@ -241,7 +241,10 @@ impl Publish {
         handler: &dyn PublishHandler,
         subscription: &UpstreamSubscription,
     ) -> anyhow::Result<bool> {
-        let track_key = TrackKey::new(subscription.track_namespace(), subscription.track_name());
+        let track_key = TrackKey::new(
+            subscription.track_namespace().clone(),
+            subscription.track_name().clone(),
+        );
         let state = ProducerState {
             subscription: subscription.clone(),
             expires: None,
@@ -337,6 +340,8 @@ mod tests {
         subscribe::SubscribeOption,
     };
 
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{app_token, connect_client, spawn_relay_with_verifier},
         test_support::{
@@ -352,7 +357,12 @@ mod tests {
         let publisher = Arc::new(connect_client(&relay).await);
         let origin = OriginalPublisher::default();
         origin
-            .ensure_track(NAMESPACE, TRACK, 0, Retention::NewestOnly)
+            .ensure_track(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         publish_namespace(&publisher, NAMESPACE).await;
@@ -367,10 +377,11 @@ mod tests {
         let subscriber = connect_client(&relay).await;
         let subscription = subscribe_track(&subscriber, SubscribeOption::default()).await;
         let mut reader = subscriber.subscriber().track_reader(&subscription);
+        let (namespace, track) = (ns(NAMESPACE), TrackName::from(TRACK));
         let write = |group, payload: &'static str| {
             origin.write(
-                NAMESPACE,
-                TRACK,
+                &namespace,
+                &track,
                 OutgoingObject::plain(group, payload.into()),
             )
         };
@@ -379,8 +390,8 @@ mod tests {
 
         // Act: the publisher tries PUBLISH for the track after the SUBSCRIBE_OK, then writes the next object of group 0
         let published = within(publisher.publisher().publish(
-            NAMESPACE.to_string(),
-            TRACK.to_string(),
+            ns(NAMESPACE),
+            TrackName::from(TRACK),
             PublishOption::default(),
         ))
         .await;

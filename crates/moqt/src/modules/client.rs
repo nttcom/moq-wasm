@@ -10,13 +10,3 @@ pub(crate) mod subscription;
 pub(crate) mod track_follower;
 pub(crate) mod track_watch;
 pub(crate) mod track_writer;
-
-use crate::{RequestFailure, modules::moqt::domains};
-
-fn join_namespace(namespace: &[impl AsRef<str>]) -> Result<String, RequestFailure> {
-    let elements: Vec<&str> = namespace.iter().map(AsRef::as_ref).collect();
-    if elements.iter().any(|element| element.contains('/')) {
-        return Err(RequestFailure::InvalidNamespace);
-    }
-    Ok(domains::join_namespace(&elements))
-}

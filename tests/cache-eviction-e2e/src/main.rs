@@ -35,7 +35,7 @@
 use std::{env, time::Duration};
 
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session,
+    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace,
     fetch::{Fetch, FetchDataReceiver, FetchOption},
     object::{
         ContentExists, ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
@@ -68,7 +68,7 @@ async fn publisher(namespace: &'static str) -> anyhow::Result<()> {
     let session = new_session().await?;
     session
         .publisher()
-        .publish_namespace(namespace.to_string())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await?;
     tracing::info!("[pub {}] publish_namespace ok", namespace);
 
@@ -134,8 +134,8 @@ async fn subscribe_live(namespace: &str) -> anyhow::Result<Session> {
     let mut subscriber = session.subscriber();
     subscriber
         .subscribe(
-            namespace.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             SubscribeOption::default(),
         )
         .await?;
@@ -152,8 +152,8 @@ async fn fetch_group(namespace: &str, group_id: u64) -> anyhow::Result<Vec<(u64,
     // start = {g, 0}, end = {g, 0}: end object_id 0 means the entire group.
     let handle = subscriber
         .fetch(
-            namespace.to_string(),
-            TRACK_NAME.to_string(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(TRACK_NAME),
             Location {
                 group_id,
                 object_id: 0,

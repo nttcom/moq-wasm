@@ -71,6 +71,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use super::GoAway;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         control_plane::relay_context::RelayContext,
@@ -117,7 +118,7 @@ mod tests {
         };
         ctx.namespaces
             .state()
-            .publish(OTHER_PUBLISHER, SessionPeer::Client, 0, "ns");
+            .publish(OTHER_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
         (ctx, recorded)
     }
 

@@ -5,6 +5,7 @@
 //! `PendingProducerTask` is claimed and answered in steps of its own, so
 //! other sessions' calls interleave with them.
 
+use crate::modules::test_support::ns;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -27,10 +28,8 @@ use crate::modules::{
         },
     },
     domain::{
-        publish_done_reason::PublishDoneReason,
-        session_id::SessionId,
-        session_peer::SessionPeer,
-        track_key::{TrackKey, namespace_has_prefix},
+        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
     },
     namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription},
     test_support::{
@@ -57,7 +56,7 @@ const SLOT_PEERS: [SessionPeer; 3] = [SessionPeer::Client, SessionPeer::Client, 
 
 fn track_key(track: usize) -> TrackKey {
     let (namespace, name) = TRACKS[track];
-    TrackKey::new(NAMESPACES[namespace], name)
+    TrackKey::new(ns(NAMESPACES[namespace]), name)
 }
 
 fn track_of(track_key: &TrackKey) -> usize {
@@ -411,9 +410,9 @@ impl Harness {
                     return Ok(Vec::new());
                 };
                 self.namespaces
-                    .publish(session_id, peer, 0, NAMESPACES[namespace]);
+                    .publish(session_id, peer, 0, &ns(NAMESPACES[namespace]));
                 self.directory
-                    .note_publisher_appeared(NAMESPACES[namespace], None);
+                    .note_publisher_appeared(&ns(NAMESPACES[namespace]), None);
                 self.publish_namespaces
                     .insert((session_id, namespace), peer);
                 // `join_tracks_wanting_publishers`
@@ -421,10 +420,11 @@ impl Harness {
                     SessionPeer::Client => (vec![(session_id, peer)], Some(session_id)),
                     SessionPeer::Relay => (self.publisher_relays(namespace), None),
                 };
-                for entry in
-                    self.directory
-                        .tracks_wanting_publisher(NAMESPACES[namespace], peer, joining)
-                {
+                for entry in self.directory.tracks_wanting_publisher(
+                    &ns(NAMESPACES[namespace]),
+                    peer,
+                    joining,
+                ) {
                     self.subscribe_publishers(&entry, publishers.clone());
                 }
             }
@@ -440,7 +440,7 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 self.namespaces
-                    .unpublish(session_id, None, NAMESPACES[namespace]);
+                    .unpublish(session_id, None, &ns(NAMESPACES[namespace]));
             }
             Operation::SubscribeNamespace {
                 slot,
@@ -457,7 +457,7 @@ impl Harness {
                 };
                 if !self
                     .namespaces
-                    .subscribe(session_id, PREFIXES[prefix], subscription)
+                    .subscribe(session_id, &ns(PREFIXES[prefix]), subscription)
                 {
                     return Ok(Vec::new());
                 }
@@ -475,22 +475,22 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 let ((session_id, prefix, interest), peer) = held[pick.index(held.len())];
-                let no_clients_remain =
-                    self.namespaces
-                        .unsubscribe(session_id, PREFIXES[prefix], INTERESTS[interest]);
+                let no_clients_remain = self.namespaces.unsubscribe(
+                    session_id,
+                    &ns(PREFIXES[prefix]),
+                    INTERESTS[interest],
+                );
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));
                 if peer == SessionPeer::Client && no_clients_remain {
-                    self.namespaces.purge_relay_publications(PREFIXES[prefix]);
+                    self.namespaces
+                        .purge_relay_publications(&ns(PREFIXES[prefix]));
                     let watched_by_client = |namespace: usize| {
                         self.namespace_subscriptions
                             .iter()
                             .any(|((_, prefix, _), peer)| {
                                 *peer == SessionPeer::Client
-                                    && namespace_has_prefix(
-                                        NAMESPACES[namespace],
-                                        PREFIXES[*prefix],
-                                    )
+                                    && ns(NAMESPACES[namespace]).starts_with(&ns(PREFIXES[*prefix]))
                             })
                     };
                     let purged: Vec<_> = self
@@ -498,7 +498,7 @@ impl Harness {
                         .iter()
                         .filter(|((_, namespace), peer)| {
                             **peer == SessionPeer::Relay
-                                && namespace_has_prefix(NAMESPACES[*namespace], PREFIXES[prefix])
+                                && NAMESPACES[*namespace].starts_with(PREFIXES[prefix])
                                 && !watched_by_client(*namespace)
                         })
                         .map(|(key, _)| *key)
@@ -905,9 +905,10 @@ impl Harness {
             !indexed,
             "removed session {session_id} still indexes a consumer"
         );
-        let publishes_namespace = NAMESPACES
-            .iter()
-            .any(|namespace| self.namespaces.session_publishes(namespace, session_id));
+        let publishes_namespace = NAMESPACES.iter().any(|namespace| {
+            self.namespaces
+                .session_publishes(&ns(namespace), session_id)
+        });
         prop_assert!(
             !publishes_namespace,
             "removed session {session_id} still publishes a namespace"
@@ -915,7 +916,7 @@ impl Harness {
         let subscribes_namespace = PREFIXES.iter().any(|prefix| {
             INTERESTS.iter().any(|interest| {
                 self.namespaces
-                    .subscription(session_id, prefix, *interest)
+                    .subscription(session_id, &ns(prefix), *interest)
                     .is_some()
             })
         });
@@ -1007,7 +1008,7 @@ impl Harness {
                 (0..NAMESPACES.len())
                     .filter(|namespace| {
                         self.namespaces
-                            .session_publishes(NAMESPACES[*namespace], *session_id)
+                            .session_publishes(&ns(NAMESPACES[*namespace]), *session_id)
                     })
                     .map(|namespace| (*session_id, namespace))
             })
@@ -1029,7 +1030,7 @@ impl Harness {
             })
             .filter_map(|(session_id, prefix, interest)| {
                 self.namespaces
-                    .subscription(session_id, PREFIXES[prefix], INTERESTS[interest])
+                    .subscription(session_id, &ns(PREFIXES[prefix]), INTERESTS[interest])
                     .map(|subscription| ((session_id, prefix, interest), subscription.peer))
             })
             .collect();

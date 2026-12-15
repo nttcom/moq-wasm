@@ -550,7 +550,8 @@ impl TrackCache {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FetchInterrupted {
     Malformed,
-    /// An upstream subgroup in the range ended without a FIN, so objects may be missing.
+    /// An object of the range left the cache or its upstream subgroup ended
+    /// without a FIN, so objects may be missing.
     Incomplete,
 }
 
@@ -1852,6 +1853,44 @@ mod fetch_tests {
             .expect("fetch must end once the subgroup aborts")
             .unwrap();
         assert_eq!(result, Err(FetchInterrupted::Incomplete));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_objects_is_incomplete_when_the_ttl_evicts_an_object_of_the_range() {
+        // Arrange: object 1 arrived first, so only it is past the TTL when
+        // eviction runs; the group closed, so [0:0, 0:3) is decided and cached
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        let group = cache.open_subgroup(stream_key(0));
+        let _ = group.insert(stream_object(0, 1));
+        tokio::time::advance(Duration::from_secs(6)).await;
+        let _ = group.insert(stream_object(0, 0));
+        let _ = group.insert(stream_object(0, 2));
+        group.finish();
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 3),
+            moqt::object::GroupOrder::Ascending,
+        );
+        let first = cursor.next().await.unwrap().unwrap();
+
+        // Act: object 1 leaves the cache while the FETCH still owes it
+        tokio::time::advance(Duration::from_secs(5)).await;
+        cache.evict(ttl);
+        let mut rest = Vec::new();
+        let interrupted = loop {
+            match cursor.next().await {
+                Ok(Some(object)) => rest.push(object.object.location),
+                Ok(None) => break None,
+                Err(interrupted) => break Some(interrupted),
+            }
+        };
+
+        // Assert: the subscriber is not handed a range with a hole as complete
+        assert_eq!(first.object.location, location(0, 0));
+        assert_eq!(interrupted, Some(FetchInterrupted::Incomplete));
+        assert!(rest.is_empty(), "objects sent after the hole: {rest:?}");
     }
 
     #[tokio::test]

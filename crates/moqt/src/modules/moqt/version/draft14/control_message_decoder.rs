@@ -209,6 +209,7 @@ impl ControlMessageDecoder {
 #[cfg(test)]
 mod tests {
     use crate::modules::extensions::buf_put_ext::BufPutExt;
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use bytes::{BufMut, BytesMut};
     use tokio_util::codec::Decoder;
 
@@ -236,8 +237,8 @@ mod tests {
     fn make_subscribe() -> Subscribe {
         Subscribe {
             request_id: 7,
-            track_namespace: vec!["test".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: TrackNamespace::from(["test"]),
+            track_name: TrackName::from("track"),
             subscriber_priority: 0,
             group_order: GroupOrder::Ascending,
             forward: true,
@@ -435,7 +436,7 @@ mod tests {
         no_fields.put_u8(0);
         no_fields.extend_from_slice(&one_field[7..]);
         let thirty_two_fields = Subscribe {
-            track_namespace: vec!["n".to_string(); 32],
+            track_namespace: TrackNamespace::from(["n"; 32]),
             ..make_subscribe()
         }
         .encode()
@@ -461,8 +462,8 @@ mod tests {
     fn decode_full_track_name_over_4096_bytes_yields_fatal_error() {
         // Arrange: the encoder refuses it, so lengthen the 96-byte track name of an encoded 4,096-byte SUBSCRIBE by one byte
         let at_limit = Subscribe {
-            track_namespace: vec!["n".repeat(4000)],
-            track_name: "t".repeat(96),
+            track_namespace: TrackNamespace::from(["n".repeat(4000)]),
+            track_name: TrackName::from("t".repeat(96)),
             ..make_subscribe()
         }
         .encode()
@@ -518,7 +519,7 @@ mod tests {
         ));
         buf.unsplit(frame(
             ControlMessageType::PublishNamespaceCancel,
-            PublishNamespaceCancel::new(vec!["room".to_string()], 1, "expired".to_string())
+            PublishNamespaceCancel::new(TrackNamespace::from(["room"]), 1, "expired".to_string())
                 .encode()
                 .unwrap(),
         ));

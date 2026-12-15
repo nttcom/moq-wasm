@@ -2,13 +2,15 @@ use crate::modules::moqt::control_plane::control_messages::util;
 use anyhow::Context;
 use bytes::BytesMut;
 
+use crate::modules::moqt::names::TrackNamespace;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnsubscribeNamespace {
-    pub track_namespace_prefix: Vec<String>,
+    pub track_namespace_prefix: TrackNamespace,
 }
 
 impl UnsubscribeNamespace {
-    pub fn new(track_namespace_prefix: Vec<String>) -> Self {
+    pub fn new(track_namespace_prefix: TrackNamespace) -> Self {
         Self {
             track_namespace_prefix,
         }
@@ -33,10 +35,11 @@ impl UnsubscribeNamespace {
 #[cfg(test)]
 mod tests {
     use super::UnsubscribeNamespace;
+    use crate::modules::moqt::names::TrackNamespace;
 
     #[test]
     fn encode() {
-        let message = UnsubscribeNamespace::new(vec!["room".to_string(), "member".to_string()]);
+        let message = UnsubscribeNamespace::new(TrackNamespace::from(["room", "member"]));
         let buf = message.encode().unwrap();
 
         let expected = [2, 4, 114, 111, 111, 109, 6, 109, 101, 109, 98, 101, 114];
@@ -52,7 +55,7 @@ mod tests {
 
         assert_eq!(
             message,
-            UnsubscribeNamespace::new(vec!["room".to_string(), "member".to_string()])
+            UnsubscribeNamespace::new(TrackNamespace::from(["room", "member"]))
         );
     }
 }

@@ -1,4 +1,3 @@
-use crate::modules::moqt::domains::join_namespace;
 use std::sync::Weak;
 
 use tracing::Instrument;
@@ -11,6 +10,7 @@ use super::{
         update_baseline,
     },
 };
+use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     SessionEvent,
     modules::{
@@ -274,7 +274,7 @@ impl OutgoingRequestTask {
                         SessionEvent::PublishBlocked(PublishBlockedHandler::new(
                             prefix,
                             &blocked.track_namespace_suffix,
-                            blocked.track_name,
+                            &blocked.track_name,
                         )),
                     );
                 }
@@ -283,7 +283,7 @@ impl OutgoingRequestTask {
                         close_on_violation(&context, "NAMESPACE outside SUBSCRIBE_NAMESPACE");
                         return;
                     };
-                    let namespace = [prefix.as_slice(), suffix.as_slice()].concat();
+                    let namespace = prefix.concat(&suffix);
                     announced.announce(namespace.clone(), || {
                         Self::namespace_announced(&context, namespace)
                     });
@@ -293,7 +293,7 @@ impl OutgoingRequestTask {
                         close_on_violation(&context, "NAMESPACE_DONE outside SUBSCRIBE_NAMESPACE");
                         return;
                     };
-                    let namespace = [prefix.as_slice(), suffix.as_slice()].concat();
+                    let namespace = prefix.concat(&suffix);
                     let withdrawn = announced.withdraw(&namespace, |request_id| {
                         Self::namespace_withdrawn(&context, namespace.clone(), request_id)
                     });
@@ -349,11 +349,11 @@ impl OutgoingRequestTask {
         }
     }
 
-    fn namespace_announced(scope: &Scope, namespace: Vec<String>) -> RequestId {
+    fn namespace_announced(scope: &Scope, namespace: TrackNamespace) -> RequestId {
         let request_id = scope.channel().synthetic_request_id();
         emit(
             scope,
-            SessionEvent::PublishNamespace(PublishNamespaceHandler::new(
+            SessionEvent::PublishNamespace(PublishNamespaceHandler::without_response(
                 scope.connection.clone(),
                 PublishNamespace {
                     request_id,
@@ -372,7 +372,7 @@ impl OutgoingRequestTask {
         });
     }
 
-    fn namespace_withdrawn(scope: &Scope, namespace: Vec<String>, request_id: RequestId) {
+    fn namespace_withdrawn(scope: &Scope, namespace: TrackNamespace, request_id: RequestId) {
         emit(
             scope,
             SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
@@ -487,7 +487,6 @@ impl OutgoingRequestTask {
                 request_id,
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
-                let namespace = join_namespace(&namespace);
                 if !going_away {
                     scope
                         .session

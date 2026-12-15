@@ -1,6 +1,7 @@
 //! Checks which publishers wake a SUBSCRIBE held for one (draft-18
 //! §10.2.6), and how long the hold is registered.
 
+use crate::modules::test_support::ns;
 use std::sync::Arc;
 
 use crate::modules::{
@@ -23,7 +24,7 @@ fn hold(table: &Arc<InMemoryLocalPubSubDirectory>, session_id: u64) -> Rendezvou
     table.register_rendezvous_waiter(
         session_id,
         10,
-        TrackKey::new("ns", "track"),
+        TrackKey::new(ns("ns"), "track"),
         SessionPeer::Client,
     )
 }
@@ -48,7 +49,7 @@ async fn a_publish_namespace_of_the_track_namespace_wakes_its_waiter() {
     let waiter = hold(&table, 1);
 
     // Act
-    table.note_publisher_appeared("ns", None);
+    table.note_publisher_appeared(&ns("ns"), None);
 
     // Assert
     assert!(woken(&waiter).await);
@@ -61,12 +62,12 @@ async fn a_publish_namespace_of_a_prefix_of_the_track_namespace_wakes_its_waiter
     let waiter = table.register_rendezvous_waiter(
         1,
         10,
-        TrackKey::new("room/member", "track"),
+        TrackKey::new(ns("room/member"), "track"),
         SessionPeer::Client,
     );
 
     // Act
-    table.note_publisher_appeared("room", None);
+    table.note_publisher_appeared(&ns("room"), None);
 
     // Assert: draft-18 §9.5
     assert!(woken(&waiter).await);
@@ -79,7 +80,7 @@ async fn a_publish_namespace_of_another_namespace_leaves_the_waiter_asleep() {
     let waiter = hold(&table, 1);
 
     // Act
-    table.note_publisher_appeared("other", None);
+    table.note_publisher_appeared(&ns("other"), None);
 
     // Assert
     assert!(!woken(&waiter).await);
@@ -95,10 +96,10 @@ async fn a_client_waiter_makes_its_namespace_watched() {
     let _relay_waiter = table.register_rendezvous_waiter(
         2,
         10,
-        TrackKey::new("relay-ns", "track"),
+        TrackKey::new(ns("relay-ns"), "track"),
         SessionPeer::Relay,
     );
 
     // Assert: only a client's wait is announced to other relays
-    assert_eq!(table.watched_namespaces(), ["ns".to_string()].into());
+    assert_eq!(table.watched_namespaces(), [ns("ns")].into());
 }
