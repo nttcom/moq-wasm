@@ -275,7 +275,7 @@ fn visual_sample_entry(width: u32, height: u32, codec_box: &[u8]) -> Bytes {
     entry.freeze()
 }
 
-/// VPCodecConfigurationBox (VP codec ISOBMFF binding §2.2). The bitstream
+/// VPCodecConfigurationBox (VP codec ISOBMFF binding). The bitstream
 /// carries no colour description that maps to it, so it is left unspecified.
 fn vpcc(profile: u8, level: u8, bit_depth: u8, chroma_subsampling: u8, full_range: bool) -> Bytes {
     let mut payload = BytesMut::new();

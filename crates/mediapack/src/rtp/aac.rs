@@ -181,7 +181,7 @@ impl Depacketizer {
 
 /// Splits one access unit into RTP payloads of at most `max_payload` bytes.
 /// Each payload carries the AU header with the full access unit size, as
-/// RFC 3640 §3.2.3.1 requires for fragments.
+/// RFC 3640 §3.2.1.1 requires for fragments.
 pub fn packetize(au: &[u8], config: AuHeaderConfig, max_payload: usize) -> Result<Vec<Bytes>> {
     ensure!(
         au.len() < 1 << config.size_length,
