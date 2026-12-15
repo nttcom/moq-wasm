@@ -112,6 +112,8 @@ document.querySelector('#watch').onclick = async () => {
 
 Open `/watch.html` in another tab, paste the publisher's namespace, and click **Watch** (calling `player.start()` inside a click handler lets the browser play audio). Also import `moq-wasm/media/controls.css` if you attach `PlayerControls`.
 
+On a draft-18 connection the relay accepts one subscription per track in each role and refuses a second with `DUPLICATE_SUBSCRIPTION` after waiting 1 s for the first to end. Two `LivePlayer`s on one session therefore cannot subscribe the same track: play one broadcast per session, or open a second session for the second player. Passing one shared `BroadcastCatalog` to both (`player.start(session, namespace, catalog)`) shares the catalog subscription; each player still subscribes its own media tracks.
+
 ### Option B: `<moq-player>` element
 
 `<moq-player>` embeds a player without constructing `LivePlayer` manually:
