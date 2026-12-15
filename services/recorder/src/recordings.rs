@@ -25,19 +25,13 @@ use crate::{
     token_renewal::TokenRenewal,
 };
 
-/// A recording job that has not written its state for this long is treated
-/// as dead.
 const STALE_AFTER: Duration = HEARTBEAT_INTERVAL.saturating_mul(3);
-/// How long a URL from `file_url` stays valid.
 const FILE_URL_LIFETIME: Duration = Duration::from_secs(15 * 60);
-/// Cap on `app_recordings`; the newest are kept.
 const MAX_APP_RECORDINGS: usize = 100;
 
 #[derive(Debug)]
 pub(crate) enum PublishRejection {
     NotReady,
-    /// An MP4 recording keeps neither the catalog nor the media timeline a
-    /// replay serves.
     NotMoq,
     Capacity,
     Internal(anyhow::Error),
@@ -54,14 +48,10 @@ pub(crate) struct Replay {
     pub(crate) lease: ReplayLease,
 }
 
-/// Recording state belongs to the store and independent jobs. Replays
-/// belong to this API process while a lease on them exists.
 pub(crate) struct Recordings {
     config: ServeArgs,
     store: RecordingStore,
     vts: Option<VtsClient>,
-    /// A cell is reserved under the lock and filled outside it, so opening
-    /// one recording does not block requests for the others.
     replays: Mutex<HashMap<String, Arc<OnceCell<ReplayTask>>>>,
 }
 
@@ -155,9 +145,6 @@ impl Recordings {
                 }
             };
             let Some(lease) = lease else {
-                // The replay is ending: its last lease is gone but its task
-                // has not finished, so `retain` kept it. Forget it; the next
-                // turn starts a new replay.
                 self.forget_replay(id, &cell).await;
                 continue;
             };
@@ -197,8 +184,6 @@ impl Recordings {
         Ok(json!({ "recordings": recordings }))
     }
 
-    /// The MP4 recordings of `app_id` that have a file in the store, newest
-    /// first, each with its files.
     pub(crate) async fn app_recordings(&self, app_id: &str) -> Result<Value> {
         let mut recordings = Vec::new();
         for id in self.store.app_recording_ids(app_id).await? {
@@ -227,9 +212,6 @@ impl Recordings {
         Ok(json!({ "recordings": recordings }))
     }
 
-    /// A signed URL that reads the MP4 file `name` of recording `id` from the
-    /// store for `FILE_URL_LIFETIME`; `None` for an unknown recording or
-    /// file.
     pub(crate) async fn file_url(&self, id: &str, name: &str) -> Result<Option<Value>> {
         let Some(record) = self.store.read_state(id).await? else {
             return Ok(None);
@@ -241,8 +223,6 @@ impl Recordings {
         Ok(url.map(|url| json!({ "url": url.as_str() })))
     }
 
-    /// The token a replay of the room presents: the caller's, renewed at the
-    /// temporary-apps service when the room is a temporary app's.
     fn service_token(&self, namespace_prefix: &str, bearer: Option<&str>) -> ServiceToken {
         let temporary = namespace_prefix.starts_with(TEMPORARY_APP_ID_PREFIX);
         ServiceToken {
@@ -282,7 +262,6 @@ impl Recordings {
     }
 }
 
-/// A recording as the recordings API returns it.
 #[derive(Serialize)]
 struct RecordingView {
     id: String,
@@ -305,14 +284,11 @@ fn effective_state(record: &RoomRecord, now_ms: u64) -> RoomState {
     }
 }
 
-/// `<Unix ms>-<6 hex digits>`: sorts by start time and does not collide
-/// between API instances.
 pub(crate) fn recording_id() -> String {
     let random = RandomState::new().hash_one(now_ms()) & 0xff_ffff;
     format!("{}-{random:06x}", now_ms())
 }
 
-/// When the recording job made `id`, from its `<Unix ms>` part.
 fn minted_ms(id: &str) -> Option<u64> {
     id.split('-').next().and_then(|ms| ms.parse().ok())
 }

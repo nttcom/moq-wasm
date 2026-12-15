@@ -12,7 +12,6 @@ pub(crate) enum RecordingFormat {
     Moq,
 }
 
-/// How a room is recorded: the `options` `bot-dispatcher` passes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RecordingOptions {
     pub(crate) layout: Layout,
@@ -21,8 +20,6 @@ pub(crate) struct RecordingOptions {
 }
 
 impl RecordingOptions {
-    /// `layout` (`combined` by default), `composite` (`false`) and `format`
-    /// (`mp4`) of a JSON object; the error names the field that is invalid.
     pub(crate) fn from_json(body: &Value) -> Result<Self, &'static str> {
         let layout = match body.get("layout").and_then(Value::as_str) {
             None => Layout::Combined,
@@ -50,8 +47,6 @@ impl RecordingOptions {
     }
 }
 
-/// The `state` and `error` fields a record and a composite state are written
-/// with.
 #[derive(Serialize, Deserialize)]
 struct StateFields {
     state: String,
@@ -61,7 +56,6 @@ struct StateFields {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(into = "StateFields", try_from = "StateFields")]
 pub(crate) enum RoomState {
-    /// Requested; the recording job has not connected yet.
     Starting,
     Recording,
     Stopping,
@@ -118,7 +112,6 @@ pub(crate) struct MemberStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(into = "StateFields", try_from = "StateFields")]
 pub(crate) enum CompositeState {
-    /// While the room is recorded and until the composite starts.
     Waiting,
     Composing,
     Done,
@@ -158,17 +151,13 @@ impl TryFrom<StateFields> for CompositeState {
     }
 }
 
-/// A room recording as `state/<id>.json` holds it. The recording job writes
-/// it, first as `Starting`, stamping `updated_at_ms` (Unix ms) each time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RoomRecord {
     pub(crate) id: String,
     pub(crate) namespace_prefix: String,
     pub(crate) layout: Layout,
-    /// `mp4` in a record written before MoQ recordings.
     #[serde(default)]
     pub(crate) format: RecordingFormat,
-    /// Whether the room is composited once the recording ends.
     #[serde(default)]
     pub(crate) composite: bool,
     #[serde(flatten)]

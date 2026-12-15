@@ -13,23 +13,13 @@ use crate::recording::RecordedFile;
 
 const READ_CHUNK_BYTES: usize = 1 << 20;
 
-/// The files one participant's recordings wrote, each list in recording
-/// order.
 #[derive(Debug, PartialEq)]
 pub(crate) struct MemberFiles {
     pub(crate) namespace: String,
-    /// The camera and the audio.
     pub(crate) files: Vec<RecordedFile>,
     pub(crate) screen_share: Vec<RecordedFile>,
 }
 
-/// Composites the room into `output` and returns the Unix time its
-/// presentation time 0 stands for: the earliest capture origin of any file.
-/// Each file is shifted by its own capture origin minus that one. Fails when
-/// no file holds media.
-///
-/// Reads every participant's audio once more first, in parallel, to find
-/// the active speaker.
 pub(crate) async fn composite_room(members: &[MemberFiles], output: &Path) -> Result<Timestamp> {
     let Some(origin) = members
         .iter()
@@ -74,8 +64,6 @@ pub(crate) async fn composite_room(members: &[MemberFiles], output: &Path) -> Re
 
 type PlacedFiles = Vec<(PathBuf, Timestamp)>;
 
-/// The files of `files` that hold video and those that hold audio, each
-/// with its shift onto the room's timeline from `origin`.
 async fn placed_files(
     files: &[RecordedFile],
     origin: Timestamp,
@@ -117,7 +105,6 @@ fn events(files: PlacedFiles, kind: Kind) -> Option<EventSource> {
     })
 }
 
-/// The tracks a recorded file holds, from its init segment.
 fn read_streams(path: &Path) -> Result<StreamSet> {
     let mut file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut demuxer = Demuxer::new();
@@ -142,8 +129,6 @@ struct OpenFile {
     shift: Timestamp,
 }
 
-/// One kind of media of several files, read in order on the compositor's
-/// feeder thread and shifted onto the room's timeline.
 struct FileEvents {
     files: VecDeque<(PathBuf, Timestamp)>,
     current: Option<OpenFile>,
@@ -174,7 +159,6 @@ impl Iterator for FileEvents {
 }
 
 impl FileEvents {
-    /// Returns false once every file has been read.
     fn read_more(&mut self) -> Result<bool> {
         let Some(current) = &mut self.current else {
             let Some((path, shift)) = self.files.pop_front() else {
@@ -193,8 +177,6 @@ impl FileEvents {
         let shift = current.shift;
         let read = current.file.read(&mut self.buffer)?;
         let events = if read == 0 {
-            // A recorder killed mid-way leaves a fragment cut short; the
-            // fragments before it are complete.
             let events = current.demuxer.finish().unwrap_or_else(|error| {
                 tracing::warn!(file_path = %current.path.display(), %error, "recorded file ends early");
                 Vec::new()
@@ -217,7 +199,6 @@ impl FileEvents {
     }
 }
 
-/// `event` moved by `shift` when it is of `kind`.
 fn shifted(event: MediaEvent, kind: Kind, shift: Timestamp) -> Option<MediaEvent> {
     match (event, kind) {
         (event @ MediaEvent::VideoConfig(_), Kind::Video)
@@ -244,7 +225,6 @@ mod tests {
 
     const ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);
 
-    /// The progressive index of the file's top-level `moov`.
     fn read_index(path: &Path) -> Mp4Index {
         let file = std::fs::read(path).unwrap();
         let mut position = 0;

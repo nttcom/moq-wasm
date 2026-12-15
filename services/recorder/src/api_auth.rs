@@ -12,8 +12,6 @@ pub(crate) struct AuthError {
     pub(crate) message: &'static str,
 }
 
-/// Requires a bearer token the VTS verifies whose `subscribe` claim covers
-/// `namespace`.
 pub(crate) async fn authorize(
     headers: &HeaderMap,
     vts: &VtsClient,

@@ -61,7 +61,6 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     result
 }
 
-/// What every broadcast of a recording shares.
 #[derive(Clone)]
 pub(crate) struct BroadcastOptions {
     pub(crate) content: Content,
@@ -74,26 +73,18 @@ pub(crate) struct BroadcastOptions {
     pub(crate) upload: Option<UploadTarget>,
 }
 
-/// Which source of a broadcast a recording reads (see `SourceChoice`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Content {
-    /// `SourceChoice::Main`, such as a meeting participant's camera and
-    /// microphone.
     Camera,
-    /// `SourceChoice::Other`, such as a meeting participant's screen share.
     ScreenShare,
 }
 
-/// Objects go under `prefix`, then the broadcast's namespace, then
-/// `screenshare` for `Content::ScreenShare`.
 #[derive(Clone)]
 pub(crate) struct UploadTarget {
     pub(crate) queue: UploadQueue,
     pub(crate) prefix: Path,
 }
 
-/// Records `args.namespace` until Ctrl-C or the end of the broadcast, then
-/// waits for the uploads.
 async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> {
     let upload_task = args
         .upload
@@ -138,7 +129,6 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
             }
         }
     };
-    // The queues the options hold have to go before the upload task can end.
     drop(options);
     if let Some((task, _)) = upload_task {
         tracing::info!("waiting for the uploads to finish");
@@ -157,11 +147,6 @@ async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
     Ok(())
 }
 
-/// Records `namespace` into `path` until `stop` turns true, or until the
-/// catalog and every media track read have ended. A stop or the end of the
-/// catalog before it lists a track records nothing. A track the catalog
-/// unlists, or one that ends, is dropped; a later catalog that lists one adds
-/// it again. Returns every file written, in closing order.
 pub(crate) async fn record_broadcast(
     session: &Session,
     namespace: &str,
@@ -258,8 +243,6 @@ pub(crate) async fn record_broadcast(
     Ok(files)
 }
 
-/// A track named in the options is recorded only by the main source's
-/// recording.
 pub(crate) fn choice(options: &BroadcastOptions) -> TrackChoice<'_> {
     let (source, video_track, audio_track) = match options.content {
         Content::Camera => (
@@ -279,9 +262,6 @@ pub(crate) fn choice(options: &BroadcastOptions) -> TrackChoice<'_> {
     }
 }
 
-/// Writes the cached part of both tracks, in arrival order, before the live
-/// subscriptions are read; they continue where it ends. A failed FETCH leaves
-/// a gap before the live part instead of ending the recording.
 async fn record_cached(
     session: &Session,
     video: Option<&Track>,
@@ -368,9 +348,6 @@ async fn record_live(
 ) -> Result<()> {
     let mut catalog_open = true;
     while catalog_open || tracks.video.is_some() || tracks.audio.is_some() {
-        // `biased` polls the catalog first: a track listed while the other
-        // track's first object is ready joins the file before that object is
-        // written.
         tokio::select! {
             biased;
             _ = stop_requested(stop) => {
@@ -409,12 +386,6 @@ async fn record_live(
     Ok(())
 }
 
-/// Drops each track `catalog` no longer lists in the recording's source (see
-/// `keeps`), then adds a listed video or audio track where the recording
-/// reads none. A meeting participant who mutes or turns the camera off
-/// unlists the track before sending PUBLISH_DONE, and `moqt` reports the
-/// track end 10 s later; without the drop, turning it back on within those
-/// 10 s would go unnoticed.
 async fn follow_catalog(
     session: &Session,
     namespace: &str,
@@ -491,7 +462,6 @@ async fn add_listed_audio(
     Ok(Some(track))
 }
 
-/// Clears `fetch` once the FETCH ended or failed; status objects yield nothing.
 fn fetched_object(
     fetched: Result<Fetch>,
     track: &str,
@@ -537,7 +507,6 @@ async fn next_object(track: Option<&mut Track>) -> Result<Option<TrackObject>> {
     }
 }
 
-/// Resolves once `stop` turns true, or at once when its sender is gone.
 async fn stop_requested(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
 }

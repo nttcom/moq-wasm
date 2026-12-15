@@ -8,16 +8,10 @@ use auth_token::renew_temporary_app_token;
 
 use crate::bot_dispatcher_client::BotDispatcherClient;
 
-/// Where the next token comes from, asked by `moqt::TokenKeeper` shortly
-/// before the current one expires.
 #[derive(Clone)]
 pub(crate) enum TokenRenewal {
-    /// Whatever the file holds.
     File(PathBuf),
-    /// A temporary app's token, renewed by `POST /tokens/refresh` on the
-    /// temporary-apps service at this URL.
     Issuer(String),
-    /// The token `bot-dispatcher` signs for the recording it started.
     BotDispatcher(Arc<BotDispatcherClient>),
 }
 
@@ -26,16 +20,11 @@ impl TokenRenewal {
         match self {
             Self::File(path) => read_token_file(path).await,
             Self::Issuer(url) => renew_temporary_app_token(url, &current).await,
-            Self::BotDispatcher(dispatcher) => {
-                // A `bot-dispatcher` without authorization signs none, and the relay asks for none.
-                Ok(dispatcher.token().await?.unwrap_or(current))
-            }
+            Self::BotDispatcher(dispatcher) => Ok(dispatcher.token().await?.unwrap_or(current)),
         }
     }
 }
 
-/// The file holds one JWT; surrounding whitespace, such as a trailing newline,
-/// is ignored.
 pub(crate) async fn read_token_file(path: &Path) -> Result<String> {
     let content = tokio::fs::read_to_string(path)
         .await

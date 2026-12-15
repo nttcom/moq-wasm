@@ -9,7 +9,6 @@ const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
 const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What a bot reports to `bot-dispatcher` at every heartbeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BotState {
     Running,
@@ -29,12 +28,6 @@ impl BotState {
     }
 }
 
-/// The calls a recording started by `bot-dispatcher` makes back to it
-/// (docs/architecture/bot-dispatcher/architecture.md): its token, and its heartbeat.
-/// It authenticates with the key `bot-dispatcher` gave it in `BOT_DISPATCHER_BOT_KEY` when it was
-/// launched with one, and otherwise with the Google ID token of the job's
-/// service account for the bot-dispatcher URL. When `BOT_DISPATCHER_BOT_BINDING_KEY` is set, it
-/// also sends that key in `X-Bot-Binding-Key` next to the bearer.
 pub(crate) struct BotDispatcherClient {
     http: reqwest::Client,
     url: String,
@@ -42,7 +35,6 @@ pub(crate) struct BotDispatcherClient {
     id: String,
     key: Option<String>,
     binding_key: Option<String>,
-    /// Sent with every heartbeat once set.
     output: OnceLock<Value>,
 }
 
@@ -75,15 +67,10 @@ impl BotDispatcherClient {
         }
     }
 
-    /// The type `bot-dispatcher` started the bot as, the last element of the namespace
-    /// its token may publish: `<room>/bots/<type>`.
     pub(crate) fn bot_type(&self) -> &str {
         &self.bot_type
     }
 
-    /// A new token for the relay; `None` from a `bot-dispatcher` without authorization,
-    /// whose bots join with no token. Fails when `bot-dispatcher` refuses, as it does
-    /// once the bot has ended.
     pub(crate) async fn token(&self) -> Result<Option<String>> {
         let (status, body) = self.post("token", None).await?;
         if !status.is_success() {
@@ -96,13 +83,10 @@ impl BotDispatcherClient {
         }
     }
 
-    /// Makes every later heartbeat report `recording_id` as what the bot
-    /// produces; a later call is ignored.
     pub(crate) fn set_recording_id(&self, recording_id: &str) {
         let _ = self.output.set(json!({ "recording_id": recording_id }));
     }
 
-    /// `true` when `bot-dispatcher` asks the bot to stop, or takes it as ended.
     pub(crate) async fn heartbeat(&self, state: BotState, error: Option<&str>) -> Result<bool> {
         let mut body = json!({ "state": state.as_str(), "error": error });
         if let Some(output) = self.output.get() {
@@ -161,9 +145,6 @@ mod tests {
 
     const BINDING_KEY_HEADER: &str = "x-bot-binding-key";
 
-    /// A `bot-dispatcher` that answers every heartbeat `410 Gone` and every token call
-    /// with `jwt`, and keeps the path, the `Authorization`, the binding key header and
-    /// the body (`Null` when none) of each call.
     async fn bot_dispatcher(
         key: Option<&str>,
         binding_key: Option<&str>,

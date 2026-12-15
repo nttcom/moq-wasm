@@ -6,15 +6,12 @@ use tokio::{
     io::{AsyncWriteExt, BufWriter},
 };
 
-/// `index` counts from 1.
 #[derive(Debug, PartialEq)]
 pub(crate) struct ClosedFile {
     pub(crate) path: PathBuf,
     pub(crate) index: u32,
 }
 
-/// `rotate` continues in the next numbered file (`<stem>-2.mp4`,
-/// `<stem>-3.mp4`, ...). An existing file is never overwritten.
 pub(crate) struct RecordingFile {
     first_path: PathBuf,
     path: PathBuf,

@@ -24,8 +24,6 @@ const BUILT_LOCATION: Location = Location {
     object_id: 0,
 };
 
-/// A track a replay serves instead of the stored one: one object at
-/// [`BUILT_LOCATION`].
 pub(crate) struct BuiltTrack {
     pub(crate) namespace: String,
     pub(crate) name: String,
@@ -51,10 +49,9 @@ impl BuiltTrack {
     }
 }
 
-/// The VOD catalog and full-length media timelines each replay namespace
-/// serves in place of the stored ones, and its speaker's part of the
-/// transcriber's transcript. They are built from the stored objects alone, so every instance replaying the recording serves the
-/// same bytes at the same location (draft-ietf-moq-transport-14 §2.1).
+/// Built from the stored objects alone, so every instance replaying the
+/// recording serves the same bytes at the same location
+/// (draft-ietf-moq-transport-14 §2.1).
 pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<BuiltTrack>> {
     let mut transcripts = transcripts(recording).await?;
     let mut built = Vec::new();
@@ -65,10 +62,6 @@ pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<Buil
     Ok(built)
 }
 
-/// The tracks `build_tracks` builds for one namespace; none when it recorded
-/// no catalog, or no media its catalog lists, such as the screen share of a
-/// participant who never shared one. `transcript` is left out when the catalog
-/// lists no audio track.
 async fn namespace_tracks(
     recording: &StoredRecording,
     namespace: &str,
@@ -166,7 +159,6 @@ async fn namespace_tracks(
         track.target_latency = None;
     }
     let catalog = Catalog {
-        // §5.1.2: omitted when isLive is false.
         generated_at: None,
         is_complete: Some(true),
         init_data_list: (!listed.init_data.is_empty()).then_some(listed.init_data),
@@ -185,13 +177,6 @@ async fn namespace_tracks(
     Ok(built)
 }
 
-/// The transcriber's records, split by the camera replay namespace of the
-/// speaker's first session whose media spans the record's `M`, each list
-/// sorted by `M` with a record stored twice kept once. `M` and the LOC
-/// Timestamps are both time since the recording started (`RecordingClock`).
-/// The transcriber names a speaker after the one namespace element below the
-/// room, so a record is left out when `<room>/<speaker>` is no member or `M`
-/// falls outside all of that member's sessions.
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
     let mut records = BTreeMap::new();
     for track in recording
@@ -241,10 +226,6 @@ async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Va
     Ok(split)
 }
 
-/// A participant's part of the transcript as an event timeline
-/// (draft-ietf-moq-msf-02 §8.3). It is listed in their own catalog because
-/// its `depends` names the media timelines of the timeline's own namespace
-/// (§5.2.15).
 fn transcript_track() -> Track {
     let mut track = Track::new(TRANSCRIPT_TRACK_NAME, KnownPackaging::EventTimeline, false);
     track.event_type = Some(TRANSCRIPT_EVENT_TYPE.to_string());
@@ -254,8 +235,6 @@ fn transcript_track() -> Track {
     track
 }
 
-/// Every stored object of `track` as `parse` reads it, in location order;
-/// one that does not parse is left out.
 async fn documents<T>(
     recording: &StoredRecording,
     track: &StoredTrack,
@@ -280,18 +259,11 @@ async fn documents<T>(
         .collect())
 }
 
-/// The tracks of a VOD catalog and the `initDataList` entries they refer to.
 struct Listed {
     tracks: Vec<Track>,
     init_data: Vec<InitData>,
 }
 
-/// Each of `names` that a stored catalog object describes, in that order, as
-/// the last of them describes it, with:
-/// - `depends` naming the listed tracks any of them named, in listed order;
-/// - one `renderGroup` for the LOC tracks, the first one's: a replay namespace
-///   holds one source, but `broadcast` numbers the sources anew in each
-///   catalog, so tracks described by different objects may disagree.
 fn listed_tracks(catalogs: &[Catalog], names: &[&str]) -> Listed {
     let described = |name: &str| {
         catalogs.iter().rev().find_map(|catalog| {
@@ -364,12 +336,8 @@ fn listed_tracks(catalogs: &[Catalog], names: &[&str]) -> Listed {
     Listed { tracks, init_data }
 }
 
-/// The media timeline of `tracks` as the replay serves it: one record per
-/// group they hold media of, at the earliest first object with a LOC
-/// Timestamp among them. Their Timestamps are media time since the recording
-/// started, so the presentation time is that object's Timestamp, floored to
-/// milliseconds, and the wallclock is 0, as draft-ietf-moq-msf-02 §7.1.1 asks
-/// of VOD.
+/// The presentation time is floored to milliseconds and the wallclock is 0,
+/// as draft-ietf-moq-msf-02 §7.1.1 asks of VOD.
 fn recorded_timeline<'a>(
     tracks: impl Iterator<Item = &'a &'a StoredTrack>,
 ) -> Result<Vec<MediaTimelineRecord>> {
