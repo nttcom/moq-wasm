@@ -244,7 +244,7 @@ mod tests {
         update(&mut updated, SUBSCRIBER_SESSION, &handler);
 
         // Assert
-        assert_eq!(updated.control().end_group_exclusive, Some(4));
+        assert_eq!(updated.control().end_group, Some(4));
         assert!(!updated.closed_the_session());
     }
 
@@ -290,7 +290,7 @@ mod tests {
 
         // Assert: draft-14 §9.10
         assert!(updated.closed_the_session());
-        assert_eq!(updated.control().end_group_exclusive, Some(5));
+        assert_eq!(updated.control().end_group, Some(5));
     }
 
     #[tokio::test]
@@ -314,7 +314,7 @@ mod tests {
         assert!(!updated.closed_the_session());
         let control = updated.control();
         assert_eq!(
-            (control.start, control.end_group_exclusive),
+            (control.start, control.end_group),
             (Some(location(2, 0)), None)
         );
         assert_eq!(control.largest_at_update, Some(location(3, 1)));

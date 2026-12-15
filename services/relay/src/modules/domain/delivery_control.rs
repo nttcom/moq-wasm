@@ -12,7 +12,8 @@ pub(crate) struct DeliveryControl {
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
     pub(crate) start: Option<Location>,
-    pub(crate) end_group_exclusive: Option<u64>,
+    /// The first group past the subscription; `None` is open-ended.
+    pub(crate) end_group: Option<u64>,
     /// The track's Largest Object when the subscription was accepted or last
     /// updated. Delivery restarted by an update (a Start Location moved
     /// back, draft-18 §10.9.1, or Forward turned on) sends only the objects
@@ -37,7 +38,7 @@ impl DeliveryControl {
         filter_type: &FilterType,
         largest: Option<Location>,
     ) -> Self {
-        let end_group_exclusive = match filter_type {
+        let end_group = match filter_type {
             FilterType::AbsoluteRange { end_group, .. } => end_group.checked_add(1),
             _ => None,
         };
@@ -45,7 +46,7 @@ impl DeliveryControl {
             subscriber_priority,
             forward,
             start: filter_type.start_location(largest),
-            end_group_exclusive,
+            end_group,
             largest_at_update: largest,
             restarts: 0,
             resumes: 0,
@@ -71,7 +72,7 @@ impl DeliveryControl {
             subscriber_priority: 128,
             forward,
             start: Some(start),
-            end_group_exclusive: (end_group != 0).then_some(end_group),
+            end_group: (end_group != 0).then_some(end_group),
             largest_at_update: None,
             restarts: 0,
             resumes: 0,
@@ -102,7 +103,7 @@ impl DeliveryControl {
     }
 
     pub(crate) fn widens_to(&self, requested: &Self) -> bool {
-        let end_moves_out = match (self.end_group_exclusive, requested.end_group_exclusive) {
+        let end_moves_out = match (self.end_group, requested.end_group) {
             (Some(current), Some(requested)) => requested > current,
             (Some(_), None) => true,
             (None, _) => false,
@@ -115,7 +116,7 @@ impl DeliveryControl {
     }
 
     pub(crate) fn is_past_end(&self, group_id: u64) -> bool {
-        self.end_group_exclusive.is_some_and(|end| group_id >= end)
+        self.end_group.is_some_and(|end| group_id >= end)
     }
 
     pub(crate) fn apply_update(&mut self, requested: DeliveryControl) {
@@ -176,7 +177,7 @@ mod tests {
 
         // Assert
         assert_eq!(control.start, Some(location(6, 0)));
-        assert_eq!(control.end_group_exclusive, None);
+        assert_eq!(control.end_group, None);
     }
 
     #[test]
@@ -249,7 +250,7 @@ mod tests {
         let control = DeliveryControl::from_subscribe_update(true, location(0, 0), 0);
 
         // Assert
-        assert_eq!(control.end_group_exclusive, None);
+        assert_eq!(control.end_group, None);
     }
 
     #[test]
@@ -422,11 +423,7 @@ mod tests {
         // Assert
         assert!(!control.widens_to(&requested));
         assert_eq!(
-            (
-                requested.forward,
-                requested.start,
-                requested.end_group_exclusive
-            ),
+            (requested.forward, requested.start, requested.end_group),
             (false, Some(location(3, 0)), Some(8))
         );
         assert_eq!(requested.largest_at_update, Some(location(5, 2)));
@@ -443,7 +440,7 @@ mod tests {
         // Assert
         assert_eq!(control.subscriber_priority, 7);
         assert_eq!(
-            (control.start, control.end_group_exclusive),
+            (control.start, control.end_group),
             (Some(location(3, 0)), Some(8))
         );
         assert_eq!((control.restarts, control.resumes), (0, 0));

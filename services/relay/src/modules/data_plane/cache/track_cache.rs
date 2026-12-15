@@ -162,8 +162,8 @@ impl TrackCache {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Each set replaces the served one whole: draft-18 §2.5 forbids merging
-    /// sets.
+    /// draft-18 §2.5 forbids merging sets of unknown properties from different
+    /// messages.
     pub(crate) fn publisher_started(
         &self,
         publisher_session_id: SessionId,

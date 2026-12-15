@@ -212,7 +212,7 @@ impl EgressScheduler {
     }
 
     fn range_ended(&self, progress: &StartLocationProgress, control: &DeliveryControl) -> bool {
-        let Some(end_group) = control.end_group_exclusive else {
+        let Some(end_group) = control.end_group else {
             return false;
         };
         progress

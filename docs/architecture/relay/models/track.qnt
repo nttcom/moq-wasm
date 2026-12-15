@@ -36,7 +36,7 @@
 // allows. A SUBSCRIBE that moqt withdraws for the PUBLISH, or that the
 // publisher refuses with DUPLICATE_SUBSCRIPTION as its PUBLISH is Pending,
 // ends once the relay handled the PUBLISH, or at the latest after
-// `DEFAULT_RENDEZVOUS_TIMEOUT` (`UpstreamSubscribe::TakenByPublish`): it is
+// `PUBLISH_HANDOFF_TIMEOUT` (`UpstreamSubscribe::TakenByPublish`): it is
 // the model's SUBSCRIBE left unanswered until then and then refused.
 //
 // Simulate: npx @informalsystems/quint run --main relay_track --invariant safety track.qnt

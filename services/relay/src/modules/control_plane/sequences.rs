@@ -47,6 +47,7 @@ use crate::modules::{
 use tokio::sync::oneshot;
 use tracing::Span;
 
+/// `tracing` ignores a field the current span did not declare.
 pub(crate) async fn record_upstream_relay(
     forwarder: &ControlMessageForwarder,
     publisher_session_id: SessionId,

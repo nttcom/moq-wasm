@@ -8,7 +8,7 @@ use std::{
 use moqt::{RequestErrorCode, namespace::NamespaceInterest};
 use proptest::{collection::vec, prelude::*, sample::Index};
 
-use crate::modules::control_plane::sequences::subscribe::pending_producer_task::PUBLISH_AFTER_DUPLICATE_REFUSAL_TIMEOUT;
+use crate::modules::control_plane::sequences::subscribe::pending_producer_task::PUBLISH_HANDOFF_TIMEOUT;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     data_plane::PUBLISH_DONE_GRACE_PERIOD,
@@ -1487,8 +1487,7 @@ fn a_subscriber_waiting_for_a_publish_that_never_follows_its_duplicate_refusal_h
         settle().await.unwrap();
 
         // Act: no PUBLISH follows
-        tokio::time::sleep(PUBLISH_AFTER_DUPLICATE_REFUSAL_TIMEOUT - Duration::from_millis(1))
-            .await;
+        tokio::time::sleep(PUBLISH_HANDOFF_TIMEOUT - Duration::from_millis(1)).await;
         settle().await.unwrap();
         let before_the_bound = subscriber.sent();
         tokio::time::sleep(Duration::from_millis(1)).await;

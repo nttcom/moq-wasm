@@ -52,7 +52,7 @@ fn subgroup_keys_of(group_id: u64) -> [RangeInclusive<SubgroupKey>; 2] {
     ]
 }
 
-/// draft-14 sets no limit on Subgroup IDs.
+/// draft-14 sets no limit on the subgroups of a group.
 pub(crate) const MAX_SUBGROUPS_PER_GROUP: usize = 1024;
 
 #[derive(Default)]

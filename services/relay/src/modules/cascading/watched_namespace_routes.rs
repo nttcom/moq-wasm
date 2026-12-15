@@ -5,9 +5,8 @@ use crate::modules::{
     namespace_registry::NamespaceRegistry,
 };
 
-/// `watch` registers them as soon as a client asks for a track: one for the
-/// track's namespace and one for each of its prefixes, since a publisher of
-/// any of them serves the track (draft-18 §9.5).
+/// A publisher of a track's namespace or of any of its prefixes can serve the
+/// track (draft-18 §9.5).
 pub(crate) struct WatchedNamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
 }

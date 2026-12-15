@@ -69,9 +69,7 @@ pub(crate) fn subscribe_initiated(
     }
 }
 
-/// Only a publisher that keeps draft-18 §5.1 sends the PUBLISH its
-/// DUPLICATE_SUBSCRIPTION refusal promises.
-pub(crate) const PUBLISH_AFTER_DUPLICATE_REFUSAL_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PUBLISH_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A refusal as malformed latches the track (draft-18 §2.4.2).
 pub(crate) struct PendingProducerTask {
@@ -183,7 +181,7 @@ impl PendingProducerTask {
         if publisher_left && ctx.directory.end_publish_wait(entry, publisher_session_id) {
             return Outcome::Ended(None);
         }
-        tokio::time::sleep(PUBLISH_AFTER_DUPLICATE_REFUSAL_TIMEOUT).await;
+        tokio::time::sleep(PUBLISH_HANDOFF_TIMEOUT).await;
         if ctx.directory.end_publish_wait(entry, publisher_session_id) {
             tracing::warn!(
                 publisher_session_id = %publisher_session_id,

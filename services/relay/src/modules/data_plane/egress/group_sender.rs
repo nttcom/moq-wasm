@@ -475,7 +475,7 @@ impl GroupSender {
         span.record("end_reason", sent.end_reason);
     }
 
-    /// Once a later update releases it, the subgroup continues on a new
+    /// When an update resumes a held subgroup, it continues on a new
     /// stream past the Largest Object at that update: draft-18 §11.4.3 lets
     /// the publisher reopen a subgroup after Forward 0→1, and §10.9.1 serves
     /// a start moved back like a new subscription.

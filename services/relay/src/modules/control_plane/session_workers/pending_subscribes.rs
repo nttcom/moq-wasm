@@ -119,6 +119,8 @@ impl PendingSubscribes {
                     )
                 }
             };
+            // A Request ID is never reused within a session (draft-14 §9.1,
+            // draft-18 §10.1).
             if let Some(pending) = self.by_request.remove(&request_id) {
                 return Some((pending, end));
             }
