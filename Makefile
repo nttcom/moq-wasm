@@ -175,7 +175,7 @@ ffmpeg-srt-bbb-remote: $(BBB_FILE)
 		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
 		-g 60 -sc_threshold 0 \
 		-c:a aac -ar 48000 -ac 2 \
-		-f mpegts "srt://relay-1.moqt.research.skyway.io:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
+		-f mpegts "srt://ingest.moqt.research.skyway.io:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
 
 # ONVIF Bridges
 onvif:
