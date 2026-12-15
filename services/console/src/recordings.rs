@@ -7,8 +7,6 @@ use serde::Deserialize;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Reads an app's recordings from the recorder with a token the console
-/// signs for the app, so the recorder answers that app alone.
 pub(crate) struct RecorderClient {
     http: reqwest::Client,
     base_url: Url,
@@ -34,7 +32,6 @@ impl RecorderClient {
         })
     }
 
-    /// The recorder's JSON, passed to the page as is.
     pub(crate) async fn recordings(&self, token: &str, app_id: &str) -> anyhow::Result<Bytes> {
         let response = self
             .http
@@ -50,8 +47,6 @@ impl RecorderClient {
         }
     }
 
-    /// The signed URL that reads file `name` of recording `id` from the
-    /// store; `None` when the app has no such recording or file.
     pub(crate) async fn file_url(
         &self,
         token: &str,
@@ -75,7 +70,6 @@ impl RecorderClient {
                     Url::parse(&answer.url).context("the recorder answered no URL")?,
                 ))
             }
-            // A recording of another app is outside the token's claim.
             StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
             status => anyhow::bail!("the recorder answered {status}"),
         }

@@ -12,17 +12,12 @@ use crate::{
 
 #[derive(Clone)]
 pub struct IngestOptions {
-    /// `None` without `--moqt-url`: streams are demuxed and not published.
     pub relay: Option<RelayTarget>,
     pub transcode: bool,
     pub stats: Option<ConnectionRegistry>,
 }
 
 impl IngestOptions {
-    /// A publisher of one stream into `namespace` on a relay session of its
-    /// own, shown on the stats panel under `label`. `token`, carried by the
-    /// stream, replaces `--auth-token`. Fails when the relay cannot be
-    /// reached.
     pub async fn publisher(
         &self,
         label: String,
@@ -57,7 +52,6 @@ pub struct IngestPublisher {
     transcode: bool,
 }
 
-/// A stream's broadcast and the relay session it is published on.
 struct RelayedStream {
     writer: BroadcastWriter,
     renditions: Option<RenditionFanout>,
@@ -80,8 +74,6 @@ impl IngestPublisher {
             MediaEvent::Video(sample) => Some(sample.clone()),
             _ => None,
         };
-        // The writer numbers a keyframe's group, which the renditions look up,
-        // so it gets the sample before the transcoder.
         stream.writer.push(event)?;
         if let (Some(renditions), Some(sample)) = (&stream.renditions, rendition_sample) {
             renditions.push(sample);

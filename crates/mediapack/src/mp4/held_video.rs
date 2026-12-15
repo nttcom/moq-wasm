@@ -3,8 +3,6 @@ use crate::{
     sample::{Timestamp, VideoSample},
 };
 
-/// Holds each video sample until the next one arrives, because a sample's
-/// duration is the gap between the two decode times.
 #[derive(Default)]
 pub(super) struct HeldVideo {
     pending: Option<VideoSample>,
@@ -35,7 +33,6 @@ impl HeldVideo {
         Some((previous, self.last_duration))
     }
 
-    /// The held sample, lasting as long as the one before it.
     pub(super) fn finish(&mut self) -> Option<(VideoSample, u32)> {
         let sample = self.pending.take()?;
         Some((sample, self.last_duration))
@@ -82,10 +79,6 @@ mod tests {
         use super::{super::HeldVideo, sample};
         use crate::{mp4::isobmff::VIDEO_TIMESCALE, sample::VideoSample};
 
-        /// The change from one decode time to the next in microseconds:
-        /// often a repeat, a step below one tick or a decrease, which
-        /// `HeldVideo` moves, or a frame gap near 30 fps that rounds
-        /// differently on each frame.
         fn step() -> impl Strategy<Value = i64> {
             prop_oneof![
                 Just(0i64),
@@ -125,8 +118,7 @@ mod tests {
                     .collect();
                 out.extend(held.finish());
 
-                // Assert: every sample comes out, in strictly increasing ticks,
-                // ends where the next starts, and keeps its composition offset
+                // Assert
                 prop_assert_eq!(out.len(), decode_times.len());
                 for pair in out.windows(2) {
                     let [(previous, duration), (next, _)] = pair else { unreachable!() };

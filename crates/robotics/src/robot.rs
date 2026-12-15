@@ -21,10 +21,8 @@ use crate::{
 };
 use robot_task::{Request, RobotLoop, RobotTask};
 
-/// The broadcast element under the room that the robot publishes.
 const ROBOT: &str = "robot";
 
-/// What the application's control loop does next.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Execute `values` at robot time `at_ms`, never before the moment the
@@ -41,11 +39,11 @@ pub enum Command {
 }
 
 /// The robot side of a robot room
-/// (`docs/architecture/robotics/architecture.md`, Driving and holding
-/// still): it publishes `state`, `control` and `episode` on the robot's
-/// broadcast, reads `action` from every broadcast in the room
-/// that may drive, and turns them into `Command`s through an `Arbiter` on the
-/// robot's wall clock. The application runs the control loop and calls it.
+/// (`docs/architecture/robotics/architecture.md`): it publishes `state`,
+/// `control` and `episode` on the robot's broadcast, reads `action` from every
+/// broadcast in the room that may drive, and turns them into `Command`s
+/// through an `Arbiter` on the robot's wall clock. The application runs the
+/// control loop and calls it.
 pub struct Robot {
     broadcast: Broadcast,
     state_seq: AtomicU64,
@@ -177,14 +175,11 @@ mod tests {
     const ROOM: &str = "anon/lab";
     const ALICE: &str = "anon/lab/operators/alice";
 
-    /// A hold timeout no test reaches unless it waits for the dead man.
     const NEVER_STALE: ArbiterConfig = ArbiterConfig {
         max_action_age_ms: 300,
         hold_timeout_ms: 60_000,
     };
 
-    /// Sends fresh actions every 20 ms, as teleoperation does, until the
-    /// robot applies one; the robot may subscribe after the first ones.
     async fn drive_until_applied(robot: &mut TestRobot, driver: &mut TestDriver) -> Command {
         within(async {
             loop {

@@ -29,7 +29,6 @@ struct ServerState {
     issuer: TemporaryApps,
     issue_limit: RateLimit,
     trusted_proxy_hops: usize,
-    /// `None` answers every `/bots` route 404.
     bots: Option<BotProxy>,
 }
 
@@ -130,9 +129,6 @@ async fn refresh(body: Incoming, issuer: &TemporaryApps) -> JsonResponse {
     }
 }
 
-/// Passes a page's call on to the app server routes of `bot-dispatcher`, with a launch
-/// token for the app its own token names. Only the app-wide page token from `issue` is
-/// accepted. The routes the bots call are 404.
 async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incoming) -> JsonResponse {
     let Some(proxy) = &state.bots else {
         return error_response(StatusCode::NOT_FOUND, "not_found");
@@ -173,8 +169,6 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         let Some(body) = read_json::<Value, _>(body).await else {
             return error_response(StatusCode::BAD_REQUEST, "invalid_request");
         };
-        // Anyone can create a temporary app, so none may keep a bot in an
-        // empty room until its longest run.
         if body.get("stay_when_empty") == Some(&Value::Bool(true)) {
             tracing::info!(%app_id, bot_type, error = "forbidden", "bot request refused");
             return error_response(StatusCode::FORBIDDEN, "forbidden");
@@ -400,12 +394,10 @@ mod tests {
         );
     }
 
-    /// A `bot-dispatcher` that answers every call `201 {"id": "b1"}`.
     async fn fake_bots() -> StubServer {
         StubServer::run(StatusCode::CREATED, r#"{"id":"b1"}"#).await
     }
 
-    /// Lets temporary apps start `recorder` bots on `bot_dispatcher_url`.
     fn recorder_proxy(bot_dispatcher_url: &str, max_launches: u32) -> Option<BotProxy> {
         Some(BotProxy::new(
             bot_dispatcher_url.to_string(),

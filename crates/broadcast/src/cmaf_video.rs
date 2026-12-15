@@ -2,12 +2,6 @@ use anyhow::Result;
 use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, mp4::Fmp4TrackMuxer};
 use moqt::publish::{GroupBoundary, OutgoingObject};
 
-/// The CMAF sibling of a LOC video track, on the LOC track's capture clock.
-/// The muxer releases each sample's fragment when the next sample arrives, and
-/// moves a sample whose decode time repeats the previous one, presentation time
-/// included, one tick later, so a fragment starts the group its sample started
-/// on the LOC track rather than one looked up by the fragment's presentation
-/// time.
 pub(crate) struct CmafVideo {
     muxer: Fmp4TrackMuxer,
     held_group: GroupBoundary,
@@ -21,9 +15,6 @@ impl CmafVideo {
         }
     }
 
-    /// `group` is the boundary `sample` took on the LOC track, and
-    /// `capture_origin` the wall-clock time of its presentation time zero.
-    /// Returns the fragment of the sample pushed before it.
     pub(crate) fn push(
         &mut self,
         sample: &VideoSample,
@@ -90,8 +81,6 @@ mod tests {
         use super::*;
         use crate::test_support::{VIDEO_TICK_US, decode_times, vp8_config};
 
-        /// Capture origins from zero through today's wall clock to the largest
-        /// integer a JavaScript player reads exactly.
         fn capture_origin_us() -> impl Strategy<Value = u64> {
             prop_oneof![
                 Just(0),
@@ -100,8 +89,6 @@ mod tests {
             ]
         }
 
-        /// Gaps of one to three ticks, a frame at 30 fps and long pauses. No
-        /// gap is zero: the muxer moves a repeated decode time one tick later.
         fn gap_us() -> impl Strategy<Value = u64> {
             prop_oneof![VIDEO_TICK_US..=34, Just(33_333), 1_000_000..=60_000_000u64]
         }

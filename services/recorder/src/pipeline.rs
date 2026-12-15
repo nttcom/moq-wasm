@@ -9,15 +9,10 @@ use mediapack::{
 };
 use moqt::TrackObject;
 
-/// What one object produced. `previous_file_tail` ends the file written so
-/// far when a configuration change forces a new init segment or a segment
-/// reached its length; `data` then belongs to the next file.
 #[derive(Default)]
 pub(crate) struct Output {
     pub(crate) previous_file_tail: Option<Bytes>,
     pub(crate) data: Bytes,
-    /// The leading track moved to a new group, so every earlier group is
-    /// complete.
     pub(crate) group_complete: bool,
 }
 
@@ -26,38 +21,23 @@ pub(crate) struct FileTracks {
     pub(crate) audio: Option<AudioConfig>,
 }
 
-/// Each demuxer starts at its track's first object and counts presentation
-/// time from the caller's capture origin. All files of a recording share that
-/// origin, so they keep the offset between tracks.
 pub(crate) struct Pipeline {
     video: Option<loc::Demuxer>,
     audio: Option<loc::Demuxer>,
-    /// `None` while no video track is read; the audio then leads the file.
     video_codec: Option<loc::VideoCodec>,
-    /// `audio_track` is the configuration being read; `audio_config` the one
-    /// the current file's init segment holds. They differ after `add_audio`
-    /// with another configuration, until the next file.
     audio_track: Option<AudioConfig>,
     audio_config: Option<AudioConfig>,
-    /// The tracks the next muxer expects.
     streams: StreamSet,
     muxer: Fmp4Muxer,
     video_config: Option<VideoConfig>,
     file_started: bool,
-    /// Video before the first keyframe cannot be decoded and is dropped; a
-    /// relay's oldest cached group can start mid-group.
     keyframe_seen: bool,
-    /// Presentation time of the current file's first sample of the leading
-    /// track: the video, or the audio while no video track is read.
     file_start: Option<Timestamp>,
     segment_length: Option<Duration>,
     current_group: Option<u64>,
 }
 
 impl Pipeline {
-    /// With a `segment_length`, a new file starts at the first keyframe at
-    /// least that long after the current file's start; while no video track
-    /// is read, at the first audio frame.
     pub(crate) fn new(tracks: FileTracks, segment_length: Option<Duration>) -> Result<Self> {
         let streams = StreamSet {
             has_video: tracks.video.is_some(),
@@ -99,24 +79,15 @@ impl Pipeline {
         Ok(output)
     }
 
-    /// Adds a video track: the first, or one after an ended track. From this
-    /// call on, only a video keyframe starts a file or a segment; audio until
-    /// then goes to the current file. A keyframe with the configuration the
-    /// init segment holds continues the file after the gap; any other
-    /// configuration starts the next file.
     pub(crate) fn add_video(&mut self, codec: loc::VideoCodec) {
         self.video_codec = Some(codec);
         self.streams.has_video = true;
-        // A new demuxer announces the configuration to the muxer again.
         self.video = None;
         self.keyframe_seen = false;
     }
 
-    /// The video track ended; the audio leads the file until `add_video`.
     pub(crate) fn end_video(&mut self) -> Result<()> {
         self.video_codec = None;
-        // A muxer still waiting for the first video configuration would hold
-        // the audio back until the video returns.
         if !self.file_started && self.video_config.is_none() {
             self.streams.has_video = false;
             self.muxer = new_muxer(self.streams, None, self.audio_config.as_ref())?;
@@ -124,15 +95,9 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Adds an audio track: the first, or one that follows an ended track.
-    /// A file already written to keeps its init segment: audio with the
-    /// configuration it holds continues in it after the gap, and other audio
-    /// starts the next file. With video, that file starts at the next keyframe
-    /// and the audio until then is dropped; without video, it starts at once.
     pub(crate) fn add_audio(&mut self, config: AudioConfig) -> Result<()> {
         self.streams.has_audio = true;
         self.audio_track = Some(config);
-        // A new demuxer announces the configuration to the muxer again.
         self.audio = None;
         if !self.file_started {
             self.audio_config = self.audio_track.clone();
@@ -168,22 +133,16 @@ impl Pipeline {
         Ok(output)
     }
 
-    /// The fragment of the last video sample, whose duration was unknown
-    /// until now.
     pub(crate) fn finish(&mut self) -> Result<Bytes> {
         self.muxer.finish()
     }
 
-    /// Called with the objects of the leading track only.
     fn group_complete(&mut self, object: &TrackObject) -> bool {
         self.current_group
             .replace(object.group_id)
             .is_some_and(|previous| previous != object.group_id)
     }
 
-    /// The demuxers' own `Streams` events are dropped: each announces its one
-    /// track, while the muxer was told about every track of the file when the
-    /// pipeline started.
     fn mux(&mut self, events: Vec<MediaEvent>) -> Result<Output> {
         let mut tail: Option<BytesMut> = None;
         let mut data = BytesMut::new();
@@ -245,9 +204,6 @@ impl Pipeline {
         Duration::from_micros(pts.saturating_sub(start).micros()) >= length
     }
 
-    /// Ends the current file with what `data` holds plus the pending video
-    /// sample, and starts a muxer for the next one from the known
-    /// configurations; the changed one is pushed by the caller right after.
     fn rotate(&mut self, data: &mut BytesMut) -> Result<Bytes> {
         let mut tail = std::mem::take(data);
         tail.extend_from_slice(&self.muxer.finish()?);
@@ -304,7 +260,6 @@ mod tests {
         opus_object, track_object, video_samples,
     };
 
-    /// An IDR slice NAL in Annex-B form; only its NAL type is read.
     const IDR_SLICE: &[u8] = &[0, 0, 0, 1, 0x65, 0x88, 0x84];
 
     fn tracks(audio: Option<AudioConfig>) -> FileTracks {

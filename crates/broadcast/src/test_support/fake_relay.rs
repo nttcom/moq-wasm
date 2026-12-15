@@ -20,16 +20,11 @@ use crate::{
     namespace_path::parse_namespace_path,
 };
 
-/// What a `FakeRelay` does with the first PUBLISH of one track.
 enum FirstPublish {
-    /// Answers it once the gate fires.
     Held(oneshot::Receiver<()>),
-    /// Answers it with PUBLISH_ERROR.
     Refused,
 }
 
-/// A relay that accepts one publisher session and answers its
-/// PUBLISH_NAMESPACE and PUBLISH.
 pub(crate) struct FakeRelay {
     pub(crate) url: String,
     pub(crate) session: oneshot::Receiver<Arc<Session>>,
@@ -38,7 +33,6 @@ pub(crate) struct FakeRelay {
     pub(crate) published: mpsc::UnboundedReceiver<Subscription>,
     pub(crate) video_objects: mpsc::UnboundedReceiver<TrackObject>,
     pub(crate) catalog_objects: mpsc::UnboundedReceiver<TrackObject>,
-    /// The data of every other published track, by track name.
     track_data: mpsc::UnboundedReceiver<(String, DataReceiver)>,
 }
 
@@ -51,8 +45,6 @@ impl FakeRelay {
         Self::spawn_with(name, Version::Draft18, None, None, None)
     }
 
-    /// Answers the first PUBLISH of `track_name` only once `publish_gate`
-    /// fires.
     pub(crate) fn spawn_holding_publish(
         name: &str,
         version: Version,
@@ -68,7 +60,6 @@ impl FakeRelay {
         )
     }
 
-    /// Refuses the first PUBLISH of `track_name`.
     pub(crate) fn spawn_refusing_publish(name: &str, track_name: &'static str) -> Self {
         Self::spawn_with(
             name,
@@ -79,8 +70,6 @@ impl FakeRelay {
         )
     }
 
-    /// PUBLISH_NAMESPACE is answered only once `namespace_gate` fires;
-    /// the catalog track is read only once `catalog_gate` fires.
     pub(crate) fn spawn_gated(
         name: &str,
         namespace_gate: Option<oneshot::Receiver<()>>,
@@ -122,7 +111,6 @@ impl FakeRelay {
                             "PUBLISH_NAMESPACE {}",
                             utf8_path(&handler.track_namespace)
                         ));
-                        // Answered aside, so requests sent meanwhile are still recorded
                         let gate = namespace_gate.take();
                         tokio::spawn(async move {
                             if let Some(gate) = gate {
@@ -244,7 +232,6 @@ impl FakeRelay {
         }
     }
 
-    /// A client session to this relay, which accepts one.
     pub(crate) async fn connect(&self) -> Arc<client::Session> {
         let config = ClientConfig {
             certificate_verification: CertificateVerification::Disabled,
@@ -253,13 +240,11 @@ impl FakeRelay {
         Arc::new(client::Session::connect(&self.url, &config).await.unwrap())
     }
 
-    /// A broadcast in `namespace` on a session `connect` opens.
     pub(crate) async fn broadcast(&self, namespace: &[&str]) -> Broadcast {
         let namespace = namespace.iter().map(ToString::to_string).collect();
         Broadcast::new(&self.connect().await, namespace)
     }
 
-    /// A SUBSCRIBE as a viewer behind the relay would send.
     pub(crate) async fn subscribe(&mut self, namespace: &str, track_name: &str) -> Subscription {
         let session = self.session().await;
         tokio::time::timeout(
@@ -290,7 +275,6 @@ impl FakeRelay {
         .expect("the track must not end before its first object")
     }
 
-    /// Mimics a draining relay whose subscribers have left.
     pub(crate) async fn unsubscribe_published(&mut self, session: &Session) {
         while let Ok(subscription) = self.published.try_recv() {
             session
@@ -331,7 +315,6 @@ impl FakeRelay {
         session
     }
 
-    /// Returns the requests up to `expected`, which it ends with.
     pub(crate) async fn wait_for_request(&mut self, expected: &str) -> Vec<String> {
         let mut seen = Vec::new();
         let arrived = tokio::time::timeout(TEST_TIMEOUT, async {
@@ -349,8 +332,6 @@ impl FakeRelay {
         seen
     }
 
-    /// Waits for PUBLISH_DONE of each of `tracks` in `namespace`, in any
-    /// order, and returns every request seen meanwhile.
     pub(crate) async fn wait_for_publish_done(
         &mut self,
         namespace: &str,
@@ -418,7 +399,6 @@ impl FakeRelay {
         .expect("an object of the track must arrive")
     }
 
-    /// The first `count` objects of the published track `track_name`.
     pub(crate) async fn track_objects(
         &mut self,
         track_name: &str,
@@ -439,7 +419,6 @@ impl FakeRelay {
         .expect("the objects of the track must arrive")
     }
 
-    /// The header of the first subgroup of the published track `track_name`.
     pub(crate) async fn first_subgroup_header(&mut self, track_name: &str) -> SubgroupStart {
         tokio::time::timeout(TEST_TIMEOUT, async {
             let mut receiver = self.track_receiver(track_name).await;

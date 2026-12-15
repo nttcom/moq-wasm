@@ -30,11 +30,8 @@ use crate::{
 /// Shorter than the Cloud Run request timeout (60 minutes, its maximum), so a
 /// client opens the next answer before Cloud Run ends the current one.
 pub(crate) const RENEW_AFTER: Duration = Duration::from_secs(45 * 60);
-/// Each FETCH running holds the chunks it reads in memory; one beyond this
-/// many waits for a slot before its FETCH_OK.
 const MAX_FETCHES: usize = 4;
 
-/// Serves immutable recorded tracks while a [`ReplayLease`] exists.
 pub(crate) struct ReplayTask {
     handle: JoinHandle<()>,
     session: Arc<Session>,
@@ -42,8 +39,6 @@ pub(crate) struct ReplayTask {
     started_at_ms: u64,
 }
 
-/// The replay ends when the last lease is dropped, which closes the channel;
-/// nothing is sent on it.
 pub(crate) struct ReplayLease {
     _lease_sender: mpsc::Sender<()>,
 }
@@ -57,8 +52,6 @@ impl ReplayLease {
 }
 
 impl ReplayTask {
-    /// The replay ends once the returned lease and every lease taken with
-    /// [`Self::lease`] are dropped.
     pub(crate) async fn run(
         recording: StoredRecording,
         relay: &str,
@@ -100,7 +93,6 @@ impl ReplayTask {
         Ok((task, ReplayLease::new(lease_sender)))
     }
 
-    /// `None` once the last lease is gone and the replay is ending.
     pub(crate) fn lease(&self) -> Option<ReplayLease> {
         self.lease_sender.upgrade().map(ReplayLease::new)
     }
@@ -122,8 +114,6 @@ impl Drop for ReplayTask {
     }
 }
 
-/// What a replay serves: the stored tracks, and the catalogs, media timelines
-/// and transcripts it built in place of the stored ones.
 struct ReplayTracks {
     recording: StoredRecording,
     built: Vec<Arc<BuiltTrack>>,
@@ -139,7 +129,6 @@ impl ReplayTracks {
         Ok(Self { recording, built })
     }
 
-    /// The namespaces a catalog was built for; the others have nothing to play.
     fn namespaces(&self) -> impl Iterator<Item = &str> {
         self.built
             .iter()
@@ -147,9 +136,7 @@ impl ReplayTracks {
             .map(|track| track.namespace.as_str())
     }
 
-    /// A built track hides the stored one of its name.
     fn find(&self, namespace: &TrackNamespace, name: &TrackName) -> Option<ReplayTrack> {
-        // Recordings name tracks by UTF-8 paths, so no other name matches.
         let namespace = join_namespace(&namespace.utf8_fields()?);
         let name = name.to_str()?;
         if let Some(track) = self
@@ -191,7 +178,6 @@ async fn serve(
     let mut fetches = JoinSet::new();
     let slots = Arc::new(Semaphore::new(MAX_FETCHES));
     let mut active: HashMap<u64, AbortHandle> = HashMap::new();
-    // The track of each SUBSCRIBE a Joining Fetch may join, by request id.
     let mut subscriptions: HashMap<u64, ReplayTrack> = HashMap::new();
     loop {
         let event = tokio::select! {
@@ -268,7 +254,6 @@ async fn serve(
             SessionEvent::TrackStatus(handler) => {
                 match tracks.find(handler.track_namespace(), handler.track_name()) {
                     Some(track) => {
-                        // As its SUBSCRIBE_OK, the answer carries no Track Properties.
                         handler
                             .ok(
                                 0,
@@ -296,10 +281,8 @@ async fn serve(
     Ok(())
 }
 
-/// The track and the `[start, end)` range a FETCH asks for, as a live
-/// publisher resolves them: a Joining Fetch against the Largest Location its
-/// SUBSCRIBE was answered with (draft-14 §9.16.2), a Standalone Fetch against
-/// the track's last object (§9.16.1). `Err` holds the FETCH_ERROR.
+/// A Joining Fetch resolves against the Largest Location its SUBSCRIBE was
+/// answered with (draft-14 §9.16.2).
 fn fetch_target(
     tracks: &ReplayTracks,
     subscriptions: &HashMap<u64, ReplayTrack>,
@@ -310,7 +293,6 @@ fn fetch_target(
             RequestErrorCode::InvalidJoiningRequestId,
             "no subscription has the joining request id".to_string(),
         ))?;
-        // Every subscription kept here was answered with the track's last object.
         let (start, end) =
             resolve_joining_fetch(joining_start, JoinPoint::Largest(Some(track.last()))).map_err(
                 |error| {
@@ -359,7 +341,6 @@ fn fetch_finished(
             }
         }
         Err(error) => {
-            // A cancelled FETCH was already removed; a panicked one is removed here.
             active.retain(|_, task| task.id() != error.id());
             if error.is_panic() {
                 tracing::error!(%error, "recording FETCH panicked");
@@ -416,14 +397,12 @@ async fn send_fetch(
     }
 }
 
-/// The objects a FETCH answers with, checked before its FETCH_OK.
 enum FetchObjects {
     Stored(Arc<StoredTrack>, Vec<StoredEntry>),
     Built(Object),
 }
 
 impl FetchObjects {
-    /// `None` when the range holds no object.
     async fn prepare(
         recording: &StoredRecording,
         track: &ReplayTrack,
@@ -540,7 +519,6 @@ mod tests {
             forwarding: ForwardingPreference::Subgroup { subgroup_id: 2 },
             publisher_priority: 17,
             status,
-            // Two well-formed Key-Value-Pairs: moqt refuses malformed Immutable Properties.
             extension_headers: ExtensionHeaders::from_immutable_extensions(vec![
                 Bytes::from_static(&[0x02, 0x05, 0x0D, 0x02, b'a', b'b']),
             ]),

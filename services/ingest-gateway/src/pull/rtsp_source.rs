@@ -20,8 +20,6 @@ const OPUS_BRANCH: &str = "rtpopusdepay ! appsink name=sink sync=false";
 const UNSUPPORTED_BRANCH: &str = "fakesink sync=false";
 const OPUS_SAMPLE_RATE: u32 = 48_000;
 
-/// Blocks the calling thread playing the RTSP stream at `url` and sending its
-/// media as `MediaEvent`s; returns an error once the stream ends or fails.
 pub(crate) fn run(url: &str, event_sender: TokioSender<MediaEvent>) -> Result<()> {
     gst::init().context("initialize GStreamer")?;
     let pipeline = gst::Pipeline::new();

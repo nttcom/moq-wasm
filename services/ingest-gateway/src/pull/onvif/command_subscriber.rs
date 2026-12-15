@@ -11,10 +11,6 @@ pub(crate) struct CommandTrack {
     pub(crate) track: String,
 }
 
-/// Follows the viewers' command track on the session the media broadcast
-/// publishes on, and forwards each command to the PTZ worker. Each viewer
-/// that announces the namespace or publishes the track takes over from the
-/// one before.
 pub(crate) struct CommandSubscriber {
     task: JoinHandle<Result<()>>,
 }
@@ -47,7 +43,6 @@ impl CommandSubscriber {
         Ok(Self { task })
     }
 
-    /// Resolves only with an error: the command session ended.
     pub(crate) async fn finished(&mut self) -> Result<()> {
         (&mut self.task).await.context("command session task")?
     }

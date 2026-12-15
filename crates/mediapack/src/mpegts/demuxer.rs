@@ -28,11 +28,9 @@ pub struct Demuxer {
     pmt_pid: Option<u16>,
     sections: HashMap<u16, BytesMut>,
     streams: HashMap<u16, PesStream>,
-    /// The sum of every stream's `pending` length.
     pending_bytes: usize,
     video: VideoTrack,
     audio: AudioTrack,
-    /// The last `StreamSet` reported, so a repeated PMT reports none.
     announced_streams: Option<StreamSet>,
     timestamps: TimestampExtender,
     discontinuities: u64,
@@ -43,8 +41,6 @@ struct PesStream {
     pending: BytesMut,
     adts: AdtsReader,
     continuity: Option<u8>,
-    /// A packet went missing inside the PES packet being assembled, so what is
-    /// pending is discarded at the next PES start instead of being emitted.
     corrupt: bool,
 }
 
@@ -58,8 +54,6 @@ enum StreamKind {
 struct VideoTrack {
     parameter_sets: ParameterSetTracker,
     last_pts: Timestamp,
-    /// A frame was lost, so the frames that predict from it are withheld
-    /// until a keyframe starts a decodable sequence again.
     awaiting_keyframe: bool,
 }
 
@@ -164,7 +158,6 @@ impl Demuxer {
         Ok(())
     }
 
-    /// A repeated PMT keeps the state of each PID it lists again with the same kind.
     fn register_streams(&mut self, streams: &[ElementaryStream], events: &mut Vec<MediaEvent>) {
         let mut stream_set = StreamSet::default();
         let mut previous = std::mem::take(&mut self.streams);
@@ -221,9 +214,6 @@ impl Demuxer {
             return Ok(());
         };
         let payload = &pes[header.header_length..];
-        // DTS first: it is never later than the PTS, so a PTS past the wrap
-        // does not become a reference the frame's own DTS would have to go
-        // below.
         let dts = header
             .dts
             .map(|ticks| Timestamp::from_ticks(self.timestamps.extend(ticks), CLOCK_RATE));
@@ -399,8 +389,6 @@ mod tests {
         stream
     }
 
-    /// A keyframe padded with a filler NAL unit so that its PES packet spans
-    /// several transport packets.
     fn long_keyframe_annexb() -> Bytes {
         let filler = [&[0x0C][..], &[0xFF; 400]].concat();
         with_start_codes([&FIXTURE_SPS[..], &FIXTURE_PPS, &IDR_SLICE, &filler])
@@ -498,7 +486,7 @@ mod tests {
 
     #[test]
     fn an_audio_pes_packet_without_a_pts_starts_after_the_frames_before_it() {
-        // Arrange: the second PES packet has no PTS
+        // Arrange
         let mut stream = program_tables();
         let mut audio = adts_frame(&[1, 2, 3]);
         audio.extend(adts_frame(&[4, 5, 6]));
@@ -638,7 +626,7 @@ mod tests {
 
     #[test]
     fn rejects_pes_data_that_outgrows_the_pending_limit_across_streams() {
-        // Arrange: two streams whose PES packets never end; neither alone reaches the limit
+        // Arrange
         let over_half = vec![0u8; MAX_PENDING_BYTES / 2 + 1];
         let stream = TsStreamBuilder::default()
             .push(PAT_PID, &pat_section(0x1000))
@@ -715,8 +703,6 @@ mod tests {
         use super::{AUDIO_PID, Demuxer, VIDEO_PID, program_tables};
         use crate::test_support::{FIXTURE_TS, cuts, push_in_chunks};
 
-        /// A PES packet whose PTS/DTS flags and header data length take every
-        /// combination, so the header may end before the timestamps it announces.
         fn pes_packet() -> impl Strategy<Value = Vec<u8>> {
             (
                 prop_oneof![Just(0x00_u8), Just(0x40), Just(0x80), Just(0xC0)],
@@ -761,7 +747,7 @@ mod tests {
                 }
                 let mut demuxer = Demuxer::new();
 
-                // Act / Assert: any result but a panic holds
+                // Act / Assert
                 let _ = demuxer.push(&stream.build()).and_then(|_| demuxer.finish());
             }
         }

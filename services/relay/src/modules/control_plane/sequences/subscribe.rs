@@ -244,8 +244,13 @@ fn look_up_track(
     }
 }
 
-fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrackAccess> {
-    let upstream_track = ctx.directory.entry_state(track.reservation.entry())?;
+fn created_track(
+    ctx: &RelayContext,
+    track: AwaitedTrack,
+) -> Result<UpstreamTrackAccess, TrackReservation> {
+    let Some(upstream_track) = ctx.directory.entry_state(track.reservation.entry()) else {
+        return Err(track.reservation);
+    };
     let largest_location = match track.cache_before_subscribe {
         Some(cache_before_subscribe) => {
             let upstream_largest = match upstream_track.content_exists() {
@@ -260,7 +265,7 @@ fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrac
             &upstream_track,
         ),
     };
-    Some(UpstreamTrackAccess {
+    Ok(UpstreamTrackAccess {
         upstream_track,
         largest_location,
         reservation: track.reservation,
@@ -286,7 +291,7 @@ impl Subscribe {
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
         let Some(timeout) = self.hold(&*request.handler) else {
-            return self.serve(ctx, session_id, request).await;
+            return self.serve(ctx, session_id, request, None).await;
         };
         let track_key = request.track_key();
         let waiter = ctx.directory.register_rendezvous_waiter(
@@ -330,7 +335,7 @@ impl Subscribe {
         match (awaiting, end) {
             (Awaiting::Publisher(waiter), WaitEnd::Hold(HoldEnd::PublisherAppeared)) => {
                 drop(waiter);
-                self.serve(ctx, session_id, request).await
+                self.serve(ctx, session_id, request, None).await
             }
             (Awaiting::Publisher(_), WaitEnd::Hold(HoldEnd::TimedOut)) => {
                 self.timeout(session_id, &*request.handler).await;
@@ -379,22 +384,30 @@ impl Subscribe {
         }
     }
 
+    /// A `previous_reservation` is released after the lookup, so the lookup
+    /// still sees a track kept up only by it for an in-flight exact-match
+    /// upstream SUBSCRIBE.
     async fn serve(
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
         mut request: SubscribeRequest,
+        mut previous_reservation: Option<TrackReservation>,
     ) -> SubscribeStep {
         let track_key = request.track_key();
         loop {
             let new_group_request = request.handler.new_group_request();
-            let access = match look_up_track(
+            let lookup = look_up_track(
                 ctx,
                 session_id,
                 request.requester,
                 &track_key,
                 new_group_request,
-            ) {
+            );
+            if let Some(reservation) = previous_reservation.take() {
+                super::release_reservation(ctx, reservation).await;
+            }
+            let access = match lookup {
                 Lookup::Malformed => {
                     self.response_malformed(session_id, &*request.handler).await;
                     return SubscribeStep::Answered;
@@ -423,12 +436,17 @@ impl Subscribe {
         mut request: SubscribeRequest,
         track: AwaitedTrack,
     ) -> SubscribeStep {
-        let Some(access) = created_track(ctx, track) else {
-            return self.serve(ctx, session_id, request).await;
+        let access = match created_track(ctx, track) {
+            Ok(access) => access,
+            Err(reservation) => {
+                return self
+                    .serve(ctx, session_id, request, Some(reservation))
+                    .await;
+            }
         };
         match self.accept(ctx, session_id, &mut request, access).await {
             Some(step) => step,
-            None => self.serve(ctx, session_id, request).await,
+            None => self.serve(ctx, session_id, request, None).await,
         }
     }
 
@@ -464,12 +482,9 @@ impl Subscribe {
                 &*request.handler,
             )
             .await;
+        super::release_reservation(ctx, access.reservation).await;
         match acceptance {
-            Acceptance::Answered => return Some(SubscribeStep::Answered),
-            Acceptance::Refused => {
-                super::release_reservation(ctx, access.reservation).await;
-                return Some(SubscribeStep::Answered);
-            }
+            Acceptance::Answered | Acceptance::Refused => return Some(SubscribeStep::Answered),
             Acceptance::UpstreamGone => {}
         }
         request.acceptances_left -= 1;
@@ -579,23 +594,12 @@ impl Subscribe {
         {
             return Acceptance::Refused;
         }
-        match ready_receiver.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::error!(
-                    ?error,
-                    request_id = handler.subscribe_id(),
-                    "failed to start egress runner"
-                );
-                return Acceptance::Answered;
-            }
-            Err(_) => {
-                tracing::debug!(
-                    request_id = handler.subscribe_id(),
-                    "downstream subscription removed before its egress runner became ready"
-                );
-                return Acceptance::UpstreamGone;
-            }
+        if ready_receiver.await.is_err() {
+            tracing::debug!(
+                request_id = handler.subscribe_id(),
+                "downstream subscription removed before its egress runner became ready"
+            );
+            return Acceptance::UpstreamGone;
         }
 
         if let Err(error) = handler
@@ -770,7 +774,7 @@ mod tests {
                     {
                         return Err(failure);
                     }
-                    if let Some(access) = created_track(ctx, track) {
+                    if let Ok(access) = created_track(ctx, track) {
                         return Ok(access);
                     }
                 }

@@ -31,7 +31,7 @@ pub(crate) struct EgressStart {
     pub(crate) subscriber_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) cache: Arc<TrackCache>,
     pub(crate) parent_span: Span,
-    pub(crate) ready_sender: oneshot::Sender<anyhow::Result<()>>,
+    pub(crate) ready_sender: oneshot::Sender<()>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
     pub(crate) largest_location: Option<moqt::object::Location>,
@@ -142,10 +142,7 @@ mod tests {
         ctx: &TestContext,
         runner_stop_receiver: oneshot::Receiver<PublishDoneReason>,
         control: DeliveryControl,
-    ) -> (
-        Result<anyhow::Result<()>, oneshot::error::RecvError>,
-        oneshot::Sender<()>,
-    ) {
+    ) -> (Result<(), oneshot::error::RecvError>, oneshot::Sender<()>) {
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (subscribe_ok_sender, subscribe_ok_receiver) = oneshot::channel();
         let _egress = EgressTask::run(EgressStart {
@@ -176,11 +173,11 @@ mod tests {
     async fn start_reader(
         ctx: &TestContext,
         runner_stop_receiver: oneshot::Receiver<PublishDoneReason>,
-    ) -> Result<anyhow::Result<()>, oneshot::error::RecvError> {
+    ) -> Result<(), oneshot::error::RecvError> {
         let (readiness, subscribe_ok_sender) =
             start_reader_without_subscribe_ok(ctx, runner_stop_receiver, delivery_control(true))
                 .await;
-        if matches!(readiness, Ok(Ok(()))) {
+        if matches!(readiness, Ok(())) {
             let _ = subscribe_ok_sender.send(());
         }
         readiness
@@ -246,9 +243,7 @@ mod tests {
         let (readiness, subscribe_ok_sender) =
             start_reader_without_subscribe_ok(&ctx, runner_stop_receiver, delivery_control(true))
                 .await;
-        readiness
-            .expect("runner readiness should not be dropped")
-            .expect("runner should start");
+        readiness.expect("runner readiness should not be dropped");
         runner_stop_sender
             .send(PublishDoneReason::publisher_session_closed())
             .unwrap();
@@ -271,8 +266,7 @@ mod tests {
         let (runner_stop_sender, runner_stop_receiver) = oneshot::channel();
         start_reader(&ctx, runner_stop_receiver)
             .await
-            .expect("runner readiness should not be dropped")
-            .expect("runner should start");
+            .expect("runner readiness should not be dropped");
         assert!(runner_holds_cache(&ctx));
 
         // Act
@@ -300,9 +294,7 @@ mod tests {
         // Act
         let (readiness, subscribe_ok_sender) =
             start_reader_without_subscribe_ok(&ctx, runner_stop_receiver, empty_range).await;
-        readiness
-            .expect("runner readiness should not be dropped")
-            .expect("runner should start");
+        readiness.expect("runner readiness should not be dropped");
         subscribe_ok_sender.send(()).unwrap();
 
         // Assert
@@ -338,8 +330,7 @@ mod tests {
         // Act
         start_reader(&ctx, runner_stop_receiver)
             .await
-            .expect("runner readiness should not be dropped")
-            .expect("runner should start");
+            .expect("runner readiness should not be dropped");
 
         // Assert: the subscription ends as when its range is delivered
         let publish_done = tokio::time::timeout(TEST_TIMEOUT, ctx.observers.publish_done.recv())

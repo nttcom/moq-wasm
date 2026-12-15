@@ -12,7 +12,7 @@ use crate::modules::control_plane::sequences::subscribe::pending_producer_task::
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     data_plane::PUBLISH_DONE_GRACE_PERIOD,
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
     test_support::{
         in_memory_route_registry::InMemoryRouteRegistry,
         running_session_workers::RunningSessionWorkers,
@@ -80,6 +80,13 @@ impl Relay {
 
     async fn connect(&self, session_id: SessionId) -> ScriptedPeer {
         let (new_session, peer) = ScriptedPeer::new_session(session_id);
+        self.workers.repo.lock().await.add(new_session);
+        peer
+    }
+
+    async fn connect_relay(&self, session_id: SessionId) -> ScriptedPeer {
+        let (mut new_session, peer) = ScriptedPeer::new_session(session_id);
+        new_session.peer = SessionPeer::Relay;
         self.workers.repo.lock().await.add(new_session);
         peer
     }
@@ -1619,6 +1626,62 @@ fn a_track_published_while_its_last_publisher_withdraws_the_route_keeps_its_rout
                 .track_publishers
                 .contains(&track_key)
         );
+    });
+}
+
+#[test]
+fn a_relay_subscriber_left_alone_does_not_keep_a_relay_publishers_upstream_alive() {
+    runtime().block_on(async {
+        // Arrange: only a client and a remote relay subscribe a track that
+        // only another remote relay publishes; the client leaves before the
+        // relay answers the relay's SUBSCRIBE
+        let relay = Relay::start();
+        let client = relay.connect(1).await;
+        let relay_subscriber = relay.connect_relay(2).await;
+        let relay_publisher = relay.connect_relay(3).await;
+        let track_key = TrackKey::new(ns("room"), "video");
+        relay
+            .route_registry
+            .add_namespace_publisher_relay(&track_key.track_namespace, "relay-p");
+        relay
+            .workers
+            .inter_relay_connection_manager
+            .record_dialed("relay-p", 3);
+        let client_request_id = client.subscribe(&track_key);
+        settle().await.unwrap();
+        let [upstream_subscribe] = relay_publisher.pending_subscribes()[..] else {
+            panic!("expected one upstream SUBSCRIBE to the relay publisher");
+        };
+        let relay_request_id = relay_subscriber.subscribe(&track_key);
+        settle().await.unwrap();
+        client.unsubscribe(client_request_id);
+        settle().await.unwrap();
+
+        // Act: the relay publisher accepts the upstream SUBSCRIBE
+        relay_publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Accept);
+        settle().await.unwrap();
+
+        // Assert: the relay publisher is unsubscribed and the relay
+        // subscriber hears the track end with no track left
+        assert!(
+            relay_publisher.sent().contains(&Sent::Unsubscribe {
+                request_id: upstream_subscribe
+            }),
+            "{:?}",
+            relay_publisher.sent()
+        );
+        assert_eq!(
+            relay_subscriber.sent(),
+            vec![
+                Sent::SubscribeOk {
+                    request_id: relay_request_id,
+                },
+                Sent::PublishDone {
+                    request_id: relay_request_id,
+                },
+            ]
+        );
+        assert!(!relay.workers.local_pub_sub_directory.has_track(&track_key));
     });
 }
 

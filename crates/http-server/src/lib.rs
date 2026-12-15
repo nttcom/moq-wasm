@@ -44,7 +44,6 @@ pub struct HttpServer {
 }
 
 impl HttpServer {
-    /// Calls `handler` with each request and the address of the peer that sent it.
     pub fn run<H, F, B>(listener: TcpListener, handler: H) -> Self
     where
         H: Fn(Request<Incoming>, SocketAddr) -> F + Send + Sync + 'static,
@@ -115,12 +114,10 @@ pub fn raw_json_response(status: StatusCode, body: Bytes) -> JsonResponse {
     response
 }
 
-/// `200 {"status":"ok"}` as JSON.
 pub fn healthz_response() -> JsonResponse {
     json_response(StatusCode::OK, &json!({ "status": "ok" }))
 }
 
-/// `{"error": error}` as JSON.
 pub fn error_response(status: StatusCode, error: &str) -> JsonResponse {
     json_response(status, &json!({ "error": error }))
 }

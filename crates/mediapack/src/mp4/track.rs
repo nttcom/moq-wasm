@@ -18,7 +18,7 @@ const HEVC_SAMPLE_ENTRIES: [&[u8]; 2] = [b"hvc1", b"hev1"];
 const VP8_SAMPLE_ENTRY: &[u8] = b"vp08";
 const VP9_SAMPLE_ENTRY: &[u8] = b"vp09";
 const AV1_SAMPLE_ENTRY: &[u8] = b"av01";
-// VP codec ISOBMFF binding §2.2 chromaSubsampling values.
+// VP codec ISOBMFF binding chromaSubsampling values.
 const VP_SUBSAMPLING_422: u8 = 2;
 const VP_SUBSAMPLING_444: u8 = 3;
 /// AV1-ISOBMFF binding §2.3: the marker/version byte and the three bytes of
@@ -89,8 +89,6 @@ pub(super) fn read_track(trak: &Atom) -> Result<Option<(u32, Track)>> {
     )))
 }
 
-/// Keyframes carry the parameter sets of `config` in-band, as the LOC payload
-/// format and the other demuxers of this crate deliver them.
 pub(super) fn annexb_access_unit(
     config: &impl NalDecoderConfig,
     sample: &[u8],
@@ -159,7 +157,7 @@ fn read_video_entry(kind: &[u8], payload: &[u8]) -> Result<Option<VideoConfig>> 
     }))
 }
 
-/// VPCodecConfigurationBox (VP codec ISOBMFF binding §2.2).
+/// VPCodecConfigurationBox (VP codec ISOBMFF binding).
 fn read_vp9(children: &[u8], width: u32, height: u32) -> Result<Vp9Config> {
     let vpcc = find(children, b"vpcC").context("VP9 sample entry has no vpcC")?;
     let body = full_atom(vpcc.payload, "vpcC")?.body;

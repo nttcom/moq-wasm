@@ -39,9 +39,6 @@ pub(crate) fn temporary_store() -> BotStore {
     BotStore::open(&Url::from_directory_path(dir).unwrap()).unwrap()
 }
 
-/// `Bots` with two types launched as `/usr/bin/true`, `recorder`, at most two
-/// at once, running 60 s at most, with the recorder's options table, and
-/// `agent`, without one, for the app `app` of the registry.
 pub(crate) struct TestBots {
     pub(crate) bots: Bots,
     pub(crate) store: BotStore,
@@ -75,8 +72,6 @@ pub(crate) fn test_bots_with_id_tokens(id_tokens: Option<IdTokenVerifier>) -> Te
     }
 }
 
-/// A Google ID token verifier over an in-memory JWKS that accepts `verifier`'s
-/// service account, and tokens it accepts.
 pub(crate) struct TestIdTokens {
     key: RsaKeyPair,
     server: StubServer,
@@ -112,7 +107,6 @@ impl TestIdTokens {
     }
 }
 
-/// A verifier for `server`'s JWKS, since `IdTokenVerifier` is not cloneable.
 fn verifier(server: &StubServer) -> IdTokenVerifier {
     IdTokenVerifier::new(
         Url::parse(&format!("{}/keys", server.url())).unwrap(),
@@ -148,8 +142,6 @@ fn sign_rsa(key: &RsaKeyPair, kid: &str, payload: &Value) -> String {
     format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
 }
 
-/// The VTS `/verify` answer for the app `app`'s launch token for its whole
-/// root, signed now and living a minute.
 pub(crate) fn launch_token_answer() -> String {
     let now = auth_token::unix_now();
     json!({ "appId": "app", "isRelay": false,

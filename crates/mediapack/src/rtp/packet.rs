@@ -81,10 +81,6 @@ impl Header {
     }
 }
 
-/// Extends a `bits`-wide sequence number or timestamp past its wrap to the
-/// value nearest `highest`, the largest extended value seen so far, and
-/// updates `highest`. The first value starts one cycle in so a value from
-/// before it still extends to a positive number.
 pub(crate) fn extend_wrapping(highest: &mut Option<u64>, value: u64, bits: u32) -> u64 {
     let cycle = 1_u64 << bits;
     let extended = match *highest {

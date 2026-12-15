@@ -2,12 +2,9 @@ use std::collections::HashMap;
 
 use crate::record::{Action, Control, ControlReason};
 
-/// The policy bot's namespace relative to the room.
 const POLICY: &str = "bots/policy";
 const OPERATORS: &str = "operators/";
 
-/// The durations of `docs/architecture/robotics/architecture.md`, Driving
-/// and holding still.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArbiterConfig {
     /// The oldest `now − basis` an applied action may have.
@@ -29,7 +26,6 @@ impl Default for ArbiterConfig {
 /// What the robot does after an event, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Output {
-    /// Execute one action entry.
     Apply(Applied),
     /// Publish this `control` record.
     Control(Control),
@@ -38,7 +34,6 @@ pub enum Output {
     Hold(HoldReason),
 }
 
-/// One entry of an applied action chunk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Applied {
     pub driver: String,
@@ -59,7 +54,6 @@ pub enum HoldReason {
 }
 
 impl HoldReason {
-    /// The `hold_reason` log field's value.
     pub fn name(self) -> &'static str {
         match self {
             Self::Stale => "stale",
@@ -69,32 +63,23 @@ impl HoldReason {
 }
 
 /// Arbitration and the dead-man rule on the robot
-/// (`docs/architecture/robotics/architecture.md`, Driving and holding
-/// still). It has no clock: every call takes `now_ms`, the robot's wall
-/// clock in milliseconds, and returns what to do. A `sender` is a namespace
-/// relative to the room; only `operators/<id>` and `bots/policy` are
-/// candidates, and the calls ignore any other.
+/// (`docs/architecture/robotics/architecture.md`). It has no clock: every
+/// call takes `now_ms`, the robot's wall clock in milliseconds, and returns
+/// what to do. A `sender` is a namespace relative to the room; only
+/// `operators/<id>` and `bots/policy` are candidates, and the calls ignore
+/// any other.
 #[derive(Debug, Clone)]
 pub struct Arbiter {
     config: ArbiterConfig,
-    /// The operator driving: the one whose fresh action applied while nobody
-    /// or the policy drove, until its actions go stale or it leaves.
     operator: Option<String>,
-    /// An episode with the policy enabled is open and the policy has not
-    /// left during it.
     policy_may_drive: bool,
-    /// Per sender, the `seq` of its last applied action.
     last_seqs: HashMap<String, u64>,
-    /// The hold in force: one was emitted and no action applied since.
     hold: Option<HoldReason>,
-    /// When the driver last applied an action or became driver.
     armed_ms: u64,
-    /// The dead man fired for the current driver since `armed_ms`.
     stale: bool,
 }
 
 impl Arbiter {
-    /// An arbiter with nobody driving and no episode open.
     pub fn new(config: ArbiterConfig) -> Self {
         Self {
             config,
@@ -258,8 +243,6 @@ impl Arbiter {
         self.driver().map(str::to_string)
     }
 
-    /// The outputs of a driver change from `before`: a hold when nobody
-    /// drives any more, then the `control` record.
     fn settle(
         &mut self,
         now_ms: u64,
@@ -293,12 +276,10 @@ impl Arbiter {
     }
 }
 
-/// Whether `sender` may drive: `operators/<id>` or `bots/policy`.
 pub(crate) fn is_candidate(sender: &str) -> bool {
     is_operator(sender) || sender == POLICY
 }
 
-/// `operators/<id>`: one non-empty element after `operators`.
 fn is_operator(sender: &str) -> bool {
     sender
         .strip_prefix(OPERATORS)
@@ -341,8 +322,6 @@ mod tests {
         })
     }
 
-    /// An arbiter `driver` drives since time 1000: the policy from the start
-    /// of an episode enabling it, an operator from its action of `seq` 0.
     fn driven_by(driver: &str) -> Arbiter {
         let mut arbiter = arbiter();
         if driver == POLICY {
@@ -844,16 +823,11 @@ mod tests {
             At(u64),
         }
 
-        /// The `Left` sender standing for whoever drives when it happens, so
-        /// that the driver leaves often; `run` traces the sender it resolves.
         const THE_DRIVER: &str = "the driver";
 
         #[derive(Debug, Clone)]
         enum Event {
             Left(&'static str),
-            /// `sender: None` is whoever drives when the action arrives, so
-            /// that the driver's actions, whose `seq` and freshness matter,
-            /// are frequent.
             Action {
                 sender: Option<&'static str>,
                 seq: u64,
@@ -867,8 +841,6 @@ mod tests {
             SessionLost,
         }
 
-        /// One call: the clock moves (`back` steps it back) by `delta_ms`,
-        /// then `event` happens.
         #[derive(Debug, Clone)]
         struct Step {
             back: bool,
@@ -876,12 +848,10 @@ mod tests {
             event: Event,
         }
 
-        /// A call and what it did.
         #[derive(Debug)]
         struct Traced {
             now_ms: u64,
             event: Event,
-            /// The sender and action of an `Event::Action`.
             action: Option<(String, Action)>,
             before: Option<String>,
             after: Option<String>,
@@ -1060,9 +1030,6 @@ mod tests {
                 .collect()
         }
 
-        /// Who should drive: the operator whose action applied while nobody
-        /// or the policy drove, until it goes stale or leaves, else the
-        /// policy while an episode enabling it is open and it has not left.
         #[derive(Default)]
         struct DriverModel {
             operator: Option<String>,

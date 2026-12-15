@@ -91,8 +91,6 @@ fn part_path(path: &Path, index: usize) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// One broadcast's session and namespace, with the catalog subscription its
-/// archive parts share.
 #[derive(Clone, Copy)]
 pub(crate) struct ArchiveSource<'a> {
     pub(crate) session: &'a Session,
@@ -100,15 +98,6 @@ pub(crate) struct ArchiveSource<'a> {
     pub(crate) catalog: &'a CatalogFeed,
 }
 
-/// Records the broadcast as one archive per stretch in which no recorded
-/// track was replaced, so each archive's replay lists one track per kind: a
-/// catalog that swaps a video or audio track the archive holds media of for
-/// another, or changes its video codec or audio configuration, ends the
-/// archive, and the next one starts from that catalog. Archive `index`
-/// after the first goes to `path` and `chunks` with `-<index>` added
-/// (`part_path`, `ChunkWriter::part`). With a `clock`, the archives store the
-/// media and the event timelines on it. Returns the uploaded keys in archive
-/// order.
 pub(crate) async fn record_broadcast(
     source: &ArchiveSource<'_>,
     path: Option<PathBuf>,
@@ -151,7 +140,6 @@ async fn record_part(
     let mut catalog = source.catalog.reader()?;
     let (mut video, mut audio): (Option<ArchiveTrack>, Option<ArchiveTrack>) = (None, None);
     let mut selected = Selection::default();
-    // The video and audio track the archive holds media of.
     let mut recorded = Selection::default();
     let mut event_timelines: Vec<ArchiveTrack> = Vec::new();
     let (mut video_clock, mut audio_clock) = (MediaOnClock::new(clock), MediaOnClock::new(clock));
@@ -243,11 +231,6 @@ async fn record_part(
     Ok((archive.finish().await?, end))
 }
 
-/// Stores a media track's objects on the recording's clock a group at a time:
-/// once an object of a group was captured before the recording started, the
-/// rest of that group is left out too, so no stored group misses the object it
-/// starts with, which for video is the keyframe. A publisher whose clock runs
-/// behind the recorder's loses its first group this way.
 struct MediaOnClock {
     clock: Option<RecordingClock>,
     dropped_group: Option<u64>,
@@ -296,8 +279,6 @@ fn replaces(recorded: &Selection, selection: &Selection) -> bool {
     swapped(&recorded.video, &selection.video) || swapped(&recorded.audio, &selection.audio)
 }
 
-/// A catalog of another version, or a delta update, is `None`: archived but
-/// not followed.
 fn catalog_document(namespace: &str, event: &Event) -> Result<Option<msf::Catalog>> {
     let Event::Object(object) = event else {
         return Ok(None);
@@ -356,9 +337,6 @@ async fn next(track: &mut Option<ArchiveTrack>) -> Result<Option<Event>> {
     }
 }
 
-/// Subscribes each of the event timeline tracks `names` that
-/// `timelines` lacks, from its current group. A track the relay does not
-/// know yet is tried again at the next catalog.
 async fn subscribe_event_timelines<'a>(
     session: &Session,
     namespace: &str,
@@ -395,8 +373,6 @@ async fn subscribe_event_timelines<'a>(
     Ok(())
 }
 
-/// The next event of any of `tracks`, with its track's index; pending while
-/// `tracks` is empty.
 async fn next_of(tracks: &mut [ArchiveTrack]) -> (usize, Result<Option<Event>>) {
     std::future::poll_fn(|cx| {
         tracks
@@ -411,7 +387,6 @@ async fn next_of(tracks: &mut [ArchiveTrack]) -> (usize, Result<Option<Event>>) 
     .await
 }
 
-/// Writes to the local JSON Lines file, the object store chunks, or both.
 struct Archive {
     file: Option<BufWriter<tokio::fs::File>>,
     chunks: Option<ChunkWriter>,
@@ -441,8 +416,6 @@ impl Archive {
         Ok(archive)
     }
 
-    /// Skips, with a WARN, an object whose extension headers the archive's
-    /// draft-14 encoding cannot carry (a draft-18 value of 2^62 or more).
     async fn write_event(&mut self, track: &str, event: Event) -> Result<()> {
         if let Event::Object(object) = &event
             && let Err(error) = object.extension_headers.encode()
@@ -973,8 +946,6 @@ mod tests {
         assert_eq!(part_path(Path::new("out/a"), 1), Path::new("out/a-1"));
     }
 
-    /// A recorder writing `archive.jsonl` from a publisher whose catalog
-    /// lists `video_480p`, which also serves `video_720p`.
     struct RenditionSwitch {
         dir: PathBuf,
         publisher: crate::test_support::FakePublisher,
@@ -1042,7 +1013,6 @@ mod tests {
             .unwrap()
         }
 
-        /// Writes a frame on `track` and waits until archive `file` stores it.
         async fn write_frame(&self, track: &str, file: &str) {
             let frame = crate::test_support::fixture().video.remove(0);
             self.publisher
@@ -1076,8 +1046,6 @@ mod tests {
             .unwrap()
         }
 
-        /// Stops the recording and returns the contents of `archive.jsonl` and
-        /// `archive-1.jsonl` that exist, in order.
         async fn stop(self) -> Vec<String> {
             let _ = self.stop_sender.send(());
             self.recording.await.unwrap().unwrap();

@@ -520,8 +520,7 @@ impl RelayHarness {
         tokio::time::timeout(RECV_TIMEOUT, ready_receiver)
             .await
             .expect("egress runner should signal readiness")
-            .expect("egress readiness should not be dropped")
-            .expect("egress runner should start");
+            .expect("egress readiness should not be dropped");
         let _ = subscribe_ok_sender.send(());
         EgressRunnerHandle {
             sent: observers.sent,

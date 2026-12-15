@@ -305,7 +305,6 @@ pub(crate) mod tests {
         assert!(result.is_err());
     }
 
-    /// A video-only file of the fixture's two frames, demuxed from LOC objects.
     fn mux_ivf(codec: loc::VideoCodec, fixture: &[u8]) -> Vec<u8> {
         let mut muxer = Fmp4Muxer::new();
         let mut file = Vec::new();
@@ -316,7 +315,6 @@ pub(crate) mod tests {
         file
     }
 
-    /// The payload of the first box of `kind` at any depth.
     fn nested_box<'a>(data: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
         let start = data
             .windows(4)

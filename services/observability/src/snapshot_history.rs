@@ -5,11 +5,8 @@ use telemetry::relay_stats::RelaySnapshot;
 
 use crate::{clickhouse::ClickHouse, schema::SNAPSHOTS};
 
-/// How long a relay may go without a snapshot before it leaves the view.
 pub const RELAY_SILENCE: Duration = Duration::from_secs(10);
 
-/// The snapshots the browser shows at a past time, and the earlier ones it
-/// derives rates from.
 pub struct PastSnapshots {
     pub snapshots: Vec<RelaySnapshot>,
     pub previous: Vec<RelaySnapshot>,
@@ -21,10 +18,6 @@ struct PayloadRow {
     previous_payload: Option<String>,
 }
 
-/// Each relay's last snapshot at or before `at_ms`, and its last at or before
-/// `previous_ms`, each only if published within `RELAY_SILENCE` before that time.
-/// The caller keeps `previous_ms` within `RELAY_SILENCE` of `at_ms`: one scan
-/// reads both, and this keeps it short.
 pub async fn snapshots_at(
     clickhouse: &ClickHouse,
     at_ms: u64,
@@ -72,9 +65,6 @@ pub async fn snapshots_at(
     })
 }
 
-/// Each relay's newest snapshot, if it published one within `RELAY_SILENCE`,
-/// so a stopped relay leaves the live view instead of freezing on its last
-/// state.
 pub async fn latest_snapshots(clickhouse: &ClickHouse) -> anyhow::Result<Vec<RelaySnapshot>> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)?

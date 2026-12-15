@@ -23,7 +23,6 @@ pub(crate) struct ArchiveTrack {
     _task: Option<AbortOnDrop>,
     subscription: Option<Subscription>,
     subscriber: Option<Subscriber>,
-    /// The track name `subscribe` was given.
     pub(crate) name: String,
     receiver: mpsc::Receiver<Result<Event>>,
 }
@@ -73,9 +72,6 @@ impl ArchiveTrack {
                         .await
                     {
                         Ok(handle) => handle,
-                        // A short-retention track may replace or expire the
-                        // object SUBSCRIBE_OK reported before the FETCH is
-                        // served; the live subscription still works.
                         Err(error) if nothing_cached(&error) => {
                             tracing::debug!(
                                 track_namespace = %task_subscription.track_namespace(),
@@ -143,7 +139,6 @@ impl ArchiveTrack {
                                             }
                                             break
                                         },
-                                        // As in moqt's TrackReader, a failed subgroup stream ends only that stream.
                                         Err(error) => { tracing::debug!(%error, "subgroup stream failed; the track goes on"); break; }
                                     }
                                 }
@@ -178,8 +173,6 @@ impl ArchiveTrack {
         self.receiver.poll_recv(cx).map(Option::transpose)
     }
 
-    /// Unsubscribes and waits for the UNSUBSCRIBE to be sent, so a later
-    /// SUBSCRIBE of the same track does not overlap it.
     pub(crate) async fn close(mut self) {
         drop(self._task.take());
         if let (Some(subscription), Some(subscriber)) =
@@ -210,15 +203,12 @@ impl Drop for ArchiveTrack {
     }
 }
 
-/// One `catalog` subscription shared by every recording of a namespace,
-/// including a member's MP4 camera and screen share and later archive parts.
 pub(crate) struct CatalogFeed {
     readers: mpsc::UnboundedSender<mpsc::UnboundedSender<Result<Event, String>>>,
     _task: AbortOnDrop,
 }
 
 impl CatalogFeed {
-    /// Subscribes `catalog`, starting as `current_group` says.
     pub(crate) async fn subscribe(
         session: &Session,
         namespace: &str,
@@ -285,9 +275,6 @@ impl CatalogFeed {
         })
     }
 
-    /// A reader that starts with the latest catalog object and then receives
-    /// every later event; once the track ended, the latest object is all it
-    /// receives.
     pub(crate) fn reader(&self) -> Result<CatalogStream> {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.readers
@@ -297,7 +284,6 @@ impl CatalogFeed {
     }
 }
 
-/// The events one archive part reads from a shared `CatalogFeed`.
 pub(crate) struct CatalogStream {
     receiver: mpsc::UnboundedReceiver<Result<Event, String>>,
 }
@@ -313,7 +299,7 @@ impl CatalogStream {
 }
 
 /// Whether a FETCH rejection means the range held no cached objects; draft-18
-/// carries it as `InvalidRange`, which folds together with `NoObjects`.
+/// carries it as `InvalidRange`.
 fn nothing_cached(error: &RequestFailure) -> bool {
     matches!(
         error,
@@ -372,8 +358,6 @@ mod tests {
             .await
             .unwrap();
         let mut first = feed.reader().unwrap();
-        // A track that ends without a stream keeps its subscription open for
-        // the PUBLISH_DONE grace period.
         let catalog = OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"catalog"));
         publisher
             .origin
@@ -435,7 +419,6 @@ mod tests {
     async fn receives_datagrams_and_empty_status_objects_without_losing_fields() {
         // Arrange
         let mut headers = ExtensionHeaders::default();
-        // Two well-formed Key-Value-Pairs: moqt refuses malformed Immutable Properties.
         headers.push_immutable_extension(Bytes::from_static(&[0x02, 0x05, 0x0D, 0x02, b'a', b'b']));
         let first = Object {
             location: Location {

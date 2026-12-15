@@ -2,8 +2,6 @@ use std::{net::IpAddr, str::FromStr};
 
 use anyhow::{Context, Result, bail};
 
-/// An IP address or a CIDR block (`192.0.2.0/24`, `2001:db8::/32`), as a
-/// trunk lists the addresses it signals from.
 pub(crate) struct AddressRange {
     network: IpAddr,
     prefix_length: u32,
@@ -29,7 +27,6 @@ impl AddressRange {
     }
 }
 
-/// Whether the first `prefix_length` of the `width` bits are equal.
 fn masked(network: u128, address: u128, width: u32, prefix_length: u32) -> bool {
     let ignored = width - prefix_length;
     network.checked_shr(ignored).unwrap_or(0) == address.checked_shr(ignored).unwrap_or(0)
@@ -65,7 +62,6 @@ impl FromStr for AddressRange {
     }
 }
 
-/// Parses a comma-separated list, ignoring empty entries.
 pub(crate) fn parse_ranges(text: &str) -> Result<Vec<AddressRange>> {
     text.split(',')
         .filter(|entry| !entry.trim().is_empty())
@@ -107,11 +103,9 @@ mod tests {
     }
 
     proptest! {
-        /// The model: compare the bits of the prefix one by one.
         #[test]
         fn containment_compares_the_prefix_bits(
             network in any::<u32>(),
-            // Mostly one flipped bit, so the prefix decides; else equal or unrelated.
             flipped in prop_oneof![
                 4 => (0u32..32).prop_map(|bit| 1u32 << bit),
                 1 => Just(0u32),

@@ -29,7 +29,6 @@
   --color-danger-50: #fcebea;
   --color-scrim: rgb(14 30 54 / 0.55);
 
-  /* Chart series, validated as a pair for colour-vision deficiency: uplink and downlink. */
   --color-series-up: #2a78d6;
   --color-series-down: #eb6834;
 

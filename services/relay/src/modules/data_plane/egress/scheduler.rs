@@ -104,10 +104,7 @@ impl EgressScheduler {
         }
     }
 
-    pub(crate) async fn run(
-        self,
-        ready_sender: oneshot::Sender<anyhow::Result<()>>,
-    ) -> SchedulerExit {
+    pub(crate) async fn run(self, ready_sender: oneshot::Sender<()>) -> SchedulerExit {
         let mut receiver = self.cache.subscribe_subgroup_opened();
         let mut delivery_control_receiver = self.delivery_control_receiver.clone();
         let mut scheduled = HashMap::<SubgroupKey, GroupSendTask>::new();
@@ -121,7 +118,7 @@ impl EgressScheduler {
         let mut progress = StartLocationProgress::new(start);
         let mut restarts = (control.restarts, control.resumes);
         let range_ended = self.range_ended(&progress, &control);
-        let _ = ready_sender.send(Ok(()));
+        let _ = ready_sender.send(());
         if range_ended {
             return SchedulerExit::EndGroupReached;
         }
@@ -373,8 +370,7 @@ mod tests {
         let handle = tokio::spawn(scheduler.run(ready_sender));
         ready_receiver
             .await
-            .expect("scheduler should signal readiness")
-            .expect("scheduler should start");
+            .expect("scheduler should signal readiness");
         RunningScheduler {
             task_receiver,
             delivery_control_sender,

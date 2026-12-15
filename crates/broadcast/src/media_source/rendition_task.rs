@@ -13,36 +13,20 @@ use tokio::sync::{
 
 use crate::{broadcast::Broadcast, publish_queue::PushOutcome, rendition_track::RenditionTrack};
 
-/// Ten seconds of 30 fps video: a relay stall shorter than this is absorbed,
-/// and a longer one drops frames rather than growing the queue without bound.
 const CAPACITY: usize = 300;
-/// Configurations are never dropped, since the frames after one cannot be
-/// decoded without it; frames leave this many slots free for them, and a
-/// configuration that finds none is held for the next keyframe that fits.
 const CONFIG_HEADROOM: usize = 4;
 
 pub(super) enum RenditionCommand {
     Event(MediaEvent),
-    /// `Broadcast::remove_track` for the rendition's track, taken after the
-    /// events sent before it.
     Remove(oneshot::Sender<anyhow::Result<()>>),
-    /// `Remove`, after which the task stops, so later events fail.
     End(oneshot::Sender<anyhow::Result<()>>),
 }
 
-/// Pushes a rendition's events into its track in the order they come, until
-/// the track refuses one or the task is dropped. While the track does not
-/// keep up and the queue is full, frames are dropped, and then every frame up
-/// to a keyframe that fits, so a subscriber gets no group it cannot decode.
 pub(super) struct RenditionTask {
-    /// First, so the task is aborted before `command_sender` closes its queue.
     _join_handle: AbortOnDrop,
     command_sender: mpsc::Sender<RenditionCommand>,
-    /// The source's: dropping frames asks the source for a keyframe.
     keyframe_requests: Arc<Notify>,
     awaiting_keyframe: bool,
-    /// The latest configuration the full queue did not take, sent before the
-    /// next keyframe that fits; the demuxer reports a configuration once.
     held_config: Option<RenditionCommand>,
     track_namespace: TrackNamespace,
     track_name: String,
@@ -73,7 +57,6 @@ impl RenditionTask {
                             let _ = done_sender.send(broadcast.remove_track(&track_name).await);
                         }
                         RenditionCommand::End(done_sender) => {
-                            // Closed before answering, so a push after the end fails at once.
                             command_receiver.close();
                             let _ = done_sender.send(broadcast.remove_track(&track_name).await);
                             return;
@@ -98,8 +81,6 @@ impl RenditionTask {
         self.command_sender.clone()
     }
 
-    /// A configuration held for the next keyframe that fits is `Queued` too.
-    /// Fails once the track refused an earlier event, which ended the task.
     pub(super) fn push(&mut self, event: MediaEvent) -> anyhow::Result<PushOutcome> {
         if self.command_sender.is_closed() {
             anyhow::bail!("rendition publishing stopped");
@@ -115,7 +96,6 @@ impl RenditionTask {
                     }
                     return Ok(PushOutcome::Dropped);
                 }
-                // `has_room` leaves a slot for the held configuration too.
                 if let Some(config) = self.held_config.take() {
                     self.send(config)?;
                 }
@@ -187,9 +167,6 @@ mod tests {
 
     const FRAME_SLOTS: usize = CAPACITY - CONFIG_HEADROOM;
 
-    /// A rendition task publishing `video_low` through a relay that holds its
-    /// PUBLISH_NAMESPACE_OK until the returned sender fires, with the task
-    /// already stalled on its first configuration and its queue empty.
     struct StalledRendition {
         relay: FakeRelay,
         task: RenditionTask,
@@ -247,8 +224,6 @@ mod tests {
                 .unwrap()
         }
 
-        /// Pushes a keyframe and then delta frames until the queue drops one,
-        /// returning how many it queued.
         fn fill(&mut self) -> usize {
             let mut queued = 0;
             let mut is_keyframe = true;
@@ -266,8 +241,6 @@ mod tests {
                 .is_ok()
         }
 
-        /// Lets the relay answer, then waits for the task to take every
-        /// queued event.
         async fn resume_and_drain(&mut self) {
             if let Some(accept_namespace) = self.accept_namespace.take() {
                 let _ = accept_namespace.send(());

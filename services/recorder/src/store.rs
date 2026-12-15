@@ -15,30 +15,15 @@ use crate::{
     room_state::{CompositeState, RoomRecord},
 };
 
-/// The store a recording service keeps its recordings in, and the objects
-/// through which the API and the jobs share their state. Every object is
-/// written by one side at a time, so a plain overwrite never races:
-///
-/// - `state/<id>.json`: the `RoomRecord`, written by the recording job.
-/// - `state/<id>.composite.json`: the `CompositeState`, written by the
-///   composite job, or by the recording job when it cannot start one.
-/// - `rooms/<namespace prefix>/<id>`: every recording of a room, so that a
-///   room's recordings are listed without reading the others.
-/// - `<app>/<id>/...`: the recording's files and its manifest, under the app
-///   that owns the room, the first element of its namespace prefix, so that
-///   an app's recordings are listed without reading the others.
-///
 /// A namespace prefix is one path element (its `/` percent-encoded), so the
 /// room `anon/a` and the room `anon/a/b` never nest in a directory store.
 #[derive(Clone)]
 pub(crate) struct RecordingStore {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
-    /// Signs the URLs a browser reads a file with; only a `gs://` store has one.
     signer: Option<Arc<dyn Signer>>,
 }
 
-/// `name` is the file's key below the recording's prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredFile {
     pub(crate) name: String,
@@ -46,8 +31,6 @@ pub(crate) struct StoredFile {
 }
 
 impl RecordingStore {
-    /// `gs://<bucket>/<prefix>` or `file:///<directory>`; credentials come
-    /// from the environment.
     pub(crate) fn open(url: &Url) -> Result<Self> {
         let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
             .with_context(|| format!("cannot use {url} as the recording store"))?;
@@ -70,7 +53,6 @@ impl RecordingStore {
         Arc::clone(&self.store)
     }
 
-    /// Where the files of recording `id` of the room `namespace_prefix` go.
     pub(crate) fn recording_prefix(&self, namespace_prefix: &str, id: &str) -> Path {
         let app = namespace_prefix.split('/').next().unwrap_or_default();
         self.prefix.clone().join(app).join(id)
@@ -128,8 +110,6 @@ impl RecordingStore {
             .collect())
     }
 
-    /// The ids of the recordings of `app` that have a file in the store,
-    /// newest first.
     pub(crate) async fn app_recording_ids(&self, app: &str) -> Result<Vec<String>> {
         let listed = self
             .store
@@ -144,7 +124,6 @@ impl RecordingStore {
         Ok(ids)
     }
 
-    /// The MP4 files of a recording, sorted by name.
     pub(crate) async fn recording_files(
         &self,
         namespace_prefix: &str,
@@ -173,9 +152,6 @@ impl RecordingStore {
         Ok(files)
     }
 
-    /// A URL that reads the MP4 file `name` of a recording for `expires_in`;
-    /// `None` when the recording has no such file. Fails on a store that
-    /// cannot sign (any but `gs://`).
     pub(crate) async fn file_url(
         &self,
         namespace_prefix: &str,
@@ -212,8 +188,6 @@ impl RecordingStore {
         Ok(objects)
     }
 
-    /// Goes through a `Value` so that objects are written with their keys
-    /// sorted, whatever the order of the struct fields.
     async fn put_json(&self, key: &Path, value: &impl Serialize) -> Result<()> {
         let json = serde_json::to_value(value)?.to_string();
         self.store

@@ -248,7 +248,6 @@ pub(crate) struct CompositeArgs {
     pub(crate) work_dir: PathBuf,
 }
 
-/// How a room is recorded: the settings of a `recorder bot` job.
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct RoomArgs {
     /// MoQT relay URL the recording connects to

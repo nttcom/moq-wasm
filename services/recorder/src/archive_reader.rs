@@ -28,9 +28,6 @@ pub(crate) struct StoredTrack {
 }
 
 impl StoredTrack {
-    /// The first object with media of each group the track holds media of, as
-    /// the archive manifest lists them; a group that spans chunks keeps its
-    /// first object.
     pub(crate) fn group_starts(&self) -> Result<BTreeMap<u64, GroupStart>> {
         let mut starts: BTreeMap<u64, GroupStart> = BTreeMap::new();
         for chunk in &self.chunks {
@@ -58,8 +55,6 @@ impl StoredTrack {
         Ok(starts)
     }
 
-    /// The earliest and the latest LOC Timestamp of the track's objects;
-    /// `None` for a track whose objects carry none.
     pub(crate) fn timestamp_range_us(&self) -> Option<(u64, u64)> {
         let bounds = |field: &'static str| {
             self.chunks
@@ -82,14 +77,9 @@ pub(crate) struct GroupStart {
 pub(crate) struct StoredRecording {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
-    /// The recorded namespace prefix, which every member's namespace is under.
     pub(crate) room: String,
-    /// When the room recording started: the origin of the media time its
-    /// archives store (`RecordingClock`).
     pub(crate) started_at_ms: u64,
     pub(crate) tracks: Vec<Arc<StoredTrack>>,
-    /// The transcriber's tracks, which the replay reads only to build each
-    /// participant's transcript.
     pub(crate) transcriber: Vec<StoredTrack>,
 }
 
@@ -208,7 +198,6 @@ impl StoredRecording {
         Ok(recording)
     }
 
-    /// The replay namespaces, in the order the tracks list them.
     pub(crate) fn namespaces(&self) -> Vec<&str> {
         let mut namespaces: Vec<&str> = Vec::new();
         for track in &self.tracks {
@@ -235,7 +224,6 @@ impl StoredRecording {
             .collect()
     }
 
-    /// The payloads of the track's Normal objects, in location order.
     pub(crate) async fn payloads(&self, track: &StoredTrack) -> Result<Vec<Bytes>> {
         let mut payloads = Vec::new();
         let mut cached_chunk = None;
@@ -339,10 +327,6 @@ impl StoredRecording {
     }
 }
 
-/// `<room>/recordings/<id>/<member>`, the prefix of the room member
-/// `namespace`'s replay namespaces, where `<member>` is every element after
-/// `room` (`alice`, `bots/transcriber`), so two members never get the same
-/// one. Fails when `namespace` is not below `room`.
 fn member_replay_prefix(room: &str, id: &str, namespace: &str) -> Result<String> {
     let member = namespace
         .strip_prefix(room)
@@ -599,7 +583,6 @@ mod tests {
             at >= start && up_to_last
         }
 
-        /// The locations next to `start` and `end`, where `named` can change.
         fn grid(start: Location, end: Location) -> Vec<Location> {
             let near = |value: u64| {
                 [

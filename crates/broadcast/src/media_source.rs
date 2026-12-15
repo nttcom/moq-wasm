@@ -24,7 +24,6 @@ use crate::{
 pub use demand_changes::DemandChanges;
 use rendition_task::{RenditionCommand, RenditionTask};
 
-/// What a media source publishes its video and audio as.
 pub struct MediaSourceConfig {
     pub video: String,
     /// `None` for a video-only source, which refuses audio and whose `video`
@@ -85,26 +84,19 @@ impl std::error::Error for MediaSourceError {}
 /// whose `close` ends them. `new` spawns a publish task; call inside `moqt::executor`'s runtime (Tokio on native).
 pub struct MediaSource {
     writer: BroadcastWriter,
-    /// Reads a frame as it reads a received LOC object: into the track's
-    /// configuration changes and a sample.
     video: Option<LocDemuxer>,
     keyframe_requests: Arc<Notify>,
     demand_changes: Option<DemandChanges>,
     ending: Arc<SourceEnding>,
 }
 
-/// What ends a `MediaSource`'s tracks; its `Broadcast` keeps it while the
-/// source lives, for `Broadcast::close`.
 pub(crate) struct SourceEnding {
     pub(crate) video: String,
     audio: Option<String>,
-    /// Weak, so the publish task of a dropped source still stops.
     removals: mpsc::WeakSender<Queued>,
     renditions: Mutex<Vec<RenditionCommands>>,
 }
 
-/// `track_name` lets the ending remove the track itself once the task has
-/// stopped.
 struct RenditionCommands {
     track_name: String,
     command_sender: mpsc::Sender<RenditionCommand>,
@@ -345,14 +337,6 @@ impl MediaSource {
 }
 
 impl SourceEnding {
-    /// Ends the video, its renditions and the audio with PUBLISH_DONE after
-    /// the media queued before, as `MediaSource::remove_track` does; later
-    /// pushes to its renditions fail with `MediaSourceError::Stopped`. A
-    /// PUBLISH of these tracks or the media timeline still waiting for the
-    /// relay's answer is withdrawn first, which stops the task waiting on it
-    /// and drops the media queued behind. A track whose publish task stopped
-    /// is removed from the broadcast directly. A step that fails does not
-    /// stop the others; the first failure is returned.
     pub(crate) fn end(
         &self,
         broadcast: &Broadcast,
@@ -388,8 +372,6 @@ impl SourceEnding {
         }
     }
 
-    /// Removes the track after the media queued before, or at once when the
-    /// publish task has stopped, as after the relay refused a write.
     fn end_track(
         &self,
         broadcast: &Broadcast,
@@ -446,8 +428,6 @@ fn ensure_open(broadcast: &Broadcast) -> Result<(), MediaSourceError> {
     Ok(())
 }
 
-/// The outcome of the frame's video sample, or `NoPicture` when the demuxer
-/// read none; the configurations demuxed with it are not reported.
 fn push_frame(
     events: Vec<MediaEvent>,
     mut push: impl FnMut(MediaEvent) -> Result<PushOutcome, MediaSourceError>,
@@ -485,9 +465,6 @@ fn end_rendition(
     )
 }
 
-/// Waits for room in the rendition's queue rather than dropping the command,
-/// which is never repeated. `None` when the task has stopped and so never
-/// takes the command.
 fn send_rendition_command(
     command_sender: &mpsc::Sender<RenditionCommand>,
     command: fn(oneshot::Sender<anyhow::Result<()>>) -> RenditionCommand,
@@ -553,8 +530,6 @@ mod tests {
         MediaSource::new(broadcast, config(on_demand))
     }
 
-    /// A source on demand whose relay the test does not look at; `name`
-    /// keeps the relay's certificate apart from other tests'.
     async fn source(name: &str) -> MediaSource {
         source_on(unwatched_broadcast(name, &["live"]).await, true)
     }
@@ -866,7 +841,6 @@ mod tests {
                 "audio",
                 publish_gate,
             );
-            // Kept, so the session outlives the source and takes the late answer.
             let session = relay.connect().await;
             let mut source = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
             source.configure_audio("opus", 48_000, 1, None).unwrap();
@@ -938,7 +912,7 @@ mod tests {
         let requests = relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
         let audio = relay.track_objects("audio", 3).await;
 
-        // Assert: §11.4, every source's tracks end before the catalog, which ends before the namespace
+        // Assert: every source's tracks end before the catalog, which ends before the namespace
         assert!(closed.is_ok(), "{closed:?}");
         let position = |expected: &str| {
             requests
@@ -989,7 +963,7 @@ mod tests {
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         rendition.configure_video("vp8").unwrap();
 
-        // Act: the close is not awaited
+        // Act
         let _closing = broadcast.close();
         let configured = source.configure_video("vp8");
         let video = source.push_video(vp8_keyframe(), 0);

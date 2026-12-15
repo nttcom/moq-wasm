@@ -14,7 +14,6 @@ const RANGES = [
 const POINTS = 120
 const UP = 'var(--color-series-up)'
 const DOWN = 'var(--color-series-down)'
-/** Upper bounds of the session distribution's buckets, in bytes; the last bucket is open. */
 const SESSION_BUCKETS = [1e6, 1e7, 1e8, 1e9]
 
 function formatTime(ms: number, spanMs: number): string {
@@ -25,7 +24,6 @@ function formatTime(ms: number, spanMs: number): string {
   })
 }
 
-/** The app's traffic through the relays, read from the observability server for the chosen range. */
 export function UsagePage({ app }: { app: ConsoleApp }) {
   const [rangeMs, setRangeMs] = useState<number>(RANGES[0].ms)
   const [usage, setUsage] = useState<{ data: Usage; fromMs: number; toMs: number } | null>(null)
@@ -153,7 +151,6 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] 
   return [ref, width]
 }
 
-/** A clean step of 1, 2 or 5 times a power of ten at or above `max / 4`. */
 function niceStep(max: number): number {
   const rough = Math.max(max, 1e-9) / 4
   const power = 10 ** Math.floor(Math.log10(rough))
@@ -333,7 +330,6 @@ function bucketLabel(index: number): string {
   return `${formatBytes(SESSION_BUCKETS[index - 1])}〜${formatBytes(SESSION_BUCKETS[index])}`
 }
 
-/** How many sessions moved how much, up and down together, on a decade scale. */
 function SessionHistogram({ sessions }: { sessions: Usage['sessions'] }) {
   if (sessions.length === 0) {
     return <Empty text="この期間のセッションはありません。" />

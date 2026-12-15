@@ -14,9 +14,7 @@ const MEGA: f64 = 1_000_000.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeriesTarget {
-    /// The app's client sessions on every relay, summed.
     App,
-    /// The app's client sessions on the relay, summed.
     Relay,
     Session {
         session_id: u64,
@@ -34,9 +32,7 @@ pub enum SeriesTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesQuery {
-    /// Only this app's sessions and namespaces are read.
     pub app_id: String,
-    /// `None` only for `SeriesTarget::App`.
     pub relay_id: Option<String>,
     pub target: SeriesTarget,
     pub from_ms: u64,
@@ -52,14 +48,9 @@ pub struct Series {
 
 #[derive(Clone, Copy)]
 enum Metric {
-    /// Per-second rate of the summed counter columns, times the scale.
     Rate(&'static [&'static str], f64),
-    /// Rate of the numerator counter over the rate of the denominator counter,
-    /// times the scale.
     RateRatio(&'static str, &'static str, f64),
-    /// Mean of the gauge column, times the scale.
     Mean(&'static str, f64),
-    /// Maximum of the gauge column, times the scale.
     Max(&'static str, f64),
     Entities,
 }
@@ -162,12 +153,10 @@ struct Plan {
 }
 
 pub(crate) const RANGE: &str = "timestamp_ms >= {from:UInt64} AND timestamp_ms <= {to:UInt64}";
-/// Relay sessions are left out: they carry every app's traffic.
 pub(crate) const APP_CLIENT_SESSION: &str = "peer = 'client' AND app_id = {app:String}";
 pub(crate) const APP_NAMESPACE: &str =
     "(namespace = {app:String} OR startsWith(namespace, concat({app:String}, '/')))";
 
-/// Each `(relay_id, session_id)` of the app's client sessions in the range.
 pub(crate) fn app_client_sessions_sql(database: &str) -> String {
     format!(
         "SELECT relay_id, session_id FROM {database}.{SESSION_STATS} \
@@ -181,7 +170,6 @@ fn plan(target: &SeriesTarget) -> Plan {
             table: SESSION_STATS,
             filters: vec![],
             condition: APP_CLIENT_SESSION,
-            // A session id is unique on its relay only.
             entity: Some("cityHash64(relay_id, session_id)"),
             metrics: RELAY_METRICS,
         },

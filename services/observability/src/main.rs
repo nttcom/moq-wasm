@@ -24,7 +24,7 @@ async fn main() -> anyhow::Result<()> {
     schema::apply(&clickhouse).await?;
 
     let verifier = config
-        .vts_url
+        .vts_verify_url
         .clone()
         .map(|url| Arc::new(AppVerifier::new(url)));
     let client_telemetry = ClientTelemetry::new(ClientTelemetryConfig {
@@ -47,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
         otlp_metrics = config.otlp_metrics_endpoint.is_some(),
         otlp_logs = config.otlp_logs_endpoint.is_some(),
         otlp_traces = config.otlp_traces_endpoint.is_some(),
-        token_verification = config.vts_url.is_some(),
+        token_verification = config.vts_verify_url.is_some(),
         "observability started"
     );
 

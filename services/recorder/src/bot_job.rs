@@ -37,8 +37,6 @@ pub(crate) enum LauncherKind {
     Kubernetes,
 }
 
-/// Records the room `bot-dispatcher` started the bot for, under a new recording that
-/// `recorder serve` lists like any other.
 pub(crate) async fn run(args: BotArgs) -> Result<()> {
     let dispatcher = Arc::new(BotDispatcherClient::from_env(
         args.bot_dispatcher_url.clone(),
@@ -61,19 +59,15 @@ pub(crate) async fn run(args: BotArgs) -> Result<()> {
     job.record().await
 }
 
-/// A room recording `bot-dispatcher` started.
 struct RecordingJob {
     store: RecordingStore,
     store_url: Url,
     launcher: JobLauncher,
-    /// Written to the store as `starting` before the job runs.
     record_state: RoomRecord,
     room: RoomArgs,
     limits: RecordingLimits,
     token: ServiceToken,
     output_dir: PathBuf,
-    /// Holds the room; the recording reports to it and publishes its
-    /// presence.
     dispatcher: Arc<BotDispatcherClient>,
 }
 
@@ -135,7 +129,6 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
     })
 }
 
-/// Starts `recorder composite` without waiting for it.
 fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
     Ok(match args.launcher {
         LauncherKind::Local => JobLauncher::Local {
@@ -164,8 +157,6 @@ fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
 }
 
 impl RecordingJob {
-    /// Records the room and keeps its state in the store while it runs, reports
-    /// the end to `bot-dispatcher`, then starts the composite if one was requested.
     async fn record(self) -> Result<()> {
         let id = self.record_state.id.clone();
         let prefix = self.record_state.namespace_prefix.clone();
@@ -251,7 +242,6 @@ impl RecordingJob {
     }
 }
 
-/// `None` once the composite job runs: it reports its own state.
 async fn launch_composite(
     launcher: &JobLauncher,
     id: &str,

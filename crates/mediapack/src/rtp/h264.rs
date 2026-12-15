@@ -16,8 +16,6 @@ const FU_B: u8 = 29;
 const FU_START: u8 = 0x80;
 const FU_END: u8 = 0x40;
 const FU_HEADER_LENGTH: usize = 2;
-/// Bound on a NAL unit reassembled from FU-A fragments, so a sender that
-/// never sets the end bit cannot grow the fragment without limit.
 const MAX_NAL_UNIT_LENGTH: usize = 8 * 1024 * 1024;
 
 /// Reassembles the NAL units of RTP payloads, holding an FU-A fragment across
@@ -82,8 +80,6 @@ impl Depacketizer {
             nal.put_slice(body);
             self.fragment = Some(nal);
         } else {
-            // A fragment without a start belongs to a NAL unit whose start
-            // was lost; it is skipped until a start fragment arrives.
             let Some(fragment) = &mut self.fragment else {
                 return Ok(None);
             };
@@ -224,7 +220,7 @@ mod tests {
         let payloads = packetize(&nal, 22);
         let mut depacketizer = Depacketizer::new();
 
-        // Act: the middle fragment is lost and the reorder layer reports it
+        // Act
         let first = depacketizer.push(&payloads[0]).unwrap();
         depacketizer.reset();
         let last = depacketizer.push(&payloads[2]).unwrap();
@@ -245,7 +241,7 @@ mod tests {
         let second = packetize(&second_nal, 22);
         let mut depacketizer = Depacketizer::new();
 
-        // Act: the end of the first unit never arrives
+        // Act
         depacketizer.push(&first[0]).unwrap();
         let mut nals = Vec::new();
         for payload in &second {

@@ -4,26 +4,20 @@ use anyhow::{Context, Result};
 use auth_token::{renew_temporary_app_token, temporary_app_id, unix_now};
 use moqt::{CertificateVerification, ClientConfig, RefreshToken, TokenKeeper, client::Session};
 
-/// The relay that streams and cameras publish to.
 #[derive(Clone, Debug)]
 pub(crate) struct RelayTarget {
     pub(crate) url: String,
     pub(crate) auth_token: Option<String>,
     pub(crate) verify_certificate: bool,
-    /// Renews temporary app tokens; other tokens are presented unchanged
-    /// until they expire.
     pub(crate) temporary_apps_url: Option<String>,
 }
 
-/// A relay session, with the keeper renewing its token while it lives.
 pub(crate) struct RelaySession {
     pub(crate) session: Arc<Session>,
     _token_keeper: Option<TokenKeeper>,
 }
 
 impl RelayTarget {
-    /// Connects presenting `token`, or `--auth-token` without one, and keeps
-    /// the token fresh when the temporary-apps service renews it.
     pub(crate) async fn connect(&self, token: Option<String>) -> Result<RelaySession> {
         let token = token.or_else(|| self.auth_token.clone());
         let config = ClientConfig {
@@ -47,8 +41,6 @@ impl RelayTarget {
         })
     }
 
-    /// Renews `token` and its successors at the temporary-apps service;
-    /// `None` when `token` is not renewable.
     fn refresh_for(&self, token: &str) -> Option<RefreshToken> {
         let url = self.renewal_url(token)?.to_string();
         Some(RefreshToken::new(move |current| {

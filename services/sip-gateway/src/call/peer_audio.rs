@@ -18,7 +18,6 @@ use crate::media::{
     transcoder::Transcoder,
 };
 
-/// Opus waiting for the call to be answered is dropped beyond this.
 const PEER_AUDIO_CAPACITY: usize = 64;
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const COMMAND_CAPACITY: usize = 8;
@@ -29,8 +28,6 @@ pub(crate) enum PeerAudio {
     Packet(Bytes),
 }
 
-/// Waits for the peer's broadcast and reads its audio and its commands; the
-/// peer ending its broadcast (PUBLISH_NAMESPACE_DONE) is a `Command::Hangup`.
 pub(crate) struct PeerWatchTask {
     join_handle: JoinHandle<()>,
 }
@@ -106,9 +103,6 @@ async fn watch(
     }
 }
 
-/// Reads the peer's commands, subscribing again `RETRY_DELAY` after each
-/// failure or end of the `control` track, which the page may publish after
-/// its namespace. Never returns; `watch` drops it once the peer leaves.
 async fn read_commands_until_left(
     session: &client::Session,
     peer: &[String],
@@ -127,8 +121,6 @@ async fn forward(
     namespace: &str,
     audio_sender: &mpsc::Sender<PeerAudio>,
 ) -> Result<()> {
-    // A meeting participant encodes a video rendition only while it has a
-    // subscriber, so the phone's call does not subscribe to one.
     let choice = TrackChoice {
         video: VideoChoice::Off,
         ..TrackChoice::default()
@@ -147,15 +139,11 @@ async fn forward(
             MediaEvent::Audio(sample) => PeerAudio::Packet(sample.data),
             _ => continue,
         };
-        // Full only before the answer: that audio would be stale anyway.
         let _ = audio_sender.try_send(audio);
     }
     Ok(())
 }
 
-/// Sends the peer's audio to the phone as one G.711 packet every 20 ms,
-/// silence while there is none, and the peer's DTMF digits as RFC 4733
-/// events in the place of the audio while each lasts.
 pub(crate) struct PlayoutTask {
     join_handle: JoinHandle<()>,
 }
@@ -181,7 +169,6 @@ impl PlayoutTask {
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        // The audio of the tick an event takes is dropped.
                         let audio = playout.next_packet();
                         if tone.is_none()
                             && let Ok(digit) = digit_receiver.try_recv()
@@ -224,7 +211,6 @@ impl PlayoutTask {
     }
 }
 
-/// The tone of `digit`, unless the trunk accepts no RFC 4733 events.
 fn start_tone(call_id: &str, telephone_event: Option<u8>, digit: char) -> Option<DtmfTone> {
     if telephone_event.is_none() {
         tracing::warn!(

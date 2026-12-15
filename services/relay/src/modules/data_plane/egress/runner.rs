@@ -47,7 +47,7 @@ struct Delivery {
     track_key: TrackKey,
     cache: Arc<TrackCache>,
     downstream: Downstream,
-    ready_sender: oneshot::Sender<anyhow::Result<()>>,
+    ready_sender: oneshot::Sender<()>,
     largest_location: Option<moqt::object::Location>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     delivery_stats: Arc<DeliveryStats>,
@@ -58,7 +58,7 @@ impl EgressRunner {
         track_key: TrackKey,
         cache: Arc<TrackCache>,
         downstream: Downstream,
-        ready_sender: oneshot::Sender<anyhow::Result<()>>,
+        ready_sender: oneshot::Sender<()>,
         largest_location: Option<moqt::object::Location>,
         signals: DownstreamRunnerSignals,
     ) -> Self {
@@ -209,7 +209,7 @@ impl Delivery {
         } = self;
 
         if cache.is_malformed() {
-            let _ = ready_sender.send(Ok(()));
+            let _ = ready_sender.send(());
             return Some(EgressRunner::malformed(&track_key));
         }
 

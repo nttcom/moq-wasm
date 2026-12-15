@@ -104,8 +104,6 @@ async fn commands_finished(commands: &mut Option<onvif::CommandSubscriber>) -> R
     }
 }
 
-/// Starts every profile on the first SUBSCRIBE to the catalog or a profile
-/// track; fails once the relay has ended every profile.
 async fn publish_profiles(
     broadcast: Broadcast,
     sources: Vec<ProfileSource>,
@@ -140,8 +138,6 @@ async fn publish_profiles(
     bail!("every profile has ended")
 }
 
-/// Publishes one profile for as long as the relay accepts it, reconnecting to
-/// the camera whenever its RTSP stream ends.
 async fn publish_profile(
     broadcast: Broadcast,
     source: ProfileSource,
@@ -176,10 +172,6 @@ async fn publish_profile(
     }
 }
 
-/// Plays one RTSP session into a fresh writer, so a reconnected stream gets a
-/// new capture origin for its restarted timestamps. The outer error is the
-/// relay's and ends the profile; the inner one is the camera's and triggers a
-/// reconnect.
 async fn play_rtsp(
     broadcast: &Broadcast,
     source: &ProfileSource,

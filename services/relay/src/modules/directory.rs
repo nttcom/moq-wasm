@@ -72,6 +72,11 @@ impl Drop for ForwardedPublish {
     }
 }
 
+/// A subscriber that stops holding it calls `release`
+/// (`sequences::release_reservation`), which lets go of the producers the
+/// track no longer wants too. Dropping it is only the fallback for a
+/// reservation lost to a panic or an aborted task: it gives the reservation
+/// back without releasing those producers.
 pub(crate) struct TrackReservation {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     entry: TrackEntry,
