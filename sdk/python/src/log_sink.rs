@@ -1,5 +1,5 @@
 use std::sync::{
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -33,13 +33,94 @@ enum LogSinkMessage {
     Stop,
 }
 
-static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkMessage>>> = OnceLock::new();
-static RECORD_SENDER: OnceLock<Mutex<mpsc::SyncSender<LogSinkMessage>>> = OnceLock::new();
-static STOPPED: AtomicBool = AtomicBool::new(false);
-/// Set by `stop_log_sink`: the drain reads without waiting until the queue is
-/// empty. The `Stop` message wakes a drain that is already waiting.
-static STOP_PENDING: AtomicBool = AtomicBool::new(false);
-static DROPPED: AtomicU64 = AtomicU64::new(0);
+static QUEUE: OnceLock<Arc<LogQueue>> = OnceLock::new();
+
+/// The bounded queue from the `tracing` layers to the thread that drains it.
+struct LogQueue {
+    sender: mpsc::SyncSender<LogSinkMessage>,
+    receiver: Mutex<mpsc::Receiver<LogSinkMessage>>,
+    /// Set by `stop`: the drain reads without waiting until the queue is
+    /// empty. The `Stop` message wakes a drain that is already waiting.
+    stopping: AtomicBool,
+    stopped: AtomicBool,
+    dropped: AtomicU64,
+}
+
+impl LogQueue {
+    fn new() -> Self {
+        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
+        Self {
+            sender,
+            receiver: Mutex::new(receiver),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    fn push(&self, kind: &'static str, json: String, token: Option<String>) {
+        if self
+            .sender
+            .try_send(LogSinkMessage::Record(LogSinkRecord { kind, json, token }))
+            .is_err()
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Never blocks, also with the queue full and nothing draining it.
+    fn stop(&self) {
+        // Set before the send: a full queue refuses the Stop, and a drain that
+        // empties it must then find the flag instead of waiting for a record.
+        self.stopping.store(true, Ordering::SeqCst);
+        let _ = self.sender.try_send(LogSinkMessage::Stop);
+    }
+
+    /// Blocks until a record or `stop` arrives; empty after the stop.
+    fn next_batch(&self) -> Vec<LogSinkRecord> {
+        if self.stopped.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let receiver = self.receiver.lock().unwrap();
+        let received = if self.stopping.load(Ordering::SeqCst) {
+            receiver.try_recv().ok()
+        } else {
+            receiver.recv().ok()
+        };
+        let first = match received {
+            Some(LogSinkMessage::Record(record)) => record,
+            Some(LogSinkMessage::Stop) | None => {
+                self.stopped.store(true, Ordering::Relaxed);
+                return Vec::new();
+            }
+        };
+        let dropped = self.dropped.swap(0, Ordering::Relaxed);
+        let dropped = (dropped > 0).then(|| LogSinkRecord {
+            kind: "log",
+            json: json!({
+                "timeMs": now_ms(),
+                "level": "warn",
+                "target": "moq_wasm::log_sink",
+                "message": "log records dropped",
+                "fields": { "count": dropped },
+            })
+            .to_string(),
+            token: None,
+        });
+        let mut batch: Vec<LogSinkRecord> =
+            dropped.into_iter().chain(std::iter::once(first)).collect();
+        for message in receiver.try_iter().take(MAX_BATCH - batch.len()) {
+            match message {
+                LogSinkMessage::Record(record) => batch.push(record),
+                LogSinkMessage::Stop => {
+                    self.stopped.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        batch
+    }
+}
 
 /// Installs the process-wide `tracing` subscriber that queues every event at
 /// `level` (`error`, `warn`, `info`, `debug` or `trace`) or above as a log
@@ -52,26 +133,24 @@ pub fn set_log_sink(level: &str, spans: bool) -> PyResult<()> {
     let level: LevelFilter = level
         .parse()
         .map_err(|_| PyValueError::new_err(format!("unknown log level: {level}")))?;
-    let (record_sender, record_receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
-    let stop_sender = record_sender.clone();
-    let span_sender = record_sender.clone();
+    let queue = Arc::new(LogQueue::new());
+    let span_queue = queue.clone();
     let span_layer = spans.then(|| {
         SpanRecordLayer {
             now_ms,
             random_byte: || random_u64() as u8,
             emit: move |record: ClientSpan, scope: Option<u64>| {
-                queue(&span_sender, "span", record.to_json(), token_of(scope));
+                span_queue.push("span", record.to_json(), token_of(scope));
             },
         }
         .with_filter(LevelFilter::INFO)
     });
     let subscriber = tracing_subscriber::registry()
-        .with(LogLayer(record_sender).with_filter(level))
+        .with(LogLayer(queue.clone()).with_filter(level))
         .with(span_layer);
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|_| PyRuntimeError::new_err("the log sink is already set"))?;
-    let _ = RECORDS.set(Mutex::new(record_receiver));
-    let _ = RECORD_SENDER.set(Mutex::new(stop_sender));
+    let _ = QUEUE.set(queue);
     moqt::executor::set_spawn_wrapper(carry_scope);
     if spans {
         moqt::set_trace_context_provider(current_traceparent);
@@ -88,51 +167,10 @@ pub fn set_log_sink(level: &str, spans: bool) -> PyResult<()> {
 /// before `set_log_sink`.
 #[pyfunction]
 pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, Option<String>)>> {
-    let records = RECORDS
-        .get()
-        .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))?;
+    let queue = installed_queue()?;
     Ok(py.detach(|| {
-        if STOPPED.load(Ordering::Relaxed) {
-            return Vec::new();
-        }
-        let records = records.lock().unwrap();
-        let received = if STOP_PENDING.load(Ordering::SeqCst) {
-            records.try_recv().ok()
-        } else {
-            records.recv().ok()
-        };
-        let first = match received {
-            Some(LogSinkMessage::Record(record)) => record,
-            Some(LogSinkMessage::Stop) | None => {
-                STOPPED.store(true, Ordering::Relaxed);
-                return Vec::new();
-            }
-        };
-        let dropped = DROPPED.swap(0, Ordering::Relaxed);
-        let dropped = (dropped > 0).then(|| LogSinkRecord {
-            kind: "log",
-            json: json!({
-                "timeMs": now_ms(),
-                "level": "warn",
-                "target": "moq_wasm::log_sink",
-                "message": "log records dropped",
-                "fields": { "count": dropped },
-            })
-            .to_string(),
-            token: None,
-        });
-        let mut batch: Vec<LogSinkRecord> =
-            dropped.into_iter().chain(std::iter::once(first)).collect();
-        for message in records.try_iter().take(MAX_BATCH - batch.len()) {
-            match message {
-                LogSinkMessage::Record(record) => batch.push(record),
-                LogSinkMessage::Stop => {
-                    STOPPED.store(true, Ordering::Relaxed);
-                    break;
-                }
-            }
-        }
-        batch
+        queue
+            .next_batch()
             .into_iter()
             .map(|record| (record.kind, record.json, record.token))
             .collect()
@@ -145,35 +183,50 @@ pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, O
 /// before `set_log_sink`.
 #[pyfunction]
 pub fn stop_log_sink() -> PyResult<()> {
-    let sender = RECORD_SENDER
-        .get()
-        .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))?;
-    // Set before the send: a full queue refuses the Stop, and a drain that
-    // empties it must then find the flag instead of waiting for a record.
-    STOP_PENDING.store(true, Ordering::SeqCst);
-    let _ = sender.lock().unwrap().try_send(LogSinkMessage::Stop);
+    installed_queue()?.stop();
     Ok(())
 }
 
-fn queue(
-    sender: &mpsc::SyncSender<LogSinkMessage>,
-    kind: &'static str,
-    json: String,
-    token: Option<String>,
-) {
-    if sender
-        .try_send(LogSinkMessage::Record(LogSinkRecord { kind, json, token }))
-        .is_err()
-    {
-        DROPPED.fetch_add(1, Ordering::Relaxed);
-    }
+fn installed_queue() -> PyResult<&'static Arc<LogQueue>> {
+    QUEUE
+        .get()
+        .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))
 }
 
-struct LogLayer(mpsc::SyncSender<LogSinkMessage>);
+struct LogLayer(Arc<LogQueue>);
 
 impl<S: Subscriber> Layer<S> for LogLayer {
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
         let token = token_of(current_scope());
-        queue(&self.0, "log", log_record(event, now_ms()).to_json(), token);
+        self.0
+            .push("log", log_record(event, now_ms()).to_json(), token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LogQueue, QUEUE_CAPACITY};
+
+    #[test]
+    fn stopping_a_full_queue_returns_at_once_and_ends_the_drain_after_its_records() {
+        // Arrange: one record more than the queue holds, with nothing draining it
+        let queue = LogQueue::new();
+        for _ in 0..=QUEUE_CAPACITY {
+            queue.push("log", "{}".to_string(), None);
+        }
+
+        // Act
+        queue.stop();
+        let batches: Vec<_> = std::iter::from_fn(|| {
+            let batch = queue.next_batch();
+            (!batch.is_empty()).then_some(batch)
+        })
+        .collect();
+
+        // Assert: every queued record is delivered, led by the warning for the dropped one
+        assert!(batches[0][0].json.contains("log records dropped"));
+        let delivered: usize = batches.iter().map(Vec::len).sum();
+        assert_eq!(delivered, QUEUE_CAPACITY + 1);
+        assert!(queue.next_batch().is_empty());
     }
 }
