@@ -1,7 +1,7 @@
-import type { MoqSession } from 'moq-wasm'
+import { type MoqSession, SessionClosedError } from 'moq-wasm'
 import { type MediaCatalogTrack, type MediaKind, extractCatalogTracks, parseCatalog } from 'moq-wasm/media'
 import { latestObjects } from '../../utils/latestObjects'
-import { element, parseTrackNamespace, setStatusText } from '../../utils/page'
+import { element, getErrorMessage, parseTrackNamespace, setStatusText } from '../../utils/page'
 import { t } from '../../utils/i18n'
 
 type CatalogPick = Record<MediaKind, { tracks: MediaCatalogTrack[]; selected?: MediaCatalogTrack }>
@@ -116,16 +116,24 @@ export function setUpCatalogPicker(
         setStatusText(STATUS_ID, t('Publisher が catalog トラックを終了しました', 'Publisher ended the catalog track'))
       }
     })
-    for await (const { objectPayload } of latestObjects(catalogs)) {
-      try {
-        const catalog = parseCatalog(new TextDecoder().decode(objectPayload))
-        pick.video.tracks = extractCatalogTracks(catalog, 'video')
-        pick.audio.tracks = extractCatalogTracks(catalog, 'audio')
-        render()
-      } catch (error) {
-        console.error('[CatalogPicker] failed to parse catalog', error)
-        setStatusText(STATUS_ID, t('catalog を解析できませんでした', 'Catalog parse failed'))
+    try {
+      for await (const { objectPayload } of latestObjects(catalogs)) {
+        try {
+          const catalog = parseCatalog(new TextDecoder().decode(objectPayload))
+          pick.video.tracks = extractCatalogTracks(catalog, 'video')
+          pick.audio.tracks = extractCatalogTracks(catalog, 'audio')
+          render()
+        } catch (error) {
+          console.error('[CatalogPicker] failed to parse catalog', error)
+          setStatusText(STATUS_ID, t('catalog を解析できませんでした', 'Catalog parse failed'))
+        }
       }
+    } catch (error) {
+      if (error instanceof SessionClosedError) {
+        setStatusText(STATUS_ID, getErrorMessage(error))
+        return
+      }
+      throw error
     }
   })
 

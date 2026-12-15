@@ -1,4 +1,11 @@
-import { MoqSession, type MoqSubscription, RequestError, RequestErrorCode, type TrackWriter } from 'moq-wasm'
+import {
+  MoqSession,
+  type MoqSubscription,
+  RequestError,
+  RequestErrorCode,
+  SessionClosedError,
+  type TrackWriter
+} from 'moq-wasm'
 import { createBroadcast } from 'moq-wasm/media'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
@@ -106,6 +113,10 @@ async function follow(
         onObject(object.objectPayload)
       }
     } catch (error) {
+      if (error instanceof SessionClosedError) {
+        setStatus(getErrorMessage(error))
+        return
+      }
       // The relay waited for the robot until the rendezvous timeout: ask again at once.
       if (!subscription && error instanceof RequestError && error.errorCode === RequestErrorCode.Timeout) {
         continue

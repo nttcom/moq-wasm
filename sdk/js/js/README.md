@@ -4,7 +4,7 @@ Browser SDK for publishing and playing live video, audio, and data over Media ov
 
 ## Core concepts
 
-- **Session (`MoqSession`)**: A connection to a MoQT relay. Reconnects and `GOAWAY` handoffs are handled automatically.
+- **Session (`MoqSession`)**: A connection to a MoQT relay. Reconnects and `GOAWAY` handoffs are handled automatically. Iterating a subscription (`for await`, `events()`, `groups()`) or a namespace watch ends normally on `PUBLISH_DONE` or when you close it or the session; if the session ends for any other reason (connection lost, relay closed it, token expired), iteration delivers what already arrived and then throws `SessionClosedError`, whose `closeInfo` is the `CloseInfo` that `session.closed` resolves to. A reconnect the session survives does not end iteration.
 - **Namespace & track**: Streams live at a `namespace` path (e.g. `['anon', 'room-1']`) and a track name (e.g. `'camera'`). Public demo namespaces start with `'anon'`; authenticated apps use a JWT whose `appId` is the first segment.
 - **Broadcast (MSF)**: A bundle of video, audio, and event tracks described by a `catalog` track, interoperable with the [Python](https://github.com/nttcom/moq-wasm/blob/master/sdk/python/README.md) and [Rust](https://github.com/nttcom/moq-wasm/blob/master/sdk/rust/README.md) SDKs.
 

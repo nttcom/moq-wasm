@@ -23,5 +23,6 @@ export {
   MoqNamespaceWatch,
   MoqSession,
   MoqSubscription,
+  SessionClosedError,
   StreamResetError
 } from './session'

@@ -1,4 +1,5 @@
 import {
+  isSessionClosedError,
   type MoqSession,
   type MoqSubscription,
   type ReceivedObject,
@@ -88,7 +89,9 @@ export async function readGroups(
       )
     }
   } catch (error) {
-    context.log('warn', `subscription read failed: ${error}`)
+    if (!isSessionClosedError(error)) {
+      context.log('warn', `subscription read failed: ${error}`)
+    }
   }
   await Promise.all(streams)
 }
@@ -116,6 +119,8 @@ export async function readJoinedObjects(
       handler(object.groupId, object, isAtOrBefore(object, subscription.largest))
     }
   } catch (error) {
-    context.log('warn', `subscription read failed: ${error}`)
+    if (!isSessionClosedError(error)) {
+      context.log('warn', `subscription read failed: ${error}`)
+    }
   }
 }

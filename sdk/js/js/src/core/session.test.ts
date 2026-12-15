@@ -1,7 +1,15 @@
 import { expect, test } from '@playwright/test'
 import { setSdkLogSink } from './log'
 import { RequestError } from './requestError'
-import { MoqFetch, MoqNamespaceWatch, MoqSession, MoqSubscription, StreamResetError } from './session'
+import {
+  MoqFetch,
+  MoqNamespaceWatch,
+  MoqSession,
+  MoqSubscription,
+  SessionClosedError,
+  StreamResetError
+} from './session'
+import { settle } from '../testing/settle'
 
 type Freed = { freed: number }
 
@@ -98,7 +106,11 @@ test("a subscription's logs go with its session's newest token", async () => {
   const session = new MoqSession({
     closed: new Promise(() => {}),
     token: 'jwt-a',
-    subscribe: async () => wasmSubscription({ nextGroup: sequence([group]) })
+    subscribe: async () =>
+      wasmSubscription({
+        nextGroup: sequence([group]),
+        done: Promise.resolve({ code: 'TRACK_ENDED', reason: '', free: () => {} })
+      })
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
   const subscription = await session.subscribe(['live'], 'video')
 
@@ -267,6 +279,240 @@ test('a namespace watch closed while a read is in flight is freed only once both
   // Assert
   expect(freedWhileReading).toBe(0)
   expect(freed).toBe(1)
+})
+
+type WasmClose = { code: number | undefined; reason: string; free: () => void }
+
+function controllableClose() {
+  const { promise, resolve } = Promise.withResolvers<WasmClose>()
+  return {
+    promise,
+    resolve: (code: number | undefined, reason: string) => resolve({ code, reason, free: () => {} })
+  }
+}
+
+function closingSession(closed: Promise<WasmClose>): MoqSession {
+  return new MoqSession({
+    closed,
+    token: undefined,
+    close: () => {}
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+}
+
+const SUBSCRIPTION_ITERATORS = ['objects', 'events', 'groups'] as const
+type SubscriptionIteratorKind = (typeof SUBSCRIPTION_ITERATORS)[number]
+
+function subscriptionIteratorSource(kind: SubscriptionIteratorKind, done: Promise<unknown>) {
+  const freed = { freed: 0 }
+  const second = Promise.withResolvers<undefined>()
+  let calls = 0
+  const next = async () => {
+    if (calls++ > 0) {
+      return second.promise
+    }
+    if (kind === 'groups') {
+      return { groupId: 4n, subgroupId: 0n, next: sequence([]), free: () => {} }
+    }
+    return wasmObject(0n, [1], freed)
+  }
+  const method = kind === 'objects' ? 'next' : kind === 'events' ? 'nextEvent' : 'nextGroup'
+  return { inner: wasmSubscription({ [method]: next, done }), second, freed }
+}
+
+async function readSubscriptionIterator(
+  kind: SubscriptionIteratorKind,
+  subscription: MoqSubscription,
+  items: unknown[]
+): Promise<void> {
+  if (kind === 'objects') {
+    for await (const item of subscription) {
+      items.push(item)
+    }
+  } else if (kind === 'events') {
+    for await (const item of subscription.events()) {
+      items.push(item)
+    }
+  } else {
+    for await (const item of subscription.groups()) {
+      items.push(item)
+    }
+  }
+}
+
+function watchSource() {
+  const second = Promise.withResolvers<undefined>()
+  let calls = 0
+  const inner = wasmNamespaceWatch({
+    next: async () => (calls++ > 0 ? second.promise : { namespace: ['room', 'alice'], active: true, free: () => {} })
+  })
+  return { inner, second }
+}
+
+async function readWatch(watch: MoqNamespaceWatch, events: unknown[]): Promise<void> {
+  for await (const event of watch) {
+    events.push(event)
+  }
+}
+
+for (const kind of SUBSCRIPTION_ITERATORS) {
+  test(`subscription ${kind} throws SessionClosedError with the CloseInfo after the objects when the session is lost`, async () => {
+    // Arrange: the session ends while the read waits, after one object arrived
+    const closed = controllableClose()
+    const session = closingSession(closed.promise)
+    const { inner, second } = subscriptionIteratorSource(kind, Promise.resolve(undefined))
+    const subscription = new MoqSubscription(inner, session)
+    const items: unknown[] = []
+    let settled = false
+    const reading = readSubscriptionIterator(kind, subscription, items)
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      )
+      .finally(() => {
+        settled = true
+      })
+    await settle()
+
+    // Act: the read returns undefined before `closed` settles
+    second.resolve(undefined)
+    await settle()
+    const waitedForClosed = !settled
+    closed.resolve(1, 'the relay connection was lost')
+    const error = await reading
+
+    // Assert: what arrived was delivered, and the error carries the close
+    expect(waitedForClosed).toBe(true)
+    expect(items).toHaveLength(1)
+    expect(error).toBeInstanceOf(SessionClosedError)
+    expect((error as SessionClosedError).closeInfo).toEqual({ code: 1, reason: 'the relay connection was lost' })
+    expect(await subscription.done).toBeUndefined()
+  })
+
+  test(`subscription ${kind} ends normally when the caller closes the subscription`, async () => {
+    // Arrange
+    const closed = controllableClose()
+    const session = closingSession(closed.promise)
+    const { inner, second } = subscriptionIteratorSource(kind, Promise.resolve(undefined))
+    const subscription = new MoqSubscription(inner, session)
+    const items: unknown[] = []
+    const reading = readSubscriptionIterator(kind, subscription, items)
+    await settle()
+
+    // Act
+    await subscription.close()
+    second.resolve(undefined)
+    await reading
+
+    // Assert
+    expect(items).toHaveLength(1)
+  })
+
+  test(`subscription ${kind} ends normally when the caller closes the session`, async () => {
+    // Arrange
+    const closed = controllableClose()
+    const session = closingSession(closed.promise)
+    const { inner, second } = subscriptionIteratorSource(kind, Promise.resolve(undefined))
+    const subscription = new MoqSubscription(inner, session)
+    const items: unknown[] = []
+    const reading = readSubscriptionIterator(kind, subscription, items)
+    await settle()
+
+    // Act
+    session.close()
+    second.resolve(undefined)
+    await reading
+
+    // Assert
+    expect(items).toHaveLength(1)
+  })
+
+  test(`subscription ${kind} ends normally on PUBLISH_DONE`, async () => {
+    // Arrange
+    const closed = controllableClose()
+    const session = closingSession(closed.promise)
+    const done = Promise.resolve({ code: 'TRACK_ENDED', reason: 'track ended', free: () => {} })
+    const { inner, second } = subscriptionIteratorSource(kind, done)
+    const subscription = new MoqSubscription(inner, session)
+    const items: unknown[] = []
+    const reading = readSubscriptionIterator(kind, subscription, items)
+    await settle()
+
+    // Act
+    second.resolve(undefined)
+    await reading
+
+    // Assert
+    expect(items).toHaveLength(1)
+    expect(await subscription.done).toEqual({ code: 'TRACK_ENDED', reason: 'track ended' })
+  })
+}
+
+test('a namespace watch throws SessionClosedError with the CloseInfo after the events when the session is lost', async () => {
+  // Arrange: the session ends while the read waits, after one event arrived
+  const closed = controllableClose()
+  const session = closingSession(closed.promise)
+  const { inner, second } = watchSource()
+  const watch = new MoqNamespaceWatch(inner, session)
+  const events: unknown[] = []
+  let settled = false
+  const reading = readWatch(watch, events)
+    .then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    .finally(() => {
+      settled = true
+    })
+  await settle()
+
+  // Act: the read returns undefined before `closed` settles
+  second.resolve(undefined)
+  await settle()
+  const waitedForClosed = !settled
+  closed.resolve(0x100, 'going away')
+  const error = await reading
+
+  // Assert
+  expect(waitedForClosed).toBe(true)
+  expect(events).toEqual([{ kind: 'announced', namespace: ['room', 'alice'] }])
+  expect(error).toBeInstanceOf(SessionClosedError)
+  expect((error as SessionClosedError).closeInfo).toEqual({ code: 0x100, reason: 'going away' })
+})
+
+test('a namespace watch ends normally when the caller closes the watch', async () => {
+  // Arrange
+  const { inner, second } = watchSource()
+  const localSession = closingSession(controllableClose().promise)
+  const watch = new MoqNamespaceWatch(inner, localSession)
+  const events: unknown[] = []
+  const reading = readWatch(watch, events)
+  await settle()
+
+  // Act
+  await watch.close()
+  second.resolve(undefined)
+  await reading
+
+  // Assert
+  expect(events).toHaveLength(1)
+})
+
+test('a namespace watch ends normally when the caller closes the session', async () => {
+  // Arrange
+  const { inner, second } = watchSource()
+  const localSession = closingSession(controllableClose().promise)
+  const watch = new MoqNamespaceWatch(inner, localSession)
+  const events: unknown[] = []
+  const reading = readWatch(watch, events)
+  await settle()
+
+  // Act
+  localSession.close()
+  second.resolve(undefined)
+  await reading
+
+  // Assert
+  expect(events).toHaveLength(1)
 })
 
 test('a subscribe passes its subscriber priority to the wasm session', async () => {

@@ -1,4 +1,4 @@
-import { MoqSession } from 'moq-wasm'
+import { MoqSession, SessionClosedError } from 'moq-wasm'
 import {
   type BroadcastWatch,
   type LocalBroadcast,
@@ -132,7 +132,13 @@ async function followTranscript(joined: MoqSession): Promise<void> {
       }
     }
   } catch (error) {
-    console.warn('[moq-ai-voice-agent] transcript read ended', error)
+    if (error instanceof SessionClosedError) {
+      if (session === joined) {
+        await leave(getErrorMessage(error), 'error')
+      }
+    } else {
+      console.warn('[moq-ai-voice-agent] transcript read ended', error)
+    }
   }
 }
 
