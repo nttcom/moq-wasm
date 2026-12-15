@@ -212,6 +212,44 @@ assert _native.wait_log_records() == []
     assert finished.returncode == 0, finished.stderr
 
 
+def test_stopping_a_full_log_sink_returns_at_once_and_ends_the_drain():
+    # Arrange: a fresh process whose native queue overflowed with nothing draining it
+    script = """
+import asyncio, threading, time
+from moq_wasm import _native
+
+_native.set_log_sink("trace", False)
+async def fail_to_connect():
+    try:
+        await asyncio.wait_for(_native.connect("https://127.0.0.1:9/", verify_certificate=False), 1)
+    except Exception:
+        pass
+async def overflow():
+    await asyncio.gather(*(fail_to_connect() for _ in range(200)))
+asyncio.run(overflow())
+stopped = threading.Event()
+def stop():
+    _native.stop_log_sink()
+    stopped.set()
+
+# Act
+threading.Thread(target=stop, daemon=True).start()
+
+# Assert: stop does not wait for room in the queue; the drain delivers the queue, then returns []
+assert stopped.wait(3), "stop_log_sink blocked on the full queue"
+batches = [_native.wait_log_records()]
+while batches[-1] and len(batches) < 1000:
+    batches.append(_native.wait_log_records())
+assert "log records dropped" in batches[0][0][1], batches[0][0]
+assert batches[-1] == [], "the drain never ended"
+"""
+    # Act
+    finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+
+    # Assert
+    assert finished.returncode == 0, finished.stderr
+
+
 def test_a_failing_logging_handler_does_not_stop_the_records_that_follow():
     # Arrange: a handler that raises for every native record
     collected = Collected()

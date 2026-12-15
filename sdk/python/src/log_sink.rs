@@ -36,6 +36,9 @@ enum LogSinkMessage {
 static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkMessage>>> = OnceLock::new();
 static RECORD_SENDER: OnceLock<Mutex<mpsc::SyncSender<LogSinkMessage>>> = OnceLock::new();
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Set when `stop_log_sink` found the queue full: the drain reads without
+/// waiting until the queue is empty.
+static STOP_PENDING: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Installs the process-wide `tracing` subscriber that queues every event at
@@ -93,9 +96,14 @@ pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, O
             return Vec::new();
         }
         let records = records.lock().unwrap();
-        let first = match records.recv() {
-            Ok(LogSinkMessage::Record(record)) => record,
-            Ok(LogSinkMessage::Stop) | Err(_) => {
+        let received = if STOP_PENDING.load(Ordering::Relaxed) {
+            records.try_recv().ok()
+        } else {
+            records.recv().ok()
+        };
+        let first = match received {
+            Some(LogSinkMessage::Record(record)) => record,
+            Some(LogSinkMessage::Stop) | None => {
                 STOPPED.store(true, Ordering::Relaxed);
                 return Vec::new();
             }
@@ -132,14 +140,24 @@ pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, O
 }
 
 /// Wakes `wait_log_records` so the thread that drains records exits after
-/// delivering the queued ones. Fails before `set_log_sink`.
+/// delivering the queued ones. Never blocks: with the queue full, the drain
+/// stops waiting for records and returns `[]` once the queue is empty. Fails
+/// before `set_log_sink`.
 #[pyfunction]
-pub fn stop_log_sink(py: Python<'_>) -> PyResult<()> {
+pub fn stop_log_sink() -> PyResult<()> {
     let sender = RECORD_SENDER
         .get()
         .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))?;
-    py.detach(|| sender.lock().unwrap().send(LogSinkMessage::Stop))
-        .map_err(|_| PyRuntimeError::new_err("the log sink is stopped"))
+    match sender.lock().unwrap().try_send(LogSinkMessage::Stop) {
+        Ok(()) => Ok(()),
+        Err(mpsc::TrySendError::Full(_)) => {
+            STOP_PENDING.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            Err(PyRuntimeError::new_err("the log sink is stopped"))
+        }
+    }
 }
 
 fn queue(
