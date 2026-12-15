@@ -378,6 +378,7 @@ impl Track {
             return false;
         }
         self.last_producer_end = Some(end);
+        self.last_failure = None;
         self.creation.send_replace(CreationState::Creating);
         true
     }
