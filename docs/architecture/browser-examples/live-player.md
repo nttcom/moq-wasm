@@ -73,7 +73,7 @@ class LivePlayer {
 }
 ```
 
-**`start(..., tracks)` forms:** omitted (creates/closes own catalog subscription); `LiveTracks` `{ video?, audio? }` (skips catalog); `BroadcastCatalog` (shared across players on the same session per draft-14 §9.7, left open on `stop`).
+**`start(..., tracks)` forms:** omitted (creates/closes own catalog subscription); `LiveTracks` `{ video?, audio? }` (skips catalog); `BroadcastCatalog` (shared across players on the same session per draft-18 §5.1, left open on `stop`).
 
 - **Lifecycle**: `start`/`stop` preserve user settings (packaging, volume, buffer policy, catch-up). Call `dispose` when discarding a per-broadcast player to close decoder workers, `AudioContext`s, and picture elements.
 - **`LocLive`**: Standalone live LOC pipeline (`configureTrack`, `push`, `setBufferPolicy`, `reset`, `dispose`, `stats`, exposing `playout` and `picture`) for pages managing their own subscriptions.
