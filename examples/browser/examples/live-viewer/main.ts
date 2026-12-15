@@ -30,7 +30,7 @@ import { t } from '../../utils/i18n'
 /// Each draw rebuilds every stream monitor's SVG through innerHTML, too costly
 /// to run on every frame.
 const STREAM_RENDER_INTERVAL_MS = 100
-const CLOUD_INGEST_HOST = 'relay-1.moqt.research.skyway.io'
+const CLOUD_INGEST_HOST = 'ingest.moqt.research.skyway.io'
 
 let session: MoqSession | undefined
 startPageTelemetry('live-viewer', () => element<HTMLInputElement>('url').value.trim())
