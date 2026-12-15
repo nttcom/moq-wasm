@@ -978,24 +978,35 @@ async def test_a_rendition_configuration_pushed_while_its_queue_is_full_is_publi
             assert native is not None
             frames = 0
 
-            def push(encoder: VideoEncoder, size: tuple[int, int]) -> None:
+            def encode(encoder: VideoEncoder, size: tuple[int, int]) -> list[tuple[int, bytes]]:
                 nonlocal frames
-                for packet in encoder.encode(sized_picture(size, frames), size, "RGB"):
-                    native.push_video(packet, frames * 1_000_000 // FRAMERATE)
+                encoded = [
+                    (frames * 1_000_000 // FRAMERATE, packet)
+                    for packet in encoder.encode(sized_picture(size, frames), size, "RGB")
+                ]
                 frames += 1
+                return encoded
+
+            def push(encoded: list[tuple[int, bytes]]) -> None:
+                for timestamp, packet in encoded:
+                    native.push_video(packet, timestamp)
+
+            first = VideoEncoder("H264", *SIZE, FRAMERATE)
+            first_frame = encode(first, SIZE)
+            filling = [encode(first, SIZE) for _ in range(RENDITION_QUEUE_CAPACITY + 10)]
+            sizes = [(32, 24), SIZE] * 3 + [(48, 32)]
+            configurations = [encode(VideoEncoder("H264", *size, FRAMERATE), size) for size in sizes]
 
             relay.process.send_signal(signal.SIGSTOP)
             try:
-                first = VideoEncoder("H264", *SIZE, FRAMERATE)
-                push(first, SIZE)
+                push(first_frame)
                 await asyncio.sleep(0.2)
-                for _ in range(RENDITION_QUEUE_CAPACITY + 10):
-                    push(first, SIZE)
+                for encoded in filling:
+                    push(encoded)
 
                 # Act: keyframes of alternating sizes, each a new configuration
-                sizes = [(32, 24), SIZE] * 3 + [(48, 32)]
-                for size in sizes:
-                    push(VideoEncoder("H264", *size, FRAMERATE), size)
+                for encoded in configurations:
+                    push(encoded)
             finally:
                 relay.process.send_signal(signal.SIGCONT)
 
@@ -1009,10 +1020,10 @@ async def test_a_rendition_configuration_pushed_while_its_queue_is_full_is_publi
                     if track is not None and track.width == sizes[-1][0]:
                         return track.width
                     last.request_keyframe()
-                    push(last, sizes[-1])
+                    push(encode(last, sizes[-1]))
                 return None
 
-            push(last, sizes[-1])
+            push(encode(last, sizes[-1]))
             assert await asyncio.wait_for(listed_width(), 20) == sizes[-1][0]
             await catalogs.aclose()
         for session in (subscriber, publisher):
@@ -1030,14 +1041,15 @@ async def test_a_rendition_push_its_full_queue_drops_reports_it_was_not_taken(re
             low = media.add_rendition("low", label="low")
             low.configure_video(encoder.codec_string)
             await bot.published()
+            packets = [
+                (index * 1_000_000 // FRAMERATE, packet)
+                for index in range(RENDITION_QUEUE_CAPACITY + 10)
+                for packet in encoder.encode(picture(index), SIZE, "RGB")
+            ]
             relay.process.send_signal(signal.SIGSTOP)
             try:
                 # Act
-                taken = [
-                    low.push_video(packet, index * 1_000_000 // FRAMERATE)
-                    for index in range(RENDITION_QUEUE_CAPACITY + 10)
-                    for packet in encoder.encode(picture(index), SIZE, "RGB")
-                ]
+                taken = [low.push_video(packet, timestamp) for timestamp, packet in packets]
             finally:
                 relay.process.send_signal(signal.SIGCONT)
 
