@@ -15,8 +15,10 @@
 //   the first group the new subscription delivers whole.
 // - `release_when_idle` (session/migration_task.rs:629-652) calls
 //   `release_previous` once no subgroup stream is open on the previous
-//   connection; `Router::retire` (migration_task.rs:360-379) closes the
-//   previous connection.
+//   connection; `release_previous` only signals the cutover and keeps it
+//   waiting while no group before it is owed, so the next group from either
+//   connection still races. `Router::retire` (migration_task.rs:360-379)
+//   closes the previous connection.
 //
 // One action = one hold of the `GroupCutover` mutex: one object (datagram)
 // or one subgroup stream reaching a sink, one `release_previous` that
@@ -71,10 +73,13 @@ module group_cutover {
   type Loc = (int, int)
 
   type State = {
-    // `Cutover::Waiting::newest`; -1 for `None`.
+    // The newest group the previous connection handed out; -1 for `None`.
     newest: int,
     currentStart: int,
     cut: Cutover,
+    // The `cut_over` oneshot was dropped: the cutover was fixed or the
+    // previous connection was released.
+    signalled: bool,
     previous: PreviousSide,
     // The new subscription's first location.
     first: Loc,
@@ -148,8 +153,8 @@ module group_cutover {
     val st = {
       ...s,
       cut: At(c),
+      signalled: true,
       curSent: s.curSent.union(objects),
-      newest: if (take) noted(s.newest, g) else s.newest,
       takenCur: if (take) s.takenCur.union(Set(g)) else s.takenCur,
     }
     handed(st, take, objects)
@@ -184,17 +189,18 @@ module group_cutover {
   }
 
   // `release_when_idle`: `release_previous` returned true. A false return
-  // changes nothing and is not an action.
+  // changes nothing and is not an action. Releasing keeps a waiting cutover
+  // waiting so the next group from either connection still races.
   action releasePrevious: bool = all {
     s.previous == PLive,
     match s.cut {
-      | At(_) => s' = { ...s, previous: PReleased }
+      | At(c) => all {
+        not(s.newest >= 0 and s.newest + 1 < c),
+        s' = { ...s, previous: PReleased },
+      }
       | Waiting => all {
         not(s.newest >= 0 and s.newest + 1 < s.currentStart),
-        val releasedCut =
-          if (CUT_FROM_START and s.currentStart > nextAfterNewest) s.currentStart
-          else nextAfterNewest
-        s' = { ...s, previous: PReleased, cut: At(releasedCut) },
+        s' = { ...s, previous: PReleased, signalled: true },
       }
     },
   }
@@ -225,6 +231,7 @@ module group_cutover {
         newest: newest0,
         currentStart: firstWholeGroup((fg, fo)),
         cut: Waiting,
+        signalled: false,
         previous: PLive,
         first: (fg, fo),
         prevSent: before0,

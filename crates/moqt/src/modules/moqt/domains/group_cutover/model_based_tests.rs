@@ -23,6 +23,7 @@ struct ModelState {
     taken_prev: BTreeSet<u64>,
     taken_cur: BTreeSet<u64>,
     duplicated: bool,
+    signalled: bool,
 }
 
 struct Driver {
@@ -79,11 +80,12 @@ impl Driver {
 
     fn check(&mut self, model: &ModelState) {
         assert_eq!(self.cutover.cutover(), model.cut, "the cutover");
-        if let Cutover::Waiting { newest, .. } = &self.cutover.state {
-            assert_eq!(*newest, model.newest, "the newest group while waiting");
-        }
+        assert_eq!(
+            self.cutover.newest, model.newest,
+            "the newest group the previous one handed out"
+        );
         let signalled = matches!(self.cut_over_receiver.try_recv(), Err(TryRecvError::Closed));
-        assert_eq!(signalled, model.cut.is_some(), "cut_over dropped");
+        assert_eq!(signalled, model.signalled, "cut_over dropped");
         assert_eq!(self.seen, model.seen, "the objects handed out");
         assert_eq!(
             self.taken_prev, model.taken_prev,
@@ -142,6 +144,7 @@ fn model_state(state: &Value) -> ModelState {
         taken_prev: groups(&s["takenPrev"]),
         taken_cur: groups(&s["takenCur"]),
         duplicated: boolean(&s["duplicated"]),
+        signalled: boolean(&s["signalled"]),
     }
 }
 
