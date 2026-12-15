@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 
 use moqt::object::GroupOrder;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -43,37 +43,45 @@ pub(crate) struct GroupSendTask {
     pub(crate) resumes: u64,
 }
 
-struct StartLocationProgress {
+/// Where delivery starts, kept in step with the subscription's
+/// `DeliveryControl`. Only Locations at or after `start` pass the filter
+/// (draft-14 §9.7); `None` delivers nothing.
+struct SchedulePosition {
     start: Option<moqt::object::Location>,
-    start_group_seen: bool,
+    restarts: (u64, u64),
 }
 
-impl StartLocationProgress {
-    fn new(start: Option<moqt::object::Location>) -> Self {
-        Self {
-            start,
-            start_group_seen: false,
+impl SchedulePosition {
+    /// Returns whether `control` restarted delivery: a Start Location moved
+    /// back (draft-18 §10.9.1) and Forward turned on are served like a new
+    /// subscription, from just past the Largest Object at the update.
+    fn follow(&mut self, control: &DeliveryControl) -> bool {
+        let restarts = (control.restarts, control.resumes);
+        if restarts != self.restarts {
+            self.restarts = restarts;
+            self.start = resolve_start_location(control.start, &control.largest_at_update);
+            return true;
         }
+        if starts_before(self.start, control.start) {
+            self.start = control.start;
+        }
+        false
     }
 
-    fn raise(&mut self, start: Option<moqt::object::Location>) {
-        if starts_before(self.start, start) {
-            *self = Self::new(start);
-        }
-    }
-
-    fn accept(&mut self, group_id: u64) -> Option<u64> {
+    fn first_object_id(&self, group_id: u64) -> Option<u64> {
         let start = self.start?;
-        if group_id < start.group_id {
-            return None;
-        }
-        if group_id == start.group_id && !self.start_group_seen {
-            self.start_group_seen = true;
-            Some(start.object_id)
-        } else {
-            Some(0)
+        match group_id.cmp(&start.group_id) {
+            Ordering::Less => None,
+            Ordering::Equal => Some(start.object_id),
+            Ordering::Greater => Some(0),
         }
     }
+}
+
+enum Wake {
+    Opened(SubgroupRun),
+    Lagged,
+    Updated,
 }
 
 pub(crate) struct EgressScheduler {
@@ -107,17 +115,18 @@ impl EgressScheduler {
     pub(crate) async fn run(self, ready_sender: oneshot::Sender<()>) -> SchedulerExit {
         let mut receiver = self.cache.subscribe_subgroup_opened();
         let mut delivery_control_receiver = self.delivery_control_receiver.clone();
-        let mut scheduled = HashMap::<SubgroupKey, GroupSendTask>::new();
+        let mut scheduled = HashMap::<SubgroupKey, usize>::new();
 
         let control = *delivery_control_receiver.borrow_and_update();
-        let start = resolve_start_location(control.start, &self.largest_location);
+        let mut position = SchedulePosition {
+            start: resolve_start_location(control.start, &self.largest_location),
+            restarts: (control.restarts, control.resumes),
+        };
         if control.forward {
-            self.schedule_cached_objects(&start, &control, &mut scheduled)
+            self.schedule_cached_objects(&position, &control, &mut scheduled)
                 .await;
         }
-        let mut progress = StartLocationProgress::new(start);
-        let mut restarts = (control.restarts, control.resumes);
-        let range_ended = self.range_ended(&progress, &control);
+        let range_ended = self.range_ended(&position, &control);
         let _ = ready_sender.send(());
         if range_ended {
             return SchedulerExit::EndGroupReached;
@@ -126,51 +135,24 @@ impl EgressScheduler {
         let mut upstream_end_receiver = self.upstream_end_receiver.clone();
         let mut upstream_ended = false;
         let mut delivery_control_open = true;
-        let mut last_event_group_id = None;
         loop {
             if upstream_ended && receiver.is_empty() {
                 return SchedulerExit::UpstreamEnded;
             }
-            tokio::select! {
+            let wake = tokio::select! {
                 () = async {
                     if upstream_end_receiver.wait_for(|ended| *ended).await.is_err() {
                         std::future::pending::<()>().await;
                     }
-                }, if !upstream_ended => upstream_ended = true,
+                }, if !upstream_ended => {
+                    upstream_ended = true;
+                    continue;
+                }
                 event = receiver.recv() => match event {
-                    Ok(run) => {
-                        let control = *delivery_control_receiver.borrow();
-                        let group_id = run.key.group_id();
-                        last_event_group_id = Some(group_id);
-                        if control.is_past_end(group_id) {
-                            return SchedulerExit::EndGroupReached;
-                        }
-                        if !control.forward {
-                            continue;
-                        }
-                        progress.raise(control.start);
-                        if let Some(object_id) = progress.accept(group_id) {
-                            let _ = self
-                                .schedule(run, ObjectCursor::At(object_id), &control, &mut scheduled)
-                                .await;
-                        }
-                    }
+                    Ok(run) => Wake::Opened(run),
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!(lagged_messages = n, "egress scheduler receiver lagged");
-                        let control = *delivery_control_receiver.borrow();
-                        if control.forward {
-                            progress.raise(control.start);
-                            self.recover_lagged_groups(
-                                last_event_group_id,
-                                progress.start,
-                                &control,
-                                &mut scheduled,
-                            )
-                            .await;
-                        }
-                        if self.range_ended(&progress, &control) {
-                            return SchedulerExit::EndGroupReached;
-                        }
+                        Wake::Lagged
                     }
                     Err(broadcast::error::RecvError::Closed) => {
                         return SchedulerExit::OpenEventsClosed;
@@ -181,65 +163,55 @@ impl EgressScheduler {
                         delivery_control_open = false;
                         continue;
                     }
-                    let control = *delivery_control_receiver.borrow_and_update();
-                    if (control.restarts, control.resumes) != restarts {
-                        // A Start Location moved back (draft-18 §10.9.1) and
-                        // Forward turned on are served like a new
-                        // subscription, from just past the Largest Object at
-                        // the update. A subgroup still open delivers the
-                        // objects after it on a new stream (draft-18
-                        // §11.4.3).
-                        restarts = (control.restarts, control.resumes);
-                        let start =
-                            resolve_start_location(control.start, &control.largest_at_update);
-                        progress = StartLocationProgress::new(start);
-                        if control.forward {
-                            self.schedule_cached_objects(&start, &control, &mut scheduled)
-                                .await;
-                        }
-                    } else {
-                        progress.raise(control.start);
-                    }
-                    if self.range_ended(&progress, &control) {
+                    Wake::Updated
+                }
+            };
+            let control = *delivery_control_receiver.borrow();
+            let restarted = position.follow(&control);
+            let rescan = match wake {
+                Wake::Opened(run) => {
+                    let group_id = run.key.group_id();
+                    if control.is_past_end(group_id) {
                         return SchedulerExit::EndGroupReached;
                     }
+                    if !restarted {
+                        if control.forward
+                            && let Some(object_id) = position.first_object_id(group_id)
+                        {
+                            let _ = self
+                                .schedule(
+                                    run,
+                                    ObjectCursor::At(object_id),
+                                    &control,
+                                    &mut scheduled,
+                                )
+                                .await;
+                        }
+                        continue;
+                    }
+                    true
                 }
+                Wake::Lagged => true,
+                Wake::Updated => restarted,
+            };
+            if rescan && control.forward {
+                self.schedule_cached_objects(&position, &control, &mut scheduled)
+                    .await;
+            }
+            if self.range_ended(&position, &control) {
+                return SchedulerExit::EndGroupReached;
             }
         }
     }
 
-    fn range_ended(&self, progress: &StartLocationProgress, control: &DeliveryControl) -> bool {
+    fn range_ended(&self, position: &SchedulePosition, control: &DeliveryControl) -> bool {
         let Some(end_group) = control.end_group else {
             return false;
         };
-        progress
+        position
             .start
             .is_none_or(|start| start.group_id >= end_group)
             || !self.cache.groups_at_or_after(end_group).is_empty()
-    }
-
-    async fn recover_lagged_groups(
-        &self,
-        last_event_group_id: Option<u64>,
-        start: Option<moqt::object::Location>,
-        control: &DeliveryControl,
-        scheduled: &mut HashMap<SubgroupKey, GroupSendTask>,
-    ) {
-        let start = match last_event_group_id {
-            Some(group_id) => {
-                let after_last_event = moqt::object::Location {
-                    group_id,
-                    object_id: u64::MAX,
-                }
-                .next();
-                start
-                    .zip(after_last_event)
-                    .map(|(start, next)| start.max(next))
-            }
-            None => start,
-        };
-        self.schedule_cached_objects(&start, control, scheduled)
-            .await;
     }
 
     /// The Start Location is a lower bound (§9.7), not a group that has to
@@ -247,11 +219,11 @@ impl EgressScheduler {
     /// first cached group can lie above the start group.
     async fn schedule_cached_objects(
         &self,
-        start: &Option<moqt::object::Location>,
+        position: &SchedulePosition,
         control: &DeliveryControl,
-        scheduled: &mut HashMap<SubgroupKey, GroupSendTask>,
+        scheduled: &mut HashMap<SubgroupKey, usize>,
     ) {
-        let Some(start) = start else {
+        let Some(start) = position.start else {
             return;
         };
         let mut group_ids = self.cache.groups_at_or_after(start.group_id);
@@ -260,11 +232,10 @@ impl EgressScheduler {
             group_ids.reverse();
         }
         for group_id in group_ids {
-            let object_id = if group_id == start.group_id {
-                ObjectCursor::At(start.object_id)
-            } else {
-                ObjectCursor::At(0)
+            let Some(object_id) = position.first_object_id(group_id) else {
+                continue;
             };
+            let object_id = ObjectCursor::At(object_id);
             for run in self.cache.subgroup_runs_in_group(group_id, object_id) {
                 let _ = self.schedule(run, object_id, control, scheduled).await;
             }
@@ -276,20 +247,21 @@ impl EgressScheduler {
         run: SubgroupRun,
         object_id: ObjectCursor,
         control: &DeliveryControl,
-        scheduled: &mut HashMap<SubgroupKey, GroupSendTask>,
+        scheduled: &mut HashMap<SubgroupKey, usize>,
     ) -> Option<()> {
-        let object_id = match scheduled.get(&run.key) {
-            Some(previous) if previous.generation >= run.generation => return Some(()),
-            Some(previous) => previous.object_id,
-            None => object_id,
-        };
+        if scheduled
+            .get(&run.key)
+            .is_some_and(|&generation| generation >= run.generation)
+        {
+            return Some(());
+        }
+        scheduled.insert(run.key, run.generation);
         let task = GroupSendTask {
             key: run.key,
             generation: run.generation,
             object_id: object_id.max(run.first_object_id),
             resumes: control.resumes,
         };
-        scheduled.insert(run.key, task);
         self.sender.send(task).await.ok()?;
         Some(())
     }
@@ -298,13 +270,18 @@ impl EgressScheduler {
 #[cfg(test)]
 mod tests {
     use moqt::subscribe::FilterType;
+    use proptest::prelude::*;
 
     use super::*;
-    use crate::modules::test_support::relay_harness::fixtures::{
-        cached_object::{
-            insert_aborted_group, insert_closed_group, open_group, stream_key, stream_object,
+    use crate::modules::test_support::{
+        location_strategies::id_near_bounds,
+        relay_harness::fixtures::{
+            cached_object::{
+                insert_aborted_group, insert_closed_group, open_group, stream_key, stream_object,
+                stream_object_in_subgroup,
+            },
+            location,
         },
-        location,
     };
 
     const EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -927,5 +904,101 @@ mod tests {
                 Some((stream_key(1), 0, Some(0)))
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn every_subgroup_opening_in_the_start_group_starts_at_the_start_object() {
+        // Arrange: Largest Object {0, 3}, so the Start Location is {0, 4}
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0, 3]);
+        let mut scheduler = start_scheduler(
+            cache.clone(),
+            FilterType::LargestObject,
+            Some(location(0, 3)),
+        )
+        .await;
+        let cached = scheduler.task_receiver.recv().await.unwrap();
+        // Act
+        let key = |subgroup_id| SubgroupKey::Stream {
+            group_id: 0,
+            subgroup_id,
+        };
+        let _first = cache.open_subgroup(key(1));
+        let _second = cache.open_subgroup(key(2));
+        let first = scheduler.task_receiver.recv().await.unwrap();
+        let second = scheduler.task_receiver.recv().await.unwrap();
+        // Assert
+        assert_eq!(
+            [cached.object_id, first.object_id, second.object_id],
+            [ObjectCursor::At(4); 3]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subgroup_of_the_last_scheduled_group_lost_to_receiver_lag_is_recovered() {
+        // Arrange: the task channel is full, so the scheduler blocks sending group 16
+        let cache = Arc::new(TrackCache::new());
+        let mut scheduler = start_scheduler(cache.clone(), FilterType::LargestObject, None).await;
+        for group_id in 0..=16 {
+            insert_closed_group(&cache, group_id, &[0]);
+        }
+        while scheduler.task_receiver.len() < scheduler.task_receiver.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+        // Act: a second subgroup of group 16 opens, then more groups than the open-event channel holds
+        let late_key = SubgroupKey::Stream {
+            group_id: 16,
+            subgroup_id: 1,
+        };
+        let late = cache.open_subgroup(late_key);
+        let _ = late.insert(stream_object_in_subgroup(16, 1, 1));
+        late.finish();
+        for group_id in 17..=316 {
+            insert_closed_group(&cache, group_id, &[0]);
+        }
+        let mut scheduled_keys = std::collections::BTreeSet::new();
+        while let Ok(Some(task)) = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            scheduler.task_receiver.recv(),
+        )
+        .await
+        {
+            scheduled_keys.insert(task.key);
+        }
+        // Assert
+        assert!(scheduled_keys.contains(&late_key));
+    }
+
+    proptest! {
+        #[test]
+        fn first_object_id_is_the_smallest_location_of_the_group_at_or_after_start(
+            start in proptest::option::of(
+                (id_near_bounds(), id_near_bounds())
+                    .prop_map(|(group_id, object_id)| location(group_id, object_id)),
+            ),
+            group_id in id_near_bounds(),
+        ) {
+            // Arrange
+            let position = SchedulePosition {
+                start,
+                restarts: (0, 0),
+            };
+            let model = start.and_then(|start| {
+                [Some(0), Some(start.object_id)]
+                    .into_iter()
+                    .flatten()
+                    .map(|object_id| location(group_id, object_id))
+                    .filter(|candidate| *candidate >= start)
+                    .min()
+                    .map(|candidate| candidate.object_id)
+            });
+
+            // Act
+            let first = position.first_object_id(group_id);
+
+            // Assert
+            prop_assert_eq!(first, model);
+        }
     }
 }
