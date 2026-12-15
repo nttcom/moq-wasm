@@ -228,10 +228,12 @@ impl Session {
         let app_id = decode_unverified_claims(&token)
             .context("the token is not a JWT with an appId claim")?
             .app_id;
-        self.authorization_token()?.replace(token.clone());
+        let source = self.authorization_token()?;
+        source.replace(token.clone());
         self.subscriber()
             .refresh_authorization_token(app_id, &token)
             .await?;
+        source.accepted(token);
         Ok(())
     }
 

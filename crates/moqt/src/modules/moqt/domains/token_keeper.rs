@@ -354,6 +354,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_token_still_counts_as_new_from_the_provider_that_returns_it() {
+        // Arrange: the provider returns the first token, then a later one it keeps returning
+        let first = token("app", None, "first");
+        let refused = token("app", None, REFUSED);
+        let provided = Arc::new(std::sync::Mutex::new(first.clone()));
+        let provider = AuthorizationTokenSource::provider({
+            let provided = provided.clone();
+            move || {
+                let token = provided.lock().unwrap().clone();
+                async move { Ok(token) }
+            }
+        });
+        let (session, _refreshes) =
+            session_with("refresh-token-provider-refused", Some(provider.clone())).await;
+        *provided.lock().unwrap() = refused.clone();
+
+        // Act
+        let refreshed = within(session.refresh_token(refused)).await;
+
+        // Assert: an expiry reconnects with it, as it was never in force
+        assert!(refreshed.is_err());
+        assert_eq!(session.current_token().unwrap(), first);
+        assert!(provider.yields_new_token().await);
+    }
+
+    #[tokio::test]
     async fn the_keeper_refreshes_a_session_whose_token_comes_from_a_provider() {
         // Arrange
         let first = token("app", Some(2), "first");

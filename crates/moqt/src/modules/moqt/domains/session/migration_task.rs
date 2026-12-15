@@ -3136,7 +3136,7 @@ mod tests {
         client
             .authorization_token()
             .unwrap()
-            .replace("refreshed".to_string());
+            .accepted("refreshed".to_string());
 
         // Act
         first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");

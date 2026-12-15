@@ -90,10 +90,19 @@ impl AuthorizationTokenSource {
         }
     }
 
+    /// Stores `token` for later connections; a provider is asked for theirs.
     pub(crate) fn replace(&self, token: String) {
-        match &self.source {
-            TokenSource::Current(current) => *current.lock().unwrap() = token,
-            TokenSource::Provider(_) => *self.last.lock().unwrap() = Some(token),
+        if let TokenSource::Current(current) = &self.source {
+            *current.lock().unwrap() = token;
+        }
+    }
+
+    /// The relay accepted `token` on the current connection. A refused one must
+    /// not become `last`: `yields_new_token` would then take a provider that
+    /// keeps returning it as having nothing new, which ends the session at expiry.
+    pub(crate) fn accepted(&self, token: String) {
+        if let TokenSource::Provider(_) = &self.source {
+            *self.last.lock().unwrap() = Some(token);
         }
     }
 
