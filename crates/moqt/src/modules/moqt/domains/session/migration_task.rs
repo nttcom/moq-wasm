@@ -1,8 +1,11 @@
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 use anyhow::Context;
-use futures::future::join_all;
-use tokio::sync::{oneshot, watch};
+use futures::{
+    FutureExt,
+    future::{join_all, select_all},
+};
+use tokio::sync::watch;
 use tracing::Span;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
@@ -56,7 +59,13 @@ const CUTOVER_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(not(test))]
 const PREVIOUS_CONNECTION_GRACE: Duration = Duration::from_secs(5);
 #[cfg(test)]
-const PREVIOUS_CONNECTION_GRACE: Duration = Duration::from_millis(300);
+const PREVIOUS_CONNECTION_GRACE: Duration = Duration::from_millis(1200);
+// No message tells that the peer will open no further stream, so only time
+// tells a gap between two groups from an idle track.
+#[cfg(not(test))]
+const PREVIOUS_CONNECTION_QUIET: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const PREVIOUS_CONNECTION_QUIET: Duration = Duration::from_millis(200);
 
 pub(crate) struct Follow {
     pub(crate) reconnect: Arc<dyn ClientEndpoint>,
@@ -557,20 +566,12 @@ async fn migrate(
         carry_subscription(&moved_from, &connection, request_id, subscription, deadline)
     }))
     .await;
-    let mut cut_overs = Vec::new();
     let mut staying = Vec::new();
-    let mut previous_open_subgroups = Vec::new();
+    let mut moving_tracks = Vec::new();
     let mut ending_open_subgroups = Vec::new();
     for (request_id, outcome) in carried_over {
         match outcome {
-            Carried::Moved {
-                cut_over,
-                cutover,
-                previous_open,
-            } => {
-                cut_overs.push(cut_over);
-                previous_open_subgroups.push((cutover, previous_open));
-            }
+            Carried::Moved(track) => moving_tracks.push(track),
             Carried::Ends { previous_open } => ending_open_subgroups.push(previous_open),
             Carried::Stays => staying.push(request_id),
             Carried::Gone => {
@@ -589,20 +590,17 @@ async fn migrate(
         staying,
         released: Box::pin(async move {
             let grace = async {
-                if !cut_overs.is_empty() {
-                    let _ = executor::timeout(CUTOVER_LIMIT, join_all(cut_overs)).await;
-                    executor::sleep(PREVIOUS_CONNECTION_GRACE).await;
-                }
+                let covered = cut_over_or_idle(&moved_from, &moving_tracks);
+                let _ = executor::timeout(CUTOVER_LIMIT, covered).await;
+                executor::sleep(PREVIOUS_CONNECTION_GRACE).await;
             };
-            let idle = join_all(
-                previous_open_subgroups
-                    .iter()
-                    .map(|(cutover, open)| release_when_idle(&moved_from, cutover, open)),
-            );
             let moving = async {
+                if moving_tracks.is_empty() {
+                    return;
+                }
                 tokio::select! {
                     () = grace => {}
-                    _ = idle => {}
+                    () = release_when_quiet(&moved_from, &moving_tracks) => {}
                 }
             };
             let ending = executor::timeout(
@@ -615,36 +613,75 @@ async fn migrate(
     })
 }
 
-async fn release_when_idle(
-    moved_from: &Connection,
-    cutover: &std::sync::Mutex<GroupCutover>,
-    open: &OpenSubgroups,
-) {
-    loop {
-        open.all_ended().await;
-        let mut changes = {
-            let _sinks = moved_from.object_sinks.lock().await;
-            if !open.is_empty() {
-                continue;
+struct MovingTrack {
+    cutover: Arc<std::sync::Mutex<GroupCutover>>,
+    previous_open: OpenSubgroups,
+}
+
+impl MovingTrack {
+    fn changed(&self) -> executor::BoxFuture<()> {
+        let mut open = self.previous_open.changes();
+        let mut cutover = lock_ignoring_poison(&self.cutover).changes();
+        Box::pin(async move {
+            tokio::select! {
+                _ = open.changed() => {}
+                _ = cutover.changed() => {}
             }
-            if lock_ignoring_poison(cutover).release_previous() {
+        })
+    }
+
+    fn is_idle(&self) -> bool {
+        self.previous_open.is_empty() && !lock_ignoring_poison(&self.cutover).previous_owes_group()
+    }
+
+    fn is_cut_over(&self) -> bool {
+        lock_ignoring_poison(&self.cutover).is_cut_over()
+    }
+}
+
+fn any_changed(tracks: &[MovingTrack]) -> impl Future<Output = ()> + use<> {
+    select_all(tracks.iter().map(MovingTrack::changed)).map(drop)
+}
+
+async fn cut_over_or_idle(moved_from: &Connection, tracks: &[MovingTrack]) {
+    loop {
+        let changed = any_changed(tracks);
+        {
+            let _sinks = moved_from.object_sinks.lock().await;
+            if tracks
+                .iter()
+                .all(|track| track.is_cut_over() || track.is_idle())
+            {
                 return;
             }
-            open.changes()
+        }
+        changed.await;
+    }
+}
+
+async fn release_when_quiet(moved_from: &Connection, tracks: &[MovingTrack]) {
+    loop {
+        let changed = any_changed(tracks);
+        let idle = {
+            let _sinks = moved_from.object_sinks.lock().await;
+            tracks.iter().all(MovingTrack::is_idle)
         };
-        let _ = changes.changed().await;
+        if !idle {
+            changed.await;
+            continue;
+        }
+        if executor::timeout(PREVIOUS_CONNECTION_QUIET, changed)
+            .await
+            .is_err()
+        {
+            return;
+        }
     }
 }
 
 enum Carried {
-    Moved {
-        cut_over: oneshot::Receiver<()>,
-        cutover: Arc<std::sync::Mutex<GroupCutover>>,
-        previous_open: OpenSubgroups,
-    },
-    Ends {
-        previous_open: OpenSubgroups,
-    },
+    Moved(MovingTrack),
+    Ends { previous_open: OpenSubgroups },
     Stays,
     Gone,
 }
@@ -697,7 +734,6 @@ async fn carry_subscription(
     };
     let largest = subscribe_ok.content_exists.largest();
     let start = option.filter_type.start_location(largest);
-    let (cut_over, cut_over_receiver) = oneshot::channel();
     let Some(CutoverStart {
         logical_alias,
         sender,
@@ -706,7 +742,6 @@ async fn carry_subscription(
     }) = moved_from
         .start_cutover(
             previous_request_id,
-            cut_over,
             first_whole_group(&filter_type, &subscribe_ok.content_exists).unwrap_or(u64::MAX),
         )
         .await
@@ -749,11 +784,10 @@ async fn carry_subscription(
     }
     (
         request_id,
-        Carried::Moved {
-            cut_over: cut_over_receiver,
+        Carried::Moved(MovingTrack {
             cutover,
             previous_open: previous_open_subgroups,
-        },
+        }),
     )
 }
 
@@ -1401,6 +1435,146 @@ mod tests {
             );
             assert_eq!(previous_tail, payload(1, b"a1-1"));
             assert_eq!(close.expect("A closed once group 1 ended").code, Some(0));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_old_server_is_kept_for_a_group_that_starts_after_its_track_was_idle() {
+        for version in DRAFTS {
+            // Arrange: audio keeps A open while the video is between groups
+            let (port_a, accept_a) = spawn_server("session-migration-gap-a", version);
+            let (port_b, accept_b) = spawn_server("session-migration-gap-b", version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (video, video_a, _) = subscribe(&client, &server_a).await;
+            let mut subscriber = client.subscriber();
+            let (audio, (audio_a, _, _)) = tokio::join!(
+                subscriber.subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "audio".into(),
+                    SubscribeOption::default()
+                ),
+                serve_subscribe(&server_a)
+            );
+            let mut video_reader = subscribed_track_reader(&client, &video).await;
+            let mut audio_reader = subscribed_track_reader(&client, &audio.unwrap()).await;
+            let mut audio_1 = open_subgroup(&audio_a, 1).await;
+            send_payload(&mut audio_1, b"audio").await;
+            assert_eq!(next_payload(&mut audio_reader).await, payload(1, b"audio"));
+            let mut video_1 = open_subgroup(&video_a, 1).await;
+            send_payload(&mut video_1, b"v1").await;
+            video_1.sender.close().await.unwrap();
+            assert_eq!(next_payload(&mut video_reader).await, payload(1, b"v1"));
+            let generation = client.connection_generation();
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let _ = serve_subscribe(&server_b).await;
+            let _ = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(generation)).await);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            // Act: the next video group starts on A, then the audio group ends
+            let mut video_2 = open_subgroup(&video_a, 2).await;
+            send_payload(&mut video_2, b"v2-0").await;
+            assert_eq!(next_payload(&mut video_reader).await, payload(2, b"v2-0"));
+            audio_1.sender.close().await.unwrap();
+            let still_open = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.closed()).await;
+
+            // Assert
+            assert!(
+                still_open.is_err(),
+                "A must stay open while video group 2 arrives: {version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn groups_the_cutover_refuses_do_not_keep_the_old_server_open() {
+        for version in DRAFTS {
+            // Arrange: B delivers group 2, so A's later groups are refused
+            let (port_a, accept_a) = spawn_server("session-migration-refused-a", version);
+            let (port_b, accept_b) = spawn_server("session-migration-refused-b", version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
+            let mut reader = subscribed_track_reader(&client, &subscription).await;
+            let mut group_1_a = open_subgroup(&sender_a, 1).await;
+            send_payload(&mut group_1_a, b"a1").await;
+            assert_eq!(next_payload(&mut reader).await, payload(1, b"a1"));
+            let generation = client.connection_generation();
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let (sender_b, _, _) = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(generation)).await);
+            let mut group_2_b = open_subgroup(&sender_b, 2).await;
+            send_payload(&mut group_2_b, b"b2").await;
+            assert_eq!(next_payload(&mut reader).await, payload(2, b"b2"));
+
+            // Act: A goes on opening groups more often than the quiet period
+            group_1_a.sender.close().await.unwrap();
+            let group_1_ended = tokio::time::Instant::now();
+            let keep_publishing = async {
+                for group_id in 2..100 {
+                    let mut refused = open_subgroup(&sender_a, group_id).await;
+                    send_payload(&mut refused, b"a").await;
+                    tokio::time::sleep(PREVIOUS_CONNECTION_QUIET / 4).await;
+                }
+            };
+            tokio::select! {
+                _ = server_a.closed() => {}
+                () = keep_publishing => panic!("A stayed open for 98 groups: {version:?}"),
+            }
+
+            // Assert
+            assert!(
+                group_1_ended.elapsed() < PREVIOUS_CONNECTION_GRACE / 2,
+                "A closed only at the grace limit: {version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_old_server_is_kept_for_a_group_that_starts_after_a_short_gap() {
+        for version in DRAFTS {
+            // Arrange: one track's group 1 stays open across the move
+            let (port_a, accept_a) = spawn_server("session-migration-short-gap-a", version);
+            let (port_b, accept_b) = spawn_server("session-migration-short-gap-b", version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
+            let mut group_1_a = open_subgroup(&sender_a, 1).await;
+            send_payload(&mut group_1_a, b"a1-0").await;
+            let mut reader = subscribed_track_reader(&client, &subscription).await;
+            assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
+
+            // Act: group 1 ends after the move, group 2 starts on A 50 ms later,
+            // and B never delivers group 2 and delivers group 3 instead
+            let generation = client.connection_generation();
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let (sender_b, _, _) = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(generation)).await);
+            group_1_a.sender.close().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut group_2_a = open_subgroup(&sender_a, 2).await;
+            send_payload(&mut group_2_a, b"a2-0").await;
+            let group_2 = next_payload(&mut reader).await;
+            let mut group_3_b = open_subgroup(&sender_b, 3).await;
+            send_payload(&mut group_3_b, b"b3-0").await;
+            let group_3 = next_payload(&mut reader).await;
+
+            // Assert: the gap does not close A before group 2 starts there
+            assert_eq!(group_2, payload(2, b"a2-0"), "{version:?}");
+            assert_eq!(group_3, payload(3, b"b3-0"), "{version:?}");
         }
     }
 

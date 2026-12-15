@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
@@ -495,7 +495,6 @@ impl Connection {
     pub(crate) async fn start_cutover(
         &self,
         wire_request_id: RequestId,
-        cut_over: oneshot::Sender<()>,
         current_start: u64,
     ) -> Option<CutoverStart> {
         let mut sinks = self.object_sinks.lock().await;
@@ -503,7 +502,6 @@ impl Connection {
         let shared = Arc::new(std::sync::Mutex::new(GroupCutover::waiting_after(
             receiver.newest_group,
             current_start,
-            cut_over,
         )));
         receiver.cutover = Some(SinkCutover {
             shared: shared.clone(),
