@@ -187,6 +187,19 @@ jobs:
             message+="%0A%0AVersion-independent:%0A${shared_files//$'\n'/%0A}"
             echo "::warning title=moqt version boundary::$message"
           fi
+  repo-rules:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Test the checker
+        run: python3 -m unittest discover .github/scripts
+      # HEAD is the pull request's merge commit, whose first parent is the base.
+      - name: Check the repo rules
+        run: .github/scripts/check-repo-rules.py HEAD^1
   cargo-audit:
     needs: changes
     if: needs.changes.outputs.audit == 'true'
