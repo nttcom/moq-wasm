@@ -70,7 +70,7 @@ impl SessionTimer {
     }
 
     /// `Session-Expires` with the refresher, named as the `uac` or `uas` of
-    /// the request it travels in or answers (RFC 4028 §4):
+    /// the request it travels in or answers (RFC 4028 §7.4):
     /// `gateway_sends_request` for the gateway's own refresh.
     pub(crate) fn session_expires(&self, gateway_sends_request: bool) -> Header {
         let refresher = if (self.refresher == Refresher::Gateway) == gateway_sends_request {
