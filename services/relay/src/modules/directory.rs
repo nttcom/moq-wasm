@@ -25,7 +25,7 @@ use crate::modules::{
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
-        track_key::{TrackKey, TrackNamespace, namespace_has_prefix},
+        track_key::{TrackKey, TrackName, TrackNamespace},
     },
     namespace_registry::namespace_state::NamespaceSubscription,
     session::subscription::UpstreamSubscription,
@@ -248,13 +248,17 @@ impl InMemoryLocalPubSubDirectory {
     /// Wakes the SUBSCRIBEs held for a track in `track_namespace` or below it
     /// (a PUBLISH_NAMESPACE, draft-18 §9.5), or, when `track_name` is given,
     /// only for that exact track (a PUBLISH).
-    pub(crate) fn note_publisher_appeared(&self, track_namespace: &str, track_name: Option<&str>) {
+    pub(crate) fn note_publisher_appeared(
+        &self,
+        track_namespace: &TrackNamespace,
+        track_name: Option<&TrackName>,
+    ) {
         for entry in self.rendezvous_waiters.iter() {
             let held = &entry.value().track_key;
             let matches = match track_name {
-                None => namespace_has_prefix(&held.track_namespace, track_namespace),
+                None => held.track_namespace.starts_with(track_namespace),
                 Some(track_name) => {
-                    held.track_namespace == track_namespace && held.track_name == track_name
+                    held.track_namespace == *track_namespace && held.track_name == *track_name
                 }
             };
             if matches {
@@ -383,11 +387,17 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// The tracks under the prefix that a publisher feeds.
-    pub(crate) fn published_tracks_under(&self, track_namespace_prefix: &str) -> Vec<TrackKey> {
+    pub(crate) fn published_tracks_under(
+        &self,
+        track_namespace_prefix: &TrackNamespace,
+    ) -> Vec<TrackKey> {
         self.upstream_tracks
             .iter()
             .filter(|entry| {
-                namespace_has_prefix(&entry.key().track_namespace, track_namespace_prefix)
+                entry
+                    .key()
+                    .track_namespace
+                    .starts_with(track_namespace_prefix)
                     && entry.value().publishers().next().is_some()
             })
             .map(|entry| entry.key().clone())
@@ -437,7 +447,7 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn tracks_wanting_publisher(
         &self,
-        track_namespace: &str,
+        track_namespace: &TrackNamespace,
         publisher_peer: SessionPeer,
         publisher_session_id: Option<SessionId>,
     ) -> Vec<TrackEntry> {
@@ -445,7 +455,7 @@ impl InMemoryLocalPubSubDirectory {
             .iter()
             .filter(|entry| {
                 let track = entry.value();
-                namespace_has_prefix(&entry.key().track_namespace, track_namespace)
+                entry.key().track_namespace.starts_with(track_namespace)
                     && track.wants(publisher_peer)
                     && publisher_session_id
                         .is_none_or(|publisher| !track.producers.contains_key(&publisher))
@@ -1167,6 +1177,7 @@ mod tests {
         delivery_control, downstream_subscription, namespaces_and_tracks,
     };
     use crate::modules::test_support::mock_session::runner_stopped;
+    use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
     use tokio::sync::{mpsc, oneshot::error::TryRecvError};
 
@@ -1268,21 +1279,21 @@ mod tests {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
         for track_namespace in ["APP/site1/cam1", "APP/site10", "APP/site10/cam1"] {
-            register_client_publish(&table, 1, &TrackKey::new(track_namespace, "video"));
+            register_client_publish(&table, 1, &TrackKey::new(ns(track_namespace), "video"));
         }
 
         // Act
-        let matching = table.published_tracks_under("APP/site1");
+        let matching = table.published_tracks_under(&ns("APP/site1"));
 
         // Assert
-        assert_eq!(matching, [TrackKey::new("APP/site1/cam1", "video")]);
+        assert_eq!(matching, [TrackKey::new(ns("APP/site1/cam1"), "video")]);
     }
 
     #[tokio::test]
     async fn a_track_stays_client_published_while_another_client_publishes_it() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
-        let track_key = TrackKey::new("room/member", "video");
+        let track_key = TrackKey::new(ns("room/member"), "video");
         register_client_publish(&table, 1, &track_key);
         register_client_publish(&table, 2, &track_key);
         register_relay_publish(&table, 3, &track_key);
@@ -1939,7 +1950,7 @@ mod tests {
     async fn a_relay_subscriber_left_on_a_track_fed_only_by_relays_ends_with_it() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         add_relay_publisher(&table, &track_key);
         register_downstream(
             &table,
@@ -1981,7 +1992,7 @@ mod tests {
             ("client_watched", SessionPeer::Client),
             ("relay_watched", SessionPeer::Relay),
         ] {
-            let track_key = TrackKey::new("ns", track_name);
+            let track_key = TrackKey::new(ns("ns"), track_name);
             table.register_upstream_subscription(
                 track_key.clone(),
                 PUBLISHER_SESSION,
@@ -2003,30 +2014,30 @@ mod tests {
             entries.into_iter().map(|entry| entry.track_key).collect()
         };
         let relay_tracks = keys(table.tracks_wanting_publisher(
-            "ns",
+            &ns("ns"),
             SessionPeer::Relay,
             Some(RELAY_PUBLISHER_SESSION),
         ));
         let mut client_tracks = keys(table.tracks_wanting_publisher(
-            "ns",
+            &ns("ns"),
             SessionPeer::Client,
             Some(RELAY_PUBLISHER_SESSION),
         ));
         client_tracks.sort_by(|a, b| a.track_name.cmp(&b.track_name));
 
         // Assert
-        assert_eq!(relay_tracks, vec![TrackKey::new("ns", "client_watched")]);
+        assert_eq!(
+            relay_tracks,
+            vec![TrackKey::new(ns("ns"), "client_watched")]
+        );
         assert_eq!(
             client_tracks,
             vec![
-                TrackKey::new("ns", "client_watched"),
-                TrackKey::new("ns", "relay_watched")
+                TrackKey::new(ns("ns"), "client_watched"),
+                TrackKey::new(ns("ns"), "relay_watched")
             ]
         );
-        assert_eq!(
-            table.watched_namespaces(),
-            HashSet::from(["ns".to_string()])
-        );
+        assert_eq!(table.watched_namespaces(), HashSet::from([ns("ns")]));
     }
 
     #[tokio::test]
@@ -2034,7 +2045,7 @@ mod tests {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
         for track_namespace in ["room/member", "roomX/member"] {
-            let track_key = TrackKey::new(track_namespace, "video");
+            let track_key = TrackKey::new(ns(track_namespace), "video");
             table.register_upstream_subscription(
                 track_key.clone(),
                 PUBLISHER_SESSION,
@@ -2053,20 +2064,20 @@ mod tests {
 
         // Act
         let wanting: Vec<TrackKey> = table
-            .tracks_wanting_publisher("room", SessionPeer::Client, None)
+            .tracks_wanting_publisher(&ns("room"), SessionPeer::Client, None)
             .into_iter()
             .map(|entry| entry.track_key)
             .collect();
 
         // Assert
-        assert_eq!(wanting, vec![TrackKey::new("room/member", "video")]);
+        assert_eq!(wanting, vec![TrackKey::new(ns("room/member"), "video")]);
     }
 
     #[tokio::test]
     async fn finds_the_upstream_track_separately_from_publishers() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
-        let track_key = TrackKey::new("room/member", "video");
+        let track_key = TrackKey::new(ns("room/member"), "video");
         table.register_upstream_subscription(
             track_key.clone(),
             1,
@@ -2383,13 +2394,13 @@ mod tests {
     async fn track_publishers_are_the_clients_publishing_exactly_the_track() {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
-        register_client_publish(&table, 1, &TrackKey::new("room/member", "video"));
-        register_relay_publish(&table, 2, &TrackKey::new("room/member", "video"));
-        register_client_publish(&table, 3, &TrackKey::new("room/other", "video"));
-        register_client_publish(&table, 4, &TrackKey::new("room/member", "audio"));
+        register_client_publish(&table, 1, &TrackKey::new(ns("room/member"), "video"));
+        register_relay_publish(&table, 2, &TrackKey::new(ns("room/member"), "video"));
+        register_client_publish(&table, 3, &TrackKey::new(ns("room/other"), "video"));
+        register_client_publish(&table, 4, &TrackKey::new(ns("room/member"), "audio"));
 
         // Act
-        let publishers = table.client_track_publishers(&TrackKey::new("room/member", "video"));
+        let publishers = table.client_track_publishers(&TrackKey::new(ns("room/member"), "video"));
 
         // Assert: a relay's PUBLISH is found through the route registry instead
         assert_eq!(publishers, BTreeSet::from([1]));

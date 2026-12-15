@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context as _, bail, ensure};
 use async_trait::async_trait;
 use moqt::{
-    ClientConfig, RequestErrorCode, RequestFailure, SessionEvent,
+    ClientConfig, RequestErrorCode, RequestFailure, SessionEvent, TrackNamespace,
     client::{EventHandler, NamespaceWatch, RequestError, Session, SubscribeOptions},
     object::ContentExists,
     subscribe::SubscribeHandler,
@@ -155,7 +155,7 @@ async fn expect_namespace(
         // Skips a second active report while waiting for NAMESPACE_DONE: a
         // relay may report a namespace twice, as NAMESPACE and as
         // PUBLISH_NAMESPACE (moq-dev does).
-        if event.namespace == namespace && !(event.active && !active) {
+        if event.namespace == TrackNamespace::from(namespace) && !(event.active && !active) {
             ensure!(
                 event.active == active,
                 "{} for {namespace:?}, expected {}",
@@ -265,10 +265,10 @@ async fn publish_namespace_multi_publisher_retention(relay: Arc<Relay>) -> anyho
             .await
             .context("the namespace subscription ended")?;
         ensure!(
-            event.namespace != shared || event.active,
+            event.namespace != TrackNamespace::from(shared.as_slice()) || event.active,
             "NAMESPACE_DONE for {shared:?} while publisher_1 still publishes it"
         );
-        if event.namespace == sync && !event.active {
+        if event.namespace == TrackNamespace::from(sync.as_slice()) && !event.active {
             break;
         }
     }

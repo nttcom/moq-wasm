@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use broadcast::{join_namespace, parse_namespace_path};
 use moqt::{RequestErrorCode, Session, SessionEvent, namespace::NamespaceInterest};
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, path::Path};
 use tokio::{
@@ -167,11 +168,14 @@ async fn follow_members(
     let output_dir = config.output_dir.as_path();
     session
         .subscriber()
-        .subscribe_namespace(namespace_prefix.to_string(), NamespaceInterest::Namespaces)
+        .subscribe_namespace(
+            parse_namespace_path(namespace_prefix),
+            NamespaceInterest::Namespaces,
+        )
         .await?;
     session
         .publisher()
-        .publish_namespace(config.presence.clone())
+        .publish_namespace(parse_namespace_path(&config.presence))
         .await?;
     joined(status);
     tracing::info!(
@@ -221,8 +225,13 @@ async fn follow_members(
         };
         match event {
             SessionEvent::PublishNamespace(handler) => {
-                let namespace = handler.track_namespace.clone();
                 handler.ok().await?;
+                // Members are named by their namespace's text form.
+                let Some(fields) = handler.track_namespace.utf8_fields() else {
+                    tracing::debug!(track_namespace = %handler.track_namespace, "non-UTF-8 namespace skipped");
+                    continue;
+                };
+                let namespace = join_namespace(&fields);
                 if is_under(namespace_prefix, &namespace, "recordings") {
                     continue;
                 }

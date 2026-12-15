@@ -7,7 +7,7 @@ use crate::modules::{
     domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
 };
 
-use super::{FetchInterrupted, TrackCache, location};
+use super::{FetchInterrupted, Ledger, TrackCache, location};
 
 pub(crate) struct FetchCursor<'a> {
     cache: &'a TrackCache,
@@ -20,8 +20,10 @@ pub(crate) struct FetchCursor<'a> {
 struct GroupCursor {
     group_id: u64,
     reopen_count: usize,
-    fully_known: bool,
-    frontier: Option<u64>,
+    /// Where the decided positions of the group end. Reads inside it never
+    /// wait; `TrackCache::evict` is what ends it sooner, by removing an object
+    /// of the range.
+    known_end: Option<LocationCursor>,
     next: ObjectCursor,
     end_exclusive: Option<u64>,
 }
@@ -35,10 +37,27 @@ impl GroupCursor {
     }
 
     fn is_known(&self, cursor: ObjectCursor) -> bool {
-        self.fully_known
-            || self
-                .frontier
-                .is_some_and(|frontier| cursor < ObjectCursor::At(frontier))
+        self.known_end.is_some_and(|end| match cursor {
+            ObjectCursor::At(object_id) => {
+                LocationCursor::At(location(self.group_id, object_id)) < end
+            }
+            ObjectCursor::PastGroup => true,
+        })
+    }
+
+    fn is_fully_known(&self) -> bool {
+        self.known_end
+            .is_some_and(|end| end > LocationCursor::At(location(self.group_id, u64::MAX)))
+    }
+
+    /// Where the decided positions from `cursor` end now.
+    fn decided_until(&self, ledger: &Ledger, cursor: ObjectCursor) -> Option<LocationCursor> {
+        let ObjectCursor::At(object_id) = cursor else {
+            return None;
+        };
+        ledger
+            .known_ranges
+            .end_of_range_containing(location(self.group_id, object_id))
     }
 }
 
@@ -75,20 +94,28 @@ impl<'a> FetchCursor<'a> {
                 self.current = None;
                 continue;
             }
-            let in_known = group.is_known(group.next);
-            let found = if in_known {
-                match self
-                    .cache
-                    .read()
-                    .next_group_object(group.group_id, group.next)
-                {
-                    Some(object) => NextObject::Object(object),
-                    None => NextObject::Finished,
+            let (in_known, cached) = {
+                let ledger = self.cache.read();
+                let in_known = group.is_known(group.next);
+                // Knowledge only shrinks by eviction, so a decided position the
+                // FETCH still owes that is no longer decided lost its object:
+                // the response cannot end with a FIN (draft-18 §10.12.3).
+                if in_known && group.decided_until(&ledger, group.next) < group.known_end {
+                    return Err(FetchInterrupted::Incomplete);
                 }
-            } else {
-                self.cache
-                    .next_group_object_or_wait(group.group_id, group.reopen_count, group.next)
-                    .await?
+                let cached = in_known
+                    .then(|| ledger.next_group_object(group.group_id, group.next))
+                    .flatten();
+                (in_known, cached)
+            };
+            let found = match cached {
+                Some(object) => NextObject::Object(object),
+                None if in_known => NextObject::Finished,
+                None => {
+                    self.cache
+                        .next_group_object_or_wait(group.group_id, group.reopen_count, group.next)
+                        .await?
+                }
             };
             match found {
                 // draft-14 §9.2.1.3: an expired object must not start to be
@@ -109,9 +136,15 @@ impl<'a> FetchCursor<'a> {
                 // Group reads return only cached objects: FETCH never serves
                 // an object whose payload is still arriving.
                 NextObject::Partial(_) => unreachable!("a group read returned a partial object"),
-                NextObject::Finished if group.fully_known => self.current = None,
+                NextObject::Finished if group.is_fully_known() => self.current = None,
                 NextObject::Finished if in_known => {
-                    group.next = group.frontier.map_or(group.next, ObjectCursor::At);
+                    group.next = group
+                        .known_end
+                        .and_then(|end| match end {
+                            LocationCursor::At(end) => Some(ObjectCursor::At(end.object_id)),
+                            LocationCursor::PastLast => None,
+                        })
+                        .unwrap_or(group.next);
                 }
                 NextObject::Finished => self.current = None,
             }
@@ -121,15 +154,9 @@ impl<'a> FetchCursor<'a> {
     fn enter_group(&self, group_id: u64) -> GroupCursor {
         let ledger = self.cache.read();
         let reopen_count = ledger.reopen_count_in_group(group_id);
-        let known_prefix_end = ledger
+        let known_end = ledger
             .known_ranges
             .end_of_range_containing(location(group_id, 0));
-        let fully_known = known_prefix_end
-            .is_some_and(|end| end > LocationCursor::At(location(group_id, u64::MAX)));
-        let frontier = match known_prefix_end {
-            Some(LocationCursor::At(end)) if end.group_id == group_id => Some(end.object_id),
-            _ => None,
-        };
         let next = if group_id == self.start.group_id {
             ObjectCursor::At(self.start.object_id)
         } else {
@@ -143,8 +170,7 @@ impl<'a> FetchCursor<'a> {
         GroupCursor {
             group_id,
             reopen_count,
-            fully_known,
-            frontier,
+            known_end,
             next,
             end_exclusive,
         }

@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
 pub(crate) mod error_codes;
@@ -56,8 +57,8 @@ enum LateResponseAction {
     Discard,
     Unsubscribe,
     Unsubscribed,
-    UnsubscribeNamespace { namespace: Vec<String> },
-    PublishNamespaceDone { namespace: Vec<String> },
+    UnsubscribeNamespace { namespace: TrackNamespace },
+    PublishNamespaceDone { namespace: TrackNamespace },
     PublishDone,
     FetchCancel,
 }
@@ -888,6 +889,7 @@ fn close_on_mismatched_late_response(
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use std::{
         pin::Pin,
         sync::{Arc, atomic::Ordering},
@@ -1059,7 +1061,11 @@ mod tests {
         let context = publisher.session.clone();
         let _unanswered = tokio::spawn(async move {
             publisher
-                .publish("ns".into(), "track".into(), PublishOption::default())
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default(),
+                )
                 .await
         });
         let SessionEvent::Publish(_) = next_event(&client).await else {
@@ -1120,7 +1126,7 @@ mod tests {
             &context.connection(),
             REQUEST_ID,
             LateResponseAction::UnsubscribeNamespace {
-                namespace: vec!["room".to_string(), "a".to_string()],
+                namespace: TrackNamespace::from(["room", "a"]),
             },
             ResponseMessage::SubscribeNameSpaceOk(REQUEST_ID),
         )
@@ -1130,7 +1136,10 @@ mod tests {
         let SessionEvent::UnsubscribeNamespace(unsubscribe) = next_event(&client).await else {
             panic!("expected UNSUBSCRIBE_NAMESPACE");
         };
-        assert_eq!(unsubscribe.track_namespace_prefix, "room/a");
+        assert_eq!(
+            unsubscribe.track_namespace_prefix,
+            TrackNamespace::from(["room", "a"])
+        );
     }
 
     #[tokio::test]
@@ -1145,7 +1154,7 @@ mod tests {
             &context.connection(),
             REQUEST_ID,
             LateResponseAction::PublishNamespaceDone {
-                namespace: vec!["room".to_string(), "a".to_string()],
+                namespace: TrackNamespace::from(["room", "a"]),
             },
             ResponseMessage::PublishNamespaceOk(REQUEST_ID),
         )
@@ -1155,7 +1164,7 @@ mod tests {
         let SessionEvent::PublishNamespaceDone(done) = next_event(&client).await else {
             panic!("expected PUBLISH_NAMESPACE_DONE");
         };
-        assert_eq!(done.track_namespace, "room/a");
+        assert_eq!(done.track_namespace, TrackNamespace::from(["room", "a"]));
     }
 
     #[tokio::test]
@@ -1192,8 +1201,8 @@ mod tests {
         let subscribing = tokio::spawn(async move {
             subscriber
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption::default(),
                 )
                 .await
@@ -1210,8 +1219,8 @@ mod tests {
         let (published, _accepted) = within(async {
             tokio::join!(
                 publisher.publish(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     PublishOption::default()
                 ),
                 accept_publish(&client)
@@ -1256,7 +1265,8 @@ mod tests {
         let (client, server) = spawn_connected_native_sessions("draft14-publish-not-blocked").await;
         let subscriber = client.subscriber();
         let (subscribed, ()) = tokio::join!(
-            subscriber.subscribe_namespace("live".into(), NamespaceInterest::Tracks),
+            subscriber
+                .subscribe_namespace(TrackNamespace::from(["live"]), NamespaceInterest::Tracks),
             async {
                 let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
                     panic!("expected SUBSCRIBE_NAMESPACE");
@@ -1271,7 +1281,11 @@ mod tests {
         let publisher = server.publisher();
         let (published, _accepted) = within(async {
             tokio::join!(
-                publisher.publish("live/room".into(), "video".into(), PublishOption::default()),
+                publisher.publish(
+                    TrackNamespace::from(["live", "room"]),
+                    "video".into(),
+                    PublishOption::default()
+                ),
                 accept_publish(&client)
             )
         })
@@ -1284,8 +1298,8 @@ mod tests {
     fn track_status(request_id: u64) -> Subscribe {
         Subscribe {
             request_id,
-            track_namespace: vec!["ns".to_string()],
-            track_name: "track".to_string(),
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             forward: false,
@@ -1457,7 +1471,7 @@ mod tests {
         // Act
         let sent = server
             .publisher()
-            .begin_publish_subscribed_namespace("live/room".into())
+            .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
             .await;
         let announced = next_event(&client).await;
 
@@ -1466,7 +1480,10 @@ mod tests {
         let SessionEvent::PublishNamespace(announced) = announced else {
             panic!("expected PUBLISH_NAMESPACE, got {announced:?}");
         };
-        assert_eq!(announced.track_namespace, "live/room");
+        assert_eq!(
+            announced.track_namespace,
+            TrackNamespace::from(["live", "room"])
+        );
     }
 
     #[tokio::test]
@@ -1550,7 +1567,7 @@ mod tests {
         let reservation = channel.reserve_request_id().await.unwrap();
         let request = OutgoingRequest::SubscribeNamespace(SubscribeNamespace {
             request_id: reservation.request_id(),
-            track_namespace_prefix: vec![],
+            track_namespace_prefix: TrackNamespace::default(),
             authorization_token: vec![],
             trace_context: None,
         });
@@ -1578,7 +1595,7 @@ mod tests {
         // Act
         let refused = client
             .subscriber()
-            .subscribe_namespace(String::new(), NamespaceInterest::Namespaces)
+            .subscribe_namespace(TrackNamespace::default(), NamespaceInterest::Namespaces)
             .await;
 
         // Assert: draft-14 §2.4.1 has 1 to 32 fields
@@ -1597,8 +1614,8 @@ mod tests {
         let channel = ControlChannel::of(&connection);
         let reservation = channel.reserve_request_id().await.unwrap();
         let request = OutgoingRequest::Subscribe(Subscribe {
-            track_namespace: vec!["n".repeat(4000)],
-            track_name: "t".repeat(97),
+            track_namespace: TrackNamespace::from(["n".repeat(4000)]),
+            track_name: TrackName::from("t".repeat(97)),
             ..track_status(reservation.request_id())
         });
 
@@ -1856,7 +1873,10 @@ mod tests {
         // Act: PUBLISH_NAMESPACE_DONE takes no Request ID, so the Maximum
         // Request ID does not limit it
         for _ in 0..MESSAGES {
-            publisher.publish_namespace_done("ns".into()).await.unwrap();
+            publisher
+                .publish_namespace_done(TrackNamespace::from(["ns"]))
+                .await
+                .unwrap();
         }
         let unread = unread_events_at_the_limit(&server).await;
         let mut read = 0;
@@ -1884,7 +1904,10 @@ mod tests {
 
         // Act
         for _ in 0..MESSAGES {
-            publisher.publish_namespace_done("ns".into()).await.unwrap();
+            publisher
+                .publish_namespace_done(TrackNamespace::from(["ns"]))
+                .await
+                .unwrap();
         }
         let unread = unread_events_at_the_limit(&client).await;
         let mut read = 0;

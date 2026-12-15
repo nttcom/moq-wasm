@@ -6,6 +6,7 @@ use moqt::{
 
 use crate::modules::{
     auth::verified_token::{ANONYMOUS_APP_ID, VerifiedToken},
+    domain::track_key::TrackNamespace,
     session::{
         handler::{
             subscribe_namespace::SubscribeNamespaceHandler,
@@ -19,18 +20,21 @@ use crate::modules::{
 // for the root is served as one for `anon`: clients that subscribe to the root
 // unconditionally (moq-rs does on every session) still discover anonymous
 // broadcasts instead of being refused.
-fn is_anonymous_root(token: Option<&VerifiedToken>, track_namespace_prefix: &str) -> bool {
-    track_namespace_prefix.is_empty() && token.is_some_and(VerifiedToken::is_anonymous)
+fn is_anonymous_root(
+    token: Option<&VerifiedToken>,
+    track_namespace_prefix: &TrackNamespace,
+) -> bool {
+    track_namespace_prefix.fields().is_empty() && token.is_some_and(VerifiedToken::is_anonymous)
 }
 
-pub(crate) fn scope_anonymous_root_prefix<'a>(
+pub(crate) fn scope_anonymous_root_prefix(
     token: Option<&VerifiedToken>,
-    track_namespace_prefix: &'a str,
-) -> &'a str {
+    track_namespace_prefix: &TrackNamespace,
+) -> TrackNamespace {
     if is_anonymous_root(token, track_namespace_prefix) {
-        ANONYMOUS_APP_ID
+        TrackNamespace::from([ANONYMOUS_APP_ID])
     } else {
-        track_namespace_prefix
+        track_namespace_prefix.clone()
     }
 }
 
@@ -44,32 +48,23 @@ pub(crate) fn scope_anonymous_root_subscription(
         {
             MoqtSessionEvent::SubscribeNamespace(Box::new(AnonymousRootSubscribeNamespace {
                 inner: handler,
-                track_namespace_prefix_tuple: vec![ANONYMOUS_APP_ID.to_string()],
+                track_namespace_prefix: TrackNamespace::from([ANONYMOUS_APP_ID]),
             }))
         }
         MoqtSessionEvent::SubscribeNamespaceUpdate(handler)
             if is_anonymous_root(token, handler.track_namespace_prefix())
                 || is_anonymous_root(token, handler.new_track_namespace_prefix()) =>
         {
-            let new_track_namespace_prefix_tuple =
-                if is_anonymous_root(token, handler.new_track_namespace_prefix()) {
-                    vec![ANONYMOUS_APP_ID.to_string()]
-                } else {
-                    handler.new_track_namespace_prefix_tuple().to_vec()
-                };
             MoqtSessionEvent::SubscribeNamespaceUpdate(Box::new(
                 AnonymousRootSubscribeNamespaceUpdate {
                     track_namespace_prefix: scope_anonymous_root_prefix(
                         token,
                         handler.track_namespace_prefix(),
-                    )
-                    .to_string(),
+                    ),
                     new_track_namespace_prefix: scope_anonymous_root_prefix(
                         token,
                         handler.new_track_namespace_prefix(),
-                    )
-                    .to_string(),
-                    new_track_namespace_prefix_tuple,
+                    ),
                     inner: handler,
                 },
             ))
@@ -82,23 +77,18 @@ pub(crate) fn scope_anonymous_root_subscription(
 /// `anon` as its SUBSCRIBE_NAMESPACE for the root is.
 struct AnonymousRootSubscribeNamespaceUpdate {
     inner: Box<dyn SubscribeNamespaceUpdateHandler>,
-    track_namespace_prefix: String,
-    new_track_namespace_prefix: String,
-    new_track_namespace_prefix_tuple: Vec<String>,
+    track_namespace_prefix: TrackNamespace,
+    new_track_namespace_prefix: TrackNamespace,
 }
 
 #[async_trait]
 impl SubscribeNamespaceUpdateHandler for AnonymousRootSubscribeNamespaceUpdate {
-    fn track_namespace_prefix(&self) -> &str {
+    fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.track_namespace_prefix
     }
 
-    fn new_track_namespace_prefix(&self) -> &str {
+    fn new_track_namespace_prefix(&self) -> &TrackNamespace {
         &self.new_track_namespace_prefix
-    }
-
-    fn new_track_namespace_prefix_tuple(&self) -> &[String] {
-        &self.new_track_namespace_prefix_tuple
     }
 
     fn interest(&self) -> NamespaceInterest {
@@ -116,7 +106,7 @@ impl SubscribeNamespaceUpdateHandler for AnonymousRootSubscribeNamespaceUpdate {
 
 struct AnonymousRootSubscribeNamespace {
     inner: Box<dyn SubscribeNamespaceHandler>,
-    track_namespace_prefix_tuple: Vec<String>,
+    track_namespace_prefix: TrackNamespace,
 }
 
 #[async_trait]
@@ -124,12 +114,9 @@ impl SubscribeNamespaceHandler for AnonymousRootSubscribeNamespace {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.inner.trace_context()
     }
-    fn track_namespace_prefix(&self) -> &str {
-        ANONYMOUS_APP_ID
-    }
 
-    fn track_namespace_prefix_tuple(&self) -> &[String] {
-        &self.track_namespace_prefix_tuple
+    fn track_namespace_prefix(&self) -> &TrackNamespace {
+        &self.track_namespace_prefix
     }
 
     fn interest(&self) -> NamespaceInterest {
@@ -155,14 +142,15 @@ impl SubscribeNamespaceHandler for AnonymousRootSubscribeNamespace {
 
 #[cfg(test)]
 mod tests {
-    use moqt::namespace::NamespaceInterest;
+    use moqt::{TrackNamespace, namespace::NamespaceInterest};
 
     use super::{scope_anonymous_root_prefix, scope_anonymous_root_subscription};
     use crate::modules::{
         auth::{test_support::app_token, verified_token::VerifiedToken},
         session::moqt_session_event::MoqtSessionEvent,
-        test_support::mock_session::{
-            MockSubscribeNamespaceHandler, MockSubscribeNamespaceUpdateHandler,
+        test_support::{
+            mock_session::{MockSubscribeNamespaceHandler, MockSubscribeNamespaceUpdateHandler},
+            ns,
         },
     };
 
@@ -172,14 +160,11 @@ mod tests {
         )))
     }
 
-    fn requested_prefix(event: &MoqtSessionEvent) -> (&str, &[String]) {
+    fn requested_prefix(event: &MoqtSessionEvent) -> &TrackNamespace {
         let MoqtSessionEvent::SubscribeNamespace(handler) = event else {
             panic!("expected SubscribeNamespace, got {event:?}");
         };
-        (
-            handler.track_namespace_prefix(),
-            handler.track_namespace_prefix_tuple(),
-        )
+        handler.track_namespace_prefix()
     }
 
     #[test]
@@ -191,10 +176,7 @@ mod tests {
         let event = scope_anonymous_root_subscription(Some(&token), subscribe_namespace_event(""));
 
         // Assert
-        assert_eq!(
-            requested_prefix(&event),
-            ("anon", &["anon".to_string()][..])
-        );
+        assert_eq!(requested_prefix(&event), &TrackNamespace::from(["anon"]));
     }
 
     #[test]
@@ -233,7 +215,7 @@ mod tests {
         // Assert
         assert_eq!(
             requested_prefix(&event),
-            ("anon/room", &["anon".to_string(), "room".to_string()][..])
+            &TrackNamespace::from(["anon", "room"])
         );
     }
 
@@ -246,7 +228,7 @@ mod tests {
         let event = scope_anonymous_root_subscription(Some(&token), subscribe_namespace_event(""));
 
         // Assert
-        assert_eq!(requested_prefix(&event), ("", &[][..]));
+        assert_eq!(requested_prefix(&event), &TrackNamespace::default());
     }
 
     #[test]
@@ -258,22 +240,22 @@ mod tests {
         let event = scope_anonymous_root_subscription(Some(&token), subscribe_namespace_event(""));
 
         // Assert
-        assert_eq!(requested_prefix(&event), ("", &[][..]));
+        assert_eq!(requested_prefix(&event), &TrackNamespace::default());
     }
 
     #[test]
     fn anonymous_root_unsubscription_is_scoped_to_the_anon_namespace() {
         // Act / Assert
         assert_eq!(
-            scope_anonymous_root_prefix(Some(&VerifiedToken::anonymous()), ""),
-            "anon"
+            scope_anonymous_root_prefix(Some(&VerifiedToken::anonymous()), &ns("")),
+            ns("anon")
         );
     }
 
     #[test]
     fn root_unsubscription_without_a_token_is_kept() {
         // Act / Assert
-        assert_eq!(scope_anonymous_root_prefix(None, ""), "");
+        assert_eq!(scope_anonymous_root_prefix(None, &ns("")), ns(""));
     }
 
     #[test]
@@ -296,8 +278,13 @@ mod tests {
         let MoqtSessionEvent::SubscribeNamespaceUpdate(scoped) = event else {
             panic!("expected SubscribeNamespaceUpdate, got {event:?}");
         };
-        assert_eq!(scoped.track_namespace_prefix(), "anon");
-        assert_eq!(scoped.new_track_namespace_prefix(), "anon/room");
-        assert_eq!(scoped.new_track_namespace_prefix_tuple(), ["anon", "room"]);
+        assert_eq!(
+            scoped.track_namespace_prefix(),
+            &TrackNamespace::from(["anon"])
+        );
+        assert_eq!(
+            scoped.new_track_namespace_prefix(),
+            &TrackNamespace::from(["anon", "room"])
+        );
     }
 }

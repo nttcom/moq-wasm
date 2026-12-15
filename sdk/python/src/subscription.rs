@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::scope::SessionScope;
+use crate::scope::{RuntimeHandle, SessionScope};
 use mediapack::loc::{LocObject, LocValue, from_extension_headers};
 use moqt::{
     client::{self, ReceivedObject, SubscriptionEvent},
@@ -95,14 +95,14 @@ pub struct PublishDone {
 /// A subscription, iterated for its objects until the publisher ends it.
 #[pyclass(module = "moq_wasm")]
 pub struct Subscription {
-    subscription: Arc<client::Subscription>,
+    subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
 }
 
 impl Subscription {
     pub(crate) fn new(subscription: client::Subscription, scope: SessionScope) -> Self {
         Self {
-            subscription: Arc::new(subscription),
+            subscription: RuntimeHandle::new(subscription),
             scope,
         }
     }
@@ -115,7 +115,7 @@ impl Subscription {
     }
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             match subscription.next().await? {
                 Some(object) => Ok(Object::from(object)),
@@ -154,7 +154,7 @@ impl Subscription {
     }
 
     fn set_forward<'py>(&self, py: Python<'py>, forward: bool) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             subscription.set_forward(forward).await?;
             Ok(())
@@ -162,7 +162,7 @@ impl Subscription {
     }
 
     fn set_priority<'py>(&self, py: Python<'py>, priority: u8) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             subscription.set_priority(priority).await?;
             Ok(())
@@ -175,14 +175,14 @@ impl Subscription {
         py: Python<'py>,
         largest_group: Option<u64>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             Ok(subscription.request_new_group(largest_group).await?)
         })
     }
 
     fn end_before_group<'py>(&self, py: Python<'py>, group_id: u64) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             subscription.end_before_group(group_id).await?;
             Ok(())
@@ -190,7 +190,7 @@ impl Subscription {
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             subscription.close().await?;
             Ok(())
@@ -200,7 +200,7 @@ impl Subscription {
 
 #[pyclass(module = "moq_wasm")]
 pub struct ObjectsWithEndOfGroup {
-    subscription: Arc<client::Subscription>,
+    subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
 }
 
@@ -211,7 +211,7 @@ impl ObjectsWithEndOfGroup {
     }
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             loop {
                 return match subscription.next_event().await? {
@@ -232,7 +232,7 @@ impl ObjectsWithEndOfGroup {
 /// The subgroup streams of a subscription.
 #[pyclass(module = "moq_wasm")]
 pub struct Groups {
-    subscription: Arc<client::Subscription>,
+    subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
 }
 
@@ -243,7 +243,7 @@ impl Groups {
     }
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let subscription = self.subscription.clone();
+        let subscription = self.subscription.arc();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
             match subscription.next_group().await? {

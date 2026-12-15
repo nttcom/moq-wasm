@@ -1,7 +1,9 @@
 use bytes::Bytes;
 use moqt::object::{KeyValuePair, VariantType};
 
+use crate::modules::domain::track_key::TrackName;
 use crate::modules::session::subscription::{DownstreamSubscription, UpstreamSubscription};
+use crate::modules::test_support::ns;
 
 /// Track Properties the relay does not understand (draft-18 §2.5): Immutable
 /// Properties whose contents keep a two-byte encoding of 5 (§12.7), and an
@@ -25,8 +27,8 @@ fn subscriber_initiated(
 ) -> moqt::Subscription {
     moqt::Subscription::SubscriberInitiated(moqt::SubscriberInitiatedSubscription {
         request_id,
-        track_namespace: "ns".to_string(),
-        track_name: "track".to_string(),
+        track_namespace: ns("ns"),
+        track_name: TrackName::from("track"),
         track_alias: 0,
         expires: 0,
         group_order: moqt::object::GroupOrder::Ascending,

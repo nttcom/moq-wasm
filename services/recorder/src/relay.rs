@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use broadcast::parse_namespace_path;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RefreshToken, Session, Subscription,
-    TokenKeeper, TrackReader,
+    TokenKeeper, TrackName, TrackReader,
     fetch::{FetchDataReceiver, FetchOption},
     object::{ContentExists, Location},
     subscribe::{FilterType, SubscribeOption},
@@ -88,6 +89,8 @@ const FETCHED_GROUP_OBJECTS: u64 = 60;
 pub(crate) struct Track {
     pub(crate) subscription: Subscription,
     pub(crate) reader: TrackReader,
+    /// The track name the subscribe function was given.
+    pub(crate) name: String,
 }
 
 /// Subscribes from the largest object, which continues right after what
@@ -102,12 +105,17 @@ pub(crate) async fn subscribe(session: &Session, namespace: &str, name: &str) ->
     };
     let mut subscriber = session.subscriber();
     let subscription = subscriber
-        .subscribe(namespace.to_string(), name.to_string(), option)
+        .subscribe(
+            parse_namespace_path(namespace),
+            TrackName::from(name),
+            option,
+        )
         .await
         .with_context(|| format!("failed to subscribe {namespace}/{name}"))?;
     Ok(Track {
         reader: subscriber.track_reader(&subscription),
         subscription,
+        name: name.to_string(),
     })
 }
 
@@ -123,8 +131,8 @@ pub(crate) async fn subscribe_group_start(
     let (subscription, reader) = session
         .subscriber()
         .subscribe_group_start(
-            namespace.to_string(),
-            name.to_string(),
+            parse_namespace_path(namespace),
+            TrackName::from(name),
             FETCHED_GROUP_OBJECTS,
             SubscribeOption::default(),
         )
@@ -133,6 +141,7 @@ pub(crate) async fn subscribe_group_start(
     Ok(Track {
         reader,
         subscription,
+        name: name.to_string(),
     })
 }
 
@@ -152,8 +161,8 @@ pub(crate) async fn fetch_cached(
     let mut subscriber = session.subscriber();
     let handle = subscriber
         .fetch(
-            subscription.track_namespace().to_string(),
-            subscription.track_name().to_string(),
+            subscription.track_namespace().clone(),
+            subscription.track_name().clone(),
             Location {
                 group_id: 0,
                 object_id: 0,
@@ -186,14 +195,16 @@ mod tests {
         // Arrange: like a single-stream audio track, the publisher never starts a second group
         let mut publisher = FakePublisher::spawn();
         let origin = publisher.origin.clone();
+        let (track_namespace, track_name) =
+            (parse_namespace_path(NAMESPACE), TrackName::from(AUDIO));
         origin
-            .ensure_track(NAMESPACE, AUDIO, 0, Retention::NewestOnly)
+            .ensure_track(&track_namespace, &track_name, 0, Retention::NewestOnly)
             .await
             .unwrap();
         let write = |group, payload| {
             origin.write(
-                NAMESPACE,
-                AUDIO,
+                &track_namespace,
+                &track_name,
                 OutgoingObject::plain(group, Bytes::from_static(payload)),
             )
         };

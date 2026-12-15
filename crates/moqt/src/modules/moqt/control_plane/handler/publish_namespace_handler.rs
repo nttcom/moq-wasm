@@ -1,5 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -21,8 +21,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct PublishNamespaceHandler {
     request_id: u64,
-    pub track_namespace: String,
-    pub track_namespace_tuple: Vec<String>,
+    pub track_namespace: TrackNamespace,
     trace_context: Option<TraceContext>,
     pub(super) guard: ResponseGuard,
 }
@@ -56,8 +55,7 @@ impl PublishNamespaceHandler {
                 .get(),
             guard,
             trace_context: publish_namespace.trace_context,
-            track_namespace: join_namespace(&publish_namespace.track_namespace),
-            track_namespace_tuple: publish_namespace.track_namespace,
+            track_namespace: publish_namespace.track_namespace,
         }
     }
 
@@ -115,6 +113,7 @@ mod tests {
             transport::transport_send_stream::TransportSendError,
         },
     };
+    use crate::{TrackName, TrackNamespace};
 
     /// Answers a draft-18 PUBLISH_NAMESPACE with a REDIRECT naming
     /// `track_name` and returns what each side got.
@@ -124,7 +123,7 @@ mod tests {
         let request = tokio::spawn(async move {
             client
                 .publisher()
-                .publish_namespace("a/b".to_string())
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
                 .await
         });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
@@ -139,8 +138,8 @@ mod tests {
     fn redirect_target(track_name: &str) -> Redirect {
         Redirect {
             connect_uri: "moqt://relay-b.example".to_string(),
-            track_namespace: vec!["c".to_string()],
-            track_name: track_name.to_string(),
+            track_namespace: TrackNamespace::from(["c"]),
+            track_name: TrackName::from(track_name),
         }
     }
 
@@ -169,7 +168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exposes_track_namespace_as_tuple_and_joined_string() {
+    async fn exposes_the_track_namespace_fields_as_sent() {
         // Arrange
         let (port, accept) = spawn_native_server("publish-namespace-handler-namespace");
         let (client, server) = connect_sessions(&format!("moqt://127.0.0.1:{port}"), accept)
@@ -178,7 +177,7 @@ mod tests {
         let request = tokio::spawn(async move {
             client
                 .publisher()
-                .publish_namespace("a/b/c".to_string())
+                .publish_namespace(TrackNamespace::from(["a", "b", "c"]))
                 .await
         });
 
@@ -188,8 +187,10 @@ mod tests {
         };
 
         // Assert
-        assert_eq!(handler.track_namespace_tuple, vec!["a", "b", "c"]);
-        assert_eq!(handler.track_namespace, "a/b/c");
+        assert_eq!(
+            handler.track_namespace,
+            TrackNamespace::from(["a", "b", "c"])
+        );
         request.abort();
     }
 }

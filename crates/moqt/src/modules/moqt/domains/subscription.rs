@@ -3,6 +3,7 @@ use std::{future::Future, sync::Arc};
 use tokio::sync::watch;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
     modules::moqt::control_plane::control_messages::messages::{
@@ -28,14 +29,14 @@ impl Subscription {
         }
     }
 
-    pub fn track_namespace(&self) -> &str {
+    pub fn track_namespace(&self) -> &TrackNamespace {
         match self {
             Self::PublisherInitiated(subscription) => &subscription.track_namespace,
             Self::SubscriberInitiated(subscription) => &subscription.track_namespace,
         }
     }
 
-    pub fn track_name(&self) -> &str {
+    pub fn track_name(&self) -> &TrackName {
         match self {
             Self::PublisherInitiated(subscription) => &subscription.track_name,
             Self::SubscriberInitiated(subscription) => &subscription.track_name,
@@ -161,8 +162,8 @@ impl LastSubscribeUpdate {
 #[derive(Clone, Debug)]
 pub struct SubscriberInitiatedSubscription {
     pub request_id: u64,
-    pub track_namespace: String,
-    pub track_name: String,
+    pub track_namespace: TrackNamespace,
+    pub track_name: TrackName,
     pub track_alias: u64,
     pub expires: u64,
     pub group_order: GroupOrder,
@@ -177,8 +178,8 @@ pub struct SubscriberInitiatedSubscription {
 
 impl SubscriberInitiatedSubscription {
     pub(crate) fn new(
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         subscribe_ok: SubscribeOk,
         option: &SubscribeOption,
         end: SubscriptionEnd,
@@ -222,8 +223,8 @@ impl SubscriberInitiatedSubscription {
 #[derive(Clone, Debug)]
 pub struct PublisherInitiatedSubscription {
     pub request_id: u64,
-    pub track_namespace: String,
-    pub track_name: String,
+    pub track_namespace: TrackNamespace,
+    pub track_name: TrackName,
     pub track_alias: u64,
     pub group_order: GroupOrder,
     pub content_exists: ContentExists,
@@ -240,8 +241,8 @@ pub struct PublisherInitiatedSubscription {
 
 impl PublisherInitiatedSubscription {
     pub(crate) fn new(
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         track_alias: u64,
         publish_ok: PublishOk,
         track_properties: TrackProperties,

@@ -1,4 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::control_plane::control_messages::{
@@ -17,8 +18,8 @@ use bytes::{Buf, BufMut, BytesMut};
 #[cfg_attr(test, derive(Clone))]
 pub struct Subscribe {
     pub request_id: u64,
-    pub track_namespace: Vec<String>,
-    pub track_name: String,
+    pub track_namespace: TrackNamespace,
+    pub track_name: TrackName,
     pub subscriber_priority: u8,
     pub group_order: GroupOrder,
     pub forward: bool,
@@ -99,6 +100,7 @@ impl Subscribe {
 #[cfg(test)]
 mod tests {
     mod success {
+        use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use bytes::BytesMut;
 
         use crate::modules::moqt::control_plane::control_messages::messages::{
@@ -116,8 +118,8 @@ mod tests {
         #[test]
         fn packetize_latest_group() {
             let request_id = 0;
-            let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
-            let track_name = "track_name".to_string();
+            let track_namespace = TrackNamespace::from(["test", "test"]);
+            let track_name = TrackName::from("track_name");
             let subscriber_priority = 0;
             let group_order = GroupOrder::Ascending;
             let forward = false;
@@ -150,8 +152,8 @@ mod tests {
         #[test]
         fn packetize_absolute_start() {
             let request_id = 0;
-            let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
-            let track_name = "track_name".to_string();
+            let track_namespace = TrackNamespace::from(["test", "test"]);
+            let track_name = TrackName::from("track_name");
             let subscriber_priority = 0;
             let group_order = GroupOrder::Descending;
             let forward = false;
@@ -189,8 +191,8 @@ mod tests {
         #[test]
         fn packetize_absolute_range() {
             let request_id = 0;
-            let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
-            let track_name = "track_name".to_string();
+            let track_namespace = TrackNamespace::from(["test", "test"]);
+            let track_name = TrackName::from("track_name");
             let subscriber_priority = 0;
             let group_order = GroupOrder::Ascending;
             let forward = true;
@@ -238,8 +240,8 @@ mod tests {
             let depacketized_subscribe = Subscribe::decode(&mut buf).unwrap();
 
             let request_id = 0;
-            let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
-            let track_name = "track_name".to_string();
+            let track_namespace = TrackNamespace::from(["test", "test"]);
+            let track_name = TrackName::from("track_name");
             let subscriber_priority = 0;
             let group_order = GroupOrder::Ascending;
             let forward = true;
@@ -274,8 +276,8 @@ mod tests {
             let depacketized_subscribe = Subscribe::decode(&mut buf).unwrap();
 
             let request_id = 0;
-            let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
-            let track_name = "track_name".to_string();
+            let track_namespace = TrackNamespace::from(["test", "test"]);
+            let track_name = TrackName::from("track_name");
             let subscriber_priority = 0;
             let group_order = GroupOrder::Ascending;
             let forward = false;
@@ -321,8 +323,8 @@ mod tests {
             };
 
             let request_id = 0;
-            let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
-            let track_name = "track_name".to_string();
+            let track_namespace = TrackNamespace::from(["test", "test"]);
+            let track_name = TrackName::from("track_name");
             let subscriber_priority = 0;
             let group_order = GroupOrder::Ascending;
             let forward = false;
@@ -355,8 +357,8 @@ mod tests {
         fn packetize_and_depacketize_with_authorization_token() {
             let subscribe = Subscribe {
                 request_id: 7,
-                track_namespace: vec!["test".to_string()],
-                track_name: "track_name".to_string(),
+                track_namespace: TrackNamespace::from(["test"]),
+                track_name: TrackName::from("track_name"),
                 subscriber_priority: 1,
                 group_order: GroupOrder::Ascending,
                 forward: true,
@@ -383,8 +385,8 @@ mod tests {
             // Arrange
             let message = Subscribe {
                 request_id: 1,
-                track_namespace: vec!["room".to_string()],
-                track_name: "video".to_string(),
+                track_namespace: TrackNamespace::from(["room"]),
+                track_name: TrackName::from("video"),
                 subscriber_priority: 0,
                 group_order: GroupOrder::Ascending,
                 forward: true,

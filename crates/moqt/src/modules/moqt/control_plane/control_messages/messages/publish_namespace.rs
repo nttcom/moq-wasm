@@ -1,5 +1,6 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 use crate::modules::moqt::control_plane::control_messages::util;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::control_plane::control_messages::{
@@ -13,7 +14,7 @@ use bytes::BytesMut;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishNamespace {
     pub request_id: u64,
-    pub track_namespace: Vec<String>,
+    pub track_namespace: TrackNamespace,
     pub authorization_token: Vec<AuthorizationToken>,
     pub trace_context: Option<TraceContext>,
 }
@@ -21,7 +22,7 @@ pub struct PublishNamespace {
 impl PublishNamespace {
     pub fn new(
         request_id: u64,
-        track_namespace: Vec<String>,
+        track_namespace: TrackNamespace,
         authorization_token: Vec<AuthorizationToken>,
     ) -> Self {
         PublishNamespace {
@@ -69,16 +70,18 @@ impl PublishNamespace {
 #[cfg(test)]
 mod tests {
     mod success {
+        use crate::modules::moqt::names::TrackNamespace;
         use crate::modules::moqt::control_plane::control_messages::messages::publish_namespace::PublishNamespace;
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::{TEST_TRACEPARENT, TraceContext};
 
         mod packetize {
+            use crate::modules::moqt::names::TrackNamespace;
             use crate::modules::moqt::control_plane::control_messages::messages::publish_namespace::PublishNamespace;
 
             #[test]
             fn with_parameter() {
                 let request_id = 0;
-                let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
+                let track_namespace = TrackNamespace::from(["test", "test"]);
                 let parameters = vec![];
                 let announce_message =
                     PublishNamespace::new(request_id, track_namespace.clone(), parameters);
@@ -91,7 +94,7 @@ mod tests {
             #[test]
             fn without_parameter() {
                 let request_id = 0;
-                let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
+                let track_namespace = TrackNamespace::from(["test", "test"]);
                 let parameters = vec![];
                 let announce_message =
                     PublishNamespace::new(request_id, track_namespace.clone(), parameters);
@@ -113,7 +116,7 @@ mod tests {
             // Arrange
             let message = PublishNamespace::new(
                 1,
-                vec!["room".to_string()],
+                TrackNamespace::from(["room"]),
                 vec![AuthorizationToken::use_value_utf8("jwt")],
             );
             let expected_bytes = [1, 1, 4, 114, 111, 111, 109, 1, 3, 5, 3, 0, 106, 119, 116];
@@ -128,6 +131,7 @@ mod tests {
         }
 
         mod depacketize {
+            use crate::modules::moqt::names::TrackNamespace;
             use crate::modules::moqt::control_plane::control_messages::messages::publish_namespace::PublishNamespace;
             use bytes::BytesMut;
             #[test]
@@ -138,7 +142,7 @@ mod tests {
                 let mut buf = std::io::Cursor::new(&buf[..]);
                 let depacketized_announce_message = PublishNamespace::decode(&mut buf).unwrap();
                 let request_id = 0;
-                let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
+                let track_namespace = TrackNamespace::from(["test", "test"]);
                 let parameters = vec![];
                 let expected_announce_message =
                     PublishNamespace::new(request_id, track_namespace.clone(), parameters);
@@ -155,7 +159,7 @@ mod tests {
                 let depacketized_announce_message = PublishNamespace::decode(&mut buf).unwrap();
 
                 let request_id = 0;
-                let track_namespace = Vec::from(["test".to_string(), "test".to_string()]);
+                let track_namespace = TrackNamespace::from(["test", "test"]);
                 let parameters = vec![];
                 let expected_announce_message =
                     PublishNamespace::new(request_id, track_namespace.clone(), parameters);
@@ -169,7 +173,7 @@ mod tests {
             // Arrange
             let message = PublishNamespace {
                 trace_context: TraceContext::parse(TEST_TRACEPARENT.as_bytes()),
-                ..PublishNamespace::new(1, vec!["room".to_string()], vec![])
+                ..PublishNamespace::new(1, TrackNamespace::from(["room"]), vec![])
             };
 
             // Act
