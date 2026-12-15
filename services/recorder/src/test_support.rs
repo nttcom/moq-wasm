@@ -1,4 +1,10 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
@@ -427,6 +433,8 @@ pub(crate) struct FakePublisher {
     pub(crate) origin: OriginalPublisher,
     /// The track name of each SUBSCRIBE, sent once `origin` serves it.
     pub(crate) served: mpsc::UnboundedReceiver<String>,
+    /// The most subscriptions one track had live at once.
+    max_concurrent: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 pub(crate) struct ConnectedSessions {
@@ -454,18 +462,42 @@ impl FakePublisher {
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
         let serving = origin.clone();
+        let max_concurrent = Arc::new(Mutex::new(HashMap::new()));
+        let counted = Arc::clone(&max_concurrent);
         tokio::spawn(async move {
             let session = accept_session(&endpoint).await;
+            let mut active: HashMap<u64, String> = HashMap::new();
+            let mut counts: HashMap<String, usize> = HashMap::new();
             while let Ok(event) = session.receive_event().await {
-                let subscribed = match &event {
-                    SessionEvent::Subscribe(handler) => {
-                        handler.track_name.to_str().map(str::to_owned)
-                    }
+                let subscribe = match &event {
+                    SessionEvent::Subscribe(handler) => Some((
+                        handler.request_id(),
+                        handler.track_name.to_str().map(str::to_owned),
+                    )),
                     _ => None,
                 };
-                serving.handle(event).await;
-                if let Some(track_name) = subscribed {
+                let unsubscribe = match &event {
+                    SessionEvent::Unsubscribe(handler) => Some(handler.subscribe_id()),
+                    _ => None,
+                };
+                let remaining = serving.handle(event).await;
+                if let Some((request_id, Some(track_name))) = subscribe {
+                    if remaining.is_none() {
+                        active.insert(request_id, track_name.clone());
+                        let count = counts.entry(track_name.clone()).or_default();
+                        *count += 1;
+                        let mut max = counted.lock().unwrap();
+                        let most: &mut usize = max.entry(track_name.clone()).or_default();
+                        *most = (*most).max(*count);
+                    }
                     let _ = served_sender.send(track_name);
+                }
+                if let Some(request_id) = unsubscribe
+                    && remaining.is_none()
+                    && let Some(track_name) = active.remove(&request_id)
+                    && let Some(count) = counts.get_mut(&track_name)
+                {
+                    *count -= 1;
                 }
             }
         });
@@ -473,7 +505,17 @@ impl FakePublisher {
             url,
             origin,
             served,
+            max_concurrent,
         }
+    }
+
+    pub(crate) fn max_concurrent(&self, track_name: &str) -> usize {
+        self.max_concurrent
+            .lock()
+            .unwrap()
+            .get(track_name)
+            .copied()
+            .unwrap_or(0)
     }
 }
 

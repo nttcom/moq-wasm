@@ -19,7 +19,7 @@ use tokio::{
 use crate::{
     Args,
     archive_chunks::ChunkWriter,
-    archive_receiver::{ArchiveTrack, Event},
+    archive_receiver::{ArchiveTrack, CatalogFeed, Event},
     recorder::{BroadcastOptions, Content, choice, default_output_path},
     recording_clock::RecordingClock,
 };
@@ -68,17 +68,15 @@ async fn record_until(
         segment_length: None,
         upload: None,
     };
-    record_broadcast(
+    let catalog = CatalogFeed::subscribe(session, &args.namespace).await?;
+    let source = ArchiveSource {
         session,
-        &args.namespace,
-        Some(path),
-        &options,
-        chunks,
-        None,
-        stop,
-    )
-    .await
-    .map(drop)
+        namespace: &args.namespace,
+        catalog: &catalog,
+    };
+    record_broadcast(&source, Some(path), &options, chunks, None, stop)
+        .await
+        .map(drop)
 }
 
 fn part_path(path: &Path, index: usize) -> PathBuf {
@@ -93,6 +91,15 @@ fn part_path(path: &Path, index: usize) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// One broadcast's session and namespace, with the catalog subscription its
+/// archive parts share.
+#[derive(Clone, Copy)]
+pub(crate) struct ArchiveSource<'a> {
+    pub(crate) session: &'a Session,
+    pub(crate) namespace: &'a str,
+    pub(crate) catalog: &'a CatalogFeed,
+}
+
 /// Records the broadcast as one archive per stretch in which no recorded
 /// track was replaced, so each archive's replay lists one track per kind: a
 /// catalog that swaps a video or audio track the archive holds media of for
@@ -103,8 +110,7 @@ fn part_path(path: &Path, index: usize) -> PathBuf {
 /// media and the event timelines on it. Returns the uploaded keys in archive
 /// order.
 pub(crate) async fn record_broadcast(
-    session: &Session,
-    namespace: &str,
+    source: &ArchiveSource<'_>,
     path: Option<PathBuf>,
     options: &BroadcastOptions,
     chunks: Option<ChunkWriter>,
@@ -117,16 +123,8 @@ pub(crate) async fn record_broadcast(
     loop {
         let part_path = path.as_deref().map(|path| part_path(path, index));
         let part_chunks = chunks.as_ref().map(|chunks| chunks.part(index));
-        let (key, end) = record_part(
-            session,
-            namespace,
-            part_path,
-            options,
-            part_chunks,
-            clock,
-            &mut stop,
-        )
-        .await?;
+        let (key, end) =
+            record_part(source, part_path, options, part_chunks, clock, &mut stop).await?;
         keys.extend(key);
         if end == PartEnd::Done {
             return Ok(keys);
@@ -142,23 +140,15 @@ enum PartEnd {
 }
 
 async fn record_part(
-    session: &Session,
-    namespace: &str,
+    source: &ArchiveSource<'_>,
     path: Option<PathBuf>,
     options: &BroadcastOptions,
     chunks: Option<ChunkWriter>,
     clock: Option<RecordingClock>,
     mut stop: impl Future<Output = ()> + Unpin,
 ) -> Result<(Option<object_store::path::Path>, PartEnd)> {
-    let mut archive = Archive::create(path, namespace, chunks).await?;
-    let mut catalog = ArchiveTrack::subscribe(
-        session,
-        namespace,
-        "catalog",
-        FilterType::LargestObject,
-        true,
-    )
-    .await?;
+    let mut archive = Archive::create(path, source.namespace, chunks).await?;
+    let mut catalog = source.catalog.reader()?;
     let (mut video, mut audio): (Option<ArchiveTrack>, Option<ArchiveTrack>) = (None, None);
     let mut selected = Selection::default();
     // The video and audio track the archive holds media of.
@@ -170,10 +160,10 @@ async fn record_part(
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            close = session.closed() => anyhow::bail!("relay session closed: {close}"),
+            close = source.session.closed() => anyhow::bail!("relay session closed: {close}"),
             item = catalog.next(), if catalog_open => match item? {
                 Some(event) => {
-                    let document = catalog_document(namespace, &event)?;
+                    let document = catalog_document(source.namespace, &event)?;
                     let selection = document
                         .as_ref()
                         .map(|document| selection::select_tracks(document, choice(options)))
@@ -187,19 +177,25 @@ async fn record_part(
                     let (Some(document), Some(selection)) = (document, selection) else { continue };
                     if options.content == Content::Camera {
                         let names = selection::event_timelines(&document).map(|track| track.name.as_str());
-                        subscribe_event_timelines(session, namespace, names, &mut event_timelines).await?;
+                        subscribe_event_timelines(source.session, source.namespace, names, &mut event_timelines).await?;
                     }
                     let video_name = selection.video.as_ref().map(|v| v.name.as_str());
                     let audio_name = selection.audio.as_ref().map(|a| a.name.as_str());
                     if video.as_ref().map(|t| t.name.as_str()) != video_name {
+                        if let Some(track) = video.take() {
+                            track.close().await;
+                        }
                         video = match video_name {
-                            Some(name) => Some(ArchiveTrack::subscribe(session, namespace, name, FilterType::NextGroupStart, false).await?),
+                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::NextGroupStart, false).await?),
                             None => None,
                         };
                     }
                     if audio.as_ref().map(|t| t.name.as_str()) != audio_name {
+                        if let Some(track) = audio.take() {
+                            track.close().await;
+                        }
                         audio = match audio_name {
-                            Some(name) => Some(ArchiveTrack::subscribe(session, namespace, name, FilterType::LargestObject, false).await?),
+                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::LargestObject, false).await?),
                             None => None,
                         };
                     }
@@ -227,13 +223,23 @@ async fn record_part(
             },
             (index, item) = next_of(&mut event_timelines) => match item? {
                 Some(event) => archive.write_event(&event_timelines[index].name, event_timeline_on_clock(clock, event)).await?,
-                None => drop(event_timelines.remove(index)),
+                None => event_timelines.remove(index).close().await,
             },
         }
         if !catalog_open && video.is_none() && audio.is_none() && event_timelines.is_empty() {
             break;
         }
     }
+    if let Some(track) = video.take() {
+        track.close().await;
+    }
+    if let Some(track) = audio.take() {
+        track.close().await;
+    }
+    for track in event_timelines.drain(..) {
+        track.close().await;
+    }
+    drop(catalog);
     Ok((archive.finish().await?, end))
 }
 
@@ -1122,6 +1128,26 @@ mod tests {
         assert!(!next.contains("\"track\":\"video_480p\""));
         for data in [first, next] {
             assert!(data.lines().any(|line| line == "{\"complete\":true}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_switch_keeps_one_live_subscription_per_track() {
+        // Arrange
+        let mut switch = RenditionSwitch::start().await;
+        switch.write_frame("video_480p", "archive.jsonl").await;
+
+        // Act: a taller rendition the recorder prefers
+        publish_rendition_catalog(&switch.publisher.origin, &[480, 720]).await;
+        switch.served("video_720p").await;
+        switch.write_frame("video_720p", "archive-1.jsonl").await;
+        let counts = ["catalog", "video_480p", "video_720p"]
+            .map(|name| (name, switch.publisher.max_concurrent(name)));
+        switch.stop().await;
+
+        // Assert
+        for (name, count) in counts {
+            assert_eq!(count, 1, "live subscriptions to {name}");
         }
     }
 
