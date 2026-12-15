@@ -341,6 +341,7 @@ export class TrackWriter {
 export type TransportStats = {
     readonly sentBytes: number;
     readonly receivedBytes: number;
+    readonly rttMs?: number;
 };
 
 // (No @packageDocumentation comment for this package)

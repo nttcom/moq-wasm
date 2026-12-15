@@ -157,12 +157,15 @@ impl Session {
         self.scope.token()
     }
 
+    /// The byte counts span every connection; RTT is the current connection's.
     #[wasm_bindgen(js_name = transportStats)]
     pub fn transport_stats(&self) -> TransportStats {
         let bytes = self.session.transferred_bytes();
+        let rtt = self.session.transport_stats().rtt;
         TransportStats {
             sent_bytes: bytes.sent as f64,
             received_bytes: bytes.received as f64,
+            rtt_ms: (!rtt.is_zero()).then_some(rtt.as_secs_f64() * 1_000.0),
         }
     }
 
@@ -831,6 +834,9 @@ pub struct TransportStats {
     pub sent_bytes: f64,
     #[wasm_bindgen(readonly, js_name = receivedBytes)]
     pub received_bytes: f64,
+    /// The current connection's smoothed RTT in ms; absent while unknown.
+    #[wasm_bindgen(readonly, js_name = rttMs)]
+    pub rtt_ms: Option<f64>,
 }
 
 fn token_source(

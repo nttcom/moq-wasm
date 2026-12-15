@@ -86,7 +86,11 @@ export function isSessionClosedError(error: unknown): error is SessionClosedErro
 
 export type MoqVersion = 'draft-14' | 'draft-18'
 
-export type TransportStats = { readonly sentBytes: number; readonly receivedBytes: number }
+export type TransportStats = {
+  readonly sentBytes: number
+  readonly receivedBytes: number
+  readonly rttMs?: number
+}
 
 export type MoqConnectOptions = {
   /// Called before each CLIENT_SETUP (a reconnect or a GOAWAY move included), and during a
@@ -225,10 +229,15 @@ export class MoqSession {
   }
 
   /// Bytes sent and received since the session opened, over every connection
-  /// a GOAWAY move or reconnect opened.
+  /// a GOAWAY move or reconnect opened. `rttMs` is the current connection's
+  /// smoothed RTT over WebTransport when known; the first call may return no
+  /// RTT because it starts the measurement.
   transportStats(): TransportStats {
     const stats = this.inner.transportStats()
-    const copy = { sentBytes: stats.sentBytes, receivedBytes: stats.receivedBytes }
+    const copy: TransportStats =
+      stats.rttMs === undefined
+        ? { sentBytes: stats.sentBytes, receivedBytes: stats.receivedBytes }
+        : { sentBytes: stats.sentBytes, receivedBytes: stats.receivedBytes, rttMs: stats.rttMs }
     stats.free()
     return copy
   }
