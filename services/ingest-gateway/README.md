@@ -52,7 +52,7 @@ All commands publish to `anon/live/test`:
 | `make ffmpeg-rtmp` | Test pattern + 1 kHz tone over RTMP |
 | `make ffmpeg-rtp` | Test pattern + tone over RTP (writes `assets/rtp.sdp`; start before `make ingest-gateway-rtp`) |
 | `make ffmpeg-srt-bbb-local` | Looped Big Buck Bunny to `localhost:9000` |
-| `make ffmpeg-srt-bbb-remote` | Big Buck Bunny to `relay-1.moqt.research.skyway.io:9000` (no local relay needed) |
+| `make ffmpeg-srt-bbb-remote` | Big Buck Bunny to `ingest.moqt.research.skyway.io:9000` (no local relay needed) |
 
 Big Buck Bunny (263 MiB) downloads to `assets/bbb/` on first use ((c) 2008 Blender Foundation | www.bigbuckbunny.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
