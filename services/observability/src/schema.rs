@@ -14,19 +14,14 @@ pub const SESSION_STATS: &str = "session_stats";
 pub const TRACK_STATS: &str = "track_stats";
 pub const SUBSCRIPTION_STATS: &str = "subscription_stats";
 
-/// The table the ClickStack collector writes the relays' OTLP logs into.
 const OTEL_LOGS: &str = "otel.otel_logs";
 const OTEL_LOGS_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 const COUNTER: &str = "UInt64";
 
-/// Where a table's rows sit in a snapshot.
 enum Rows {
-    /// The whole snapshot JSON, as `payload`.
     Snapshot,
-    /// One row from the object under this key.
     Object(&'static str),
-    /// One row per element of the array under this key.
     Array(&'static str),
 }
 
@@ -126,7 +121,6 @@ const TABLES: &[Table] = &[
     },
 ];
 
-/// Every table starts with these, ahead of its own `columns`.
 const KEY_COLUMNS: &[(&str, &str)] = &[
     ("relay_id", "LowCardinality(String)"),
     ("timestamp_ms", "UInt64"),
@@ -136,19 +130,12 @@ const KEY_COLUMNS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Creates the database and its tables, then rebuilds every table that lacks
-/// its `settings`. Once the collector has created `otel.otel_logs`, it creates
-/// the materialized views that fill the tables from the relays' snapshot
-/// records.
-/// The views are dropped first, so a rebuild never copies a table something
-/// inserts into. Snapshots logged before the views are recreated are not stored.
 pub async fn apply(clickhouse: &ClickHouse) -> anyhow::Result<()> {
     let database = clickhouse.database();
     for statement in statements(database) {
         clickhouse.execute(&statement).await?;
     }
     for table in TABLES.iter().filter(|table| !table.settings.is_empty()) {
-        // A rebuild interrupted after the swap leaves the old data here.
         clickhouse
             .execute(&format!(
                 "DROP TABLE IF EXISTS {database}.{} SYNC",
@@ -201,8 +188,6 @@ async fn wait_for_otel_logs(clickhouse: &ClickHouse) -> anyhow::Result<()> {
     }
 }
 
-/// Idempotent: a table created by an older build gains the columns added
-/// since, so a query naming them does not fail.
 pub fn statements(database: &str) -> Vec<String> {
     std::iter::once(format!("CREATE DATABASE IF NOT EXISTS {database}"))
         .chain(TABLES.iter().map(|table| {
@@ -284,9 +269,6 @@ fn view_name(table: &Table) -> String {
     format!("{}_from_otel", table.name)
 }
 
-/// A materialized view from `otel.otel_logs` into `table`: ClickHouse runs it
-/// on every block the collector inserts, so each snapshot record becomes the
-/// table's rows as it arrives.
 fn create_view(database: &str, table: &Table) -> String {
     let extract = |source: &str| {
         table

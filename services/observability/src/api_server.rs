@@ -33,9 +33,7 @@ const MAX_SPAN_MS: u64 = RETENTION_DAYS as u64 * 86_400_000;
 
 pub struct ApiState {
     pub clickhouse: ClickHouse,
-    /// `None` answers only requests without a token, which read `anon`.
     pub verifier: Option<Arc<AppVerifier>>,
-    /// `None` answers `POST /api/client-telemetry` with 404.
     pub client_telemetry: Option<ClientTelemetry>,
 }
 
@@ -97,7 +95,6 @@ async fn route(request: Request<Incoming>, peer: IpAddr, state: &ApiState) -> Js
     })
 }
 
-/// A page sends its token in `Authorization`, which needs a CORS preflight.
 fn preflight() -> JsonResponse {
     let mut response = empty_response(StatusCode::NO_CONTENT);
     response
@@ -106,7 +103,6 @@ fn preflight() -> JsonResponse {
     response
 }
 
-/// Browsers post as `text/plain`, a CORS simple request, so there is no preflight to answer.
 async fn client_telemetry(
     request: Request<Incoming>,
     peer: IpAddr,
@@ -153,7 +149,6 @@ async fn snapshots(
     Ok(json_response(StatusCode::OK, &body))
 }
 
-/// `at` and `previous` of a past lookup; `None` asks for the live snapshots.
 fn past_snapshot_times(params: &HashMap<String, String>) -> anyhow::Result<Option<(u64, u64)>> {
     if !params.contains_key("at") {
         return Ok(None);

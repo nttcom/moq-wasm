@@ -3,14 +3,11 @@ use std::{collections::BTreeMap, time::Duration};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-/// The collector acknowledges an export at once; one that takes this long is
-/// stuck.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Gauge,
-    /// A total since the measured session or player started.
     Counter,
 }
 
@@ -18,17 +15,14 @@ pub(crate) fn string_attribute(key: &str, value: impl Into<Value>) -> Value {
     json!({ "key": key, "value": { "stringValue": value.into() } })
 }
 
-/// OTLP's `timeUnixNano` for a Unix time in milliseconds.
 pub(crate) fn time_unix_nano(unix_ms: u64) -> String {
     (u128::from(unix_ms) * 1_000_000).to_string()
 }
 
-/// OTLP data points grouped into one `Metric` per name.
 #[derive(Default)]
 pub(crate) struct Metrics(BTreeMap<&'static str, (&'static str, Kind, Vec<Value>)>);
 
 impl Metrics {
-    /// `point` is an OTLP `NumberDataPoint`; the first point of a name fixes its unit and kind.
     pub(crate) fn add(&mut self, name: &'static str, unit: &'static str, kind: Kind, point: Value) {
         self.0
             .entry(name)
@@ -50,7 +44,6 @@ impl Metrics {
                     "name": name,
                     "unit": unit,
                     "sum": {
-                        // OTLP AggregationTemporality 2 is CUMULATIVE.
                         "aggregationTemporality": 2,
                         "isMonotonic": true,
                         "dataPoints": data_points,

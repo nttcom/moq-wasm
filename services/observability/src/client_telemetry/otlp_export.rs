@@ -12,10 +12,8 @@ const SCOPE_NAME: &str = "client-telemetry";
 const SPAN_KIND_INTERNAL: u8 = 1;
 const STATUS_CODE_OK: u8 = 1;
 const STATUS_CODE_ERROR: u8 = 2;
-/// Attributes the server sets; a log or span field of the same name is dropped.
 const RESERVED_ATTRIBUTES: [&str; 3] = ["app_id", "client_id", "target"];
 
-/// Name, unit, kind and value of one data point.
 type Measurement = (&'static str, &'static str, Kind, Option<f64>);
 
 fn player_measurements(values: &PlayerStatValues) -> [Measurement; 9] {
@@ -109,7 +107,6 @@ fn audio_publisher_measurements(values: &AudioPublisherStatValues) -> [Measureme
     ]
 }
 
-/// The OTLP/JSON `ExportLogsServiceRequest` body, or `None` when the report has no logs.
 pub(super) fn logs_request(report: &ClientReport, app_id: &str) -> Option<Value> {
     if report.logs.is_empty() {
         return None;
@@ -127,7 +124,6 @@ pub(super) fn logs_request(report: &ClientReport, app_id: &str) -> Option<Value>
     }))
 }
 
-/// The OTLP/JSON `ExportMetricsServiceRequest` body, or `None` when the report has no stats.
 pub(super) fn metrics_request(report: &ClientReport, app_id: &str) -> Option<Value> {
     if report.stats.is_empty() && report.publisher_stats.is_empty() {
         return None;
@@ -228,7 +224,6 @@ fn add_point(
     }
 }
 
-/// The OTLP/JSON `ExportTraceServiceRequest` body, or `None` when the report has no spans.
 pub(super) fn traces_request(report: &ClientReport, app_id: &str) -> Option<Value> {
     if report.spans.is_empty() {
         return None;
@@ -312,7 +307,6 @@ fn field_attributes(fields: &Map<String, Value>) -> impl Iterator<Item = Value> 
         .map(|(key, value)| json!({ "key": key, "value": any_value(value) }))
 }
 
-/// OTLP's SeverityNumber and text for a `tracing` level name; an unknown name is UNSPECIFIED.
 fn severity(level: &str) -> (u8, String) {
     let text = level.to_ascii_uppercase();
     let number = match text.as_str() {

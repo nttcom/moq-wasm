@@ -14,8 +14,6 @@ const ID_FIELDS: &[&str] = &[
     "request_id",
 ];
 const SECTIONS: &[&str] = &["sessions", "tracks", "subscriptions"];
-/// What a relay session keeps: enough to follow a track to the relay it came
-/// from, none of the counters every app's traffic adds to.
 const RELAY_SESSION_FIELDS: &[&str] = &[
     "session_id",
     "peer",
@@ -24,10 +22,6 @@ const RELAY_SESSION_FIELDS: &[&str] = &[
     "dialed_relay_id",
 ];
 
-/// Each relay's snapshot as `app_id` may see it: its client sessions, the
-/// tracks and subscriptions under its namespace root, and the relay sessions
-/// those name, without their counters. The relay's process stats carry every
-/// app's traffic, so they are left out; the relay's id stays.
 pub fn snapshots_for_browser(snapshots: &[RelaySnapshot], app_id: &str) -> Value {
     Value::Array(
         snapshots
@@ -37,7 +31,6 @@ pub fn snapshots_for_browser(snapshots: &[RelaySnapshot], app_id: &str) -> Value
     )
 }
 
-/// Whether `namespace` is the app's root or lies under it, element by element.
 pub(crate) fn in_app(namespace: &str, app_id: &str) -> bool {
     namespace
         .strip_prefix(app_id)

@@ -13,13 +13,9 @@ pub struct ClickHouseConfig {
 pub struct ObservabilityConfig {
     pub clickhouse: ClickHouseConfig,
     pub http_port: u16,
-    /// The full OTLP/HTTP metrics URL (`.../v1/metrics`) for player stats; `None` drops them.
     pub otlp_metrics_endpoint: Option<String>,
-    /// The full OTLP/HTTP logs URL (`.../v1/logs`) for browser logs; `None` drops them.
     pub otlp_logs_endpoint: Option<String>,
-    /// The full OTLP/HTTP traces URL (`.../v1/traces`) for client request spans; `None` drops them.
     pub otlp_traces_endpoint: Option<String>,
-    /// The VTS `.../verify` URL that reads a browser report's app from its token.
     pub vts_url: Option<String>,
 }
 
