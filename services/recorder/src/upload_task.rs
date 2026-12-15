@@ -46,7 +46,7 @@ impl UploadTask {
         let Some(sender) = &self.upload_sender else {
             unreachable!("only `finish` clears the sender, and it consumes the task");
         };
-        UploadQueue(sender.clone())
+        UploadQueue(sender.downgrade())
     }
 
     pub(crate) async fn finish(mut self) -> Vec<PathBuf> {
@@ -59,12 +59,16 @@ impl UploadTask {
 }
 
 #[derive(Clone)]
-pub(crate) struct UploadQueue(mpsc::UnboundedSender<Upload>);
+pub(crate) struct UploadQueue(mpsc::WeakUnboundedSender<Upload>);
 
 impl UploadQueue {
     pub(crate) fn upload(&self, upload: Upload) {
-        if let Err(error) = self.0.send(upload) {
-            tracing::error!(file_path = %error.0.path.display(), "upload task gone; the file stays on disk");
+        let queued = match self.0.upgrade() {
+            Some(sender) => sender.send(upload).map_err(|error| error.0),
+            None => Err(upload),
+        };
+        if let Err(upload) = queued {
+            tracing::error!(file_path = %upload.path.display(), "upload task gone; the file stays on disk");
         }
     }
 }
@@ -98,6 +102,8 @@ impl Drop for UploadTask {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use object_store::{ObjectStoreExt, local::LocalFileSystem, memory::InMemory};
 
     use super::*;
@@ -126,6 +132,21 @@ mod tests {
         assert_eq!(&object.bytes().await.unwrap()[..], b"fragmented mp4");
         assert!(!path.exists());
         tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn finish_returns_while_a_queue_is_still_held() {
+        // Arrange
+        let store = Arc::new(InMemory::new());
+        let task = UploadTask::run(store);
+        let queue = task.queue();
+
+        // Act
+        let finished = tokio::time::timeout(Duration::from_secs(5), task.finish()).await;
+
+        // Assert
+        assert_eq!(finished, Ok(vec![]));
+        drop(queue);
     }
 
     #[tokio::test]

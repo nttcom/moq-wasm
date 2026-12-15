@@ -99,7 +99,6 @@ pub(crate) async fn record(
     )
     .await;
     connection.close().await;
-    drop(options);
     tracing::info!(track_namespace_prefix = %config.namespace_prefix, "waiting for the uploads to finish");
     let failed_uploads = upload_task.finish().await;
     let members = result?;
