@@ -1,5 +1,126 @@
 # Changelog
 
+## 0.10.0
+
+- Breaking: on draft-18, a session can hold one subscription to a track. A second `subscribe`, `subscribeCurrentGroup` or `subscribeGroupStart` to a track the session already subscribes to waits up to 1 s for the first to end, and the relay then refuses it with `DUPLICATE_SUBSCRIPTION` instead of accepting it. The call rejects with a `RequestError` whose `reasonPhrase` is `duplicate subscription` (`errorCode` is `0n`, because draft-14 has no code for it). draft-14 sessions are unchanged.
+  - Two `LivePlayer`s on one session can no longer play the same broadcast, because the second one's subscriptions are refused. Open a session for the second player:
+
+    ```js
+    // before
+    await first.start(session, namespace)
+    await second.start(session, namespace)
+
+    // after
+    await first.start(session, namespace)
+    const secondSession = await MoqSession.connect(url, { token })
+    await second.start(secondSession, namespace)
+    ```
+
+  - Passing one `BroadcastCatalog` to both players (`player.start(session, namespace, catalog)`) shares the catalog subscription only; the second player's video and audio are still refused.
+  - The same holds for two `<moq-player>` elements given the same `session`, and for subscribing to one track twice yourself: close the first subscription before you subscribe again, or use another session.
+  - Players of different tracks share a session as before, such as the sources of a `RemoteBroadcast`.
+  - On both drafts, a `subscribe` to a track the relay already sends the session by PUBLISH is refused as well, instead of delivering every object twice.
+
+- Breaking: iterating a `MoqSubscription` (`for await`, `events()`, `groups()`) or a `MoqNamespaceWatch` throws a `SessionClosedError` when the session ends for any reason other than your own `close()` of the subscription, the watch or the session; before, the loop ended silently. Everything that had arrived is delivered first, and `closeInfo` is the `CloseInfo` that `session.closed` resolves to. PUBLISH_DONE and your own closes still end the loop normally, and `subscription.done` still resolves to `undefined` when the session ends. Catch the error to tell a lost session from a normal end:
+
+  ```js
+  try {
+    for await (const object of subscription) render(object)
+  } catch (error) {
+    if (!(error instanceof SessionClosedError)) throw error
+    showDisconnected(error.closeInfo)
+  }
+  ```
+
+- Breaking: `PublishDone.code` (from `subscription.done`) is the name of the PUBLISH_DONE code, a `PublishDoneCode` such as `'TRACK_ENDED'`, instead of a draft-14 number, and is the same on draft-14 and draft-18. Compare against the names: `done.code === 'TRACK_ENDED'` instead of `done.code === 2n`.
+
+- Breaking: `new Mp4Index(moov, fileSize)` takes the size of the file as its second argument and rejects samples that end past it; pass `file.size`. It also rejects malformed sample tables, and `Mp4Index.annexBVideoSample` malformed AVCC NAL lengths, with an `Error` instead of panicking.
+
+- Breaking: `MoqSession.publishTrack` rejects when a track is registered again with another `retentionMs` than the first time, instead of silently keeping the first. `EventTimelineOffer` (`createBroadcast`'s `eventTimelines`) takes `retentionMs` (60000 by default; `0` keeps only the newest object): give it the `retentionMs` you pass to `publishTrack` for that timeline.
+
+- Breaking: in `moq-wasm/media`, `StreamKind` is renamed to `DeliveryKind`, `Playhead.trackAlias` to `Playhead.deliveryId`, and `LivePlayerState.delivery.liveVideoAlias` / `liveAudioAlias` to `liveVideoDeliveryId` / `liveAudioDeliveryId`. Update imports and property accesses.
+
+- Breaking: logs write track namespaces and track names in the draft-18 §1.5 text form: fields joined by `-`, and bytes outside `[A-Za-z0-9_]` as `.xx` (`room/alice` is logged as `room-alice`). Update saved log searches on `track_namespace` and `track_name`.
+
+- Breaking: on draft-14 sessions, End of Group datagrams follow draft-14 §10.3.1, without the extra `0x01` byte after the Group ID. A relay or an SDK on an earlier version cannot read them, so upgrade both ends together. draft-18 sessions are unaffected.
+
+- Noise suppression: `addSource(name, { audioProcessor })` runs the source's audio through an `AudioProcessor` before it is encoded, and `LocalSource.setAudioProcessor(processor)` switches it during a call without capturing the microphone again (`undefined` publishes the microphone as captured). An `AudioProcessor` takes the captured track and resolves with `{ track, close }`, so any noise suppression library can be wrapped. `source.stream` keeps the captured audio.
+  - `rnnoise` (`moq-wasm/media`) is a built-in `AudioProcessor` that suppresses steady background noise with RNNoise in an `AudioWorklet` at 48 kHz, 10 ms behind the input. It does not remove other voices. Its 400 KB wasm is fetched at the first call.
+
+- `audioVideoSync: 'independent'` (`LivePlayer.setAudioVideoSync`, and the new `LivePlayerOptions.audioVideoSync`) shows live LOC video as soon as it is decoded instead of on the audio clock, for games and remote control. Audio keeps its own buffer: `setBufferPolicy`, `setCatchUp` and `setLateSamples` then apply to audio only, and `LiveStats.syncOffsetMs` reports how far the sound trails.
+
+- `LivePlayer.setDeliveryTimeout(ms)` changes the DELIVERY TIMEOUT of one player while it plays, such as a longer one for a screen share than for the cameras of the same `RemoteBroadcast` (`view.player.setDeliveryTimeout(8_000)`); `null` sends none. It subscribes the selected video and audio again, so the picture restarts from the start of a group and a review goes back to live. The media timeline and tracks added with `addAudioTrack` keep their timeout.
+
+- `LivePlayer.stepFrame(direction)` steps a LOC review one video frame forward (`1`) or back (`-1`) from the frame on screen, crossing into the neighboring group at a group's end. It does nothing for CMAF or in a `PlaybackGroup`.
+
+- `PlayerStatus` (`catalogStatus`, `playbackStatus` and `rewindStatus` of `LivePlayerState`) carries a `key` and the values its `text` is made of, for a page that words the status in its own language: for example `{ key: 'playing', trackName }`, `{ key: 'rewound', behindSeconds, syncOffsetMs }` or `{ key: 'tracksLoaded', source, videoTracks, audioTracks }`. `PlayerStatusDetail` lists every key. `text` and `state` are unchanged.
+
+- A still shared screen (`getDisplayMedia`) or canvas (`captureStream`) no longer shows buffering on players. The publisher sends its last frame again once a second while the source produces none and lists `io.skyway.research.moqt.stillFrameRepeat` (ms) on its video tracks in the catalog (`MediaCatalogTrack.stillFrameRepeat`), and `LivePlayer` waits three repeats (3 s) before it counts such video as stalled. `LocalSource.stats()` reports an `encodedFramesPerSecond` of about 1 for a still source. Cameras are not repeated and still show buffering when their frames stop. Players before 0.10.0 flash buffering once a second on such a still source.
+
+- Waiting for a publisher:
+  - `MoqSubscribeOptions.rendezvousTimeoutMs` (`subscribe`, `subscribeCurrentGroup`, `subscribeGroupStart`) has the relay hold the SUBSCRIBE until the track's publisher appears (draft-18 `RENDEZVOUS_TIMEOUT`, capped by the relay) and reject it with `RequestErrorCode.Timeout` if none does. Without it, or on draft-14, a track without a publisher is still rejected at once with `TrackDoesNotExist`.
+  - `LivePlayer` and `PhoneCall` use it (10 s) for the catalog and the call state, so these are subscribed when the publisher appears instead of at the next retry.
+  - `LivePlayer.start` with explicit `LiveTracks` waits for the publisher and subscribes once the tracks appear, instead of stopping after a `TRACK_DOES_NOT_EXIST` refusal. When one kind plays and the other is absent, only the absent kind is retried.
+
+- Stream resets:
+  - `MoqSubscription.events()` yields each object as `{ kind: 'object', object }` and each subgroup stream the publisher reset as `{ kind: 'reset', groupId, code }`.
+  - A `MoqGroup` whose stream is reset, and a `MoqFetch` whose response stream is reset, throw a `StreamResetError` with the `StreamResetCode` (`'CANCELLED'`, `'DELIVERY_TIMEOUT'`, …).
+  - `LivePlayer` asks the publisher for a new group when a live video group is reset with a code other than `CANCELLED` (for instance when the relay loses it upstream), instead of waiting for the next keyframe.
+
+- A `token` function passed to `MoqSession.connect` is also called during a session, before its JWT expires, and the SDK hands the later token to the relay, so the session stays connected across the expiry. The function must return a token of the same app that expires later than the current one. Tokens that are not JWTs with an `appId` claim connect as before, without the refresh.
+
+- Ending what you publish:
+  - `LocalBroadcast.close()` ends the catalog track with PUBLISH_DONE and withdraws the namespace (PUBLISH_NAMESPACE_DONE, draft-ietf-moq-msf-02 §11.4), also when a source fails to close, so `watchBroadcasts` on other sessions removes the broadcast while the publisher's session stays open.
+  - `MediaBroadcast` (from `MoqSession.broadcast()`) has `close()`: it sends the media its sources still queue, ends their tracks and the catalog with PUBLISH_DONE, and withdraws the namespace. Pushes to its sources fail from the call on.
+  - `TrackWriter.end()` ends every subscription to the track with PUBLISH_DONE (Track Ended). `PhoneCall` ends its `control` track this way after `hangUp`, when the call ends, and when `join` fails.
+  - Closing a source stops the camera and microphone the SDK captured even when its encoder fails to close.
+
+- `MoqSession.transportStats()` returns `rttMs`, the connection's smoothed RTT in milliseconds over WebTransport, when the browser's `WebTransport.getStats()` reports it; older browsers and the first call omit it.
+
+- `LivePlayerOptions.audioContext` also plays rewound (review) LOC audio and `PlaybackGroup` playback, so their sound follows the page's `setSinkId`. Pausing a review no longer suspends that context. `PlaybackGroup.add` throws when the player was given another `audioContext` than a player already in the group.
+
+- The SDK's wasm is less than half its former size: 2.0 MB instead of 4.9 MB, and a third less over the wire (gzip 0.82 MB instead of 1.21 MB).
+
+- The package declares the MIT license and includes `LICENSE` and `THIRD_PARTY_NOTICES.md`, which lists the license of every crate built into its wasm files.
+
+- A namespace element may contain `/`: it is sent and received as one element. Before, it reached the relay as several elements, and a namespace such as `['anon', 'directory/filename']` announced by another implementation was reported as three.
+
+- `watchNamespaces([])` watches every namespace on draft-18 sessions instead of failing; draft-14 sessions still reject an empty prefix.
+
+- A request that fails because the session closed names the relay's close reason and code in its error message, such as `the session closed before the response arrived: authorization token expired (code 24)`.
+
+- Streams that wait for the relay's stream credit open in priority order (Subscriber Priority, then Publisher Priority) instead of in the order they happened to be polled.
+
+- A fractional, negative, `NaN` or out-of-range `priority` (0–255), `deliveryTimeoutMs` (1–4294967295), `rendezvousTimeoutMs` or `newGroupAfter` (0–4294967295) passed to `subscribe`, `subscribeCurrentGroup`, `subscribeGroupStart`, `publishTrack`, `MoqSubscription.setPriority` or `createBroadcast`'s event timelines rejects with a `RangeError` instead of being wrapped silently.
+
+- Fixed in `LivePlayer` and `PlaybackGroup`:
+  - a seek in LOC playback starting up to 250 ms past the requested position in long keyframe groups; the frame at the position is shown as soon as it is decoded, and the players of a `PlaybackGroup` start together once each shows its frame;
+  - a review skipping the sound of groups whose camera was off (or that the played rendition lacks), stopping the seek bar before such groups, and not moving its playhead while it plays a stretch without video;
+  - a broadcast played without video not seeking, skipping or replaying; its audio groups are now the seek targets;
+  - a review skipping a group on every FETCH stream failure; only a cache eviction skips it now, and other failures fail the review as a refused FETCH does;
+  - live LOC video without audio keeping a buffer above `targetBufferMs`; `setCatchUp` now applies to it as with audio (`'skip'` drops the excess at once, `'speed-up'` plays faster until it is gone);
+  - the first chunk of a `LivePlayer.addAudioTrack` track that arrives within the audio output latency playing late; it is dropped and counted in `droppedLate` like later chunks;
+  - media timeline, video or audio SUBSCRIBEs still being sent after `stop()` or `dispose()`, which could delay disposal and `watchBroadcasts`'s `onRemove`; `LivePlayer.state.started` turns `false` as soon as either is called;
+  - a `stop()` followed by a `start` with other `LiveTracks`, while the first run was still subscribing, letting the stopped run apply its tracks to the new one.
+
+- Fixed in `RemoteBroadcast` and `<moq-player>`:
+  - `onSourceRemove` waiting for the source's player to finish disposing; it now runs as soon as the source leaves `sources`, and always before the `onSourceAdd` of a returning source of the same name;
+  - a rendition such as `camera_low` being reported as a source of its own (added, then removed) when the catalog lists it before its source's video and audio;
+  - `<moq-player>` reconnecting when it is moved to another parent within one task, and not resuming when `src`, `namespace` or `token` is set to the same value after its session ended.
+
+- Fixed when publishing:
+  - a track the relay unsubscribed from staying off the new connection after a reconnect or a GOAWAY until the page was reloaded;
+  - a relay that had unsubscribed from the PUBLISH of `video`, `audio` or the media timeline being refused its later SUBSCRIBE with `TRACK_DOES_NOT_EXIST`, so its viewers received none of those tracks until the publisher reconnected;
+  - renditions and audio tracks stalling after a source timestamp rewinds;
+  - the periodic catalog resend of a `LocalBroadcast` stopping for the rest of the session after the relay refused one resend;
+  - on draft-18, closing a broadcast or a track whose PUBLISH the relay had not answered yet ending the whole session with "request stream ended before its response";
+  - the catalog listing an `audio` track that is never written, for an `Mp4Broadcast` of a file without audio and for a source whose audio track has another name;
+  - `Mp4Broadcast.pushVideo()` and `pushAudio()` reporting the cause of a publishing failure only once; later calls report it too.
+
+- Namespace watches: watching a prefix again right after closing its `MoqNamespaceWatch` is no longer refused with `NAMESPACE_PREFIX_OVERLAP` on draft-18, and a watch read slower than the relay announces yields one event per changed namespace with its latest state instead of queueing every event without limit.
+
+- GOAWAY migration, protocol limits and malformed input: a session that follows a GOAWAY keeps retrying the new relay while the old connection lasts and reconnects when the relay closes the old connection, instead of ending (#2278); it no longer drops or cuts short a group delivered on the previous connection, or mixes up subscriptions after its 256th connection or with request IDs and track aliases at or above 2^56 (#2413, #2482); a session stays open when the relay sends a track namespace or track name that is not UTF-8, and `MoqNamespaceWatch` skips such a namespace (#2419); up to 1,000 concurrent bidirectional streams are allowed over WebSocket, as over WebTransport (#2402); a PUBLISH the relay never answers no longer blocks ending other tracks (#2154); Prior Group ID Gap is no longer sent for an existing group after a group's stream failed to open (#2252); requests with IDs near 2^64 are answered and a subgroup ID of 2^64 − 1 is no longer taken for a datagram (#2401, #2407); and reading a `MoqSubscription` with `groups()` while an object read is waiting, or the reverse, rejects at once (#2337).
+
 ## 0.9.0
 
 - Breaking: a live seek bar now spans only the window the relay can replay, and its left end shows how far that window reaches behind live; the time since the broadcast started is no longer shown while live. `LivePlayer.elapsedMsAt` returns `undefined` while live, and `SeekAxis.broadcastStartSeconds` is set only for a broadcast that is not live. To label a live position, use how far it is behind `SeekAxis.liveEdgeSeconds`.
