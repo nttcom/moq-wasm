@@ -133,7 +133,7 @@ When audio groups are unaligned (not covered by the media timeline and starts di
 - **Immediate `PUBLISH_DONE` drop**: Drops ended subscriptions immediately rather than reading late objects during `moqt`'s draft-14 §9.12 grace period.
 
 **Recovery, rendering & sync**
-- **Publisher return detection**: Catalog end (or video end for `LiveTracks`) clears tracks and retries `SUBSCRIBE` every 2 s (relays answer `TRACK_DOES_NOT_EXIST` when no live publisher exists).
+- **Publisher return detection**: Catalog end (or video end for `LiveTracks`) clears tracks and retries `SUBSCRIBE` every 2 s (relays answer `TRACK_DOES_NOT_EXIST` when no live publisher exists). Given tracks refused with `TRACK_DOES_NOT_EXIST` wait for the publisher the same way: all requested kinds absent clears tracks, while a partly present broadcast keeps the playing kind subscribed and retries only the absent kind.
 - **No blank frames**: A replacement picture is shown only after presenting its first frame.
 - **`PlaybackGroup` authority**: Members review strictly on the group clock and delegate `seek`/`skip`/`goLive`/`setPaused` to the group.
 - **Worker/main split**: Pre-decode hold and superseded-group drops stay in the video worker; playout budgeting stays on the main thread.

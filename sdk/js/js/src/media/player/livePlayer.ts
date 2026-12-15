@@ -200,6 +200,7 @@ export class LivePlayer {
   private readonly unregisterStats: () => void
   private givenTracks: LiveTracks | undefined
   private watchGeneration = 0
+  private publisherWaitGeneration: number | undefined
   private trackChanges: Promise<void> = Promise.resolve()
   private paused = false
   private steppingFrame = false
@@ -489,11 +490,15 @@ export class LivePlayer {
         if (generation !== this.watchGeneration) {
           return true
         }
-        await this.applyGivenTracks(tracks)
-        return true
+        const outcome = await this.applyGivenTracks(tracks)
+        if (outcome === 'absent') {
+          await this.forgetPublisher(false, { key: 'playbackIdle' })
+          return false
+        }
+        return outcome === 'done'
       })
     } catch (error) {
-      if (!(error instanceof RequestError && error.errorCode === RequestErrorCode.TrackDoesNotExist)) {
+      if (!isTrackDoesNotExist(error)) {
         throw error
       }
       return await this.queueTrackChange(async () => {
@@ -507,22 +512,32 @@ export class LivePlayer {
   }
 
   private async waitForPublisher(generation: number): Promise<void> {
-    for (;;) {
-      await new Promise((resolve) => setTimeout(resolve, PUBLISHER_RETRY_MS))
-      if (generation !== this.watchGeneration) {
-        return
-      }
-      const tracks = this.givenTracks
-      if (!tracks) {
-        return
-      }
-      try {
-        if (await this.followGivenTracks(tracks, generation)) {
+    if (this.publisherWaitGeneration === generation) {
+      return
+    }
+    this.publisherWaitGeneration = generation
+    try {
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, PUBLISHER_RETRY_MS))
+        if (generation !== this.watchGeneration) {
           return
         }
-      } catch (error) {
-        this.context.log('error', `waiting for the publisher: ${getErrorMessage(error)}`)
-        return
+        const tracks = this.givenTracks
+        if (!tracks) {
+          return
+        }
+        try {
+          if (await this.followGivenTracks(tracks, generation)) {
+            return
+          }
+        } catch (error) {
+          this.context.log('error', `waiting for the publisher: ${getErrorMessage(error)}`)
+          return
+        }
+      }
+    } finally {
+      if (this.publisherWaitGeneration === generation) {
+        this.publisherWaitGeneration = undefined
       }
     }
   }
@@ -1064,13 +1079,20 @@ export class LivePlayer {
     }
   }
 
-  private async applyGivenTracks(tracks: LiveTracks): Promise<void> {
+  private async applyGivenTracks(tracks: LiveTracks): Promise<'done' | 'partial' | 'absent'> {
     if (!this.started) {
-      return
+      return 'done'
     }
     this.cmafTracks = []
     const video = await playableVideoTracks(tracks.video ?? [])
-    await this.subscribeReplacedTracks(this.replaceAllTracks(video, tracks.audio ?? [], 'given'))
+    const audio = tracks.audio ?? []
+    const changed = this.replaceAllTracks(video, audio, 'given')
+    const absent = await this.subscribeReplacedTracks(changed, true)
+    if (absent.length === 0) {
+      return 'done'
+    }
+    const requested = (['video', 'audio'] as const).filter((kind) => this.tracks[kind].length > 0)
+    return requested.every((kind) => absent.includes(kind)) ? 'absent' : 'partial'
   }
 
   private replaceAllTracks(
@@ -1091,7 +1113,8 @@ export class LivePlayer {
     return videoChanged || audioChanged
   }
 
-  private async subscribeReplacedTracks(changed: boolean): Promise<void> {
+  private async subscribeReplacedTracks(changed: boolean, reportAbsent = false): Promise<MediaKind[]> {
+    const absent: MediaKind[] = []
     for (const kind of ['video', 'audio'] as const) {
       if (!changed && !this.failedKinds.has(kind)) {
         continue
@@ -1099,13 +1122,18 @@ export class LivePlayer {
       try {
         await this.resubscribe(kind)
       } catch (error) {
-        this.context.log('warn', `${kind} SUBSCRIBE failed: ${getErrorMessage(error)}`)
+        if (reportAbsent && isTrackDoesNotExist(error)) {
+          absent.push(kind)
+        } else {
+          this.context.log('warn', `${kind} SUBSCRIBE failed: ${getErrorMessage(error)}`)
+        }
       }
     }
     if (changed) {
       await this.openLiveMse()
     }
     this.reconfigureDecoders()
+    return absent
   }
 
   private replaceTracks(kind: MediaKind, tracks: MediaCatalogTrack[]): boolean {
@@ -1774,6 +1802,10 @@ function syncSuffix(offsetMs: number | undefined): string {
 
 function isLocTrack(track: MediaCatalogTrack): boolean {
   return track.packaging !== 'cmaf'
+}
+
+function isTrackDoesNotExist(error: unknown): boolean {
+  return error instanceof RequestError && error.errorCode === RequestErrorCode.TrackDoesNotExist
 }
 
 function roundOrNone(value: number | undefined): string {
