@@ -232,6 +232,8 @@ impl CatalogFeed {
             let mut failure: Option<String> = None;
             loop {
                 tokio::select! {
+                    // A reader gets every event that arrives after it opened.
+                    biased;
                     reader = new_readers.recv() => match reader {
                         Some(reader) => {
                             if let Some(latest) = &latest {
