@@ -189,8 +189,11 @@ mod tests {
             .collect()
     }
 
-    async fn observability(collector: &StubServer, vts_url: Option<String>) -> Observability {
-        let verifier = vts_url.map(|url| Arc::new(AppVerifier::new(url)));
+    async fn observability(
+        collector: &StubServer,
+        vts_verify_url: Option<String>,
+    ) -> Observability {
+        let verifier = vts_verify_url.map(|url| Arc::new(AppVerifier::new(url)));
         let client_telemetry = ClientTelemetry::new(ClientTelemetryConfig {
             verifier: verifier.clone(),
             otlp_logs_endpoint: Some(format!("{}/v1/logs", collector.url())),

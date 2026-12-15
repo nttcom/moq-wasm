@@ -14,7 +14,7 @@ const ID_FIELDS: &[&str] = &[
     "request_id",
 ];
 const SECTIONS: &[&str] = &["sessions", "tracks", "subscriptions"];
-const RELAY_SESSION_FIELDS: &[&str] = &[
+const RELAY_SESSION_FIELDS_SHOWN_TO_APPS: &[&str] = &[
     "session_id",
     "peer",
     "remote_address",
@@ -96,7 +96,9 @@ fn snapshot_for_browser(snapshot: &RelaySnapshot, app_id: &str) -> Value {
             if session["peer"] == "relay"
                 && let Value::Object(fields) = session
             {
-                fields.retain(|field, _| RELAY_SESSION_FIELDS.contains(&field.as_str()));
+                fields.retain(|field, _| {
+                    RELAY_SESSION_FIELDS_SHOWN_TO_APPS.contains(&field.as_str())
+                });
             }
         }
     }

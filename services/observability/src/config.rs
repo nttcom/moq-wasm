@@ -16,7 +16,7 @@ pub struct ObservabilityConfig {
     pub otlp_metrics_endpoint: Option<String>,
     pub otlp_logs_endpoint: Option<String>,
     pub otlp_traces_endpoint: Option<String>,
-    pub vts_url: Option<String>,
+    pub vts_verify_url: Option<String>,
 }
 
 impl ObservabilityConfig {
@@ -39,7 +39,7 @@ impl ObservabilityConfig {
             otlp_metrics_endpoint: non_empty_env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"),
             otlp_logs_endpoint: non_empty_env("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
             otlp_traces_endpoint: non_empty_env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"),
-            vts_url: non_empty_env("AUTH_VTS_URL"),
+            vts_verify_url: non_empty_env("AUTH_VTS_URL"),
         })
     }
 }

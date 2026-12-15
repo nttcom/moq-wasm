@@ -4,6 +4,7 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const AGGREGATION_TEMPORALITY_CUMULATIVE: u8 = 2;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -44,7 +45,7 @@ impl Metrics {
                     "name": name,
                     "unit": unit,
                     "sum": {
-                        "aggregationTemporality": 2,
+                        "aggregationTemporality": AGGREGATION_TEMPORALITY_CUMULATIVE,
                         "isMonotonic": true,
                         "dataPoints": data_points,
                     },
