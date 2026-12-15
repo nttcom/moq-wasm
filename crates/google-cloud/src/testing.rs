@@ -67,7 +67,6 @@ impl FakeCloudStorage {
         CloudStorageBucket::new(self.endpoint(), &self.bucket, REQUEST_TIMEOUT).unwrap()
     }
 
-    /// Writes `object` without a generation condition, raising its generation by 1.
     pub fn put(&self, object: &str, body: impl Into<Vec<u8>>) {
         let mut state = self.state.lock().unwrap();
         let generation = state
@@ -188,10 +187,9 @@ async fn handle(
     }
 }
 
-/// Decodes the `%XX` escapes of an object name. Read as a query value, a `+`
-/// would become a space; no test names an object with one.
 fn percent_decode(segment: &str) -> String {
-    let url = Url::parse(&format!("http://fake/?name={segment}")).unwrap();
+    let query_value = segment.replace('+', "%2B");
+    let url = Url::parse(&format!("http://fake/?name={query_value}")).unwrap();
     url.query_pairs().next().unwrap().1.into_owned()
 }
 

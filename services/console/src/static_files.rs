@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 const INDEX: &str = "index.html";
 const ASSETS: &str = "assets";
 
-/// A file under the root, read whole; `immutable` marks a hashed asset under
-/// `assets/`, which a browser may cache indefinitely.
 pub(crate) struct StaticFile {
     pub(crate) bytes: Vec<u8>,
     pub(crate) content_type: &'static str,
@@ -21,9 +19,6 @@ impl StaticFile {
     }
 }
 
-/// Serves the files of a built page. A path is served only when every segment
-/// is a plain file name, so nothing outside the root can be reached, and only
-/// for the file types a page is made of. `/` is `index.html`.
 pub(crate) struct StaticFiles {
     root: PathBuf,
 }

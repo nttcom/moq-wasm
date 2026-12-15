@@ -21,7 +21,6 @@ const STATE_LABELS: Record<Recording['state'], string> = {
   failed: '失敗'
 }
 
-/** The app's MP4 room recordings that the recorder keeps in its bucket, newest first. */
 export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [recordings, setRecordings] = useState<Recording[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -136,7 +135,6 @@ function RecordingCard({ appId, recording }: { appId: string; recording: Recordi
   )
 }
 
-/** The file's name without the room, which the card's title already shows. */
 function fileLabel(recording: Recording, name: string): string {
   if (name === 'composite.mp4') {
     return '全員を 1 つにまとめた動画（composite.mp4）'

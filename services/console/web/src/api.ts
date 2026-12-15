@@ -26,16 +26,11 @@ export type IssuedToken = {
   expiresAt: number
 }
 
-/** A metric's value per bucket of `t`; `null` where it has none. */
 export type Series = {
   t: number[]
   series: Record<string, (number | null)[]>
 }
 
-/**
- * The app's traffic in a range, counted on its client sessions. "Sent" is relay → client (the
- * subscribers' downlink), "received" client → relay (the publishers' uplink).
- */
 export type Usage = {
   traffic: Series
   relays: { relay_id: string; sent_bytes: number; received_bytes: number; sessions: number }[]
@@ -53,16 +48,13 @@ export type Usage = {
 
 export type RecordingState = 'starting' | 'recording' | 'stopping' | 'finished' | 'failed'
 
-/** An MP4 room recording of the app, as the recorder lists it. */
 export type Recording = {
   id: string
   requested_at_ms: number | null
-  /** `<appId>/<room>`. */
   namespace_prefix: string
   state: RecordingState
   error: string | null
   members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
-  /** `name` is the file's key below the recording: `<namespace>/[<track>/]<start ms>-<n>.mp4` or `composite.mp4`. */
   files: { name: string; size_bytes: number }[]
 }
 
@@ -129,7 +121,6 @@ export const api = {
   recordings: (appId: string) => request<{ recordings: Recording[] }>('GET', `${appPath(appId)}/recordings`)
 }
 
-/** The console path that redirects to the file's signed Cloud Storage URL. */
 export function recordingFileUrl(appId: string, id: string, name: string): string {
   return `${appPath(appId)}/recordings/${encodeURIComponent(id)}/file?name=${encodeURIComponent(name)}`
 }

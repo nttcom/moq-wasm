@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 
 pub use kubernetes::KubernetesApi;
 
-/// Starting an execution answers once the job is accepted; a request that
-/// takes this long is stuck.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Starts one job without waiting for it: as a child process locally, as an
