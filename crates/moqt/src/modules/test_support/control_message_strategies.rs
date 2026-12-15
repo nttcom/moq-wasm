@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use bytes::Bytes;
 use proptest::{collection::vec, option, prelude::*};
 
@@ -65,12 +67,27 @@ fn short_text() -> impl Strategy<Value = String> {
     vec(any::<char>(), 0..=16).prop_map(String::from_iter)
 }
 
+/// A byte of a Track Namespace field or Track Name, which may be any byte
+/// (§2.4.1): weighted to bytes outside UTF-8 and to the separators and
+/// escapes of the text forms.
+fn name_byte() -> impl Strategy<Value = u8> {
+    prop_oneof![
+        proptest::sample::select(&b"\x80\xbf\xc0\xc3\xf8\xff\x00-./%"[..]),
+        any::<u8>(),
+    ]
+}
+
+/// `len` bytes of `name_byte`.
+fn name_bytes(len: RangeInclusive<usize>) -> impl Strategy<Value = Vec<u8>> {
+    vec(name_byte(), len)
+}
+
 fn track_namespace() -> impl Strategy<Value = TrackNamespace> {
-    vec(short_text(), 1..=32).prop_map(TrackNamespace::from)
+    vec(name_bytes(0..=16), 1..=32).prop_map(TrackNamespace::from)
 }
 
 fn track_name() -> impl Strategy<Value = TrackName> {
-    short_text().prop_map(TrackName::from)
+    name_bytes(0..=16).prop_map(TrackName::from)
 }
 
 fn location(integer: Integer) -> impl Strategy<Value = Location> {
@@ -235,11 +252,7 @@ prop_compose! {
 }
 
 fn draft18_track_namespace() -> impl Strategy<Value = TrackNamespace> {
-    vec(
-        vec(any::<char>(), 1..=16).prop_map(String::from_iter),
-        1..=32,
-    )
-    .prop_map(TrackNamespace::from)
+    vec(name_bytes(1..=16), 1..=32).prop_map(TrackNamespace::from)
 }
 
 fn group_near(start: u64) -> impl Strategy<Value = u64> {
@@ -402,8 +415,12 @@ pub(crate) fn redirect() -> impl Strategy<Value = Redirect> {
         vec(Just("n".to_string()), 32..=33).prop_map(TrackNamespace::from),
         text_of_lengths(4095..=4097).prop_map(|field| TrackNamespace::from([field])),
     ];
-    let track_name = prop_oneof![Just(String::new()), short_text(), text_of_lengths(1..=2)]
-        .prop_map(TrackName::from);
+    let track_name = prop_oneof![
+        Just(Vec::new()),
+        name_bytes(0..=16),
+        text_of_lengths(1..=2).prop_map(String::into_bytes),
+    ]
+    .prop_map(TrackName::from);
     (connect_uri, track_namespace, track_name).prop_map(
         |(connect_uri, track_namespace, track_name)| Redirect {
             connect_uri,
@@ -553,7 +570,7 @@ fn cross_draft_integer() -> BoxedStrategy<u64> {
 const MAX_NAMESPACE_FIELDS: usize = 32;
 const MAX_NAME_BYTES: usize = 4096;
 
-fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<String>> {
+fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<Vec<u8>>> {
     prop_oneof![
         Just(0usize),
         Just(1),
@@ -563,10 +580,7 @@ fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<String>> {
     ]
     .prop_flat_map(|count| {
         (
-            vec(
-                vec(any::<char>(), 1..=16).prop_map(String::from_iter),
-                count,
-            ),
+            vec(name_bytes(1..=16), count),
             option::of(any::<proptest::sample::Index>()),
             option::of((
                 any::<proptest::sample::Index>(),
@@ -583,9 +597,9 @@ fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<String>> {
             namespace[emptied].clear();
         }
         if let Some((index, total)) = filled {
-            let used: usize = namespace.iter().map(String::len).sum();
+            let used: usize = namespace.iter().map(Vec::len).sum();
             let filled = index.index(namespace.len());
-            namespace[filled].push_str(&"n".repeat(total.saturating_sub(used)));
+            namespace[filled].extend(b"n".repeat(total.saturating_sub(used)));
         }
         namespace
     })
@@ -593,11 +607,11 @@ fn cross_draft_track_namespace() -> impl Strategy<Value = Vec<String>> {
 
 fn cross_draft_full_track_name() -> impl Strategy<Value = (TrackNamespace, TrackName)> {
     cross_draft_track_namespace().prop_flat_map(|namespace| {
-        let used: usize = namespace.iter().map(String::len).sum();
+        let used: usize = namespace.iter().map(Vec::len).sum();
         let at_limit =
-            move |offset: usize| "n".repeat((MAX_NAME_BYTES - 1 + offset).saturating_sub(used));
+            move |offset: usize| b"n".repeat((MAX_NAME_BYTES - 1 + offset).saturating_sub(used));
         let name = prop_oneof![
-            short_text().boxed(),
+            name_bytes(0..=16).boxed(),
             (0..=2usize).prop_map(at_limit).boxed(),
         ];
         (

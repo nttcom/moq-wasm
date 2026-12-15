@@ -375,11 +375,16 @@ mod tests {
         let operator = relative_to(&room, &namespace("anon/lab/operators/alice"));
         let room_itself = relative_to(&room, &namespace("anon/lab"));
         let other_room = relative_to(&room, &namespace("anon/kitchen/operators/alice"));
+        let not_utf8 = relative_to(
+            &room,
+            &TrackNamespace::from_fields([&b"anon"[..], b"lab", b"operators", b"\xff"]),
+        );
 
         // Assert
         assert_eq!(operator.as_deref(), Some("operators/alice"));
         assert_eq!(room_itself, None);
         assert_eq!(other_room, None);
+        assert_eq!(not_utf8, None);
     }
 
     #[test]
