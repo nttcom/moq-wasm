@@ -215,16 +215,20 @@ impl Session {
     /// Sends `token` to the relay as this session's new token
     /// (docs/architecture/relay/architecture.md "Token refresh"): a
     /// TRACK_STATUS for namespace `[appId]` carrying it as an AUTHORIZATION
-    /// TOKEN. The session's later connections present `token`, even when the
-    /// relay refuses it, which leaves the connection's token in force until it
-    /// expires. Fails, sending nothing, when `token` is not a JWT with an
-    /// `appId` claim or the session was connected without a token or with
-    /// `AuthorizationTokenSource::provider`.
+    /// TOKEN. Fails, sending nothing, when `token` is not a JWT with an
+    /// `appId` claim or the session was connected without a token.
+    ///
+    /// For a session whose token from `AuthorizationTokenSource` is shared,
+    /// later connections present `token` too, even when the relay refuses it,
+    /// which leaves the connection's token in force until it expires. A session
+    /// whose token comes from `AuthorizationTokenSource::provider` still asks
+    /// the provider before every CLIENT_SETUP, so `token` replaces only what
+    /// the current connection presents.
     pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
         let app_id = decode_unverified_claims(&token)
             .context("the token is not a JWT with an appId claim")?
             .app_id;
-        self.authorization_token()?.replace(token.clone())?;
+        self.authorization_token()?.replace(token.clone());
         self.subscriber()
             .refresh_authorization_token(app_id, &token)
             .await?;
@@ -234,7 +238,7 @@ impl Session {
     pub(crate) fn current_token(&self) -> anyhow::Result<String> {
         self.authorization_token()?
             .current()
-            .context("the session's token comes from a provider")
+            .context("the session has no token")
     }
 
     fn authorization_token(&self) -> anyhow::Result<&AuthorizationTokenSource> {

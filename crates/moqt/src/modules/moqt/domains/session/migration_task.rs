@@ -3117,8 +3117,7 @@ mod tests {
         client
             .authorization_token()
             .unwrap()
-            .replace("refreshed".to_string())
-            .unwrap();
+            .replace("refreshed".to_string());
 
         // Act
         first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
@@ -3126,6 +3125,25 @@ mod tests {
 
         // Assert
         assert_eq!(tokens, [AuthorizationToken::use_value_utf8("refreshed")]);
+    }
+
+    #[tokio::test]
+    async fn a_close_for_an_expired_token_reconnects_with_the_provider_s_token_after_a_refresh() {
+        // Arrange
+        let (port, mut sessions, _accept) = spawn_reconnectable_server("session-provider-refresh");
+        let client = connect_with(port, numbered_tokens(Arc::new(AtomicU64::new(0)))).await;
+        let (_, first) = next_session(&mut sessions).await;
+        client
+            .authorization_token()
+            .unwrap()
+            .replace("refreshed".to_string());
+
+        // Act
+        first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+        let (tokens, _second) = next_session(&mut sessions).await;
+
+        // Assert: the provider is still asked for the new connection, not the stored token
+        assert_eq!(tokens, [AuthorizationToken::use_value_utf8("token-2")]);
     }
 
     #[tokio::test]

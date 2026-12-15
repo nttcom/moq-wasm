@@ -55,7 +55,8 @@ impl AuthorizationTokenSource {
     /// opened to follow GOAWAY. An `Err` fails that connection. `provider` runs
     /// once the transport is open, and a moqt server closes a connection whose
     /// CLIENT_SETUP has not arrived 10 s after that. `Session::refresh_token`
-    /// fails for a session whose token comes from a provider.
+    /// replaces the token in force on the session's current connection, while
+    /// later connections still send what `provider` returns.
     pub fn provider<F, Fut>(provider: F) -> Self
     where
         F: Fn() -> Fut + MaybeSend + MaybeSync + 'static,
@@ -85,16 +86,15 @@ impl AuthorizationTokenSource {
     pub(crate) fn current(&self) -> Option<String> {
         match &self.source {
             TokenSource::Current(current) => Some(current.lock().unwrap().clone()),
-            TokenSource::Provider(_) => None,
+            TokenSource::Provider(_) => self.last.lock().unwrap().clone(),
         }
     }
 
-    pub(crate) fn replace(&self, token: String) -> anyhow::Result<()> {
-        let TokenSource::Current(current) = &self.source else {
-            anyhow::bail!("the session's token comes from a provider");
-        };
-        *current.lock().unwrap() = token;
-        Ok(())
+    pub(crate) fn replace(&self, token: String) {
+        match &self.source {
+            TokenSource::Current(current) => *current.lock().unwrap() = token,
+            TokenSource::Provider(_) => *self.last.lock().unwrap() = Some(token),
+        }
     }
 
     pub(crate) async fn yields_new_token(&self) -> bool {

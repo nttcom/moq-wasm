@@ -56,9 +56,8 @@ pub struct TokenKeeper {
 }
 
 impl TokenKeeper {
-    /// Fails, starting nothing, when `session` was connected without a token
-    /// or with `AuthorizationTokenSource::provider`, or when its token is not
-    /// a JWT with an `appId` claim.
+    /// Fails, starting nothing, when `session` was connected without a token,
+    /// or when its token is not a JWT with an `appId` claim.
     pub fn run(session: Arc<Session>, refresh: RefreshToken) -> anyhow::Result<Self> {
         let token = session.current_token()?;
         let claims = TokenClaims::read(&token)?;
@@ -309,27 +308,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refreshing_fails_without_sending_for_an_opaque_token_a_provider_or_no_token() {
+    async fn refreshing_fails_without_sending_for_an_opaque_token_or_no_token() {
         // Arrange
         let first = token("app", None, "first");
         let (with_token, mut refreshes) =
-            session_with("refresh-token-opaque", Some(first.clone().into())).await;
-        let provider = AuthorizationTokenSource::provider(move || {
-            let first = first.clone();
-            async move { Ok(first) }
-        });
-        let (with_provider, _) = session_with("refresh-token-provider", Some(provider)).await;
+            session_with("refresh-token-opaque", Some(first.into())).await;
         let (without_token, _) = session_with("refresh-token-none", None).await;
         let renewed = token("app", None, "renewed");
 
         // Act
         let opaque = with_token.refresh_token("opaque".to_string()).await;
-        let from_provider = with_provider.refresh_token(renewed.clone()).await;
         let tokenless = without_token.refresh_token(renewed).await;
 
         // Assert
-        assert!(opaque.is_err() && from_provider.is_err() && tokenless.is_err());
+        assert!(opaque.is_err() && tokenless.is_err());
         assert!(refreshes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_token_goes_to_the_relay_for_a_provider_session() {
+        // Arrange
+        let first = token("app", None, "first");
+        let provider = AuthorizationTokenSource::provider({
+            let first = first.clone();
+            move || {
+                let first = first.clone();
+                async move { Ok(first) }
+            }
+        });
+        let (session, mut refreshes) = session_with("refresh-token-provider", Some(provider)).await;
+        let current = session.current_token().unwrap();
+        let renewed = token("app", None, "renewed");
+
+        // Act
+        let refreshed = within(session.refresh_token(renewed.clone())).await;
+
+        // Assert
+        refreshed.unwrap();
+        assert_eq!(current, first);
+        assert_eq!(
+            within(refreshes.recv()).await,
+            Some(("app/update_auth_token".to_string(), "renewed".to_string()))
+        );
+        assert_eq!(session.current_token().unwrap(), renewed);
+    }
+
+    #[tokio::test]
+    async fn the_keeper_refreshes_a_session_whose_token_comes_from_a_provider() {
+        // Arrange
+        let first = token("app", Some(2), "first");
+        let provider = AuthorizationTokenSource::provider({
+            let first = first.clone();
+            move || {
+                let first = first.clone();
+                async move { Ok(first) }
+            }
+        });
+        let (session, mut refreshes) =
+            session_with("keeper-provider-refreshes", Some(provider)).await;
+        let asked_with = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let refresh = RefreshToken::new({
+            let asked_with = asked_with.clone();
+            move |current| {
+                asked_with.lock().unwrap().push(current);
+                let renewed = token("app", None, "renewed");
+                async move { Ok(renewed) }
+            }
+        });
+
+        // Act
+        let keeper = TokenKeeper::run(session, refresh).unwrap();
+        let refreshed = within(refreshes.recv()).await;
+
+        // Assert
+        assert_eq!(refreshed.map(|(_, name)| name).as_deref(), Some("renewed"));
+        assert_eq!(*asked_with.lock().unwrap(), [first]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), keeper.expired())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
