@@ -302,6 +302,21 @@ impl Ledger {
         self.group_objects(group_id, from).next().cloned()
     }
 
+    /// Whether every position from `from` up to `until` in `group_id` is decided.
+    pub(super) fn positions_decided(
+        &self,
+        group_id: u64,
+        from: ObjectCursor,
+        until: LocationCursor,
+    ) -> bool {
+        match from {
+            ObjectCursor::At(object_id) => self
+                .known_ranges
+                .covers_until(LocationCursor::At(location(group_id, object_id)), until),
+            ObjectCursor::PastGroup => true,
+        }
+    }
+
     pub(super) fn has_open_subgroup_in_group(&self, group_id: u64) -> bool {
         self.live_groups.contains_key(&group_id)
     }
