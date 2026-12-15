@@ -159,8 +159,8 @@ pub(crate) async fn remove_downstream_subscription(
     .await;
 }
 
-/// Lets go of a track a subscriber reserved and registered no consumer on,
-/// and releases the upstream subscriptions it leaves unneeded.
+/// Lets go of a subscriber's reservation, and releases the upstream
+/// subscriptions the track no longer wants.
 pub(crate) async fn release_reservation(ctx: &RelayContext, reservation: TrackReservation) {
     let Some(removed) = reservation.release() else {
         return;
@@ -339,7 +339,7 @@ pub(crate) struct EgressRequest {
     pub(crate) request_id: u64,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
-    pub(crate) ready_sender: oneshot::Sender<anyhow::Result<()>>,
+    pub(crate) ready_sender: oneshot::Sender<()>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
     pub(crate) largest_location: Option<moqt::object::Location>,
