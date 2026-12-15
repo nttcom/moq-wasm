@@ -232,6 +232,8 @@ impl CatalogFeed {
             let mut failure: Option<String> = None;
             loop {
                 tokio::select! {
+                    // Queued readers are registered before queued events are handled.
+                    biased;
                     reader = new_readers.recv() => match reader {
                         Some(reader) => {
                             if let Some(latest) = &latest {
