@@ -5,7 +5,7 @@ use super::pending_producer_task::subscribe_publishers;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     directory::{TrackEntry, track::CreationFailure},
-    domain::{session_id::SessionId, session_peer::SessionPeer},
+    domain::{publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer},
 };
 
 /// Creates a track whose creation a SUBSCRIBE started
@@ -44,7 +44,7 @@ impl Drop for Creation<'_> {
         if self
             .ctx
             .directory
-            .pending_producer_ended(self.entry, failure)
+            .pending_producer_ended(self.entry, failure, PublisherMatch::Exact)
         {
             self.ctx.cache_store.publisher_left(&self.entry.track_key);
         }
