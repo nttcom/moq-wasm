@@ -15,7 +15,7 @@ use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
         Consumer, CreationFailure, CreationState, DownstreamSubscription, PendingProducersOutcome,
-        Producer, ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
+        Producer, PublishWaitId, ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
         RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
     },
     domain::{
@@ -612,18 +612,18 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         entry: &TrackEntry,
         publisher_session_id: SessionId,
-    ) -> bool {
-        self.track_mut(entry)
-            .is_some_and(|mut track| track.take_by_publish(publisher_session_id))
+    ) -> Option<PublishWaitId> {
+        self.track_mut(entry)?.take_by_publish(publisher_session_id)
     }
 
-    pub(crate) fn end_publish_wait(
+    pub(crate) fn give_up_publish_wait(
         &self,
         entry: &TrackEntry,
         publisher_session_id: SessionId,
+        wait: PublishWaitId,
     ) -> bool {
         self.track_mut(entry)
-            .is_some_and(|mut track| track.end_publish_wait(publisher_session_id).is_some())
+            .is_some_and(|mut track| track.give_up_publish_wait(publisher_session_id, wait))
     }
 
     pub(crate) fn publish_handled(
@@ -2435,6 +2435,45 @@ mod tests {
         assert_eq!(
             *creation.borrow(),
             CreationState::Failed(CreationFailure::publisher_not_found())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_handoff_that_timed_out_late_leaves_a_later_one_waiting() {
+        // Arrange
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        let table = Arc::new(table);
+        let entry = table.track_entry(&track_key).unwrap();
+        let mut stop = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .unwrap()
+        .stop_receiver;
+        table.add_pending_producers(&entry, 1, 0);
+        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Prefix);
+        let first = table
+            .take_by_publish(&entry, SECOND_PUBLISHER_SESSION)
+            .unwrap();
+        table.publish_handled(SECOND_PUBLISHER_SESSION, &track_key);
+        table.add_pending_producers(&entry, 1, 1);
+        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        table.take_by_publish(&entry, SECOND_PUBLISHER_SESSION);
+
+        // Act
+        let first_timed_out = table.give_up_publish_wait(&entry, SECOND_PUBLISHER_SESSION, first);
+        table.publish_handled(SECOND_PUBLISHER_SESSION, &track_key);
+        table.remove_session(PUBLISHER_SESSION);
+
+        // Assert
+        assert!(!first_timed_out);
+        assert_eq!(
+            stop.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
         );
     }
 

@@ -169,20 +169,27 @@ impl PendingProducerTask {
                 .end_upstream_subscribe(entry, publisher_session_id);
             return outcome;
         }
-        if !ctx.directory.take_by_publish(entry, publisher_session_id) {
+        let Some(wait) = ctx.directory.take_by_publish(entry, publisher_session_id) else {
             return Outcome::Ended(None);
-        }
+        };
         let publisher_left = !ctx
             .forwarder
             .repository
             .lock()
             .await
             .has_session(publisher_session_id);
-        if publisher_left && ctx.directory.end_publish_wait(entry, publisher_session_id) {
+        if publisher_left
+            && ctx
+                .directory
+                .give_up_publish_wait(entry, publisher_session_id, wait)
+        {
             return Outcome::Ended(None);
         }
         tokio::time::sleep(PUBLISH_HANDOFF_TIMEOUT).await;
-        if ctx.directory.end_publish_wait(entry, publisher_session_id) {
+        if ctx
+            .directory
+            .give_up_publish_wait(entry, publisher_session_id, wait)
+        {
             tracing::warn!(
                 publisher_session_id = %publisher_session_id,
                 track_namespace = %track_key.track_namespace,
