@@ -15,16 +15,12 @@ use tokio::task::JoinHandle;
 const LABEL_WIDTH: usize = 40;
 const BAR_WIDTH: usize = 30;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
-/// Counters show their increase over this much time, whatever the redraw rate.
 const DELTA_INTERVAL: Duration = Duration::from_secs(1);
 const CLEAR_SCREEN: &str = "\x1b[2J";
 const CURSOR_HOME: &str = "\x1b[H";
 const CLEAR_BELOW_CURSOR: &str = "\x1b[J";
 const CLEAR_TO_LINE_END: &str = "\x1b[K";
 
-/// Relay connections whose QUIC path statistics the panel shows, one per
-/// stream's broadcast; each stays registered for as long as its
-/// `Registration` lives.
 #[derive(Clone, Default)]
 pub struct ConnectionRegistry {
     connections: Arc<Mutex<Vec<RegisteredConnection>>>,
@@ -84,9 +80,6 @@ impl Drop for Registration {
     }
 }
 
-/// Redraws the statistics of every registered connection from the top of the
-/// screen every `REFRESH_INTERVAL`, so wrapped lines never leave stale rows
-/// behind; logs must go to stderr while it runs.
 pub struct StatsPanel {
     _task: JoinHandle<()>,
 }

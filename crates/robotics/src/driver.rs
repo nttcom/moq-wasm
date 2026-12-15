@@ -10,10 +10,9 @@ use crate::{
 };
 
 /// The driver side of a robot room
-/// (`docs/architecture/robotics/architecture.md`, Driving and holding
-/// still): it publishes `action` on a driver's broadcast, an operator's
-/// `<room>/operators/<id>` or the policy's `<room>/bots/policy`, each record
-/// a group of its own.
+/// (`docs/architecture/robotics/architecture.md`): it publishes `action` on a
+/// driver's broadcast, an operator's `<room>/operators/<id>` or the policy's
+/// `<room>/bots/policy`, each record a group of its own.
 pub struct Driver {
     broadcast: Broadcast,
     next_seq: AtomicU64,

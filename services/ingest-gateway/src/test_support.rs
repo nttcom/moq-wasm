@@ -11,17 +11,13 @@ use crate::relay_target::RelayTarget;
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A relay that accepts one session and answers its PUBLISH_NAMESPACE and
-/// PUBLISH.
 pub(crate) struct TestRelay {
     pub(crate) url: String,
     pub(crate) session: oneshot::Receiver<Arc<Session>>,
-    /// The AUTHORIZATION TOKEN parameters of the session's CLIENT_SETUP.
     pub(crate) authorization_tokens: oneshot::Receiver<Vec<AuthorizationToken>>,
 }
 
 impl TestRelay {
-    /// `name` keeps the relay's certificate apart from other tests'.
     pub(crate) fn spawn(name: &str) -> Self {
         let dir =
             std::env::temp_dir().join(format!("ingest-gateway-test-{name}-{}", std::process::id()));
@@ -68,7 +64,6 @@ impl TestRelay {
         }
     }
 
-    /// This relay without a token, trusting its self-signed certificate.
     pub(crate) fn target(&self) -> RelayTarget {
         RelayTarget {
             url: self.url.clone(),

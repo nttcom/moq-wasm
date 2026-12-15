@@ -1,24 +1,7 @@
 use mediapack::{AudioSample, MediaEvent, Timestamp, VideoSample};
 
-/// A track lowers its shift by at most 1/`SLEW_DIVISOR` of the decode time it
-/// advanced since its previous sample, so its presentation times keep
-/// advancing at no less than 7/8 of the media rate while it catches up: a
-/// 30 fps frame stays at least 29 ms after the previous one, and 200 ms of
-/// lateness is absorbed within 1.6 s.
 const SLEW_DIVISOR: i64 = 8;
 
-/// Shifts the presentation times of one RTSP session so that the capture time
-/// the broadcast derives from them (wall clock at the first sample plus
-/// presentation time) never lies after the sample's arrival.
-///
-/// The capture origin comes from the first sample, so a late first sample
-/// would stamp every later sample into the future and show viewers a negative
-/// delay. The target shift follows the earliest arrival seen on either track
-/// and never rises. Each track lowers its own shift towards the target by at
-/// most a fixed fraction of its own media time, so samples of the other track
-/// in between never make it stall or run backwards, and once both reach the
-/// target they share it. A track's first sample starts at the shift of the
-/// track already running, keeping audio and video aligned.
 #[derive(Default)]
 pub(crate) struct ArrivalClamp {
     origin_us: Option<i64>,
@@ -179,10 +162,6 @@ mod tests {
         assert!(pts.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
-    /// Clamps one second of 30 fps video and of audio in `audio_packet_us`
-    /// packets, interleaved in presentation order and arriving on time except
-    /// for the first sample, 200 ms late; returns the video and audio
-    /// presentation times.
     fn clamp_late_session(clamp: &mut ArrivalClamp, audio_packet_us: u64) -> (Vec<u64>, Vec<u64>) {
         let mut events: Vec<MediaEvent> = (0..30)
             .map(|frame| video(frame * 33_333))
@@ -291,9 +270,6 @@ mod tests {
                 .collect()
         }
 
-        /// One RTSP session: a video and an audio track interleaved in
-        /// presentation order, each sample arriving after a random network
-        /// jitter, the first one late by up to half a second.
         fn session() -> impl Strategy<Value = Vec<Sample>> {
             (
                 video_duration_us(),
@@ -336,8 +312,6 @@ mod tests {
                         .enumerate()
                         .map(|(index, ((kind, pts_us), jitter_us))| {
                             let late_us = if index == 0 { first_late_us } else { 0 };
-                            // The wall clock is read as each event is handled, so
-                            // it never runs backwards.
                             last_arrival_us =
                                 last_arrival_us.max(START_US + pts_us as i64 + jitter_us + late_us);
                             Sample {
