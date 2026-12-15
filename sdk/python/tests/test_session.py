@@ -72,9 +72,11 @@ async def test_a_namespace_watch_collected_without_close_unsubscribes(relay_url)
     watcher = await _native.connect(relay_url, verify_certificate=False)
     watch = await within(watcher.watch_namespaces(prefix))
 
-    # The tokio thread that delivered the watch drops its reference a moment after the await returns
+    # The tokio thread that delivered the watch drops its reference a moment after the await returns,
+    # and PyO3 applies that drop at the next native call, which aiter makes
     unshared = object()
     while sys.getrefcount(watch) > sys.getrefcount(unshared):
+        aiter(watch)
         await asyncio.sleep(0.001)
 
     # Act: the watch is collected without close()
