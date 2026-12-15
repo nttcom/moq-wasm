@@ -1,4 +1,4 @@
-import { MoqSession, SessionClosedError } from 'moq-wasm'
+import { MoqSession, type MoqSubscription, SessionClosedError } from 'moq-wasm'
 import {
   type BroadcastWatch,
   type LocalBroadcast,
@@ -17,7 +17,6 @@ import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { randomName } from '../../utils/randomName'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { type TranscriptTurn, transcriptTurns } from './transcript'
-import { TranscriptFollower } from './transcriptFollower'
 import { t } from '../../utils/i18n'
 
 const ROOM = pageRoomId()
@@ -40,7 +39,7 @@ let audioContext: AudioContext | undefined
 let broadcast: LocalBroadcast | undefined
 let microphone: LocalSource | undefined
 let room: BroadcastWatch | undefined
-let transcript: TranscriptFollower | undefined
+let transcript: Promise<MoqSubscription | undefined> = Promise.resolve(undefined)
 let muted = false
 
 startPageTelemetry('moq-ai-voice-agent', () => urlInput.value.trim())
@@ -73,32 +72,13 @@ async function join(): Promise<void> {
       label: 'Mic',
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
-    transcript = new TranscriptFollower(
-      joined,
-      BOT_NAMESPACE,
-      TRANSCRIPT_TRACK,
-      (object) => {
-        for (const turn of transcriptTurns(object.objectPayload)) {
-          showTurn(turn)
-        }
-      },
-      (error) => {
-        if (error instanceof SessionClosedError) {
-          if (session === joined) {
-            void leave(getErrorMessage(error), 'error')
-          }
-        } else {
-          console.warn('[moq-ai-voice-agent] transcript read ended', error)
-        }
-      }
-    )
     room = await watchBroadcasts(joined, ROOM_NAMESPACE, {
       audioContext,
       filter: (namespace) => botTypeOf(ROOM_NAMESPACE, namespace) === BOT_TYPE,
       onAdd: (remote) => {
         setBotStatus(true)
         remote.listen({ onSourceAdd: (view) => botPlayer.append(view.element) })
-        transcript?.follow()
+        transcript = transcript.then((previous) => resubscribeTranscript(joined, previous))
       },
       onRemove: () => setBotStatus(false)
     })
@@ -116,16 +96,14 @@ async function join(): Promise<void> {
 
 async function leave(text: string, state: StatusState): Promise<void> {
   const leaving = session
-  const leavingTranscript = transcript
   session = undefined
-  transcript = undefined
   botButton.setInRoom(false)
   await room?.close().catch(() => undefined)
   room = undefined
   await broadcast?.close().catch(() => undefined)
   broadcast = undefined
   microphone = undefined
-  await leavingTranscript?.close().catch(() => undefined)
+  transcript = Promise.resolve(undefined)
   leaving?.close()
   await audioContext?.close().catch(() => undefined)
   audioContext = undefined
@@ -145,6 +123,41 @@ async function toggleMute(): Promise<void> {
   muted = !muted
   await microphone.setMuted('audio', muted)
   muteButton.textContent = muted ? t('ミュート解除', 'Unmute') : t('ミュート', 'Mute')
+}
+
+async function resubscribeTranscript(
+  joined: MoqSession,
+  previous: MoqSubscription | undefined
+): Promise<MoqSubscription | undefined> {
+  try {
+    await previous?.close()
+    const subscription = await joined.subscribe(BOT_NAMESPACE, TRANSCRIPT_TRACK)
+    void readTranscript(joined, subscription)
+    return subscription
+  } catch (error) {
+    await transcriptFailed(joined, error)
+    return undefined
+  }
+}
+
+async function readTranscript(joined: MoqSession, subscription: MoqSubscription): Promise<void> {
+  try {
+    for await (const object of subscription) {
+      for (const turn of transcriptTurns(object.objectPayload)) {
+        showTurn(turn)
+      }
+    }
+  } catch (error) {
+    await transcriptFailed(joined, error)
+  }
+}
+
+async function transcriptFailed(joined: MoqSession, error: unknown): Promise<void> {
+  if (!(error instanceof SessionClosedError)) {
+    console.warn('[moq-ai-voice-agent] transcript read ended', error)
+  } else if (session === joined) {
+    await leave(getErrorMessage(error), 'error')
+  }
 }
 
 function showTurn(turn: TranscriptTurn): void {

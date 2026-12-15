@@ -305,10 +305,7 @@ export class TranslationPlayer {
       return
     }
     const retiring = [...this.retiring].find((candidate) => candidate.trackName === option.track.name)
-    if (retiring) {
-      clearTimeout(retiring.closeTimer)
-      await this.close(retiring)
-    }
+    await this.close(retiring)
     const translation: Translation = {
       lang: option.lang,
       trackName: option.track.name,
