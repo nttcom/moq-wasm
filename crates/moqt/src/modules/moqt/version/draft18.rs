@@ -824,7 +824,7 @@ mod tests {
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
                 notify_datagram, published_track_between, read_fetch_objects, sent_update,
                 spawn_connected_draft18_sessions, subscribe_requested, subscribed_track_reader,
-                unread_events_at_the_limit, use_up_bidi_streams, within,
+                subscription, unread_events_at_the_limit, use_up_bidi_streams, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
@@ -3340,6 +3340,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_stream_reset_before_its_response_is_closed_by_the_client() {
+        // Arrange: the caller holds the pending answer and does not react to it
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-first-reset-client-close", "moqt").await;
+        let _pending = client
+            .publisher()
+            .begin_publish_namespace(TrackNamespace::from(["room"]))
+            .await
+            .unwrap();
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+
+        // Act: the server resets its response half before answering
+        let stream = incoming_stream(&server, handler.request_id());
+        stream.sender.reset(super::cancelled()).await.unwrap();
+
+        // Assert: the client closes its request half, which the server sees as PUBLISH_NAMESPACE_DONE
+        let event = tokio::time::timeout(DISCONNECT_TIMEOUT, server.receive_event()).await;
+        assert!(
+            matches!(event, Ok(Ok(SessionEvent::PublishNamespaceDone(_)))),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_goaway_on_a_subscription_ends_it_with_going_away() {
         // Arrange
         let (client, server) =
@@ -4265,6 +4291,71 @@ mod tests {
             matches!(event, SessionEvent::Unsubscribe(_)),
             "expected UNSUBSCRIBE, got {event:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_second_publish_done_for_the_same_publish_fails() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-publish-done-twice", "moqt").await;
+        let track = published_track_between(client, server).await;
+        within(track.client.publisher().publish_done(
+            &track.published,
+            PublishDoneCode::TrackEnded,
+            0,
+            String::new(),
+        ))
+        .await
+        .unwrap();
+
+        // Act
+        let second = within(track.client.publisher().publish_done(
+            &track.published,
+            PublishDoneCode::TrackEnded,
+            0,
+            String::new(),
+        ))
+        .await;
+
+        // Assert: the publish stream closed without being withdrawn
+        assert!(second.is_err(), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn publish_done_for_a_rejected_subscribe_fails() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-rejected-subscribe-done", "moqt").await;
+        let mut subscriber = client.subscriber();
+        let request = tokio::spawn(async move {
+            subscriber
+                .subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    SubscribeOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        within(handler.error(RequestErrorCode::Unauthorized, "not allowed".into()))
+            .await
+            .unwrap();
+        assert!(within(request).await.unwrap().is_err());
+        let subscription = subscription(handler.request_id(), 0);
+
+        // Act
+        let sent = within(server.publisher().publish_done(
+            &subscription,
+            PublishDoneCode::TrackEnded,
+            0,
+            String::new(),
+        ))
+        .await;
+
+        // Assert: the request stream closed without being withdrawn
+        assert!(sent.is_err(), "{sent:?}");
     }
 
     #[tokio::test]

@@ -1753,6 +1753,142 @@ mod tests {
         }
     }
 
+    /// Keeps the old connection of `client` live by sending it a SUBSCRIBE
+    /// from `server_a` and leaving it unanswered.
+    async fn keep_old_connection_live(server_a: &Session, client: &Session) -> SubscribeHandler {
+        let mut subscriber = server_a.subscriber();
+        let _subscribe = tokio::spawn(async move {
+            subscriber
+                .subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    SubscribeOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Subscribe(handler) = next_event(client).await else {
+            panic!("expected SUBSCRIBE from the old server");
+        };
+        handler
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_carried_namespace_withdraws_it_on_the_old_connection_only() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-cancel-carried-namespace", Hop::within(version))
+                .await;
+            let publisher = client.publisher();
+            let announced = tokio::spawn(async move {
+                publisher
+                    .publish_namespace(TrackNamespace::from(["room"]))
+                    .await
+            });
+            let SessionEvent::PublishNamespace(handler) = next_event(&server_a).await else {
+                panic!("expected PUBLISH_NAMESPACE on A");
+            };
+            within(handler.ok()).await.unwrap();
+            within(announced).await.unwrap().unwrap();
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+                panic!("expected PUBLISH_NAMESPACE on B");
+            };
+            within(announced_b.ok()).await.unwrap();
+            within(client.moved_past(0)).await;
+
+            // Act
+            within(server_b.publisher().publish_namespace_cancel(
+                TrackNamespace::from(["room"]),
+                RequestErrorCode::Uninterested,
+                "gone".into(),
+            ))
+            .await
+            .unwrap();
+            let event = next_event(&client).await;
+
+            // Assert: the old connection gets PUBLISH_NAMESPACE_DONE, the cancelling one does not
+            assert!(
+                matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+                "{version:?}: {event:?}"
+            );
+            let done = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                loop {
+                    if let SessionEvent::PublishNamespaceDone(done) =
+                        server_a.receive_event().await.unwrap()
+                    {
+                        break done;
+                    }
+                }
+            })
+            .await
+            .expect("PUBLISH_NAMESPACE_DONE on the old connection");
+            assert_eq!(done.track_namespace, TrackNamespace::from(["room"]));
+            let on_b = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+            assert!(
+                on_b.is_err(),
+                "{version:?}: the cancelling connection got {on_b:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_namespace_announced_on_the_new_connection_withdraws_it_nowhere() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-cancel-new-namespace", Hop::within(version)).await;
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+            let pending = within(
+                client
+                    .publisher()
+                    .begin_publish_namespace(TrackNamespace::from(["room"])),
+            )
+            .await
+            .unwrap();
+            let SessionEvent::PublishNamespace(handler) = next_event(&server_b).await else {
+                panic!("expected PUBLISH_NAMESPACE on B");
+            };
+            within(handler.ok()).await.unwrap();
+            within(pending.accepted()).await.unwrap();
+
+            // Act
+            within(server_b.publisher().publish_namespace_cancel(
+                TrackNamespace::from(["room"]),
+                RequestErrorCode::Uninterested,
+                "gone".into(),
+            ))
+            .await
+            .unwrap();
+            let event = next_event(&client).await;
+
+            // Assert: neither connection gets PUBLISH_NAMESPACE_DONE
+            assert!(
+                matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+                "{version:?}: {event:?}"
+            );
+            let on_a = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()).await;
+            assert!(
+                on_a.is_err(),
+                "{version:?}: the old connection got {on_a:?}"
+            );
+            let on_b = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+            assert!(
+                on_b.is_err(),
+                "{version:?}: the cancelling connection got {on_b:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn requests_of_the_new_server_get_ids_apart_from_those_of_the_first() {
         for version in DRAFTS {
@@ -1811,6 +1947,48 @@ mod tests {
         };
         let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
         (track_alias, handler.into_subscription(track_alias))
+    }
+
+    #[tokio::test]
+    async fn a_subscription_made_after_migration_gets_logical_ids() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-subscribe-logical", Hop::within(version))
+                .await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+
+            // Act
+            let mut subscriber = client.subscriber();
+            let (subscription, (_, _, served)) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    serve_subscribe(&server_b)
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+
+            // Assert: the application sees logical ids, not the wire ids of the new connection
+            assert_ne!(
+                subscription.request_id(),
+                served.request_id(),
+                "{version:?}"
+            );
+            assert_ne!(
+                subscription.track_alias(),
+                served.track_alias(),
+                "{version:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2331,6 +2509,104 @@ mod tests {
     #[tokio::test]
     async fn a_fetch_cut_off_by_a_draft14_server_continues_on_a_draft18_server() {
         assert_continues_a_cut_off_fetch("session-migration-fetch-14-18", DRAFT14_TO_DRAFT18).await;
+    }
+
+    #[tokio::test]
+    async fn a_fetch_cut_off_after_its_last_object_is_not_sent_again() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-fetch-complete", Hop::within(version)).await;
+            let end = location(1, 3);
+            let mut subscriber = client.subscriber();
+            let (handle, (_, sender_a)) = within(async {
+                tokio::join!(
+                    subscriber.fetch(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        location(1, 0),
+                        end,
+                        FetchOption::default(),
+                    ),
+                    serve_fetch(&server_a, end)
+                )
+            })
+            .await;
+            let mut receiver = within(subscriber.accept_fetch_receiver(&handle.unwrap()))
+                .await
+                .unwrap();
+            within(async {
+                for object_id in [0, 1, 2] {
+                    sender_a
+                        .send_object(&fetched_object(object_id))
+                        .await
+                        .unwrap();
+                }
+            })
+            .await;
+            for _ in 0..3 {
+                let fetched = tokio::time::timeout(HANDSHAKE_TIMEOUT, receiver.receive()).await;
+                assert!(matches!(fetched.unwrap().unwrap(), Fetch::Object(_)));
+            }
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+
+            // Act: A closes after delivering every object up to the end, without FIN
+            server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
+            let next = tokio::time::timeout(HANDSHAKE_TIMEOUT, receiver.receive()).await;
+
+            // Assert: the empty rest is not FETCHed on B
+            assert!(
+                matches!(next, Ok(Err(StreamReceiveError::Closed(_)))),
+                "{version:?}: {next:?}"
+            );
+            let on_b = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+            assert!(on_b.is_err(), "{version:?}: a FETCH arrived on B: {on_b:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_received_before_migration_is_answered_on_the_old_connection() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-fetch-answer", Hop::within(version)).await;
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let end = location(0, 1);
+            let mut fetcher = server_a.subscriber();
+            let _fetch = tokio::spawn(async move {
+                fetcher
+                    .fetch(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        location(0, 0),
+                        end,
+                        FetchOption::default(),
+                    )
+                    .await
+            });
+            let SessionEvent::Fetch(handler) = next_event(&client).await else {
+                panic!("expected FETCH from the old server");
+            };
+            let _server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+
+            // Act
+            let answered = within(handler.ok(false, end)).await;
+            let stream = within(client.publisher().create_fetch_stream(handler.request_id)).await;
+
+            // Assert
+            assert!(answered.is_ok(), "{version:?}: {answered:?}");
+            if let Err(error) = stream {
+                panic!("{version:?}: {error:?}");
+            }
+        }
     }
 
     async fn fill_timeout_sent_again(

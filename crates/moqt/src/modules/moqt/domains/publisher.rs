@@ -657,6 +657,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_pending_publish_namespace_is_forgotten_when_accepted_returns() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_native_sessions_following_go_away("publisher-refused-pending").await;
+        let publisher = client.publisher();
+        let pending =
+            within(publisher.begin_publish_namespace(TrackNamespace::from(["live", "room"])))
+                .await
+                .unwrap();
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE from the client");
+        };
+        within(handler.error(RequestErrorCode::Unauthorized, "not allowed".to_string()))
+            .await
+            .unwrap();
+
+        // Act
+        let result = within(pending.accepted()).await;
+
+        // Assert: the refusal clears both records before accepted returns
+        assert!(
+            matches!(result, Err(RequestFailure::Rejected { .. })),
+            "{result:?}"
+        );
+        assert!(!client.publishes_namespace(&TrackNamespace::from(["live", "room"])));
+        let carried = publisher.session.carried_published_namespaces();
+        assert!(carried.is_empty(), "{carried:?}");
+    }
+
+    #[tokio::test]
     async fn a_subscribed_namespace_is_not_carried_into_a_migration() {
         // Arrange
         let (client, server) =
