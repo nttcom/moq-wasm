@@ -26,6 +26,14 @@ spec:
       securityContext:
         fsGroup: 65532
       {{- end }}
+      # Required, because an autoscaler adds no node for a preference: one node would hold every relay.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "moq-wasm.selector" $selector | nindent 18 }}
       containers:
         - name: relay
           image: {{ include "moq-wasm.image" (dict "root" . "name" "relay") }}
