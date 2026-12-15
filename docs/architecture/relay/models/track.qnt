@@ -82,6 +82,7 @@ module track {
     | Resolving    // `TrackLookup::Started`: resolves the publishers next
     | Dispatching  // resolved `found`; sends the upstream SUBSCRIBEs next
     | Waiting      // waits for the creation of the entry
+    | WaitEnded    // the creation wait ended; the worker resumes next
     | Registering  // found the track fed; registers its consumer next
     | Accepting    // consumer registered; starts the egress and answers OK next
     | Subscribed   // answered SUBSCRIBE_OK, not told PUBLISH_DONE
@@ -306,9 +307,12 @@ module track {
     }
 
   // `end_downstream_subscription` of consumer `x` without an end, then the
-  // UNSUBSCRIBEs of the upstream subscriptions it released (`releaseUnwanted`).
+  // UNSUBSCRIBEs of the upstream subscriptions it released (`releaseUnwanted`);
+  // nothing when `x` is no consumer of the live track.
   pure def removeConsumer(state: State, x: str): State =
-    releaseUnwanted({ ...state, track: { ...state.track, consumers: state.track.consumers.exclude(Set(x)) } })
+    val t = state.track
+    if (not(t.live) or not(t.consumers.contains(x))) state
+    else releaseUnwanted({ ...state, track: { ...t, consumers: t.consumers.exclude(Set(x)) } })
 
   // --- SUBSCRIBE / UNSUBSCRIBE -------------------------------------------
 
@@ -341,9 +345,8 @@ module track {
     },
   }
 
-  // `receiver.wait_for(..)` and `entry_state`: a failed creation answers
-  // SUBSCRIBE_ERROR; an entry gone or created without a producer is looked
-  // up again.
+  // `receiver.wait_for(..)`: a failed creation answers SUBSCRIBE_ERROR; any
+  // other end hands the wait back to `resume`.
   action wait(x: str): bool = all {
     val sub = st.subs.get(x)
     val creation = st.creations.get(sub.gen)
@@ -353,12 +356,21 @@ module track {
       creation != Creating or not(live),
       st' =
         if (creation == Failed) { ...st, subs: st.subs.set(x, idleSub) }
-        else if (live and st.track.producers != Set())
+        else { ...st, subs: st.subs.set(x, { ...sub, phase: WaitEnded }) },
+    },
+  }
+
+  // `Subscribe::resume` after the creation wait: register on the track, or
+  // look it up again before releasing the old reservation, so a track kept
+  // for an in-flight upstream SUBSCRIBE is not removed.
+  action resume(x: str): bool = all {
+    val sub = st.subs.get(x)
+    all {
+      sub.phase == WaitEnded,
+      st' =
+        if (isLive(st.track, sub.gen) and st.track.producers != Set())
           { ...st, subs: st.subs.set(x, { ...sub, phase: Registering }) }
-        else
-          // Look the track up again before releasing the old reservation, so
-          // a track kept for an in-flight upstream SUBSCRIBE is not removed.
-          releaseReservation(lookup(st, x, sub.attempts), sub.gen, x),
+        else releaseReservation(lookup(st, x, sub.attempts), sub.gen, x),
     },
   }
 
@@ -609,7 +621,7 @@ module track {
 
   action step = any {
     nondet x = oneOf(SUBSCRIBERS)
-    any { subscribe(x), resolve(x), dispatch(x), wait(x), register(x), accept(x), unsubscribe(x), refuse(x) },
+    any { subscribe(x), resolve(x), dispatch(x), wait(x), resume(x), register(x), accept(x), unsubscribe(x), refuse(x) },
     nondet p = oneOf(PUBLISHERS)
     any { announce(p), join(p), unannounce(p), publish(p), publishRegister(p), publishDone(p), disconnect(p), cleanUp(p) },
     all {
@@ -621,7 +633,7 @@ module track {
 
   // --- Properties --------------------------------------------------------
 
-  pure val reserving = Set(Resolving, Dispatching, Waiting, Registering, Accepting)
+  pure val reserving = Set(Resolving, Dispatching, Waiting, WaitEnded, Registering, Accepting)
 
   // Nothing is in flight: every SUBSCRIBE is answered and every task and
   // publisher request is done.
