@@ -10,17 +10,10 @@ use super::{HEIGHT, WIDTH, speaker::Speakers};
 
 type Span = (gst::ClockTime, gst::ClockTime);
 
-/// Start and end of the frames an input has fed but the output has not yet
-/// passed, in running time, sorted by start. The feeder records them with the
-/// durations it gave the frames: decoders replace a buffer duration with one
-/// derived from the stream's frame rate, which would drop a sparse source
-/// (a screen share) from the grid between its frames.
 #[derive(Clone, Default)]
 pub(super) struct FrameSpans(Arc<Mutex<VecDeque<Span>>>);
 
 impl FrameSpans {
-    /// Frames come in decode order, so B-frames insert a few places from the
-    /// back.
     pub(super) fn record(&self, start: gst::ClockTime, end: gst::ClockTime) {
         let mut spans = self.0.lock().expect("frame spans lock");
         let index = spans
@@ -30,8 +23,6 @@ impl FrameSpans {
         spans.insert(index, (start, end));
     }
 
-    /// Whether a frame overlaps the output frame `start..end`; frames that
-    /// ended before it are forgotten.
     fn covers(&self, start: gst::ClockTime, end: gst::ClockTime) -> bool {
         let mut spans = self.0.lock().expect("frame spans lock");
         while spans
@@ -46,11 +37,8 @@ impl FrameSpans {
     }
 }
 
-/// Strip tiles are 1/`STRIP_FRACTION` of the output width.
 const STRIP_FRACTION: u32 = 5;
 
-/// The video an input feeds into compositor pad `sink_<index>`, where
-/// `index` is its place in the list `install` takes.
 pub(super) struct Picture {
     pub(super) frames: FrameSpans,
     pub(super) source: Source,
@@ -58,7 +46,6 @@ pub(super) struct Picture {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Source {
-    /// The input the picture belongs to.
     pub(super) owner: usize,
     pub(super) content: Content,
 }
@@ -141,8 +128,6 @@ fn arrange(tiles: &[Tile], stage: Option<&Stage>) {
     }
 }
 
-/// The tile in focus and the visible others in the strip, top first, by tile
-/// index.
 #[derive(Debug, PartialEq)]
 struct Stage {
     focus: usize,
@@ -150,10 +135,6 @@ struct Stage {
 }
 
 impl Stage {
-    /// Focus goes to a visible screen share, keeping the one already in focus
-    /// over a later one; else the speaker's visible camera; else the previous
-    /// focus if visible; else the first visible tile. The speaker's camera
-    /// heads the strip. `None` while no tile is visible.
     fn choose(
         sources: &[Source],
         visible: &[bool],
@@ -224,7 +205,6 @@ impl Stage {
     }
 }
 
-/// A box the picture is scaled into, keeping its aspect ratio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rect {
     x: u32,

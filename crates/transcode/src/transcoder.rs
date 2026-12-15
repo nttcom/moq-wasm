@@ -26,8 +26,6 @@ use crate::{
 /// honoured there.
 const MAX_KEYFRAME_INTERVAL_FRAMES: u32 = i32::MAX as u32;
 const INPUT_QUEUE_BYTES: u32 = 4 * 1024 * 1024;
-/// A source keyframe whose frame never reaches an encoder (dropped in decode)
-/// is forgotten once the encoder has moved this far past it.
 const KEYFRAME_TIME_WINDOW_US: u64 = 10_000_000;
 
 type KeyframeTimes = Arc<Mutex<BTreeSet<u64>>>;

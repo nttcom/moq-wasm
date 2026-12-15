@@ -3,7 +3,6 @@ use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSrc};
 use mediapack::VideoSample;
 
-/// Initializes GStreamer and builds the `name` pipeline from `description`.
 pub(crate) fn launch(description: &str, name: &str) -> Result<gst::Pipeline> {
     gst::init()?;
     gst::parse::launch(description)

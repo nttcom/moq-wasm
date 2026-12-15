@@ -5,7 +5,6 @@ use gstreamer_app::AppSink;
 use super::{EventSource, feed_audio, source_properties, with_samples};
 use crate::pipeline::{app_sink, app_source, launch};
 
-/// Length of the windows the level is measured over.
 pub(super) const WINDOW: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 const ANALYSIS_RATE: u64 = 16_000;
 const SAMPLES_PER_WINDOW: u64 = ANALYSIS_RATE * WINDOW.mseconds() / 1_000;
@@ -15,8 +14,6 @@ const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 /// speaker from it.
 #[derive(Debug)]
 pub struct Loudness {
-    /// RMS amplitude, full scale 1.0, of each `WINDOW` from presentation
-    /// time 0; a window without audio is 0.
     pub(super) rms: Vec<f32>,
 }
 
@@ -62,8 +59,6 @@ impl Loudness {
     }
 }
 
-/// Also watches the feeder's failure: a failing source ends neither the
-/// stream nor the pipeline.
 fn pull_levels(
     sink: &AppSink,
     bus: &gst::Bus,
