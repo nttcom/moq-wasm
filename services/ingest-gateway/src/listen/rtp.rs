@@ -44,7 +44,7 @@ pub async fn run_rtp_listener(
     let mut receive_tasks = JoinSet::new();
     for media in &description.media {
         if let Codec::Unsupported(encoding) = &media.codec {
-            tracing::warn!(%encoding, listen_port = media.port, "RTP stream is not bridged");
+            tracing::warn!(%encoding, sdp_port = media.port, "RTP stream is not bridged");
             continue;
         }
         let socket = bind(media.port, description.destination_of(media)).await?;
