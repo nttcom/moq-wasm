@@ -34,8 +34,8 @@ use crate::{
 /// RTP clock to wall-clock time, or one second passes from its first packet's
 /// arrival (`push_arrived` and `push_rtcp` take that time from the caller).
 /// The first released stream fixes the timeline; later streams with reports
-/// are placed by their captured wall-clock difference from it. A stream
-/// without a report starts at zero as if no reports existed.
+/// are placed by their captured wall-clock difference from it. A stream that
+/// cannot be placed so starts where the first one did.
 pub struct Demuxer {
     description: SessionDescription,
     streams: BTreeMap<u8, Stream>,
@@ -67,13 +67,11 @@ enum ReleaseState {
     },
 }
 
+/// Where the first released stream put its first packet.
 struct Timeline {
-    reference: Option<TimelineReference>,
-}
-
-struct TimelineReference {
-    capture_first_us: i128,
-    arrival_first: Timestamp,
+    base_pts: Timestamp,
+    arrived_at: Timestamp,
+    capture_us: Option<i128>,
 }
 
 enum StreamCodec {
@@ -96,6 +94,9 @@ const TIMELINE_LEAD_US: u64 = 10_000_000;
 /// offset of their first packets' arrival times by more than this come from
 /// senders with unrelated clocks; aligning them would misplace a stream by years.
 const MAX_STREAM_CLOCK_SKEW_US: i128 = 10_000_000;
+/// Sender reports kept for SSRCs no stream has yet. Anyone who reaches the
+/// RTCP port can name any SSRC.
+const MAX_UNCLAIMED_REPORTS: usize = 16;
 
 struct VideoStream {
     depacketizer: h264::Depacketizer,
@@ -293,7 +294,7 @@ impl Demuxer {
             if self.retired.contains(&report.ssrc) {
                 continue;
             }
-            self.reports.insert(report.ssrc, report);
+            self.keep_report(report);
             let held: Vec<u8> = self
                 .streams
                 .iter()
@@ -308,6 +309,23 @@ impl Demuxer {
             }
         }
         Ok(events)
+    }
+
+    fn keep_report(&mut self, report: ReceivedSenderReport) {
+        let claimed: BTreeSet<u32> = self
+            .streams
+            .values()
+            .filter_map(|stream| stream.ssrc)
+            .collect();
+        let unclaimed = self
+            .reports
+            .keys()
+            .filter(|ssrc| !claimed.contains(ssrc))
+            .count();
+        if unclaimed >= MAX_UNCLAIMED_REPORTS {
+            self.reports.retain(|ssrc, _| claimed.contains(ssrc));
+        }
+        self.reports.insert(report.ssrc, report);
     }
 
     fn release_due(&mut self, now: Timestamp, events: &mut Vec<MediaEvent>) -> Result<()> {
@@ -367,38 +385,42 @@ impl Demuxer {
     }
 
     fn align_stream(&mut self, first_arrived: Timestamp, capture_us: Option<i128>) -> Timestamp {
-        match &self.timeline {
-            None => {
-                let reference = capture_us.map(|capture_first_us| TimelineReference {
-                    capture_first_us,
-                    arrival_first: first_arrived,
-                });
-                self.timeline = Some(Timeline { reference });
-                if capture_us.is_some() {
-                    Timestamp::from_micros(TIMELINE_LEAD_US)
-                } else {
-                    Timestamp::ZERO
-                }
-            }
-            Some(timeline) => {
-                let (Some(reference), Some(capture_us)) = (&timeline.reference, capture_us) else {
-                    return Timestamp::ZERO;
-                };
-                let capture_offset = capture_us - reference.capture_first_us;
-                let arrival_offset =
-                    first_arrived.micros() as i128 - reference.arrival_first.micros() as i128;
-                let lead = TIMELINE_LEAD_US as i128;
-                if (capture_offset - arrival_offset).abs() > MAX_STREAM_CLOCK_SKEW_US
-                    || capture_offset < -lead
-                {
-                    tracing::warn!(
-                        "ignoring RTP sender reports that disagree with packet arrival times"
-                    );
-                    return Timestamp::ZERO;
-                }
-                Timestamp::from_micros((lead + capture_offset) as u64)
-            }
+        let Some(timeline) = &self.timeline else {
+            let base_pts = match capture_us {
+                Some(_) => Timestamp::from_micros(TIMELINE_LEAD_US),
+                None => Timestamp::ZERO,
+            };
+            self.timeline = Some(Timeline {
+                base_pts,
+                arrived_at: first_arrived,
+                capture_us,
+            });
+            return base_pts;
+        };
+        let (Some(reference_us), Some(capture_us)) = (timeline.capture_us, capture_us) else {
+            return timeline.base_pts;
+        };
+        let capture_offset = capture_us - reference_us;
+        let arrival_offset = first_arrived.micros() as i128 - timeline.arrived_at.micros() as i128;
+        let first_pts = timeline.base_pts.micros() as i128 + capture_offset;
+        if (capture_offset - arrival_offset).abs() > MAX_STREAM_CLOCK_SKEW_US || first_pts < 0 {
+            tracing::warn!("ignoring RTP sender reports that disagree with packet arrival times");
+            return timeline.base_pts;
         }
+        Timestamp::from_micros(first_pts as u64)
+    }
+
+    /// The arrival time of a sample at `pts`, counted from the first released
+    /// stream's first packet, so it leaves out how long the sample was held.
+    /// `None` before a stream given to `push_arrived` is released.
+    pub fn arrival_of(&self, pts: Timestamp) -> Option<Timestamp> {
+        let timeline = self.timeline.as_ref()?;
+        Some(
+            timeline
+                .arrived_at
+                .saturating_add(pts)
+                .saturating_sub(timeline.base_pts),
+        )
     }
 
     /// Whether `datagram` has another SSRC than the first packet of its
@@ -834,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn starts_later_streams_at_zero_when_one_side_has_no_report() {
+    fn starts_a_later_stream_without_a_report_where_the_first_one_started() {
         // Arrange: only video has a report, audio times out without one
         let (packets, description) = events_at(1_000, 3_000);
         let mut demuxer = Demuxer::new(&description).unwrap();
@@ -868,12 +890,77 @@ mod tests {
         wait_past_hold(&mut demuxer, audio_arrival, &mut events);
         events.extend(demuxer.finish().unwrap());
 
-        // Assert: video keeps its report timeline, audio starts at zero as today
+        // Assert
         assert_eq!(
             video_samples(&events)[0].pts,
             Timestamp::from_micros(LEAD_US)
         );
-        assert_eq!(audio_samples(&events)[0].pts, Timestamp::ZERO);
+        assert_eq!(
+            audio_samples(&events)[0].pts,
+            Timestamp::from_micros(LEAD_US)
+        );
+    }
+
+    #[test]
+    fn the_arrival_of_a_held_sample_leaves_out_the_hold() {
+        // Arrange
+        let (packets, description) = events_at(1_000, 1_000);
+        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut events = Vec::new();
+        let arrival = at_micros(0);
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Video,
+            arrival,
+            &mut events,
+        );
+        let while_held = demuxer.arrival_of(Timestamp::ZERO);
+
+        // Act
+        wait_past_hold(&mut demuxer, arrival, &mut events);
+
+        // Assert
+        assert_eq!(while_held, None);
+        assert_eq!(
+            demuxer.arrival_of(video_samples(&events)[0].pts),
+            Some(arrival)
+        );
+        assert_eq!(
+            demuxer.arrival_of(Timestamp::from_millis(500)),
+            Some(at_micros(500_000))
+        );
+    }
+
+    #[test]
+    fn reports_for_unknown_senders_are_bounded_and_keep_those_of_the_streams() {
+        // Arrange
+        let (packets, description) = events_at(1_000, 1_000);
+        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut events = Vec::new();
+        let arrival = at_micros(0);
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Video,
+            arrival,
+            &mut events,
+        );
+        demuxer
+            .push_rtcp(&report_at(&packets, MediaKind::Video, arrival), arrival)
+            .unwrap();
+        let video_ssrc = first_header(&packets, MediaKind::Video).ssrc;
+
+        // Act
+        for ssrc in 0..1_000 {
+            demuxer
+                .push_rtcp(&sender_report_for_ssrc(ssrc, arrival), arrival)
+                .unwrap();
+        }
+
+        // Assert
+        assert!(demuxer.reports.len() <= MAX_UNCLAIMED_REPORTS + 1);
+        assert!(demuxer.reports.contains_key(&video_ssrc));
     }
 
     fn wait_past_hold(demuxer: &mut Demuxer, since: Timestamp, events: &mut Vec<MediaEvent>) {
@@ -1011,7 +1098,10 @@ mod tests {
             video_samples(&events)[0].pts,
             Timestamp::from_micros(LEAD_US)
         );
-        assert_eq!(audio_samples(&events)[0].pts, Timestamp::ZERO);
+        assert_eq!(
+            audio_samples(&events)[0].pts,
+            Timestamp::from_micros(LEAD_US)
+        );
     }
 
     #[test]

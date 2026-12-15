@@ -1,4 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+use tokio::sync::Notify;
 
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
@@ -32,17 +37,25 @@ struct Holders {
     standings: BTreeMap<RequestId, Standing>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SameKind {
+    Accepted,
+    Deferred,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admission {
     Admitted,
     Duplicate,
     Replaces(Vec<RequestId>),
+    Waiting,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct TrackSubscriptions {
     holders: HashMap<(Role, FullTrackName), Holders>,
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
+    released: Arc<Notify>,
 }
 
 impl TrackSubscriptions {
@@ -73,6 +86,7 @@ impl TrackSubscriptions {
         request: SubscriptionRequest,
         request_id: RequestId,
         track: FullTrackName,
+        same_kind: SameKind,
     ) -> Admission {
         let role = match request {
             SubscriptionRequest::Subscribe => Role::Publisher,
@@ -95,10 +109,15 @@ impl TrackSubscriptions {
                 }
                 Admission::Replaces(replaced)
             }
+            Some(_) if same_kind == SameKind::Deferred => return Admission::Waiting,
             _ => Admission::Admitted,
         };
         self.hold(request, request_id, key, Standing::Held);
         admission
+    }
+
+    pub(crate) fn released(&self) -> Arc<Notify> {
+        self.released.clone()
     }
 
     pub(crate) fn holds(&self, request_id: RequestId) -> bool {
@@ -130,11 +149,16 @@ impl TrackSubscriptions {
         let Some(key) = self.tracks.remove(&request_id) else {
             return false;
         };
+        let mut freed = false;
         if let Some(holders) = self.holders.get_mut(&key) {
             holders.standings.remove(&request_id);
             if holders.standings.is_empty() {
                 self.holders.remove(&key);
+                freed = true;
             }
+        }
+        if freed {
+            self.released.notify_waiters();
         }
         true
     }
@@ -189,7 +213,7 @@ pub(crate) async fn refuse_duplicate(event: SessionEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Admission, FullTrackName, SubscriptionRequest, TrackSubscriptions};
+    use super::{Admission, FullTrackName, SameKind, SubscriptionRequest, TrackSubscriptions};
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
     fn track(name: &str) -> FullTrackName {
@@ -208,8 +232,18 @@ mod tests {
         answered.sent(SubscriptionRequest::Subscribe, 2, track("a"));
 
         // Act
-        let while_pending = pending.received(SubscriptionRequest::Publish, 1, track("a"));
-        let once_answered = answered.received(SubscriptionRequest::Publish, 1, track("a"));
+        let while_pending = pending.received(
+            SubscriptionRequest::Publish,
+            1,
+            track("a"),
+            SameKind::Deferred,
+        );
+        let once_answered = answered.received(
+            SubscriptionRequest::Publish,
+            1,
+            track("a"),
+            SameKind::Deferred,
+        );
 
         // Assert: draft-18 §5.1
         assert_eq!(while_pending, Admission::Replaces(vec![0, 2]));
@@ -224,10 +258,25 @@ mod tests {
         subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
 
         // Act
-        let subscribe = subscriptions.received(SubscriptionRequest::Subscribe, 1, track("a"));
-        let other_role = subscriptions.received(SubscriptionRequest::Publish, 3, track("a"));
+        let subscribe = subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            1,
+            track("a"),
+            SameKind::Deferred,
+        );
+        let other_role = subscriptions.received(
+            SubscriptionRequest::Publish,
+            3,
+            track("a"),
+            SameKind::Deferred,
+        );
         let crossing_subscribe = subscriptions.sent(SubscriptionRequest::Subscribe, 2, track("a"));
-        let other_track = subscriptions.received(SubscriptionRequest::Subscribe, 5, track("b"));
+        let other_track = subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            5,
+            track("b"),
+            SameKind::Deferred,
+        );
 
         // Assert
         assert_eq!(subscribe, Admission::Duplicate);
@@ -241,16 +290,35 @@ mod tests {
         // Arrange: each role of `a` held by SUBSCRIBE, each role of `b` by PUBLISH
         let mut subscriptions = TrackSubscriptions::default();
         subscriptions.sent(SubscriptionRequest::Subscribe, 0, track("a"));
-        subscriptions.received(SubscriptionRequest::Subscribe, 1, track("a"));
+        subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            1,
+            track("a"),
+            SameKind::Accepted,
+        );
         subscriptions.sent(SubscriptionRequest::Publish, 2, track("b"));
-        subscriptions.received(SubscriptionRequest::Publish, 3, track("b"));
+        subscriptions.received(
+            SubscriptionRequest::Publish,
+            3,
+            track("b"),
+            SameKind::Accepted,
+        );
 
         // Act
         let sent_subscribe = subscriptions.sent(SubscriptionRequest::Subscribe, 4, track("a"));
-        let received_subscribe =
-            subscriptions.received(SubscriptionRequest::Subscribe, 5, track("a"));
+        let received_subscribe = subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            5,
+            track("a"),
+            SameKind::Accepted,
+        );
         let sent_publish = subscriptions.sent(SubscriptionRequest::Publish, 6, track("b"));
-        let received_publish = subscriptions.received(SubscriptionRequest::Publish, 7, track("b"));
+        let received_publish = subscriptions.received(
+            SubscriptionRequest::Publish,
+            7,
+            track("b"),
+            SameKind::Accepted,
+        );
 
         // Assert
         assert!(sent_subscribe);
@@ -260,11 +328,93 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_second_request_waits_for_the_role_to_be_free() {
+        // Arrange
+        let mut subscriptions = TrackSubscriptions::default();
+        assert_eq!(
+            subscriptions.received(
+                SubscriptionRequest::Subscribe,
+                1,
+                track("a"),
+                SameKind::Deferred,
+            ),
+            Admission::Admitted
+        );
+
+        // Act: the second request is not held while it waits
+        let waiting = subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            3,
+            track("a"),
+            SameKind::Deferred,
+        );
+        let registered_while_waiting = subscriptions.holds(3);
+        subscriptions.ended(1);
+        let admitted = subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            3,
+            track("a"),
+            SameKind::Deferred,
+        );
+
+        // Assert
+        assert_eq!(waiting, Admission::Waiting);
+        assert!(!registered_while_waiting);
+        assert_eq!(admitted, Admission::Admitted);
+        assert!(subscriptions.holds(3));
+    }
+
+    #[test]
+    fn a_waiting_request_re_evaluates_after_the_holder_changes_kind() {
+        // Arrange
+        let mut subscriptions = TrackSubscriptions::default();
+        subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            1,
+            track("a"),
+            SameKind::Deferred,
+        );
+        assert_eq!(
+            subscriptions.received(
+                SubscriptionRequest::Subscribe,
+                3,
+                track("a"),
+                SameKind::Deferred,
+            ),
+            Admission::Waiting
+        );
+        subscriptions.ended(1);
+
+        // Act: a PUBLISH this side sends takes the role before the waiter retries
+        let sent = subscriptions.sent(SubscriptionRequest::Publish, 5, track("a"));
+        let admission = subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            3,
+            track("a"),
+            SameKind::Deferred,
+        );
+
+        // Assert
+        assert!(sent);
+        assert_eq!(admission, Admission::Duplicate);
+    }
+
+    #[test]
     fn a_track_is_free_again_once_its_subscriptions_end() {
         // Arrange
         let mut subscriptions = TrackSubscriptions::default();
-        subscriptions.received(SubscriptionRequest::Subscribe, 1, track("a"));
-        subscriptions.received(SubscriptionRequest::Subscribe, 3, track("a"));
+        subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            1,
+            track("a"),
+            SameKind::Accepted,
+        );
+        subscriptions.received(
+            SubscriptionRequest::Subscribe,
+            3,
+            track("a"),
+            SameKind::Accepted,
+        );
 
         // Act: the track stays held until its last subscription ends
         subscriptions.ended(3);
@@ -278,12 +428,16 @@ mod tests {
     }
 
     mod sessions {
+        use std::time::Duration;
+
         use crate::TrackNamespace;
         use crate::{
             RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
             modules::test_support::{
-                DRAFTS, accept_publish, connected_sessions, next_event, published_track_over,
-                subscribed_track, within,
+                DRAFTS, accept_publish, connected_sessions,
+                deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
+                in_memory_draft18_sessions, next_event, published_track_over,
+                raw_draft18_subscribe, subscribed_track, within,
             },
             object::ContentExists,
             publish::{PublishDoneCode, PublishOption},
@@ -323,6 +477,45 @@ mod tests {
                 panic!("expected SUBSCRIBE");
             };
             handler.ok(0, ContentExists::False).await.unwrap();
+        }
+
+        async fn subscribed_in_memory() -> (Session, Session, Subscription) {
+            let (client, server) = in_memory_draft18_sessions().await;
+            let mut subscriber = client.subscriber();
+            let (subscribed, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    ),
+                    async {
+                        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                            panic!("expected SUBSCRIBE");
+                        };
+                        handler.ok(0, ContentExists::False).await.unwrap();
+                    }
+                )
+            })
+            .await;
+            (client, server, subscribed.unwrap())
+        }
+
+        async fn published_in_memory() -> (Session, Session, Subscription) {
+            let (client, server) = in_memory_draft18_sessions().await;
+            let publisher = client.publisher();
+            let (published, _) = within(async {
+                tokio::join!(
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default(),
+                    ),
+                    accept_publish(&server),
+                )
+            })
+            .await;
+            (client, server, published.unwrap())
         }
 
         fn refused_as_duplicate(
@@ -385,18 +578,365 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_second_subscribe_of_a_track_is_accepted() {
-            for version in DRAFTS {
-                // Arrange
-                let track = subscribed_track("second-subscribe", version).await;
+        async fn a_second_subscribe_of_a_track_is_accepted_on_draft14() {
+            // Arrange
+            let track = subscribed_track("second-subscribe", Version::Draft14).await;
 
-                // Act
-                let (subscribed, ()) =
-                    tokio::join!(subscribe(&track.client), accept_subscribe(&track.server));
+            // Act
+            let (subscribed, ()) =
+                tokio::join!(subscribe(&track.client), accept_subscribe(&track.server));
 
-                // Assert
-                subscribed.unwrap();
+            // Assert
+            subscribed.unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_second_subscribe_of_a_track_is_refused_after_the_wait_limit() {
+            // Arrange
+            let (client, _server, _first) = subscribed_in_memory().await;
+            let mut subscriber = client.subscriber();
+            let subscribing = subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default(),
+            );
+            tokio::pin!(subscribing);
+
+            // Act: the predecessor still holds the track at the limit
+            let before_limit =
+                tokio::time::timeout(Duration::from_millis(999), &mut subscribing).await;
+            assert!(
+                before_limit.is_err(),
+                "second SUBSCRIBE was answered before the wait limit: {before_limit:?}"
+            );
+            let result = within(subscribing).await;
+
+            // Assert
+            assert!(
+                matches!(
+                    result,
+                    Err(RequestFailure::Rejected {
+                        code: RequestErrorCode::DuplicateSubscription,
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_joining_fetch_of_a_waiting_subscribe_waits_for_its_answer() {
+            // Arrange: subscribe_current_group sends the joining FETCH before SUBSCRIBE_OK
+            let (client, _server, _first) = subscribed_in_memory().await;
+            let mut subscriber = client.subscriber();
+            let subscribing = subscriber.subscribe_current_group(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default(),
+            );
+            tokio::pin!(subscribing);
+
+            // Act
+            let result = within(subscribing).await;
+
+            // Assert
+            assert!(
+                matches!(
+                    result,
+                    Err(RequestFailure::Rejected {
+                        code: RequestErrorCode::DuplicateSubscription,
+                        ..
+                    })
+                ),
+                "the waiting SUBSCRIBE was not refused as duplicate"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_subscribe_after_an_unsubscribe_is_admitted_when_the_reset_arrives_while_waiting()
+        {
+            // Arrange: the first subscription's reset is queued but not yet delivered
+            let (client, server, gate) =
+                in_memory_draft18_sessions_deferring(DeferredSendKind::Reset).await;
+            let mut subscriber = client.subscriber();
+            let (first, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    ),
+                    accept_subscribe(&server),
+                )
+            })
+            .await;
+            let first = first.unwrap();
+            client.subscriber().unsubscribe(&first).await.unwrap();
+            let mut subscriber = client.subscriber();
+            let subscribing = subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                SubscribeOption::default(),
+            );
+            tokio::pin!(subscribing);
+            tokio::select! {
+                result = &mut subscribing => {
+                    panic!("the second SUBSCRIBE was answered before its predecessor's reset arrived: {result:?}")
+                }
+                event = server.receive_event() => {
+                    panic!("the second SUBSCRIBE reached the server before its predecessor's reset arrived: {event:?}")
+                }
+                () = tokio::time::sleep(Duration::from_millis(100)) => {}
             }
+
+            // Act
+            gate.open();
+            let (second, ()) = within(async {
+                tokio::join!(&mut subscribing, async {
+                    loop {
+                        match next_event(&server).await {
+                            SessionEvent::Unsubscribe(_) => {}
+                            SessionEvent::Subscribe(handler) => {
+                                handler.ok(0, ContentExists::False).await.unwrap();
+                                break;
+                            }
+                            event => panic!("expected SUBSCRIBE, got {event:?}"),
+                        }
+                    }
+                })
+            })
+            .await;
+
+            // Assert
+            second.unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_withdrawn_waiting_subscribe_is_not_admitted_or_registered() {
+            // Arrange: a SUBSCRIBE waits on the held track, then its requester resets its stream
+            let (client, server, first) = subscribed_in_memory().await;
+            let namespace = TrackNamespace::from(["ns"]);
+            let track_name = crate::TrackName::from("track");
+            let (sender, _receiver) = raw_draft18_subscribe(&client, &namespace, &track_name).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            sender.reset(0).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            // Act: the holder ends; the withdrawn SUBSCRIBE must not take its place
+            client.subscriber().unsubscribe(&first).await.unwrap();
+            let event = next_event(&server).await;
+
+            // Assert
+            assert!(
+                matches!(event, SessionEvent::Unsubscribe(_)),
+                "a withdrawn SUBSCRIBE was admitted: {event:?}"
+            );
+            let mut subscriber = client.subscriber();
+            let (third, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(namespace, track_name, SubscribeOption::default(),),
+                    accept_subscribe(&server),
+                )
+            })
+            .await;
+            third.unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn two_waiting_subscribes_admit_one_on_one_release() {
+            // Arrange: one subscription holds the track, two more wait
+            let (client, server, first) = subscribed_in_memory().await;
+            let mut first_waiter = client.subscriber();
+            let waiter = tokio::spawn(async move {
+                first_waiter
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            });
+            let mut second_waiter = client.subscriber();
+            let other_waiter = tokio::spawn(async move {
+                second_waiter
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            // Act
+            client.subscriber().unsubscribe(&first).await.unwrap();
+            let mut admitted = false;
+            let mut unsubscribed = false;
+            while !(admitted && unsubscribed) {
+                match next_event(&server).await {
+                    SessionEvent::Subscribe(handler) => {
+                        assert!(!admitted, "two waiters were admitted by one release");
+                        handler.ok(0, ContentExists::False).await.unwrap();
+                        admitted = true;
+                    }
+                    SessionEvent::Unsubscribe(_) => {
+                        assert!(!unsubscribed, "two Unsubscribe events for one request");
+                        unsubscribed = true;
+                    }
+                    event => panic!("unexpected event: {event:?}"),
+                }
+            }
+            let extra =
+                tokio::time::timeout(Duration::from_millis(50), server.receive_event()).await;
+
+            // Assert: the other waiter stays waiting until its own deadline
+            assert!(
+                extra.is_err(),
+                "a second waiter was admitted by one release: {extra:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            let first_result = within(waiter).await.unwrap();
+            let second_result = within(other_waiter).await.unwrap();
+            let refused = match (first_result, second_result) {
+                (Ok(_), Err(error)) | (Err(error), Ok(_)) => error,
+                results => panic!("expected one admission and one refusal: {results:?}"),
+            };
+            assert!(
+                matches!(
+                    refused,
+                    RequestFailure::Rejected {
+                        code: RequestErrorCode::DuplicateSubscription,
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn another_track_is_not_delayed_by_a_waiting_subscribe() {
+            // Arrange
+            let (client, server, _first) = subscribed_in_memory().await;
+            let mut waiting_subscriber = client.subscriber();
+            let waiting = tokio::spawn(async move {
+                waiting_subscriber
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            // Act
+            let mut other_subscriber = client.subscriber();
+            let other = tokio::time::timeout(Duration::from_millis(100), async {
+                let (result, ()) = tokio::join!(
+                    other_subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "other".into(),
+                        SubscribeOption::default(),
+                    ),
+                    accept_subscribe(&server),
+                );
+                result
+            })
+            .await
+            .expect("another track's SUBSCRIBE waited for the held track");
+
+            // Assert
+            other.unwrap();
+            waiting.abort();
+            let _ = waiting.await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn crossing_requests_keep_their_immediate_outcome() {
+            // Arrange: a held PUBLISH meets a SUBSCRIBE
+            let (client, server) = in_memory_draft18_sessions().await;
+            let publisher = client.publisher();
+            let publishing = tokio::spawn(async move {
+                publisher
+                    .publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default(),
+                    )
+                    .await
+            });
+            let SessionEvent::Publish(_unanswered) = next_event(&server).await else {
+                panic!("expected PUBLISH");
+            };
+            forget_subscriptions(&server);
+
+            // Act
+            let refused = tokio::time::timeout(Duration::from_millis(100), async {
+                let mut subscriber = server.subscriber();
+                subscriber
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            })
+            .await
+            .expect("a crossing SUBSCRIBE waited");
+            publishing.abort();
+            let _ = publishing.await;
+
+            // Assert
+            assert!(
+                matches!(
+                    refused,
+                    Err(RequestFailure::Rejected {
+                        code: RequestErrorCode::DuplicateSubscription,
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
+
+            // Arrange: a pending SUBSCRIBE meets a PUBLISH
+            let (client, server) = in_memory_draft18_sessions().await;
+            let mut subscriber = client.subscriber();
+            let subscribing = tokio::spawn(async move {
+                subscriber
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            });
+            let SessionEvent::Subscribe(_unanswered) = next_event(&server).await else {
+                panic!("expected SUBSCRIBE");
+            };
+            forget_subscriptions(&server);
+            let publisher = server.publisher();
+
+            // Act
+            let (published, _) = tokio::time::timeout(Duration::from_millis(100), async {
+                tokio::join!(
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default(),
+                    ),
+                    accept_publish(&client),
+                )
+            })
+            .await
+            .expect("a crossing PUBLISH waited");
+            let withdrawn = within(subscribing).await.unwrap();
+
+            // Assert
+            published.unwrap();
+            assert!(
+                matches!(withdrawn, Err(RequestFailure::Withdrawn)),
+                "{withdrawn:?}"
+            );
         }
 
         #[tokio::test]
@@ -462,18 +1002,100 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_second_publish_of_a_track_is_accepted() {
-            for version in DRAFTS {
-                // Arrange
-                let track = published_track_over("second-publish", version).await;
+        async fn a_second_publish_of_a_track_is_accepted_on_draft14() {
+            // Arrange
+            let track = published_track_over("second-publish", Version::Draft14).await;
 
-                // Act
-                let (published, _) =
-                    tokio::join!(publish(&track.client), accept_publish(&track.server));
+            // Act
+            let (published, _) =
+                tokio::join!(publish(&track.client), accept_publish(&track.server));
 
-                // Assert
-                published.unwrap();
-            }
+            // Assert
+            published.unwrap();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_second_publish_of_a_track_is_refused_after_the_wait_limit() {
+            // Arrange
+            let (client, _server, _first) = published_in_memory().await;
+            let publisher = client.publisher();
+            let publishing = publisher.publish(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                PublishOption::default(),
+            );
+            tokio::pin!(publishing);
+
+            // Act
+            let before_limit =
+                tokio::time::timeout(Duration::from_millis(999), &mut publishing).await;
+            assert!(
+                before_limit.is_err(),
+                "second PUBLISH was answered before the wait limit: {before_limit:?}"
+            );
+            let result = within(publishing).await;
+
+            // Assert
+            assert!(
+                matches!(
+                    result,
+                    Err(RequestFailure::Rejected {
+                        code: RequestErrorCode::DuplicateSubscription,
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_publish_after_publish_done_is_admitted_when_the_end_arrives_while_waiting() {
+            // Arrange: the first PUBLISH_DONE is queued but not yet delivered
+            let (client, server, gate) =
+                in_memory_draft18_sessions_deferring(DeferredSendKind::PublishDone).await;
+            let publisher = client.publisher();
+            let (first, _) = within(async {
+                tokio::join!(
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default(),
+                    ),
+                    accept_publish(&server),
+                )
+            })
+            .await;
+            let first = first.unwrap();
+            let ending_publisher = client.publisher();
+            let ending = tokio::spawn(async move {
+                ending_publisher
+                    .publish_done(&first, PublishDoneCode::TrackEnded, 0, "done".to_string())
+                    .await
+            });
+            let publisher = client.publisher();
+            let publishing = publisher.publish(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                PublishOption::default(),
+            );
+            tokio::pin!(publishing);
+            let before_done =
+                tokio::time::timeout(Duration::from_millis(100), &mut publishing).await;
+            assert!(
+                before_done.is_err(),
+                "the second PUBLISH was answered before PUBLISH_DONE arrived: {before_done:?}"
+            );
+
+            // Act
+            gate.open();
+            let event = next_event(&server).await;
+            assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+            let (second, _) =
+                within(async { tokio::join!(&mut publishing, accept_publish(&server)) }).await;
+
+            // Assert
+            second.unwrap();
+            ending.await.unwrap().unwrap();
         }
 
         #[tokio::test]
@@ -652,14 +1274,16 @@ mod tests {
         use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use proptest::{collection::vec, prelude::*};
 
-        use super::super::{Admission, FullTrackName, SubscriptionRequest, TrackSubscriptions};
+        use super::super::{
+            Admission, FullTrackName, SameKind, SubscriptionRequest, TrackSubscriptions,
+        };
 
         const TRACKS: u8 = 2;
 
         #[derive(Debug, Clone)]
         enum Step {
             Sent(SubscriptionRequest, u8),
-            Received(SubscriptionRequest, u8),
+            Received(SubscriptionRequest, u8, SameKind),
             SubscribeOk(prop::sample::Index),
             Refused(prop::sample::Index),
             Ended(prop::sample::Index),
@@ -720,10 +1344,19 @@ mod tests {
                 request: SubscriptionRequest,
                 request_id: u64,
                 track: u8,
+                same_kind: SameKind,
             ) -> Admission {
                 let subscribes = request == SubscriptionRequest::Publish;
                 let (crossing, pending) = self.crossing(request, subscribes, track);
                 let admission = if crossing.is_empty() {
+                    let same_kind_holding = self.0.iter().any(|live| {
+                        live.subscribes == subscribes
+                            && live.track == track
+                            && live.request == request
+                    });
+                    if same_kind == SameKind::Deferred && same_kind_holding {
+                        return Admission::Waiting;
+                    }
                     Admission::Admitted
                 } else if request == SubscriptionRequest::Publish && pending {
                     Admission::Replaces(crossing)
@@ -765,10 +1398,16 @@ mod tests {
             ]
         }
 
+        fn same_kind() -> impl Strategy<Value = SameKind> {
+            prop_oneof![Just(SameKind::Accepted), Just(SameKind::Deferred)]
+        }
+
         fn step() -> impl Strategy<Value = Step> {
             prop_oneof![
                 (request(), 0..TRACKS).prop_map(|(request, track)| Step::Sent(request, track)),
-                (request(), 0..TRACKS).prop_map(|(request, track)| Step::Received(request, track)),
+                (request(), 0..TRACKS, same_kind()).prop_map(|(request, track, same_kind)| {
+                    Step::Received(request, track, same_kind)
+                }),
                 any::<prop::sample::Index>().prop_map(Step::SubscribeOk),
                 any::<prop::sample::Index>().prop_map(Step::Refused),
                 any::<prop::sample::Index>().prop_map(Step::Ended),
@@ -795,9 +1434,9 @@ mod tests {
                             registry.sent(request, request_id, track(id)),
                             model.sent(request, request_id, id)
                         ),
-                        Step::Received(request, id) => prop_assert_eq!(
-                            registry.received(request, request_id, track(id)),
-                            model.received(request, request_id, id)
+                        Step::Received(request, id, same_kind) => prop_assert_eq!(
+                            registry.received(request, request_id, track(id), same_kind),
+                            model.received(request, request_id, id, same_kind)
                         ),
                         Step::SubscribeOk(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;

@@ -38,7 +38,7 @@ use crate::{
                 received_message::ReceivedMessage,
             },
             track_subscriptions::{
-                Admission, FullTrackName, SubscriptionRequest, refuse_duplicate,
+                Admission, FullTrackName, SameKind, SubscriptionRequest, refuse_duplicate,
             },
         },
     },
@@ -124,6 +124,9 @@ impl ControlMessageReceiveTask {
                                 DepacketizeResult::Subscription(event, admission, track) => {
                                     match admission {
                                         Admission::Duplicate => refuse_duplicate(event).await,
+                                        Admission::Waiting => {
+                                            unreachable!("draft-14 passes SameKind::Accepted")
+                                        }
                                         Admission::Admitted => {
                                             emit(&session, &connection, &publish_done_sender, event)
                                                 .await;
@@ -237,6 +240,7 @@ impl ControlMessageReceiveTask {
                     SubscriptionRequest::Subscribe,
                     subscribe.request_id,
                     track.clone(),
+                    SameKind::Accepted,
                 );
                 let subscribe_handler =
                     SubscribeHandler::new(session.clone(), connection.clone(), subscribe);
@@ -271,6 +275,7 @@ impl ControlMessageReceiveTask {
                     SubscriptionRequest::Publish,
                     publish.request_id,
                     track.clone(),
+                    SameKind::Accepted,
                 );
                 let publish_handler =
                     PublishHandler::new(session.clone(), connection.clone(), publish);
