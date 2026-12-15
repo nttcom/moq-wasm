@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use crate::scope::SessionScope;
+use crate::scope::{RuntimeHandle, SessionScope};
 use moqt::client;
 use pyo3::{exceptions::PyStopAsyncIteration, prelude::*};
 
@@ -15,14 +13,14 @@ pub struct NamespaceEvent {
 
 #[pyclass(module = "moq_wasm")]
 pub struct NamespaceWatch {
-    watch: Arc<client::NamespaceWatch>,
+    watch: RuntimeHandle<client::NamespaceWatch>,
     scope: SessionScope,
 }
 
 impl NamespaceWatch {
     pub(crate) fn new(watch: client::NamespaceWatch, scope: SessionScope) -> Self {
         Self {
-            watch: Arc::new(watch),
+            watch: RuntimeHandle::new(watch),
             scope,
         }
     }
@@ -35,20 +33,28 @@ impl NamespaceWatch {
     }
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let watch = self.watch.clone();
+        let watch = self.watch.arc();
         self.scope.future_into_py(py, async move {
-            match watch.next().await {
-                Some(event) => Ok(NamespaceEvent {
-                    namespace: event.namespace,
+            loop {
+                let Some(event) = watch.next().await else {
+                    return Err(PyStopAsyncIteration::new_err("the session closed"));
+                };
+                // Python receives fields as `str`, so a namespace with a field
+                // outside UTF-8 is not reported.
+                let Some(fields) = event.namespace.utf8_fields() else {
+                    tracing::debug!(track_namespace = %event.namespace, "non-UTF-8 namespace skipped");
+                    continue;
+                };
+                return Ok(NamespaceEvent {
+                    namespace: fields.into_iter().map(str::to_string).collect(),
                     active: event.active,
-                }),
-                None => Err(PyStopAsyncIteration::new_err("the session closed")),
+                });
             }
         })
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let watch = self.watch.clone();
+        let watch = self.watch.arc();
         self.scope.future_into_py(py, async move {
             watch.close().await?;
             Ok(())

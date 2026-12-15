@@ -6,7 +6,7 @@ use std::{
 
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestErrorCode, Session,
-    SessionEvent, Subscription, TrackObject, TrackReader, Version, client,
+    SessionEvent, Subscription, TrackName, TrackObject, TrackReader, Version, client,
     object::{DataReceiver, Subgroup, SubgroupStart, TrackData},
     server::ServerConfig,
     subscribe::{FilterType, SubscribeOption},
@@ -14,8 +14,11 @@ use moqt::{
 use msf::{CATALOG_TRACK_NAME, Catalog};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{TEST_TIMEOUT, self_signed_server_config};
-use crate::broadcast::{Broadcast, VIDEO_TRACK_NAME};
+use super::{TEST_TIMEOUT, self_signed_server_config, utf8_name, utf8_path};
+use crate::{
+    broadcast::{Broadcast, VIDEO_TRACK_NAME},
+    namespace_path::parse_namespace_path,
+};
 
 /// What a `FakeRelay` does with the first PUBLISH of one track.
 enum FirstPublish {
@@ -115,8 +118,10 @@ impl FakeRelay {
             while let Ok(event) = session.receive_event().await {
                 match event {
                     SessionEvent::PublishNamespace(handler) => {
-                        let _ = request_sender
-                            .send(format!("PUBLISH_NAMESPACE {}", handler.track_namespace));
+                        let _ = request_sender.send(format!(
+                            "PUBLISH_NAMESPACE {}",
+                            utf8_path(&handler.track_namespace)
+                        ));
                         // Answered aside, so requests sent meanwhile are still recorded
                         let gate = namespace_gate.take();
                         tokio::spawn(async move {
@@ -129,10 +134,11 @@ impl FakeRelay {
                     SessionEvent::Publish(handler) => {
                         let _ = request_sender.send(format!(
                             "PUBLISH {}/{}",
-                            handler.track_namespace, handler.track_name
+                            utf8_path(&handler.track_namespace),
+                            utf8_name(&handler.track_name)
                         ));
                         if let Some((track_name, _)) = &first_publish
-                            && *track_name == handler.track_name
+                            && handler.track_name == *track_name
                             && let Some((_, first)) = first_publish.take()
                         {
                             match first {
@@ -141,7 +147,8 @@ impl FakeRelay {
                                         handler.request_id,
                                         format!(
                                             "{}/{}",
-                                            handler.track_namespace, handler.track_name
+                                            utf8_path(&handler.track_namespace),
+                                            utf8_name(&handler.track_name)
                                         ),
                                     );
                                     tokio::spawn(async move {
@@ -159,7 +166,7 @@ impl FakeRelay {
                             }
                             continue;
                         }
-                        let object_sender = match handler.track_name.as_str() {
+                        let object_sender = match utf8_name(&handler.track_name) {
                             VIDEO_TRACK_NAME => Some(video_object_sender.clone()),
                             CATALOG_TRACK_NAME => Some(catalog_object_sender.clone()),
                             _ => None,
@@ -171,7 +178,11 @@ impl FakeRelay {
                             .unwrap();
                         published_tracks.insert(
                             subscription.request_id(),
-                            format!("{}/{}", handler.track_namespace, handler.track_name),
+                            format!(
+                                "{}/{}",
+                                utf8_path(&handler.track_namespace),
+                                utf8_name(&handler.track_name)
+                            ),
                         );
                         if let Some(sender) = object_sender {
                             let session = session.clone();
@@ -200,14 +211,15 @@ impl FakeRelay {
                             .accept_data_receiver(&subscription)
                             .await
                         {
-                            let _ = track_data_sender.send((handler.track_name.clone(), receiver));
+                            let _ = track_data_sender
+                                .send((utf8_name(&handler.track_name).to_string(), receiver));
                         }
                         let _ = published_sender.send(subscription);
                     }
                     SessionEvent::PublishNamespaceDone(handler) => {
                         let _ = request_sender.send(format!(
                             "PUBLISH_NAMESPACE_DONE {}",
-                            handler.track_namespace_tuple.join("/")
+                            utf8_path(&handler.track_namespace)
                         ));
                     }
                     SessionEvent::PublishDone(handler) => {
@@ -253,8 +265,8 @@ impl FakeRelay {
         tokio::time::timeout(
             TEST_TIMEOUT,
             session.subscriber().subscribe(
-                namespace.to_string(),
-                track_name.to_string(),
+                parse_namespace_path(namespace),
+                TrackName::from(track_name),
                 SubscribeOption::default(),
             ),
         )

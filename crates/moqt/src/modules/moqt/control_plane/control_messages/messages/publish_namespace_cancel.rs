@@ -3,15 +3,17 @@ use crate::modules::moqt::control_plane::control_messages::util;
 use anyhow::Context;
 use bytes::BytesMut;
 
+use crate::modules::moqt::names::TrackNamespace;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishNamespaceCancel {
-    pub track_namespace: Vec<String>,
+    pub track_namespace: TrackNamespace,
     pub error_code: u64,
     pub error_reason: String,
 }
 
 impl PublishNamespaceCancel {
-    pub fn new(track_namespace: Vec<String>, error_code: u64, error_reason: String) -> Self {
+    pub fn new(track_namespace: TrackNamespace, error_code: u64, error_reason: String) -> Self {
         Self {
             track_namespace,
             error_code,
@@ -44,11 +46,15 @@ impl PublishNamespaceCancel {
 mod tests {
     mod success {
         use super::super::PublishNamespaceCancel;
+        use crate::modules::moqt::names::TrackNamespace;
 
         #[test]
         fn packetize() {
-            let message =
-                PublishNamespaceCancel::new(vec!["room".to_string()], 1, "expired".to_string());
+            let message = PublishNamespaceCancel::new(
+                TrackNamespace::from(["room"]),
+                1,
+                "expired".to_string(),
+            );
 
             let buf = message.encode().unwrap();
 
@@ -61,7 +67,7 @@ mod tests {
         #[test]
         fn depacketize() {
             let message = PublishNamespaceCancel::new(
-                vec!["room".to_string(), "member".to_string()],
+                TrackNamespace::from(["room", "member"]),
                 1,
                 "expired".to_string(),
             );

@@ -11,6 +11,7 @@ use super::{
         send_update_answer, subscription_answer, update_baseline,
     },
 };
+use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     SessionEvent,
     modules::{
@@ -557,7 +558,7 @@ enum FollowUp {
     Continue,
     AcceptUpdate,
     AnswerUpdate(UpdateAnswerReceiver),
-    AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, Vec<String>),
+    AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, TrackNamespace),
     Done,
     Finish,
 }

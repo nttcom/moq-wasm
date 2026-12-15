@@ -21,7 +21,10 @@ impl TrackStatus {
         cache_store: &TrackCacheStore,
         handler: &dyn TrackStatusHandler,
     ) {
-        let track_key = TrackKey::new(handler.track_namespace(), handler.track_name());
+        let track_key = TrackKey::new(
+            handler.track_namespace().clone(),
+            handler.track_name().clone(),
+        );
         let response = match table.track_state(&track_key) {
             _ if is_latched_malformed(cache_store, &track_key) => {
                 handler
@@ -63,16 +66,17 @@ impl TrackStatus {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{LazyLock, Mutex};
 
     use moqt::AuthorizationToken;
 
     use super::*;
     use crate::modules::{
         directory::track::SubscriptionInitiator,
-        domain::track_key::TrackKey,
+        domain::track_key::{TrackKey, TrackName, TrackNamespace},
         test_support::{
             directory_fixtures::{producer_with, table_with_upstream, upstream_carrying},
+            ns,
             relay_harness::fixtures::{
                 cached_object::insert_closed_group, location,
                 subscription::unknown_track_properties,
@@ -107,16 +111,14 @@ mod tests {
             7
         }
 
-        fn track_namespace(&self) -> &str {
-            "ns"
+        fn track_namespace(&self) -> &TrackNamespace {
+            static TRACK_NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| ns("ns"));
+            &TRACK_NAMESPACE
         }
 
-        fn track_namespace_tuple(&self) -> &[String] {
-            &[]
-        }
-
-        fn track_name(&self) -> &str {
-            "track"
+        fn track_name(&self) -> &TrackName {
+            static TRACK_NAME: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("track"));
+            &TRACK_NAME
         }
 
         fn authorization_tokens(&self) -> &[AuthorizationToken] {
@@ -152,7 +154,7 @@ mod tests {
         // Arrange
         let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let cache_store = TrackCacheStore::new();
-        let cache = cache_store.get_or_create(&TrackKey::new("ns", "track"));
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         insert_closed_group(&cache, 4, &[0, 1]);
         insert_closed_group(&cache, 5, &[0]);
         let handler = MockTrackStatusHandler::default();
@@ -200,7 +202,7 @@ mod tests {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
         table.register_upstream_subscription(
-            TrackKey::new("ns", "track"),
+            TrackKey::new(ns("ns"), "track"),
             1,
             producer_with(upstream_carrying(unknown_track_properties(1))),
         );
@@ -228,7 +230,7 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
         let cache_store = TrackCacheStore::new();
         cache_store
-            .get_or_create(&TrackKey::new("ns", "track"))
+            .get_or_create(&TrackKey::new(ns("ns"), "track"))
             .mark_malformed();
         let handler = MockTrackStatusHandler::default();
 

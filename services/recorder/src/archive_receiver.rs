@@ -1,8 +1,9 @@
 use std::task::{Context, Poll};
 
 use anyhow::Result;
+use broadcast::parse_namespace_path;
 use moqt::{
-    RequestFailure, Session, Subscription,
+    RequestFailure, Session, Subscription, TrackName,
     executor::{self, AbortOnDrop},
     fetch::{Fetch, FetchOption},
     object::ContentExists,
@@ -20,7 +21,9 @@ pub(crate) enum Event {
 pub(crate) struct ArchiveTrack {
     /// First, so the task is aborted before the subscription and receiver drop.
     _task: AbortOnDrop,
-    pub(crate) subscription: Subscription,
+    _subscription: Subscription,
+    /// The track name `subscribe` was given.
+    pub(crate) name: String,
     receiver: mpsc::Receiver<Result<Event>>,
 }
 
@@ -35,8 +38,8 @@ impl ArchiveTrack {
         let mut subscriber = session.subscriber();
         let subscription = subscriber
             .subscribe(
-                namespace.to_owned(),
-                name.to_owned(),
+                parse_namespace_path(namespace),
+                TrackName::from(name),
                 SubscribeOption {
                     filter_type,
                     // A track with long groups starts one when asked
@@ -122,7 +125,8 @@ impl ArchiveTrack {
         });
         Ok(Self {
             _task: task.abort_on_drop(),
-            subscription,
+            _subscription: subscription,
+            name: name.to_owned(),
             receiver,
         })
     }

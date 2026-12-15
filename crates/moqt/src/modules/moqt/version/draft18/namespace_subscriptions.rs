@@ -4,6 +4,7 @@ use super::{
     ControlChannel, PendingResponse, RequestStream, RequestStreamKind, Requests, encode_error,
     messages,
 };
+use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     RequestFailure,
     modules::{
@@ -24,21 +25,21 @@ impl ControlChannel {
 
     pub(super) fn namespace_subscription(
         &self,
-        namespace: &[String],
+        namespace: &TrackNamespace,
     ) -> Option<(RequestId, RequestStream, usize)> {
         self.requests()
             .incoming
             .iter()
             .find_map(|(request_id, stream)| {
                 let prefix = stream.kind.namespace_prefix_of(namespace)?;
-                Some((*request_id, stream.clone(), prefix.len()))
+                Some((*request_id, stream.clone(), prefix.fields().len()))
             })
     }
 
     pub(super) fn held_namespaces<'a>(
         requests: &'a mut Requests,
-        namespace: &[String],
-    ) -> Option<&'a mut HashSet<Vec<String>>> {
+        namespace: &TrackNamespace,
+    ) -> Option<&'a mut HashSet<TrackNamespace>> {
         requests
             .incoming
             .values_mut()
@@ -66,9 +67,11 @@ impl ControlChannel {
             let Some(prefix) = stream.kind.namespace_prefix_of(&namespace) else {
                 continue;
             };
-            let message =
-                messages::encode_namespace(messages::NAMESPACE, &namespace[prefix.len()..])
-                    .map_err(encode_error)?;
+            let message = messages::encode_namespace(
+                messages::NAMESPACE,
+                &namespace.fields_from(prefix.fields().len()),
+            )
+            .map_err(encode_error)?;
             stream.sender.send(&message).await?;
             self.requests().advertised.insert(namespace, request_id);
         }
@@ -78,7 +81,7 @@ impl ControlChannel {
     pub(super) async fn advertise_namespace(
         &self,
         request_id: RequestId,
-        namespace: &[String],
+        namespace: &TrackNamespace,
     ) -> Result<Option<PendingResponse>, RequestFailure> {
         let _namespace_writes = self.namespace_writes.lock().await;
         let Some((subscription_request_id, stream, prefix_len)) =
@@ -91,15 +94,16 @@ impl ControlChannel {
             return Ok(Some(accepted));
         }
         if let Some(held_namespaces) = Self::held_namespaces(&mut self.requests(), namespace) {
-            held_namespaces.insert(namespace.to_vec());
+            held_namespaces.insert(namespace.clone());
             return Ok(Some(accepted));
         }
-        let message = messages::encode_namespace(messages::NAMESPACE, &namespace[prefix_len..])
-            .map_err(|_| RequestFailure::ProtocolViolation("namespace could not be encoded"))?;
+        let message =
+            messages::encode_namespace(messages::NAMESPACE, &namespace.fields_from(prefix_len))
+                .map_err(|_| RequestFailure::ProtocolViolation("namespace could not be encoded"))?;
         stream.sender.send(&message).await?;
         self.requests()
             .advertised
-            .insert(namespace.to_vec(), subscription_request_id);
+            .insert(namespace.clone(), subscription_request_id);
         Ok(Some(accepted))
     }
 
@@ -107,7 +111,7 @@ impl ControlChannel {
         &self,
         request_id: RequestId,
         kind: &RequestStreamKind,
-        prefix: Vec<String>,
+        prefix: TrackNamespace,
         sender: &StreamSender,
     ) -> RequestStreamKind {
         let moved = kind.with_namespace_prefix(prefix);

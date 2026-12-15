@@ -122,6 +122,8 @@ mod tests {
     use moqt::RequestErrorCode;
 
     use super::*;
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use crate::{
         config::DEFAULT_FETCH_FILL_TIMEOUT,
         modules::{
@@ -153,9 +155,9 @@ mod tests {
             session_id: 2,
             handler: Box::new(handler),
             target: FetchTarget {
-                track_key: TrackKey::new("ns", "track"),
-                track_namespace: "ns".to_string(),
-                track_name: "track".to_string(),
+                track_key: TrackKey::new(ns("ns"), "track"),
+                track_namespace: ns("ns"),
+                track_name: TrackName::from("track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
             },
@@ -183,7 +185,7 @@ mod tests {
         for publisher_session_id in [ANSWERING_PUBLISHER, MALFORMED_PUBLISHER] {
             namespaces
                 .state()
-                .publish(publisher_session_id, SessionPeer::Client, 0, "ns");
+                .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
         }
         let (repository, mut mailbox_receivers) = session_repository_with_sessions_and_mailboxes(
             vec![
@@ -202,7 +204,7 @@ mod tests {
         );
         let handler = MockFetchHandler::default();
         let answered_errors = handler.errors.clone();
-        let track_key = TrackKey::new("ns", "track");
+        let track_key = TrackKey::new(ns("ns"), "track");
         let cache_store = Arc::new(TrackCacheStore::new());
 
         // Act
@@ -235,7 +237,7 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, "ns");
+            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
         let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER, publisher)],

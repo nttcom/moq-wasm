@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use crate::Session;
+use crate::{Session, TrackNamespace};
 
 pub struct Announcement {
     session: Arc<Session>,
-    namespace: String,
+    namespace: TrackNamespace,
 }
 
 impl Announcement {
-    pub(super) fn new(session: Arc<Session>, namespace: String) -> Self {
+    pub(super) fn new(session: Arc<Session>, namespace: TrackNamespace) -> Self {
         Self { session, namespace }
     }
 

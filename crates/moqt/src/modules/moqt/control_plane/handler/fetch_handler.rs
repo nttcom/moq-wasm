@@ -199,6 +199,7 @@ impl FetchHandler {
 
 #[cfg(test)]
 mod tests {
+    use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
     use super::{FetchHandler, JoinedSubscription, JoiningFetchRefusal};
@@ -232,8 +233,8 @@ mod tests {
             let request = tokio::spawn(async move {
                 subscriber
                     .fetch(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         START,
                         END,
                         FetchOption {
@@ -268,7 +269,13 @@ mod tests {
         let mut subscriber = client.subscriber();
         tokio::spawn(async move {
             let _ = subscriber
-                .fetch("ns".to_string(), "track".to_string(), START, END, option)
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
+                    START,
+                    END,
+                    option,
+                )
                 .await;
         });
         let SessionEvent::Fetch(handler) = next_event(server).await else {
@@ -285,8 +292,8 @@ mod tests {
         let request = tokio::spawn(async move {
             subscriber
                 .fetch(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     START,
                     END,
                     FetchOption::default(),
@@ -394,8 +401,8 @@ mod tests {
             let request = tokio::spawn(async move {
                 subscriber
                     .fetch(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         START,
                         END,
                         FetchOption::default(),
@@ -484,8 +491,8 @@ mod tests {
         let subscribing = tokio::spawn(async move {
             let subscription = subscriber
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption {
                         filter_type: FilterType::LargestObject,
                         ..SubscribeOption::default()

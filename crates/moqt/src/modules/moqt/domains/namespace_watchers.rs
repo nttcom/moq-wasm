@@ -5,12 +5,13 @@ use tokio::sync::Notify;
 
 use crate::SessionEvent;
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+use crate::modules::moqt::names::TrackNamespace;
 
 /// A namespace the peer published (`active`) or withdrew
 /// (PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE, draft-14 §9.23, §9.26).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceEvent {
-    pub namespace: Vec<String>,
+    pub namespace: TrackNamespace,
     pub active: bool,
 }
 
@@ -20,7 +21,7 @@ pub(crate) struct NamespaceWatchers {
 }
 
 struct Watcher {
-    prefix: Vec<String>,
+    prefix: TrackNamespace,
     queue: Mutex<CoalescingQueue>,
     pushed: Notify,
 }
@@ -32,7 +33,7 @@ impl Watcher {
 }
 
 impl NamespaceWatchers {
-    pub(crate) fn watch(&self, prefix: Vec<String>) -> NamespaceEventReceiver {
+    pub(crate) fn watch(&self, prefix: TrackNamespace) -> NamespaceEventReceiver {
         let watcher = Arc::new(Watcher {
             prefix,
             queue: Mutex::new(CoalescingQueue::default()),
@@ -52,12 +53,12 @@ impl NamespaceWatchers {
                 if let Err(error) = handler.ok().await {
                     tracing::warn!(track_namespace = %handler.track_namespace, %error, "failed to acknowledge PUBLISH_NAMESPACE");
                 }
-                self.notify(handler.track_namespace_tuple, true);
+                self.notify(handler.track_namespace, true);
                 None
             }
             SessionEvent::PublishNamespaceDone(handler) => {
                 tracing::info!(track_namespace = %handler.track_namespace, "PUBLISH_NAMESPACE_DONE received");
-                self.notify(handler.track_namespace_tuple, false);
+                self.notify(handler.track_namespace, false);
                 None
             }
             event @ SessionEvent::Disconnected() => {
@@ -75,7 +76,7 @@ impl NamespaceWatchers {
         }
     }
 
-    fn notify(&self, namespace: Vec<String>, active: bool) {
+    fn notify(&self, namespace: TrackNamespace, active: bool) {
         for watcher in lock_ignoring_poison(&self.watchers).iter() {
             if namespace.starts_with(&watcher.prefix) {
                 watcher.queue().push(namespace.clone(), active);
@@ -133,13 +134,13 @@ impl Drop for NamespaceEventReceiver {
 
 #[derive(Default)]
 struct CoalescingQueue {
-    order: VecDeque<Vec<String>>,
-    active: HashMap<Vec<String>, bool>,
+    order: VecDeque<TrackNamespace>,
+    active: HashMap<TrackNamespace, bool>,
     closed: bool,
 }
 
 impl CoalescingQueue {
-    fn push(&mut self, namespace: Vec<String>, active: bool) {
+    fn push(&mut self, namespace: TrackNamespace, active: bool) {
         if self.closed {
             return;
         }
@@ -164,7 +165,6 @@ impl CoalescingQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::moqt::domains::namespace_tuple;
     use crate::modules::test_support::{next_event, spawn_connected_native_sessions};
 
     async fn handle_next(client: &crate::Session, watchers: &NamespaceWatchers) {
@@ -174,7 +174,7 @@ mod tests {
 
     fn event(namespace: &str, active: bool) -> NamespaceEvent {
         NamespaceEvent {
-            namespace: namespace_tuple(namespace),
+            namespace: TrackNamespace::from(namespace.split('/').collect::<Vec<_>>()),
             active,
         }
     }
@@ -184,18 +184,18 @@ mod tests {
         // Arrange
         let (client, server) = spawn_connected_native_sessions("namespace-watchers").await;
         let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(namespace_tuple("anon/room"));
-        let other = watchers.watch(namespace_tuple("anon/other"));
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
+        let other = watchers.watch(TrackNamespace::from(["anon", "other"]));
 
         // Act
         let publisher = server.publisher();
         let (published, ()) = tokio::join!(
-            publisher.publish_namespace("anon/room/alice".to_string()),
+            publisher.publish_namespace(TrackNamespace::from(["anon", "room", "alice"])),
             handle_next(&client, &watchers)
         );
         let first = room.recv().await;
         publisher
-            .publish_namespace_done("anon/room/alice".to_string())
+            .publish_namespace_done(TrackNamespace::from(["anon", "room", "alice"]))
             .await
             .unwrap();
         handle_next(&client, &watchers).await;
@@ -216,12 +216,12 @@ mod tests {
     async fn an_unread_namespace_keeps_its_place_and_its_latest_state() {
         // Arrange
         let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(namespace_tuple("anon/room"));
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
 
         // Act
-        watchers.notify(namespace_tuple("anon/room/alice"), true);
-        watchers.notify(namespace_tuple("anon/room/bob"), true);
-        watchers.notify(namespace_tuple("anon/room/alice"), false);
+        watchers.notify(TrackNamespace::from(["anon", "room", "alice"]), true);
+        watchers.notify(TrackNamespace::from(["anon", "room", "bob"]), true);
+        watchers.notify(TrackNamespace::from(["anon", "room", "alice"]), false);
         watchers.close();
 
         // Assert
@@ -238,7 +238,7 @@ mod tests {
     async fn disconnected_ends_every_watcher_and_is_returned() {
         // Arrange
         let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(namespace_tuple("anon/room"));
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
 
         // Act
         let returned = watchers.handle(SessionEvent::Disconnected()).await;
@@ -252,14 +252,14 @@ mod tests {
     async fn close_unregisters_the_watcher_and_ends_a_waiting_recv() {
         // Arrange
         let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(namespace_tuple("anon/room"));
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
 
         // Act
         let (received, ()) = tokio::join!(room.recv(), async {
             tokio::task::yield_now().await;
             room.close();
         });
-        watchers.notify(namespace_tuple("anon/room/alice"), true);
+        watchers.notify(TrackNamespace::from(["anon", "room", "alice"]), true);
 
         // Assert
         assert_eq!(received, None);
@@ -271,8 +271,8 @@ mod tests {
     async fn close_drops_the_pending_events() {
         // Arrange
         let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(namespace_tuple("anon/room"));
-        watchers.notify(namespace_tuple("anon/room/alice"), true);
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
+        watchers.notify(TrackNamespace::from(["anon", "room", "alice"]), true);
 
         // Act
         room.close();
@@ -285,7 +285,7 @@ mod tests {
     fn a_dropped_receiver_is_unregistered() {
         // Arrange
         let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(namespace_tuple("anon/room"));
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
 
         // Act
         drop(room);
@@ -312,8 +312,8 @@ mod tests {
             ]
         }
 
-        fn namespace(index: usize) -> Vec<String> {
-            vec!["room".to_string(), index.to_string()]
+        fn namespace(index: usize) -> TrackNamespace {
+            TrackNamespace::from(["room".to_string(), index.to_string()])
         }
 
         proptest! {
@@ -321,9 +321,9 @@ mod tests {
             fn queue_coalesces_like_the_model(ops in vec(op(), 0..64)) {
                 // Arrange
                 let mut queue = CoalescingQueue::default();
-                let mut model: Vec<(Vec<String>, bool)> = Vec::new();
-                let mut latest: HashMap<Vec<String>, bool> = HashMap::new();
-                let mut seen: HashMap<Vec<String>, bool> = HashMap::new();
+                let mut model: Vec<(TrackNamespace, bool)> = Vec::new();
+                let mut latest: HashMap<TrackNamespace, bool> = HashMap::new();
+                let mut seen: HashMap<TrackNamespace, bool> = HashMap::new();
 
                 for op in ops {
                     // Act

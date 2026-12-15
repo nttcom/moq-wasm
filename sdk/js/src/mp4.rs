@@ -45,8 +45,14 @@ pub struct Mp4Index {
 #[wasm_bindgen]
 impl Mp4Index {
     #[wasm_bindgen(constructor)]
-    pub fn new(moov: &[u8]) -> Result<Mp4Index, JsValue> {
-        let inner = SampleIndex::parse(moov).map_err(|err| js_error(err.to_string()))?;
+    pub fn new(moov: &[u8], file_size: f64) -> Result<Mp4Index, JsValue> {
+        if !file_size.is_finite() || file_size < 0.0 {
+            return Err(js_error(
+                "the file size must be a non-negative finite number",
+            ));
+        }
+        let inner =
+            SampleIndex::parse(moov, file_size as u64).map_err(|err| js_error(err.to_string()))?;
         Ok(Self { inner })
     }
 

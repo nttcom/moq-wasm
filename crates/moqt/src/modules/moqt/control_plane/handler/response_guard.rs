@@ -20,6 +20,9 @@ use crate::{
 enum Answer {
     Unanswered,
     Answered,
+    /// The request takes no answer: a draft-18 NAMESPACE raised as
+    /// PUBLISH_NAMESPACE (§10.16).
+    NotExpected,
 }
 
 #[derive(Debug, Clone)]
@@ -35,13 +38,23 @@ struct Request {
 }
 
 impl ResponseGuard {
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(connection: Arc<Connection>, request: RequestSummary) -> Self {
+        Self::with_answer(connection, request, Answer::Unanswered)
+    }
+
+    /// A guard whose `accept` and `reject` send nothing, and that sends no
+    /// NOT_SUPPORTED when dropped.
+    pub(crate) fn without_response(connection: Arc<Connection>, request: RequestSummary) -> Self {
+        Self::with_answer(connection, request, Answer::NotExpected)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn with_answer(connection: Arc<Connection>, request: RequestSummary, answer: Answer) -> Self {
         Self {
             inner: Arc::new(Request {
                 connection,
                 summary: request,
-                answer: Mutex::new(Answer::Unanswered),
+                answer: Mutex::new(answer),
             }),
         }
     }
@@ -56,15 +69,20 @@ impl ResponseGuard {
 
     pub(crate) fn mark_responded(&self) -> bool {
         let mut answer = self.inner.answer.lock().expect("answer lock");
-        if *answer != Answer::Unanswered {
-            tracing::debug!(
-                request_id = self.request_id(),
-                "request already answered; response not sent"
-            );
-            return false;
+        match *answer {
+            Answer::Unanswered => {
+                *answer = Answer::Answered;
+                true
+            }
+            Answer::Answered => {
+                tracing::debug!(
+                    request_id = self.request_id(),
+                    "request already answered; response not sent"
+                );
+                false
+            }
+            Answer::NotExpected => false,
         }
-        *answer = Answer::Answered;
-        true
     }
 
     pub(crate) async fn refuse_unless_understood(
@@ -235,6 +253,7 @@ mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackNamespace;
     use crate::{
         RequestErrorCode, SessionEvent,
         modules::test_support::{capture_telemetry, next_event, spawn_connected_native_sessions},
@@ -246,8 +265,11 @@ mod tests {
         let (telemetry, _guard) = capture_telemetry();
         let (client, server) = spawn_connected_native_sessions("response-guard-ok-log").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -260,7 +282,7 @@ mod tests {
         let sent = telemetry.events("PUBLISH_NAMESPACE_OK sent");
         let received = telemetry.events("PUBLISH_NAMESPACE_OK received");
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].field("track_namespace"), Some("a/b"));
+        assert_eq!(sent[0].field("track_namespace"), Some("a-b"));
         assert_eq!(sent[0].field("request_id"), received[0].field("request_id"));
     }
 
@@ -270,8 +292,11 @@ mod tests {
         let (telemetry, _guard) = capture_telemetry();
         let (client, server) = spawn_connected_native_sessions("response-guard-error-log").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -286,7 +311,7 @@ mod tests {
         // Assert
         let sent = telemetry.events("PUBLISH_NAMESPACE_ERROR sent");
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].field("track_namespace"), Some("a/b"));
+        assert_eq!(sent[0].field("track_namespace"), Some("a-b"));
         assert_eq!(sent[0].field("error_code"), Some("Unauthorized"));
         assert_eq!(sent[0].field("reason_phrase"), Some("denied"));
     }
@@ -297,8 +322,11 @@ mod tests {
         let (telemetry, _guard) = capture_telemetry();
         let (client, server) = spawn_connected_native_sessions("response-guard-answer-once").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -323,8 +351,11 @@ mod tests {
         let (telemetry, _guard) = capture_telemetry();
         let (client, server) = spawn_connected_native_sessions("response-guard-clone-drop").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -347,8 +378,11 @@ mod tests {
         let (client, server) =
             spawn_connected_native_sessions("response-guard-auto-reject-once").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -372,8 +406,11 @@ mod tests {
         let (client, server) =
             spawn_connected_native_sessions("response-guard-auto-reject-log").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };

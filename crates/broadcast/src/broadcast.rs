@@ -78,8 +78,30 @@ pub struct Broadcast {
 struct Lifecycle {
     /// `true` from the `close` call on.
     closed: watch::Sender<bool>,
+    /// The first `close` call's result, once it finishes.
+    close_result: watch::Sender<Option<Result<(), String>>>,
     /// The live `MediaSource`s, which `close` ends first.
     sources: Mutex<Vec<Weak<SourceEnding>>>,
+}
+
+/// Hands the first `close` call's result to later calls, or a failure when
+/// that call's future is dropped before it finishes.
+struct CloseOutcome(Option<Arc<Lifecycle>>);
+
+impl CloseOutcome {
+    fn send(&mut self, result: Result<(), String>) {
+        if let Some(lifecycle) = self.0.take() {
+            lifecycle.close_result.send_replace(Some(result));
+        }
+    }
+}
+
+impl Drop for CloseOutcome {
+    fn drop(&mut self) {
+        self.send(Err(
+            "the first close was cancelled before it finished".to_string()
+        ));
+    }
 }
 
 impl Broadcast {
@@ -95,6 +117,7 @@ impl Broadcast {
             relay: Arc::new(ConnectedRelay::new(session, namespace)),
             lifecycle: Arc::new(Lifecycle {
                 closed: watch::Sender::new(false),
+                close_result: watch::Sender::new(None),
                 sources: Mutex::default(),
             }),
         }
@@ -135,8 +158,8 @@ impl Broadcast {
     /// the offers and the sources' configurations and pushes fail, the last
     /// with `MediaSourceError::Stopped`; once the sources have ended, so does
     /// adding or sending anything else. A failed step, as once the session
-    /// ended, does not stop the others; the first failure is returned. Does
-    /// nothing the second time.
+    /// ended, does not stop the others; the first failure is returned. A
+    /// later call awaits the first close and returns its failure too.
     pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
         let closing = !self.lifecycle.closed.send_replace(true);
         let sources = if closing {
@@ -150,15 +173,28 @@ impl Broadcast {
             .map(|source| source.end(self))
             .collect();
         let relay = self.relay.clone();
+        let outcome = closing.then(|| CloseOutcome(Some(self.lifecycle.clone())));
+        let mut close_result = self.lifecycle.close_result.subscribe();
         async move {
-            if !closing {
-                return Ok(());
-            }
+            let Some(mut outcome) = outcome else {
+                let result = close_result
+                    .wait_for(Option::is_some)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("the broadcast closed without a result"))?
+                    .clone()
+                    .expect("the close result is set");
+                return result.map_err(anyhow::Error::msg);
+            };
             let mut result = Ok(());
             for ended in ends {
                 result = result.and(ended.await);
             }
-            result.and(relay.close().await)
+            let result = result.and(relay.close().await);
+            outcome.send(match &result {
+                Ok(()) => Ok(()),
+                Err(error) => Err(format!("{error:#}")),
+            });
+            result
         }
     }
 
@@ -179,7 +215,10 @@ impl Broadcast {
     /// Has `close` end `source` while it lives.
     pub(crate) fn add_source(&self, source: &Arc<SourceEnding>) {
         let mut sources = self.lifecycle.sources.lock().unwrap();
-        sources.retain(|known| known.strong_count() > 0);
+        sources.retain(|known| match known.upgrade() {
+            Some(known) => known.video != source.video,
+            None => false,
+        });
         sources.push(Arc::downgrade(source));
     }
 
@@ -188,9 +227,7 @@ impl Broadcast {
         Ok(())
     }
 
-    /// Fails once `close` was called, and with
-    /// `RequestFailure::InvalidNamespace` when a namespace field holds `/`, as
-    /// `client::Session::announce` does.
+    /// Fails once `close` was called.
     pub async fn announce(&self) -> Result<(), AnnounceError> {
         self.ensure_open().map_err(AnnounceError::Other)?;
         self.relay.announce().await
@@ -824,7 +861,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::{FakeRelay, unwatched_broadcast};
+    use crate::{
+        media_source::{MediaSource, MediaSourceConfig},
+        test_support::{FakeRelay, unwatched_broadcast},
+    };
 
     const FIXTURE_SPS: [u8; 24] = [
         0x67, 0x42, 0xd0, 0x0b, 0xda, 0x0a, 0x37, 0xe4, 0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04,
@@ -1688,6 +1728,64 @@ mod tests {
 
         // Assert
         assert!(offered.is_err());
+    }
+
+    fn media_source_on(broadcast: Broadcast, video: &str) -> MediaSource {
+        MediaSource::new(
+            broadcast,
+            MediaSourceConfig {
+                video: video.to_string(),
+                audio: None,
+                label: video.to_string(),
+                video_bitrate: None,
+                video_framerate: None,
+                video_still_frame_repeat: None,
+                cmaf: false,
+                on_demand: false,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn a_later_close_fails_once_the_first_close_is_dropped() {
+        // Arrange
+        let broadcast = unwatched_broadcast("close-dropped", &["live"]).await;
+        let first = broadcast.close();
+        let second = broadcast.close();
+
+        // Act
+        drop(first);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+            .await
+            .expect("the later close returns instead of waiting forever");
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn adding_a_source_with_the_same_video_replaces_the_earlier_one() {
+        // Arrange
+        let broadcast = unwatched_broadcast("source-replaced", &["live"]).await;
+        let first = media_source_on(broadcast.clone(), "video");
+        let second = media_source_on(broadcast.clone(), "video");
+        let screen = media_source_on(broadcast.clone(), "screen");
+
+        // Act: the dropped second source is the entry registered last
+        drop(second);
+        let live: Vec<String> = broadcast
+            .lifecycle
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|source| source.video.clone())
+            .collect();
+
+        // Assert: only the newer source and the different video remain registered
+        assert_eq!(live, ["screen"]);
+        drop((first, screen));
     }
 
     #[tokio::test]
