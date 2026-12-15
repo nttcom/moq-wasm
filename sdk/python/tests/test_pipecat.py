@@ -6916,11 +6916,12 @@ async def test_an_interruption_waiting_for_an_uninterruptible_picture_writes_no_
     )
 
     # Assert: the picture was written, and of the speech after the interruption, at most the 40 ms
-    # chunk pipecat's sender may have taken as it came, two packets
+    # chunk pipecat's sender may have taken as it came: two packets, and one more for the delay of
+    # the encoder the chunk started, which the EndFrame writes out
     source = relay.sessions[0].media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 1
     assert len(interrupted_at) == 1
-    assert len([at for at in pushed_at if at > interrupted_at[0]]) <= 2
+    assert len([at for at in pushed_at if at > interrupted_at[0]]) <= 3
     await session.close()
 
 
