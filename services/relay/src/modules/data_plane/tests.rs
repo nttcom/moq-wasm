@@ -1,4 +1,5 @@
 mod data_plane;
+mod datagram_reorder;
 mod delivery_stats;
 mod disk_cache;
 mod fetch;
