@@ -68,6 +68,8 @@ impl std::error::Error for CatalogParseError {}
 pub struct InitData {
     pub id: String,
     pub r#type: String,
+    /// Base64 for an `inline` entry; the hexadecimal property type for a
+    /// `track-property` or `object-property` entry.
     pub data: String,
 }
 

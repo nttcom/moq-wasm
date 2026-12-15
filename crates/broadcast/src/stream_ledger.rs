@@ -21,6 +21,8 @@ pub struct StreamRecord {
     pub bytes: u64,
     /// `moqt::executor::now()` as each object was sent, in object order.
     pub object_sent_at: Vec<Duration>,
+    /// `moqt::executor::now()` when sending ended; the peer may not have
+    /// acknowledged the stream yet.
     pub finished_at: Option<Duration>,
 }
 

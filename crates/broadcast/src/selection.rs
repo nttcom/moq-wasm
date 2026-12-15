@@ -158,7 +158,8 @@ fn video_track(track: &Track) -> Result<VideoTrack> {
     })
 }
 
-/// The audio track `select_tracks` picks.
+/// The audio track `select_tracks` picks. An AAC track without initialization
+/// data is not picked; malformed initialization data is an error.
 pub fn select_audio(catalog: &Catalog, choice: TrackChoice) -> Result<Option<AudioTrack>> {
     let name = match choice.audio {
         AudioChoice::Named(name) => name,
