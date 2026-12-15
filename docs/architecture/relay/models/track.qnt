@@ -230,10 +230,41 @@ module track {
         val failed = { ...state, track: left, creations: state.creations.set(g, Failed) }
         if (left.lastProducerEnd) endTrack(failed) else { ...failed, track: noTrack }
 
-  // The `TrackReservation` of subscriber `x` drops.
+  // `release_unwanted_producers`: releases the upstream subscriptions the
+  // track no longer wants and removes the track when no producer is left,
+  // unless its remaining subscribers wait for an upstream SUBSCRIBE in flight.
+  pure def releaseUnwanted(state: State): State =
+    val t = state.track
+    val downstream = downstreamRemains(t)
+    val client = clientRemains(t)
+    val hadProducers = t.producers != Set()
+    val released =
+      if (client) Set()
+      else t.producers.filter(p =>
+        p.initiator == BySubscriber and (not(downstream) or isRelay(p.pub)))
+    val left = { ...t, producers: t.producers.exclude(released) }
+    val removed = { ...state, track: left, alive: state.alive.exclude(released.map(upstreamOf)) }
+    if (left.producers != Set()) removed
+    else if (downstream and not(hadProducers)) removed
+    // `Track::outlive_last_producer`.
+    else if (downstream and left.pending > 0)
+      {
+        ...removed,
+        track: { ...left, lastProducerEnd: true },
+        creations: state.creations.set(t.gen, Creating),
+      }
+    else
+      {
+        ...endTrack(removed),
+        doneWhileAwaitingProducer:
+          state.doneWhileAwaitingProducer or (left.pending > 0 and left.consumers != Set()),
+      }
+
+  // `TrackReservation::release`: gives subscriber `x`'s reservation back,
+  // then releases the upstream subscriptions the track no longer wants.
   pure def releaseReservation(state: State, g: int, x: str): State =
     val t = state.track
-    if (isLive(t, g)) { ...state, track: reserve(t, x, -1) } else state
+    if (isLive(t, g)) releaseUnwanted({ ...state, track: reserve(t, x, -1) }) else state
 
   // `track_or_begin_creation` for subscriber `x`; a creator counts as one
   // pending producer until it dispatched.
@@ -275,33 +306,9 @@ module track {
     }
 
   // `end_downstream_subscription` of consumer `x` without an end, then the
-  // UNSUBSCRIBEs of the upstream subscriptions it released: once no client
-  // remains, the SUBSCRIBE-initiated ones from relays, and once no one
-  // remains, all SUBSCRIBE-initiated ones. A track left without producers
-  // waits for an upstream SUBSCRIBE in flight while someone receives it.
+  // UNSUBSCRIBEs of the upstream subscriptions it released (`releaseUnwanted`).
   pure def removeConsumer(state: State, x: str): State =
-    val t = { ...state.track, consumers: state.track.consumers.exclude(Set(x)) }
-    val released =
-      if (clientRemains(t)) Set()
-      else t.producers.filter(p => p.initiator == BySubscriber and (not(downstreamRemains(t)) or isRelay(p.pub)))
-    val left = { ...t, producers: t.producers.exclude(released) }
-    val removed = { ...state, track: left, alive: state.alive.exclude(released.map(upstreamOf)) }
-    val hadProducers = t.producers != Set()
-    if (left.producers != Set()) removed
-    else if (downstreamRemains(left) and not(hadProducers)) removed
-    // `Track::outlive_last_producer`.
-    else if (downstreamRemains(left) and left.pending > 0)
-      {
-        ...removed,
-        track: { ...left, lastProducerEnd: true },
-        creations: state.creations.set(t.gen, Creating),
-      }
-    else
-      {
-        ...endTrack(removed),
-        doneWhileAwaitingProducer:
-          state.doneWhileAwaitingProducer or (left.pending > 0 and left.consumers != Set()),
-      }
+    releaseUnwanted({ ...state, track: { ...state.track, consumers: state.track.consumers.exclude(Set(x)) } })
 
   // --- SUBSCRIBE / UNSUBSCRIBE -------------------------------------------
 
@@ -348,7 +355,10 @@ module track {
         if (creation == Failed) { ...st, subs: st.subs.set(x, idleSub) }
         else if (live and st.track.producers != Set())
           { ...st, subs: st.subs.set(x, { ...sub, phase: Registering }) }
-        else lookup(releaseReservation(st, sub.gen, x), x, sub.attempts),
+        else
+          // Look the track up again before releasing the old reservation, so
+          // a track kept for an in-flight upstream SUBSCRIBE is not removed.
+          releaseReservation(lookup(st, x, sub.attempts), sub.gen, x),
     },
   }
 
@@ -369,18 +379,21 @@ module track {
   }
 
   // `start_egress`, the egress runner's readiness and SUBSCRIBE_OK; then the
-  // reservation goes.
+  // reservation is released on every acceptance.
   action accept(x: str): bool = all {
     val sub = st.subs.get(x)
     all {
       sub.phase == Accepting,
+      val answered = isLive(st.track, sub.gen) and st.track.consumers.contains(x)
+      val released = releaseReservation(st, sub.gen, x)
       st' =
-        if (isLive(st.track, sub.gen) and st.track.consumers.contains(x))
+        if (not(answered)) upstreamGone(st, x)
+        else if (isLive(released.track, sub.gen) and released.track.consumers.contains(x))
           {
-            ...releaseReservation(st, sub.gen, x),
-            subs: st.subs.set(x, { ...sub, phase: Subscribed, found: Set() }),
+            ...released,
+            subs: released.subs.set(x, { ...sub, phase: Subscribed, found: Set() }),
           }
-        else upstreamGone(st, x),
+        else { ...released, subs: released.subs.set(x, idleSub) },
     },
   }
 
@@ -394,14 +407,15 @@ module track {
   // registering (`handler.understands` refuses the track properties), or,
   // registered, its egress cannot start or its SUBSCRIBE_OK cannot be sent
   // and `remove_downstream_subscription` removes its consumer. Then
-  // `TrackReservation::release` releases the upstream subscriptions the
-  // track no longer wants, as `end_downstream_subscription` does.
+  // `TrackReservation::release` releases the reservation and the upstream
+  // subscriptions the track no longer wants.
   action refuse(x: str): bool = all {
     val sub = st.subs.get(x)
     all {
       Set(Registering, Accepting).contains(sub.phase),
-      val unreserved = releaseReservation(st, sub.gen, x)
-      val released = if (isLive(unreserved.track, sub.gen)) removeConsumer(unreserved, x) else unreserved
+      val released =
+        if (sub.phase == Registering) releaseReservation(st, sub.gen, x)
+        else releaseReservation(removeConsumer(st, x), sub.gen, x)
       st' = { ...released, subs: released.subs.set(x, idleSub) },
     },
   }
