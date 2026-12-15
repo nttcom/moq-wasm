@@ -92,8 +92,8 @@ When `follow_go_away` is `true`, `Session` also replaces an unexpectedly lost co
 ### Closing the Previous Connection
 Closes with `NO_ERROR` once the peer takes no published tracks there and a single wait over all carried subscriptions finds a quiet moment, when the server closes it, or when the session ends:
 - A `SUBSCRIBE` the peer sent counts as taken from its receipt until its `UNSUBSCRIBE`, its `PUBLISH_DONE` is written, or the application refuses it or drops its handler unanswered.
-- **Quiet release**: at one moment under the `object_sinks` lock, no carried track has an open subgroup stream on the previous connection and no track owes a group before its cutover (`previous_owes_group`). The previous connection is released once that has held for a **1 s** quiet period without a new subgroup stream arriving there; any new stream or owed group restarts the wait. No message tells that the peer will open no further stream, so a gap between two groups and an idle track (such as a catalog) differ only in time. Releasing leaves the cutover waiting, so the next group from either connection is delivered.
-- Long-lived groups are capped by a **5 s** grace after all subscriptions cut over (**10 s** if a track receives nothing on the new connection).
+- **Quiet release**: at one moment under the `object_sinks` lock, no carried track has an open subgroup stream on the previous connection and no track owes a group before its cutover (`previous_owes_group`). The previous connection is released once that has held for a **1 s** quiet period; a group taken from it restarts the wait, while streams the cutover refuses do not. No message tells that the peer will open no further stream, so a gap between two groups and an idle track (such as a catalog) differ only in time. Releasing leaves the cutover waiting, so the next group from either connection is delivered.
+- Long-lived groups are capped by a **5 s** grace once every track has cut over or is idle, which is waited for up to **10 s**.
 - Un-unsubscribed `SUBSCRIBE`s from the previous server, and `PUBLISH`es rejected by the new server, then emit an `Unsubscribe` event.
 
 ## Alternatives

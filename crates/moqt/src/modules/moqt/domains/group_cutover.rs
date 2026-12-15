@@ -1,29 +1,25 @@
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 pub(crate) struct GroupCutover {
     current_start: u64,
     /// The newest group handed out by the previous connection.
     newest: Option<u64>,
     state: Cutover,
-    progress: watch::Sender<u64>,
+    changed: watch::Sender<()>,
 }
 
 enum Cutover {
-    Waiting { cut_over: oneshot::Sender<()> },
+    Waiting,
     At(u64),
 }
 
 impl GroupCutover {
-    pub(crate) fn waiting_after(
-        newest: Option<u64>,
-        current_start: u64,
-        cut_over: oneshot::Sender<()>,
-    ) -> Self {
+    pub(crate) fn waiting_after(newest: Option<u64>, current_start: u64) -> Self {
         Self {
             current_start,
             newest,
-            state: Cutover::Waiting { cut_over },
-            progress: watch::channel(0).0,
+            state: Cutover::Waiting,
+            changed: watch::Sender::new(()),
         }
     }
 
@@ -31,27 +27,27 @@ impl GroupCutover {
     /// cutover.
     pub(crate) fn previous_owes_group(&self) -> bool {
         let cutover = match &self.state {
-            Cutover::Waiting { .. } => self.cutover_after(self.newest),
+            Cutover::Waiting => self.cutover_after(self.newest),
             Cutover::At(cutover) => *cutover,
         };
         self.newest.is_some_and(|newest| newest + 1 < cutover)
     }
 
-    /// Wakes a watcher when the newest previous group or the cutover changes.
-    pub(crate) fn progress(&self) -> watch::Sender<u64> {
-        self.progress.clone()
+    /// Wakes when the newest previous group or the cutover changes.
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     pub(crate) fn take_previous(&mut self, group_id: u64) -> bool {
         let takes = match &self.state {
             Cutover::At(cutover) => group_id < *cutover,
-            Cutover::Waiting { .. } => true,
+            Cutover::Waiting => true,
         };
         if takes {
             let newest = self.newest.map_or(group_id, |newest| newest.max(group_id));
             if self.newest != Some(newest) {
                 self.newest = Some(newest);
-                self.progress.send_modify(|progress| *progress += 1);
+                self.changed.send_replace(());
             }
         }
         takes
@@ -60,15 +56,10 @@ impl GroupCutover {
     pub(crate) fn take_current(&mut self, group_id: u64) -> bool {
         let cutover = match &self.state {
             Cutover::At(cutover) => *cutover,
-            Cutover::Waiting { .. } => {
+            Cutover::Waiting => {
                 let cutover = self.cutover_after(self.newest);
-                let Cutover::Waiting { cut_over } =
-                    std::mem::replace(&mut self.state, Cutover::At(cutover))
-                else {
-                    unreachable!("waiting cutover replaced by another waiting cutover")
-                };
-                drop(cut_over);
-                self.progress.send_modify(|progress| *progress += 1);
+                self.state = Cutover::At(cutover);
+                self.changed.send_replace(());
                 cutover
             }
         };
@@ -84,13 +75,12 @@ impl GroupCutover {
     #[cfg(test)]
     fn cutover(&self) -> Option<u64> {
         match self.state {
-            Cutover::Waiting { .. } => None,
+            Cutover::Waiting => None,
             Cutover::At(cutover) => Some(cutover),
         }
     }
 
-    #[cfg(test)]
-    fn is_cut_over(&self) -> bool {
+    pub(crate) fn is_cut_over(&self) -> bool {
         matches!(self.state, Cutover::At(_))
     }
 }
@@ -103,7 +93,7 @@ mod tests {
     use super::*;
 
     fn waiting_after(newest: Option<u64>, current_start: u64) -> GroupCutover {
-        GroupCutover::waiting_after(newest, current_start, oneshot::channel().0)
+        GroupCutover::waiting_after(newest, current_start)
     }
 
     fn migrating_after(groups: &[u64]) -> GroupCutover {
@@ -342,7 +332,6 @@ mod tests {
         use std::collections::{BTreeSet, HashMap};
 
         use proptest::{collection::vec, option, prelude::*};
-        use tokio::sync::oneshot::{self, error::TryRecvError};
 
         use super::{super::GroupCutover, waiting_after};
 
@@ -449,19 +438,18 @@ mod tests {
             }
 
             #[test]
-            fn a_fixed_cutover_separates_the_subscriptions_and_is_signalled(migration in migration()) {
+            fn a_fixed_cutover_separates_the_subscriptions_and_every_change_wakes(migration in migration()) {
                 // Arrange
-                let (cut_over, mut cut_over_receiver) = oneshot::channel();
-                let mut cutover = GroupCutover::waiting_after(
-                    migration.newest,
-                    migration.current_start(),
-                    cut_over,
-                );
+                let mut cutover =
+                    GroupCutover::waiting_after(migration.newest, migration.current_start());
+                let mut changes = cutover.changes();
                 let mut previous_taken: BTreeSet<u64> =
                     (0..migration.newest.map_or(0, |newest| newest + 1)).collect();
                 let mut current_taken = BTreeSet::new();
 
                 for event in migration.events {
+                    let before = (cutover.newest, cutover.cutover());
+
                     // Act
                     match event {
                         Event::Previous { group_id } => {
@@ -479,12 +467,13 @@ mod tests {
                         }
                     }
 
-                    // Assert: `cut_over` is signalled exactly when the
-                    // cutover is fixed, and a fixed cutover lies above every
+                    // Assert: a watcher wakes exactly when the newest group or
+                    // the cutover changed, and a fixed cutover lies above every
                     // group taken from the previous subscription and at or
                     // below every group taken from the current one
-                    let signalled = matches!(cut_over_receiver.try_recv(), Err(TryRecvError::Closed));
-                    prop_assert_eq!(signalled, cutover.is_cut_over());
+                    let woken = changes.has_changed().unwrap();
+                    changes.mark_unchanged();
+                    prop_assert_eq!(woken, before != (cutover.newest, cutover.cutover()));
                     if let Some(cut) = cutover.cutover() {
                         prop_assert!(
                             previous_taken.iter().all(|group_id| *group_id < cut),

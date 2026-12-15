@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
-use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::*;
 use crate::modules::test_support::model_traces::{
@@ -27,7 +26,6 @@ struct ModelState {
 
 struct Driver {
     cutover: GroupCutover,
-    cut_over_receiver: oneshot::Receiver<()>,
     seen: BTreeSet<Loc>,
     taken_prev: BTreeSet<u64>,
     taken_cur: BTreeSet<u64>,
@@ -36,10 +34,8 @@ struct Driver {
 
 impl Driver {
     fn new(init: &ModelState) -> Self {
-        let (cut_over, cut_over_receiver) = oneshot::channel();
         Self {
-            cutover: GroupCutover::waiting_after(init.newest, init.current_start, cut_over),
-            cut_over_receiver,
+            cutover: GroupCutover::waiting_after(init.newest, init.current_start),
             seen: init.seen.clone(),
             taken_prev: init.taken_prev.clone(),
             taken_cur: BTreeSet::new(),
@@ -83,8 +79,6 @@ impl Driver {
             self.cutover.newest, model.newest,
             "the newest group the previous one handed out"
         );
-        let signalled = matches!(self.cut_over_receiver.try_recv(), Err(TryRecvError::Closed));
-        assert_eq!(signalled, model.cut.is_some(), "cut_over dropped");
         assert_eq!(self.seen, model.seen, "the objects handed out");
         assert_eq!(
             self.taken_prev, model.taken_prev,
