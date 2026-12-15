@@ -213,7 +213,13 @@ impl PublishNamespace {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use moqt::{SessionEvent, TrackNamespace};
+    use bytes::Bytes;
+    use moqt::{
+        SessionEvent, TrackName, TrackNamespace,
+        namespace::NamespaceInterest,
+        publish::{OriginalPublisher, Retention},
+        subscribe::SubscribeOption,
+    };
 
     use super::*;
     use crate::modules::test_support::directory_fixtures::delivery_control;
@@ -221,9 +227,13 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
-            test_support::{app_token, connect_client, spawn_relay_with_verifier},
+            test_support::{
+                app_token, connect_client, connect_draft14_client, connect_draft18_client,
+                spawn_relay_offering, spawn_relay_with_verifier,
+            },
             verified_token::VerifiedToken,
         },
+        cascading::route_registry::NoopRelayRouteRegistry,
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::track_key::TrackKey,
         test_support::{
@@ -333,5 +343,64 @@ mod tests {
             panic!("expected the namespace to be forwarded");
         };
         assert_eq!(announced.track_namespace, TrackNamespace::from(namespace));
+    }
+
+    #[tokio::test]
+    async fn a_namespace_and_a_track_name_outside_utf8_are_routed_by_their_bytes() {
+        // Arrange: a draft-14 publisher serves the track to a draft-18 subscriber
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[moqt::Version::Draft14, moqt::Version::Draft18],
+        );
+        let publisher = connect_draft14_client(&relay).await;
+        let subscriber = connect_draft18_client(&relay).await;
+        let namespace = TrackNamespace::from_fields([&b"APP"[..], b"\xff", b"\xc3\x28"]);
+        let one_byte_apart = TrackNamespace::from_fields([&b"APP"[..], b"\xfe", b"\xc3\x28"]);
+        let track_name = TrackName::from(&b"\x80"[..]);
+        let origin = OriginalPublisher::default();
+        origin
+            .ensure_track(&namespace, &track_name, 0, Retention::NewestOnly)
+            .await
+            .unwrap();
+        origin
+            .write_group(&namespace, &track_name, Bytes::from_static(b"object"))
+            .await
+            .unwrap();
+        within(subscriber.subscriber().subscribe_namespace(
+            TrackNamespace::from_fields([&b"APP"[..], b"\xff"]),
+            NamespaceInterest::Namespaces,
+        ))
+        .await
+        .unwrap();
+
+        // Act
+        within(publisher.publisher().publish_namespace(one_byte_apart))
+            .await
+            .unwrap();
+        within(publisher.publisher().publish_namespace(namespace.clone()))
+            .await
+            .unwrap();
+        let serving = tokio::spawn(async move {
+            while let Ok(event) = publisher.receive_event().await {
+                origin.handle(event).await;
+            }
+        });
+        let subscribed = within(subscriber.subscriber().subscribe_current_group(
+            namespace.clone(),
+            track_name,
+            SubscribeOption::default(),
+        ))
+        .await;
+
+        // Assert: only the namespace under the prefix is forwarded, and its track is served
+        let SessionEvent::PublishNamespace(announced) = next_event(&subscriber).await else {
+            panic!("expected the namespace under the prefix to be forwarded");
+        };
+        assert_eq!(announced.track_namespace, namespace);
+        let (_subscription, mut reader) = subscribed.unwrap();
+        let object = within(reader.next_object()).await.unwrap().unwrap();
+        assert_eq!(&object.payload[..], b"object");
+        serving.abort();
     }
 }

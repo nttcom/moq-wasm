@@ -154,6 +154,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_namespace_with_a_field_outside_utf8_runs_no_handler() {
+        // Arrange
+        let mut relay = TestRelay::spawn("watch-non-utf8");
+        let session = Arc::new(relay.connect().await);
+        let (namespace_sender, mut namespace_receiver) = mpsc::unbounded_channel();
+        let watching = session.clone();
+        let _watch = tokio::spawn(async move {
+            watch_broadcasts(&watching, &["anon"], WatchOptions::default(), |broadcast| {
+                let namespace_sender = namespace_sender.clone();
+                async move {
+                    let _ = namespace_sender.send(broadcast.namespace().join("/"));
+                    Ok(())
+                }
+            })
+            .await
+        });
+        relay.next_request().await;
+
+        // Act
+        relay
+            .publish_track_namespace(TrackNamespace::from_fields([&b"anon"[..], b"\xff"]))
+            .await;
+        relay.publish_namespace("anon/remote").await;
+        let first = tokio::time::timeout(TEST_TIMEOUT, namespace_receiver.recv()).await;
+
+        // Assert: the session stays open and only the UTF-8 namespace gets a handler
+        assert_eq!(first.unwrap().as_deref(), Some("anon/remote"));
+    }
+
+    #[tokio::test]
     async fn a_withdrawal_aborts_the_handler_and_the_empty_timeout_ends_the_watch() {
         // Arrange
         let mut relay = TestRelay::spawn("watch-withdraw");

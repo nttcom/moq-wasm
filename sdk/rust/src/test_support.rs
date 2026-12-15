@@ -161,10 +161,15 @@ impl TestRelay {
     }
 
     pub(crate) async fn publish_namespace(&mut self, namespace: &str) {
+        self.publish_track_namespace(parse_namespace_path(namespace))
+            .await;
+    }
+
+    pub(crate) async fn publish_track_namespace(&mut self, namespace: TrackNamespace) {
         let session = self.session().await;
         session
             .publisher()
-            .publish_namespace(parse_namespace_path(namespace))
+            .publish_namespace(namespace)
             .await
             .unwrap();
     }

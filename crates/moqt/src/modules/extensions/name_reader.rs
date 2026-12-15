@@ -38,12 +38,6 @@ fn take(buf: &mut impl Buf, len: usize) -> Result<Bytes, NameError> {
     Ok(buf.copy_to_bytes(len))
 }
 
-fn utf8(bytes: Bytes) -> Result<Bytes, NameError> {
-    std::str::from_utf8(&bytes)
-        .map_err(|_| NameError::ProtocolViolation("track name field is not UTF-8"))?;
-    Ok(bytes)
-}
-
 pub(crate) fn get_reason_phrase<B: Buf>(buf: &mut B, get: GetInt<B>) -> Result<String, NameError> {
     let len = get_int(buf, get)?;
     if len > MAX_REASON_PHRASE_LENGTH {
@@ -79,7 +73,7 @@ pub(crate) fn get_track_namespace<B: Buf>(
         if total > MAX_FULL_TRACK_NAME_LENGTH {
             return Err(NameError::ProtocolViolation(NAMESPACE_TOO_LONG));
         }
-        namespace.push(utf8(take(buf, len as usize)?)?);
+        namespace.push(take(buf, len as usize)?);
     }
     Ok(TrackNamespace::from_bytes(namespace))
 }
@@ -93,7 +87,7 @@ pub(crate) fn get_track_name<B: Buf>(
     if byte_length(namespace).saturating_add(len) > MAX_FULL_TRACK_NAME_LENGTH {
         return Err(NameError::ProtocolViolation(FULL_TRACK_NAME_TOO_LONG));
     }
-    Ok(TrackName::from(utf8(take(buf, len as usize)?)?))
+    Ok(TrackName::from(take(buf, len as usize)?))
 }
 
 pub(crate) fn check_track_namespace(
@@ -183,6 +177,28 @@ mod tests {
             Ok(())
         );
         assert!(check_track_name(&namespace, &TrackName::from("t".repeat(97))).is_err());
+    }
+
+    #[test]
+    fn a_namespace_field_and_a_track_name_outside_utf8_are_read_as_their_bytes() {
+        // Arrange
+        let mut buf = BytesMut::new();
+        buf.put_varint(2).unwrap();
+        buf.put_length_prefixed(b"\xff").unwrap();
+        buf.put_length_prefixed(b"\xc3\x28").unwrap();
+        buf.put_length_prefixed(b"\x80").unwrap();
+        let mut buf = buf.freeze();
+
+        // Act
+        let namespace = get_track_namespace(&mut buf, get_varint, 1..=32).unwrap();
+        let name = get_track_name(&mut buf, get_varint, &namespace).unwrap();
+
+        // Assert
+        assert_eq!(
+            namespace,
+            TrackNamespace::from_fields([&b"\xff"[..], b"\xc3\x28"])
+        );
+        assert_eq!(name.as_bytes(), b"\x80");
     }
 
     const LENGTH_OVER_U32: u64 = (1 << 32) + 1;
