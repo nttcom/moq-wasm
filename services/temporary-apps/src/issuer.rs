@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use auth_token::{
-    Claims, TEMPORARY_APP_ID_PREFIX, decode_unverified_claims, sign_token, verify_signature,
+    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, decode_unverified_claims, sign_token,
+    temporary_app_id, verify_signature,
 };
 use serde::Serialize;
 
@@ -64,14 +65,11 @@ impl TemporaryApps {
     /// has not expired. `now` is Unix seconds.
     pub(crate) fn verify(&self, token: &str, now: u64) -> Result<Claims, RefreshError> {
         verify_signature(token, &self.secret).map_err(|_| RefreshError::NotIssuedHere)?;
-        let claims = decode_unverified_claims(token).ok_or(RefreshError::NotIssuedHere)?;
-        if !claims.app_id.starts_with(TEMPORARY_APP_ID_PREFIX) {
-            return Err(RefreshError::NotIssuedHere);
-        }
-        if claims.exp.is_none_or(|exp| exp <= now) {
-            return Err(RefreshError::Expired);
-        }
-        Ok(claims)
+        temporary_app_id(token, now).map_err(|error| match error {
+            TemporaryAppTokenError::Expired => RefreshError::Expired,
+            _ => RefreshError::NotIssuedHere,
+        })?;
+        decode_unverified_claims(token).ok_or(RefreshError::NotIssuedHere)
     }
 
     /// The launch token `bot-dispatcher` takes from an app server
