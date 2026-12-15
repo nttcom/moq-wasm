@@ -78,6 +78,45 @@ impl SchedulePosition {
     }
 }
 
+const SCHEDULED_RUNS_PRUNE_FLOOR: usize = 1024;
+
+/// The newest generation scheduled of each subgroup. Groups the cache no
+/// longer holds are forgotten at `prune_at` entries, so a subscription's memory
+/// follows the cache, not its age.
+struct ScheduledRuns {
+    generations: HashMap<SubgroupKey, usize>,
+    prune_at: usize,
+}
+
+impl ScheduledRuns {
+    fn new() -> Self {
+        Self {
+            generations: HashMap::new(),
+            prune_at: SCHEDULED_RUNS_PRUNE_FLOOR,
+        }
+    }
+
+    /// Returns `false` when `run` or a newer run of its subgroup was already
+    /// recorded; otherwise records it.
+    fn record(&mut self, run: &SubgroupRun, cache: &TrackCache) -> bool {
+        if self
+            .generations
+            .get(&run.key)
+            .is_some_and(|&generation| generation >= run.generation)
+        {
+            return false;
+        }
+        if self.generations.len() >= self.prune_at {
+            let cached = cache.groups_at_or_after(0);
+            self.generations
+                .retain(|key, _| cached.binary_search(&key.group_id()).is_ok());
+            self.prune_at = (self.generations.len() * 2).max(SCHEDULED_RUNS_PRUNE_FLOOR);
+        }
+        self.generations.insert(run.key, run.generation);
+        true
+    }
+}
+
 enum Wake {
     Opened(SubgroupRun),
     Lagged,
@@ -115,7 +154,7 @@ impl EgressScheduler {
     pub(crate) async fn run(self, ready_sender: oneshot::Sender<()>) -> SchedulerExit {
         let mut receiver = self.cache.subscribe_subgroup_opened();
         let mut delivery_control_receiver = self.delivery_control_receiver.clone();
-        let mut scheduled = HashMap::<SubgroupKey, usize>::new();
+        let mut scheduled = ScheduledRuns::new();
 
         let control = *delivery_control_receiver.borrow_and_update();
         let mut position = SchedulePosition {
@@ -221,7 +260,7 @@ impl EgressScheduler {
         &self,
         position: &SchedulePosition,
         control: &DeliveryControl,
-        scheduled: &mut HashMap<SubgroupKey, usize>,
+        scheduled: &mut ScheduledRuns,
     ) {
         let Some(start) = position.start else {
             return;
@@ -247,15 +286,11 @@ impl EgressScheduler {
         run: SubgroupRun,
         object_id: ObjectCursor,
         control: &DeliveryControl,
-        scheduled: &mut HashMap<SubgroupKey, usize>,
+        scheduled: &mut ScheduledRuns,
     ) -> Option<()> {
-        if scheduled
-            .get(&run.key)
-            .is_some_and(|&generation| generation >= run.generation)
-        {
+        if !scheduled.record(&run, &self.cache) {
             return Some(());
         }
-        scheduled.insert(run.key, run.generation);
         let task = GroupSendTask {
             key: run.key,
             generation: run.generation,
@@ -1000,5 +1035,29 @@ mod tests {
             // Assert
             prop_assert_eq!(first, model);
         }
+    }
+
+    #[test]
+    fn scheduled_runs_forget_groups_the_cache_no_longer_holds() {
+        // Arrange: group 0 is cached; groups 1..=1023 were scheduled and have left the cache
+        let cache = TrackCache::new();
+        let _open = open_group(&cache, 0, &[0]);
+        let run = |group_id| SubgroupRun {
+            key: stream_key(group_id),
+            generation: 0,
+            first_object_id: ObjectCursor::At(0),
+        };
+        let mut scheduled = ScheduledRuns::new();
+        for group_id in 0..SCHEDULED_RUNS_PRUNE_FLOOR as u64 {
+            scheduled.record(&run(group_id), &cache);
+        }
+
+        // Act
+        let recorded = scheduled.record(&run(5000), &cache);
+
+        // Assert: only the cached group and the new run remain, and the cached group stays deduplicated
+        assert!(recorded);
+        assert_eq!(scheduled.generations.len(), 2);
+        assert!(!scheduled.record(&run(0), &cache));
     }
 }
