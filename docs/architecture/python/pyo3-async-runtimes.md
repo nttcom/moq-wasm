@@ -4,7 +4,7 @@
 
 ## What
 
-Add `pyo3-async-runtimes` (`tokio-runtime`) to `sdk/python`. Every async method returns an `asyncio` awaitable created via `pyo3_async_runtimes::tokio::future_into_py`, executing the Rust future on a shared Tokio runtime.
+Add `pyo3-async-runtimes` (`tokio-runtime`) to `sdk/python`. Every async method returns an `asyncio` awaitable created via `pyo3_async_runtimes::generic::future_into_py` with `AttachableRuntime` (`sdk/python/src/runtime.rs`, which stops at interpreter exit), executing the Rust future on a shared Tokio runtime.
 
 ## Context
 
