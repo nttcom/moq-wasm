@@ -6,6 +6,7 @@ import weakref
 import pytest
 
 import moq_wasm
+from moq_wasm import _native
 from moq_wasm._subscription import _cancel, _Reads
 from moq_wasm.media import RemoteBroadcast
 from tests.cancellation import cancel_as_it_resumes, read
@@ -23,7 +24,7 @@ async def subscribed_track(relay_url: str, namespace: list[str]):
     await track.write(b"o1")
     group_id = (await within(objects.__anext__())).group_id
     await within(objects.__anext__())
-    return (publisher, holder), track, group_id
+    return (publisher, holder), objects, track, group_id
 
 
 def test_the_read_of_an_iterator_collected_after_its_loop_closed_is_left_without_an_error():
@@ -86,7 +87,7 @@ async def test_an_unknown_filter_is_a_value_error(relay_url):
 async def test_subscribe_group_start_reads_the_current_group_from_its_first_object(relay_url):
     # Arrange
     namespace = [*room(), "alice"]
-    sessions, track, _ = await subscribed_track(relay_url, namespace)
+    sessions, holder_objects, track, _ = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
 
     # Act
@@ -101,7 +102,7 @@ async def test_subscribe_group_start_reads_the_current_group_from_its_first_obje
 async def test_track_status_largest_and_fetch_report_the_cached_group(relay_url):
     # Arrange
     namespace = [*room(), "alice"]
-    sessions, _, group_id = await subscribed_track(relay_url, namespace)
+    sessions, holder_objects, _, group_id = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
     whole_group = moq_wasm.Location(group_id, 0)
 
@@ -207,6 +208,27 @@ async def test_done_is_none_once_the_subscription_is_closed(relay_url):
     await close_all(subscriber, publisher)
 
 
+async def test_a_subscription_collected_without_close_unsubscribes(relay_url):
+    # Arrange: the native subscription is live and its session stays open
+    namespace = [*room(), "alice"]
+    publisher, track = await publisher_with_track(relay_url, namespace)
+    subscriber = await _native.connect(relay_url, verify_certificate=False)
+    subscription = await within(subscriber.subscribe(namespace, TRACK))
+
+    # Act
+    del subscription
+    gc.collect()
+
+    # Assert: the relay got the UNSUBSCRIBE, so the publisher's writes reach no subscriber
+    async def taken_by_nobody() -> None:
+        while await within(track.write(b"v", new_group=True)) is not None:
+            await asyncio.sleep(0.05)
+
+    await within(taken_by_nobody())
+    await subscriber.close()
+    await publisher.close()
+
+
 async def test_reading_groups_after_a_read_by_object_timed_out_raises_at_once(relay_url):
     # Arrange: a read by object timed out with nothing published
     namespace = [*room(), "alice"]
@@ -258,7 +280,7 @@ async def test_reading_with_end_of_group_after_a_refused_read_by_object_raises_r
 async def test_a_joining_subscription_refuses_groups_and_stays_readable_by_object(relay_url, subscribe):
     # Arrange
     namespace = [*room(), "alice"]
-    sessions, _, _ = await subscribed_track(relay_url, namespace)
+    sessions, holder_objects, _, _ = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
     arguments = (1000,) if subscribe == "subscribe_group_start" else ()
     subscription = await within(getattr(late, subscribe)(namespace, TRACK, *arguments))
@@ -276,7 +298,7 @@ async def test_a_joining_subscription_refuses_groups_and_stays_readable_by_objec
 async def test_subscriptions_from_the_group_start_begin_at_the_current_groups_first_object(relay_url):
     # Arrange: the relay holds a group of two objects
     namespace = [*room(), "alice"]
-    sessions, _, group_id = await subscribed_track(relay_url, namespace)
+    sessions, holder_objects, _, group_id = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
     remote = RemoteBroadcast(late, namespace)
 
@@ -358,7 +380,7 @@ async def test_a_group_a_cancelled_read_took_goes_to_the_next_groups_call(relay_
 async def test_an_object_a_cancelled_read_of_a_fetch_took_goes_to_the_next_read(relay_url):
     # Arrange
     namespace = [*room(), "alice"]
-    sessions, _, group_id = await subscribed_track(relay_url, namespace)
+    sessions, holder_objects, _, group_id = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
     whole_group = moq_wasm.Location(group_id, 0)
     fetch = await within(late.fetch(namespace, TRACK, whole_group, whole_group))

@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use crate::scope::SessionScope;
+use crate::scope::{RuntimeHandle, SessionScope};
 use moqt::client;
 use pyo3::{exceptions::PyStopAsyncIteration, prelude::*};
 
@@ -15,14 +13,14 @@ pub struct NamespaceEvent {
 
 #[pyclass(module = "moq_wasm")]
 pub struct NamespaceWatch {
-    watch: Arc<client::NamespaceWatch>,
+    watch: RuntimeHandle<client::NamespaceWatch>,
     scope: SessionScope,
 }
 
 impl NamespaceWatch {
     pub(crate) fn new(watch: client::NamespaceWatch, scope: SessionScope) -> Self {
         Self {
-            watch: Arc::new(watch),
+            watch: RuntimeHandle::new(watch),
             scope,
         }
     }
@@ -35,7 +33,7 @@ impl NamespaceWatch {
     }
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let watch = self.watch.clone();
+        let watch = self.watch.arc();
         self.scope.future_into_py(py, async move {
             match watch.next().await {
                 Some(event) => Ok(NamespaceEvent {
@@ -48,7 +46,7 @@ impl NamespaceWatch {
     }
 
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let watch = self.watch.clone();
+        let watch = self.watch.arc();
         self.scope.future_into_py(py, async move {
             watch.close().await?;
             Ok(())
