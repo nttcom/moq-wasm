@@ -4,7 +4,9 @@ pub mod track;
 pub mod types;
 mod validation;
 
-pub use catalog::{CATALOG_TRACK_NAME, Catalog, CatalogParseError, InitData};
+pub use catalog::{
+    CATALOG_TRACK_NAME, Catalog, CatalogParseError, InitData, InitDataType, KnownInitDataType,
+};
 pub use media_timeline::MediaTimelineRecord;
 pub use track::{Dependency, Track, channel_config, channel_count};
 pub use types::{KnownPackaging, KnownTrackRole, Packaging, TrackRole};

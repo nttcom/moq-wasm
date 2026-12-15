@@ -158,8 +158,9 @@ fn video_track(track: &Track) -> Result<VideoTrack> {
     })
 }
 
-/// The audio track `select_tracks` picks. An AAC track without initialization
-/// data is not picked; malformed initialization data is an error.
+/// The audio track `select_tracks` picks. An AAC track without inline
+/// initialization data is not picked; malformed inline initialization data is
+/// an error.
 pub fn select_audio(catalog: &Catalog, choice: TrackChoice) -> Result<Option<AudioTrack>> {
     let name = match choice.audio {
         AudioChoice::Named(name) => name,
@@ -661,6 +662,59 @@ mod tests {
                 }),
             })
         );
+    }
+
+    #[test]
+    fn skips_an_aac_track_whose_init_data_is_not_inline() {
+        // Arrange: draft-ietf-moq-msf-02 §12.2 carries the AAC config in the track or its objects
+        for init_type in ["track-property", "object-property"] {
+            let json = serde_json::json!({
+                "version": "draft-02",
+                "tracks": [
+                    {
+                        "name": "video",
+                        "packaging": "loc",
+                        "role": "video",
+                        "isLive": true,
+                        "codec": "avc1.42C01E",
+                        "bitrate": 1_000_000,
+                        "framerate": 30
+                    },
+                    {
+                        "name": "audio_aac",
+                        "packaging": "loc",
+                        "role": "audio",
+                        "isLive": true,
+                        "codec": "mp4a.40.2",
+                        "bitrate": 128_000,
+                        "samplerate": 48_000,
+                        "channelConfig": "stereo",
+                        "initRef": "aac-init"
+                    },
+                    {
+                        "name": "audio",
+                        "packaging": "loc",
+                        "role": "audio",
+                        "isLive": true,
+                        "codec": "opus",
+                        "bitrate": 64_000,
+                        "samplerate": 48_000,
+                        "channelConfig": "stereo"
+                    }
+                ],
+                "initDataList": [{"id": "aac-init", "type": init_type, "data": "0F"}]
+            });
+            let catalog = Catalog::parse(&serde_json::to_vec(&json).unwrap()).unwrap();
+
+            // Act
+            let selection = select_tracks(&catalog, choice(SourceChoice::Main, 720))
+                .unwrap()
+                .unwrap();
+
+            // Assert
+            assert_eq!(selection.video.unwrap().name, "video");
+            assert_eq!(selection.audio.unwrap().name, "audio");
+        }
     }
 
     #[test]

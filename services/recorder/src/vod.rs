@@ -5,8 +5,8 @@ use broadcast::selection;
 use bytes::Bytes;
 use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus};
 use msf::{
-    CATALOG_TRACK_NAME, Catalog, Dependency, InitData, KnownPackaging, KnownTrackRole,
-    MediaTimelineRecord, Packaging, Track,
+    CATALOG_TRACK_NAME, Catalog, Dependency, InitData, KnownInitDataType, KnownPackaging,
+    KnownTrackRole, MediaTimelineRecord, Packaging, Track,
 };
 use serde_json::Value;
 
@@ -313,7 +313,7 @@ fn listed_tracks(catalogs: &[Catalog], names: &[&str]) -> Listed {
             {
                 init_data.push(InitData {
                     id: id.clone(),
-                    r#type: "inline".to_string(),
+                    r#type: KnownInitDataType::Inline.into(),
                     data: data.to_string(),
                 });
             }
