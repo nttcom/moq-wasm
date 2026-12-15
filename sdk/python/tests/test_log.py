@@ -223,7 +223,7 @@ assert _native.wait_log_records() == []
 def test_stopping_a_full_log_sink_returns_at_once_and_ends_the_drain():
     # Arrange: a fresh process whose native queue overflowed with nothing draining it
     script = """
-import asyncio, threading, time
+import asyncio, os, threading
 from moq_wasm import _native
 
 _native.set_log_sink("trace", False)
@@ -250,6 +250,8 @@ while batches[-1] and len(batches) < 1000:
     batches.append(_native.wait_log_records())
 assert "log records dropped" in batches[0][0][1], batches[0][0]
 assert batches[-1] == [], "the drain never ended"
+# Skips the interpreter's finalization, which crashes when a tokio thread still reports a cancelled connect
+os._exit(0)
 """
     # Act
     finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
