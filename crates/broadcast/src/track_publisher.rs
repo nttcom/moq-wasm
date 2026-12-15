@@ -39,10 +39,14 @@ impl SharedTiming {
         }
     }
 
-    pub(crate) fn capture_origin(&self, presentation_time: Timestamp) -> Timestamp {
+    pub(crate) fn capture_origin(
+        &self,
+        presentation_time: Timestamp,
+        arrived_at: Timestamp,
+    ) -> Timestamp {
         *self
             .capture_origin
-            .get_or_init(|| wall_clock().saturating_sub(presentation_time))
+            .get_or_init(|| arrived_at.saturating_sub(presentation_time))
     }
 
     pub(crate) fn seeded_capture_origin(&self) -> Option<Timestamp> {
@@ -181,7 +185,7 @@ impl TrackPublisher {
             bytes = sample.data.len(),
             keyframe = sample.is_keyframe
         );
-        let capture_origin = self.timing.capture_origin(sample.pts);
+        let capture_origin = self.timing.capture_origin(sample.pts, wall_clock());
         let Some(object) = LocMuxer::new(capture_origin)
             .with_video_codec(self.video_codec)
             .push(&MediaEvent::Video(sample.clone()))
@@ -277,7 +281,7 @@ impl TrackPublisher {
         let Some(group) = self.audio_group(sample.pts.micros()) else {
             return Ok(());
         };
-        let capture_origin = self.timing.capture_origin(sample.pts);
+        let capture_origin = self.timing.capture_origin(sample.pts, wall_clock());
         let Some(object) = LocMuxer::new(capture_origin).push(&MediaEvent::Audio(sample.clone()))
         else {
             return Ok(());
@@ -370,7 +374,7 @@ impl TrackPublisher {
     }
 }
 
-fn wall_clock() -> Timestamp {
+pub(crate) fn wall_clock() -> Timestamp {
     Timestamp::from_micros(executor::system_time().as_micros() as u64)
 }
 

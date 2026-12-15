@@ -1,14 +1,14 @@
 use std::future::Future;
 
 use anyhow::Result;
-use mediapack::{AudioSample, MediaEvent, VideoSample};
+use mediapack::{AudioSample, MediaEvent, Timestamp, VideoSample};
 use moqt::executor::{self, JoinHandle};
 use tokio::sync::mpsc;
 
 use crate::{
     broadcast::{Broadcast, SourceTracks},
     publish_queue::{PublishQueue, PushOutcome, QueueConsumer, Queued},
-    track_publisher::{SharedTiming, TrackPublisher},
+    track_publisher::{SharedTiming, TrackPublisher, wall_clock},
 };
 
 pub struct BroadcastWriter {
@@ -42,10 +42,20 @@ impl BroadcastWriter {
     /// task stopped, and when codec configurations fill even the slots kept
     /// free for them.
     pub fn push(&mut self, event: MediaEvent) -> Result<PushOutcome> {
+        self.push_arrived(event, wall_clock())
+    }
+
+    /// `push` for an event that reached the caller at `arrived_at` (Unix time) and
+    /// waited before this call: the first sample fixes the capture origin there.
+    pub fn push_arrived(
+        &mut self,
+        event: MediaEvent,
+        arrived_at: Timestamp,
+    ) -> Result<PushOutcome> {
         if let MediaEvent::Video(VideoSample { pts, .. })
         | MediaEvent::Audio(AudioSample { pts, .. }) = &event
         {
-            self.timing.capture_origin(*pts);
+            self.timing.capture_origin(*pts, arrived_at);
         }
         if let MediaEvent::Video(VideoSample {
             pts,
@@ -151,6 +161,27 @@ mod tests {
             (before..=after).contains(&captured),
             "{before} <= {captured} <= {after}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_sample_that_waited_is_captured_when_it_arrived() {
+        // Arrange
+        let broadcast = unwatched_broadcast("capture-origin-arrived", &["ns"]).await;
+        let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
+        let pts = Timestamp::from_micros(1_500_000);
+        let arrived_at = Timestamp::from_micros(1_700_000_000_000_000);
+
+        // Act: without an await the publish task never runs, as while the relay holds it back
+        writer
+            .push_arrived(keyframe_at(pts.micros()), arrived_at)
+            .unwrap();
+        let captured = writer
+            .shared_timing()
+            .seeded_capture_origin()
+            .map(|origin| origin.saturating_add(pts));
+
+        // Assert
+        assert_eq!(captured, Some(arrived_at));
     }
 
     #[tokio::test]

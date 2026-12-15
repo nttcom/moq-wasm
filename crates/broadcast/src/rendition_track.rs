@@ -12,7 +12,7 @@ use crate::{
     broadcast::{Broadcast, VideoTrackInfo, cmaf_track_name},
     cmaf_video::CmafVideo,
     group_alignment::{GroupAlignment, StartedGroups},
-    track_publisher::SharedTiming,
+    track_publisher::{SharedTiming, wall_clock},
     writer::BroadcastWriter,
 };
 
@@ -125,7 +125,9 @@ impl RenditionTrack {
                             "rendition sample before the source seeded the LOC capture origin",
                         )?
                     }
-                    RenditionKeyframes::SameFrames => self.timing.capture_origin(sample.pts),
+                    RenditionKeyframes::SameFrames => {
+                        self.timing.capture_origin(sample.pts, wall_clock())
+                    }
                 };
                 let cmaf_object = match &mut self.cmaf {
                     Some(cmaf) => cmaf.push(&sample, group, capture_origin)?,
