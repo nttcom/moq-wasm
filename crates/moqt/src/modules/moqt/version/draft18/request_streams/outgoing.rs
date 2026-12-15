@@ -1,5 +1,6 @@
 use std::sync::Weak;
 
+use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
@@ -36,7 +37,7 @@ use crate::{
             domains::connection::Connection,
             version::draft18::{
                 AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope,
-                error_codes,
+                cancelled, error_codes,
                 message_stream::MessageReceiver,
                 messages::{self, Message},
                 sent_requests::{abandon_track_alias, is_success},
@@ -60,6 +61,35 @@ enum FirstMessage {
     Reset,
     Closed,
     Malformed(String),
+}
+
+struct SignalPeerEnded(watch::Sender<bool>);
+
+impl Drop for SignalPeerEnded {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
+async fn wait_for_drain(drain: &mut watch::Receiver<bool>) {
+    let _ = drain.wait_for(|draining| *draining).await;
+}
+
+async fn drain_until_peer_ends(receiver: &mut MessageReceiver, reader_stop: &Notify) {
+    loop {
+        tokio::select! {
+            biased;
+            () = reader_stop.notified() => {
+                receiver.stop(cancelled());
+                return;
+            }
+            received = receiver.receive() => {
+                if !matches!(received, Ok(Some(_))) {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 impl FirstMessage {
@@ -115,12 +145,28 @@ impl OutgoingRequestTask {
             kind,
             sender,
             reader_stop,
+            drain,
+            peer_ended,
             announced,
             ..
         } = stream;
+        let _peer_ended = SignalPeerEnded(peer_ended);
+        let mut draining = drain.subscribe();
         let no_wait = std::future::ready(());
-        let first =
-            FirstMessage::of(receive_unless_cancelled(&mut receiver, &reader_stop, no_wait).await);
+        let first = tokio::select! {
+            biased;
+            () = wait_for_drain(&mut draining) => {
+                if let Some(context) = Scope::of(&connection) {
+                    Self::withdraw_namespaces(&context, &announced);
+                }
+                let _ = response.send(None);
+                drain_until_peer_ends(&mut receiver, &reader_stop).await;
+                return;
+            }
+            received = receive_unless_cancelled(&mut receiver, &reader_stop, no_wait) => {
+                FirstMessage::of(received)
+            }
+        };
         if let FirstMessage::Cancelled = first {
             let _ = response.send(None);
             return;
@@ -208,6 +254,14 @@ impl OutgoingRequestTask {
         let mut update_answers = UpdateAnswers::default();
         loop {
             let received = tokio::select! {
+                biased;
+                () = wait_for_drain(&mut draining) => {
+                    if let Some(context) = Scope::of(&connection) {
+                        Self::withdraw_namespaces(&context, &announced);
+                    }
+                    drain_until_peer_ends(&mut receiver, &reader_stop).await;
+                    return;
+                }
                 received = receive_unless_cancelled(
                     &mut receiver,
                     &reader_stop,

@@ -1600,6 +1600,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watching_tracks_under_a_prefix_right_after_dropping_its_watch_unsubscribes_first() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("client-watch-tracks-rewatch", Version::Draft14).await;
+        let (client, server) = (Session::new(client), Session::new(server));
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let mut requests = record_requests(&server);
+
+        // Act
+        drop(watch);
+        let _watch = within(client.watch_tracks(&["room"])).await.unwrap();
+        let first = within(requests.recv()).await;
+        let second = within(requests.recv()).await;
+
+        // Assert
+        assert_eq!(
+            [first.as_deref(), second.as_deref()],
+            [
+                Some("UNSUBSCRIBE_NAMESPACE room"),
+                Some("SUBSCRIBE_NAMESPACE room")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn following_a_track_right_after_dropping_its_watch_unsubscribes_first() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("client-follow-track-rewatch", Version::Draft14).await;
+        let (client, server) = (Session::new(client), Session::new(server));
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+        let mut requests = record_requests(&server);
+
+        // Act
+        drop(watch);
+        let _follower = within(client.follow_track(&["room"], "track"))
+            .await
+            .unwrap();
+        let first = within(requests.recv()).await;
+        let second = within(requests.recv()).await;
+
+        // Assert
+        assert_eq!(
+            [first.as_deref(), second.as_deref()],
+            [
+                Some("UNSUBSCRIBE_NAMESPACE room"),
+                Some("SUBSCRIBE_NAMESPACE room")
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn dropping_a_subscription_and_a_watch_outside_a_runtime_does_not_panic() {
         // Arrange
         let (client, server) = connected_client_sessions("client-drop-outside-runtime").await;
