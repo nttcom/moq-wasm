@@ -18,15 +18,9 @@ use crate::{
     store::RecordingStore,
 };
 
-/// How often the job reports to `bot-dispatcher` and writes changed progress.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
-/// How often the state is written even when nothing changed, so that the
-/// API can tell a running job from one that died.
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Keeps a recording job's `state/<id>.json` in sync with its `RoomStatus`,
-/// reports it to `bot-dispatcher`, and turns a stop request from `bot-dispatcher`, SIGTERM (Cloud
-/// Run stopping the job) or SIGINT into `stop_sender`.
 pub(crate) struct StateSyncTask {
     handle: JoinHandle<()>,
     finish_sender: Option<oneshot::Sender<()>>,
@@ -54,7 +48,6 @@ impl StateSyncTask {
                     _ = terminate.recv() => request_stop(&status, &stop_sender, "SIGTERM"),
                     _ = interrupt.recv() => request_stop(&status, &stop_sender, "SIGINT"),
                 }
-                // Every poll, so a stop through `bot-dispatcher` takes effect within it.
                 let state = bot_state(&lock(&status).state);
                 match dispatcher.heartbeat(state, None).await {
                     Ok(true) => request_stop(&status, &stop_sender, "bot-dispatcher"),
@@ -92,7 +85,6 @@ impl StateSyncTask {
         })
     }
 
-    /// Stops syncing; the caller writes the final state afterwards.
     pub(crate) async fn finish(mut self) {
         if let Some(sender) = self.finish_sender.take() {
             let _ = sender.send(());
