@@ -440,8 +440,8 @@ pub struct VideoTrackInfo {
     pub switching_set: String,
     /// `SourceTracks::video` of the track's source.
     pub source: String,
-    /// Whether the track's source has an audio track (`SourceTracks::audio`).
-    pub source_has_audio: bool,
+    /// `SourceTracks::audio` of the track's source.
+    pub source_audio: Option<String>,
 }
 
 impl VideoTrackInfo {
@@ -471,7 +471,7 @@ impl VideoTrackInfo {
             cmaf: true,
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
-            source_has_audio: true,
+            source_audio: Some(AUDIO_TRACK_NAME.to_string()),
         })
     }
 }
@@ -624,18 +624,18 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
     Ok(catalog)
 }
 
-/// Listed with the default `video` of a source with audio before the `audio`
-/// config arrives, so the two are published together.
+/// Listed with the default `video` of a source whose audio track is named
+/// `audio` before its config arrives, so the two are published together.
 fn audio_placeholder(
     namespace: &Option<String>,
     metadata: &CatalogMetadata,
     render_group: Option<u64>,
 ) -> Option<Track> {
-    let video_has_audio = metadata
+    let video_audio = metadata
         .video_tracks
         .get(VIDEO_TRACK_NAME)
-        .is_some_and(|video| video.source_has_audio);
-    if !video_has_audio
+        .and_then(|video| video.source_audio.as_deref());
+    if video_audio != Some(AUDIO_TRACK_NAME)
         || metadata.audio_tracks.contains_key(AUDIO_TRACK_NAME)
         || metadata.default_audio_removed
     {
@@ -902,7 +902,7 @@ mod tests {
             cmaf: true,
             switching_set: switching_set.to_string(),
             source: switching_set.to_string(),
-            source_has_audio: true,
+            source_audio: Some(AUDIO_TRACK_NAME.to_string()),
         }
     }
 
@@ -1114,6 +1114,37 @@ mod tests {
 
         // Assert
         assert_eq!(parsed.unwrap(), catalog);
+    }
+
+    #[test]
+    fn a_source_with_another_audio_name_lists_no_audio_placeholder() {
+        // Arrange: the default video names its audio `mic`, or has none
+        for source_audio in [Some("mic".to_string()), None] {
+            let metadata = CatalogMetadata {
+                video_tracks: BTreeMap::from([(
+                    "video".to_string(),
+                    VideoTrackInfo {
+                        source_audio,
+                        ..video("video")
+                    },
+                )]),
+                ..CatalogMetadata::default()
+            };
+
+            // Act
+            let catalog = build_catalog("live/test", &metadata).unwrap();
+
+            // Assert
+            assert!(
+                !catalog.tracks.iter().any(|track| track.name == "audio"),
+                "{:?}",
+                catalog
+                    .tracks
+                    .iter()
+                    .map(|track| &track.name)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

@@ -246,10 +246,7 @@ class MediaSource:
         return [*self._with_cmaf(self.video), *audio, f"{self.video}_timeline"]
 
     def _implied_track_names(self) -> list[str]:
-        implied = [CHAT] if self.video == DEFAULT_VIDEO or self.audio == DEFAULT_AUDIO else []
-        if self.video == DEFAULT_VIDEO and self.audio not in (None, DEFAULT_AUDIO):
-            implied.append(DEFAULT_AUDIO)
-        return implied
+        return [CHAT] if self.video == DEFAULT_VIDEO or self.audio == DEFAULT_AUDIO else []
 
     def _with_cmaf(self, track: str) -> list[str]:
         return [track, f"{track}_cmaf"] if self._cmaf else [track]
