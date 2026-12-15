@@ -33,15 +33,22 @@ impl PublishNamespaceHandler {
     }
 
     pub(crate) fn new(connection: Arc<Connection>, publish_namespace: PublishNamespace) -> Self {
-        let guard = ResponseGuard::new(
-            connection,
-            RequestSummary::new(
-                RequestKind::PublishNamespace,
-                publish_namespace.request_id,
-                Some(&publish_namespace.track_namespace),
-                None,
-            ),
-        );
+        let guard = ResponseGuard::new(connection, summary(&publish_namespace));
+        Self::with_guard(guard, publish_namespace)
+    }
+
+    /// A draft-18 NAMESPACE (§10.16), raised under the made-up `request_id`
+    /// of `publish_namespace`. NAMESPACE takes no response, so `ok` and
+    /// `error` send nothing.
+    pub(crate) fn without_response(
+        connection: Arc<Connection>,
+        publish_namespace: PublishNamespace,
+    ) -> Self {
+        let guard = ResponseGuard::without_response(connection, summary(&publish_namespace));
+        Self::with_guard(guard, publish_namespace)
+    }
+
+    fn with_guard(guard: ResponseGuard, publish_namespace: PublishNamespace) -> Self {
         Self {
             request_id: guard
                 .connection()
@@ -88,6 +95,15 @@ impl PublishNamespaceHandler {
     ) -> Result<(), TransportSendError> {
         self.guard.redirect(redirect, reason_phrase).await
     }
+}
+
+fn summary(publish_namespace: &PublishNamespace) -> RequestSummary {
+    RequestSummary::new(
+        RequestKind::PublishNamespace,
+        publish_namespace.request_id,
+        Some(&publish_namespace.track_namespace),
+        None,
+    )
 }
 
 #[cfg(test)]
