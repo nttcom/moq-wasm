@@ -352,4 +352,44 @@ mod tests {
             }
         ));
     }
+
+    #[tokio::test]
+    async fn runner_that_falls_too_far_behind_reports_the_subscription_ended() {
+        // Arrange
+        let mut ctx = setup();
+        ctx.publisher = ctx.publisher.clone().stalling_stream_opens();
+        let _group = open_group(&ctx.cache, 0, &[0]);
+        let (_runner_stop_sender, runner_stop_receiver) = oneshot::channel();
+        start_reader(&ctx, runner_stop_receiver)
+            .await
+            .expect("runner readiness should not be dropped");
+        tokio::time::timeout(TEST_TIMEOUT, ctx.observers.priorities.recv())
+            .await
+            .expect("the task should start opening its stream")
+            .expect("the publisher should stay alive");
+        tokio::time::pause();
+
+        // Act
+        tokio::time::advance(Duration::from_secs(10)).await;
+
+        // Assert
+        let publish_done = tokio::time::timeout(TEST_TIMEOUT, ctx.observers.publish_done.recv())
+            .await
+            .expect("runner should send PUBLISH_DONE")
+            .expect("runner dropped its publisher");
+        assert_eq!(
+            publish_done.status_code,
+            moqt::publish::PublishDoneCode::TooFarBehind
+        );
+        let event = tokio::time::timeout(TEST_TIMEOUT, ctx.subscriber_mailbox_receiver.recv())
+            .await
+            .expect("runner should report the ended subscription to the subscriber session")
+            .expect("the subscriber mailbox should stay open");
+        assert!(matches!(
+            event,
+            SessionEvent::DownstreamSubscriptionEnded {
+                request_id: DOWNSTREAM_SUBSCRIBE_ID
+            }
+        ));
+    }
 }
