@@ -14,11 +14,11 @@ pub(crate) struct DeliveryControl {
     pub(crate) start: Option<Location>,
     /// The first group past the subscription; `None` is open-ended.
     pub(crate) end_group: Option<u64>,
-    /// The track's Largest Object when the subscription was accepted or last
-    /// updated. Delivery restarted by an update (a Start Location moved
-    /// back, draft-18 §10.9.1, or Forward turned on) sends only the objects
-    /// after it, as a new subscription would; FETCH serves the rest.
-    pub(crate) largest_at_update: Option<Location>,
+    /// The track's Largest Object when delivery started or last restarted.
+    /// Delivery restarted by an update (a Start Location moved back,
+    /// draft-18 §10.9.1, or Forward turned on) sends only the objects after
+    /// it, as a new subscription would; FETCH serves the rest.
+    pub(crate) largest_at_restart: Option<Location>,
     pub(crate) restarts: u64,
     /// Counts the updates that turned Forward from 0 to 1. A stream opened
     /// before the latest one is not continued: Forward 0 sends no object
@@ -47,7 +47,7 @@ impl DeliveryControl {
             forward,
             start: filter_type.start_location(largest),
             end_group,
-            largest_at_update: largest,
+            largest_at_restart: largest,
             restarts: 0,
             resumes: 0,
             delivery_timeout: None,
@@ -73,7 +73,7 @@ impl DeliveryControl {
             forward,
             start: Some(start),
             end_group: (end_group != 0).then_some(end_group),
-            largest_at_update: None,
+            largest_at_restart: None,
             restarts: 0,
             resumes: 0,
             delivery_timeout: None,
@@ -94,7 +94,7 @@ impl DeliveryControl {
         Self {
             subscriber_priority,
             forward,
-            largest_at_update: largest,
+            largest_at_restart: largest,
             restarts: self.restarts,
             resumes: self.resumes,
             delivery_timeout: self.delivery_timeout,
@@ -126,24 +126,34 @@ impl DeliveryControl {
     }
 
     pub(crate) fn apply_update(&mut self, requested: DeliveryControl) {
-        let restarts = self.restarts + u64::from(starts_before(requested.start, self.start));
-        let resumes = self.resumes + u64::from(!self.forward && requested.forward);
+        let restarts = starts_before(requested.start, self.start);
+        let resumes = !self.forward && requested.forward;
+        let largest_at_restart = if restarts || resumes {
+            requested.largest_at_restart
+        } else {
+            self.largest_at_restart
+        };
         *self = Self {
-            restarts,
-            resumes,
+            largest_at_restart,
+            restarts: self.restarts + u64::from(restarts),
+            resumes: self.resumes + u64::from(resumes),
             ..requested
         };
     }
 
     pub(crate) fn resume_object_id(&self, group_id: u64, unsent: ObjectCursor) -> Option<u64> {
-        let resumed = match self.largest_at_update {
+        let resumed = match self.largest_at_restart {
             Some(largest) if group_id < largest.group_id => return None,
             Some(largest) if group_id == largest.group_id => {
                 unsent.max(ObjectCursor::after(largest.object_id))
             }
             _ => unsent,
         };
-        resumed.object_id()
+        let start = self.start.filter(|start| start.group_id == group_id);
+        let first = start.map_or(ObjectCursor::At(0), |start| {
+            ObjectCursor::At(start.object_id)
+        });
+        resumed.max(first).object_id()
     }
 }
 
@@ -171,6 +181,12 @@ mod tests {
 
     fn bounded(start: Location, end_group: u64) -> DeliveryControl {
         DeliveryControl::from_subscribe_update(true, start, end_group)
+    }
+
+    fn restarted_at(mut control: DeliveryControl, largest: Option<Location>) -> DeliveryControl {
+        control.apply_update(control.requested(128, false, None, None));
+        control.apply_update(control.requested(128, true, None, largest));
+        control
     }
 
     #[test]
@@ -356,10 +372,10 @@ mod tests {
     #[test]
     fn a_subgroup_continues_past_the_largest_object_at_the_update() {
         // Arrange
-        let mut control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
+        let control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
 
         // Act
-        control.apply_update(control.requested(128, true, None, Some(location(4, 2))));
+        let control = restarted_at(control, Some(location(4, 2)));
 
         // Assert
         assert_eq!(control.resume_object_id(3, ObjectCursor::At(7)), None);
@@ -371,12 +387,14 @@ mod tests {
     #[test]
     fn nothing_of_a_group_follows_a_largest_object_at_the_largest_object_id() {
         // Arrange
-        let mut control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
-        let mut last = control;
+        let control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
 
         // Act
-        control.apply_update(control.requested(128, true, None, Some(location(4, u64::MAX))));
-        last.apply_update(last.requested(128, true, None, Some(Location::MAX)));
+        let control = restarted_at(control, Some(location(4, u64::MAX)));
+        let last = restarted_at(
+            DeliveryControl::new(128, true, &FilterType::LargestObject, None),
+            Some(Location::MAX),
+        );
 
         // Assert
         assert_eq!(control.resume_object_id(4, ObjectCursor::At(7)), None);
@@ -387,14 +405,32 @@ mod tests {
     #[test]
     fn a_subgroup_that_sent_the_largest_object_id_does_not_resume() {
         // Arrange
-        let mut control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
-        control.apply_update(control.requested(128, true, None, Some(location(4, 2))));
+        let control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
+        let control = restarted_at(control, Some(location(4, 2)));
 
         // Act
         let resumed = control.resume_object_id(5, ObjectCursor::after(u64::MAX));
 
         // Assert
         assert_eq!(resumed, None);
+    }
+
+    #[test]
+    fn a_subgroup_does_not_resume_before_a_start_moved_forward() {
+        // Arrange
+        let control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
+        let mut control = restarted_at(control, Some(location(4, 2)));
+        let start = FilterType::AbsoluteStart {
+            location: location(4, 6),
+        };
+
+        // Act
+        control.apply_update(control.requested(128, true, Some(start), Some(location(4, 5))));
+
+        // Assert
+        assert_eq!(control.resume_object_id(4, ObjectCursor::At(3)), Some(6));
+        assert_eq!(control.resume_object_id(4, ObjectCursor::At(7)), Some(7));
+        assert_eq!(control.resume_object_id(5, ObjectCursor::At(0)), Some(0));
     }
 
     proptest! {
@@ -412,8 +448,8 @@ mod tests {
             object_id in id_near_bounds(),
         ) {
             // Arrange
-            let mut control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
-            control.apply_update(control.requested(128, true, None, Some(largest)));
+            let control = DeliveryControl::new(128, true, &FilterType::LargestObject, None);
+            let control = restarted_at(control, Some(largest));
             let model = [Some(object_id), largest.object_id.checked_add(1)]
                 .into_iter()
                 .flatten()
@@ -456,7 +492,25 @@ mod tests {
             (requested.forward, requested.start, requested.end_group),
             (false, Some(location(3, 0)), Some(8))
         );
-        assert_eq!(requested.largest_at_update, Some(location(5, 2)));
+        assert_eq!(requested.largest_at_restart, Some(location(5, 2)));
+    }
+
+    #[test]
+    fn a_priority_only_update_keeps_the_largest_object_at_the_last_restart() {
+        // Arrange
+        let mut control =
+            DeliveryControl::new(128, true, &FilterType::LargestObject, Some(location(0, 0)));
+        control.apply_update(control.requested(128, false, None, None));
+        control.apply_update(control.requested(128, true, None, Some(location(0, 0))));
+        let requested = control.requested(7, true, None, Some(location(0, 1)));
+
+        // Act
+        control.apply_update(requested);
+
+        // Assert
+        assert_eq!(control.subscriber_priority, 7);
+        assert_eq!(control.largest_at_restart, Some(location(0, 0)));
+        assert_eq!(control.resume_object_id(0, ObjectCursor::At(1)), Some(1));
     }
 
     #[test]

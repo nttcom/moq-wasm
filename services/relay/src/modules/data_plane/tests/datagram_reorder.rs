@@ -4,6 +4,7 @@ use moqt::{object::ObjectStatus, publish::PublishDoneCode, subscribe::FilterType
 use proptest::prelude::*;
 
 use crate::modules::{
+    data_plane::cache::subgroup_key::SubgroupKey,
     domain::delivery_control::DeliveryControl,
     test_support::{
         relay_harness::{
@@ -353,7 +354,7 @@ async fn a_start_moved_back_delivers_datagrams_after_the_largest_object_of_an_op
 
     // Act
     let mut moved_back = DeliveryControl::from_subscribe_update(true, location(1, 0), 0);
-    moved_back.largest_at_update = Some(location(1, 3));
+    moved_back.largest_at_restart = Some(location(1, 3));
     egress.apply_subscribe_update(moved_back);
     for object_id in [2, 5, 4] {
         send_datagram(&harness, &upstream, 1, object_id).await;
@@ -558,4 +559,51 @@ async fn a_group_that_begins_after_a_newer_one_is_delivered_with_the_newer_one()
 
     // Assert
     expect_datagrams(&mut egress, &[(0, 0), (1, 0), (1, 1), (2, 0), (2, 1)]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_priority_only_update_does_not_skip_a_datagram_past_the_resume() {
+    // Arrange: 0/0 was sent, delivery paused, then resumed past 0/0
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let group = harness
+        .cache()
+        .open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+    group.insert(datagram_object(0, 0)).unwrap();
+    expect_datagrams_exactly(&mut egress, &[(0, 0)]).await;
+    egress.pause();
+    egress.resume(Some(location(0, 0)));
+
+    // Act: 0/1 arrives before the update that names it as Largest
+    group.insert(datagram_object(0, 1)).unwrap();
+    egress.apply_subscribe_update(DeliveryControl::new(
+        42,
+        true,
+        &FilterType::AbsoluteStart {
+            location: location(0, 0),
+        },
+        Some(location(0, 1)),
+    ));
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(0, 1)]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_starting_in_a_reopened_group_gets_the_datagrams_of_each_opening() {
+    // Arrange: 0/1 arrived after group 0 closed
+    let harness = RelayHarness::new();
+    for object_id in [0, 1] {
+        let group = harness
+            .cache()
+            .open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+        group.insert(datagram_object(0, object_id)).unwrap();
+        group.finish();
+    }
+
+    // Act: the subscription's Largest Object was read before either arrived
+    let mut egress = harness.start_egress(None).await;
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(0, 0), (0, 1)]).await;
 }

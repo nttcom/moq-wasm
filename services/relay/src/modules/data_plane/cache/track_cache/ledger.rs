@@ -480,7 +480,22 @@ impl Ledger {
             .map(|object| object.subgroup_key())
             .collect();
         keys.extend(self.open_keys_in_group(group_id));
-        keys.into_iter().map(|key| self.latest_run(key)).collect()
+        let mut runs = Vec::new();
+        for key in keys {
+            let latest = self.latest_run(key);
+            // Each run of a Datagram group holds its own datagrams.
+            let datagram_runs = self.datagram_runs.get(&key).into_iter().flatten();
+            runs.extend(
+                datagram_runs
+                    .filter(|run| run.generation < latest.generation)
+                    .map(|run| SubgroupRun {
+                        generation: run.generation,
+                        ..latest
+                    }),
+            );
+            runs.push(latest);
+        }
+        runs
     }
 
     pub(super) fn groups_in_range(&self, first_group_id: u64, last_group_id: u64) -> Vec<u64> {

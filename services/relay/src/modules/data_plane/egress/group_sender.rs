@@ -307,7 +307,7 @@ impl SubgroupSource {
             return None;
         }
         self.resumes = control.resumes;
-        Some(control.largest_at_update)
+        Some(control.largest_at_restart)
     }
 
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
@@ -379,7 +379,7 @@ impl ArrivingDatagrams {
         let control = *self.source.delivery_control_receiver.borrow();
         if control.restarts != self.source.restarts {
             self.source.restarts = control.restarts;
-            let restarted = resolve_start_location(control.start, &control.largest_at_update);
+            let restarted = resolve_start_location(control.start, &control.largest_at_restart);
             if starts_before(restarted, self.start) {
                 self.start = restarted;
             }
