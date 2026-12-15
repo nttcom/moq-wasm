@@ -92,6 +92,7 @@ pub(crate) fn read_sequence_header(data: &Bytes) -> Result<Option<Av1Config>> {
         .transpose()
 }
 
+/// AV1-ISOBMFF §2.4: a sample SHOULD NOT carry temporal delimiter OBUs.
 pub(crate) fn without_temporal_delimiters(data: &Bytes) -> Result<Bytes> {
     let mut sample = BytesMut::with_capacity(data.len());
     for obu in obus(data)? {

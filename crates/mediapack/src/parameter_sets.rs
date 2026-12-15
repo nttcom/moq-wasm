@@ -83,6 +83,8 @@ pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
         )
     }
 
+    /// Converts Annex-B to an MP4 sample with `nal_length_size`-byte length
+    /// prefixes; its sample entry holds the omitted parameter sets.
     fn sample_without_parameter_sets(annexb: &[u8], nal_length_size: usize) -> Bytes {
         let nals = nal_units(annexb)
             .filter(|nal| !matches!(Self::nal_kind(nal), NalKind::ParameterSet(_)));
