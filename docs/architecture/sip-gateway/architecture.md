@@ -156,7 +156,7 @@ await call.hangUp()
 - **Teardown triggers**: `BYE` from either side, peer `hangup` or `PUBLISH_NAMESPACE_DONE` (sends `CANCEL` if ringing), 60 s no answer, 30 s trunk RTP silence, max duration, or `SIGTERM` (sends `BYE`/`CANCEL` and waits).
 - **Post-end linger**: Broadcast stays up 5 s after `ended` (skipped on `SIGTERM`) so late `PhoneCall.join` calls still read the end reason via joining FETCH.
 - **Outbound timer**: `INVITE` sends `Supported: timer`, `Session-Expires: 1800`, `Min-SE: 90` (trunk chooses refresher; defaults to gateway UAC if omitted; no timer if 2xx omits header; `422` not retried).
-- **Inbound timer**: Rejects `< 90 s` with `422` (`Min-SE: 90`); otherwise echoes interval and refresher (defaults to trunk) with `Require: timer`.
+- **Inbound timer**: Rejects `< 90 s` with `422` (`Min-SE: 90`); otherwise echoes interval and refresher (`uas`, the gateway, when the INVITE lacks `Supported: timer`; otherwise defaults to trunk) with `Require: timer`.
 - **Refresh loop**: As refresher, sends unchanged-SDP re-INVITE at `interval / 2` (makes up to 3 attempts on `491`; ends with `timeout` on non-2xx; `refresher` refers to the transaction's UAC/UAS per RFC 4028 §7.4). Otherwise replies `200` (echoing gateway SDP; ignores media changes/hold) and ends the call if unrefreshed `min(32 s, interval / 3)` before expiry. Each in-dialog request runs in its own task.
 
 ### Modules, Settings, Deployment & Telemetry
