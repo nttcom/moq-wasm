@@ -129,6 +129,14 @@ pub(crate) enum NextObject {
     Aborted,
 }
 
+#[derive(Debug)]
+pub(crate) enum NextDatagram {
+    Object { seq: u64, object: Arc<CachedObject> },
+    Skipped { next_seq: u64 },
+    Finished,
+    Aborted,
+}
+
 /// Keeps a group's run records in the ledger while an egress reader holds it.
 pub(crate) struct GroupRunsToken {
     _token: Arc<()>,
@@ -145,10 +153,18 @@ impl NextObject {
 }
 
 fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
-    if ledger.finished_subgroups.contains(&key) {
+    if ledger.finished_subgroups.contains(&key) && !matches!(key, SubgroupKey::Datagram { .. }) {
         return Opened::Finished;
     }
-    ledger.start_run_if_reopening_aborted(key);
+    if matches!(key, SubgroupKey::Datagram { .. }) {
+        ledger.finished_subgroups.remove(&key);
+        ledger.aborted_subgroups.remove(&key);
+        if !ledger.is_open(key) {
+            ledger.open_datagram_run(key);
+        }
+    } else {
+        ledger.start_run_if_reopening_aborted(key);
+    }
     let next_open_epoch = &mut ledger.next_open_epoch;
     let open = ledger
         .live_groups
@@ -308,6 +324,9 @@ impl TrackCache {
                 ledger.live_groups.remove(&group_id);
                 ledger.groups_pending_forget.push(group_id);
             }
+            if matches!(key, SubgroupKey::Datagram { .. }) {
+                ledger.close_datagram_run(key);
+            }
             if finishes_every_stream {
                 ledger.finished_subgroups.insert(key);
             }
@@ -395,6 +414,83 @@ impl TrackCache {
                     Some(NextObject::Aborted)
                 }
                 (None, None) => Some(NextObject::Finished),
+            }
+        })
+        .await
+    }
+
+    pub(crate) async fn next_datagram_or_wait(
+        &self,
+        key: SubgroupKey,
+        generation: usize,
+        from_seq: u64,
+    ) -> Result<NextDatagram, TrackMalformed> {
+        self.wait_until(|ledger| {
+            let group_id = key.group_id();
+            let (start, end, closed, superseded) = if let Some(runs) =
+                ledger.datagram_runs.get(&key)
+            {
+                let Some(index) = runs.iter().position(|run| run.generation == generation) else {
+                    return Some(NextDatagram::Finished);
+                };
+                let run = runs[index];
+                (
+                    run.first_arrival,
+                    runs.get(index + 1).map(|next| next.first_arrival),
+                    run.closed,
+                    index + 1 < runs.len(),
+                )
+            } else if generation == 0 {
+                let start = match ledger.first_datagram_arrival(group_id) {
+                    Some(seq) => seq,
+                    None => return Some(NextDatagram::Finished),
+                };
+                (start, None, !ledger.is_open(key), false)
+            } else {
+                return Some(NextDatagram::Finished);
+            };
+            let from = from_seq.max(start);
+            if let Some(((_, seq), at)) = ledger
+                .datagram_arrivals
+                .range((group_id, from)..)
+                .take_while(|((group, _), _)| *group == group_id)
+                .find(|((_, seq), _)| end.is_none_or(|end| *seq < end))
+            {
+                let next_seq = seq.saturating_add(1);
+                return Some(match ledger.objects.get(at) {
+                    Some(object) if !object.is_expired(Instant::now()) => NextDatagram::Object {
+                        seq: *seq,
+                        object: object.clone(),
+                    },
+                    _ => NextDatagram::Skipped { next_seq },
+                });
+            }
+            if superseded || closed {
+                Some(if superseded {
+                    NextDatagram::Aborted
+                } else {
+                    NextDatagram::Finished
+                })
+            } else {
+                None
+            }
+        })
+        .await
+    }
+
+    pub(crate) async fn datagram_run_ended_or_wait(
+        &self,
+        key: SubgroupKey,
+        generation: usize,
+    ) -> Result<(), TrackMalformed> {
+        self.wait_until(|ledger| {
+            match ledger
+                .datagram_runs
+                .get(&key)
+                .and_then(|runs| runs.iter().find(|run| run.generation == generation))
+            {
+                Some(run) => run.closed.then_some(()),
+                None => Some(()),
             }
         })
         .await

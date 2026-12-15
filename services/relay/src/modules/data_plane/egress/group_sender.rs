@@ -16,13 +16,15 @@ use tracing::{Instrument, Span};
 
 use crate::modules::{
     data_plane::cache::{
+        cached_object::CachedObject,
         subgroup_key::SubgroupKey,
         track_cache::{
-            GroupRunsToken, NextObject, PartialEnd, PartialObject, TrackCache, TrackMalformed,
+            GroupRunsToken, NextDatagram, NextObject, PartialEnd, PartialObject, TrackCache,
+            TrackMalformed,
         },
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, starts_before},
         delivery_stats::DeliveryStats,
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
@@ -42,7 +44,7 @@ use super::{
     group_positions::{GroupPosition, GroupPositions},
     preemptible_streams::{PreemptibleStream, PreemptibleStreams},
     runner::Downstream,
-    scheduler::GroupSendTask,
+    scheduler::{GroupSendTask, resolve_start_location},
 };
 
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
@@ -138,6 +140,7 @@ struct SubgroupSource {
     cache: Arc<TrackCache>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     resumes: u64,
+    restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<GroupPosition>,
     _group_runs: GroupRunsToken,
@@ -155,6 +158,13 @@ enum SubgroupNext {
     /// `SubgroupSource::held`).
     Held,
     Reprioritized,
+}
+
+enum DatagramNext {
+    Cache(NextDatagram),
+    Malformed,
+    PastEnd,
+    Held,
 }
 
 fn interruption(
@@ -235,11 +245,74 @@ impl SubgroupSource {
         }
     }
 
+    async fn next_datagram(&mut self, from_seq: u64) -> DatagramNext {
+        let group_id = self.key.group_id();
+        let resumes = self.resumes;
+        let receiver = &mut self.delivery_control_receiver;
+        let interrupted = async {
+            let of =
+                |control: &DeliveryControl| match interruption(control, group_id, resumes, None) {
+                    Some(SubgroupNext::PastEnd) => Some(DatagramNext::PastEnd),
+                    _ => None,
+                };
+            let interruption = receiver
+                .wait_for(|control| of(control).is_some())
+                .await
+                .ok()
+                .and_then(|control| of(&control));
+            match interruption {
+                Some(interruption) => interruption,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            interruption = interrupted => interruption,
+            next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
+                match next {
+                    Ok(next) => match interruption(
+                        &self.delivery_control_receiver.borrow(),
+                        group_id,
+                        resumes,
+                        None,
+                    ) {
+                        Some(SubgroupNext::PastEnd) => DatagramNext::PastEnd,
+                        Some(SubgroupNext::Held) => DatagramNext::Held,
+                        _ => DatagramNext::Cache(next),
+                    },
+                    Err(TrackMalformed) => DatagramNext::Malformed,
+                }
+            }
+        }
+    }
+
+    async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
+        let group_id = self.key.group_id();
+        let releases = |control: &DeliveryControl| control.releases_held(group_id);
+        let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
+        let run_ended = async move {
+            let _ = cache.datagram_run_ended_or_wait(key, generation).await;
+        };
+        let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
+        let released = self.delivery_control_receiver.wait_for(releases);
+        let released = tokio::select! {
+            biased;
+            released = released => Some(*released.ok()?),
+            () = run_ended => None,
+            _ = schedule_over => None,
+        };
+        let control =
+            released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
+        if control.is_past_end(group_id) {
+            return None;
+        }
+        self.resumes = control.resumes;
+        Some(control.largest_at_update)
+    }
+
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
         let group_id = self.key.group_id();
-        let releases = |control: &DeliveryControl| {
-            control.is_past_end(group_id) || (control.forward && control.contains_group(group_id))
-        };
+        let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
         let subgroup_ended = async move {
             let mut cursor = unsent;
@@ -276,6 +349,83 @@ impl SubgroupSource {
         control
             .resume_object_id(group_id, unsent)
             .map(ObjectCursor::At)
+    }
+}
+
+struct ArrivingDatagrams {
+    source: SubgroupSource,
+    from_seq: u64,
+    start: Option<moqt::object::Location>,
+    resume_after: Option<moqt::object::Location>,
+}
+
+impl ArrivingDatagrams {
+    fn new(source: SubgroupSource, object_id: ObjectCursor) -> Self {
+        let group_id = source.key.group_id();
+        Self {
+            source,
+            from_seq: 0,
+            start: object_id
+                .object_id()
+                .map(|object_id| moqt::object::Location {
+                    group_id,
+                    object_id,
+                }),
+            resume_after: None,
+        }
+    }
+
+    fn admitted(&mut self, location: moqt::object::Location) -> bool {
+        let control = *self.source.delivery_control_receiver.borrow();
+        if control.restarts != self.source.restarts {
+            self.source.restarts = control.restarts;
+            let restarted = resolve_start_location(control.start, &control.largest_at_update);
+            if starts_before(restarted, self.start) {
+                self.start = restarted;
+            }
+        }
+        self.start.is_some_and(|start| location >= start)
+            && control.start.is_some_and(|start| location >= start)
+            && self.resume_after.is_none_or(|after| location > after)
+    }
+
+    async fn next(&mut self) -> Option<Arc<CachedObject>> {
+        loop {
+            match self.source.next_datagram(self.from_seq).await {
+                DatagramNext::Cache(NextDatagram::Object { seq, object }) => {
+                    self.from_seq = seq.saturating_add(1);
+                    if self.admitted(object.object.location) {
+                        return Some(object);
+                    }
+                }
+                DatagramNext::Cache(NextDatagram::Skipped { next_seq }) => {
+                    self.from_seq = next_seq;
+                }
+                DatagramNext::Cache(NextDatagram::Finished | NextDatagram::Aborted)
+                | DatagramNext::Malformed
+                | DatagramNext::PastEnd => return None,
+                DatagramNext::Held => match self.source.held_datagram().await {
+                    Some(largest) => {
+                        if let Some(largest) = largest {
+                            let resumable = self
+                                .source
+                                .delivery_control_receiver
+                                .borrow()
+                                .resume_object_id(self.source.key.group_id(), ObjectCursor::At(0))
+                                .is_some();
+                            if !resumable {
+                                return None;
+                            }
+                            self.resume_after = Some(
+                                self.resume_after
+                                    .map_or(largest, |after| after.max(largest)),
+                            );
+                        }
+                    }
+                    None => return None,
+                },
+            }
+        }
     }
 }
 
@@ -347,6 +497,7 @@ impl GroupSender {
             cache: self.cache.clone(),
             delivery_control_receiver: self.delivery_control_receiver.clone(),
             resumes: task.resumes,
+            restarts: task.restarts,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
             position,
             _group_runs: self.cache.hold_group_runs(task.key.group_id()),
@@ -439,17 +590,35 @@ impl GroupSender {
                         (SubgroupKey::Datagram { group_id }, false) => {
                             let factory = self.stream_factory(&mut stream_factory);
                             let position = self.group_positions.enter(group_id);
-                            joinset.spawn(Self::send_datagrams_on_streams(StreamSendTask {
-                                source: self.source(&task, Some(position)),
-                                object_id: task.object_id,
-                                factory,
-                                preemptible_streams: self.downstream.preemptible_streams.clone(),
-                                preemptible: None,
-                                delivery_stats: self.delivery_stats.clone(),
-                                unencodable: self.unencodable.clone(),
-                            }));
+                            joinset.spawn(Self::send_datagrams_on_streams(
+                                StreamSendTask {
+                                    source: self.source(&task, Some(position)),
+                                    object_id: task.object_id,
+                                    factory,
+                                    preemptible_streams: self.downstream.preemptible_streams.clone(),
+                                    preemptible: None,
+                                    delivery_stats: self.delivery_stats.clone(),
+                                    unencodable: self.unencodable.clone(),
+                                },
+                            ));
                         }
-                        (_, true) => {
+                        (SubgroupKey::Datagram { .. }, true) => {
+                            let sender = self
+                                .downstream
+                                .publisher
+                                .new_datagram(&self.downstream.subscription);
+                            joinset.spawn(Self::send_arriving_datagrams(
+                                DatagramSendTask {
+                                    track_alias,
+                                    source: self.source(&task, None),
+                                    object_id: task.object_id,
+                                    sender,
+                                    delivery_stats: self.delivery_stats.clone(),
+                                    unencodable: self.unencodable.clone(),
+                                },
+                            ));
+                        }
+                        (SubgroupKey::Stream { .. }, true) => {
                             let sender = self
                                 .downstream
                                 .publisher
@@ -930,27 +1099,19 @@ impl GroupSender {
         }
     }
 
-    async fn send_datagrams_on_streams(mut task: StreamSendTask) {
-        let group_id = task.source.key.group_id();
-        let mut cursor = task.object_id;
-        loop {
-            let object = match task.source.next(cursor, None).await {
-                SubgroupNext::Cache(NextObject::Object(object)) => object,
-                SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
-                    cursor = resume_from;
-                    continue;
-                }
-                SubgroupNext::Held => match task.source.held(cursor).await {
-                    Some(object_id) => {
-                        cursor = object_id;
-                        continue;
-                    }
-                    None => return,
-                },
-                _ => return,
-            };
+    async fn send_datagrams_on_streams(task: StreamSendTask) {
+        let StreamSendTask {
+            source,
+            object_id,
+            factory,
+            delivery_stats,
+            unencodable,
+            ..
+        } = task;
+        let group_id = source.key.group_id();
+        let mut datagrams = ArrivingDatagrams::new(source, object_id);
+        while let Some(object) = datagrams.next().await {
             let object_id = object.object.location.object_id;
-            cursor = ObjectCursor::after(object_id);
             let Some(subgroup_id) = converted_datagram_subgroup(object_id) else {
                 tracing::debug!(
                     object_id,
@@ -966,9 +1127,21 @@ impl GroupSender {
                 }
             };
             loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
-            let priority = task.stream_priority(loaded.publisher_priority, subgroup_id);
-            let pending_open = task.delivery_stats.begin_open();
-            let opened = task.factory.next(priority).await;
+            let priority = {
+                let control = datagrams.source.delivery_control_receiver.borrow();
+                moqt::object::StreamPriority {
+                    subscriber_priority: control.subscriber_priority,
+                    publisher_priority: loaded.publisher_priority,
+                    group_position: datagrams
+                        .source
+                        .position
+                        .as_ref()
+                        .map_or(0, GroupPosition::current),
+                    subgroup_id,
+                }
+            };
+            let pending_open = delivery_stats.begin_open();
+            let opened = factory.next(priority).await;
             pending_open.completed();
             let mut sender = match opened {
                 Ok(sender) => sender,
@@ -977,7 +1150,7 @@ impl GroupSender {
                     return;
                 }
             };
-            task.delivery_stats.record_stream_opened();
+            delivery_stats.record_stream_opened();
             let start = moqt::object::SubgroupStart {
                 group_id,
                 subgroup_id,
@@ -1004,22 +1177,62 @@ impl GroupSender {
                     );
                     return;
                 };
-                let refusal = task
-                    .unencodable
+                let refusal = unencodable
                     .refuse_and_reset(
                         field,
                         group_id,
                         Some(object_id),
                         Some(sender),
-                        &task.delivery_stats,
+                        &delivery_stats,
                     )
                     .await;
                 if refusal == Refusal::Stream {
                     return;
                 }
             }
-            task.delivery_stats
-                .record_object_sent(object.payload_len(), object.received_at);
+            delivery_stats.record_object_sent(object.payload_len(), object.received_at);
+        }
+    }
+
+    async fn send_datagram_object(
+        track_alias: u64,
+        group_id: u64,
+        object: Arc<CachedObject>,
+        sender: &mut dyn DatagramSender,
+        delivery_stats: &DeliveryStats,
+        unencodable: &Unencodable,
+    ) -> bool {
+        let object_id = object.object.location.object_id;
+        let mut loaded = match object.load().await {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::debug!(object_id, ?error, "skipping unloadable object");
+                return true;
+            }
+        };
+        loaded.forwarding = ForwardingPreference::Datagram;
+        tracing::debug!(
+            track_alias,
+            group_id,
+            object_id,
+            "egress sending datagram object"
+        );
+        match sender.send(loaded).await {
+            Ok(DatagramDelivery::TooLarge) => {
+                delivery_stats.record_datagram_dropped();
+                true
+            }
+            Ok(_) => {
+                delivery_stats.record_object_sent(object.payload_len(), object.received_at);
+                true
+            }
+            Err(error) => {
+                let Some(field) = UnencodableObject::in_chain(&error) else {
+                    send_failure_reason(&error, Some(object_id), "send_datagram_failed");
+                    return false;
+                };
+                unencodable.refuse(field, group_id, Some(object_id)) != Refusal::Stream
+            }
         }
     }
 
@@ -1051,35 +1264,45 @@ impl GroupSender {
             };
             let object_id = object.object.location.object_id;
             cursor = ObjectCursor::after(object_id);
-            let mut loaded = match object.load().await {
-                Ok(loaded) => loaded,
-                Err(error) => {
-                    tracing::debug!(object_id, ?error, "skipping unloadable object");
-                    continue;
-                }
-            };
-            loaded.forwarding = ForwardingPreference::Datagram;
-            tracing::debug!(
+            let group_id = source.key.group_id();
+            if !Self::send_datagram_object(
                 track_alias,
-                group_id = source.key.group_id(),
-                object_id,
-                "egress sending datagram object"
-            );
-            match sender.send(loaded).await {
-                Ok(DatagramDelivery::TooLarge) => delivery_stats.record_datagram_dropped(),
-                Ok(_) => {
-                    delivery_stats.record_object_sent(object.payload_len(), object.received_at)
-                }
-                Err(error) => {
-                    let Some(field) = UnencodableObject::in_chain(&error) else {
-                        send_failure_reason(&error, Some(object_id), "send_datagram_failed");
-                        return;
-                    };
-                    let group_id = source.key.group_id();
-                    if unencodable.refuse(field, group_id, Some(object_id)) == Refusal::Stream {
-                        return;
-                    }
-                }
+                group_id,
+                object,
+                sender.as_mut(),
+                &delivery_stats,
+                &unencodable,
+            )
+            .await
+            {
+                return;
+            }
+        }
+    }
+
+    async fn send_arriving_datagrams(task: DatagramSendTask) {
+        let DatagramSendTask {
+            track_alias,
+            source,
+            object_id,
+            mut sender,
+            delivery_stats,
+            unencodable,
+        } = task;
+        let mut datagrams = ArrivingDatagrams::new(source, object_id);
+        while let Some(object) = datagrams.next().await {
+            let group_id = object.object.location.group_id;
+            if !Self::send_datagram_object(
+                track_alias,
+                group_id,
+                object,
+                sender.as_mut(),
+                &delivery_stats,
+                &unencodable,
+            )
+            .await
+            {
+                return;
             }
         }
     }
@@ -1350,6 +1573,7 @@ mod tests {
             generation,
             object_id: ObjectCursor::At(0),
             resumes: 0,
+            restarts: 0,
         }
     }
 

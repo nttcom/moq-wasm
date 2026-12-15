@@ -119,6 +119,12 @@ impl DeliveryControl {
         self.end_group.is_some_and(|end| group_id >= end)
     }
 
+    /// Whether a task held for `group_id` may continue: the group passed End
+    /// Group, or Forward is on and the group is inside the subscription.
+    pub(crate) fn releases_held(&self, group_id: u64) -> bool {
+        self.is_past_end(group_id) || (self.forward && self.contains_group(group_id))
+    }
+
     pub(crate) fn apply_update(&mut self, requested: DeliveryControl) {
         let restarts = self.restarts + u64::from(starts_before(requested.start, self.start));
         let resumes = self.resumes + u64::from(!self.forward && requested.forward);
@@ -227,6 +233,30 @@ mod tests {
         assert!(control.contains_group(4));
         assert!(!control.contains_group(5));
         assert!(!control.contains_group(1));
+    }
+
+    #[test]
+    fn a_held_group_resumes_when_forward_is_on_inside_the_range_or_past_end() {
+        // Arrange
+        let inside = DeliveryControl::new(
+            128,
+            true,
+            &FilterType::AbsoluteStart {
+                location: location(1, 0),
+            },
+            None,
+        );
+        let mut paused = inside;
+        paused.forward = false;
+        let mut past_end = inside;
+        past_end.end_group = Some(2);
+
+        // Act / Assert
+        assert!(inside.releases_held(1));
+        assert!(!inside.releases_held(0));
+        assert!(!paused.releases_held(1));
+        assert!(past_end.releases_held(2));
+        assert!(past_end.releases_held(1));
     }
 
     #[test]

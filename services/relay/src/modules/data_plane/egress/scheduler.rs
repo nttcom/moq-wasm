@@ -17,7 +17,7 @@ use crate::modules::{
 /// Subscriptions only deliver objects newer than the subscribe-time Largest
 /// Object (§9.7), so an absolute start at or below it is raised past it.
 /// `None` when nothing can be delivered.
-fn resolve_start_location(
+pub(super) fn resolve_start_location(
     start: Option<moqt::object::Location>,
     largest: &Option<moqt::object::Location>,
 ) -> Option<moqt::object::Location> {
@@ -41,6 +41,7 @@ pub(crate) struct GroupSendTask {
     pub(crate) generation: usize,
     pub(crate) object_id: ObjectCursor,
     pub(crate) resumes: u64,
+    pub(crate) restarts: u64,
 }
 
 /// Where delivery starts, kept in step with the subscription's
@@ -296,6 +297,7 @@ impl EgressScheduler {
             generation: run.generation,
             object_id: object_id.max(run.first_object_id),
             resumes: control.resumes,
+            restarts: control.restarts,
         };
         self.sender.send(task).await.ok()?;
         Some(())
@@ -417,7 +419,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(1),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             }
         );
     }
@@ -445,7 +448,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(1),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             })
         );
     }
@@ -473,7 +477,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(1),
                 object_id: ObjectCursor::At(0),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             })
         );
     }
@@ -568,7 +573,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(2),
                 object_id: ObjectCursor::At(1),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             }
         );
         assert!(
@@ -616,7 +622,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(5),
                 object_id: ObjectCursor::At(0),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             }
         );
     }
@@ -767,7 +774,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(7),
                 object_id: ObjectCursor::At(0),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             }
         );
     }
@@ -878,7 +886,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(0),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             }
         );
     }
@@ -903,7 +912,8 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(1),
-                resumes: 0
+                resumes: 0,
+                restarts: 0
             }
         );
     }

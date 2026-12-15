@@ -55,6 +55,13 @@ fn subgroup_keys_of(group_id: u64) -> [RangeInclusive<SubgroupKey>; 2] {
 /// draft-14 sets no limit on the subgroups of a group.
 pub(crate) const MAX_SUBGROUPS_PER_GROUP: usize = 1024;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DatagramRun {
+    pub(super) generation: usize,
+    pub(super) first_arrival: u64,
+    pub(super) closed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Ledger {
     pub(super) objects: BTreeMap<moqt::object::Location, Arc<CachedObject>>,
@@ -66,6 +73,12 @@ pub(super) struct Ledger {
     /// open group can outlive many objects, so only the high-water mark is kept.
     largest_evicted_object_ids: BTreeMap<(SubgroupKey, usize), u64>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
+    /// Datagrams by (group ID, arrival sequence); removals follow objects out
+    /// of the cache so a slow reader never retains their payloads.
+    pub(super) datagram_arrivals: BTreeMap<(u64, u64), moqt::object::Location>,
+    pub(super) next_datagram_arrival: u64,
+    pub(super) datagram_runs: BTreeMap<SubgroupKey, Vec<DatagramRun>>,
+    next_datagram_run_generation: usize,
     /// Shared with the egress readers of each group; a live token keeps the
     /// group's run records from being forgotten.
     pub(super) group_run_tokens: HashMap<u64, Weak<()>>,
@@ -151,7 +164,82 @@ impl Ledger {
                     .extract_if(keys, |_, _| true)
                     .for_each(drop);
             }
+            self.datagram_runs
+                .remove(&SubgroupKey::Datagram { group_id });
         }
+    }
+
+    pub(super) fn allocate_datagram_arrival(&mut self) -> u64 {
+        self.next_datagram_arrival += 1;
+        self.next_datagram_arrival
+    }
+
+    pub(super) fn record_datagram_arrival(&mut self, at: moqt::object::Location, seq: u64) {
+        self.datagram_arrivals.insert((at.group_id, seq), at);
+    }
+
+    pub(super) fn forget_datagram_arrival(&mut self, object: &CachedObject) {
+        let Some(seq) = object.datagram_arrival_seq else {
+            return;
+        };
+        let group_id = object.object.location.group_id;
+        self.datagram_arrivals.remove(&(group_id, seq));
+        self.prune_datagram_runs(group_id);
+    }
+
+    fn prune_datagram_runs(&mut self, group_id: u64) {
+        let key = SubgroupKey::Datagram { group_id };
+        let Some(runs) = self.datagram_runs.get_mut(&key) else {
+            return;
+        };
+        loop {
+            let Some(first) = runs.first() else {
+                self.datagram_runs.remove(&key);
+                return;
+            };
+            let next_start = runs.get(1).map(|run| run.first_arrival);
+            let has_arrivals = self
+                .datagram_arrivals
+                .range((group_id, first.first_arrival)..)
+                .take_while(|((group, _), _)| *group == group_id)
+                .any(|((_, seq), _)| next_start.is_none_or(|end| *seq < end));
+            if has_arrivals || (runs.len() == 1 && !first.closed) {
+                return;
+            }
+            runs.remove(0);
+        }
+    }
+
+    pub(super) fn open_datagram_run(&mut self, key: SubgroupKey) {
+        let first_arrival = self.next_datagram_arrival + 1;
+        self.next_datagram_run_generation += 1;
+        let generation = self.next_datagram_run_generation;
+        self.datagram_runs
+            .entry(key)
+            .or_default()
+            .push(DatagramRun {
+                generation,
+                first_arrival,
+                closed: false,
+            });
+    }
+
+    pub(super) fn close_datagram_run(&mut self, key: SubgroupKey) {
+        if let Some(run) = self
+            .datagram_runs
+            .get_mut(&key)
+            .and_then(|runs| runs.last_mut())
+        {
+            run.closed = true;
+        }
+    }
+
+    pub(super) fn first_datagram_arrival(&self, group_id: u64) -> Option<u64> {
+        self.datagram_arrivals
+            .range((group_id, 0)..)
+            .take_while(|((group, _), _)| *group == group_id)
+            .next()
+            .map(|((_, seq), _)| *seq)
     }
 
     pub(super) fn record_evicted(&mut self, key: SubgroupKey, object_id: u64) {
@@ -210,7 +298,9 @@ impl Ledger {
                 } else {
                     self.eviction_queues
                         .forget_memory_payload((received_at, at));
-                    self.objects.remove(&at);
+                    if let Some(object) = self.objects.remove(&at) {
+                        self.forget_datagram_arrival(&object);
+                    }
                     self.record_evicted(key, at.object_id);
                     removed.push(at);
                 }
@@ -237,6 +327,18 @@ impl Ledger {
     }
 
     pub(super) fn latest_run(&self, key: SubgroupKey) -> SubgroupRun {
+        if matches!(key, SubgroupKey::Datagram { .. }) {
+            let generation = self
+                .datagram_runs
+                .get(&key)
+                .and_then(|runs| runs.last())
+                .map_or(0, |run| run.generation);
+            return SubgroupRun {
+                key,
+                generation,
+                first_object_id: ObjectCursor::At(0),
+            };
+        }
         let first_object_ids = self
             .reopened_run_first_object_ids
             .get(&key)
@@ -254,7 +356,11 @@ impl Ledger {
             .iter()
             .filter(|(key, _)| key.group_id() == group_id)
             .map(|(_, first_object_ids)| first_object_ids.len())
-            .sum()
+            .sum::<usize>()
+            + self
+                .datagram_runs
+                .get(&SubgroupKey::Datagram { group_id })
+                .map_or(0, Vec::len)
     }
 
     pub(super) fn superseded_run_end(

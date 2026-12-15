@@ -231,6 +231,35 @@ async fn a_converted_datagram_goes_on_a_reserved_subgroup_apart_from_the_real_su
     assert!(!harness.is_track_malformed());
 }
 
+#[tokio::test]
+async fn a_single_preference_subscription_gets_reordered_datagrams_once() {
+    // Arrange: a stream group fixes the session to subgroups
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+    send_group(&upstream, false, 0);
+    subgroup_ids_of_streams(&mut egress, 1).await;
+
+    // Act: group 1's datagrams arrive out of order
+    for object_id in [0, 2, 1] {
+        upstream.datagram(datagram_object(1, object_id).object);
+    }
+    let mut converted = subgroup_ids_of_streams(&mut egress, 3).await;
+
+    // Assert
+    converted.sort_unstable();
+    let mut expected = vec![
+        CONVERTED_DATAGRAM_SUBGROUPS,
+        CONVERTED_DATAGRAM_SUBGROUPS + 1,
+        CONVERTED_DATAGRAM_SUBGROUPS + 2,
+    ];
+    expected.sort_unstable();
+    assert_eq!(converted, expected);
+    egress
+        .assert_nothing_sent_within(NO_PUBLISH_DONE_WINDOW)
+        .await;
+}
+
 async fn sent_forwarding(
     egress: &mut EgressRunnerHandle,
     count: usize,
