@@ -19,8 +19,7 @@ pub(super) struct DriverTrack {
     pub(super) record_sender: mpsc::UnboundedSender<DriverRecord>,
 }
 
-/// Each record is a group on its own QUIC stream, so groups may arrive out of
-/// order.
+/// Each record is a group on its own stream, so groups may arrive out of order.
 pub(super) struct DriverTrackTask {
     handle: JoinHandle<()>,
 }

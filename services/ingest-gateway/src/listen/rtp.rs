@@ -21,6 +21,8 @@ use crate::listen::{
 /// milliseconds. The kernel default buffer (208 KiB on Linux) overflows
 /// whenever the reader is not scheduled at once, and RTP has no retransmission.
 const UDP_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
+/// RTP media packets have no end-of-stream flag, and the demuxer ignores RTCP
+/// BYE.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHANNEL_CAPACITY: usize = 1_024;
 
