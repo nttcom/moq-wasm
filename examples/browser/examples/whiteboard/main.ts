@@ -1,4 +1,11 @@
-import { type Announcement, MoqSession, type MoqNamespaceWatch, type MoqSubscription, type TrackWriter } from 'moq-wasm'
+import {
+  type Announcement,
+  MoqSession,
+  type MoqNamespaceWatch,
+  type MoqSubscription,
+  SessionClosedError,
+  type TrackWriter
+} from 'moq-wasm'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { pageRoomId } from '../../utils/roomId'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
@@ -174,7 +181,13 @@ async function followPeers(target: Joined): Promise<void> {
       renderParticipants()
     }
   } catch (error) {
-    console.warn('[whiteboard] namespace watch ended', error)
+    if (error instanceof SessionClosedError) {
+      if (joined === target) {
+        void leave(getErrorMessage(error))
+      }
+    } else {
+      console.warn('[whiteboard] namespace watch ended', error)
+    }
   }
 }
 
@@ -195,7 +208,13 @@ async function readPeer(target: Joined, peer: string, namespace: string[]): Prom
       }
     }
   } catch (error) {
-    console.warn(`[whiteboard] reading ${peer} ended`, error)
+    if (error instanceof SessionClosedError) {
+      if (joined === target) {
+        void leave(getErrorMessage(error))
+      }
+    } else {
+      console.warn(`[whiteboard] reading ${peer} ended`, error)
+    }
   }
 }
 

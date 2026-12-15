@@ -36,7 +36,7 @@ sequenceDiagram
     V-->>B: appId, claims
     B->>B: Acquire (type, room) holder, mark starting
     B->>J: Launch job (bot id only)
-    J->>B: POST /bots/recorder/{id}/token (Google ID token / bot key)
+    J->>B: POST /bots/recorder/{id}/token (ID token + binding key / bot key)
     B-->>J: Scoped 1 h bot token for X
     J->>R: connect, SUBSCRIBE_NAMESPACE X, PUBLISH_NAMESPACE X/bots/recorder
     R->>P: PUBLISH_NAMESPACE X/bots/recorder (UI shows REC)
@@ -63,7 +63,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 - **Bot token**: Signed by `bot-dispatcher` (`Claims::issued`) reading the app's current secret from `app-registry` on every sign (or temp secret) so rotations/deletions take effect at next renewal. Lives 1 hour; bots renew 5 min before expiry via relay in-session refresh (`moqt::TokenKeeper` / `moq_wasm.connect`). Refused once the bot is no longer running.
   - `recorder`: `subscribe: <room>`, `publish: <room>/bots/recorder`
   - AI bots: `subscribe: <room>`, `publish: <room>/bots/<type>`
-- **Bot authentication**: Jobs start with only their bot ID (no secrets in args) and call `/token` and `/heartbeat` with a Google ID token (`aud` = `BOT_DISPATCHER_PUBLIC_URL`, RS256 against Google JWKS, `email` in `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT`). For bot types using a `local` or `kubernetes` launcher, a random per-bot key is passed via `BOT_DISPATCHER_BOT_KEY` env var instead: a child process's environment, or a Kubernetes Secret only the Job's container reads, so reading the Job's manifest does not reveal it. JWKS URL is configurable for unit tests.
+- **Bot authentication**: Jobs start with only their bot ID (no secrets in args) and call `/token` and `/heartbeat` with the proof their launcher gave them. For bot types using a `local` or `kubernetes` launcher, a random per-bot key is passed via `BOT_DISPATCHER_BOT_KEY` env var: a child process's environment, or a Kubernetes Secret only the Job's container reads, so reading the Job's manifest does not reveal it. The bot sends that key alone as `Authorization: Bearer`. For the `cloud-run` launcher, a random per-bot binding key is passed via `BOT_DISPATCHER_BOT_BINDING_KEY` in the execution's container environment override: whoever can view the execution can read it, so the key alone never authenticates. The bot sends a Google ID token (`aud` = `BOT_DISPATCHER_PUBLIC_URL`, RS256 against Google JWKS, `email` in `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT`) as `Authorization: Bearer` and the binding key in `X-Bot-Binding-Key`, binding that token to one bot. Records stored before Cloud Run bots carried a binding key have no key and still accept the ID token alone. JWKS URL is configurable for unit tests.
 
 ### Bots in the Room
 - **Presence namespace**: `<room>/bots/<type>` (4 elements under `<app>/<room>`), so 3-element participant logic ignores bots and usernames cannot collide. Pages detect bots directly from `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` instead of polling (`botNamespace`, `botTypeOf`, and `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
@@ -141,20 +141,20 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `launch_auth.rs` | `LaunchAuth` | Verifies launch tokens via `VtsClient` (≤ 5 min, non-relay, `bots` covers room) |
 | `signer.rs` | `BotTokenSigner` | Signs bot tokens from registry or temp secret |
 | `store.rs` | `BotStore` | Persists bot records, stop flags, room holders, active index |
-| `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (`IdTokenVerifier` or bot key) |
+| `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (key, ID token, or ID token with a binding key) |
 | `server.rs` | `BotDispatcherServer` | HTTP routes on `HttpServer` under `bot_dispatcher.request` span |
 
 ## Consequences, Alternatives & Open Questions
 
 ### Consequences
-- **Positive**: Operators control launches; bots get scoped renewable tokens with zero secrets in args; bots are distinguishable by token and `bots/<type>` namespace; centralized limits.
+- **Positive**: Operators control launches; bots get scoped renewable tokens with no standalone credentials in args; bots are distinguishable by token and `bots/<type>` namespace; centralized limits.
 - **Negative**: 24/7 operation relies on daily spend cap; registered apps need a server; `bot-dispatcher` becomes the third service holding app secrets (after VTS and console); adds RS256 JWKS verification; Cloud Run Job cold start (~12 s for recorder) is slower than warm services.
 
 ### Alternatives Considered
 - **Forward page tokens**: Retains all four Context problems.
 - **Join relay with launch token**: Prevents renewal without long-lived dual-purpose tokens.
 - **Jobs read registry directly**: Exposes every app secret to every bot job and duplicates signing in Python.
-- **Pass renewal key in args/store**: Leaks key in execution overrides or grants jobs store access.
+- **Pass renewal key in args/store**: A key that authenticates alone in execution overrides or a job with store access would let any job act as another bot; the Cloud Run binding key is instead paired with the job's Google ID token and only binds that token to one bot.
 - **Browser calls `bot-dispatcher` directly for temp apps**: Duplicates CORS and temp-token handling inside `bot-dispatcher`.
 
 ### Open Questions

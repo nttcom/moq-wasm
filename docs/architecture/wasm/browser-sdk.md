@@ -19,7 +19,7 @@ Web 開発者が npm パッケージ1つで、MoQ のメディア PubSub（接�
 ## 利用コード
 
 ```ts
-// 接続（token に関数を渡すと接続・GOAWAY 移行・再接続のたびに呼ばれる）
+// 接続（token に関数を渡すと接続・GOAWAY 移行・再接続時とセッション中の期限前に呼ばれる）
 import { MoqSession } from 'moq-wasm'
 const session = await MoqSession.connect('https://relay.example.com:4433', {
   token: () => fetchTokenFromMyBackend(),
@@ -66,7 +66,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 
 | Subpath | 公開内容 |
 | --- | --- |
-| `moq-wasm` | core: `init`, `MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`, `RequestError`, 型 |
+| `moq-wasm` | core: `init`, `MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`, `RequestError`, `SessionClosedError`, 型 |
 | `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast` |
 | `moq-wasm/media/{player,controls}.css` | プレイヤー / コントロール用スタイル |
 | `moq-wasm/recording` | `openRecording`, `Recording`, `RecorderError`（recorder HTTP API のみ。wasm/media 非依存） |
@@ -237,7 +237,8 @@ await call.hangUp()
 `moqt::Session` を handle 型（`MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`）で包み、request id・track alias・subgroup id を公開しない。wasm 側 (`sdk/js/src/session.rs`) は `moqt::client`（[`moqt/architecture.md`](../moqt/architecture.md)「`client` — the client session」）の薄い `wasm_bindgen` ラッパ。
 
 - **エラーとデータ**: 失敗リクエストは draft-14 コード付き `RequestError`。受信は `AsyncIterable<ReceivedObject>` / `groups(): AsyncIterable<MoqGroup>` で背圧管理。境界型は `Uint8Array` と `bigint`。`close()` は `"closed by the application"` で即座に返る。
-- **認証トークン**: 関数指定時は初回接続・GOAWAY 移行・再接続の `CLIENT_SETUP` 直前に呼ぶ（relay は transport 確立後 10 秒でタイムアウト）。仕組みは `moqt` の `ClientConfig::authorization_token` 側にある。
+- **終了とセッション消失**: `MoqSubscription` の反復・`events()`・`groups()` と `MoqNamespaceWatch` の反復は、`PUBLISH_DONE`、呼び出し側の `close()`、`session.close()` で正常終了する。それ以外でセッションが終了したとき（切断・relay の終了・トークン期限切れ）は受信済みの object/group/event を返した後に `SessionClosedError`（`closeInfo: CloseInfo` を持ち、`session.closed` の解決値と同じ）を投げる。再接続や GOAWAY 移行でセッションが存続する場合は終了しない。`subscription.done` は従来どおりセッション終了時に `undefined` を解決する。
+- **認証トークン**: 関数指定時は初回接続・GOAWAY 移行・再接続の `CLIENT_SETUP` 直前に呼ぶ（relay は transport 確立後 10 秒でタイムアウト）。セッション中は `moqt::TokenKeeper` が期限の 5 分前（短い期限では半分）に関数を呼び、返ったトークンで `TRACK_STATUS` 更新する。更新後も `SessionScope` のトークンを新しいものにし、テレメトリが最新トークンを使う。`exp` まで更新が失敗し続けた場合は keeper が止まり、従来どおり relay の期限切れで再接続して関数を呼ぶ。`appId` のない JWT など keeper を開始できないトークンは、従来どおり接続のみ行う（DEBUG ログ）。文字列指定のトークンは更新しない。仕組みは `moqt` の `ClientConfig::authorization_token` と `TokenKeeper` 側にある。
 - **再接続**: GOAWAY なし切断でも `Session` が同一 URL へ再接続（[`moqt/session-migration.md`](../moqt/session-migration.md)）。0.5 s → 最大 10 s の指数バックオフで最大 60 s 試行（SETUP 認証エラーはトークン再取得して1回のみ再試行）。handle・`OriginalPublisher` キャッシュは維持され、諦めたときのみ `session.closed` が解決する。
 
 ### ログ・スパン・Client Telemetry (`init`)

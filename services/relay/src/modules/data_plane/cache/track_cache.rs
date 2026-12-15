@@ -107,6 +107,42 @@ pub(crate) struct CacheOccupancy {
     pub(crate) payload_bytes: u64,
 }
 
+#[derive(Default)]
+struct Eviction {
+    removed: Vec<moqt::object::Location>,
+    removed_payload_bytes: u64,
+    swapped_payload_bytes: u64,
+}
+
+impl Eviction {
+    fn remove(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
+        if let Some(object) = ledger.objects.remove(&at) {
+            ledger
+                .eviction_queues
+                .forget_memory_payload((object.received_at, at));
+            self.removed_payload_bytes += object.object.payload.len() as u64;
+            self.removed.push(at);
+        }
+    }
+
+    fn keep_only_on_disk(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
+        let Some(object) = ledger.objects.get(&at) else {
+            return;
+        };
+        if object.object.payload.is_empty() {
+            return;
+        }
+        let received_at = object.received_at;
+        let freed = object.object.payload.len() as u64;
+        let swapped = Arc::new(object.without_memory_payload());
+        self.swapped_payload_bytes += freed;
+        ledger
+            .eviction_queues
+            .forget_memory_payload((received_at, at));
+        ledger.objects.insert(at, swapped);
+    }
+}
+
 impl TrackCache {
     #[cfg(test)]
     pub(crate) fn new() -> Self {
@@ -408,99 +444,153 @@ impl TrackCache {
                 .is_none_or(|malformed_at| malformed_at.elapsed() >= ttl)
     }
 
+    /// A late subscriber joins at the largest location (draft-14 §9.8
+    /// Content Exists) and fetches it, so a track whose publisher is still
+    /// live keeps its newest object and newest payload object past the TTL.
+    fn live_exemptions(ledger: &Ledger, live: bool) -> [Option<moqt::object::Location>; 2] {
+        if live {
+            [ledger.largest_location(), ledger.newest_payload_location()]
+        } else {
+            [None, None]
+        }
+    }
+
+    fn finish_eviction(
+        &self,
+        ledger: &mut Ledger,
+        mut eviction: Eviction,
+        newest_of_live_track: Option<moqt::object::Location>,
+        purge_disk: bool,
+    ) {
+        ledger.remove_status_objects_of_emptied_groups(&mut eviction.removed, newest_of_live_track);
+        self.payload_bytes.fetch_sub(
+            eviction.removed_payload_bytes + eviction.swapped_payload_bytes,
+            AtomicOrdering::Relaxed,
+        );
+        ledger.known_ranges.remove_locations(&eviction.removed);
+        ledger.forget_runs_of_vanished_groups(&eviction.removed);
+        if !eviction.removed.is_empty() {
+            self.eviction_generation
+                .fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        if purge_disk && let Some(disk) = &self.disk {
+            disk.purge();
+        }
+    }
+
     /// Visits only the objects that expired, lost their disk copy or passed
     /// the memory TTL since the last call, and the rest of their groups. The
     /// end-of-broadcast purge walks every object once.
     pub(crate) fn evict(&self, ttl: Duration) {
-        let removed_count = {
-            let mut guard = self.write();
-            let ledger = &mut *guard;
-            let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
-            // A late subscriber joins at the largest location (draft-14 §9.8
-            // Content Exists) and fetches it, so a track whose publisher is
-            // still live keeps its newest object past the TTL.
-            let newest_of_live_track = live.then(|| ledger.largest_location()).flatten();
-            let now = Instant::now();
-            let purge = !live
-                && ledger
-                    .publisher_left_at
-                    .is_some_and(|left_at| now.duration_since(left_at) >= PUBLISHER_GONE_GRACE);
-            let mut removed = Vec::new();
-            let mut removed_payload_bytes = 0u64;
-            let mut swapped_payload_bytes = 0u64;
-            let mut remove = |ledger: &mut Ledger, at| {
-                if let Some(object) = ledger.objects.remove(&at) {
-                    removed_payload_bytes += object.object.payload.len() as u64;
-                    removed.push(at);
-                }
-            };
-            if purge {
-                ledger.publisher_left_at = None;
-                let cached: Vec<_> = ledger.objects.keys().copied().collect();
-                for at in cached {
-                    remove(ledger, at);
-                }
-                ledger.eviction_queues.forget_segments();
+        let mut guard = self.write();
+        let ledger = &mut *guard;
+        let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
+        let [newest_of_live_track, newest_payload_of_live_track] =
+            Self::live_exemptions(ledger, live);
+        let now = Instant::now();
+        let purge = !live
+            && ledger
+                .publisher_left_at
+                .is_some_and(|left_at| now.duration_since(left_at) >= PUBLISHER_GONE_GRACE);
+        let mut eviction = Eviction::default();
+        if purge {
+            ledger.publisher_left_at = None;
+            let cached: Vec<_> = ledger.objects.keys().copied().collect();
+            for at in cached {
+                eviction.remove(ledger, at);
             }
-            for at in ledger.eviction_queues.take_expired(now) {
-                if ledger
-                    .objects
-                    .get(&at)
-                    .is_some_and(|object| object.is_expired(now))
-                {
-                    remove(ledger, at);
-                }
-            }
-            let arrived = now
-                .checked_sub(ttl)
-                .map(|deadline| ledger.eviction_queues.take_arrived_before(deadline))
-                .unwrap_or_default();
-            for (received_at, at) in arrived {
-                let Some(object) = ledger.objects.get(&at) else {
-                    continue;
-                };
-                if object.received_at != received_at {
-                    continue;
-                }
-                if object.stored.is_some() {
-                    // Past the memory TTL only the disk copy is kept.
-                    if !object.object.payload.is_empty() {
-                        swapped_payload_bytes += object.object.payload.len() as u64;
-                        let swapped = Arc::new(object.without_memory_payload());
-                        ledger.objects.insert(at, swapped);
-                    }
-                } else if object.persisted
-                    && object.object.payload.is_empty()
-                    && ledger.group_holds_payload(at.group_id)
-                {
-                    // A status object needs no disk copy to stay beside the
-                    // payloads of its group; it leaves with the last of them.
-                } else if object.expires_at.is_some() {
-                    // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
-                    // longer or shorter, and the newest-object exception does
-                    // not apply to it (draft-14 §9.2.1.3).
-                } else if Some(at) == newest_of_live_track {
-                    ledger.eviction_queues.return_arrival((received_at, at));
-                } else {
-                    remove(ledger, at);
-                }
-            }
-            ledger.remove_status_objects_of_emptied_groups(&mut removed, newest_of_live_track);
-            self.payload_bytes.fetch_sub(
-                removed_payload_bytes + swapped_payload_bytes,
-                AtomicOrdering::Relaxed,
-            );
-            ledger.known_ranges.remove_locations(&removed);
-            ledger.forget_runs_of_vanished_groups(&removed);
-            if purge && let Some(disk) = &self.disk {
-                disk.purge();
-            }
-            removed.len()
-        };
-        if removed_count > 0 {
-            self.eviction_generation
-                .fetch_add(1, AtomicOrdering::Relaxed);
+            ledger.eviction_queues.forget_segments();
         }
+        for at in ledger.eviction_queues.take_expired(now) {
+            let Some(object) = ledger.objects.get(&at) else {
+                continue;
+            };
+            if !object.is_expired(now) {
+                continue;
+            }
+            let past_max_cache_duration = object
+                .expires_at
+                .is_some_and(|expires_at| now >= expires_at);
+            if Some(at) == newest_of_live_track && !past_max_cache_duration {
+                ledger.eviction_queues.return_expiry((now, at));
+            } else {
+                eviction.remove(ledger, at);
+            }
+        }
+        let arrived = now
+            .checked_sub(ttl)
+            .map(|deadline| ledger.eviction_queues.take_arrived_before(deadline))
+            .unwrap_or_default();
+        for (received_at, at) in arrived {
+            let Some(object) = ledger.objects.get(&at) else {
+                continue;
+            };
+            if object.received_at != received_at {
+                continue;
+            }
+            let stored = object.stored.is_some();
+            let persisted = object.persisted;
+            let payload_empty = object.object.payload.is_empty();
+            let has_max_cache_duration = object.expires_at.is_some();
+            if stored {
+                // Past the memory TTL only the disk copy is kept.
+                eviction.keep_only_on_disk(ledger, at);
+            } else if persisted && payload_empty && ledger.group_holds_payload(at.group_id) {
+                // A status object needs no disk copy to stay beside the
+                // payloads of its group; it leaves with the last of them.
+            } else if has_max_cache_duration {
+                // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
+                // longer or shorter, and the newest-object exception does
+                // not apply to it (draft-14 §9.2.1.3).
+            } else if Some(at) == newest_of_live_track || Some(at) == newest_payload_of_live_track {
+                ledger.eviction_queues.return_arrival((received_at, at));
+            } else {
+                eviction.remove(ledger, at);
+            }
+        }
+        self.finish_eviction(ledger, eviction, newest_of_live_track, purge);
+    }
+
+    /// The oldest in-memory payload the store-wide byte cap may evict, or
+    /// `None` when only exempt payloads of a live track remain.
+    pub(crate) fn oldest_payload_for_memory_cap(
+        &self,
+    ) -> Option<(Instant, moqt::object::Location)> {
+        let ledger = self.read();
+        let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
+        ledger.oldest_memory_payload(Self::live_exemptions(&ledger, live))
+    }
+
+    /// Frees the oldest in-memory payload the store-wide byte cap may evict.
+    /// Returns the bytes freed, or `None` when only exempt payloads remain.
+    pub(crate) fn evict_oldest_payload_for_memory_cap(&self) -> Option<u64> {
+        let mut guard = self.write();
+        let ledger = &mut *guard;
+        let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
+        let exemptions = Self::live_exemptions(ledger, live);
+        let (_, at) = ledger.oldest_memory_payload(exemptions)?;
+        let stored = ledger
+            .objects
+            .get(&at)
+            .is_some_and(|object| object.stored.is_some());
+        let mut eviction = Eviction::default();
+        if stored {
+            eviction.keep_only_on_disk(ledger, at);
+        } else {
+            eviction.remove(ledger, at);
+        }
+        let freed = eviction.removed_payload_bytes + eviction.swapped_payload_bytes;
+        self.finish_eviction(ledger, eviction, exemptions[0], false);
+        Some(freed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_payloads(&self) -> Vec<(moqt::object::Location, usize)> {
+        self.read()
+            .objects
+            .iter()
+            .map(|(at, object)| (*at, object.object.payload.len()))
+            .collect()
     }
 
     #[cfg(test)]
@@ -1097,6 +1187,36 @@ mod tests {
         // Assert
         assert_eq!(cache.occupancy().objects, 1);
         assert_eq!(cache.largest_location(), Some(location(1, 0)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evict_keeps_the_newest_payload_object_of_a_live_track_past_ttl() {
+        // Arrange: an End of Group status object follows the group's payload
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object_with_payload(
+            0,
+            0,
+            Bytes::from_static(b"catalog"),
+        ));
+        let _ = open.insert(status_object(0, 1, ObjectStatus::EndOfGroup));
+        open.finish();
+        tokio::time::advance(Duration::from_secs(11)).await;
+
+        // Act
+        cache.evict(ttl);
+
+        // Assert: a late subscriber is served the payload beside the End of Group
+        assert_eq!(cache.occupancy().objects, 2);
+        assert_eq!(cache.largest_location(), Some(location(0, 1)));
+        assert_eq!(
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), None),
+            FetchRangeResolution::Serve {
+                end_location: location(0, 2)
+            }
+        );
     }
 
     #[tokio::test(start_paused = true)]

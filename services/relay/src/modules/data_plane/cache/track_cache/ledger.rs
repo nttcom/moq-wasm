@@ -173,6 +173,8 @@ impl Ledger {
                 if Some(at) == newest_of_live_track {
                     self.eviction_queues.return_arrival((received_at, at));
                 } else {
+                    self.eviction_queues
+                        .forget_memory_payload((received_at, at));
                     self.objects.remove(&at);
                     removed.push(at);
                 }
@@ -358,6 +360,26 @@ impl Ledger {
 
     pub(super) fn largest_location(&self) -> Option<moqt::object::Location> {
         self.objects.last_key_value().map(|(location, _)| *location)
+    }
+
+    /// The newest object holding a payload, in memory or on disk.
+    pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {
+        self.objects
+            .iter()
+            .rev()
+            .find(|(_, object)| object.payload_len() > 0)
+            .map(|(location, _)| *location)
+    }
+
+    /// The oldest object holding an in-memory payload, except the locations a
+    /// live track keeps.
+    pub(super) fn oldest_memory_payload(
+        &self,
+        exempt: [Option<moqt::object::Location>; 2],
+    ) -> Option<(Instant, moqt::object::Location)> {
+        self.eviction_queues
+            .memory_payload_arrivals()
+            .find(|(_, at)| !exempt.contains(&Some(*at)))
     }
 
     pub(super) fn has_object_in(

@@ -1,4 +1,4 @@
-import type { MoqSession } from 'moq-wasm'
+import { type MoqSession, SessionClosedError } from 'moq-wasm'
 import { latestObjects } from './latestObjects'
 import { t } from './i18n'
 
@@ -26,7 +26,11 @@ export class SystemOneStatusView {
         )
         this.show(state, since)
       }
-    })().catch((error: unknown) => console.warn('[systemOneStatus] status read ended', error))
+    })().catch((error: unknown) => {
+      if (!(error instanceof SessionClosedError)) {
+        console.warn('[systemOneStatus] status read ended', error)
+      }
+    })
   }
 
   reset(): void {

@@ -2,7 +2,7 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{session_peer, subscribe::pending_producer_task::subscribe_publishers},
-        upstream_publisher_resolver::UpstreamPublisher,
+        upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
     },
     domain::{session_id::SessionId, session_peer::SessionPeer},
 };
@@ -37,7 +37,7 @@ impl GoAway {
                 .entry_state(&entry)
                 .map(|track| track.producers.keys().copied().collect::<Vec<_>>())
                 .unwrap_or_default();
-            let publishers: Vec<UpstreamPublisher> = upstream_publisher_resolver
+            let publishers: Vec<ResolvedPublisher> = upstream_publisher_resolver
                 .resolve(
                     table,
                     &ctx.namespaces,
@@ -47,8 +47,8 @@ impl GoAway {
                 )
                 .await
                 .into_iter()
-                .filter(|publisher| {
-                    !matches!(publisher, UpstreamPublisher::Session(id) if feeding.contains(id))
+                .filter(|resolved| {
+                    !matches!(resolved.publisher, UpstreamPublisher::Session(id) if feeding.contains(&id))
                 })
                 .collect();
             if publishers.is_empty() {

@@ -1,16 +1,23 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
+use broadcast::parse_namespace_path;
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
     loc::{self, LocObject},
     mp4, mpegts,
 };
 use moqt::{
-    Endpoint, NATIVE, SessionEvent, TrackObject,
-    publish::OriginalPublisher,
+    Endpoint, NATIVE, SessionEvent, TrackName, TrackObject,
+    publish::{OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use object_store::{ObjectStoreExt, PutPayload};
 
@@ -427,6 +434,8 @@ pub(crate) struct FakePublisher {
     pub(crate) origin: OriginalPublisher,
     /// The track name of each SUBSCRIBE, sent once `origin` serves it.
     pub(crate) served: mpsc::UnboundedReceiver<String>,
+    /// The most subscriptions one track had live at once.
+    max_concurrent: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 pub(crate) struct ConnectedSessions {
@@ -454,18 +463,42 @@ impl FakePublisher {
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
         let serving = origin.clone();
+        let max_concurrent = Arc::new(Mutex::new(HashMap::new()));
+        let counted = Arc::clone(&max_concurrent);
         tokio::spawn(async move {
             let session = accept_session(&endpoint).await;
+            let mut active: HashMap<u64, String> = HashMap::new();
+            let mut counts: HashMap<String, usize> = HashMap::new();
             while let Ok(event) = session.receive_event().await {
-                let subscribed = match &event {
-                    SessionEvent::Subscribe(handler) => {
-                        handler.track_name.to_str().map(str::to_owned)
-                    }
+                let subscribe = match &event {
+                    SessionEvent::Subscribe(handler) => Some((
+                        handler.request_id(),
+                        handler.track_name.to_str().map(str::to_owned),
+                    )),
                     _ => None,
                 };
-                serving.handle(event).await;
-                if let Some(track_name) = subscribed {
+                let unsubscribe = match &event {
+                    SessionEvent::Unsubscribe(handler) => Some(handler.subscribe_id()),
+                    _ => None,
+                };
+                let remaining = serving.handle(event).await;
+                if let Some((request_id, Some(track_name))) = subscribe {
+                    if remaining.is_none() {
+                        active.insert(request_id, track_name.clone());
+                        let count = counts.entry(track_name.clone()).or_default();
+                        *count += 1;
+                        let mut max = counted.lock().unwrap();
+                        let most: &mut usize = max.entry(track_name.clone()).or_default();
+                        *most = (*most).max(*count);
+                    }
                     let _ = served_sender.send(track_name);
+                }
+                if let Some(request_id) = unsubscribe
+                    && remaining.is_none()
+                    && let Some(track_name) = active.remove(&request_id)
+                    && let Some(count) = counts.get_mut(&track_name)
+                {
+                    *count -= 1;
                 }
             }
         });
@@ -473,7 +506,74 @@ impl FakePublisher {
             url,
             origin,
             served,
+            max_concurrent,
         }
+    }
+
+    pub(crate) fn max_concurrent(&self, track_name: &str) -> usize {
+        self.max_concurrent
+            .lock()
+            .unwrap()
+            .get(track_name)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// A publisher of `namespace`/`track` with one object `first`, whose first
+/// FETCH the session's server task holds before `origin` answers it.
+pub(crate) struct GatedFetchPublisher {
+    pub(crate) url: String,
+    pub(crate) origin: OriginalPublisher,
+    /// Fires once the first FETCH arrived and is held.
+    pub(crate) fetch_held: oneshot::Receiver<()>,
+    pub(crate) release_fetch: oneshot::Sender<()>,
+}
+
+/// Serves `namespace`/`track` from an `OriginalPublisher` holding `first` as
+/// its first group, with its first FETCH held until `release_fetch` fires.
+pub(crate) async fn gated_fetch_publisher(
+    namespace: &str,
+    track_name: &str,
+    retention: Retention,
+    first: OutgoingObject,
+) -> GatedFetchPublisher {
+    let (endpoint, url) = test_server();
+    let origin = OriginalPublisher::default();
+    let namespace = parse_namespace_path(namespace);
+    let name = TrackName::from(track_name);
+    origin
+        .ensure_track(&namespace, &name, 0, retention)
+        .await
+        .unwrap();
+    origin.write(&namespace, &name, first).await.unwrap();
+    let serving = origin.clone();
+    let (held_sender, fetch_held) = oneshot::channel();
+    let (release_fetch, release_receiver) = oneshot::channel();
+    tokio::spawn(async move {
+        let session = accept_session(&endpoint).await;
+        let mut held = Some(held_sender);
+        let mut release = Some(release_receiver);
+        while let Ok(event) = session.receive_event().await {
+            match event {
+                SessionEvent::Fetch(handler) if held.is_some() => {
+                    let _ = held.take().unwrap().send(());
+                    if let Some(release) = release.take() {
+                        let _ = release.await;
+                    }
+                    serving.handle(SessionEvent::Fetch(handler)).await;
+                }
+                event => {
+                    serving.handle(event).await;
+                }
+            }
+        }
+    });
+    GatedFetchPublisher {
+        url,
+        origin,
+        fetch_held,
+        release_fetch,
     }
 }
 

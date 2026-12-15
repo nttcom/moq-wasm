@@ -4,6 +4,7 @@ import {
   type MoqNamespaceWatch,
   type MoqSubscription,
   type ReceivedObject,
+  SessionClosedError,
   type TrackWriter
 } from 'moq-wasm'
 import { connectOptions } from '../../utils/access'
@@ -78,7 +79,13 @@ function readSubscription(received: MoqSubscription): void {
     for await (const object of received) {
       showReceived(`[subscribe] ${describeObject(object)}`)
     }
-  })().catch((error: unknown) => console.warn('[message] subscription read ended', error))
+  })().catch((error: unknown) => {
+    if (error instanceof SessionClosedError) {
+      setSendStatus(getErrorMessage(error))
+    } else {
+      console.warn('[message] subscription read ended', error)
+    }
+  })
 }
 
 function showWritten(groupId: bigint | undefined): void {
@@ -147,7 +154,13 @@ onClick('watchBtn', () =>
       for await (const { kind, namespace } of opened) {
         showReceived(`[namespace] ${kind} ${namespace.join('/')}`)
       }
-    })().catch((error: unknown) => console.warn('[message] namespace watch ended', error))
+    })().catch((error: unknown) => {
+      if (error instanceof SessionClosedError) {
+        setSendStatus(getErrorMessage(error))
+      } else {
+        console.warn('[message] namespace watch ended', error)
+      }
+    })
   })
 )
 

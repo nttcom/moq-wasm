@@ -5,6 +5,8 @@ import { bindLogToken, sdkLog } from './log'
 
 const TARGET = 'moq-wasm::core::session'
 
+const callerClosedSessions = new WeakSet<MoqSession>()
+
 /// An object as the player reads it, copied out of the wasm memory.
 export type ReceivedObject = {
   readonly groupId: bigint
@@ -65,12 +67,31 @@ export class StreamResetError extends Error {
 
 export type CloseInfo = { readonly code: number | undefined; readonly reason: string }
 
+/// Thrown by iteration of a subscription or namespace watch when the session
+/// ended for any reason other than the caller closing it.
+export class SessionClosedError extends Error {
+  constructor(readonly closeInfo: CloseInfo) {
+    super(
+      closeInfo.code === undefined
+        ? `session closed: ${closeInfo.reason}`
+        : `session closed (${closeInfo.code}): ${closeInfo.reason}`
+    )
+  }
+}
+
+/** @internal */
+export function isSessionClosedError(error: unknown): error is SessionClosedError {
+  return error instanceof SessionClosedError
+}
+
 export type MoqVersion = 'draft-14' | 'draft-18'
 
 export type TransportStats = { readonly sentBytes: number; readonly receivedBytes: number }
 
 export type MoqConnectOptions = {
-  /// Called before each CLIENT_SETUP, a reconnect or a GOAWAY move included.
+  /// Called before each CLIENT_SETUP (a reconnect or a GOAWAY move included), and during a
+  /// session before the token expires, so the session can hand the relay a later token without
+  /// reconnecting.
   token?: string | (() => Promise<string>)
   /// The drafts offered to the relay, most preferred first; draft-18, then draft-14, when omitted.
   versions?: MoqVersion[]
@@ -292,7 +313,7 @@ export class MoqSession {
   /// SUBSCRIBE_NAMESPACE on `prefix`; resolves once the relay accepts it.
   async watchNamespaces(prefix: string[]): Promise<MoqNamespaceWatch> {
     const watch = await request('SUBSCRIBE_NAMESPACE', () => this.inner.watchNamespaces(prefix))
-    return new MoqNamespaceWatch(watch)
+    return new MoqNamespaceWatch(watch, this)
   }
 
   /// PUBLISH_NAMESPACE; the returned announcement's `close` withdraws it.
@@ -327,6 +348,7 @@ export class MoqSession {
 
   close(): void {
     this.open = false
+    callerClosedSessions.add(this)
     this.inner.close()
   }
 }
@@ -360,15 +382,22 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   }
 
   /// Every object, status objects excepted; ordered within a subgroup only.
+  /// Throws a `SessionClosedError` when the session ends other than by the
+  /// caller closing the subscription or the session.
   async *[Symbol.asyncIterator](): AsyncIterator<ReceivedObject> {
-    yield* objects(() => this.call(() => this.inner.next()))
+    yield* objects(
+      () => this.call(() => this.inner.next()),
+      () => this.finished()
+    )
   }
 
   /// The iterator's objects, with each subgroup stream the publisher reset.
+  /// Throws a `SessionClosedError` as `[Symbol.asyncIterator]` does.
   async *events(): AsyncIterable<SubscriptionEvent> {
     for (;;) {
       const event: Moqt.MoqObject | Moqt.StreamReset | undefined = await this.call(() => this.inner.nextEvent())
       if (!event) {
+        await this.finished()
         return
       }
       if ('code' in event) {
@@ -381,11 +410,13 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
     }
   }
 
-  /// Each subgroup stream, status objects included.
+  /// Each subgroup stream, status objects included. Throws a
+  /// `SessionClosedError` as `[Symbol.asyncIterator]` does.
   async *groups(): AsyncIterable<MoqGroup> {
     for (;;) {
       const group = await this.call(() => this.inner.nextGroup())
       if (!group) {
+        await this.finished()
         return
       }
       const received = new MoqGroup(group)
@@ -448,24 +479,49 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
       this.inner.free()
     }
   }
+
+  private async finished(): Promise<void> {
+    const session = this.session
+    if (this.closed || !session) {
+      return
+    }
+    if (await this.done) {
+      return
+    }
+    if (this.closed || callerClosedSessions.has(session)) {
+      return
+    }
+    const closeInfo = await session.closed
+    if (this.closed || callerClosedSessions.has(session)) {
+      return
+    }
+    throw new SessionClosedError(closeInfo)
+  }
 }
 
 /// Every namespace published under the prefix, those published before the
 /// watch included, until the session ends or `close` is called.
 export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
   private ended = false
+  private closed = false
   private calls = 0
   private freed = false
 
   /** @internal */
-  constructor(private readonly inner: WasmNamespaceWatch) {}
+  constructor(
+    private readonly inner: WasmNamespaceWatch,
+    private readonly session?: MoqSession
+  ) {}
 
+  /// Throws a `SessionClosedError` when the session ends other than by the
+  /// caller closing the watch or the session.
   async *[Symbol.asyncIterator](): AsyncIterator<NamespaceEvent> {
     for (;;) {
       const change = this.ended ? undefined : await this.call(() => this.inner.next())
       if (!change) {
         this.ended = true
         this.end()
+        await this.finished()
         return
       }
       const event: NamespaceEvent = { kind: change.active ? 'announced' : 'withdrawn', namespace: change.namespace }
@@ -476,6 +532,7 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
 
   /// UNSUBSCRIBE_NAMESPACE; the iteration ends.
   async close(): Promise<void> {
+    this.closed = true
     if (this.ended) {
       return
     }
@@ -498,6 +555,18 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
       this.freed = true
       this.inner.free()
     }
+  }
+
+  private async finished(): Promise<void> {
+    const session = this.session
+    if (this.closed || !session || callerClosedSessions.has(session)) {
+      return
+    }
+    const closeInfo = await session.closed
+    if (this.closed || callerClosedSessions.has(session)) {
+      return
+    }
+    throw new SessionClosedError(closeInfo)
   }
 }
 
@@ -546,10 +615,14 @@ function streamResetError(error: unknown): unknown {
   return code ? new StreamResetError(code, (error as Error).message) : error
 }
 
-async function* objects(next: () => Promise<WasmObject | undefined>): AsyncGenerator<ReceivedObject> {
+async function* objects(
+  next: () => Promise<WasmObject | undefined>,
+  finished: () => Promise<void> = async () => {}
+): AsyncGenerator<ReceivedObject> {
   for (;;) {
     const object = await next()
     if (!object) {
+      await finished()
       return
     }
     yield received(object)

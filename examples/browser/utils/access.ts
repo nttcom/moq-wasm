@@ -20,7 +20,13 @@ export type TemporaryToken = {
 
 export type Access =
   | { kind: 'public'; namespaceRoot: string }
-  | { kind: 'temporary'; namespaceRoot: string; current: () => TemporaryToken }
+  | {
+      kind: 'temporary'
+      namespaceRoot: string
+      current: () => TemporaryToken
+      /// `current`, renewed first when it expires within `REFRESH_MARGIN_SECONDS`.
+      refresh: () => Promise<TemporaryToken>
+    }
   /// A token given in `?jwt=`, such as one the console signed for a registered app. It is used as is.
   | { kind: 'given'; namespaceRoot: string; token: string }
   /// Temporary mode without a usable token; `namespaceRoot` is the public root's, so nothing works
@@ -43,7 +49,8 @@ export const CAUTION = t(
   '検証用です。機密情報や個人情報は入力しないでください',
   'For testing only. Do not enter confidential or personal information'
 )
-/// A token is refreshed this long before it expires, so a reconnect never presents an expired one.
+/// A token is refreshed this long before it expires, so a session keeps its connection and a
+/// reconnect never presents an expired one.
 const REFRESH_MARGIN_SECONDS = 5 * 60
 
 const TEMPORARY_APPS_URLS = {
@@ -93,9 +100,9 @@ export const accessMode: AccessMode = access.kind === 'public' ? 'public' : 'tem
 document.documentElement.dataset.accessMode = accessMode
 
 /// `token` is the current token on every connection, including the reconnect that follows the relay
-/// closing a session whose token expired.
+/// closing a session whose token expired, and before it expires during a session.
 export function connectOptions(): MoqConnectOptions {
-  const token = access.kind === 'temporary' ? async () => access.current().token : bearerToken()
+  const token = access.kind === 'temporary' ? async () => (await access.refresh()).token : bearerToken()
   return { token, versions: offeredVersions() }
 }
 
@@ -194,11 +201,24 @@ async function resolveAccess(): Promise<Access> {
 /// refreshes it shortly before it expires.
 function joinTemporaryApp(joined: TemporaryToken): Access {
   let current = joined
+  let refreshing: Promise<TemporaryToken> | undefined
   sessionStorage.setItem(TAB_APP_KEY, current.appId)
   writeTokenFragment(current)
   const latest = () => {
     current = newer(current, storedToken()) ?? current
     return current
+  }
+  const refreshBeforeExpiry = async (): Promise<TemporaryToken> => {
+    const token = latest()
+    if (token.expiresAt - nowSeconds() > REFRESH_MARGIN_SECONDS + 1 || token.expiresAt <= nowSeconds()) {
+      return token
+    }
+    refreshing ??= refresh(token)
+      .then((refreshed) => (current = newer(current, refreshed) ?? refreshed))
+      .finally(() => {
+        refreshing = undefined
+      })
+    return refreshing
   }
   const schedule = () => {
     const delaySeconds = Math.max(latest().expiresAt - REFRESH_MARGIN_SECONDS - nowSeconds(), 10)
@@ -208,16 +228,17 @@ function joinTemporaryApp(joined: TemporaryToken): Access {
         // An expired token cannot be refreshed any more.
         return
       }
-      if (token.expiresAt - nowSeconds() < REFRESH_MARGIN_SECONDS) {
-        await refresh(token)
-          .then((refreshed) => (current = refreshed))
-          .catch((error) => console.warn('[access] temporary token refresh failed', error))
-      }
+      await refreshBeforeExpiry().catch((error) => console.warn('[access] temporary token refresh failed', error))
       schedule()
     }, delaySeconds * 1000)
   }
   schedule()
-  return { kind: 'temporary', namespaceRoot: joined.appId, current: latest }
+  return {
+    kind: 'temporary',
+    namespaceRoot: joined.appId,
+    current: latest,
+    refresh: refreshBeforeExpiry
+  }
 }
 
 function unavailable(reason: string): Access {

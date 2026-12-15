@@ -1,6 +1,7 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 pub(crate) mod answer_at_withdrawal;
 pub(crate) mod control_message_strategies;
+pub(crate) mod holding_close;
 pub(crate) mod model_traces;
 pub(crate) mod object_strategies;
 

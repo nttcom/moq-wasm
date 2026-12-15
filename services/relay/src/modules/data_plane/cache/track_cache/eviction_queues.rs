@@ -11,6 +11,9 @@ use crate::modules::data_plane::cache::{cached_object::CachedObject, disk_cache:
 pub(super) struct EvictionQueues {
     /// Objects not yet past the memory TTL, by `received_at`.
     arrivals: BTreeSet<(Instant, moqt::object::Location)>,
+    /// Objects holding an in-memory payload, by `received_at`, kept past the
+    /// memory TTL so the store-wide byte cap can find the oldest.
+    memory_payloads: BTreeSet<(Instant, moqt::object::Location)>,
     /// By `CachedObject::expiry`.
     expiries: BTreeSet<(Instant, moqt::object::Location)>,
     /// The objects stored in each disk segment, so the ones of a deleted
@@ -29,9 +32,22 @@ impl EvictionQueues {
     pub(super) fn track(&mut self, object: &CachedObject) {
         let at = object.object.location;
         self.arrivals.insert((object.received_at, at));
+        if !object.object.payload.is_empty() {
+            self.memory_payloads.insert((object.received_at, at));
+        }
         if let Some(expiry) = object.expiry() {
             self.expiries.insert((expiry, at));
         }
+    }
+
+    pub(super) fn forget_memory_payload(&mut self, entry: (Instant, moqt::object::Location)) {
+        self.memory_payloads.remove(&entry);
+    }
+
+    pub(super) fn memory_payload_arrivals(
+        &self,
+    ) -> impl Iterator<Item = (Instant, moqt::object::Location)> + '_ {
+        self.memory_payloads.iter().copied()
     }
 
     /// Re-enters `object` into the arrivals, so a payload stored after the
@@ -69,6 +85,10 @@ impl EvictionQueues {
 
     pub(super) fn return_arrival(&mut self, entry: (Instant, moqt::object::Location)) {
         self.arrivals.insert(entry);
+    }
+
+    pub(super) fn return_expiry(&mut self, entry: (Instant, moqt::object::Location)) {
+        self.expiries.insert(entry);
     }
 
     /// Takes the locations whose expiry is at or before `now`, and those of

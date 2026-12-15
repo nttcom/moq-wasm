@@ -28,8 +28,11 @@ use crate::modules::{
         },
     },
     domain::{
-        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
-        track_key::TrackKey,
+        publish_done_reason::PublishDoneReason,
+        publisher_match::PublisherMatch,
+        session_id::SessionId,
+        session_peer::SessionPeer,
+        track_key::{TrackKey, TrackNamespace},
     },
     namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription},
     test_support::{
@@ -40,9 +43,9 @@ use crate::modules::{
     },
 };
 
-const NAMESPACES: [&str; 2] = ["room", "lobby"];
+const NAMESPACES: [&str; 3] = ["room", "room/member", "lobby"];
 /// Each track as the index of its namespace and its name.
-const TRACKS: [(usize, &str); 3] = [(0, "video"), (0, "audio"), (1, "video")];
+const TRACKS: [(usize, &str); 3] = [(1, "video"), (1, "audio"), (2, "video")];
 /// The empty prefix covers both namespaces, so it overlaps the others.
 const PREFIXES: [&str; 3] = ["room", "lobby", ""];
 const INTERESTS: [NamespaceInterest; 3] = [
@@ -201,6 +204,7 @@ struct UpstreamSubscribe {
     entry: TrackEntry,
     publisher_session_id: SessionId,
     publisher_peer: SessionPeer,
+    match_kind: PublisherMatch,
     claimed: bool,
 }
 
@@ -333,19 +337,24 @@ impl Harness {
     fn subscribe_publishers(
         &mut self,
         entry: &TrackEntry,
-        publishers: Vec<(SessionId, SessionPeer)>,
+        publishers: Vec<(SessionId, SessionPeer, PublisherMatch)>,
     ) {
         if publishers.is_empty() {
             return;
         }
+        let exact_count = publishers
+            .iter()
+            .filter(|(_, _, match_kind)| *match_kind == PublisherMatch::Exact)
+            .count();
         self.directory
-            .add_pending_producers(entry, publishers.len());
-        for (publisher_session_id, publisher_peer) in publishers {
+            .add_pending_producers(entry, publishers.len(), exact_count);
+        for (publisher_session_id, publisher_peer, match_kind) in publishers {
             self.upstream_subscribes.push(UpstreamSubscribe {
                 track: track_of(&entry.track_key),
                 entry: entry.clone(),
                 publisher_session_id,
                 publisher_peer,
+                match_kind,
                 claimed: false,
             });
         }
@@ -363,15 +372,68 @@ impl Harness {
             .collect()
     }
 
-    /// The clients publishing the track's namespace or PUBLISHing the track,
-    /// as `UpstreamPublisherResolver::resolve` finds them.
-    fn upstream_publishers(&self, track: usize) -> BTreeSet<SessionId> {
+    /// The relay sessions a route registry would list for the track's
+    /// namespace and its prefixes, one per relay, preferring an exact match.
+    fn relay_publishers(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> Vec<(SessionId, SessionPeer, PublisherMatch)> {
+        let mut matches: BTreeMap<SessionId, PublisherMatch> = BTreeMap::new();
+        for ((session_id, published), peer) in &self.publish_namespaces {
+            if *peer != SessionPeer::Relay {
+                continue;
+            }
+            let published = ns(NAMESPACES[*published]);
+            if !track_namespace.starts_with(&published) {
+                continue;
+            }
+            let match_kind = if *track_namespace == published {
+                PublisherMatch::Exact
+            } else {
+                PublisherMatch::Prefix
+            };
+            matches
+                .entry(*session_id)
+                .and_modify(|known| {
+                    if match_kind == PublisherMatch::Exact {
+                        *known = PublisherMatch::Exact;
+                    }
+                })
+                .or_insert(match_kind);
+        }
+        matches
+            .into_iter()
+            .map(|(session_id, match_kind)| (session_id, SessionPeer::Relay, match_kind))
+            .collect()
+    }
+
+    /// The clients publishing the track's namespace or a prefix of it, or
+    /// PUBLISHing the track, as `UpstreamPublisherResolver::resolve` finds
+    /// them.
+    fn upstream_publishers(&self, track: usize) -> BTreeSet<(SessionId, PublisherMatch)> {
         let track_key = track_key(track);
-        let mut publishers = self
+        let exact_track = self.directory.client_track_publishers(&track_key);
+        let mut publishers: BTreeMap<SessionId, PublisherMatch> = self
             .namespaces
-            .client_publishers_of(&track_key.track_namespace);
-        publishers.extend(self.directory.client_track_publishers(&track_key));
-        publishers
+            .client_publishers_of(&track_key.track_namespace)
+            .into_iter()
+            .map(|session_id| {
+                let match_kind = if self
+                    .namespaces
+                    .session_publishes(&track_key.track_namespace, session_id)
+                    || exact_track.contains(&session_id)
+                {
+                    PublisherMatch::Exact
+                } else {
+                    PublisherMatch::Prefix
+                };
+                (session_id, match_kind)
+            })
+            .collect();
+        for session_id in exact_track {
+            publishers.insert(session_id, PublisherMatch::Exact);
+        }
+        publishers.into_iter().collect()
     }
 
     fn peer_of(&self, session_id: SessionId) -> Option<SessionPeer> {
@@ -416,16 +478,27 @@ impl Harness {
                 self.publish_namespaces
                     .insert((session_id, namespace), peer);
                 // `join_tracks_wanting_publishers`
+                let announced = ns(NAMESPACES[namespace]);
                 let (publishers, joining) = match peer {
                     SessionPeer::Client => (vec![(session_id, peer)], Some(session_id)),
                     SessionPeer::Relay => (self.publisher_relays(namespace), None),
                 };
-                for entry in self.directory.tracks_wanting_publisher(
-                    &ns(NAMESPACES[namespace]),
-                    peer,
-                    joining,
-                ) {
-                    self.subscribe_publishers(&entry, publishers.clone());
+                for entry in self
+                    .directory
+                    .tracks_wanting_publisher(&announced, peer, joining)
+                {
+                    let match_kind = if entry.track_key.track_namespace == announced {
+                        PublisherMatch::Exact
+                    } else {
+                        PublisherMatch::Prefix
+                    };
+                    let publishers = publishers
+                        .iter()
+                        .map(|(publisher, publisher_peer)| {
+                            (*publisher, *publisher_peer, match_kind)
+                        })
+                        .collect();
+                    self.subscribe_publishers(&entry, publishers);
                 }
             }
             Operation::PublishNamespaceDone { slot, namespace } => {
@@ -710,20 +783,22 @@ impl Harness {
         pending.stage = match pending.stage {
             // `TrackCreationTask`
             SubscribeStage::Starting(creation, reservation) => {
-                let (namespace, _) = TRACKS[track];
                 let mut publishers: Vec<_> = self
                     .upstream_publishers(track)
                     .into_iter()
                     .rev()
-                    .map(|publisher| (publisher, SessionPeer::Client))
+                    .map(|(publisher, match_kind)| (publisher, SessionPeer::Client, match_kind))
                     .collect();
                 if peer == SessionPeer::Client {
-                    publishers.extend(self.publisher_relays(namespace));
+                    publishers.extend(self.relay_publishers(&track_key.track_namespace));
                 }
                 let failure = publishers.is_empty().then(creation_failure);
                 self.subscribe_publishers(reservation.entry(), publishers);
-                self.directory
-                    .pending_producer_ended(reservation.entry(), failure);
+                self.directory.pending_producer_ended(
+                    reservation.entry(),
+                    failure,
+                    PublisherMatch::Exact,
+                );
                 SubscribeStage::Waiting(creation, reservation)
             }
             SubscribeStage::Waiting(creation, reservation) => {
@@ -782,14 +857,17 @@ impl Harness {
         let upstream = &mut self.upstream_subscribes[index];
         let publisher_session_id = upstream.publisher_session_id;
         if !upstream.claimed {
-            if self
-                .directory
-                .begin_upstream_subscribe(&upstream.entry, publisher_session_id)
-            {
+            let match_kind = upstream.match_kind;
+            if self.directory.begin_upstream_subscribe(
+                &upstream.entry,
+                publisher_session_id,
+                match_kind,
+            ) {
                 upstream.claimed = true;
             } else {
                 let upstream = self.upstream_subscribes.remove(index);
-                self.directory.pending_producer_ended(&upstream.entry, None);
+                self.directory
+                    .pending_producer_ended(&upstream.entry, None, upstream.match_kind);
             }
             return;
         }
@@ -826,7 +904,7 @@ impl Harness {
         self.directory
             .end_upstream_subscribe(&upstream.entry, publisher_session_id);
         self.directory
-            .pending_producer_ended(&upstream.entry, failure);
+            .pending_producer_ended(&upstream.entry, failure, upstream.match_kind);
     }
 
     /// `DownstreamPublish::send` to a namespace subscriber the relay offers
@@ -973,26 +1051,44 @@ impl Harness {
         prop_assert_eq!(producers, self.producers.clone(), "upstream subscriptions");
 
         // The upstream publishers of a track are the clients publishing its
-        // namespace or PUBLISHing it.
-        for (track, (namespace, _)) in TRACKS.into_iter().enumerate() {
-            let expected: BTreeSet<_> = self
+        // namespace or a prefix of it, or PUBLISHing it.
+        for (track, _) in TRACKS.into_iter().enumerate() {
+            let namespace = track_key(track).track_namespace;
+            let mut expected: BTreeMap<SessionId, PublisherMatch> = self
                 .publish_namespaces
                 .iter()
-                .filter(|((_, published), peer)| {
-                    *published == namespace && **peer == SessionPeer::Client
+                .filter_map(|((session_id, published), peer)| {
+                    let published = ns(NAMESPACES[*published]);
+                    if *peer != SessionPeer::Client || !namespace.starts_with(&published) {
+                        return None;
+                    }
+                    let match_kind = if namespace == published {
+                        PublisherMatch::Exact
+                    } else {
+                        PublisherMatch::Prefix
+                    };
+                    Some((*session_id, match_kind))
                 })
-                .map(|((session_id, _), _)| *session_id)
-                .chain(
-                    self.producers
-                        .iter()
-                        .filter(|((produced, publisher), (_, initiator))| {
-                            *produced == track
-                                && *initiator == SubscriptionInitiator::Publisher
-                                && self.peer_of(*publisher) == Some(SessionPeer::Client)
+                .fold(BTreeMap::new(), |mut matches, (session_id, match_kind)| {
+                    matches
+                        .entry(session_id)
+                        .and_modify(|known| {
+                            if match_kind == PublisherMatch::Exact {
+                                *known = PublisherMatch::Exact;
+                            }
                         })
-                        .map(|((_, publisher), _)| *publisher),
-                )
-                .collect();
+                        .or_insert(match_kind);
+                    matches
+                });
+            for ((produced, publisher), (_, initiator)) in &self.producers {
+                if *produced == track
+                    && *initiator == SubscriptionInitiator::Publisher
+                    && self.peer_of(*publisher) == Some(SessionPeer::Client)
+                {
+                    expected.insert(*publisher, PublisherMatch::Exact);
+                }
+            }
+            let expected: BTreeSet<_> = expected.into_iter().collect();
             prop_assert_eq!(
                 self.upstream_publishers(track),
                 expected,

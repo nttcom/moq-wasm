@@ -16,9 +16,15 @@ async def test_a_published_track_reaches_the_relay_before_anyone_subscribes(rela
     await within(publisher.announce(namespace))
     track = await within(publisher.publish_track(namespace, TRACK, publish=True))
 
-    # Act
+    # Act: wait for the relay to take v1 on the PUBLISH before subscribing
     taken = await within(track.write(b"v1", new_group=True))
     subscriber = await connect(relay_url)
+
+    async def cached() -> None:
+        while await subscriber.track_status(namespace, TRACK) is None:
+            await asyncio.sleep(0.01)
+
+    await within(cached())
     objects = await within(subscriber.subscribe(namespace, TRACK))
     await within(track.write(b"v2", new_group=True))
 

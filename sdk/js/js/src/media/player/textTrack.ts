@@ -1,4 +1,9 @@
-import type { MoqSubscribeOptions, MoqSubscription, PublishDone } from '../../core/session'
+import {
+  isSessionClosedError,
+  type MoqSubscribeOptions,
+  type MoqSubscription,
+  type PublishDone
+} from '../../core/session'
 import { type TrackContext, nextDeliveryId, observedObjectHandler, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
 import { TEXT_PRIORITY } from './trackPriority'
@@ -54,7 +59,11 @@ export class TextTracks {
           observed(object.groupId, object, false)
         }
       }
-    })().catch((error: unknown) => this.context.log('info', `${name} read ended: ${error}`))
+    })().catch((error: unknown) => {
+      if (!isSessionClosedError(error)) {
+        this.context.log('info', `${name} read ended: ${error}`)
+      }
+    })
     this.context.log('info', `subscribed ${namespace.join('/')}/${name}`)
     return () => {
       const index = this.subscribed.indexOf(subscription)
