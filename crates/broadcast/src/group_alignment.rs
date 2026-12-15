@@ -2,19 +2,10 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 use moqt::publish::GroupBoundary;
 
-/// A rendition that missed a source keyframe, and so has no id for that
-/// presentation time, can only find ids that are still recent.
 pub(crate) const REMEMBERED_KEYFRAMES: usize = 64;
 
 /// draft-ietf-moq-cmsf-01 §3.2: the tracks of a switching set start their
-/// groups at the same presentation times with the same group ids. The source
-/// track assigns an id to each of its keyframes here, and renditions, whose
-/// keyframes the transcoder forces onto the same presentation times, look the
-/// id up instead of numbering on their own. The audio tracks follow the same
-/// boundaries: an audio sample belongs to the group of the latest keyframe at
-/// or before it, so a viewer replays the audio of a video window by its ids.
-/// The audio of a source that publishes no video starts its groups here
-/// instead.
+/// groups at the same presentation times with the same group ids.
 pub(crate) struct GroupAlignment {
     inner: Mutex<Inner>,
 }
@@ -42,15 +33,12 @@ impl GroupAlignment {
         let group_id = inner.next_group_id;
         inner.next_group_id += 1;
         inner.by_presentation_time.insert(presentation_us, group_id);
-        // Each keyframe numbered takes the next id, so the newest ids are the
-        // keyframes numbered last, whether or not their times run forward.
         inner
             .by_presentation_time
             .retain(|_, remembered| group_id - *remembered < REMEMBERED_KEYFRAMES as u64);
         group_id
     }
 
-    /// The group numbered last, whichever track numbered it.
     pub(crate) fn newest(&self) -> Option<u64> {
         let inner = self.inner.lock().expect("group alignment lock");
         (!inner.by_presentation_time.is_empty()).then(|| inner.next_group_id - 1)
@@ -94,17 +82,12 @@ impl GroupAlignment {
     }
 }
 
-/// The groups one video track has started. A keyframe that repeats the
-/// presentation time of the track's previous keyframe finds that keyframe's
-/// id again, so it continues that group: starting it again would place a
-/// group before the track's next one, which the track refuses.
 #[derive(Default)]
 pub(crate) struct StartedGroups {
     last: Option<u64>,
 }
 
 impl StartedGroups {
-    /// `group_id` is the id a keyframe found, `None` for any other frame.
     pub(crate) fn boundary(&mut self, group_id: Option<u64>) -> GroupBoundary {
         match group_id {
             Some(group_id) if self.last.is_none_or(|last| group_id > last) => {
@@ -232,7 +215,6 @@ mod tests {
 
         use super::*;
 
-        /// The keyframes numbered last, oldest first.
         #[derive(Default)]
         struct Model {
             next_group_id: u64,
@@ -269,8 +251,6 @@ mod tests {
             }
         }
 
-        /// Mostly forward steps, some repeating the previous time, and jumps
-        /// back past part or all of the remembered window.
         fn steps() -> impl Strategy<Value = Vec<i64>> {
             let step = prop_oneof![
                 8 => prop_oneof![Just(0), 1..=3i64],

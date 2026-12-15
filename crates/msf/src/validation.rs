@@ -5,10 +5,6 @@ use crate::types::{KnownPackaging, KnownTrackRole, Packaging, TrackRole};
 /// draft-ietf-moq-msf-02 §5.2.2: a namespace yields 1 to 32 fields.
 const MAX_NAMESPACE_FIELDS: usize = 32;
 
-/// Why a catalog is invalid under draft-ietf-moq-msf-02, or `Ok` when every
-/// track has a non-empty name (§5.2.3) and a well-formed namespace (§5.2.2),
-/// every `depends` element resolves (§5.2.15), and every track carries the
-/// fields its packaging and role require (§5.2.4.1, §8.3).
 pub(crate) fn validate(catalog: &Catalog) -> Result<(), String> {
     let tracks = &catalog.tracks;
     for track in tracks {

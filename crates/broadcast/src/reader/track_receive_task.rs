@@ -15,11 +15,6 @@ pub(super) enum TrackKind {
     Audio(AudioConfig),
 }
 
-/// Where the tracks of one broadcast start, shared by their receive tasks.
-/// The audio usually starts before the video, so it is held to the capture
-/// time the video starts at: group ids cannot line the tracks up, since a
-/// publisher that sends its audio as one endless group numbers it apart from
-/// the video.
 pub(super) struct StartPoint {
     has_video: bool,
     capture_origin: OnceLock<Timestamp>,
@@ -37,7 +32,6 @@ impl StartPoint {
         self.capture_origin.get().copied()
     }
 
-    /// The first admitted object sets the capture origin.
     fn admits(&self, kind: &TrackKind, object: &LocObject) -> bool {
         let capture = object.capture_timestamp();
         if matches!(kind, TrackKind::Video(_)) || !self.has_video {
@@ -51,8 +45,6 @@ impl StartPoint {
     }
 }
 
-/// Reads one LOC track into the broadcast's media channel until the track
-/// ends or the channel is closed.
 pub(super) struct TrackReceiveTask {
     _handle: AbortOnDrop,
 }
@@ -116,8 +108,6 @@ async fn receive_track(
             }
         };
         for event in events {
-            // The reader announces the broadcast's streams once from
-            // the catalog; each track's own announcement is redundant.
             if matches!(event, MediaEvent::Streams(_)) {
                 continue;
             }

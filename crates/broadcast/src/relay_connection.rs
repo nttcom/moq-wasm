@@ -28,38 +28,21 @@ use crate::{
 use catalog_refresh_task::CatalogRefreshTask;
 use catalog_track::CatalogTrack;
 
-/// Matches the relay's default RELAY_CACHE_TTL_SECS, so a FETCH the relay
-/// forwards for a range it never cached can still be answered here.
 const FETCH_CACHE_RETENTION: Duration = Duration::from_secs(60);
 
-/// What one broadcast publishes in its namespace.
 #[derive(Default)]
 struct NamespaceState {
     track_namespace: TrackNamespace,
-    /// The fields joined with `/`, as the catalog names the namespace.
     namespace_path: String,
     announced: bool,
-    /// From the announce on, until `CatalogTrack::end`.
     catalog: Option<CatalogMetadata>,
-    /// Once the catalog has been sent, whether it was sent since the previous
-    /// `CatalogRefreshTask` tick.
     catalog_sent_since_tick: Option<bool>,
-    /// The tracks a SUBSCRIBE is accepted for before the catalog lists them.
     declared_tracks: HashSet<String>,
-    /// The tracks PUBLISH has been sent for. The origin keeps them after
-    /// `remove_track`, so `serve_subscribe` rejects a SUBSCRIBE for one that
-    /// is not subscribable, which the origin would serve.
     published_tracks: HashSet<String>,
-    /// Whether a SUBSCRIBE has been accepted. Dropped on disconnect and on
-    /// close, which ends every wait for one.
     subscribed: Option<watch::Sender<bool>>,
-    /// The retention each offered event timeline was offered with, which the
-    /// origin keeps it for instead of `FETCH_CACHE_RETENTION`.
     offered_retentions: HashMap<String, Retention>,
-    /// The tracks `send_object` and `send_group` set to subgroup delivery.
     subgroup_tracks: HashSet<String>,
     disconnected: bool,
-    /// Set by `ConnectedRelay::close`; nothing is added or sent after it.
     closed: bool,
 }
 
@@ -82,7 +65,6 @@ impl NamespaceState {
         self.subscribed = None;
     }
 
-    /// Fails once the session ended or the broadcast was closed.
     fn ensure_open(&self) -> Result<()> {
         if self.disconnected {
             bail!("MoQ publisher disconnected");
@@ -93,8 +75,6 @@ impl NamespaceState {
         Ok(())
     }
 
-    /// Every track a subscriber may hold but the catalog: the ones it lists,
-    /// declares or has sent PUBLISH for.
     fn tracks(&self) -> Result<Vec<String>> {
         let mut tracks: BTreeSet<String> = match &self.catalog {
             Some(metadata) => catalog_track_names(&self.namespace_path, metadata)?,
@@ -113,9 +93,6 @@ impl NamespaceState {
             .get_or_insert_with(|| watch::channel(false).0)
     }
 
-    /// The catalog once the announce has started, the declared tracks, and
-    /// the tracks the catalog lists, published or not: a relay that no longer
-    /// takes a track from its PUBLISH subscribes to it.
     fn subscribable(&self, track_name: &str) -> bool {
         if track_name == CATALOG_TRACK_NAME {
             return self.catalog.is_some();
@@ -129,9 +106,8 @@ impl NamespaceState {
             .is_some_and(|track_names| track_names.contains(track_name))
     }
 
-    /// The retention the origin keeps the track's objects for. The catalog
-    /// is kept for as long as the publisher runs, because a viewer that
-    /// joins a subscription the relay already holds can only obtain it by
+    /// The catalog is kept for as long as the publisher runs, because a viewer
+    /// that joins a subscription the relay already holds can only obtain it by
     /// FETCH, however long ago it was published.
     fn retention(&self, track_name: &str) -> Retention {
         if track_name == CATALOG_TRACK_NAME {
@@ -143,8 +119,6 @@ impl NamespaceState {
             .unwrap_or(Retention::For(FETCH_CACHE_RETENTION))
     }
 
-    /// Takes `track_name` out of the catalog and returns the tracks the
-    /// catalog no longer lists, or `None` when it did not list the track.
     fn remove_track(&mut self, track_name: &str) -> Result<Option<Vec<String>>> {
         let Some(metadata) = self.catalog.as_mut() else {
             return Ok(None);
@@ -157,8 +131,6 @@ impl NamespaceState {
         Ok(Some(before.difference(&after).cloned().collect()))
     }
 
-    /// Whether a tick resends the catalog: one sent before, but not since the
-    /// previous tick. Marks it unsent for the next tick.
     fn take_refresh_due(&mut self) -> bool {
         self.catalog_sent_since_tick
             .as_mut()
@@ -170,8 +142,6 @@ impl NamespaceState {
     }
 }
 
-/// What a `Broadcast` publishes on its client session: the requests it
-/// answers there through its handler, and the catalog it keeps fresh.
 pub(crate) struct ConnectedRelay {
     client: Arc<client::Session>,
     handler: HandlerId,
@@ -180,17 +150,12 @@ pub(crate) struct ConnectedRelay {
     track_namespace: TrackNamespace,
     namespace_path: String,
     state: Arc<Mutex<NamespaceState>>,
-    /// Held from checking `announced` until the answer, so concurrent
-    /// announces share one PUBLISH_NAMESPACE and `close` withdraws the
-    /// namespace of one still running.
     announcing: Mutex<()>,
     catalog: Arc<CatalogTrack>,
     _catalog_refresh: CatalogRefreshTask,
     ledger: StreamLedger,
 }
 
-/// Answers the requests for the tracks of a `ConnectedRelay` before the
-/// session's `OriginalPublisher` does.
 struct RelayEvents {
     origin: OriginalPublisher,
     state: Arc<Mutex<NamespaceState>>,
@@ -198,9 +163,6 @@ struct RelayEvents {
 }
 
 impl ConnectedRelay {
-    /// Adds its handler to `client`, after the handlers added before, and
-    /// writes into `client`'s `OriginalPublisher`. Natively, call inside a
-    /// tokio runtime: it spawns the catalog refresh.
     // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
@@ -256,16 +218,10 @@ impl ConnectedRelay {
         self.client.transport_stats()
     }
 
-    /// Later requests for the tracks reach the session's `OriginalPublisher`.
     fn stop_answering(&self) {
         self.client.remove_handler(self.handler);
     }
 
-    /// MSF draft-02 §11.4: PUBLISH_DONE for every track but the catalog, then
-    /// for the catalog, then PUBLISH_NAMESPACE_DONE unless the session
-    /// withdrew the namespace already; then stops answering. Nothing is added
-    /// or sent from the start. A failed step does not stop the others; the
-    /// first failure is returned. Does nothing the second time.
     pub(crate) async fn close(&self) -> Result<()> {
         let tracks = {
             let mut state = self.state.lock().await;
@@ -289,8 +245,6 @@ impl ConnectedRelay {
         }
         result = result.and(self.catalog.end().await);
         {
-            // An announce that passed `ensure_open` before the close counts as
-            // announced only once its PUBLISH_NAMESPACE is written: wait for it.
             let _announcing = self.announcing.lock().await;
             if self.client.announces(&self.namespace) {
                 result = result.and(self.client.unannounce(&self.namespace).await);
@@ -301,7 +255,6 @@ impl ConnectedRelay {
         result
     }
 
-    /// Runs `OriginalPublisher::withdraw_publish` for each of `track_names`.
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {
             self.origin
@@ -356,11 +309,6 @@ impl ConnectedRelay {
         Ok(self.ledger.record_group(track_name, &outcome, bytes))
     }
 
-    /// Registers the track with the origin to send the objects this writes
-    /// on subgroup streams. Fails once disconnected or closed, and for a
-    /// track a `client::Session` registered under the same name with another
-    /// retention or sent datagrams on, as `ensure_origin_track` and
-    /// `OriginalPublisher::set_delivery` do.
     async fn origin_track(&self, track_name: &str) -> Result<()> {
         let (retention, on_subgroups) = {
             let state = self.state.lock().await;
@@ -384,8 +332,6 @@ impl ConnectedRelay {
         Ok(())
     }
 
-    /// `ensure_origin_track` with the retention the broadcast keeps the
-    /// track for.
     async fn register_track(&self, track_name: &str) -> Result<()> {
         let retention = self.state.lock().await.retention(track_name);
         ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await
@@ -427,8 +373,6 @@ impl ConnectedRelay {
             .await
     }
 
-    /// Registers the tracks before the announce, after which the relay may
-    /// forward a SUBSCRIBE for them at once.
     pub(crate) async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
         self.state
             .lock()
@@ -468,8 +412,6 @@ impl ConnectedRelay {
         .await
     }
 
-    /// Registers the track before the catalog that lists it publishes it, so
-    /// the subscription its PUBLISH starts carries `publisher_priority`.
     pub(crate) async fn offer_event_timeline(
         &self,
         track: Track,
@@ -493,7 +435,6 @@ impl ConnectedRelay {
             .await
     }
 
-    /// Sends the catalog when `update` reports that it changed the metadata.
     pub(crate) async fn update_metadata(
         &self,
         update: impl FnOnce(&mut CatalogMetadata) -> bool,
@@ -534,9 +475,6 @@ impl ConnectedRelay {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl EventHandler for RelayEvents {
     async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        // Answered here instead of by `origin.handle`: a SUBSCRIBE is checked
-        // against the catalog and raises the subscribed signal, and an
-        // UNSUBSCRIBE finishes the track in the stream ledger.
         match event {
             SessionEvent::Subscribe(handler) => self
                 .serve_subscribe(handler)
@@ -563,12 +501,8 @@ impl EventHandler for RelayEvents {
 }
 
 impl RelayEvents {
-    /// Returns `handler` for another namespace, for a track the broadcast has
-    /// not published and for one that ends before `accept_subscribe` serves
-    /// it.
     async fn serve_subscribe(&self, handler: SubscribeHandler) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
-        // The broadcast names its tracks in UTF-8, so no other track is its.
         let Some(track_name) = handler.track_name.to_str().map(str::to_string) else {
             return Some(handler);
         };
@@ -643,8 +577,6 @@ fn catalog_track_names(
         .collect())
 }
 
-/// Fails with `PublishTrackError::OtherRetention` for a track a
-/// `client::Session` registered under the same name with another retention.
 async fn ensure_origin_track(
     origin: &OriginalPublisher,
     track_namespace: &TrackNamespace,
@@ -724,7 +656,6 @@ mod tests {
         broadcast
     }
 
-    /// The sleep gives the relay's answer to the PUBLISH time to arrive.
     async fn wait_until_moved(relay_b: &mut FakeRelay) {
         relay_b
             .wait_for_request(&format!("PUBLISH live/cam/{VIDEO_TRACK_NAME}"))
@@ -807,7 +738,7 @@ mod tests {
 
     #[tokio::test]
     async fn go_away_moves_the_broadcast_to_the_named_relay_and_closes_the_old_session() {
-        // Arrange: the broadcast announces and publishes its catalog on relay A
+        // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-a");
         let mut relay_b = FakeRelay::spawn("goaway-b");
         let broadcast = live_cam(&relay_a).await;
@@ -822,7 +753,7 @@ mod tests {
                 .contains(&"PUBLISH_NAMESPACE live/cam".to_string())
         );
 
-        // Act: relay A sends GOAWAY naming relay B
+        // Act
         session_a.go_away(relay_b.url.clone()).await.unwrap();
         let moved = tokio::time::timeout(TEST_TIMEOUT, async {
             let mut group_id = 1;
@@ -1022,7 +953,7 @@ mod tests {
         broadcast.announce().await.unwrap();
         let session_a = relay_a.session().await;
 
-        // Act: the named relay does not exist
+        // Act
         session_a
             .go_away("ftp://relay.invalid".to_string())
             .await
@@ -1126,8 +1057,6 @@ mod tests {
         );
     }
 
-    /// Takes every SUBSCRIBE that reaches it, after the broadcast's handler,
-    /// sends it to `passed_on` as `namespace/track` and rejects it.
     struct NextHandler {
         passed_on: mpsc::UnboundedSender<String>,
     }
@@ -1150,8 +1079,6 @@ mod tests {
         }
     }
 
-    /// A broadcast that lists its video, with a handler after its own on the
-    /// session: what the broadcast passes on reaches `passed_on`.
     async fn broadcast_with_next_handler(
         relay: &FakeRelay,
     ) -> (Broadcast, mpsc::UnboundedReceiver<String>) {
@@ -1545,7 +1472,7 @@ mod tests {
             .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
             .await;
 
-        // Assert: §11.4, the catalog after the media tracks and before the namespace
+        // Assert: the catalog after the media tracks and before the namespace
         let catalog_done = format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}");
         assert_eq!(
             requests.iter().rfind(|r| r.starts_with("PUBLISH_DONE")),

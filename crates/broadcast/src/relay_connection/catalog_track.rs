@@ -15,8 +15,6 @@ use crate::{
     stream_ledger::StreamLedger,
 };
 
-/// Writes a namespace's catalog as a new group, when the catalog changes and
-/// when `CatalogRefreshTask` resends it.
 pub(super) struct CatalogTrack {
     pub(super) client: Arc<client::Session>,
     origin: OriginalPublisher,
@@ -47,17 +45,6 @@ impl CatalogTrack {
         }
     }
 
-    /// Publishes the non-CMAF tracks and the catalog track, then writes the
-    /// catalog as a new group. The caller announces the namespace first, since
-    /// the relay routes a PUBLISH by its namespace. The non-CMAF tracks are
-    /// published before the catalog is sent, so a viewer subscribing to a
-    /// track it read there finds the relay already ingesting it; the relay
-    /// would otherwise forward the SUBSCRIBE here. CMAF tracks wait for that
-    /// SUBSCRIBE, so the uplink carries them only while someone watches them.
-    ///
-    /// Sends do not overlap, so a snapshot built earlier cannot be written
-    /// last. Sends nothing once `end` forgot the catalog, as for a refresh
-    /// that was due before the end.
     pub(super) async fn send(&self) -> Result<()> {
         let _sending = self.sending.lock().await;
         let track_namespace = &self.track_namespace;
@@ -105,9 +92,6 @@ impl CatalogTrack {
         Ok(())
     }
 
-    /// Forgets the catalog, so it is neither refreshed nor subscribable any
-    /// more, then ends the catalog track with PUBLISH_DONE. Updating the
-    /// catalog again publishes it again.
     pub(super) async fn end(&self) -> Result<()> {
         let _sending = self.sending.lock().await;
         let track_namespace = &self.track_namespace;
