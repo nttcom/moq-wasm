@@ -196,7 +196,7 @@ Client `GOAWAY` is logged only. Relay-peer `GOAWAY` re-runs `UpstreamPublisherRe
   - **Preemption**: an open that cannot complete at once resets, with `DELIVERY_TIMEOUT`, the lowest-priority open stream below it among the session's DELIVERY TIMEOUT subscriptions (listed in the session's `PreemptibleStreams`), as draft-14 §9.2.1.2 allows.
   - **`STREAM_CREDIT_TIMEOUT` (10 s)**: a group still unopened then drops; a subscription without DELIVERY TIMEOUT instead ends with `PUBLISH_DONE(TOO_FAR_BEHIND)` (draft-14 §9.2.1.2).
   - **Per-object `DELIVERY TIMEOUT`**: resets with `DELIVERY_TIMEOUT` before open, during write, or before FIN ACK.
-- **`FetchDeliveryTask`**: Streams `FetchCursor` objects immediately as groups become known; respects `FillBudget` (`FetchWait::{Never, Until, Unlimited}`), marking unknown gaps with draft-18 `End of Unknown Range` or resetting with `UNKNOWN_OBJECT_STATUS` / `INTERNAL_ERROR`.
+- **`FetchDeliveryTask`**: Streams `FetchCursor` objects immediately as groups become known; respects `FillBudget` (`FetchWait::{Never, Until, Unlimited}`), marking unknown gaps with draft-18 `End of Unknown Range` or resetting with `UNKNOWN_OBJECT_STATUS` / `INTERNAL_ERROR`. Eviction shrinking the decided range under an in-flight cursor resets (`INTERNAL_ERROR`) instead of finishing, because a FIN claims every gap holds objects that do not exist (draft-18 §10.12.3).
 
 ## Relaying across versions
 With `RELAY_MOQT_VERSIONS=draft-14,draft-18`, peers of both drafts share tracks transparently:
