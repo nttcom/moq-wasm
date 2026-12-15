@@ -8,7 +8,6 @@ use crate::REQUEST_TIMEOUT;
 #[derive(Clone)]
 pub struct KubernetesApi {
     url: String,
-    /// Holds the service account's `token`, `ca.crt` and `namespace`.
     service_account_dir: PathBuf,
 }
 
@@ -22,9 +21,6 @@ impl KubernetesApi {
         }
     }
 
-    /// Creates the Job `template` describes in the service account's
-    /// namespace. `env` goes into a Secret of the Job's name that its
-    /// first container reads as environment and that is deleted with the Job.
     pub(crate) async fn create_job(
         &self,
         template: &Value,
@@ -96,11 +92,6 @@ impl KubernetesApi {
     }
 }
 
-/// The Job to create from `template`: its name is `metadata.generateName`
-/// followed by `name`, and `args` are appended to its first container's
-/// arguments. When `secret` is true, that container also takes environment
-/// from the Secret of the Job's name. Fails when the manifest has no
-/// `metadata` object or no first container.
 pub(crate) fn job_manifest(
     template: &Value,
     name: &str,
@@ -164,7 +155,6 @@ mod tests {
 
     use super::*;
 
-    /// A certificate nothing is signed with; the tests reach the API over HTTP.
     const CA: &str = "-----BEGIN CERTIFICATE-----
 MIIBajCCARCgAwIBAgIURqe5eNjmG1JzzO1Gqvdy+xUUO4owCgYIKoZIzj0EAwIw
 GjEYMBYGA1UEAwwPdGVzdC1jbHVzdGVyLWNhMCAXDTI2MTEzMDA4MTA0NFoYDzIx
@@ -185,8 +175,6 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
         body: Value,
     }
 
-    /// Answers the Kubernetes API calls of `create_job`: `201` with a Job of
-    /// uid `job-uid`, except that creating a Secret answers `secrets_status`.
     struct FakeApi {
         api: KubernetesApi,
         calls: Arc<Mutex<Vec<Call>>>,
@@ -290,7 +278,7 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
             .await
             .unwrap();
 
-        // Assert: named after the launch, with its arguments after the template's
+        // Assert
         let calls = fake.calls();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0].method, Method::POST);
