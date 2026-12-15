@@ -155,7 +155,7 @@ mod tests {
 
     use super::*;
 
-    const UNUSED_CA: &str = "-----BEGIN CERTIFICATE-----
+    const TEST_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
 MIIBajCCARCgAwIBAgIURqe5eNjmG1JzzO1Gqvdy+xUUO4owCgYIKoZIzj0EAwIw
 GjEYMBYGA1UEAwwPdGVzdC1jbHVzdGVyLWNhMCAXDTI2MTEzMDA4MTA0NFoYDzIx
 MjYxMTA2MDgxMDQ0WjAaMRgwFgYDVQQDDA90ZXN0LWNsdXN0ZXItY2EwWTATBgcq
@@ -193,7 +193,7 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
             for (file, content) in [
                 ("namespace", "bots\n"),
                 ("token", "sa-token\n"),
-                ("ca.crt", UNUSED_CA),
+                ("ca.crt", TEST_CA_PEM),
             ] {
                 std::fs::write(service_account_dir.join(file), content).unwrap();
             }
