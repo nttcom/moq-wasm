@@ -27,7 +27,7 @@ Temporary apps have no registry entry and no accounts:
 | --- | --- | --- |
 | `POST /tokens` | Rate limited per IP | Mint a new temporary app token |
 | `POST /tokens/refresh` | Valid unexpired temp token without a `bots` claim | Extend a token by 1 hour, keeping its app and scope |
-| `POST`/`GET /bots/{type}`, `GET`/`DELETE /bots/{type}/{id}` | Valid temp token (`POST` limited to 10/IP/hour) | Proxy to `bot-dispatcher` as the app server |
+| `POST`/`GET /bots/{type}`, `GET`/`DELETE /bots/{type}/{id}` | Valid app-wide page token (`publish`/`subscribe` = `""`, no `bots` claim; `POST` limited to 10/IP/hour) | Proxy to `bot-dispatcher` as the app server |
 | `GET /healthz`, `OPTIONS` | None | Health check and CORS preflight |
 
 Env vars: `TEMPORARY_APPS_SECRET`, `TEMPORARY_APPS_TRUSTED_PROXY_HOPS`, `TEMPORARY_APPS_BOT_DISPATCHER_URL`, `TEMPORARY_APPS_BOT_TYPES`, `PORT`.
@@ -41,13 +41,14 @@ sequenceDiagram
     participant T as temporary-apps
     participant B as bot-dispatcher
     P->>T: POST /bots/recorder {namespace_prefix} + page token
-    T->>T: Verify page token + check launch rate limit
+    T->>T: Verify app-wide page token + check launch rate limit
     T->>B: POST /bots/recorder {namespace_prefix} + 1-min launch token
     B-->>T: 201 bot
     T-->>P: 201 bot
 ```
 
 - **App scoping**: `bot-dispatcher` rejects rooms outside the page token's `appId` because the launch token's `bots` claim covers only that app.
+- **Page token scope**: Only the app-wide page token from `POST /tokens` (`publish`/`subscribe` = `""`, no `bots` claim) is accepted; narrower tokens and launch tokens return `403 forbidden` without calling `bot-dispatcher`.
 - **`stay_when_empty` rejected**: `POST /bots/{type}` with `stay_when_empty: true` returns `403 forbidden` without calling `bot-dispatcher` (`false` is forwarded).
 - **Hidden routes**: Bot types outside `TEMPORARY_APPS_BOT_TYPES`, bot-internal routes (`/token`, `/heartbeat`), and all `/bots` routes when `TEMPORARY_APPS_BOT_DISPATCHER_URL` is unset return `404`.
 

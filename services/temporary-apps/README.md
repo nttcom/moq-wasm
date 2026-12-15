@@ -22,7 +22,7 @@ GET /healthz -> 200 { "status": "ok" }
 - Tokens last 1 hour with full publish/subscribe access under their `appId`.
 - Refreshing requires an unexpired token issued by this service without a `bots` claim (launch tokens are not refreshed), keeping an app alive while refreshed.
 - Rate limits per client IP: 30 `POST /tokens` per hour; 10 `POST /bots/{type}` per hour.
-- `/bots/{type}` proxies bot requests to `bot-dispatcher` for the caller's temporary app (`stay_when_empty: true` is rejected with `403 forbidden` and not forwarded; `false` is forwarded).
+- `/bots/{type}` proxies bot requests to `bot-dispatcher` for the caller's temporary app and accepts only the app-wide page token from `POST /tokens` (`publish`/`subscribe` = `""`, no `bots` claim); narrower tokens and launch tokens are rejected with `403 forbidden`. `stay_when_empty: true` is rejected with `403 forbidden` and not forwarded; `false` is forwarded.
 
 ## Configuration
 
