@@ -10,7 +10,6 @@ use crate::validation;
 /// draft-ietf-moq-msf-02 §5: the catalog track MUST have this name.
 pub const CATALOG_TRACK_NAME: &str = "catalog";
 
-/// The catalog `version` (draft-ietf-moq-msf-02 §5.1.1).
 const MSF_VERSION: &str = "draft-02";
 
 /// An independent catalog (draft-ietf-moq-msf-02 §5.1).
@@ -68,7 +67,6 @@ impl std::error::Error for CatalogParseError {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitData {
     pub id: String,
-    /// `inline`, the only type the draft defines, carries Base64 `data`.
     pub r#type: String,
     pub data: String,
 }
@@ -109,7 +107,6 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// The catalog as JSON, the pair of `parse`.
     pub fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("an MSF catalog holds string keys and JSON values only")
     }
@@ -120,7 +117,7 @@ impl Catalog {
             .filter(|track| track.packaging == Packaging::Known(KnownPackaging::Loc))
     }
 
-    /// The Base64 `data` of the `initDataList` entry `track`'s `initRef`
+    /// The `data` of the `initDataList` entry `track`'s `initRef`
     /// names (draft-ietf-moq-msf-02 §5.1.7, §5.2.14).
     pub fn init_data(&self, track: &Track) -> Option<&str> {
         let init_ref = track.init_ref.as_deref()?;
