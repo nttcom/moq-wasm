@@ -211,10 +211,38 @@ impl StreamRequest {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
+
     use auth_token::sign_token;
+    use rml_rtmp::{rml_amf0::Amf0Value, sessions::ServerSessionConfig};
 
     use super::*;
     use crate::{listen::rtmp::test_options, relay_target::RelayTarget};
+
+    #[derive(Clone)]
+    struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
 
     fn audio_tag() -> Tag {
         Tag {
@@ -222,6 +250,38 @@ mod tests {
             timestamp: Timestamp::from_millis(0),
             data: Bytes::from_static(&[0xaf, 0x01, 0x00]),
         }
+    }
+
+    #[tokio::test]
+    async fn an_unhandleable_amf0_command_does_not_log_the_stream_key() {
+        // Arrange
+        let logs = CapturedLogs(Arc::new(Mutex::new(Vec::new())));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(logs.clone())
+            .finish();
+        let _default = telemetry_otlp::testing::set_default(subscriber);
+        let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+        let mut queue = VecDeque::new();
+        let mut state = RtmpState::new(&test_options(None), "test".to_string());
+        let stream_key = "temp-a/live/secret-stream-key";
+        let event = ServerSessionEvent::UnhandleableAmf0Command {
+            command_name: "releaseStream".to_string(),
+            transaction_id: 0.0,
+            command_object: Amf0Value::Null,
+            additional_values: vec![Amf0Value::Utf8String(stream_key.to_string())],
+        };
+
+        // Act
+        handle_event(&mut session, &mut queue, event, "127.0.0.1:1234", &mut state)
+            .await
+            .unwrap();
+
+        // Assert
+        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("releaseStream"), "{output}");
+        assert!(!output.contains("secret-stream-key"), "{output}");
     }
 
     #[test]
