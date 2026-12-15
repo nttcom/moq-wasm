@@ -50,7 +50,7 @@ impl Mp4Index {
     /// Parses the `moov` atom of a file of `file_size` bytes. Fails when the
     /// sample table places a sample past the end of the file.
     pub fn parse(moov: &[u8], file_size: u64) -> Result<Self> {
-        let (size, kind) = peek(moov).context("moov atom header is truncated")?;
+        let (size, kind) = peek(moov)?.context("moov atom header is truncated")?;
         ensure!(kind == b"moov", "expected a moov atom");
         ensure!(size <= moov.len(), "moov atom is truncated");
         let payload = &moov[ATOM_HEADER_LENGTH..size];
@@ -427,7 +427,7 @@ mod tests {
 
     fn moov(file: &[u8]) -> &[u8] {
         let mut offset = 0;
-        while let Some((size, kind)) = peek(&file[offset..]) {
+        while let Ok(Some((size, kind))) = peek(&file[offset..]) {
             if kind == b"moov" {
                 return &file[offset..offset + size];
             }
@@ -610,6 +610,48 @@ mod tests {
         // Act / Assert
         let result = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_a_moov_header_with_an_invalid_size() {
+        for size in [0u32, 1, 7] {
+            // Arrange
+            let mut moov = moov(FIXTURE_PROGRESSIVE_MP4).to_vec();
+            moov[..4].copy_from_slice(&size.to_be_bytes());
+
+            // Act
+            let error = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64)
+                .err()
+                .expect("invalid moov size is rejected")
+                .to_string();
+
+            // Assert
+            assert!(error.contains("moov"), "size {size}: {error}");
+            assert!(error.contains(&size.to_string()), "size {size}: {error}");
+        }
+    }
+
+    #[test]
+    fn indexes_a_file_whose_mdat_has_a_64_bit_size_or_runs_to_the_end() {
+        // Arrange: the fixture puts moov before mdat
+        let original = FIXTURE_MP3_MP4;
+        let mdat = atom_offsets(original, b"mdat")[0];
+        let mdat_size = u32::from_be_bytes(original[mdat..mdat + 4].try_into().unwrap());
+        let mut running_to_the_end = original.to_vec();
+        running_to_the_end[mdat..mdat + 4].copy_from_slice(&0u32.to_be_bytes());
+        let mut large = original[..mdat].to_vec();
+        large.extend_from_slice(&1u32.to_be_bytes());
+        large.extend_from_slice(b"mdat");
+        large.extend_from_slice(&(u64::from(mdat_size) + 8).to_be_bytes());
+        large.extend_from_slice(&original[mdat + 8..]);
+
+        for file in [running_to_the_end, large] {
+            // Act
+            let index = parse_file(&file).unwrap();
+
+            // Assert
+            assert_eq!(of_kind(&index, SampleKind::Audio).len(), 28);
+        }
     }
 
     #[test]

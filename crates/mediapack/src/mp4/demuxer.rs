@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Error, Result, ensure};
 use bytes::{Bytes, BytesMut};
 
 use crate::{
@@ -32,6 +32,7 @@ pub struct Demuxer {
     buffer: BytesMut,
     tracks: BTreeMap<u32, Track>,
     pending_moof: Option<Bytes>,
+    deferred_error: Option<Error>,
 }
 
 /// trun states the offset of its samples from the start of the enclosing moof,
@@ -60,39 +61,65 @@ impl Demuxer {
         Self::default()
     }
 
+    /// Returns the events of the atoms completed by `data`. When an atom is
+    /// invalid after events were parsed in the same call, returns those events
+    /// and fails on the next `push` or `finish`; otherwise fails at once.
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<MediaEvent>> {
+        self.take_deferred_error()?;
         self.buffer.extend_from_slice(data);
         let mut events = Vec::new();
-        while let Some((size, kind)) = peek(&self.buffer).map(|(size, kind)| (size, kind.to_vec()))
-        {
-            if self.buffer.len() < size {
-                break;
-            }
-            let atom = self.buffer.split_to(size).freeze();
-            let payload = atom.slice(ATOM_HEADER_LENGTH..);
-            match kind.as_slice() {
-                b"moov" => events.extend(self.read_movie(&payload)?),
-                b"moof" => {
-                    ensure!(
-                        self.pending_moof.is_none(),
-                        "fragment has no mdat before next moof"
-                    );
-                    self.pending_moof = Some(atom);
+        loop {
+            match self.read_atom() {
+                Ok(Some(parsed)) => events.extend(parsed),
+                Ok(None) => break,
+                Err(error) if events.is_empty() => return Err(error),
+                Err(error) => {
+                    self.deferred_error = Some(error);
+                    break;
                 }
-                b"mdat" => events.extend(self.read_media_data(&payload)?),
-                _ => {}
             }
         }
         Ok(events)
     }
 
     pub fn finish(&mut self) -> Result<Vec<MediaEvent>> {
+        self.take_deferred_error()?;
         ensure!(self.buffer.is_empty(), "truncated MP4 atom at end of input");
         ensure!(
             self.pending_moof.is_none(),
             "fragment has no mdat at end of input"
         );
         Ok(Vec::new())
+    }
+
+    fn take_deferred_error(&mut self) -> Result<()> {
+        self.deferred_error.take().map_or(Ok(()), Err)
+    }
+
+    fn read_atom(&mut self) -> Result<Option<Vec<MediaEvent>>> {
+        let Some((size, kind)) = peek(&self.buffer)?.map(|(size, kind)| (size, kind.to_vec()))
+        else {
+            return Ok(None);
+        };
+        if self.buffer.len() < size {
+            return Ok(None);
+        }
+        let atom = self.buffer.split_to(size).freeze();
+        let payload = atom.slice(ATOM_HEADER_LENGTH..);
+        let events = match kind.as_slice() {
+            b"moov" => self.read_movie(&payload)?,
+            b"moof" => {
+                ensure!(
+                    self.pending_moof.is_none(),
+                    "fragment has no mdat before next moof"
+                );
+                self.pending_moof = Some(atom);
+                Vec::new()
+            }
+            b"mdat" => self.read_media_data(&payload)?,
+            _ => Vec::new(),
+        };
+        Ok(Some(events))
     }
 
     fn read_movie(&mut self, payload: &[u8]) -> Result<Vec<MediaEvent>> {
@@ -550,6 +577,45 @@ mod tests {
         assert!(demuxer.finish().is_err());
     }
 
+    #[test]
+    fn refuses_a_top_level_atom_with_a_size_below_its_header() {
+        for size in [0u32, 1, 7] {
+            // Arrange
+            let mut demuxer = Demuxer::new();
+
+            // Act
+            let result = demuxer.push(&[&size.to_be_bytes()[..], b"mdat"].concat());
+
+            // Assert
+            let error = result
+                .expect_err("invalid atom size is rejected on push")
+                .to_string();
+            assert!(error.contains("mdat"), "size {size}: {error}");
+            assert!(error.contains(&size.to_string()), "size {size}: {error}");
+        }
+    }
+
+    #[test]
+    fn returns_parsed_events_before_an_invalid_atom_and_fails_on_the_next_call() {
+        // Arrange
+        let mut data = FIXTURE_MP4.to_vec();
+        data.extend_from_slice(&[0; 8]);
+        let mut after_push = Demuxer::new();
+        let mut after_finish = Demuxer::new();
+
+        // Act
+        let events = after_push.push(&data).unwrap();
+        let push_error = after_push.push(&[]).unwrap_err().to_string();
+        let finish_events = after_finish.push(&data).unwrap();
+        let finish_error = after_finish.finish().unwrap_err().to_string();
+
+        // Assert
+        assert_eq!(video_samples(&events).len(), 9);
+        assert_eq!(finish_events, events);
+        assert_eq!(push_error, r"atom \x00\x00\x00\x00 has invalid size 0");
+        assert!(finish_error.contains("invalid size 0"), "{finish_error}");
+    }
+
     mod properties {
         use proptest::{collection::vec, prelude::*, sample::Index};
 
@@ -578,6 +644,38 @@ mod tests {
             events
         }
 
+        fn outcome(file: &[u8], cuts: &[Index]) -> (Vec<crate::MediaEvent>, Option<String>) {
+            let mut demuxer = Demuxer::new();
+            let mut events = Vec::new();
+            let error = push_in_chunks(file, cuts, |chunk| {
+                let mut parsed = demuxer.push(chunk)?;
+                events.append(&mut parsed);
+                Ok(parsed)
+            })
+            .and_then(|_| {
+                demuxer.finish().map(|mut finished| {
+                    events.append(&mut finished);
+                })
+            })
+            .err()
+            .map(|error| error.to_string());
+            (events, error)
+        }
+
+        fn atom_size() -> impl Strategy<Value = u32> {
+            prop_oneof![Just(0), Just(1), Just(7), Just(8), Just(9), boundary_u32(),]
+        }
+
+        /// The size word of each atom the demuxer parses.
+        fn atom_size_words() -> Vec<usize> {
+            [
+                b"ftyp", b"moov", b"moof", b"traf", b"mdat", b"tfhd", b"tfdt", b"trun",
+            ]
+            .into_iter()
+            .flat_map(|kind| atom_offsets(FIXTURE_MP4, kind))
+            .collect()
+        }
+
         proptest! {
             #[test]
             fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
@@ -586,6 +684,22 @@ mod tests {
 
                 // Act
                 let chunked = demux(&cuts);
+
+                // Assert
+                prop_assert_eq!(chunked, whole);
+            }
+
+            #[test]
+            fn the_outcome_does_not_depend_on_how_the_input_is_chunked(
+                writes in vec((any::<Index>(), atom_size()), 1..4),
+                cuts in cuts(),
+            ) {
+                // Arrange
+                let file = overwrite_words(FIXTURE_MP4, &atom_size_words(), &writes);
+
+                // Act
+                let whole = outcome(&file, &[]);
+                let chunked = outcome(&file, &cuts);
 
                 // Assert
                 prop_assert_eq!(chunked, whole);

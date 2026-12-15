@@ -11,7 +11,7 @@ pub(crate) struct Atom<'a> {
 
 pub(crate) fn atoms(mut data: &[u8]) -> impl Iterator<Item = Atom<'_>> {
     iter::from_fn(move || {
-        let (size, kind) = peek(data)?;
+        let (size, kind) = peek(data).ok().flatten()?;
         if size > data.len() {
             return None;
         }
@@ -24,15 +24,20 @@ pub(crate) fn atoms(mut data: &[u8]) -> impl Iterator<Item = Atom<'_>> {
     })
 }
 
-pub(crate) fn peek(data: &[u8]) -> Option<(usize, &[u8])> {
+/// Returns the size and kind of the atom starting at `data` once its header is
+/// complete. Fails when the size is below the header length.
+pub(crate) fn peek(data: &[u8]) -> Result<Option<(usize, &[u8])>> {
     if data.len() < HEADER_LENGTH {
-        return None;
+        return Ok(None);
     }
-    let size = u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
-    if size < HEADER_LENGTH {
-        return None;
-    }
-    Some((size, &data[4..HEADER_LENGTH]))
+    let size = u32::from_be_bytes(data[..4].try_into()?) as usize;
+    let kind = &data[4..HEADER_LENGTH];
+    ensure!(
+        size >= HEADER_LENGTH,
+        "atom {} has invalid size {size}",
+        kind.escape_ascii()
+    );
+    Ok(Some((size, kind)))
 }
 
 pub(crate) fn find<'a>(payload: &'a [u8], kind: &[u8]) -> Option<Atom<'a>> {
@@ -109,7 +114,35 @@ mod tests {
 
         // Act / Assert
         assert!(atoms(&data).next().is_none());
-        assert_eq!(peek(&data), Some((12, &b"moof"[..])));
+        assert!(matches!(peek(&data), Ok(Some((12, b"moof")))));
+    }
+
+    #[test]
+    fn tells_an_incomplete_header_from_an_invalid_size() {
+        // Arrange
+        let short = [0, 0, 0, 8, b'm', b'o', b'o'];
+
+        // Act / Assert
+        assert!(matches!(peek(&short), Ok(None)));
+        for size in [0u32, 1, 2, 6, 7] {
+            let data = [&size.to_be_bytes()[..], b"mdat"].concat();
+            let error = peek(&data).unwrap_err().to_string();
+            assert!(error.contains("mdat"), "size {size}: {error}");
+            assert!(error.contains(&size.to_string()), "size {size}: {error}");
+        }
+        let data = [&8u32.to_be_bytes()[..], b"mdat"].concat();
+        assert!(matches!(peek(&data), Ok(Some((8, b"mdat")))));
+    }
+
+    #[test]
+    fn stops_before_an_atom_with_an_invalid_size() {
+        // Arrange
+        let data = [
+            0, 0, 0, 7, b'm', b'd', b'a', b't', 0, 0, 0, 8, b'f', b't', b'y', b'p',
+        ];
+
+        // Act / Assert
+        assert!(atoms(&data).next().is_none());
     }
 
     #[test]
