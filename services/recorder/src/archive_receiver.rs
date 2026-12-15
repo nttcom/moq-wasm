@@ -189,8 +189,8 @@ impl Drop for ArchiveTrack {
     }
 }
 
-/// One `catalog` subscription shared by all archive recordings of a
-/// namespace, including later parts of one recording.
+/// One `catalog` subscription shared by every recording of a namespace,
+/// including a member's MP4 camera and screen share and later archive parts.
 pub(crate) struct CatalogFeed {
     readers: mpsc::UnboundedSender<mpsc::UnboundedSender<Result<Event, String>>>,
     _task: AbortOnDrop,

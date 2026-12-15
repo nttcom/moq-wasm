@@ -8,13 +8,15 @@ use anyhow::{Context, Result};
 use broadcast::{
     CatalogReader,
     selection::{
-        AudioChoice, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio, select_video,
+        AudioChoice, Selection, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio,
+        select_tracks, select_video,
     },
 };
 use mediapack::Timestamp;
 use moqt::{
     Session, TrackObject,
     fetch::{Fetch, FetchDataReceiver},
+    object::ObjectStatus,
 };
 use msf::Catalog;
 use object_store::path::Path;
@@ -25,6 +27,7 @@ use tokio::{
 
 use crate::{
     Args,
+    archive_receiver::{CatalogFeed, CatalogStream, Event},
     recording::{Layout, RecordedFile, Recording, Uploader},
     relay::{self, RelayConnection, ServiceToken, Track},
     token_renewal::{TokenRenewal, read_token_file},
@@ -118,12 +121,13 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
         .output
         .clone()
         .unwrap_or_else(|| default_output_path(&args.namespace, SystemTime::now()));
+    let catalog = CatalogFeed::subscribe(session, &args.namespace).await?;
     // One listener for the whole recording: tokio drops a SIGINT that arrives
     // while no listener is registered, such as between two `select!` polls.
     let mut interrupt = signal(SignalKind::interrupt())?;
     let (stop_sender, stop) = watch::channel(false);
     let result = {
-        let recording = record_broadcast(session, &args.namespace, path, &options, stop);
+        let recording = record_broadcast(session, &args.namespace, path, &options, &catalog, stop);
         tokio::pin!(recording);
         tokio::select! {
             result = &mut recording => result,
@@ -163,11 +167,12 @@ pub(crate) async fn record_broadcast(
     namespace: &str,
     path: PathBuf,
     options: &BroadcastOptions,
+    catalog: &CatalogFeed,
     mut stop: watch::Receiver<bool>,
 ) -> Result<Vec<RecordedFile>> {
-    let mut catalog = CatalogReader::open(session, namespace).await?;
+    let mut catalog = catalog.reader()?;
     let selection = tokio::select! {
-        selection = catalog.next_selection(choice(options)) => selection?,
+        selection = next_selection(&mut catalog, namespace, choice(options)) => selection?,
         _ = stop_requested(&mut stop) => return Ok(Vec::new()),
     };
     let Some(selection) = selection else {
@@ -310,9 +315,47 @@ async fn record_cached(
 }
 
 struct Subscriptions {
-    catalog: CatalogReader,
+    catalog: CatalogStream,
     video: Option<Track>,
     audio: Option<Track>,
+}
+
+/// The next catalog object a recording follows; status and empty objects are
+/// skipped, as are non-object events.
+async fn next_catalog(catalog: &mut CatalogStream) -> Result<Option<Catalog>> {
+    loop {
+        match catalog.next().await? {
+            Some(Event::Object(object))
+                if object.status == ObjectStatus::Normal && !object.payload.is_empty() =>
+            {
+                return Catalog::parse(&object.payload)
+                    .map(Some)
+                    .context("catalog is not MSF JSON");
+            }
+            Some(_) => {}
+            None => return Ok(None),
+        }
+    }
+}
+
+/// The tracks `choice` selects from the next catalog that lists any,
+/// skipping catalogs that list none; `Ok(None)` once the catalog track has
+/// ended.
+async fn next_selection(
+    catalog: &mut CatalogStream,
+    namespace: &str,
+    choice: TrackChoice<'_>,
+) -> Result<Option<Selection>> {
+    while let Some(catalog) = next_catalog(catalog).await? {
+        if let Some(selection) = select_tracks(&catalog, choice)? {
+            return Ok(Some(selection));
+        }
+        tracing::info!(
+            track_namespace = namespace,
+            "waiting for the catalog to list a selectable track"
+        );
+    }
+    Ok(None)
 }
 
 async fn record_live(
@@ -338,7 +381,7 @@ async fn record_live(
                 tracing::warn!(%close, "session closed");
                 return Ok(());
             }
-            catalog = tracks.catalog.next(), if catalog_open => match catalog {
+            catalog = next_catalog(&mut tracks.catalog), if catalog_open => match catalog {
                 Ok(Some(catalog)) => follow_catalog(session, namespace, &catalog, tracks, options, recording).await?,
                 Ok(None) => catalog_open = false,
                 Err(error) => tracing::warn!(%error, "catalog read error"),
