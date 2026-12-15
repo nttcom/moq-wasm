@@ -329,8 +329,6 @@ fn aac_codec(parameters: &[(String, String)]) -> Result<Codec> {
     })
 }
 
-/// Reads the digits as bytes, so non-ASCII text is an error instead of a
-/// slice inside a character.
 fn decode_hex(text: &str) -> Result<Vec<u8>> {
     let digit = |byte: u8| char::from(byte).to_digit(16);
     let byte = |pair: &[u8]| match pair {
@@ -671,8 +669,6 @@ mod tests {
 
         use super::{FFMPEG_SDP, SessionDescription};
 
-        /// Half the time `original`, so parsing reaches the parameters after a
-        /// replaced one; otherwise any text without `;` or a line end.
         fn value(original: &'static str) -> impl Strategy<Value = String> {
             prop_oneof![Just(original.to_string()), "[^;\r\n]{0,12}"]
         }
@@ -692,7 +688,7 @@ mod tests {
                 index_length in value("3"),
                 config in value("1188"),
             ) {
-                // Arrange: FFmpeg's description with its parameter values replaced
+                // Arrange
                 let text = FFMPEG_SDP
                     .replace("Z0LQC9oKN+TARAAAAwAEAAADAHg8SJqA,aM48gA==", &sprop)
                     .replace("42D00B", &level)

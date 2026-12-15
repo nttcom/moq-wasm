@@ -4,14 +4,9 @@ use bytes::Bytes;
 
 use crate::rtp::packet::{Header, extend_wrapping};
 
-/// Packets held back behind a gap are released as lost once the held
-/// timestamps span this much of the stream, or once this many are pending.
 const MAX_SPAN_MILLIS: u64 = 200;
 const MAX_PENDING: usize = 256;
 
-/// Puts the packets of one stream back into sequence order and reports the
-/// packets that never arrived. Sequence numbers are extended past the 16-bit
-/// wrap; a packet behind the position already released is dropped as late.
 pub(crate) struct ReorderBuffer {
     max_span_ticks: u64,
     next: Option<u64>,
@@ -21,7 +16,6 @@ pub(crate) struct ReorderBuffer {
 
 pub(crate) enum Ordered {
     Packet(Header, Bytes),
-    /// Packets before the next one were lost.
     Lost,
 }
 
@@ -213,14 +207,8 @@ mod tests {
         use super::{header, sequences};
         use crate::rtp::reorder::{Ordered, ReorderBuffer};
 
-        /// 150 ms at 90 kHz: every timestamp lies within it, so the held span
-        /// never reaches the 200 ms that makes a gap a loss.
         const SPREAD: u32 = 13_500;
 
-        /// Consecutive sequence numbers from any start, timestamps anywhere in
-        /// the spread as B-frames send them, each arriving up to 7 places after
-        /// its turn; the first arrives first because the buffer takes it as the
-        /// start of the stream.
         fn reordered() -> impl Strategy<Value = Vec<(u16, u32)>> {
             (
                 any::<u16>(),

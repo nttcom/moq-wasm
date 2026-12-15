@@ -235,9 +235,6 @@ mod tests {
             test_support::{delta_frame_annexb, h264_aac_configs, keyframe_annexb, video_samples},
         };
 
-        /// A time in microseconds: a whole millisecond half the time, else
-        /// anywhere within one, so the two times of a sample can round down
-        /// by different amounts.
         fn micros(millis: std::ops::Range<u64>) -> impl Strategy<Value = u64> {
             (millis, prop_oneof![Just(0u64), 0..1_000u64])
                 .prop_map(|(millis, micros)| millis * 1_000 + micros)

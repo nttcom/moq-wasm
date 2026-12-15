@@ -53,8 +53,6 @@ impl VideoCodec {
     }
 }
 
-/// A LOC track carries one codec, and its kind, codec and audio configuration
-/// come from the catalog, so the caller states them.
 pub struct Demuxer {
     track: Track,
     capture_origin: Option<Timestamp>,
@@ -62,7 +60,6 @@ pub struct Demuxer {
     announced: bool,
 }
 
-/// The VP8, VP9 and AV1 variants hold the configuration last reported.
 enum Track {
     H264(NalTrack<AvcDecoderConfigurationRecord>),
     H265(NalTrack<HevcDecoderConfigurationRecord>),
@@ -172,8 +169,6 @@ impl Demuxer {
     }
 }
 
-/// Keeps `parsed` as the track's configuration and reports it when it differs
-/// from the one reported before.
 fn config_change<T: Clone + PartialEq>(
     current: &mut Option<T>,
     parsed: Option<T>,
@@ -186,8 +181,6 @@ fn config_change<T: Clone + PartialEq>(
 
 struct NalTrack<C> {
     parameter_sets: ParameterSetTracker<C>,
-    /// The NAL length size of the last Video Config; `Some` once the track has
-    /// carried one.
     nal_length_size: Option<usize>,
 }
 
@@ -201,10 +194,6 @@ impl<C: NalDecoderConfig> Default for NalTrack<C> {
 }
 
 impl<C: NalDecoderConfig> NalTrack<C> {
-    /// The access unit in Annex-B form and whether it is a keyframe, after
-    /// pushing a `VideoConfig` event to `events` when its parameter sets
-    /// changed; `None` for an object without a slice, whose parameter sets
-    /// are kept for the next one.
     fn read(
         &mut self,
         object: &LocObject,
@@ -535,7 +524,7 @@ mod tests {
             (VideoCodec::Vp9, FIXTURE_VP9_IVF),
             (VideoCodec::Av1, FIXTURE_AV1_IVF),
         ] {
-            // Arrange: a keyframe, an inter frame, then the keyframe again
+            // Arrange
             let frames = ivf_frames(fixture);
             let payloads = [frames[0].clone(), frames[1].clone(), frames[0].clone()];
             let mut demuxer = Demuxer::video(codec);
@@ -626,7 +615,7 @@ mod tests {
 
     #[test]
     fn reads_an_h265_track_with_parameter_sets_in_the_video_config() {
-        // Arrange: 2-byte NAL lengths, as the Video Config says
+        // Arrange
         let mut record = hevc_fixture_record();
         record.nal_length_size = 2;
         let mut demuxer = Demuxer::video(VideoCodec::H265);

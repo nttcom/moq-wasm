@@ -391,7 +391,6 @@ fn read_sample_table(stbl: &[u8], file_size: u64) -> Result<SampleTable> {
     })
 }
 
-/// A counted table: an entry count followed by fixed-size entries.
 fn entries(body: &[u8], entry_size: usize) -> Result<impl Iterator<Item = &[u8]>> {
     let count = read_u32(body, 0)? as usize;
     let table = count
@@ -401,14 +400,12 @@ fn entries(body: &[u8], entry_size: usize) -> Result<impl Iterator<Item = &[u8]>
     Ok(table.chunks_exact(entry_size))
 }
 
-/// The `(sample count, value)` entries of `stts` or `ctts`.
 fn run_lengths(body: &[u8]) -> Result<Vec<(u32, u32)>> {
     entries(body, 8)?
         .map(|entry| Ok((read_u32(entry, 0)?, read_u32(entry, 4)?)))
         .collect()
 }
 
-/// One value per sample, for at most `sample_count` samples.
 fn expand_run_lengths(runs: &[(u32, u32)], sample_count: usize) -> Vec<u32> {
     let mut values = Vec::new();
     for &(count, value) in runs {
@@ -490,7 +487,7 @@ mod tests {
         let video = of_kind(&index, SampleKind::Video);
         let audio = of_kind(&index, SampleKind::Audio);
 
-        // Assert: the second frame in decode order is shown after the third
+        // Assert
         assert!(video[1].pts > video[2].pts);
         assert!(video.windows(2).all(|pair| pair[0].dts < pair[1].dts));
         // Assert: the edit lists line the tracks up, so the picture follows the
@@ -570,7 +567,7 @@ mod tests {
 
     #[test]
     fn run_lengths_listing_more_samples_than_the_track_stop_at_its_sample_count() {
-        // Arrange: a malformed ctts whose runs list 6 samples for a 4-sample track
+        // Arrange
         let runs = [(3, 10), (3, 20)];
 
         // Act
@@ -641,8 +638,6 @@ mod tests {
             FIXTURE_PROGRESSIVE_MP4, atom_offsets, atom_words, boundary_u32, overwrite_words,
         };
 
-        /// The size of every atom on the way to a sample table, and every
-        /// field of the atoms that time and place the samples.
         fn sample_table_words(moov: &[u8]) -> Vec<usize> {
             let sizes = [b"trak", b"mdia", b"minf", b"stbl", b"edts"]
                 .into_iter()
@@ -656,9 +651,6 @@ mod tests {
             sizes.chain(fields).collect()
         }
 
-        /// A track as its `stbl` and edit list describe it, with each sample's
-        /// `(duration, composition offset, size)` and the number of samples in
-        /// each chunk.
         #[derive(Debug)]
         struct Track {
             timescale: u32,
@@ -668,7 +660,6 @@ mod tests {
         }
 
         impl Track {
-            /// Consecutive chunks of the same length share one `stsc` run.
             fn table(&self) -> SampleTable {
                 let mut chunk_runs: Vec<ChunkRun> = Vec::new();
                 let mut chunk_offsets = Vec::new();
@@ -711,8 +702,6 @@ mod tests {
                 }
             }
 
-            /// Each sample's decode and presentation time in microseconds,
-            /// before rebasing, in sample order.
             fn times(&self) -> Vec<(i64, i64)> {
                 let mut decode_time = -self.edit_shift;
                 self.samples
@@ -729,8 +718,6 @@ mod tests {
             }
         }
 
-        /// Composition offsets of either sign: a version 1 `ctts` may put a
-        /// presentation time before its decode time.
         fn track() -> impl Strategy<Value = Track> {
             let sample = (0..3_000u32, -6_000..6_000i32, 1..2_000u32);
             (
@@ -760,8 +747,7 @@ mod tests {
                     .unwrap();
                 let (indexed, _) = rebase(raw);
 
-                // Assert: samples keep their order, place and the gaps between
-                // all their times; the earliest time of any sample is zero
+                // Assert
                 let times = track.times();
                 let base = times.iter().flat_map(|&(dts, pts)| [dts, pts]).min().unwrap();
                 prop_assert_eq!(indexed.len(), times.len());
@@ -783,7 +769,7 @@ mod tests {
                 let moov = moov(FIXTURE_PROGRESSIVE_MP4);
                 let moov = overwrite_words(moov, &sample_table_words(moov), &writes);
 
-                // Act / Assert: any result but a panic holds
+                // Act / Assert
                 let _ = Mp4Index::parse(&moov, file_size);
             }
 

@@ -120,7 +120,6 @@ impl Depacketizer {
                 self.config.index_delta_length
             };
             let header_bits = self.config.size_length as usize + index_bits as usize;
-            // A header of no bits would never use up the section.
             ensure!(header_bits > 0, "AU headers have no bits");
             ensure!(
                 bits_left >= header_bits,
@@ -155,7 +154,6 @@ impl Depacketizer {
                 fragment.size
             );
         }
-        // The AU-size comes from the packet, so it does not size an allocation.
         let fragment = self.fragment.get_or_insert_with(|| Fragment {
             data: BytesMut::new(),
             size: header.size,
@@ -183,7 +181,7 @@ impl Depacketizer {
 
 /// Splits one access unit into RTP payloads of at most `max_payload` bytes.
 /// Each payload carries the AU header with the full access unit size, as
-/// RFC 3640 §3.2.3.1 requires for fragments.
+/// RFC 3640 §3.2.1.1 requires for fragments.
 pub fn packetize(au: &[u8], config: AuHeaderConfig, max_payload: usize) -> Result<Vec<Bytes>> {
     ensure!(
         au.len() < 1 << config.size_length,
@@ -268,7 +266,7 @@ mod tests {
             .push(&hbr_packet(&[&FIRST, &SECOND]), true)
             .unwrap();
 
-        // Assert: consecutive units are one frame apart
+        // Assert
         assert_eq!(
             units,
             [
@@ -321,7 +319,7 @@ mod tests {
         let payloads = packetize(&au, AuHeaderConfig::AAC_HBR, 44).unwrap();
         let mut depacketizer = Depacketizer::new(AuHeaderConfig::AAC_HBR);
 
-        // Act: the middle fragment is lost
+        // Act
         depacketizer.push(&payloads[0], false).unwrap();
         depacketizer.reset();
         let short = depacketizer.push(&payloads[2], true);
@@ -334,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_fragment_announcing_more_bytes_than_memory_holds_is_buffered_as_it_arrives() {
-        // Arrange: one 64-bit AU-size of 2^64 - 1 bytes before a single byte
+        // Arrange
         let config = AuHeaderConfig {
             size_length: 64,
             index_length: 0,
@@ -365,7 +363,7 @@ mod tests {
 
     #[test]
     fn au_headers_of_no_bits_are_rejected() {
-        // Arrange: widths an SDP may declare as 0
+        // Arrange
         let config = AuHeaderConfig {
             size_length: 0,
             index_length: 0,
@@ -402,14 +400,10 @@ mod tests {
 
         use super::{AuHeaderConfig, Depacketizer};
 
-        /// Any width to 255, weighted toward 0 to 16 and toward 64, the most
-        /// bits one read takes.
         fn width() -> impl Strategy<Value = u8> {
             prop_oneof![0..=16u8, Just(64), any::<u8>()]
         }
 
-        /// A payload whose AU header section fits in it, so the headers are read;
-        /// its bytes are mostly 0x00 or 0xFF, the extremes of each field.
         fn payload() -> impl Strategy<Value = Vec<u8>> {
             let byte = prop_oneof![1 => Just(0u8), 3 => Just(0xFF), 1 => any::<u8>()];
             vec(byte, 0..64).prop_flat_map(|rest| {

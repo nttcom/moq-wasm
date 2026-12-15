@@ -115,7 +115,6 @@ struct StreamSender {
     latest_sample: Option<LatestSample>,
 }
 
-/// What a sender report extrapolates the stream's RTP time from.
 #[derive(Clone, Copy)]
 struct LatestSample {
     rtp_timestamp: u32,
@@ -499,7 +498,7 @@ mod tests {
         );
         let description = muxer.session_description(&DESTINATION).unwrap();
 
-        // Assert: both streams share one cname
+        // Assert
         assert_eq!((video[0].payload_type, video[0].ssrc), (102, 2_222));
         let [video_media, audio_media] = &description.media[..] else {
             panic!("expected a video and an audio section");
