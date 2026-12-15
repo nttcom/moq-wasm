@@ -51,13 +51,17 @@ The relay closes a session when its token expires, so a publisher that outlives 
 
 ## Quickstart: Read a broadcast
 
-`BroadcastReader::run` takes the underlying `&moqt::Session` (via `session.moqt_session()` on a `moqt::client::Session`):
+`BroadcastReader::run_with_subscriber` takes a `moqt::Subscriber`, from `session.subscriber()` on a `moqt::client::Session` (or `run` for a low-level `moqt::Session`):
 
 ```rust
 use broadcast::{BroadcastReader, selection::TrackChoice};
 
-let mut reader =
-    BroadcastReader::run(session.moqt_session(), "anon/live", TrackChoice::default()).await?;
+let mut reader = BroadcastReader::run_with_subscriber(
+    session.subscriber(),
+    "anon/live",
+    TrackChoice::default(),
+)
+.await?;
 while let Some(event) = reader.next_event().await {
     // Yields aligned MediaEvent::VideoConfig, AudioConfig, Video, and Audio
 }
