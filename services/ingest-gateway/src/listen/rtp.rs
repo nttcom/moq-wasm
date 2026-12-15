@@ -1,6 +1,7 @@
 mod receive_task;
 
 use std::{
+    collections::BTreeSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     time::Duration,
@@ -8,16 +9,21 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use mediapack::{
-    MediaEvent, Timestamp,
-    rtp::{self, Codec, SessionDescription},
+    AudioSample, MediaEvent, Timestamp, VideoSample,
+    rtp::{self, Codec, MediaDescription, SessionDescription},
 };
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::{net::UdpSocket, sync::mpsc, task::JoinSet, time::timeout};
+use tokio::{
+    net::UdpSocket,
+    sync::mpsc,
+    task::JoinSet,
+    time::{Instant, sleep_until},
+};
 
 use crate::listen::{
     ingest_publisher::IngestOptions,
     namespace::split_namespace,
-    rtp::receive_task::{Arrived, receive_datagrams},
+    rtp::receive_task::{Arrived, DatagramKind, SocketKind, receive_datagrams},
 };
 
 /// A keyframe arrives as a burst of several hundred kilobytes within a few
@@ -42,25 +48,20 @@ pub async fn run_rtp_listener(
     rtp::Demuxer::new(&description)?;
     let (packet_sender, mut packet_receiver) = mpsc::channel(CHANNEL_CAPACITY);
     let mut receive_tasks = JoinSet::new();
-    for media in &description.media {
-        if let Codec::Unsupported(encoding) = &media.codec {
-            tracing::warn!(%encoding, sdp_port = media.port, "RTP stream is not bridged");
-            continue;
-        }
-        let socket = bind(media.port, description.destination_of(media)).await?;
-        tracing::info!(listen_port = media.port, media_kind = ?media.kind, "RTP listener started");
-        receive_tasks.spawn(receive_datagrams(socket, packet_sender.clone()));
-    }
+    spawn_listeners(&description, &packet_sender, &mut receive_tasks).await?;
     drop(packet_sender);
     let label = namespace.join("/");
     let mut carried = None;
     loop {
         let (demuxer, first) = match carried.take() {
             Some(carried) => carried,
-            None => match packet_receiver.recv().await {
-                Some(first) => (rtp::Demuxer::new(&description)?, first),
-                None => break,
-            },
+            None => {
+                let mut demuxer = rtp::Demuxer::new(&description)?;
+                let Some(first) = next_rtp(&mut demuxer, &mut packet_receiver).await else {
+                    break;
+                };
+                (demuxer, first)
+            }
         };
         tracing::info!(track_namespace = %label, "RTP stream started");
         match publish(
@@ -85,6 +86,88 @@ pub fn parse_namespace(text: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
+fn rtcp_port(media: &MediaDescription) -> u16 {
+    if media.rtcp_mux {
+        media.port
+    } else {
+        media
+            .rtcp_port
+            .unwrap_or_else(|| media.port.wrapping_add(1))
+    }
+}
+
+async fn spawn_listeners(
+    description: &SessionDescription,
+    packet_sender: &mpsc::Sender<Arrived>,
+    receive_tasks: &mut JoinSet<()>,
+) -> Result<()> {
+    let mut used_ports: BTreeSet<u16> = description.media.iter().map(|media| media.port).collect();
+    for media in &description.media {
+        if let Codec::Unsupported(encoding) = &media.codec {
+            tracing::warn!(%encoding, sdp_port = media.port, "RTP stream is not bridged");
+            continue;
+        }
+        let socket = bind(media.port, description.destination_of(media)).await?;
+        tracing::info!(listen_port = media.port, media_kind = ?media.kind, "RTP listener started");
+        if media.rtcp_mux {
+            receive_tasks.spawn(receive_datagrams(
+                socket,
+                SocketKind::Muxed,
+                packet_sender.clone(),
+            ));
+            continue;
+        }
+        receive_tasks.spawn(receive_datagrams(
+            socket,
+            SocketKind::Rtp,
+            packet_sender.clone(),
+        ));
+        let port = rtcp_port(media);
+        if !used_ports.insert(port) {
+            tracing::warn!(
+                listen_port = port,
+                media_kind = ?media.kind,
+                "RTCP port is already in use; continuing without sender reports"
+            );
+            continue;
+        }
+        match bind(port, description.destination_of(media)).await {
+            Ok(socket) => {
+                tracing::info!(listen_port = port, media_kind = ?media.kind, "RTCP listener started");
+                receive_tasks.spawn(receive_datagrams(
+                    socket,
+                    SocketKind::Rtcp,
+                    packet_sender.clone(),
+                ));
+            }
+            Err(err) => tracing::warn!(
+                listen_port = port,
+                media_kind = ?media.kind,
+                error = ?err,
+                "RTCP listener failed to bind; continuing without sender reports"
+            ),
+        }
+    }
+    Ok(())
+}
+
+async fn next_rtp(
+    demuxer: &mut rtp::Demuxer,
+    packet_receiver: &mut mpsc::Receiver<Arrived>,
+) -> Option<Arrived> {
+    loop {
+        let arrived = packet_receiver.recv().await?;
+        match arrived.kind {
+            DatagramKind::Rtp => return Some(arrived),
+            DatagramKind::Rtcp => {
+                if let Err(err) = demuxer.push_rtcp(&arrived.datagram, arrived.at) {
+                    tracing::warn!(error = ?err, "ignoring malformed RTCP datagram");
+                }
+            }
+        }
+    }
+}
+
 async fn publish(
     demuxer: rtp::Demuxer,
     first: Arrived,
@@ -100,6 +183,7 @@ async fn publish(
         demuxer,
         first,
         packet_receiver,
+        IDLE_TIMEOUT,
         &label,
         |event, arrived_at| publisher.push_arrived(event, arrived_at),
     )
@@ -110,6 +194,7 @@ async fn pump(
     mut demuxer: rtp::Demuxer,
     first: Arrived,
     packet_receiver: &mut mpsc::Receiver<Arrived>,
+    idle_timeout: Duration,
     label: &str,
     mut push: impl FnMut(MediaEvent, Timestamp) -> Result<()>,
 ) -> Result<Option<(rtp::Demuxer, Arrived)>> {
@@ -118,16 +203,34 @@ async fn pump(
     let mut discontinuities = 0_u64;
     let mut restarted_sender = None;
     let mut next = Some(first);
-    while let Some(arrived) = next {
-        finished_at = arrived.at;
-        if demuxer.is_new_source(&arrived.datagram) {
-            tracing::warn!("RTP sender restarted with a new SSRC; starting a new broadcast");
-            restarted_sender = Some((demuxer.for_next_source(), arrived));
-            break;
-        }
-        packets += 1;
-        for event in demuxer.push(&arrived.datagram)? {
-            push(event, arrived.at)?;
+    let mut deadline = Instant::now() + idle_timeout;
+    while let Some(arrived) = next.take() {
+        match arrived.kind {
+            DatagramKind::Rtp => {
+                finished_at = arrived.at;
+                if demuxer.is_new_source(&arrived.datagram) {
+                    tracing::warn!(
+                        "RTP sender restarted with a new SSRC; starting a new broadcast"
+                    );
+                    restarted_sender = Some((demuxer.for_next_source(), arrived));
+                    break;
+                }
+                packets += 1;
+                for event in demuxer.push_arrived(&arrived.datagram, arrived.at)? {
+                    let at = arrival_of(&demuxer, &event, arrived.at);
+                    push(event, at)?;
+                }
+                deadline = Instant::now() + idle_timeout;
+            }
+            DatagramKind::Rtcp => match demuxer.push_rtcp(&arrived.datagram, arrived.at) {
+                Ok(events) => {
+                    for event in events {
+                        let at = arrival_of(&demuxer, &event, arrived.at);
+                        push(event, at)?;
+                    }
+                }
+                Err(err) => tracing::warn!(error = ?err, "ignoring malformed RTCP datagram"),
+            },
         }
         if demuxer.discontinuities() > discontinuities {
             discontinuities = demuxer.discontinuities();
@@ -136,13 +239,18 @@ async fn pump(
                 "RTP packets lost; frames are dropped until the next keyframe"
             );
         }
-        next = timeout(IDLE_TIMEOUT, packet_receiver.recv())
-            .await
-            .ok()
-            .flatten();
+        tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => break,
+            maybe = packet_receiver.recv() => match maybe {
+                Some(arrived) => next = Some(arrived),
+                None => break,
+            },
+        }
     }
     for event in demuxer.finish()? {
-        push(event, finished_at)?;
+        let at = arrival_of(&demuxer, &event, finished_at);
+        push(event, at)?;
     }
     tracing::info!(
         track_namespace = %label,
@@ -152,6 +260,17 @@ async fn pump(
         "RTP stream ended"
     );
     Ok(restarted_sender)
+}
+
+/// The writer anchors capture time to the first sample's arrival, so the time a
+/// sample was held for its sender report must not count.
+fn arrival_of(demuxer: &rtp::Demuxer, event: &MediaEvent, received_at: Timestamp) -> Timestamp {
+    match event {
+        MediaEvent::Video(VideoSample { pts, .. }) | MediaEvent::Audio(AudioSample { pts, .. }) => {
+            demuxer.arrival_of(*pts).unwrap_or(received_at)
+        }
+        _ => received_at,
+    }
 }
 
 async fn bind(port: u16, destination: Option<IpAddr>) -> Result<UdpSocket> {
@@ -182,6 +301,7 @@ async fn bind(port: u16, destination: Option<IpAddr>) -> Result<UdpSocket> {
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
+    use bytes::{BufMut, Bytes, BytesMut};
     use mediapack::{
         mpegts,
         rtp::{Destination, Muxer, MuxerOptions},
@@ -190,6 +310,7 @@ mod tests {
     use super::*;
 
     const FIXTURE_TS: &[u8] = include_bytes!("../../../../crates/mediapack/fixtures/testsrc.ts");
+    const BASE_TIME_US: u64 = 1_700_000_000_000_000;
 
     fn muxed_fixture() -> (Vec<rtp::StreamPacket>, SessionDescription) {
         let mut ts = mpegts::Demuxer::new();
@@ -210,34 +331,59 @@ mod tests {
         (packets, description)
     }
 
-    #[tokio::test]
-    async fn pump_publishes_the_first_keyframe_with_its_datagram_s_arrival_time() {
-        // Arrange
-        let (packets, description) = muxed_fixture();
-        let base = Timestamp::from_micros(1_700_000_000_000_000);
-        let mut arrived: Vec<Arrived> = packets
+    fn first_packet(packets: &[rtp::StreamPacket], kind: rtp::MediaKind) -> &rtp::StreamPacket {
+        packets
             .iter()
+            .find(|packet| packet.kind == kind)
+            .expect("fixture has the stream")
+    }
+
+    fn rtp_ssrc(data: &[u8]) -> u32 {
+        u32::from_be_bytes(data[8..12].try_into().unwrap())
+    }
+
+    fn rtp_timestamp(data: &[u8]) -> u32 {
+        u32::from_be_bytes(data[4..8].try_into().unwrap())
+    }
+
+    /// A reduced-size RTCP sender report (RFC 3550 §6.4.1).
+    fn sender_report(ssrc: u32, wallclock: Timestamp, rtp_timestamp: u32) -> Bytes {
+        const NTP_UNIX_OFFSET_SECONDS: u64 = 2_208_988_800;
+        let micros = wallclock.micros();
+        let seconds = micros / 1_000_000 + NTP_UNIX_OFFSET_SECONDS;
+        let fraction = ((micros % 1_000_000) << 32) / 1_000_000;
+        let mut packet = BytesMut::new();
+        packet.put_u8(0x80);
+        packet.put_u8(200);
+        packet.put_u16(6);
+        packet.put_u32(ssrc);
+        packet.put_u64((seconds << 32) | fraction);
+        packet.put_u32(rtp_timestamp);
+        packet.put_u32(0);
+        packet.put_u32(0);
+        packet.freeze()
+    }
+
+    fn at(base: Timestamp, offset_us: u64) -> Timestamp {
+        Timestamp::from_micros(base.micros() + offset_us)
+    }
+
+    #[tokio::test]
+    async fn the_hold_for_a_sender_report_does_not_delay_the_first_arrival_time() {
+        // Arrange: no report ever comes, and the second datagram ends the hold
+        let (packets, description) = muxed_fixture();
+        let base = Timestamp::from_micros(BASE_TIME_US);
+        let mut arrived = packets
+            .iter()
+            .filter(|packet| packet.kind == rtp::MediaKind::Video)
             .enumerate()
             .map(|(index, packet)| Arrived {
-                at: Timestamp::from_micros(base.micros() + index as u64 * 1_000),
+                at: at(base, index.min(1) as u64 * 1_500_000),
                 datagram: packet.data.clone(),
-            })
-            .collect();
-        let mut reference = rtp::Demuxer::new(&description).unwrap();
-        let mut expected = None;
-        for (index, packet) in packets.iter().enumerate() {
-            let events = reference.push(&packet.data).unwrap();
-            if events
-                .iter()
-                .any(|event| matches!(event, MediaEvent::Video(sample) if sample.is_keyframe))
-            {
-                expected = Some(arrived[index].at);
-                break;
-            }
-        }
-        let expected = expected.expect("the fixture has a keyframe");
-        let first = arrived.remove(0);
-        let (sender, mut packet_receiver) = mpsc::channel(arrived.len() + 1);
+                kind: DatagramKind::Rtp,
+            });
+        let first = arrived.next().unwrap();
+        let (sender, mut packet_receiver) = mpsc::channel(packets.len());
         for arrived in arrived {
             sender.send(arrived).await.unwrap();
         }
@@ -246,20 +392,281 @@ mod tests {
         let mut published = Vec::new();
 
         // Act
-        let result = pump(demuxer, first, &mut packet_receiver, "test", |event, at| {
-            published.push((event, at));
-            Ok(())
-        })
+        let result = pump(
+            demuxer,
+            first,
+            &mut packet_receiver,
+            IDLE_TIMEOUT,
+            "test",
+            |event, at| {
+                if let MediaEvent::Video(sample) = event {
+                    published.push((sample.pts, at));
+                }
+                Ok(())
+            },
+        )
         .await;
 
         // Assert
         assert!(result.unwrap().is_none());
-        let (first_video, stamp) = published
-            .iter()
-            .find(|(event, _)| matches!(event, MediaEvent::Video(_)))
-            .expect("the keyframe must be published");
-        assert!(matches!(first_video, MediaEvent::Video(sample) if sample.is_keyframe));
-        assert_eq!(*stamp, expected);
+        assert_eq!(published.first(), Some(&(Timestamp::ZERO, base)));
+    }
+
+    #[tokio::test]
+    async fn a_sender_report_moves_the_later_audio_by_its_capture_time() {
+        // Arrange: audio starts 2 s after video, and each is followed by its report
+        let (packets, description) = muxed_fixture();
+        let base = Timestamp::from_micros(BASE_TIME_US);
+        let mut arrived = Vec::new();
+        for (kind, offset_us) in [
+            (rtp::MediaKind::Video, 0),
+            (rtp::MediaKind::Audio, 2_000_000),
+        ] {
+            let at = at(base, offset_us);
+            let data = &first_packet(&packets, kind).data;
+            let report = sender_report(rtp_ssrc(data), at, rtp_timestamp(data));
+            arrived.extend(
+                packets
+                    .iter()
+                    .filter(|packet| packet.kind == kind)
+                    .map(|packet| Arrived {
+                        at,
+                        datagram: packet.data.clone(),
+                        kind: DatagramKind::Rtp,
+                    }),
+            );
+            arrived.push(Arrived {
+                at,
+                datagram: report,
+                kind: DatagramKind::Rtcp,
+            });
+        }
+        let first = arrived.remove(0);
+        let (sender, mut packet_receiver) = mpsc::channel(arrived.len());
+        for arrived in arrived {
+            sender.send(arrived).await.unwrap();
+        }
+        drop(sender);
+        let (mut video_pts, mut audio_pts) = (None, None);
+
+        // Act
+        let result = pump(
+            rtp::Demuxer::new(&description).unwrap(),
+            first,
+            &mut packet_receiver,
+            IDLE_TIMEOUT,
+            "test",
+            |event, _| {
+                match event {
+                    MediaEvent::Video(sample) => _ = video_pts.get_or_insert(sample.pts),
+                    MediaEvent::Audio(sample) => _ = audio_pts.get_or_insert(sample.pts),
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .await;
+
+        // Assert
+        assert!(result.unwrap().is_none());
+        assert_eq!(
+            audio_pts
+                .unwrap()
+                .micros()
+                .checked_sub(video_pts.unwrap().micros()),
+            Some(2_000_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn rtcp_alone_does_not_start_a_stream() {
+        // Arrange
+        let (_, description) = muxed_fixture();
+        let (sender, mut packet_receiver) = mpsc::channel(4);
+        let base = Timestamp::from_micros(BASE_TIME_US);
+        sender
+            .send(Arrived {
+                at: base,
+                datagram: sender_report(7, base, 0),
+                kind: DatagramKind::Rtcp,
+            })
+            .await
+            .unwrap();
+        drop(sender);
+        let mut demuxer = rtp::Demuxer::new(&description).unwrap();
+
+        // Act
+        let first = next_rtp(&mut demuxer, &mut packet_receiver).await;
+
+        // Assert
+        assert!(first.is_none());
+    }
+
+    #[tokio::test]
+    async fn rtcp_datagrams_do_not_keep_a_stream_alive() {
+        // Arrange
+        let (packets, description) = muxed_fixture();
+        let base = Timestamp::from_micros(BASE_TIME_US);
+        let video = first_packet(&packets, rtp::MediaKind::Video);
+        let first = Arrived {
+            at: base,
+            datagram: video.data.clone(),
+            kind: DatagramKind::Rtp,
+        };
+        let (sender, mut packet_receiver) = mpsc::channel(64);
+        let report = sender_report(7, base, 0);
+        let rtcp_sender = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if sender
+                    .send(Arrived {
+                        at: base,
+                        datagram: report.clone(),
+                        kind: DatagramKind::Rtcp,
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let demuxer = rtp::Demuxer::new(&description).unwrap();
+
+        // Act
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            pump(
+                demuxer,
+                first,
+                &mut packet_receiver,
+                Duration::from_millis(100),
+                "test",
+                |_, _| Ok(()),
+            ),
+        )
+        .await;
+
+        // Assert
+        rtcp_sender.abort();
+        assert!(
+            result
+                .expect("RTCP must not reset the idle timeout")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn rtcp_report_with_another_ssrc_does_not_restart_the_sender() {
+        // Arrange
+        let (packets, description) = muxed_fixture();
+        let base = Timestamp::from_micros(BASE_TIME_US);
+        let video = first_packet(&packets, rtp::MediaKind::Video);
+        let first = Arrived {
+            at: base,
+            datagram: video.data.clone(),
+            kind: DatagramKind::Rtp,
+        };
+        let (sender, mut packet_receiver) = mpsc::channel(4);
+        sender
+            .send(Arrived {
+                at: at(base, 1_000),
+                datagram: sender_report(0xDEAD_BEEF, at(base, 1_000), 0),
+                kind: DatagramKind::Rtcp,
+            })
+            .await
+            .unwrap();
+        drop(sender);
+        let demuxer = rtp::Demuxer::new(&description).unwrap();
+
+        // Act
+        let result = pump(
+            demuxer,
+            first,
+            &mut packet_receiver,
+            Duration::from_millis(100),
+            "test",
+            |_, _| Ok(()),
+        )
+        .await;
+
+        // Assert
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn chooses_the_rtcp_port_from_sdp() {
+        // Arrange
+        let text = "v=0\n\
+            m=video 5004 RTP/AVP 96\n\
+            a=rtpmap:96 H264/90000\n\
+            a=rtcp-mux\n\
+            m=audio 5006 RTP/AVP 97\n\
+            a=rtpmap:97 MPEG4-GENERIC/48000/1\n\
+            a=fmtp:97 mode=AAC-hbr;config=1188\n\
+            a=rtcp:6000 IN IP4 127.0.0.1\n\
+            m=audio 5008 RTP/AVP 9\n\
+            a=rtpmap:9 G722/8000\n\
+            m=audio 5010 RTP/AVP 9\n\
+            a=rtpmap:9 G722/8000\n\
+            a=rtcp-mux\n\
+            a=rtcp:7000\n";
+        let description = SessionDescription::parse(text).unwrap();
+
+        // Act
+        let ports: Vec<u16> = description.media.iter().map(rtcp_port).collect();
+
+        // Assert
+        assert_eq!(ports, [5004, 6000, 5009, 5010]);
+    }
+
+    #[tokio::test]
+    async fn continues_without_reports_when_the_rtcp_port_cannot_be_bound() {
+        // Arrange: an un-Reused socket occupies the RTCP port
+        let occupied = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let text = format!(
+            "v=0\nm=audio 0 RTP/AVP 97\n\
+             a=rtpmap:97 MPEG4-GENERIC/48000/1\n\
+             a=fmtp:97 mode=AAC-hbr;config=1188\n\
+             a=rtcp:{port}\n"
+        );
+        let description = SessionDescription::parse(&text).unwrap();
+        let (sender, _receiver) = mpsc::channel(4);
+        let mut tasks = JoinSet::new();
+
+        // Act
+        spawn_listeners(&description, &sender, &mut tasks)
+            .await
+            .unwrap();
+
+        // Assert: only the RTP listener is running
+        assert_eq!(tasks.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn continues_without_reports_when_the_rtcp_port_is_another_stream_s_rtp_port() {
+        // Arrange: both declared RTP ports are 0 and the RTCP port is also 0
+        let text = "v=0\n\
+            m=video 0 RTP/AVP 96\n\
+            a=rtpmap:96 H264/90000\n\
+            a=rtcp:0\n\
+            m=audio 0 RTP/AVP 97\n\
+            a=rtpmap:97 MPEG4-GENERIC/48000/1\n\
+            a=fmtp:97 mode=AAC-hbr;config=1188\n\
+            a=rtcp:0\n";
+        let description = SessionDescription::parse(text).unwrap();
+        let (sender, _receiver) = mpsc::channel(4);
+        let mut tasks = JoinSet::new();
+
+        // Act
+        spawn_listeners(&description, &sender, &mut tasks)
+            .await
+            .unwrap();
+
+        // Assert: both RTP listeners are running and no RTCP listener was added
+        assert_eq!(tasks.len(), 2);
     }
 
     #[test]

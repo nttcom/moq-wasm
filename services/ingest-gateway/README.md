@@ -56,10 +56,14 @@ All commands publish to `anon/live/test`:
 
 Big Buck Bunny (263 MiB) downloads to `assets/bbb/` on first use ((c) 2008 Blender Foundation | www.bigbuckbunny.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
+### RTP ports and sender reports
+
+Open each SDP `m=` section's RTP port and its RTCP port. The RTCP port is the RTP port with `a=rtcp-mux`, the port named by `a=rtcp:<port>` when present, and RTP port + 1 otherwise (for `make ffmpeg-rtp`: RTP 5004/5006 and RTCP 5005/5007). RTCP sender reports align audio and video of one sender; a sender that sends no reports starts each stream up to 1 s later and its streams are not aligned.
+
 ### Behaviour
 
 - On MPEG-TS or RTP packet loss, frames drop until the next keyframe (logged at `WARN`).
-- An RTP stream ends after 5 s without a datagram or on SSRC change.
+- An RTP stream ends after 5 s without an RTP datagram or on SSRC change; RTCP datagrams neither start nor keep a stream alive.
 - `RUST_LOG=info,broadcast::delivery=debug make ingest-gateway` logs one line per sample as it enters the publisher and as it is sent to the relay, which Live Viewer's delivery check compares.
 
 For all CLI flags, run `cargo run -p ingest-gateway -- listen --help`.
