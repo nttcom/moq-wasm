@@ -634,23 +634,12 @@ impl Subscribe {
         {
             return Acceptance::Refused;
         }
-        match ready_receiver.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::error!(
-                    ?error,
-                    request_id = handler.subscribe_id(),
-                    "failed to start egress runner"
-                );
-                return Acceptance::Answered;
-            }
-            Err(_) => {
-                tracing::debug!(
-                    request_id = handler.subscribe_id(),
-                    "downstream subscription removed before its egress runner became ready"
-                );
-                return Acceptance::UpstreamGone;
-            }
+        if ready_receiver.await.is_err() {
+            tracing::debug!(
+                request_id = handler.subscribe_id(),
+                "downstream subscription removed before its egress runner became ready"
+            );
+            return Acceptance::UpstreamGone;
         }
 
         if let Err(error) = handler

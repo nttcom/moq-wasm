@@ -339,7 +339,7 @@ pub(crate) struct EgressRequest {
     pub(crate) request_id: u64,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
-    pub(crate) ready_sender: oneshot::Sender<anyhow::Result<()>>,
+    pub(crate) ready_sender: oneshot::Sender<()>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
     pub(crate) largest_location: Option<moqt::object::Location>,
