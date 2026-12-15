@@ -1,5 +1,155 @@
 # Changelog
 
+## 0.2.0
+
+- Breaking: a draft-18 session holds one subscription per track (draft-18
+  §5.1; the relay enforces it). While one is open, a second `subscribe`,
+  `subscribe_current_group` or `subscribe_group_start` of the track waits up
+  to 1 s for it to end and then raises `RequestError` instead of being
+  accepted. Its `reason` is `"duplicate subscription"` and its `code`
+  `RequestErrorCode.INTERNAL_ERROR`. A second `RemoteBroadcast.catalogs()` of
+  a namespace raises the same. A second `follow()`, `subscriptions()`,
+  `event_timeline()` or `follow_pictures` of the track yields nothing and
+  retries each second until the first ends. draft-14 sessions still accept a
+  second subscription. To migrate, read each track once per session and
+  share its objects, close the first subscription before subscribing again,
+  or give the second reader a session of its own:
+
+  ```python
+  # before
+  first = await session.subscribe(namespace, "chat")
+  second = await session.subscribe(namespace, "chat")
+  # after
+  first = await session.subscribe(namespace, "chat")
+  other = await moq_wasm.connect(url)
+  second = await other.subscribe(namespace, "chat")
+  ```
+
+- Breaking: `PublishDone.code` is the PUBLISH_DONE code's name, a `str` such
+  as `"TRACK_ENDED"`, the same on every draft, instead of a draft-14 number.
+  On a draft-18 session the number swapped EXPIRED and TOO_FAR_BEHIND and
+  gave 0 for UPDATE_FAILED and EXCESSIVE_LOAD. Compare against the names:
+
+  ```python
+  # before
+  if done.code == 2: ...
+  # after
+  if done.code == "TRACK_ENDED": ...
+  ```
+
+- Breaking: draft-14 End of Group datagrams follow draft-14 §10.3.1: the
+  Object ID (or the Publisher Priority when it is omitted) follows the Group
+  ID directly, without the extra `0x01` byte. Where a draft-14 session
+  carries End of Group datagrams, upgrade the relay and the peers' SDKs
+  together with this one; draft-18 sessions are unaffected.
+
+- Breaking: logs, the `moq_fields` of a log record included, write track
+  namespaces and track names in the draft-18 §1.5 text form: fields joined by
+  `-`, bytes outside `[A-Za-z0-9_]` as `.xx` (`room/alice` is now
+  `room-alice`). Update code and saved log searches that read
+  `track_namespace` and `track_name`.
+
+- Breaking: an `atexit` hook registered before `moq_wasm` was imported can no
+  longer use the SDK's async calls: a new call raises `RuntimeError`, and one
+  in flight never finishes. Register the hook after importing `moq_wasm`.
+  This fixes Rust panics and segmentation faults in a process that exits
+  while SDK calls are in flight.
+
+- `Session.subscribe`, `subscribe_current_group` and `subscribe_group_start`
+  take `rendezvous_timeout` (seconds): on draft-18 the relay holds the
+  SUBSCRIBE until the track's publisher appears, for at most that long (the
+  relay caps it), and then rejects it with `RequestErrorCode.TIMEOUT`.
+  Without it, and on draft-14, a track without a publisher is rejected at
+  once with `TRACK_DOES_NOT_EXIST`.
+
+- `Subscription.with_end_of_group()` iterates the objects together with each
+  End of Group status object (`status` 3, empty payload), and
+  `RemoteBroadcast.follow()` and `subscriptions()` yield them with
+  `end_of_group=True`. `follow_pictures` gives the last pictures of a group
+  with B-frames at its End of Group instead of when a later group evicts its
+  decoder.
+
+- `OpusEncoder(noise_suppression=True)` removes steady background noise with
+  RNNoise before encoding and keeps voices. Its output runs 10 ms behind the
+  input: `finish()` pushes the last 10 ms out, and `held_micros` counts them
+  until then.
+
+- `LocalBroadcast.add_media_source(..., audio=None)` publishes a video-only
+  source: it claims no audio track, lists no `audio` placeholder in the
+  catalog, and its `configure_audio` raises `ValueError`; `MediaSource.audio`
+  is then `None`. A source whose audio track is not named `audio` no longer
+  claims or lists the `audio` placeholder either.
+
+- A namespace field that contains `/` stays one field: it used to reach the
+  relay as several, and one the relay sent was split the same way. A session
+  no longer closes when the relay sends a namespace field or track name that
+  is not UTF-8; `NamespaceWatch` skips such a namespace and logs it at DEBUG.
+
+- `watch_namespaces([])` watches every namespace on a draft-18 session
+  instead of failing; draft-14 sessions still reject it. A `NamespaceWatch`
+  read slower than the namespaces change yields one event per changed
+  namespace, with its latest state, instead of queueing every event without
+  limit.
+
+- A `Subscription` or `NamespaceWatch` collected without `close()` sends
+  UNSUBSCRIBE or UNSUBSCRIBE_NAMESPACE instead of staying active at the relay
+  until the session ends.
+
+- A session that follows a relay's GOAWAY keeps retrying the new relay, with
+  the reconnect backoff, for as long as the old connection lasts, and
+  reconnects instead of ending when the relay closes the old connection after
+  its GOAWAY, so it is connected again once a relay restarted in place is
+  back.
+
+- Leaving a `LocalBroadcast` with media sources sends the media they still
+  queue and ends its media tracks and catalog with PUBLISH_DONE before it
+  withdraws the namespace (draft-ietf-moq-msf-02 §11.4), instead of
+  withdrawing the namespace first.
+
+- A `RequestError` raised because the session closed names the relay's close
+  reason and code in its message, e.g. `the session closed before the
+  response arrived: authorization token expired (code 24)`.
+
+- When the relay's stream credit runs out, the groups waiting for a stream
+  go out in priority order (the subscription's `priority`, then the track's)
+  instead of in whichever order they were polled.
+
+- Fixed:
+  - a track the relay unsubscribed from not being published again after the
+    session reconnected or followed a GOAWAY, until the process restarted;
+  - the viewers of a `LocalBroadcast` receiving none of its `video`, `audio`
+    or media timeline once their relay had unsubscribed from the track, until
+    the publisher reconnected;
+  - a `LocalBroadcast` stopping its periodic catalog resend for the rest of
+    the session after the relay refused one resend;
+  - renditions and audio tracks stalling after a source timestamp went back;
+  - every object of a track going to the relay twice when the track's PUBLISH
+    crossed the relay's SUBSCRIBE of it;
+  - on draft-18, the session ending with `ConnectionLost` when a publish was
+    cancelled, a track removed or a broadcast closed before the relay
+    answered its PUBLISH;
+  - on draft-18, `watch_namespaces` of a prefix right after
+    `NamespaceWatch.close()` of the same prefix sometimes being refused;
+  - `MediaSource.push_video` returning normally for a non-keyframe after
+    publishing failed while the source waited for a keyframe, instead of
+    raising `RuntimeError`;
+  - `aclose()` of `decode_pictures()` or `follow_pictures()`, and so a
+    pipecat input's `cleanup()`, returning while a worker thread still
+    decoded, which left a decoded picture behind;
+  - a pipecat output that is not live showing its previous still again after
+    an assistant image or a synchronized picture replaced it.
+
+- GOAWAY migration, protocol details and limits: a session following a GOAWAY
+  no longer drops or cuts short a group delivered on the previous connection
+  after a quiet gap, nor mixes up subscriptions after its 256th connection or
+  with request IDs or track aliases at or above 2^56 (#2482, #2413); a
+  publisher no longer reports an existing group as missing (Prior Group ID
+  Gap) after a group's stream failed to open (#2252); `moqt://` connections
+  send the URI's authority and path in the draft-14 CLIENT_SETUP too (#2183);
+  a `wss://` session allows 1,000 concurrent bidirectional streams, as QUIC
+  and WebTransport sessions do (#2402); and a stream read error the transport
+  does not map ends the stream instead of panicking (#2428).
+
 ## 0.1.0
 
 - Breaking: the `codecs` extra (and so `pipecat`) requires `av>=15`, and the
