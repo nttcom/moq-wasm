@@ -132,9 +132,6 @@ impl Args {
     }
 }
 
-/// Drops empty elements the way `ingest-gateway` does, so `anon/live/test/`
-/// names the namespace it published rather than one with a trailing empty
-/// element.
 fn normalize_namespace(text: &str) -> Result<String> {
     let parts: Vec<&str> = text.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
