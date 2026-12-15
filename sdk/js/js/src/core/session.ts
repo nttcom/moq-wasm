@@ -230,8 +230,8 @@ export class MoqSession {
 
   /// Bytes sent and received since the session opened, over every connection
   /// a GOAWAY move or reconnect opened. `rttMs` is the current connection's
-  /// smoothed RTT over WebTransport when known; the first call may return no
-  /// RTT because it starts the measurement.
+  /// smoothed RTT, left out while unknown: the first call over WebTransport starts
+  /// the measurement, and browsers without `WebTransport.getStats()` have none.
   transportStats(): TransportStats {
     const stats = this.inner.transportStats()
     const copy: TransportStats =
