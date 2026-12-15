@@ -6,10 +6,7 @@ use crate::modules::{
     domain::{
         session_id::SessionId,
         session_peer::SessionPeer,
-        track_key::{
-            TrackNamespace, TrackNamespacePrefix, namespace_and_prefixes,
-            namespace_prefixes_overlap,
-        },
+        track_key::{TrackNamespace, TrackNamespacePrefix},
     },
     namespace_registry::{
         announcement::{Announcement, AnnouncementKind, Delivery, Skipped},
@@ -302,7 +299,8 @@ impl NamespaceState {
         &self,
         track_namespace: &TrackNamespace,
     ) -> BTreeSet<SessionId> {
-        namespace_and_prefixes(track_namespace)
+        track_namespace
+            .prefixes()
             .filter_map(|published| self.publications.get(&published))
             .flat_map(|publishers| {
                 publishers
@@ -439,7 +437,8 @@ impl NamespaceState {
         moving: Option<&TrackNamespace>,
     ) -> bool {
         self.subscriptions.iter().any(|(prefix, subscriptions)| {
-            namespace_prefixes_overlap(prefix, track_namespace_prefix)
+            (prefix.starts_with(track_namespace_prefix)
+                || track_namespace_prefix.starts_with(prefix))
                 && subscriptions.keys().any(|&(subscriber, held)| {
                     let is_moving = moving == Some(prefix) && held == interest;
                     subscriber == session_id && covers(held, interest) && !is_moving

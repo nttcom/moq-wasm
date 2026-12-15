@@ -8,11 +8,7 @@ use crate::modules::{
     },
     control_plane::sequences::connect_relay,
     directory::InMemoryLocalPubSubDirectory,
-    domain::{
-        session_id::SessionId,
-        session_peer::SessionPeer,
-        track_key::{TrackKey, namespace_and_prefixes},
-    },
+    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
     namespace_registry::NamespaceRegistry,
 };
 
@@ -95,7 +91,7 @@ impl UpstreamPublisherResolver {
                 }
             }
         };
-        for track_namespace in namespace_and_prefixes(&track_key.track_namespace) {
+        for track_namespace in track_key.track_namespace.prefixes() {
             match self
                 .route_registry
                 .find_active_namespace_publishers(&track_namespace)

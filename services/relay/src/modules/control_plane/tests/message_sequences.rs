@@ -33,10 +33,7 @@ use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     data_plane::PUBLISH_DONE_GRACE_PERIOD,
-    domain::{
-        session_id::SessionId,
-        track_key::{TrackKey, namespace_prefixes_overlap},
-    },
+    domain::{session_id::SessionId, track_key::TrackKey},
     test_support::{
         in_memory_route_registry::InMemoryRouteRegistry,
         running_session_workers::RunningSessionWorkers,
@@ -359,7 +356,8 @@ impl Slot {
             .iter()
             .any(|(held, held_interest)| {
                 let held_interest = INTERESTS[*held_interest];
-                namespace_prefixes_overlap(&ns(PREFIXES[*held]), &ns(PREFIXES[prefix]))
+                let (held, prefix) = (ns(PREFIXES[*held]), ns(PREFIXES[prefix]));
+                (held.starts_with(&prefix) || prefix.starts_with(&held))
                     && ((wanted.includes_namespaces() && held_interest.includes_namespaces())
                         || (wanted.includes_tracks() && held_interest.includes_tracks()))
             })
