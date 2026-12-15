@@ -18,7 +18,7 @@ use tokio::{
 use crate::{
     archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
-    archive_receiver::CatalogFeed,
+    archive_receiver::{CatalogFeed, CurrentGroup},
     composite::MemberFiles,
     manifest::{MANIFEST_NAME, manifest},
     recorder::{BroadcastOptions, Content, UploadTarget, default_output_path, record_broadcast},
@@ -473,23 +473,29 @@ fn record_member(
     };
     async move {
         let is_archive = archive_target.is_some();
+        // An MP4 recording outlives a failed FETCH; an archive must not have the gap.
+        let current_group = if is_archive {
+            CurrentGroup::Required
+        } else {
+            CurrentGroup::Optional
+        };
+        let catalog = match CatalogFeed::subscribe(&session, &namespace, current_group).await {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                let message = format!("{error:#}");
+                tracing::warn!(track_namespace = %namespace, error = %message, "participant recording failed");
+                let mut status = lock(&status);
+                let member = &mut status.members[index];
+                member.finished = true;
+                member.error = Some(message);
+                return MemberFiles {
+                    namespace,
+                    files: Vec::new(),
+                    screen_share: Vec::new(),
+                };
+            }
+        };
         let (camera, screen_share) = if let Some(target) = archive_target {
-            let catalog = match CatalogFeed::subscribe(&session, &namespace).await {
-                Ok(catalog) => catalog,
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    tracing::warn!(track_namespace = %namespace, error = %message, "participant recording failed");
-                    let mut status = lock(&status);
-                    let member = &mut status.members[index];
-                    member.finished = true;
-                    member.error = Some(message);
-                    return MemberFiles {
-                        namespace,
-                        files: Vec::new(),
-                        screen_share: Vec::new(),
-                    };
-                }
-            };
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
             prefix = prefix.join(format!(
@@ -534,8 +540,15 @@ fn record_member(
             (camera, screen_share)
         } else {
             tokio::join!(
-                record_broadcast(&session, &namespace, path, &options, stop.clone()),
-                record_broadcast(&session, &namespace, share_path, &share_options, stop),
+                record_broadcast(&session, &namespace, path, &options, &catalog, stop.clone()),
+                record_broadcast(
+                    &session,
+                    &namespace,
+                    share_path,
+                    &share_options,
+                    &catalog,
+                    stop
+                ),
             )
         };
         let mut status = lock(&status);
@@ -747,8 +760,7 @@ mod tests {
         tokio::spawn(async { panic!("participant task panicked") }).await
     }
 
-    #[tokio::test]
-    async fn a_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+    async fn assert_one_live_subscription_per_track(archive: bool) {
         use broadcast::parse_namespace_path;
         use bytes::Bytes;
         use moqt::{
@@ -797,11 +809,13 @@ mod tests {
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
-        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        let target = Arc::new(ArchiveTarget {
-            store,
-            prefix: Path::from("archive"),
-            clock: RecordingClock::started_at(0),
+        let target = archive.then(|| {
+            let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+            Arc::new(ArchiveTarget {
+                store,
+                prefix: Path::from("archive"),
+                clock: RecordingClock::started_at(0),
+            })
         });
         let options = BroadcastOptions {
             content: Content::Camera,
@@ -824,7 +838,7 @@ mod tests {
             namespace.to_string(),
             &dir,
             Arc::new(options),
-            Some(target),
+            target,
             stop,
             status,
         ));
@@ -851,6 +865,16 @@ mod tests {
             assert_eq!(count, 1, "live subscriptions to {name}");
         }
         tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+        assert_one_live_subscription_per_track(true).await;
+    }
+
+    #[tokio::test]
+    async fn an_mp4_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+        assert_one_live_subscription_per_track(false).await;
     }
 
     #[tokio::test]

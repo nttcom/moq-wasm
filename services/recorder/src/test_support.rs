@@ -13,7 +13,7 @@ use mediapack::{
     mp4, mpegts,
 };
 use moqt::{
-    Endpoint, NATIVE, SessionEvent, TrackName, TrackObject,
+    Endpoint, NATIVE, RequestErrorCode, SessionEvent, TrackName, TrackObject,
     publish::{OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
@@ -527,7 +527,8 @@ pub(crate) struct GatedFetchPublisher {
     pub(crate) origin: OriginalPublisher,
     /// Fires once the first FETCH arrived and is held.
     pub(crate) fetch_held: oneshot::Receiver<()>,
-    pub(crate) release_fetch: oneshot::Sender<()>,
+    /// `Some` refuses the FETCH with that code instead of serving it.
+    pub(crate) release_fetch: oneshot::Sender<Option<RequestErrorCode>>,
 }
 
 /// Serves `namespace`/`track` from an `OriginalPublisher` holding `first` as
@@ -558,10 +559,18 @@ pub(crate) async fn gated_fetch_publisher(
             match event {
                 SessionEvent::Fetch(handler) if held.is_some() => {
                     let _ = held.take().unwrap().send(());
-                    if let Some(release) = release.take() {
-                        let _ = release.await;
+                    let refusal = match release.take() {
+                        Some(release) => release.await.ok().flatten(),
+                        None => None,
+                    };
+                    if let Some(code) = refusal {
+                        handler
+                            .error(code, "refused by the test".into())
+                            .await
+                            .unwrap();
+                    } else {
+                        serving.handle(SessionEvent::Fetch(handler)).await;
                     }
-                    serving.handle(SessionEvent::Fetch(handler)).await;
                 }
                 event => {
                     serving.handle(event).await;
