@@ -483,6 +483,7 @@ mod memory_cap_property {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::track_cache::location,
         test_support::relay_harness::fixtures::cached_object::stream_object_with_payload,
