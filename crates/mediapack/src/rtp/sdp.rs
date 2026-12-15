@@ -1,8 +1,8 @@
 //! The subset of SDP (RFC 8866) that describes a plain RTP session: one
-//! `m=` section per stream with its `c=`, `a=rtpmap` and `a=fmtp` lines, plus
-//! the `a=ssrc` (RFC 5576) and `a=rtcp-mux` (RFC 5761) lines it writes but
-//! does not read. The codec parameters follow RFC 6184 §8.1 (H.264), RFC 3640
-//! §4.1 (AAC), RFC 3551 §6 (G.711 A-law) and RFC 7587 §7 (Opus).
+//! `m=` section per stream with its `c=`, `a=rtpmap`, `a=fmtp`, `a=rtcp-mux`
+//! (RFC 5761), `a=rtcp` (RFC 3605) and `a=ssrc` (RFC 5576) lines. The codec
+//! parameters follow RFC 6184 §8.1 (H.264), RFC 3640 §4.1 (AAC), RFC 3551 §6
+//! (G.711 A-law) and RFC 7587 §7 (Opus).
 
 use std::{fmt, net::IpAddr};
 
@@ -43,8 +43,10 @@ pub struct MediaDescription {
     pub clock_rate: u32,
     pub codec: Codec,
     pub ssrc: Option<SsrcAttribute>,
-    /// `a=rtcp-mux`: RTCP shares the RTP port. Parsing leaves it `false`.
+    /// `a=rtcp-mux`: RTCP shares the RTP port (RFC 5761).
     pub rtcp_mux: bool,
+    /// The port of an `a=rtcp:<port>` line (RFC 3605), when the section has one.
+    pub rtcp_port: Option<u16>,
 }
 
 /// `a=ssrc:<ssrc> cname:<cname>` (RFC 5576). Parsing leaves
@@ -132,6 +134,8 @@ struct Section {
     destination: Option<IpAddr>,
     rtpmap: Option<String>,
     fmtp: Option<String>,
+    rtcp_mux: bool,
+    rtcp_port: Option<u16>,
 }
 
 impl Section {
@@ -158,6 +162,8 @@ impl Section {
             destination: None,
             rtpmap: None,
             fmtp: None,
+            rtcp_mux: false,
+            rtcp_port: None,
         })
     }
 
@@ -165,6 +171,21 @@ impl Section {
         match kind {
             "c" => self.destination = Some(parse_connection(value)?),
             "a" => {
+                if value == "rtcp-mux" {
+                    self.rtcp_mux = true;
+                    return Ok(());
+                }
+                if let Some(rest) = value.strip_prefix("rtcp:") {
+                    let port = rest
+                        .split_whitespace()
+                        .next()
+                        .with_context(|| format!("a=rtcp without a port: {value:?}"))?;
+                    self.rtcp_port = Some(
+                        port.parse()
+                            .with_context(|| format!("invalid a=rtcp port {port:?}"))?,
+                    );
+                    return Ok(());
+                }
                 let Some((name, rest)) = value.split_once(':') else {
                     return Ok(());
                 };
@@ -236,7 +257,8 @@ impl Section {
             clock_rate,
             codec,
             ssrc: None,
-            rtcp_mux: false,
+            rtcp_mux: self.rtcp_mux,
+            rtcp_port: self.rtcp_port,
         }
     }
 }
@@ -452,6 +474,9 @@ impl fmt::Display for MediaDescription {
         if self.rtcp_mux {
             writeln!(f, "a=rtcp-mux")?;
         }
+        if let Some(port) = self.rtcp_port {
+            writeln!(f, "a=rtcp:{port}")?;
+        }
         if let Some(SsrcAttribute { ssrc, cname }) = &self.ssrc {
             writeln!(f, "a=ssrc:{ssrc} cname:{cname}")?;
         }
@@ -500,6 +525,7 @@ mod tests {
                     },
                     ssrc: None,
                     rtcp_mux: false,
+                    rtcp_port: None,
                 },
                 MediaDescription {
                     kind: MediaKind::Audio,
@@ -513,6 +539,7 @@ mod tests {
                     },
                     ssrc: None,
                     rtcp_mux: false,
+                    rtcp_port: None,
                 },
             ]
         );
@@ -608,6 +635,45 @@ mod tests {
     }
 
     #[test]
+    fn parses_rtcp_mux_and_the_rtcp_port() {
+        // Arrange: one section with rtcp-mux, one with RFC 3605 a=rtcp and its optional address, one with neither
+        let text = "v=0\n\
+            m=video 5004 RTP/AVP 96\n\
+            a=rtpmap:96 H264/90000\n\
+            a=rtcp-mux\n\
+            m=audio 5006 RTP/AVP 97\n\
+            a=rtpmap:97 MPEG4-GENERIC/48000/1\n\
+            a=fmtp:97 mode=AAC-hbr;config=1188\n\
+            a=rtcp:5008 IN IP4 127.0.0.1\n\
+            m=audio 5010 RTP/AVP 9\n\
+            a=rtpmap:9 G722/8000\n";
+
+        // Act
+        let description = SessionDescription::parse(text).unwrap();
+        let reparsed = SessionDescription::parse(&description.to_string()).unwrap();
+
+        // Assert
+        assert!(description.media[0].rtcp_mux);
+        assert_eq!(description.media[0].rtcp_port, None);
+        assert!(!description.media[1].rtcp_mux);
+        assert_eq!(description.media[1].rtcp_port, Some(5008));
+        assert!(!description.media[2].rtcp_mux);
+        assert_eq!(description.media[2].rtcp_port, None);
+        assert_eq!(reparsed, description);
+    }
+
+    #[test]
+    fn rejects_a_malformed_rtcp_port() {
+        // Arrange
+        let no_port = "m=audio 5006 RTP/AVP 9\na=rtcp:\n";
+        let bad_port = "m=audio 5006 RTP/AVP 9\na=rtcp:abc\n";
+
+        // Act / Assert
+        assert!(SessionDescription::parse(no_port).is_err());
+        assert!(SessionDescription::parse(bad_port).is_err());
+    }
+
+    #[test]
     fn writes_the_source_and_rtcp_attributes() {
         // Arrange
         let media = MediaDescription {
@@ -622,6 +688,7 @@ mod tests {
                 cname: "egress@example".to_owned(),
             }),
             rtcp_mux: true,
+            rtcp_port: None,
         };
 
         // Act
