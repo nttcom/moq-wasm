@@ -1587,6 +1587,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_close_awaits_the_first_and_sees_its_failure() {
+        // Arrange: the session has ended, so the close fails
+        let mut relay = FakeRelay::spawn("close-concurrent-failure");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        relay.session().await.close().await;
+        let disconnected = tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber())
+            .await
+            .expect("the broadcast sees the session end");
+        assert!(disconnected.is_err());
+
+        // Act: the second close waits for the first, which is polled after it
+        let first = broadcast.close();
+        tokio::pin!(first);
+        let second = broadcast.close();
+        tokio::pin!(second);
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(50), second.as_mut()).await {
+            panic!("the later close must wait for the first, returned {result:?}");
+        }
+        let first_error = first
+            .await
+            .expect_err("the close fails after the session ends");
+        let second_error = second
+            .await
+            .expect_err("the later close sees the first failure");
+
+        // Assert
+        let first_message = format!("{first_error:#}");
+        assert!(
+            first_message.contains("MoQ publisher disconnected"),
+            "{first_message}"
+        );
+        assert_eq!(format!("{second_error:#}"), first_message);
+    }
+
+    #[tokio::test]
     async fn close_leaves_a_namespace_the_session_withdrew_alone() {
         // Arrange
         let mut relay = FakeRelay::spawn("close-withdrawn");
