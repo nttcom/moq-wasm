@@ -35,7 +35,25 @@ pub(crate) struct Downstream {
 enum FirstEnd {
     Stopped(Option<PublishDoneReason>),
     StoppedBeforeStart(Option<PublishDoneReason>),
-    Delivered(Option<PublishDoneReason>),
+    Delivered(DeliveryEnd),
+}
+
+enum DeliveryEnd {
+    /// The relay ended the subscription itself, so the directory still
+    /// holds its `Consumer`.
+    SubscriptionEnded(PublishDoneReason),
+    /// `MalformedTrackCleanup` removes the track and its consumers.
+    TrackMalformed(PublishDoneReason),
+    Drained,
+}
+
+impl DeliveryEnd {
+    fn reason(self) -> Option<PublishDoneReason> {
+        match self {
+            Self::SubscriptionEnded(reason) | Self::TrackMalformed(reason) => Some(reason),
+            Self::Drained => None,
+        }
+    }
 }
 
 pub(crate) struct EgressRunner {
@@ -126,22 +144,13 @@ impl EgressRunner {
                     if delivered.is_err() {
                         tracing::debug!("cached objects not delivered within the grace period");
                     }
-                    (
-                        Some(delivered.ok().flatten().unwrap_or(end)),
-                        RunnerExit::Stopped,
-                    )
+                    let reason = delivered.ok().and_then(DeliveryEnd::reason);
+                    (Some(reason.unwrap_or(end)), RunnerExit::Stopped)
                 }
-                FirstEnd::Delivered(reason) => {
-                    let exit = match reason.as_ref().map(|reason| reason.status_code) {
-                        Some(PublishDoneCode::SubscriptionEnded) => {
-                            tracing::info!("downstream subscription reached its End Group");
-                            RunnerExit::SubscriptionEnded
-                        }
-                        Some(PublishDoneCode::InternalError) => RunnerExit::SubscriptionEnded,
-                        _ => RunnerExit::Stopped,
-                    };
-                    (reason, exit)
+                FirstEnd::Delivered(DeliveryEnd::SubscriptionEnded(reason)) => {
+                    (Some(reason), RunnerExit::SubscriptionEnded)
                 }
+                FirstEnd::Delivered(end) => (end.reason(), RunnerExit::Stopped),
             }
         };
         // PUBLISH_DONE must follow the SUBSCRIBE_OK the subscriber's session worker sends; a
@@ -197,7 +206,7 @@ impl EgressRunner {
 }
 
 impl Delivery {
-    async fn run(self, upstream_end_receiver: watch::Receiver<bool>) -> Option<PublishDoneReason> {
+    async fn run(self, upstream_end_receiver: watch::Receiver<bool>) -> DeliveryEnd {
         let Self {
             track_key,
             cache,
@@ -210,7 +219,7 @@ impl Delivery {
 
         if cache.is_malformed() {
             let _ = ready_sender.send(());
-            return Some(EgressRunner::malformed(&track_key));
+            return DeliveryEnd::TrackMalformed(EgressRunner::malformed(&track_key));
         }
 
         let (sender, receiver) = mpsc::channel(64);
@@ -235,17 +244,20 @@ impl Delivery {
         );
 
         tokio::select! {
-            Some(reason) = subscription_end_receiver.recv() => Some(reason),
+            Some(reason) = subscription_end_receiver.recv() => DeliveryEnd::SubscriptionEnded(reason),
             (exit, ()) = async { tokio::join!(scheduler.run(ready_sender), group_sender.run()) } => {
                 // The scheduler dropping its task sender lets the group sender
                 // finish only after every stream it opened has been closed or
                 // reset (draft-14 §9.12).
                 match exit {
-                    SchedulerExit::EndGroupReached => Some(PublishDoneReason::subscription_ended()),
-                    SchedulerExit::OpenEventsClosed | SchedulerExit::UpstreamEnded => None,
+                    SchedulerExit::EndGroupReached => {
+                        tracing::info!("downstream subscription reached its End Group");
+                        DeliveryEnd::SubscriptionEnded(PublishDoneReason::subscription_ended())
+                    }
+                    SchedulerExit::OpenEventsClosed | SchedulerExit::UpstreamEnded => DeliveryEnd::Drained,
                 }
             }
-            _ = cache.malformed_track_detected() => Some(EgressRunner::malformed(&track_key)),
+            _ = cache.malformed_track_detected() => DeliveryEnd::TrackMalformed(EgressRunner::malformed(&track_key)),
         }
     }
 }
