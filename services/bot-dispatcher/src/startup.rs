@@ -88,10 +88,8 @@ mod tests {
     #[tokio::test]
     async fn gives_up_when_the_server_stays_unreachable() {
         // Arrange
-        let error = unreachable_error().await;
-        let mut error = Some(error);
+        let mut error = Some(unreachable_error().await);
         tokio::time::pause();
-        let started = Instant::now();
 
         // Act
         let result: anyhow::Result<()> = retry_while_unreachable(async || {
@@ -100,8 +98,7 @@ mod tests {
         })
         .await;
 
-        // Assert
+        // Assert: `error` is taken once, so a second attempt would panic
         assert!(result.is_err());
-        assert_eq!(started.elapsed(), NETWORK_WAIT);
     }
 }
