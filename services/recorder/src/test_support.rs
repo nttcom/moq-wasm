@@ -1,16 +1,17 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use broadcast::parse_namespace_path;
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
     loc::{self, LocObject},
     mp4, mpegts,
 };
 use moqt::{
-    Endpoint, NATIVE, SessionEvent, TrackObject,
-    publish::OriginalPublisher,
+    Endpoint, NATIVE, SessionEvent, TrackName, TrackObject,
+    publish::{OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use object_store::{ObjectStoreExt, PutPayload};
 
@@ -474,6 +475,63 @@ impl FakePublisher {
             origin,
             served,
         }
+    }
+}
+
+/// A publisher of `namespace`/`track` with one object `first`, whose first
+/// FETCH the session's server task holds before `origin` answers it.
+pub(crate) struct GatedFetchPublisher {
+    pub(crate) url: String,
+    pub(crate) origin: OriginalPublisher,
+    /// Fires once the first FETCH arrived and is held.
+    pub(crate) fetch_held: oneshot::Receiver<()>,
+    pub(crate) release_fetch: oneshot::Sender<()>,
+}
+
+/// Serves `namespace`/`track` from an `OriginalPublisher` holding `first` as
+/// its first group, with its first FETCH held until `release_fetch` fires.
+pub(crate) async fn gated_fetch_publisher(
+    namespace: &str,
+    track_name: &str,
+    retention: Retention,
+    first: OutgoingObject,
+) -> GatedFetchPublisher {
+    let (endpoint, url) = test_server();
+    let origin = OriginalPublisher::default();
+    let namespace = parse_namespace_path(namespace);
+    let name = TrackName::from(track_name);
+    origin
+        .ensure_track(&namespace, &name, 0, retention)
+        .await
+        .unwrap();
+    origin.write(&namespace, &name, first).await.unwrap();
+    let serving = origin.clone();
+    let (held_sender, fetch_held) = oneshot::channel();
+    let (release_fetch, release_receiver) = oneshot::channel();
+    tokio::spawn(async move {
+        let session = accept_session(&endpoint).await;
+        let mut held = Some(held_sender);
+        let mut release = Some(release_receiver);
+        while let Ok(event) = session.receive_event().await {
+            match event {
+                SessionEvent::Fetch(handler) if held.is_some() => {
+                    let _ = held.take().unwrap().send(());
+                    if let Some(release) = release.take() {
+                        let _ = release.await;
+                    }
+                    serving.handle(SessionEvent::Fetch(handler)).await;
+                }
+                event => {
+                    serving.handle(event).await;
+                }
+            }
+        }
+    });
+    GatedFetchPublisher {
+        url,
+        origin,
+        fetch_held,
+        release_fetch,
     }
 }
 
