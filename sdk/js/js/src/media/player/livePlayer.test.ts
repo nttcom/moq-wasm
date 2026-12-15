@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test'
+import { RequestError, RequestErrorCode } from '../../core/requestError'
 import type { MoqSubscribeGroupStartOptions, MoqSubscription } from '../../core/session'
 import { settle } from '../../testing/settle'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { LivePlayer } from './livePlayer'
+import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
 import { FakeTextTrackSession } from './testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './testing/fakeWorker'
@@ -122,3 +124,72 @@ test('dispose while the video codec is checked sends no SUBSCRIBE for the catalo
   expect(session.sent).toEqual([CATALOG_TRACK_NAME])
   expect(disposed).toBe(true)
 })
+
+test('stop and start with new tracks while the first watch is following its tracks leaves no retry for the new watch', async () => {
+  // Arrange: the first watch's decoder support check is in flight
+  let failCheck = (_error: unknown) => {}
+  ;(globalThis as Record<string, unknown>).VideoDecoder = {
+    isConfigSupported: (config: VideoDecoderConfig) => {
+      if (config.codec === 'old-codec') {
+        return {
+          then: () =>
+            new Promise<VideoDecoderSupport>((_resolve, reject) => {
+              failCheck = reject
+            })
+        }
+      }
+      return Promise.resolve({ supported: true })
+    }
+  }
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const oldSession = new FakeTextTrackSession()
+    const newSession = new FakeTextTrackSession()
+    let stateChanges = 0
+    const player = new LivePlayer({
+      container: new FakePictureContainer() as unknown as HTMLElement,
+      callbacks: {
+        onStateChange: () => {
+          stateChanges += 1
+        }
+      }
+    })
+    const firstStart = player.start(oldSession.session, ['room', 'old'], {
+      video: [{ name: 'old-video', label: 'old', role: 'video', isLive: true, codec: 'old-codec' }]
+    })
+    await flushMicrotasks()
+
+    // Act: replace the watch; then the first watch's tracks turn out absent
+    const stopped = player.stop()
+    const newStart = player.start(newSession.session, ['room', 'new'], {
+      video: [{ name: 'new-video', label: 'new', role: 'video', isLive: true, codec: 'new-codec' }]
+    })
+    await flushMicrotasks()
+    failCheck(
+      new RequestError('SUBSCRIBE_ERROR', {
+        errorCode: RequestErrorCode.TrackDoesNotExist,
+        reasonPhrase: 'track does not exist'
+      })
+    )
+    await flushMicrotasks()
+    const changesBeforeRetry = stateChanges
+
+    // Act: the old watch's retry timer fires
+    environment.advanceTo(environment.nowMs + 2_000)
+    await flushMicrotasks()
+
+    // Assert: the old watch's retry does not run for the new watch's tracks
+    expect(stateChanges).toBe(changesBeforeRetry)
+    expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
+
+    await Promise.all([firstStart, stopped, newStart])
+  } finally {
+    environment.uninstall()
+  }
+})
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 100; index += 1) {
+    await Promise.resolve()
+  }
+}
