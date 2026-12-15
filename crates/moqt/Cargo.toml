@@ -54,6 +54,7 @@ features = [
     "WebTransportReceiveStream",
     "WebSocket",
     "WebTransportSendStream",
+    "WebTransportStats",
     "WritableStream",
     "WritableStreamDefaultWriter",
 ]
