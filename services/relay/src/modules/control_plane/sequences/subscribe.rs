@@ -281,8 +281,8 @@ fn look_up_track(
 }
 
 /// The track a SUBSCRIBE waited for, now that its creation ended without
-/// failing; `Err` with the reservation when its entry went away or has no
-/// producer meanwhile.
+/// failing; `Err` with the reservation when its entry went away or lost its
+/// producer before the worker resumed.
 fn created_track(
     ctx: &RelayContext,
     track: AwaitedTrack,
@@ -478,8 +478,8 @@ impl Subscribe {
         }
     }
 
-    /// Look up the track again if its entry went away or has no producer
-    /// during creation.
+    /// Look up the track again if its entry went away or lost its producer
+    /// before the worker resumed.
     async fn creation_ended(
         &self,
         ctx: &RelayContext,

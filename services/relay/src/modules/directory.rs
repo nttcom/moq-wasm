@@ -107,9 +107,10 @@ impl TrackReservation {
     }
 
     /// Releases the subscriber's reservation and the upstream subscriptions
-    /// the track no longer wants, like `end_downstream_subscription`; for a
-    /// registered consumer or an entry that is gone, it releases nothing.
-    /// The caller sends their UNSUBSCRIBEs. `None` when the entry is gone.
+    /// the track no longer wants, like `end_downstream_subscription`. While
+    /// a client subscriber remains, every producer is wanted; an entry that
+    /// is gone releases nothing. The caller sends the UNSUBSCRIBEs. `None`
+    /// when the entry is gone.
     pub(crate) fn release(mut self) -> Option<RemovedDownstreamSubscription> {
         self.released = true;
         let mut track = self.directory.occupied_track(&self.entry)?;

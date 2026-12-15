@@ -159,8 +159,8 @@ pub(crate) async fn remove_downstream_subscription(
     .await;
 }
 
-/// Lets go of a track a subscriber reserved and registered no consumer on,
-/// and releases the upstream subscriptions it leaves unneeded.
+/// Lets go of a subscriber's reservation, and releases the upstream
+/// subscriptions the track no longer wants.
 pub(crate) async fn release_reservation(ctx: &RelayContext, reservation: TrackReservation) {
     let Some(removed) = reservation.release() else {
         return;
