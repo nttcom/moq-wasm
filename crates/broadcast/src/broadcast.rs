@@ -78,6 +78,8 @@ pub struct Broadcast {
 struct Lifecycle {
     /// `true` from the `close` call on.
     closed: watch::Sender<bool>,
+    /// The first `close` call's result, once it finishes.
+    close_result: watch::Sender<Option<Result<(), String>>>,
     /// The live `MediaSource`s, which `close` ends first.
     sources: Mutex<Vec<Weak<SourceEnding>>>,
 }
@@ -95,6 +97,7 @@ impl Broadcast {
             relay: Arc::new(ConnectedRelay::new(session, namespace)),
             lifecycle: Arc::new(Lifecycle {
                 closed: watch::Sender::new(false),
+                close_result: watch::Sender::new(None),
                 sources: Mutex::default(),
             }),
         }
@@ -135,8 +138,8 @@ impl Broadcast {
     /// the offers and the sources' configurations and pushes fail, the last
     /// with `MediaSourceError::Stopped`; once the sources have ended, so does
     /// adding or sending anything else. A failed step, as once the session
-    /// ended, does not stop the others; the first failure is returned. Does
-    /// nothing the second time.
+    /// ended, does not stop the others; the first failure is returned. A
+    /// later call awaits the first close and returns its failure too.
     pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
         let closing = !self.lifecycle.closed.send_replace(true);
         let sources = if closing {
@@ -150,15 +153,29 @@ impl Broadcast {
             .map(|source| source.end(self))
             .collect();
         let relay = self.relay.clone();
+        let lifecycle = closing.then(|| self.lifecycle.clone());
+        let mut close_result = self.lifecycle.close_result.subscribe();
         async move {
-            if !closing {
-                return Ok(());
-            }
+            let Some(lifecycle) = lifecycle else {
+                let result = close_result
+                    .wait_for(Option::is_some)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("the broadcast closed without a result"))?
+                    .clone()
+                    .expect("the close result is set");
+                return result.map_err(anyhow::Error::msg);
+            };
             let mut result = Ok(());
             for ended in ends {
                 result = result.and(ended.await);
             }
-            result.and(relay.close().await)
+            let result = result.and(relay.close().await);
+            let shared = match &result {
+                Ok(()) => Ok(()),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            lifecycle.close_result.send_replace(Some(shared));
+            result
         }
     }
 
