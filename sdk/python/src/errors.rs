@@ -10,6 +10,8 @@ use pyo3::{
     prelude::*,
 };
 
+use crate::runtime::while_attachable;
+
 create_exception!(
     moq_wasm,
     RequestError,
@@ -47,14 +49,16 @@ fn failed_request(kind: RequestKind, failure: &RequestFailure) -> PyErr {
     let code = request_error_code_to_wire(failure.code(), kind);
     let message_type = message_type(kind);
     let exception = RequestError::new_err(failure.to_string());
-    Python::attach(|py| {
-        let value = exception.value(py);
-        value.setattr("message_type", message_type)?;
-        value.setattr("code", code)?;
-        value.setattr("reason", failure.reason())?;
-        PyResult::Ok(())
+    while_attachable(|| {
+        Python::attach(|py| {
+            let value = exception.value(py);
+            value.setattr("message_type", message_type)?;
+            value.setattr("code", code)?;
+            value.setattr("reason", failure.reason())?;
+            PyResult::Ok(())
+        })
     })
-    .err()
+    .and_then(Result::err)
     .unwrap_or(exception)
 }
 

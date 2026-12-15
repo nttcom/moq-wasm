@@ -2,8 +2,11 @@ import asyncio
 import base64
 import gc
 import hashlib
+import os
 import signal
+import socket
 import ssl
+import subprocess
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -82,6 +85,112 @@ async def test_a_namespace_watch_collected_without_close_unsubscribes(relay_url)
     again = await within(watcher.watch_namespaces(prefix))
     await within(again.close())
     await watcher.close()
+
+
+def test_a_call_that_ends_after_the_interpreter_finalized_leaves_the_exit_clean():
+    # Arrange: C exit handlers run after the interpreter finalized, the last registered first: closing
+    # stdout signals the finalization, and the sleep keeps the process alive until the call ends
+    script = """
+import asyncio, ctypes, sys
+from moq_wasm import _native
+
+libc = ctypes.CDLL(None)
+for function, argument in ((libc.sleep, 3), (libc.close, 1)):
+    assert libc.__cxa_atexit(ctypes.cast(function, ctypes.c_void_p), ctypes.c_void_p(argument), None) == 0
+
+async def start_connecting():
+    _native.connect(sys.argv[1], verify_certificate=False)
+    await asyncio.to_thread(sys.stdin.readline)
+
+loop = asyncio.new_event_loop()
+loop.run_until_complete(start_connecting())
+loop.close()
+"""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(60)
+        with subprocess.Popen(
+            [sys.executable, "-c", script, f"wss://127.0.0.1:{server.getsockname()[1]}/"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            assert process.stdin and process.stdout and process.stderr
+            connection, _ = server.accept()
+            process.stdin.write("\n")
+            process.stdin.flush()
+            process.stdout.read()
+
+            # Act: fail the call in flight
+            connection.close()
+            stderr = process.stderr.read()
+
+    # Assert
+    assert (process.returncode, stderr) == (0, "")
+
+
+def test_a_forked_child_exits_while_a_call_of_its_parent_was_being_reported():
+    # Arrange: the main thread keeps the GIL, so the thread that reports the failed call waits for it
+    # across the fork
+    script = """
+import asyncio, os, sys, time
+from moq_wasm import _native
+
+async def start_connecting():
+    _native.connect("not a url", verify_certificate=False)
+
+sys.setswitchinterval(1000)
+loop = asyncio.new_event_loop()
+loop.run_until_complete(start_connecting())
+deadline = time.monotonic() + 2
+while time.monotonic() < deadline:
+    pass
+
+# Act
+child = os.fork()
+if child:
+    _, status = os.waitpid(child, 0)
+    print(os.waitstatus_to_exitcode(status))
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-W", "ignore", "-c", script],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, _ = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        raise
+
+    # Assert
+    assert (process.returncode, stdout) == (0, "0\n")
+
+
+def test_a_call_made_after_the_exit_hook_raises_instead_of_waiting_forever():
+    # Arrange: atexit runs the last registered first, so this hook runs after the native module's
+    script = """
+import asyncio, atexit
+
+async def connect():
+    await _native.connect("https://127.0.0.1:9/", verify_certificate=False)
+
+def late():
+    try:
+        asyncio.run(connect())
+    except RuntimeError as error:
+        print(error)
+
+atexit.register(late)
+from moq_wasm import _native
+"""
+
+    # Act
+    finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+
+    # Assert
+    assert (finished.returncode, finished.stdout) == (0, "the Python interpreter is exiting\n"), finished.stderr
 
 
 async def test_an_announce_cancelled_as_the_relay_accepted_it_withdraws_the_namespace(relay_url):
