@@ -128,6 +128,7 @@ Use only field names from this table; add new names here before using them:
 | `supported_versions` / `selected_version` | Versions offered by `CLIENT_SETUP` and picked by `SERVER_SETUP` |
 | `error` | Failure, formatted as `%error` or `?error` |
 | `dropped_records` | Telemetry records evicted before they were reported |
+| `memory_cache_bytes` | Summed in-memory payload bytes across cached tracks after an eviction pass |
 | `is_relay` | Whether the token's app is a relay |
 | `outcome` | Request result (`ok`, `rejected`, `timeout`, `failed`) or service call result (`relay.vts.verify`: `verified`/`unauthorized`/`unavailable`; `vts.request`: `verified`/`malformed_token`/`unknown_app`/`invalid_signature`) |
 | `relay_hostname` | Relay host on every root span (carried on each stdout line) |

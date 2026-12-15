@@ -148,6 +148,7 @@ impl RelayServer {
         let disk_cache = data_plane.disk_cache.map(DiskCacheTask::run);
         let cache_store = Arc::new(TrackCacheStore::with_disk(
             disk_cache.as_ref().map(DiskCacheTask::handle),
+            data_plane.cache.memory_cache_bytes,
         ));
         let inter_relay_connection_manager = Arc::new(InterRelayConnectionManager::new(
             repo.clone(),

@@ -37,9 +37,23 @@ struct DiskBackedTrack {
 }
 
 fn disk_backed_track(name: &str, max_bytes: u64, stamp: CacheStamp) -> DiskBackedTrack {
+    disk_backed_track_with_memory_cap(
+        name,
+        max_bytes,
+        stamp,
+        crate::config::CacheConfig::default().memory_cache_bytes,
+    )
+}
+
+fn disk_backed_track_with_memory_cap(
+    name: &str,
+    max_bytes: u64,
+    stamp: CacheStamp,
+    memory_cache_bytes: u64,
+) -> DiskBackedTrack {
     let dir = TempDir::new(name);
     let disk = DiskCacheTask::run(dir.config(max_bytes));
-    let store = TrackCacheStore::with_disk(Some(disk.handle()));
+    let store = TrackCacheStore::with_disk(Some(disk.handle()), memory_cache_bytes);
     let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
     DiskBackedTrack {
         harness: RelayHarness::with_cache(cache, stamp),
@@ -529,6 +543,28 @@ async fn a_duplicate_of_a_stored_payload_still_in_memory_is_compared_byte_for_by
     // Assert
     assert!(inserted.is_err());
     assert!(track.harness.cache().is_malformed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn memory_cap_evicts_only_the_memory_payload_of_disk_backed_objects() {
+    // Arrange: two 6-byte payloads are backed by disk, with room in memory for one
+    let track = disk_backed_track_with_memory_cap("memory-cap-disk", u64::MAX, PERSIST, 6);
+    ingest_group(&track.harness, 0, b"first!").await;
+    wait_until_stored(track.harness.cache(), location(0, 0)).await;
+    ingest_group(&track.harness, 1, b"second").await;
+    wait_until_stored(track.harness.cache(), location(1, 0)).await;
+
+    // Act
+    track.store.evict(Duration::from_secs(60));
+
+    // Assert: the oldest object lost only its memory payload and still serves from disk
+    assert_eq!(track.store.occupancy().payload_bytes, 6);
+    assert_eq!(track.store.occupancy().objects, 2);
+    assert!(track.harness.cache().has_stored_payload(location(0, 0)));
+    let mut fetch = track.harness.start_fetch(location(0, 0), location(0, 1));
+    let object = fetch.expect_object().await;
+    assert_eq!(object.payload, Bytes::from_static(b"first!"));
+    assert!(matches!(fetch.expect_end().await, FetchSent::Closed));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

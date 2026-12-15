@@ -50,6 +50,7 @@ mod tests {
         let config = CacheConfig {
             ttl: Duration::from_secs(1),
             evict_interval: Duration::from_secs(1),
+            ..CacheConfig::default()
         };
         let job = EvictionJob::run(store.clone(), config);
         let live_key = TrackKey::new(ns("ns"), "live");
