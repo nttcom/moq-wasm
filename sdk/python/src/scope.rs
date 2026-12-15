@@ -1,10 +1,51 @@
 use std::{
     future::Future,
+    ops::Deref,
     sync::{Arc, Mutex},
 };
 
 use pyo3::{conversion::IntoPyObject, prelude::*};
 use telemetry_report::{in_scope, new_token_scope, scoped};
+
+/// A client handle dropped with the tokio runtime entered. `client::Subscription`
+/// and `client::NamespaceWatch` spawn their unsubscribe from `Drop`, which
+/// `try_spawn` skips when the last handle drops on a Python thread. The Option
+/// is None only while dropping.
+pub(crate) struct RuntimeHandle<T: Send + Sync + 'static>(Option<Arc<T>>);
+
+impl<T: Send + Sync + 'static> RuntimeHandle<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(Some(Arc::new(value)))
+    }
+
+    /// The inner handle for a future running on the tokio runtime.
+    pub(crate) fn arc(&self) -> Arc<T> {
+        self.0.as_ref().expect("handle is present").clone()
+    }
+}
+
+impl<T: Send + Sync + 'static> Clone for RuntimeHandle<T> {
+    fn clone(&self) -> Self {
+        Self(Some(self.arc()))
+    }
+}
+
+impl<T: Send + Sync + 'static> Deref for RuntimeHandle<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("handle is present")
+    }
+}
+
+impl<T: Send + Sync + 'static> Drop for RuntimeHandle<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
+            drop(handle);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct SessionScope(u64);

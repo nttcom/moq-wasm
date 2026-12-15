@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import gc
 import hashlib
 import signal
 import ssl
@@ -58,6 +59,22 @@ async def test_a_closed_watch_lets_the_session_watch_its_prefix_again(relay_url)
     assert [event async for event in first] == []
     assert (await within(anext(second))).namespace == [*prefix, "alice"]
     await publisher.close()
+    await watcher.close()
+
+
+async def test_a_namespace_watch_collected_without_close_unsubscribes(relay_url):
+    # Arrange: the native watch is live and its session stays open
+    prefix = room()
+    watcher = await _native.connect(relay_url, verify_certificate=False)
+    watch = await within(watcher.watch_namespaces(prefix))
+
+    # Act: the watch is collected without close()
+    del watch
+    gc.collect()
+
+    # Assert: the relay got the UNSUBSCRIBE_NAMESPACE, so it accepts the same prefix again
+    again = await within(watcher.watch_namespaces(prefix))
+    await within(again.close())
     await watcher.close()
 
 
