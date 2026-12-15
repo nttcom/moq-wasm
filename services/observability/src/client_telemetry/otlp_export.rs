@@ -12,6 +12,7 @@ const SCOPE_NAME: &str = "client-telemetry";
 const SPAN_KIND_INTERNAL: u8 = 1;
 const STATUS_CODE_OK: u8 = 1;
 const STATUS_CODE_ERROR: u8 = 2;
+const SEVERITY_NUMBER_UNSPECIFIED: u8 = 0;
 const RESERVED_ATTRIBUTES: [&str; 3] = ["app_id", "client_id", "target"];
 
 type Measurement = (&'static str, &'static str, Kind, Option<f64>);
@@ -315,7 +316,7 @@ fn severity(level: &str) -> (u8, String) {
         "INFO" => 9,
         "WARN" => 13,
         "ERROR" => 17,
-        _ => 0,
+        _ => SEVERITY_NUMBER_UNSPECIFIED,
     };
     (number, text)
 }
