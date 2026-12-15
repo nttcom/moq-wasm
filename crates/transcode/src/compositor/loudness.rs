@@ -59,6 +59,8 @@ impl Loudness {
     }
 }
 
+/// A feeder that fails leaves `appsrc` without EOS, so `appsink` alone would
+/// wait forever.
 fn pull_levels(
     sink: &AppSink,
     bus: &gst::Bus,

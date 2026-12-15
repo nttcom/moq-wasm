@@ -10,6 +10,8 @@ use super::{HEIGHT, WIDTH, speaker::Speakers};
 
 type Span = (gst::ClockTime, gst::ClockTime);
 
+/// GStreamer's `h264parse` can replace a buffer's duration with one from the SPS
+/// timing, which would hide a sparse screen share between its frames.
 #[derive(Clone, Default)]
 pub(super) struct FrameSpans(Arc<Mutex<VecDeque<Span>>>);
 

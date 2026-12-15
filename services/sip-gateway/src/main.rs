@@ -125,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
     let _server = GatewayServer::run(listener, calls.clone(), call_auth);
     tracing::info!(port, "sip-gateway listening");
 
+    // Linux ignores SIGTERM for PID 1 unless a handler is installed.
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result?,
