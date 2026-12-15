@@ -287,9 +287,7 @@ impl SubgroupSource {
 
     async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
         let group_id = self.key.group_id();
-        let releases = |control: &DeliveryControl| {
-            control.is_past_end(group_id) || (control.forward && control.contains_group(group_id))
-        };
+        let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
         let run_ended = async move {
             let _ = cache.datagram_run_ended_or_wait(key, generation).await;
@@ -313,9 +311,7 @@ impl SubgroupSource {
 
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
         let group_id = self.key.group_id();
-        let releases = |control: &DeliveryControl| {
-            control.is_past_end(group_id) || (control.forward && control.contains_group(group_id))
-        };
+        let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
         let subgroup_ended = async move {
             let mut cursor = unsent;
