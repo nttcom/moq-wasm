@@ -129,7 +129,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `BOT_DISPATCHER_PUBLIC_URL` | Callback URL for bots and ID token `aud` |
 | `BOT_DISPATCHER_VTS_URL` | VTS endpoint for launch tokens |
 | `BOT_DISPATCHER_STORE_URL` | Bot state store (`gs://` or `file://`) |
-| `BOT_DISPATCHER_REGISTRY_FILE` / `BOT_DISPATCHER_REGISTRY_BUCKET` + `BOT_DISPATCHER_REGISTRY_OBJECT` | App registry (validated once at startup; re-read per bot-token sign) |
+| `BOT_DISPATCHER_REGISTRY_FILE` / `BOT_DISPATCHER_REGISTRY_BUCKET` + `BOT_DISPATCHER_REGISTRY_OBJECT` | App registry (validated once at startup, retried for up to 60 s while Cloud Storage is unreachable; re-read per bot-token sign) |
 | `BOT_DISPATCHER_TEMPORARY_APP_SECRET` | Secret for temporary app bot tokens |
 | `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT` | Comma-separated allowed Cloud Run Job service accounts |
 | `BOT_DISPATCHER_GOOGLE_CERTS_URL` | JWKS URL for ID tokens (default Google) |
@@ -139,6 +139,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | --- | --- | --- |
 | `bot_types.rs` | `BotTypes` | Parses `BOT_DISPATCHER_TYPES`, launchers, limits, and optional `options` table |
 | `launch_auth.rs` | `LaunchAuth` | Verifies launch tokens via `VtsClient` (≤ 5 min, non-relay, `bots` covers room) |
+| `startup.rs` | `retry_while_unreachable` | Retries the first registry read until a new instance's network is up |
 | `signer.rs` | `BotTokenSigner` | Signs bot tokens from registry or temp secret |
 | `store.rs` | `BotStore` | Persists bot records, stop flags, room holders, active index |
 | `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (key, ID token, or ID token with a binding key) |

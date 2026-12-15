@@ -3,6 +3,7 @@ mod bots;
 mod launch_auth;
 mod server;
 mod signer;
+mod startup;
 mod store;
 #[cfg(test)]
 mod test_support;
@@ -17,7 +18,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     bot_types::BotTypes, bots::Bots, launch_auth::LaunchAuth, server::BotDispatcherServer,
-    signer::BotTokenSigner, store::BotStore,
+    signer::BotTokenSigner, startup::retry_while_unreachable, store::BotStore,
 };
 
 #[tokio::main]
@@ -55,7 +56,7 @@ async fn main() -> anyhow::Result<()> {
         })?
         .context("set BOT_DISPATCHER_REGISTRY_FILE or BOT_DISPATCHER_REGISTRY_BUCKET")?;
         let registry = RegistryStore::new(registry)?;
-        let apps = registry.load().await?;
+        let apps = retry_while_unreachable(|| registry.load()).await?;
         tracing::info!(app_count = apps.len(), "registry loaded");
         let signer = BotTokenSigner::new(
             registry,
