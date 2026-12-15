@@ -2,7 +2,7 @@ name: Python bindings
 
 on:
   pull_request:
-    paths:
+    paths: &paths
       - ".github/workflows/python.yml"
       - ".cargo/config.toml"
       - "sdk/python/**"
@@ -31,32 +31,7 @@ on:
   push:
     branches:
       - master
-    paths:
-      - ".github/workflows/python.yml"
-      - ".cargo/config.toml"
-      - "sdk/python/**"
-      - "examples/python/moq-meeting-transcriber/**"
-      - "examples/python/moq-bot-job/**"
-      - "examples/python/system-one-server/**"
-      - "examples/python/haas-asr-server/**"
-      - "crates/moqt/**"
-      - "crates/broadcast/**"
-      - "crates/mediapack/**"
-      - "crates/msf/**"
-      - "crates/telemetry-report/**"
-      - "crates/telemetry/**"
-      - "services/relay/**"
-      - "services/vts/**"
-      - "crates/auth-token/**"
-      - "crates/telemetry-otlp/**"
-      - "crates/app-registry/**"
-      - "crates/google-cloud/**"
-      - "crates/http-server/**"
-      - "docker-compose.yml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain"
-      - "!**.md"
+    paths: *paths
 
 concurrency:
   # Without the run_id fallback, master pushes would share one group and
