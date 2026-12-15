@@ -2393,6 +2393,51 @@ mod tests {
         assert!(!table.has_client_published_track(&track_key));
     }
 
+    #[tokio::test]
+    async fn a_track_kept_for_a_subscribe_in_flight_does_not_end_with_a_failure_from_its_creation()
+    {
+        // Arrange
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let TrackLookup::Started(_creation, reservation) =
+            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+        else {
+            panic!("started");
+        };
+        let entry = reservation.entry().clone();
+        table.add_pending_producers(&entry, 2, 2);
+        table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+        table.pending_producer_ended(
+            &entry,
+            Some(creation_failure("refused long ago")),
+            PublisherMatch::Exact,
+        );
+        assert_eq!(
+            table.add_upstream_subscription_to_track(
+                &entry,
+                PUBLISHER_SESSION,
+                producer(SubscriptionInitiator::Subscriber),
+            ),
+            ProducerJoin::Added
+        );
+        table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+        table.add_pending_producers(&entry, 1, 1);
+        table.remove_session(PUBLISHER_SESSION);
+        let TrackLookup::Creating(creation, _second) =
+            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+        else {
+            panic!("creating");
+        };
+
+        // Act
+        table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+
+        // Assert
+        assert_eq!(
+            *creation.borrow(),
+            CreationState::Failed(CreationFailure::publisher_not_found())
+        );
+    }
+
     fn published_track_with_one_subscriber(
         draining: bool,
     ) -> (InMemoryLocalPubSubDirectory, TrackKey) {
