@@ -276,6 +276,9 @@ impl RobotLoop {
     }
 
     async fn act(&mut self, outputs: Vec<Output>) {
+        let has_hold = outputs
+            .iter()
+            .any(|output| matches!(output, Output::Hold(_)));
         for output in outputs {
             match output {
                 Output::Apply(applied) => {
@@ -302,14 +305,24 @@ impl RobotLoop {
                     let _ = self.command_sender.send(Command::Hold(reason));
                 }
                 Output::Control(control) => {
-                    if control.reason != ControlReason::Stale {
-                        tracing::info!(
-                            track_namespace = %self.track_namespace(),
-                            driver = control.driver.as_deref(),
-                            control_reason = control.reason.name(),
-                            episode_id = self.episode,
-                            "driver changed"
-                        );
+                    if control_is_logged(control.reason, has_hold) {
+                        if control.reason == ControlReason::Stale {
+                            tracing::info!(
+                                track_namespace = %self.track_namespace(),
+                                driver = control.driver.as_deref(),
+                                control_reason = control.reason.name(),
+                                episode_id = self.episode,
+                                "driver went stale"
+                            );
+                        } else {
+                            tracing::info!(
+                                track_namespace = %self.track_namespace(),
+                                driver = control.driver.as_deref(),
+                                control_reason = control.reason.name(),
+                                episode_id = self.episode,
+                                "driver changed"
+                            );
+                        }
                     }
                     if let Err(error) = write_record(
                         &self.broadcast,
@@ -342,6 +355,10 @@ fn tick_period(config: ArbiterConfig) -> Duration {
     Duration::from_millis((config.hold_timeout_ms / 10).clamp(1, MAX_TICK_PERIOD_MS))
 }
 
+fn control_is_logged(reason: ControlReason, has_hold: bool) -> bool {
+    reason != ControlReason::Stale || !has_hold
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +384,21 @@ mod tests {
         assert_eq!(room_itself, None);
         assert_eq!(other_room, None);
         assert_eq!(not_utf8, None);
+    }
+
+    #[test]
+    fn a_stale_control_is_logged_exactly_when_its_batch_has_no_hold() {
+        // Act / Assert
+        assert!(control_is_logged(ControlReason::Stale, false));
+        assert!(!control_is_logged(ControlReason::Stale, true));
+        for reason in [
+            ControlReason::Action,
+            ControlReason::Left,
+            ControlReason::Episode,
+        ] {
+            assert!(control_is_logged(reason, false));
+            assert!(control_is_logged(reason, true));
+        }
     }
 
     #[test]
