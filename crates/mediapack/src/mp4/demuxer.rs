@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Error, Result, ensure};
 use bytes::{Bytes, BytesMut};
 
 use crate::{
@@ -32,6 +32,7 @@ pub struct Demuxer {
     buffer: BytesMut,
     tracks: BTreeMap<u32, Track>,
     pending_moof: Option<Bytes>,
+    deferred_error: Option<Error>,
 }
 
 /// trun states the offset of its samples from the start of the enclosing moof,
@@ -60,46 +61,20 @@ impl Demuxer {
         Self::default()
     }
 
-    /// Returns the events of the atoms completed by `data`. When a later atom
-    /// is invalid after events were parsed in the same call, returns those
-    /// events and leaves that atom buffered, so the next `push` or `finish`
-    /// fails; when no event was parsed, fails at once.
+    /// Returns the events of the atoms completed by `data`. When an atom is
+    /// invalid after events were parsed in the same call, returns those events
+    /// and fails on the next `push` or `finish`; otherwise fails at once.
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<MediaEvent>> {
+        self.take_deferred_error()?;
         self.buffer.extend_from_slice(data);
         let mut events = Vec::new();
         loop {
-            let (size, kind) = match peek(&self.buffer) {
-                Ok(Some((size, kind))) => (size, kind.to_vec()),
+            match self.read_atom() {
+                Ok(Some(parsed)) => events.extend(parsed),
                 Ok(None) => break,
-                Err(_) if !events.is_empty() => break,
-                Err(error) => return Err(error),
-            };
-            if self.buffer.len() < size {
-                break;
-            }
-            let atom = self.buffer.split_to(size).freeze();
-            let payload = atom.slice(ATOM_HEADER_LENGTH..);
-            let result = match kind.as_slice() {
-                b"moov" => self.read_movie(&payload),
-                b"moof" => {
-                    if self.pending_moof.is_some() {
-                        Err(anyhow!("fragment has no mdat before next moof"))
-                    } else {
-                        self.pending_moof = Some(atom.clone());
-                        Ok(Vec::new())
-                    }
-                }
-                b"mdat" => self.read_media_data(&payload),
-                _ => Ok(Vec::new()),
-            };
-            match result {
-                Ok(parsed) => events.extend(parsed),
                 Err(error) if events.is_empty() => return Err(error),
-                Err(_) => {
-                    let mut buffer = BytesMut::with_capacity(atom.len() + self.buffer.len());
-                    buffer.extend_from_slice(&atom);
-                    buffer.extend_from_slice(&self.buffer);
-                    self.buffer = buffer;
+                Err(error) => {
+                    self.deferred_error = Some(error);
                     break;
                 }
             }
@@ -108,13 +83,43 @@ impl Demuxer {
     }
 
     pub fn finish(&mut self) -> Result<Vec<MediaEvent>> {
-        let events = self.push(&[])?;
+        self.take_deferred_error()?;
         ensure!(self.buffer.is_empty(), "truncated MP4 atom at end of input");
         ensure!(
             self.pending_moof.is_none(),
             "fragment has no mdat at end of input"
         );
-        Ok(events)
+        Ok(Vec::new())
+    }
+
+    fn take_deferred_error(&mut self) -> Result<()> {
+        self.deferred_error.take().map_or(Ok(()), Err)
+    }
+
+    fn read_atom(&mut self) -> Result<Option<Vec<MediaEvent>>> {
+        let Some((size, kind)) = peek(&self.buffer)?.map(|(size, kind)| (size, kind.to_vec()))
+        else {
+            return Ok(None);
+        };
+        if self.buffer.len() < size {
+            return Ok(None);
+        }
+        let atom = self.buffer.split_to(size).freeze();
+        let payload = atom.slice(ATOM_HEADER_LENGTH..);
+        let events = match kind.as_slice() {
+            b"moov" => self.read_movie(&payload)?,
+            b"moof" => {
+                ensure!(
+                    self.pending_moof.is_none(),
+                    "fragment has no mdat before next moof"
+                );
+                self.pending_moof = Some(atom);
+                Vec::new()
+            }
+            b"mdat" => self.read_media_data(&payload)?,
+            _ => Vec::new(),
+        };
+        Ok(Some(events))
     }
 
     fn read_movie(&mut self, payload: &[u8]) -> Result<Vec<MediaEvent>> {
@@ -143,7 +148,7 @@ impl Demuxer {
     }
 
     fn read_media_data(&mut self, payload: &Bytes) -> Result<Vec<MediaEvent>> {
-        let Some(moof) = self.pending_moof.as_ref() else {
+        let Some(moof) = self.pending_moof.take() else {
             return Ok(Vec::new());
         };
         let fragment = read_fragment(&moof[ATOM_HEADER_LENGTH..], moof.len(), payload.len())?;
@@ -174,7 +179,6 @@ impl Demuxer {
                     .context("decode time overflow")?;
             }
         }
-        self.pending_moof = None;
         Ok(events)
     }
 }
