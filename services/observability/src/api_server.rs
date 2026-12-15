@@ -194,17 +194,23 @@ pub fn series_query(
     params: &HashMap<String, String>,
     app_id: String,
 ) -> anyhow::Result<SeriesQuery> {
+    let relay_id = || required(params, "relay_id").map(str::to_string);
     let target = match required(params, "target")? {
-        "relay" => SeriesTarget::Relay,
+        "relay" => SeriesTarget::Relay {
+            relay_id: relay_id()?,
+        },
         "session" => SeriesTarget::Session {
+            relay_id: relay_id()?,
             session_id: number(params, "session_id")?,
         },
         "track" => SeriesTarget::Track {
+            relay_id: relay_id()?,
             publisher_session_id: number(params, "publisher_session_id")?,
             namespace: required(params, "namespace")?.to_string(),
             name: required(params, "name")?.to_string(),
         },
         "subscription" => SeriesTarget::Subscription {
+            relay_id: relay_id()?,
             subscriber_session_id: number(params, "subscriber_session_id")?,
             request_id: number(params, "request_id")?,
         },
@@ -214,7 +220,6 @@ pub fn series_query(
     let points = points(params)?;
     Ok(SeriesQuery {
         app_id,
-        relay_id: Some(required(params, "relay_id")?.to_string()),
         target,
         from_ms,
         to_ms,
@@ -367,12 +372,36 @@ mod tests {
         assert_eq!(
             query.target,
             SeriesTarget::Track {
+                relay_id: "relay-a".to_string(),
                 publisher_session_id: 7,
                 namespace: "app/live".to_string(),
                 name: "video".to_string(),
             }
         );
         assert_eq!(query.points, 90);
+    }
+
+    #[test]
+    fn a_series_without_a_relay_id_is_rejected_with_the_same_error_for_every_target() {
+        // Arrange
+        let params = params(&[
+            ("session_id", "1"),
+            ("publisher_session_id", "7"),
+            ("namespace", "app/live"),
+            ("name", "video"),
+            ("subscriber_session_id", "1"),
+            ("request_id", "2"),
+            ("from", "0"),
+            ("to", "60000"),
+        ]);
+
+        // Act / Assert
+        for target in ["relay", "session", "track", "subscription"] {
+            let mut params = params.clone();
+            params.insert("target".to_string(), target.to_string());
+            let error = series_query(&params, "app".to_string()).unwrap_err();
+            assert_eq!(error.to_string(), "missing query parameter relay_id");
+        }
     }
 
     fn relay_series(from: &str, to: &str, points: &str) -> anyhow::Result<SeriesQuery> {

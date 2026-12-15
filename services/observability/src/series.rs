@@ -15,16 +15,21 @@ const MEGA: f64 = 1_000_000.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeriesTarget {
     App,
-    Relay,
+    Relay {
+        relay_id: String,
+    },
     Session {
+        relay_id: String,
         session_id: u64,
     },
     Track {
+        relay_id: String,
         publisher_session_id: u64,
         namespace: String,
         name: String,
     },
     Subscription {
+        relay_id: String,
         subscriber_session_id: u64,
         request_id: u64,
     },
@@ -33,7 +38,6 @@ pub enum SeriesTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesQuery {
     pub app_id: String,
-    pub relay_id: Option<String>,
     pub target: SeriesTarget,
     pub from_ms: u64,
     pub to_ms: u64,
@@ -173,21 +177,28 @@ fn plan(target: &SeriesTarget) -> Plan {
             entity: Some("cityHash64(relay_id, session_id)"),
             metrics: RELAY_METRICS,
         },
-        SeriesTarget::Relay => Plan {
+        SeriesTarget::Relay { relay_id } => Plan {
             table: SESSION_STATS,
-            filters: vec![],
+            filters: vec![("relay_id", "String", relay_id.clone())],
             condition: APP_CLIENT_SESSION,
             entity: Some("session_id"),
             metrics: RELAY_METRICS,
         },
-        SeriesTarget::Session { session_id } => Plan {
+        SeriesTarget::Session {
+            relay_id,
+            session_id,
+        } => Plan {
             table: SESSION_STATS,
-            filters: vec![("session_id", "UInt64", session_id.to_string())],
+            filters: vec![
+                ("session_id", "UInt64", session_id.to_string()),
+                ("relay_id", "String", relay_id.clone()),
+            ],
             condition: APP_CLIENT_SESSION,
             entity: None,
             metrics: SESSION_METRICS,
         },
         SeriesTarget::Track {
+            relay_id,
             publisher_session_id,
             namespace,
             name,
@@ -201,12 +212,14 @@ fn plan(target: &SeriesTarget) -> Plan {
                 ),
                 ("namespace", "String", namespace.clone()),
                 ("name", "String", name.clone()),
+                ("relay_id", "String", relay_id.clone()),
             ],
             condition: APP_NAMESPACE,
             entity: None,
             metrics: TRACK_METRICS,
         },
         SeriesTarget::Subscription {
+            relay_id,
             subscriber_session_id,
             request_id,
         } => Plan {
@@ -218,6 +231,7 @@ fn plan(target: &SeriesTarget) -> Plan {
                     subscriber_session_id.to_string(),
                 ),
                 ("request_id", "UInt64", request_id.to_string()),
+                ("relay_id", "String", relay_id.clone()),
             ],
             condition: APP_NAMESPACE,
             entity: None,
@@ -372,10 +386,7 @@ fn compute(rows: &[Map<String, Value>], metrics: &[(&'static str, Metric)]) -> S
 }
 
 pub async fn query(clickhouse: &ClickHouse, query: &SeriesQuery) -> anyhow::Result<Series> {
-    let mut plan = plan(&query.target);
-    if let Some(relay_id) = &query.relay_id {
-        plan.filters.push(("relay_id", "String", relay_id.clone()));
-    }
+    let plan = plan(&query.target);
     let mut params = vec![
         ("bucket", bucket_ms(query).to_string()),
         ("app", query.app_id.clone()),
@@ -407,17 +418,24 @@ mod tests {
     }
 
     #[test]
-    fn every_target_reads_only_the_apps_client_sessions_or_namespaces() {
+    fn every_relay_target_reads_only_that_relays_rows_of_the_app() {
         // Arrange
         let targets = [
-            SeriesTarget::Relay,
-            SeriesTarget::Session { session_id: 1 },
+            SeriesTarget::Relay {
+                relay_id: "relay-a".to_string(),
+            },
+            SeriesTarget::Session {
+                relay_id: "relay-a".to_string(),
+                session_id: 1,
+            },
             SeriesTarget::Track {
+                relay_id: "relay-a".to_string(),
                 publisher_session_id: 1,
                 namespace: "app/room".to_string(),
                 name: "video".to_string(),
             },
             SeriesTarget::Subscription {
+                relay_id: "relay-a".to_string(),
                 subscriber_session_id: 1,
                 request_id: 2,
             },
@@ -438,6 +456,7 @@ mod tests {
         ];
         for (sql, wanted) in sqls.iter().zip(wanted) {
             assert!(sql.contains(wanted), "{sql}");
+            assert!(sql.contains("relay_id = {relay_id:String}"), "{sql}");
         }
     }
 
@@ -526,8 +545,9 @@ mod tests {
         // Arrange
         let query = |span: u64| SeriesQuery {
             app_id: "app".to_string(),
-            relay_id: Some("relay-a".to_string()),
-            target: SeriesTarget::Relay,
+            target: SeriesTarget::Relay {
+                relay_id: "relay-a".to_string(),
+            },
             from_ms: 0,
             to_ms: span,
             points: 90,

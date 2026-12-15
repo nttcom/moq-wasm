@@ -118,7 +118,6 @@ pub async fn usage(clickhouse: &ClickHouse, query: &UsageQuery) -> anyhow::Resul
     ];
     let traffic_query = SeriesQuery {
         app_id: query.app_id.clone(),
-        relay_id: None,
         target: SeriesTarget::App,
         from_ms: query.from_ms,
         to_ms: query.to_ms,
