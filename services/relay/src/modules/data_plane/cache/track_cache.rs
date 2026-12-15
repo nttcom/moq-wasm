@@ -55,7 +55,9 @@ pub(crate) use ingress_stats::{IngressCounters, IngressStats};
 use ledger::Ledger;
 #[cfg(test)]
 pub(crate) use ledger::MAX_SUBGROUPS_PER_GROUP;
-pub(crate) use open_subgroup::{NextObject, OpenSubgroupGuard, PartialObjectWriter, SubgroupRun};
+pub(crate) use open_subgroup::{
+    GroupRunsToken, NextObject, OpenSubgroupGuard, PartialObjectWriter, SubgroupRun,
+};
 pub(crate) use partial_object::{PartialEnd, PartialObject};
 
 pub(crate) struct TrackCache {
@@ -735,8 +737,8 @@ mod tests {
         test_support::relay_harness::fixtures::{
             cached_object::{
                 datagram_object, fetched_copy_in_subgroup, insert_aborted_group,
-                insert_closed_group, open_group, status_object, stream_key, stream_object,
-                stream_object_in_subgroup, stream_object_with_payload,
+                insert_closed_group, next_subgroup_object, open_group, status_object, stream_key,
+                stream_object, stream_object_in_subgroup, stream_object_with_payload,
             },
             subscription::unknown_track_properties,
         },
@@ -1298,6 +1300,90 @@ mod tests {
                 .map(|run| run.generation),
             Ok(0)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evict_keeps_the_runs_of_a_group_while_a_reader_holds_it() {
+        // Arrange: an aborted run whose objects expire while a reader is alive
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        insert_aborted_group(&cache, 0, &[0]);
+        let reader = cache.hold_group_runs(0);
+        tokio::time::advance(Duration::from_secs(11)).await;
+
+        // Act
+        cache.evict(ttl);
+        let held = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::after(0)).await;
+
+        // Assert: the aborted run is still known while the reader lives
+        assert!(matches!(held, Ok(NextObject::Aborted)), "{held:?}");
+
+        // Act: the reader drops and the next eviction forgets the group
+        drop(reader);
+        cache.evict(ttl);
+        let dropped = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+
+        // Assert
+        assert!(matches!(dropped, Ok(NextObject::Finished)), "{dropped:?}");
+        assert!(cache.read().group_run_tokens.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evict_keeps_the_runs_of_a_group_while_any_reader_holds_it() {
+        // Arrange: two readers share the group's token; the newer one drops first
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        insert_aborted_group(&cache, 0, &[0]);
+        let first = cache.hold_group_runs(0);
+        let second = cache.hold_group_runs(0);
+        drop(second);
+        tokio::time::advance(Duration::from_secs(11)).await;
+
+        // Act
+        cache.evict(ttl);
+        let held = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::after(0)).await;
+
+        // Assert: the first reader still keeps the records
+        assert!(matches!(held, Ok(NextObject::Aborted)), "{held:?}");
+        drop(first);
+        cache.evict(ttl);
+        let dropped = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+        assert!(matches!(dropped, Ok(NextObject::Finished)), "{dropped:?}");
+    }
+
+    #[test]
+    fn reacquiring_a_group_token_replaces_a_dead_one() {
+        // Arrange: acquire and drop the token repeatedly for one open group,
+        // and leave dead tokens on other groups too
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        for _ in 0..16 {
+            drop(cache.hold_group_runs(0));
+        }
+        for group_id in 1..4 {
+            drop(cache.hold_group_runs(group_id));
+        }
+        let token = cache.hold_group_runs(0);
+
+        // Assert: the ledger holds one weak token per group
+        assert_eq!(cache.read().group_run_tokens.len(), 4);
+        assert_eq!(
+            cache
+                .read()
+                .group_run_tokens
+                .get(&0)
+                .unwrap()
+                .strong_count(),
+            1
+        );
+
+        // Act: the last token drops and the group closes
+        drop(token);
+        drop(open);
+        cache.evict(Duration::from_secs(10));
+
+        // Assert: the dead weak token is gone with the group's records
+        assert!(cache.read().group_run_tokens.is_empty());
     }
 
     #[test]

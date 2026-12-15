@@ -12,7 +12,9 @@ use tokio::time::Instant;
 use crate::modules::{
     data_plane::cache::{
         cached_object::CacheStamp,
-        track_cache::{CacheOccupancy, NextObject, PUBLISHER_GONE_GRACE, TrackCache, location},
+        track_cache::{
+            CacheOccupancy, GroupRunsToken, NextObject, PUBLISHER_GONE_GRACE, TrackCache, location,
+        },
     },
     domain::object_cursor::ObjectCursor,
     test_support::relay_harness::fixtures::cached_object::{stream_key, stream_object},
@@ -36,6 +38,7 @@ enum Operation {
     PublisherStarted,
     Advance(Duration),
     Evict,
+    Read,
 }
 
 fn at() -> impl Strategy<Value = Location> {
@@ -59,6 +62,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         1 => Just(Operation::PublisherStarted),
         3 => duration().prop_map(Operation::Advance),
         3 => Just(Operation::Evict),
+        4 => Just(Operation::Read),
     ]
 }
 
@@ -70,26 +74,41 @@ struct ModelObject {
     live: bool,
 }
 
+#[derive(Debug, Default)]
+struct ModelRun {
+    delivered: BTreeSet<u64>,
+    received: BTreeSet<u64>,
+    cursor: ObjectCursor,
+}
+
 struct Harness<'a> {
     cache: TrackCache,
     runtime: &'a tokio::runtime::Runtime,
     objects: BTreeMap<Location, ModelObject>,
-    ever_inserted: BTreeSet<Location>,
+    runs: BTreeMap<u64, ModelRun>,
     live_ingests: usize,
     publisher_left_at: Option<Instant>,
     eviction_generation: u64,
+    _group_tokens: Vec<GroupRunsToken>,
 }
 
 impl<'a> Harness<'a> {
     fn new(runtime: &'a tokio::runtime::Runtime) -> Self {
+        let cache = TrackCache::new();
+        let group_tokens = (0..GROUPS)
+            .map(|group_id| cache.hold_group_runs(group_id))
+            .collect();
         Self {
-            cache: TrackCache::new(),
+            cache,
             runtime,
             objects: BTreeMap::new(),
-            ever_inserted: BTreeSet::new(),
+            runs: (0..GROUPS)
+                .map(|group_id| (group_id, ModelRun::default()))
+                .collect(),
             live_ingests: 0,
             publisher_left_at: None,
             eviction_generation: 0,
+            _group_tokens: group_tokens,
         }
     }
 
@@ -111,23 +130,14 @@ impl<'a> Harness<'a> {
             self.cache.insert(object)
         };
         self.objects.entry(at).or_insert(model).live |= live;
-        self.ever_inserted.insert(at);
+        let run = self
+            .runs
+            .get_mut(&at.group_id)
+            .unwrap_or_else(|| unreachable!("the model holds every group"));
+        run.delivered.insert(at.object_id);
     }
 
-    fn missed_objects_in(&self, group_id: u64, from: u64) -> impl Iterator<Item = Location> + '_ {
-        let now = Instant::now();
-        self.ever_inserted.iter().copied().filter(move |at| {
-            at.group_id == group_id
-                && at.object_id >= from
-                && self.objects.get(at).is_none_or(|object| {
-                    object
-                        .expires_at
-                        .is_some_and(|expires_at| now >= expires_at)
-                })
-        })
-    }
-
-    fn apply(&mut self, operation: &Operation) {
+    fn apply(&mut self, operation: &Operation) -> Result<(), TestCaseError> {
         match *operation {
             Operation::Insert {
                 at,
@@ -157,7 +167,9 @@ impl<'a> Harness<'a> {
                 self.cache.evict(TTL);
                 self.evict();
             }
+            Operation::Read => self.read_all()?,
         }
+        Ok(())
     }
 
     fn evict(&mut self) {
@@ -198,6 +210,93 @@ impl<'a> Harness<'a> {
         }
     }
 
+    fn read_all(&mut self) -> Result<(), TestCaseError> {
+        for group_id in 0..GROUPS {
+            let run = &self.runs[&group_id];
+            let from = run.cursor;
+            let next = pin!(
+                self.cache
+                    .next_subgroup_object_or_wait(stream_key(group_id), 0, from,)
+            );
+            let actual = match next.poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Pending => Next::Waits,
+                Poll::Ready(Ok(other)) => Next::from(other),
+                Poll::Ready(Err(error)) => {
+                    return Err(TestCaseError::fail(format!("malformed track: {error:?}")));
+                }
+            };
+            match actual {
+                Next::Object(object_id) => {
+                    let at = location(group_id, object_id);
+                    prop_assert!(
+                        self.objects.get(&at).is_some_and(|object| {
+                            object
+                                .expires_at
+                                .is_none_or(|expires_at| Instant::now() < expires_at)
+                        }),
+                        "returned uncached or expired object {:?}",
+                        at
+                    );
+                    prop_assert!(
+                        run.delivered.contains(&object_id),
+                        "returned object {:?} that was never inserted",
+                        at
+                    );
+                    prop_assert!(
+                        !run.received.contains(&object_id),
+                        "reader received object {:?} twice",
+                        at
+                    );
+                    let run = self
+                        .runs
+                        .get_mut(&group_id)
+                        .unwrap_or_else(|| unreachable!("the model holds every group"));
+                    run.received.insert(object_id);
+                    run.cursor = ObjectCursor::after(object_id);
+                }
+                Next::Evicted(resume_from) => {
+                    let missed_before_resume: Vec<u64> = run
+                        .delivered
+                        .iter()
+                        .copied()
+                        .filter(|&object_id| {
+                            ObjectCursor::At(object_id) >= from
+                                && ObjectCursor::At(object_id) < resume_from
+                                && !run.received.contains(&object_id)
+                        })
+                        .collect();
+                    prop_assert!(
+                        !missed_before_resume.is_empty(),
+                        "Evicted({resume_from:?}) at {from:?} without a missed object of group {group_id}"
+                    );
+                    let run = self
+                        .runs
+                        .get_mut(&group_id)
+                        .unwrap_or_else(|| unreachable!("the model holds every group"));
+                    run.cursor = resume_from;
+                }
+                Next::Finished => {
+                    let missed: Vec<u64> = run
+                        .delivered
+                        .iter()
+                        .copied()
+                        .filter(|&object_id| {
+                            ObjectCursor::At(object_id) >= from
+                                && !run.received.contains(&object_id)
+                        })
+                        .collect();
+                    prop_assert!(
+                        missed.is_empty(),
+                        "Finished at {from:?} for group {group_id} after missing {missed:?}"
+                    );
+                }
+                Next::Aborted => {}
+                Next::Waits => {}
+            }
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), TestCaseError> {
         let cached: Vec<Location> = self.cache.read().objects.keys().copied().collect();
         prop_assert_eq!(
@@ -228,29 +327,29 @@ impl<'a> Harness<'a> {
                     at
                 );
             }
-            for from in OBJECT_IDS.into_iter().chain([3, u64::MAX]) {
-                let next = pin!(self.cache.next_subgroup_object_or_wait(
-                    stream_key(group_id),
-                    0,
-                    ObjectCursor::At(from),
-                ));
-                match next.poll(&mut Context::from_waker(Waker::noop())) {
-                    Poll::Ready(Ok(NextObject::Finished)) => {
-                        let missed: Vec<Location> =
-                            self.missed_objects_in(group_id, from).collect();
-                        prop_assert!(
-                            missed.is_empty(),
-                            "Finished returned for group {} from {} after missing {:?}",
-                            group_id,
-                            from,
-                            missed
-                        );
-                    }
-                    Poll::Ready(_) | Poll::Pending => {}
-                }
-            }
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Object(u64),
+    Evicted(ObjectCursor),
+    Finished,
+    Aborted,
+    Waits,
+}
+
+impl From<NextObject> for Next {
+    fn from(next: NextObject) -> Self {
+        match next {
+            NextObject::Object(object) => Self::Object(object.object.location.object_id),
+            NextObject::Evicted { resume_from } => Self::Evicted(resume_from),
+            NextObject::Finished => Self::Finished,
+            NextObject::Aborted => Self::Aborted,
+            other => unreachable!("no object is arriving: {other:?}"),
+        }
     }
 }
 
@@ -272,7 +371,7 @@ proptest! {
 
         for operation in &operations {
             // Act
-            harness.apply(operation);
+            harness.apply(operation)?;
 
             // Assert
             harness.check()?;

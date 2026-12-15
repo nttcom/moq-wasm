@@ -17,7 +17,9 @@ use tracing::{Instrument, Span};
 use crate::modules::{
     data_plane::cache::{
         subgroup_key::SubgroupKey,
-        track_cache::{NextObject, PartialEnd, PartialObject, TrackCache, TrackMalformed},
+        track_cache::{
+            GroupRunsToken, NextObject, PartialEnd, PartialObject, TrackCache, TrackMalformed,
+        },
     },
     domain::{
         delivery_control::DeliveryControl,
@@ -138,6 +140,7 @@ struct SubgroupSource {
     resumes: u64,
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<GroupPosition>,
+    _group_runs: GroupRunsToken,
 }
 
 enum SubgroupNext {
@@ -346,6 +349,7 @@ impl GroupSender {
             resumes: task.resumes,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
             position,
+            _group_runs: self.cache.hold_group_runs(task.key.group_id()),
         }
     }
 
@@ -1211,8 +1215,8 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::{
-        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, PreemptibleStreams,
-        STREAM_CREDIT_TIMEOUT, send_failure_reason,
+        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
+        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -1234,7 +1238,7 @@ mod tests {
                 fixtures::{
                     cached_object::{
                         next_subgroup_object, open_group, stream_key, stream_object,
-                        stream_object_with_payload,
+                        stream_object_with_payload, subgroup_key,
                     },
                     disk_cache::{TempDir, wait_until_stored},
                     location,
@@ -1299,7 +1303,25 @@ mod tests {
         subscription_end_sender: mpsc::Sender<PublishDoneReason>,
         preemptible_streams: Arc<PreemptibleStreams>,
     ) -> mpsc::Sender<GroupSendTask> {
+        run_group_sender_controlled(
+            cache,
+            publisher,
+            control,
+            subscription_end_sender,
+            preemptible_streams,
+        )
+        .0
+    }
+
+    fn run_group_sender_controlled(
+        cache: &Arc<TrackCache>,
+        publisher: MockPublisher,
+        control: DeliveryControl,
+        subscription_end_sender: mpsc::Sender<PublishDoneReason>,
+        preemptible_streams: Arc<PreemptibleStreams>,
+    ) -> (mpsc::Sender<GroupSendTask>, watch::Sender<DeliveryControl>) {
         let (task_sender, task_receiver) = mpsc::channel(1);
+        let (control_sender, control_receiver) = watch::channel(control);
         let group_sender = GroupSender::new(
             TrackKey::new(ns("ns"), "track"),
             cache.clone(),
@@ -1311,17 +1333,21 @@ mod tests {
             },
             task_receiver,
             Arc::default(),
-            watch::channel(control).1,
+            control_receiver,
             subscription_end_sender,
         );
         tokio::spawn(group_sender.run());
-        task_sender
+        (task_sender, control_sender)
     }
 
     fn send_task(group_id: u64) -> GroupSendTask {
+        send_task_in_generation(group_id, 0)
+    }
+
+    fn send_task_in_generation(group_id: u64, generation: usize) -> GroupSendTask {
         GroupSendTask {
             key: stream_key(group_id),
-            generation: 0,
+            generation,
             object_id: ObjectCursor::At(0),
             resumes: 0,
         }
@@ -1564,6 +1590,123 @@ mod tests {
         assert!(DELIVERY_TIMEOUT < STREAM_CREDIT_TIMEOUT);
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(priorities.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_eviction_while_the_last_object_is_being_sent_still_finishes_a_finished_subgroup() {
+        // Arrange: finished subgroup 0, 1; object 1 is already being sent
+        let cache = Arc::new(TrackCache::new());
+        open_group(&cache, 0, &[0, 1]).finish();
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_write_at(location(0, 1));
+        let task_sender = run_group_sender(&cache, publisher);
+        task_sender.send(send_task(0)).await.unwrap();
+        let before = next_events(&mut observers.sent, 2).await;
+        gate.wait_until_entered().await;
+
+        // Act: every cached object leaves while object 1 is inside send_object
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        cache.evict(Duration::ZERO);
+        gate.release();
+        let after = next_events(&mut observers.sent, 2).await;
+
+        // Assert: the subgroup finished, so object 1 is followed by a FIN
+        assert_eq!(before, vec!["header 0", "0/0"]);
+        assert_eq!(after, vec!["0/1", "fin"]);
+    }
+
+    #[tokio::test]
+    async fn an_eviction_while_the_last_object_is_being_sent_still_resets_an_aborted_subgroup() {
+        // Arrange: aborted subgroup 0, 1; object 1 is already being sent
+        let cache = Arc::new(TrackCache::new());
+        drop(open_group(&cache, 0, &[0, 1]));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_write_at(location(0, 1));
+        let task_sender = run_group_sender(&cache, publisher);
+        task_sender.send(send_task(0)).await.unwrap();
+        let before = next_events(&mut observers.sent, 2).await;
+        gate.wait_until_entered().await;
+
+        // Act: every cached object leaves while object 1 is inside send_object
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        cache.evict(Duration::ZERO);
+        gate.release();
+        let after = next_events(&mut observers.sent, 2).await;
+
+        // Assert: the subgroup ended without a FIN, so the stream resets
+        assert_eq!(before, vec!["header 0", "0/0"]);
+        assert_eq!(after, vec!["0/1", "reset InternalError"]);
+    }
+
+    #[tokio::test]
+    async fn a_reader_held_by_forward_zero_keeps_its_group_runs() {
+        // Arrange: subgroup 0, 1 is open and a Forward 0 subscription parks its reader
+        let cache = Arc::new(TrackCache::new());
+        let open = open_group(&cache, 0, &[0, 1]);
+        let (publisher, _observers) = MockPublisher::channel();
+        let (task_sender, _control) = run_group_sender_controlled(
+            &cache,
+            publisher,
+            delivery_control(false),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        // Act: the subgroup finishes and every object leaves before the parked
+        // task is polled again
+        open.finish();
+        cache.evict(Duration::ZERO);
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+
+        // Assert: the held reader's token kept the finished run's eviction record
+        assert!(
+            matches!(
+                next,
+                Ok(NextObject::Evicted { resume_from })
+                    if resume_from == ObjectCursor::after(1)
+            ),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopened_run_does_not_inherit_the_evictions_of_its_previous_run() {
+        // Arrange: subgroup 1 keeps the group live; run 0 writes 0, 1, 2,
+        // aborts and is evicted; run 1 starts with object 0
+        let cache = Arc::new(TrackCache::new());
+        let _other_subgroup = cache.open_subgroup(subgroup_key(0, 1));
+        let aborted = cache.open_subgroup(stream_key(0));
+        for object_id in 0..=2 {
+            let _ = aborted.insert(stream_object(0, object_id));
+        }
+        drop(aborted);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        cache.evict(Duration::ZERO);
+        let reopened = cache.open_subgroup(stream_key(0));
+        let _ = reopened.insert(stream_object(0, 0));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher);
+
+        // Act
+        task_sender
+            .send(send_task_in_generation(0, 1))
+            .await
+            .unwrap();
+        let first = next_events(&mut observers.sent, 2).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        for object_id in 1..=3 {
+            let _ = reopened.insert(stream_object(0, object_id));
+        }
+        let later = next_events(&mut observers.sent, 3).await;
+        reopened.finish();
+        let end = next_events(&mut observers.sent, 1).await;
+
+        // Assert: objects 1, 2, 3 follow object 0 on the same stream
+        assert_eq!(first, vec!["header 0", "0/0"]);
+        assert_eq!(later, vec!["0/1", "0/2", "0/3"]);
+        assert_eq!(end, vec!["fin"]);
     }
 
     #[tokio::test]

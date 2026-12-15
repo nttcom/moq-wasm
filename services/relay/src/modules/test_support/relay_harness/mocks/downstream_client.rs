@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use moqt::fetch::UnknownRange;
 use moqt::object::{DataStreamResetCode, DatagramDelivery, SubgroupPart, UnencodableObject};
 use moqt::publish::PublishDoneCode;
@@ -59,11 +61,38 @@ fn refuse_location_as_draft14(group_id: u64, object_id: u64) -> anyhow::Result<(
     Ok(())
 }
 
+struct WriteGate {
+    at: moqt::object::Location,
+    entered: tokio::sync::Semaphore,
+    released: tokio::sync::Semaphore,
+}
+
+pub(crate) struct WriteGateController {
+    gate: Arc<WriteGate>,
+}
+
+impl WriteGateController {
+    pub(crate) async fn wait_until_entered(&self) {
+        let permit = self
+            .gate
+            .entered
+            .acquire()
+            .await
+            .expect("the write gate stays alive");
+        permit.forget();
+    }
+
+    pub(crate) fn release(&self) {
+        self.gate.released.add_permits(1);
+    }
+}
+
 struct MockDataSender {
     sent: mpsc::UnboundedSender<Sent>,
     stall_writes: bool,
     withhold_acknowledgements: bool,
     refuses_draft14_values: bool,
+    write_gate: Option<Arc<WriteGate>>,
 }
 
 #[async_trait::async_trait]
@@ -71,6 +100,17 @@ impl DataSender for MockDataSender {
     async fn send_object(&mut self, object: SubgroupPart) -> anyhow::Result<()> {
         if self.stall_writes && !matches!(object, SubgroupPart::Header(_)) {
             std::future::pending::<()>().await
+        }
+        if let Some(gate) = &self.write_gate
+            && let SubgroupPart::Object(written) = &object
+            && written.location == gate.at
+        {
+            gate.entered.add_permits(1);
+            gate.released
+                .acquire()
+                .await
+                .expect("the write gate stays alive")
+                .forget();
         }
         if self.refuses_draft14_values {
             refuse_as_draft14(&object)?;
@@ -134,6 +174,7 @@ struct MockStreamSenderFactory {
     stall_writes: bool,
     withhold_acknowledgements: bool,
     refuses_draft14_values: bool,
+    write_gate: Option<Arc<WriteGate>>,
 }
 
 #[async_trait::async_trait]
@@ -153,6 +194,7 @@ impl StreamSenderFactory for MockStreamSenderFactory {
             stall_writes: self.stall_writes,
             withhold_acknowledgements: self.withhold_acknowledgements,
             refuses_draft14_values: self.refuses_draft14_values,
+            write_gate: self.write_gate.clone(),
         }))
     }
 }
@@ -175,6 +217,7 @@ pub(crate) struct MockPublisher {
     mixes_forwarding_preferences: bool,
     datagram_payload_limit: usize,
     refuses_draft14_values: bool,
+    write_gate: Option<Arc<WriteGate>>,
 }
 
 pub(crate) struct MockPublisherObservers {
@@ -205,6 +248,7 @@ impl MockPublisher {
                 mixes_forwarding_preferences,
                 datagram_payload_limit: usize::MAX,
                 refuses_draft14_values: false,
+                write_gate: None,
             },
             MockPublisherObservers {
                 sent: receiver,
@@ -240,6 +284,19 @@ impl MockPublisher {
             refuses_draft14_values: true,
             ..self
         }
+    }
+
+    pub(crate) fn gating_write_at(
+        mut self,
+        at: moqt::object::Location,
+    ) -> (Self, WriteGateController) {
+        let gate = Arc::new(WriteGate {
+            at,
+            entered: tokio::sync::Semaphore::new(0),
+            released: tokio::sync::Semaphore::new(0),
+        });
+        self.write_gate = Some(gate.clone());
+        (self, WriteGateController { gate })
     }
 
     pub(crate) fn channel_taking_datagrams_up_to(limit: usize) -> (Self, MockPublisherObservers) {
@@ -319,6 +376,7 @@ impl Publisher for MockPublisher {
             stall_writes: self.stall_writes,
             withhold_acknowledgements: self.withhold_acknowledgements,
             refuses_draft14_values: self.refuses_draft14_values,
+            write_gate: self.write_gate.clone(),
         })
     }
 
