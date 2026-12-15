@@ -2,16 +2,9 @@ use std::collections::VecDeque;
 
 use crate::media::g711::{G711, SAMPLES_PER_PACKET};
 
-/// Audio is held back until this much is buffered, so the jitter of the
-/// MoQT side does not leave gaps in the 20 ms RTP clock.
 const TARGET_SAMPLES: usize = 2 * SAMPLES_PER_PACKET;
-/// Above this the oldest audio is dropped down to the target, so a burst
-/// after a stall does not delay the call for good.
 const MAX_SAMPLES: usize = 6 * SAMPLES_PER_PACKET;
 
-/// The G.711 audio waiting to go to the phone. The trunk gets one packet
-/// every 20 ms whether audio arrived or not, so an empty or refilling buffer
-/// plays silence.
 pub(crate) struct Playout {
     codec: G711,
     samples: VecDeque<u8>,
@@ -86,9 +79,6 @@ mod tests {
     }
 
     proptest! {
-        /// Every packet is 20 ms long, the buffer never holds more than its
-        /// maximum, and each packet of audio is a stretch of what was pushed,
-        /// later than the one before it.
         #[test]
         fn packets_are_whole_bounded_and_in_order(
             steps in prop::collection::vec(

@@ -7,7 +7,6 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use crate::NoiseSuppressor;
 
-/// The most samples one `process` call takes; a render quantum is 128.
 const CAPACITY: usize = 4_096;
 
 struct Channel {

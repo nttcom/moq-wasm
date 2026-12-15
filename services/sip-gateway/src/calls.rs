@@ -23,17 +23,12 @@ use crate::{
     webhook::{CallWebhook, Decision, IncomingCall},
 };
 
-/// The caller an INVITE shows for an app without a number of its own.
 const ANONYMOUS_CALLER: &str = "anonymous";
-/// The relay token outlives the longest call by this much.
 const RELAY_TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
 
-/// The calls in progress, at most `max_calls_per_app` for each app.
 pub(crate) struct Calls {
     context: Arc<CallContext>,
     max_calls_per_app: usize,
-    /// The apps' numbers and call webhooks; `None` refuses every INVITE
-    /// from the trunk with 404.
     registry: Option<Arc<RegistryStore>>,
     webhook: CallWebhook,
     active: Arc<Mutex<HashMap<String, ActiveCall>>>,
@@ -45,11 +40,8 @@ struct ActiveCall {
     hang_up: CancellationToken,
 }
 
-/// A call counted against its app's limit until it is dropped, which the
-/// call does once it has ended, before it leaves the relay.
 pub(crate) struct CallSlot {
     pub(crate) call_id: String,
-    /// Cancelled to end the call (SIGTERM).
     pub(crate) hang_up: CancellationToken,
     active: Arc<Mutex<HashMap<String, ActiveCall>>>,
 }
@@ -63,12 +55,9 @@ impl Drop for CallSlot {
     }
 }
 
-/// An app server's request for an outbound call (`POST /calls`).
 #[derive(Deserialize)]
 pub(crate) struct CallRequest {
-    /// The room, `<app>/...`.
     pub(crate) namespace_prefix: String,
-    /// The broadcast the page publishes for this call, under the room.
     pub(crate) peer: String,
     pub(crate) to: String,
 }
@@ -76,15 +65,12 @@ pub(crate) struct CallRequest {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PlacedCall {
     pub(crate) call_id: String,
-    /// `<room>/phone/<call_id>`, the broadcast the gateway publishes.
     pub(crate) namespace: String,
 }
 
 #[derive(Debug)]
 pub(crate) enum PlaceError {
-    /// The peer is not a broadcast of the room, or is the gateway's own.
     InvalidPeer,
-    /// The app has `max_calls_per_app` calls in progress.
     Busy,
     Failed(anyhow::Error),
 }
@@ -105,8 +91,6 @@ impl Calls {
         }
     }
 
-    /// Starts the call and returns at once; the call reports its progress
-    /// on its `call` track.
     pub(crate) fn place(
         &self,
         authorized: AuthorizedCall,
@@ -136,8 +120,6 @@ impl Calls {
         Ok(placed)
     }
 
-    /// Answers an INVITE the trunk sent: rings, asks the webhook of the app
-    /// the number belongs to, and bridges the call into the room it names.
     async fn answer(&self, mut invite: InboundInvite) {
         let Some(registry) = &self.registry else {
             return reject(&invite.dialog, StatusCode::NotFound);
@@ -240,7 +222,6 @@ impl Calls {
         call::run(self.context.clone(), plan).await;
     }
 
-    /// Ends every call with BYE (or CANCEL) and waits until they have ended.
     pub(crate) async fn hang_up_all(&self) {
         for call in self.active.lock().expect("calls lock").values() {
             call.hang_up.cancel();
@@ -249,7 +230,6 @@ impl Calls {
         self.tasks.wait().await;
     }
 
-    /// A new call of the app, unless it has its maximum in progress.
     fn reserve(&self, app_id: &str) -> Option<CallSlot> {
         let mut active = self.active.lock().expect("calls lock");
         let in_progress = active.values().filter(|call| call.app_id == app_id).count();
@@ -272,9 +252,6 @@ impl Calls {
         })
     }
 
-    /// The call bridged into the room `namespace_prefix` with `peer`, which
-    /// joins the relay with a token signed with `secret` (none without
-    /// authorization).
     fn plan(
         &self,
         slot: CallSlot,
@@ -337,8 +314,6 @@ impl Drop for InboundTask {
     }
 }
 
-/// The room and the peer the app's webhook bridges the call into, or the
-/// status that refuses the INVITE; `None` once the trunk cancelled it.
 async fn webhook_decision(
     webhook: &CallWebhook,
     url: &str,
@@ -386,7 +361,6 @@ async fn webhook_decision(
     }
 }
 
-/// Resolves once the trunk ended the dialog (CANCEL) or it is gone.
 async fn cancelled(states: &mut DialogStateReceiver) {
     while let Some(state) = states.recv().await {
         if matches!(state, DialogState::Terminated(..)) {
@@ -395,8 +369,6 @@ async fn cancelled(states: &mut DialogStateReceiver) {
     }
 }
 
-/// The peer's namespace elements, when it is a broadcast of the room other
-/// than a call's.
 fn peer_of_room(namespace_prefix: &str, peer: &str) -> Result<Vec<String>, PlaceError> {
     let relative = peer
         .strip_prefix(namespace_prefix)
@@ -409,8 +381,6 @@ fn peer_of_room(namespace_prefix: &str, peer: &str) -> Result<Vec<String>, Place
     Ok(split(peer))
 }
 
-/// The client token the gateway joins the relay with for one call: it
-/// publishes only the call's broadcast and subscribes only to the peer.
 fn relay_token(
     app_id: &str,
     secret: &str,

@@ -2,19 +2,10 @@ use gstreamer as gst;
 
 use super::loudness::{Loudness, WINDOW};
 
-/// About -40 dBFS: speech into a browser microphone is well above it, the
-/// background left by its noise suppression well below.
 const SPEECH_RMS: f32 = 0.01;
-/// A participant takes over only after this many windows of speech, so a
-/// short reply or a cough does not move the picture.
 const MIN_TURN_WINDOWS: usize = 10;
-/// A silence this long ends a turn.
 const PAUSE_WINDOWS: usize = 15;
 
-/// Start times on the composition's timeline, each with the input index of
-/// the active speaker from then on. Computed over the whole recording before
-/// compositing, so a switch starts where the new speaker starts talking, and
-/// the first speaker holds the stage from time 0.
 #[derive(Default)]
 pub(super) struct Speakers(Vec<(gst::ClockTime, usize)>);
 
@@ -26,7 +17,6 @@ struct Turn {
 }
 
 impl Speakers {
-    /// `loudness` is indexed by input; an input without audio never speaks.
     pub(super) fn detect(loudness: &[Option<&Loudness>]) -> Self {
         let windows = loudness
             .iter()
@@ -71,14 +61,12 @@ impl Speakers {
         }
     }
 
-    /// `None` when nobody ever speaks.
     pub(super) fn at(&self, time: gst::ClockTime) -> Option<usize> {
         let index = self.0.partition_point(|&(start, _)| start <= time);
         index.checked_sub(1).map(|index| self.0[index].1)
     }
 }
 
-/// The input that is loudest in `window` and loud enough to be speech.
 fn loudest(loudness: &[Option<&Loudness>], window: usize) -> Option<usize> {
     loudness
         .iter()
@@ -97,7 +85,6 @@ mod tests {
     const LOUD: f32 = 0.1;
     const QUIET: f32 = 0.05;
 
-    /// One window per character: `-` silent, `q` quiet speech, `L` loud speech.
     fn loudness(pattern: &str) -> Loudness {
         Loudness {
             rms: pattern

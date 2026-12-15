@@ -30,33 +30,20 @@ pub(crate) use session_timer::{Refresher, SessionTimer};
 
 const USER_AGENT: &str = "moq-wasm sip-gateway";
 
-/// How the gateway reaches the trunk.
 pub(crate) struct TrunkSettings {
-    /// `host[:port]` of the trunk's TLS signalling (5061 when absent), also
-    /// the host of every Request-URI and the name its certificate must carry.
     pub(crate) host: String,
-    /// PEM roots the trunk's certificate is verified against.
     pub(crate) ca_certificates: Vec<u8>,
-    /// Answers a 401/407 to an INVITE (digest, RFC 3261 §22).
     pub(crate) credential: Option<(String, String)>,
-    /// The addresses the trunk sends its INVITEs from; an INVITE from any
-    /// other is refused with 403.
     pub(crate) signalling_addresses: Vec<AddressRange>,
 }
 
-/// Where the gateway takes SIP over TLS. Its address is also the Via and
-/// Contact of every request, so the trunk's in-dialog requests reach it.
 pub(crate) struct ListenSettings {
     pub(crate) address: SocketAddr,
-    /// The address the trunk reaches `address` at, when it is behind NAT.
     pub(crate) public_address: Option<SocketAddr>,
-    /// PEM certificate chain and private key the listener presents.
     pub(crate) certificate: Vec<u8>,
     pub(crate) private_key: Vec<u8>,
 }
 
-/// The gateway's SIP user agent towards one trunk over TLS. It sends no
-/// REGISTER: the trunk knows the gateway by its address and credentials.
 pub(crate) struct SipTrunk {
     dialog_layer: Arc<DialogLayer>,
     host: String,
@@ -66,21 +53,15 @@ pub(crate) struct SipTrunk {
     _request_task: JoinHandle<()>,
 }
 
-/// An INVITE from the trunk, not answered yet.
-/// The gateway answers it with `ringing`, `accept` or `reject` on `dialog`.
 pub(crate) struct InboundInvite {
     pub(crate) dialog: InviteDialog,
     pub(crate) states: DialogStateReceiver,
-    /// The caller's number as the trunk shows it, or `anonymous`.
     pub(crate) from: String,
-    /// The number dialled: the user of the Request-URI.
     pub(crate) to: String,
     pub(crate) offer: String,
-    /// The session timer the INVITE asked for and the gateway accepted.
     pub(crate) timer: Option<SessionTimer>,
 }
 
-/// An INVITE the trunk has not finished answering, then the dialog it set up.
 pub(crate) struct OutboundInvite {
     pub(crate) dialog: InviteDialog,
     pub(crate) states: DialogStateReceiver,
@@ -88,8 +69,6 @@ pub(crate) struct OutboundInvite {
 }
 
 impl SipTrunk {
-    /// Also returns the INVITEs the trunk sends to start a call. Fails when
-    /// the TLS listener cannot bind or load its certificate and key.
     pub(crate) async fn run(
         listen: ListenSettings,
         settings: TrunkSettings,
@@ -120,8 +99,6 @@ impl SipTrunk {
         let router = dialog_layer.clone();
         let signalling_addresses = settings.signalling_addresses;
         let (invite_sender, invite_receiver) = mpsc::unbounded_channel();
-        // In-dialog requests (BYE, re-INVITE) reach the dialog they belong
-        // to; an INVITE outside a dialog starts an inbound call.
         let request_task = tokio::spawn(async move {
             while let Some(mut transaction) = incoming.recv().await {
                 let result = match router.match_dialog(&transaction) {
@@ -168,8 +145,6 @@ impl SipTrunk {
         Ok((trunk, invite_receiver))
     }
 
-    /// Sends an INVITE for `to` from `from` (E.164 numbers, or a user name
-    /// for `from`) carrying `offer`, with `call_id` as its Call-ID.
     pub(crate) fn invite(
         &self,
         call_id: &str,
@@ -213,9 +188,6 @@ impl SipTrunk {
     }
 }
 
-/// Refuses an INVITE from outside `signalling_addresses` with 403; otherwise
-/// hands it over as an `InboundInvite`, with a task driving its transaction
-/// until the ACK or CANCEL.
 async fn receive_invite(
     router: &DialogLayer,
     signalling_addresses: &[AddressRange],
@@ -282,7 +254,6 @@ async fn receive_invite(
     Ok(())
 }
 
-/// The header an answer with SDP carries.
 pub(crate) fn sdp_content_type() -> Vec<Header> {
     vec![Header::ContentType("application/sdp".into())]
 }
@@ -293,10 +264,8 @@ impl Drop for SipTrunk {
     }
 }
 
-/// What a dialog state means to the call.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
-    /// 180 or 183, with its status.
     Ringing(u16),
     /// The 2xx, its SDP answer and the session timer it settles; for an
     /// inbound call, the ACK to the gateway's 2xx.

@@ -13,23 +13,17 @@ use crate::media::{
     g711::{G711, SAMPLES_PER_PACKET},
 };
 
-/// The phone side of a call's media: one SDES-SRTP audio stream
-/// (RTP/SAVP, RFC 4568) with the trunk, without ICE or DTLS.
 pub(crate) struct RtpLeg {
     peer_connection: PeerConnection,
 }
 
-/// What the answer settled.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Negotiated {
     pub(crate) codec: G711,
-    /// The payload type of RFC 4733 events, when the answer accepts them.
     pub(crate) telephone_event: Option<u8>,
 }
 
 impl RtpLeg {
-    /// Binds the media socket and returns the SDP offer: PCMU, then PCMA,
-    /// then `telephone-event`, with an SRTP key.
     pub(crate) async fn offer(media_address: Option<IpAddr>) -> Result<(Self, String)> {
         let peer_connection = PeerConnection::new(configuration(media_address));
         peer_connection.add_transceiver(MediaKind::Audio, TransceiverDirection::SendRecv);
@@ -43,9 +37,6 @@ impl RtpLeg {
         Ok((Self { peer_connection }, offer.to_sdp_string()))
     }
 
-    /// Binds the media socket and answers the trunk's offer with the first
-    /// G.711 format it lists. Fails when the offer is not SRTP keyed with
-    /// SDES or lists no G.711 codec, which the caller refuses with 488.
     pub(crate) async fn answer_offer(
         offer: &str,
         media_address: Option<IpAddr>,
@@ -72,8 +63,6 @@ impl RtpLeg {
         Ok((Self { peer_connection }, answer.to_sdp_string(), negotiated))
     }
 
-    /// Applies the trunk's answer. Fails when the answer is not SRTP keyed
-    /// with SDES or picks no G.711 codec.
     pub(crate) async fn answer(&self, answer: &str) -> Result<Negotiated> {
         let description =
             SessionDescription::parse(SdpType::Answer, answer).context("parse SDP answer")?;
@@ -99,9 +88,6 @@ impl RtpLeg {
         }
     }
 
-    /// The payloads of the trunk's audio packets in `codec`, until the
-    /// connection closes. Packets of another payload type (telephone-event,
-    /// comfort noise) are skipped.
     pub(crate) async fn receive(&self, codec: G711, mut on_payload: impl FnMut(&[u8])) {
         while let Some(event) = self.peer_connection.recv().await {
             let PeerConnectionEvent::Track(transceiver) = event else {
@@ -126,14 +112,12 @@ impl RtpLeg {
     }
 }
 
-/// Sends 20 ms G.711 packets on the leg, numbering and timestamping them.
 pub(crate) struct RtpSender {
     peer_connection: PeerConnection,
     payload_type: u8,
     ssrc: u32,
     sequence_number: u16,
     timestamp: u32,
-    /// The timestamp of the event being sent: its first packet's.
     event_timestamp: u32,
 }
 
@@ -176,7 +160,6 @@ impl RtpSender {
     }
 }
 
-/// SDES-SRTP with PCMU, PCMA and `telephone-event`, without ICE or DTLS.
 fn configuration(media_address: Option<IpAddr>) -> RtcConfiguration {
     let mut config = RtcConfiguration::sip();
     config.keying = Keying::Sdes;
@@ -216,8 +199,6 @@ fn negotiated_codec(description: &SessionDescription) -> Result<G711> {
         .context("no G.711 codec is listed")
 }
 
-/// The payload type `a=rtpmap` gives `telephone-event/8000` in the audio
-/// section.
 fn telephone_event(description: &SessionDescription) -> Option<u8> {
     let audio = description
         .media_sections
