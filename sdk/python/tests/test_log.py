@@ -1,5 +1,7 @@
 import json
 import logging
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -184,6 +186,36 @@ async def test_the_records_of_a_session_with_a_token_go_to_telemetry_under_it(re
 def log_record(target: str, message: str) -> tuple[str, str, None]:
     record = {"timeMs": 0, "level": "warn", "target": target, "message": message, "fields": {}}
     return ("log", json.dumps(record), None)
+
+
+def test_stopping_the_log_sink_wakes_wait_log_records():
+    # Arrange: a fresh process with the native sink installed, waiting for records
+    script = """
+import threading, time
+from moq_wasm import _native
+
+_native.set_log_sink("info", False)
+waited = []
+def wait():
+    waited.append(_native.wait_log_records())
+waiter = threading.Thread(target=wait, daemon=True)
+waiter.start()
+time.sleep(0.7)
+assert waited == [], "wait_log_records returned without a record or a stop"
+
+# Act
+_native.stop_log_sink()
+
+# Assert: the waiting call returns [], then later calls return [] without waiting
+waiter.join(10)
+assert waited == [[]], f"wait_log_records did not wake on stop: {waited}"
+assert _native.wait_log_records() == []
+"""
+    # Act
+    finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+
+    # Assert
+    assert finished.returncode == 0, finished.stderr
 
 
 def test_a_failing_logging_handler_does_not_stop_the_records_that_follow():

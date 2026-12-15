@@ -36,7 +36,13 @@ def set_log_sink(level: str, spans: bool) -> None:
 def wait_log_records() -> list[tuple[str, str, str | None]]:
     """Return queued `(kind, json, token)` records (`kind` is `"log"` or `"span"`, `token` is the owning session's token).
 
-    Waits up to 0.5 s (GIL released) and returns `[]` on timeout; prepends a `log records dropped` warning if the queue overflowed.
+    Blocks (GIL released) until a record or `stop_log_sink` arrives, returning `[]` after the stop; prepends a `log records dropped` warning if the queue overflowed.
+    Raises `RuntimeError` before `set_log_sink`.
+    """
+
+def stop_log_sink() -> None:
+    """Wake `wait_log_records` so it returns `[]` once the records queued before it are drained.
+
     Raises `RuntimeError` before `set_log_sink`.
     """
 
