@@ -317,7 +317,7 @@ mod tests {
             (control.start, control.end_group),
             (Some(location(2, 0)), None)
         );
-        assert_eq!(control.largest_at_update, Some(location(3, 1)));
+        assert_eq!(control.largest_at_restart, Some(location(3, 1)));
     }
 
     #[tokio::test]

@@ -60,7 +60,7 @@ impl SchedulePosition {
         let restarts = (control.restarts, control.resumes);
         if restarts != self.restarts {
             self.restarts = restarts;
-            self.start = resolve_start_location(control.start, &control.largest_at_update);
+            self.start = resolve_start_location(control.start, &control.largest_at_restart);
             return true;
         }
         if starts_before(self.start, control.start) {

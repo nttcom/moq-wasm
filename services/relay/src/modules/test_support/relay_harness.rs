@@ -113,7 +113,7 @@ impl EgressRunnerHandle {
                 subscriber_priority,
                 control.forward,
                 None,
-                control.largest_at_update,
+                control.largest_at_restart,
             ));
         });
     }
@@ -139,6 +139,10 @@ impl EgressRunnerHandle {
 
     pub(crate) fn sent_so_far(&mut self) -> Vec<Sent> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+    }
+
+    pub(crate) fn publish_done_so_far(&mut self) -> Option<SentPublishDone> {
+        self.publish_done.try_recv().ok()
     }
 
     pub(crate) fn assert_nothing_more_sent(&mut self) {

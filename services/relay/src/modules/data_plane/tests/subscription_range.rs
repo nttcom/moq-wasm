@@ -9,8 +9,12 @@ use moqt::{
 use crate::modules::{
     domain::delivery_control::DeliveryControl,
     test_support::relay_harness::{
-        RelayHarness, Sent, downstream_object_ids, fixtures::location, receive_objects_until_close,
-        receive_objects_until_end,
+        RelayHarness, Sent, downstream_object_ids,
+        fixtures::{
+            cached_object::{stream_key, stream_object},
+            location,
+        },
+        receive_objects_until_close, receive_objects_until_end,
     },
 };
 
@@ -315,4 +319,34 @@ async fn update_ending_the_range_sends_publish_done_after_resetting_the_open_str
     let publish_done = egress.expect_publish_done().await;
     assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
     assert_eq!(publish_done.stream_count, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_subgroup_sends_nothing_before_a_start_moved_forward() {
+    // Arrange: delivery resumed past 1/0
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let subgroup = harness.cache().open_subgroup(stream_key(1));
+    subgroup.insert(stream_object(1, 0)).unwrap();
+    egress.expect_stream_priority().await;
+    egress.pause();
+    egress.resume(harness.cache().largest_location());
+
+    // Act: the Start moves past 1/1 before egress handles the resume
+    subgroup.insert(stream_object(1, 1)).unwrap();
+    egress.apply_subscribe_update(DeliveryControl::new(
+        128,
+        true,
+        &FilterType::AbsoluteStart {
+            location: location(1, 2),
+        },
+        harness.cache().largest_location(),
+    ));
+    subgroup.insert(stream_object(1, 2)).unwrap();
+    subgroup.finish();
+
+    // Assert
+    receive_objects_until_end(&mut egress).await;
+    let objects = receive_objects_until_close(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2]);
 }
