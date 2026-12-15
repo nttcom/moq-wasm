@@ -114,7 +114,7 @@ Lower numeric priority goes first (draft-14 §7) so control never queues behind 
 ### Policy Bot, SDKs & Telemetry
 - **Policy bot**: Uses `robotics::Driver` on `<room>/bots/policy`, subscribing to `state` (and cameras) and publishing `action` chunks with observation `basis`. `examples/rust/moq-robot-policy` runs standalone; `bot-dispatcher` integration needs a Rust bot-protocol client (like Python's `moq-bot-job`).
 - **SDK wrappers**: Rust robot (`moq_wasm::robotics::run_robot`), Rust policy (`moq_wasm::robotics::offer_actions`), browser operator (`createBroadcast` + `eventTimelines` + `subscribeCurrentGroup`). Rust/Python read timelines via `RemoteBroadcast.event_timeline(name)` (joining FETCH + auto-resubscribe + priority/`DELIVERY TIMEOUT`).
-- **Telemetry**: `INFO` on driver change (`control_reason`), holds (`hold_reason`: `stale`/`session`), and episode start/end (`episode_id`); `DEBUG` on applied-action `loop_latency_ms` (`now - basis`).
+- **Telemetry**: `INFO` on driver change or stale (`control_reason`), holds (`hold_reason`: `stale`/`session`), and episode start/end (`episode_id`); `DEBUG` on applied-action `loop_latency_ms` (`now - basis`).
 
 ## Alternatives & Remaining Work
 

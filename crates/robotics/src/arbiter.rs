@@ -536,6 +536,21 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_episode_after_a_held_end_goes_stale_without_a_hold() {
+        // Arrange
+        let mut arbiter = driven_by(POLICY);
+        arbiter.end_episode(1010);
+
+        // Act
+        let started = arbiter.start_episode(1020, true);
+        let stale = arbiter.tick(1520);
+
+        // Assert
+        assert_eq!(started, [control(Some(POLICY), ControlReason::Episode)]);
+        assert_eq!(stale, [control(Some(POLICY), ControlReason::Stale)]);
+    }
+
+    #[test]
     fn the_policys_left_stops_it_until_the_next_episode() {
         // Arrange
         let mut arbiter = driven_by(POLICY);
