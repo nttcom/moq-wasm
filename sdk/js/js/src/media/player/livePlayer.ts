@@ -418,20 +418,22 @@ export class LivePlayer {
       ? undefined
       : (shared ??
         new BroadcastCatalog(session, namespace, { deliveryObserver: this.context.observer, onLog: this.context.log }))
+    let generation = 0
     await this.queueTrackChange(async () => {
       this.context.session = session
       this.context.namespace = namespace
       this.givenTracks = given
       this.started = true
       this.watchGeneration += 1
+      generation = this.watchGeneration
       if (catalog) {
         this.listenTo(catalog, !shared)
       }
       this.changed()
     })
     if (given) {
-      if (!(await this.followGivenTracks(given))) {
-        void this.waitForPublisher(this.watchGeneration)
+      if (!(await this.followGivenTracks(given, generation))) {
+        void this.waitForPublisher(generation)
       }
       return
     }
@@ -481,16 +483,26 @@ export class LivePlayer {
     this.catalog = { catalog, owned, unlisten }
   }
 
-  private async followGivenTracks(tracks: LiveTracks): Promise<boolean> {
+  private async followGivenTracks(tracks: LiveTracks, generation: number): Promise<boolean> {
     try {
-      await this.queueTrackChange(() => this.applyGivenTracks(tracks))
-      return true
+      return await this.queueTrackChange(async () => {
+        if (generation !== this.watchGeneration) {
+          return true
+        }
+        await this.applyGivenTracks(tracks)
+        return true
+      })
     } catch (error) {
       if (!(error instanceof RequestError && error.errorCode === RequestErrorCode.TrackDoesNotExist)) {
         throw error
       }
-      await this.queueTrackChange(() => this.forgetPublisher(false, { key: 'playbackIdle' }))
-      return false
+      return await this.queueTrackChange(async () => {
+        if (generation !== this.watchGeneration) {
+          return true
+        }
+        await this.forgetPublisher(false, { key: 'playbackIdle' })
+        return false
+      })
     }
   }
 
@@ -505,7 +517,7 @@ export class LivePlayer {
         return
       }
       try {
-        if (await this.followGivenTracks(tracks)) {
+        if (await this.followGivenTracks(tracks, generation)) {
           return
         }
       } catch (error) {
@@ -1008,9 +1020,12 @@ export class LivePlayer {
     this.changed()
   }
 
-  private queueTrackChange(change: () => Promise<void>): Promise<void> {
+  private queueTrackChange<T>(change: () => Promise<T>): Promise<T> {
     const run = this.trackChanges.then(change)
-    this.trackChanges = run.catch(() => undefined)
+    this.trackChanges = run.then(
+      () => undefined,
+      () => undefined
+    )
     return run
   }
 
