@@ -22,6 +22,7 @@ use std::{
 };
 
 use bytes::BytesMut;
+use tokio::sync::watch;
 
 use crate::{
     RequestFailure,
@@ -35,7 +36,7 @@ use crate::{
                 namespace_interest::NamespaceInterest,
             },
             data_plane::stream::stream_sender::StreamSender,
-            domains::{connection::Connection, session_context::SessionContext},
+            domains::{connection::Connection, join_namespace, session_context::SessionContext},
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
                 track_subscriptions::{self, FullTrackName, TrackSubscriptions},
@@ -115,6 +116,8 @@ struct RequestStream {
     default_publisher_priority: u8,
     fetch: ServedFetch,
     reader_stop: Arc<tokio::sync::Notify>,
+    drain: watch::Sender<bool>,
+    peer_ended: watch::Sender<bool>,
     held_namespaces: Option<HashSet<Vec<String>>>,
     update_waiters: Arc<UpdateWaiters>,
     blocked_tracks: HashSet<(Vec<String>, String)>,
@@ -130,6 +133,8 @@ impl RequestStream {
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
             fetch: ServedFetch::Open,
             reader_stop: Arc::default(),
+            drain: watch::channel(false).0,
+            peer_ended: watch::channel(false).0,
             held_namespaces: None,
             update_waiters: Arc::default(),
             blocked_tracks: HashSet::new(),
@@ -630,6 +635,7 @@ impl ControlChannel {
         track_namespace_prefix: Vec<String>,
         interest: NamespaceInterest,
     ) -> Result<Vec<RequestId>, TransportSendError> {
+        let prefix = join_namespace(&track_namespace_prefix);
         let mut kinds = Vec::new();
         if interest.includes_namespaces() {
             kinds.push(RequestStreamKind::SubscribeNamespace(
@@ -647,11 +653,41 @@ impl ControlChannel {
                 .collect()
         };
         let mut ended = Vec::new();
+        let mut waits = Vec::new();
         for stream in streams {
             ended.extend(stream.announced.end());
-            match cancel(Some(stream)).await {
-                Ok(()) | Err(TransportSendError::ConnectionLost { .. }) => {}
-                Err(error) => return Err(error),
+            let peer_ended = stream.peer_ended.subscribe();
+            stream.drain.send_replace(true);
+            match stream.sender.reset(cancelled()).await {
+                Ok(()) => waits.push((stream.reader_stop, peer_ended)),
+                Err(TransportSendError::ConnectionLost { .. }) => {}
+                Err(error) => {
+                    stream.reader_stop.notify_one();
+                    for (reader_stop, _) in waits {
+                        reader_stop.notify_one();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        if !waits.is_empty() {
+            let finished_in_time = {
+                let waiting =
+                    futures::future::join_all(waits.iter_mut().map(|(_, peer_ended)| async move {
+                        let _ = peer_ended.wait_for(|ended| *ended).await;
+                    }));
+                executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, waiting)
+                    .await
+                    .is_ok()
+            };
+            if !finished_in_time {
+                tracing::debug!(
+                    track_namespace_prefix = %prefix,
+                    "timed out waiting for the peer to end a namespace request stream"
+                );
+                for (reader_stop, _) in &waits {
+                    reader_stop.notify_one();
+                }
             }
         }
         Ok(ended)
@@ -824,11 +860,13 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                data_receiver, datagram_object, in_memory_draft18_sessions, location,
-                mandatory_track_properties, next_datagram, next_event, next_subgroup,
-                notify_datagram, published_track_between, read_fetch_objects, sent_update,
-                spawn_connected_draft18_sessions, subscribe_requested, subscribed_track_reader,
-                unread_events_at_the_limit, use_up_bidi_streams, within,
+                data_receiver, datagram_object,
+                holding_close::in_memory_draft18_sessions_holding_accepted_close,
+                in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
+                next_event, next_subgroup, notify_datagram, published_track_between,
+                read_fetch_objects, sent_update, spawn_connected_draft18_sessions,
+                subscribe_requested, subscribed_track_reader, unread_events_at_the_limit,
+                use_up_bidi_streams, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
@@ -2576,6 +2614,98 @@ mod tests {
         assert!(ended.contains(&room.request_id()));
         assert_eq!(sorted(ended.clone()), sorted(announced));
         assert_eq!(sorted(ended), sorted(withdrawn));
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_a_namespace_waits_for_the_peer_to_end_the_old_stream() {
+        // Arrange: the client holds its half of the SUBSCRIBE_NAMESPACE request stream open
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        let subscriber = server.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+
+        // Act: the server unsubscribes, then subscribes the same prefix again
+        let subscriber = server.subscriber();
+        let resubscribing = tokio::spawn(async move {
+            subscriber
+                .unsubscribe_namespace("live".into())
+                .await
+                .unwrap();
+            subscriber
+                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let old = next_event(&client).await;
+        assert!(
+            matches!(old, SessionEvent::UnsubscribeNamespace(_)),
+            "{old:?}"
+        );
+        let early = tokio::time::timeout(std::time::Duration::from_millis(200), async {
+            loop {
+                if let SessionEvent::SubscribeNameSpace(_) = next_event(&client).await {
+                    break;
+                }
+            }
+        })
+        .await;
+        gate.open();
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        let result = resubscribing.await.unwrap();
+
+        // Assert: the new SUBSCRIBE_NAMESPACE was not sent before the peer ended the old stream
+        assert!(
+            early.is_err(),
+            "new SUBSCRIBE_NAMESPACE arrived before the old stream ended at the peer"
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
+        // Arrange
+        let (client, server, _gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        let subscriber = server.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace("live".into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        tokio::time::pause();
+
+        // Act
+        let started = tokio::time::Instant::now();
+        let ended = server
+            .subscriber()
+            .unsubscribe_namespace("live".into())
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        tokio::time::resume();
+
+        // Assert: the wait is bounded by the control timeout
+        assert!(ended.is_empty(), "{ended:?}");
+        let timeout = crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT;
+        assert!(elapsed >= timeout, "{elapsed:?}");
+        assert!(
+            elapsed < timeout + std::time::Duration::from_secs(1),
+            "{elapsed:?}"
+        );
     }
 
     #[tokio::test]
