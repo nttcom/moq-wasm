@@ -15,7 +15,7 @@ use crate::modules::{
             },
         },
     },
-    domain::object_cursor::ObjectCursor,
+    domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
 };
 
 use super::{TrackCache, TrackMalformed, location};
@@ -392,16 +392,34 @@ impl TrackCache {
         group_id: u64,
         reopen_count: usize,
         from: ObjectCursor,
+        end_exclusive: Option<u64>,
     ) -> Result<NextObject, TrackMalformed> {
         self.wait_until(|ledger| {
             if ledger.reopen_count_in_group(group_id) != reopen_count {
                 return Some(NextObject::Aborted);
             }
-            match ledger.next_group_object(group_id, from) {
-                Some(object) => Some(NextObject::Object(object)),
-                None if ledger.has_open_subgroup_in_group(group_id) => None,
-                None if ledger.is_group_aborted(group_id) => Some(NextObject::Aborted),
-                None => Some(NextObject::Finished),
+            let range_end = end_exclusive.map_or_else(
+                || LocationCursor::after_group(group_id),
+                |object_id| LocationCursor::At(location(group_id, object_id)),
+            );
+            let next = ledger.next_group_object(group_id, from).filter(|object| {
+                end_exclusive.is_none_or(|end| object.object.location.object_id < end)
+            });
+            let until = next.as_ref().map_or(range_end, |object| {
+                LocationCursor::At(object.object.location)
+            });
+            if ledger.positions_decided(group_id, from, until) {
+                return Some(match next {
+                    Some(object) => NextObject::Object(object),
+                    None => NextObject::Finished,
+                });
+            }
+            if ledger.has_open_subgroup_in_group(group_id) {
+                None
+            } else {
+                // draft-18 §10.12.3: an undecided position before the next
+                // object or the range end cannot be claimed non-existent.
+                Some(NextObject::Aborted)
             }
         })
         .await

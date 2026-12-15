@@ -17,6 +17,8 @@ from moq_bot_job.identity_token import IdentityToken, metadata_identity_token
 from moq_bot_job.telemetry import add_telemetry_arguments, report_logs, telemetry_endpoint
 
 BOT_KEY_ENV = "BOT_DISPATCHER_BOT_KEY"
+BOT_BINDING_KEY_ENV = "BOT_DISPATCHER_BOT_BINDING_KEY"
+BOT_BINDING_KEY_HEADER = "X-Bot-Binding-Key"
 DEFAULT_RELAY_URL = "https://127.0.0.1:4433"
 # A stop the app asked for is learnt at the next heartbeat.
 HEARTBEAT_SECONDS = 5.0
@@ -82,19 +84,29 @@ def bot_job_from_arguments(args: argparse.Namespace) -> BotJob:
 
 class BotDispatcher:
     """The bot's calls to the bot service. It presents the key the service gave it in `BOT_DISPATCHER_BOT_KEY`
-    when it was launched with one, and otherwise the Google ID token of the job's service account for
-    the service's URL."""
+    as its bearer when it was launched with one, and otherwise the Google ID token of the job's service
+    account for the service's URL. When launched with `BOT_DISPATCHER_BOT_BINDING_KEY`, it also sends that
+    key in `X-Bot-Binding-Key` alongside its bearer."""
 
-    def __init__(self, http: aiohttp.ClientSession, job: BotJob, key: str | None, identity: IdentityToken | None):
+    def __init__(
+        self,
+        http: aiohttp.ClientSession,
+        job: BotJob,
+        key: str | None,
+        binding_key: str | None,
+        identity: IdentityToken | None,
+    ):
         self._http = http
         self._url = f"{job.bot_dispatcher_url}/bots/{job.bot_type}/{job.bot_id}"
         self._key = key
+        self._binding_key = binding_key
         self._identity = identity
 
     @classmethod
     def from_env(cls, http: aiohttp.ClientSession, job: BotJob) -> "BotDispatcher":
         key = os.environ.get(BOT_KEY_ENV) or None
-        return cls(http, job, key, None if key else metadata_identity_token(http, job.bot_dispatcher_url))
+        binding_key = os.environ.get(BOT_BINDING_KEY_ENV) or None
+        return cls(http, job, key, binding_key, None if key else metadata_identity_token(http, job.bot_dispatcher_url))
 
     async def token(self) -> str | None:
         """A new token for the relay; None from a service without authorization, whose bots join
@@ -117,10 +129,13 @@ class BotDispatcher:
 
     async def _post(self, call: str, body: dict | None) -> dict:
         bearer = self._key if self._key else await self._identity.value()
+        headers = {"Authorization": f"Bearer {bearer}"}
+        if self._binding_key:
+            headers[BOT_BINDING_KEY_HEADER] = self._binding_key
         async with self._http.post(
             f"{self._url}/{call}",
             json=body,
-            headers={"Authorization": f"Bearer {bearer}"},
+            headers=headers,
             timeout=REQUEST_TIMEOUT,
         ) as response:
             answer = await response.json(content_type=None) or {}

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::{
     bot_types::{BotType, BotTypes},
     signer::BotTokenSigner,
-    store::{BotRecord, BotState, BotStore},
+    store::{BotAuth, BotRecord, BotState, BotStore},
 };
 
 /// A bot that has not reported for this long is taken as gone; the recorder
@@ -21,6 +21,7 @@ const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
 /// for the AI bots' image.
 const STARTUP_TIMEOUT_MS: u64 = 300_000;
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
+const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
 
 #[derive(Debug)]
 pub(crate) enum StartError {
@@ -166,7 +167,8 @@ impl Bots {
         {
             return Err(StartError::Conflict);
         }
-        let key = kind.starts_with_key().then(random_hex);
+        let key = random_hex();
+        let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
             id: id.clone(),
             bot_type: bot_type.to_string(),
@@ -176,7 +178,7 @@ impl Bots {
             error: None,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
-            key_sha256: key.as_deref().map(sha256_hex),
+            auth,
             output: None,
         };
         self.store
@@ -188,9 +190,7 @@ impl Bots {
             .await
             .map_err(StartError::Internal)?;
         let args = self.bot_args(kind, &record, request);
-        let env = key
-            .map(|key| vec![(BOT_KEY_ENV.to_string(), key)])
-            .unwrap_or_default();
+        let env = vec![(key_env.to_string(), key)];
         if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
             let failed = BotRecord {
                 state: BotState::Failed,
@@ -316,9 +316,12 @@ impl Bots {
         bot_type: &str,
         id: &str,
         bearer: Option<&str>,
+        binding_key: Option<&str>,
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
-        let record = self.authenticated(bot_type, id, bearer, now_ms).await?;
+        let record = self
+            .authenticated(bot_type, id, bearer, binding_key, now_ms)
+            .await?;
         if !is_active(&record, now_ms) {
             return Err(BotError::Ended);
         }
@@ -344,10 +347,13 @@ impl Bots {
         bot_type: &str,
         id: &str,
         bearer: Option<&str>,
+        binding_key: Option<&str>,
         heartbeat: Heartbeat,
         now_ms: u64,
     ) -> Result<bool, BotError> {
-        let record = self.authenticated(bot_type, id, bearer, now_ms).await?;
+        let record = self
+            .authenticated(bot_type, id, bearer, binding_key, now_ms)
+            .await?;
         if !is_active(&record, now_ms) {
             return Err(BotError::Ended);
         }
@@ -379,28 +385,35 @@ impl Bots {
         bot_type: &str,
         id: &str,
         bearer: Option<&str>,
+        binding_key: Option<&str>,
         now_ms: u64,
     ) -> Result<BotRecord, BotError> {
         let record = self.record(bot_type, id).await?.ok_or(BotError::NotFound)?;
-        let bearer = bearer.ok_or(BotError::Unauthorized)?;
-        let authentic = match (&record.key_sha256, &self.id_tokens) {
-            (Some(key_sha256), _) => {
-                verify_slices_are_equal(key_sha256.as_bytes(), sha256_hex(bearer).as_bytes())
-                    .is_ok()
+        let authentic = match &record.auth {
+            BotAuth::Key { key_sha256 } => bearer.is_some_and(|key| key_matches(key_sha256, key)),
+            BotAuth::IdToken => self.verify_id_token(bearer, id, now_ms).await,
+            BotAuth::IdTokenAndKey { key_sha256 } => {
+                binding_key.is_some_and(|key| key_matches(key_sha256, key))
+                    && self.verify_id_token(bearer, id, now_ms).await
             }
-            (None, Some(id_tokens)) => match id_tokens.verify(bearer, now_ms / 1000).await {
-                Ok(()) => true,
-                Err(error) => {
-                    tracing::info!(bot_id = id, %error, "bot identity refused");
-                    false
-                }
-            },
-            (None, None) => false,
         };
         if authentic {
             Ok(record)
         } else {
             Err(BotError::Unauthorized)
+        }
+    }
+
+    async fn verify_id_token(&self, bearer: Option<&str>, id: &str, now_ms: u64) -> bool {
+        let (Some(bearer), Some(id_tokens)) = (bearer, &self.id_tokens) else {
+            return false;
+        };
+        match id_tokens.verify(bearer, now_ms / 1000).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::info!(bot_id = id, %error, "bot identity refused");
+                false
+            }
         }
     }
 
@@ -466,6 +479,19 @@ fn is_active(record: &BotRecord, now_ms: u64) -> bool {
     !record.state.has_ended() && now_ms.saturating_sub(record.updated_at_ms) < timeout_ms
 }
 
+fn launched_with(kind: &BotType, key: &str) -> (BotAuth, &'static str) {
+    let key_sha256 = sha256_hex(key);
+    if kind.key_binds_id_token() {
+        (BotAuth::IdTokenAndKey { key_sha256 }, BOT_BINDING_KEY_ENV)
+    } else {
+        (BotAuth::Key { key_sha256 }, BOT_KEY_ENV)
+    }
+}
+
+fn key_matches(key_sha256: &str, key: &str) -> bool {
+    verify_slices_are_equal(key_sha256.as_bytes(), sha256_hex(key).as_bytes()).is_ok()
+}
+
 fn random_hex() -> String {
     let mut bytes = [0u8; 16];
     aws_lc_rs::rand::fill(&mut bytes).expect("the system random number generator works");
@@ -482,11 +508,18 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use auth_token::{decode_unverified_payload, verify_signature};
+    use google_cloud::MetadataToken;
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::{TestBots, test_bots};
+    use crate::{
+        bot_types::BotTypes,
+        store::BotAuth,
+        test_support::{TestBots, TestIdTokens, test_bots, test_bots_with_id_tokens},
+    };
 
     const NOW: u64 = 1_800_000_000_000;
     const KEY: &str = "bot-key";
@@ -499,17 +532,40 @@ mod tests {
         }
     }
 
-    /// Starts a recorder in `room` whose key is `KEY`.
-    async fn started(test: &TestBots, room: &str) -> BotView {
+    async fn started_with_auth(test: &TestBots, room: &str, auth: BotAuth) -> BotView {
         let bot = test
             .bots
             .start("app", "recorder", &launch(room), NOW)
             .await
             .unwrap();
         let mut record = test.store.read(&bot.id).await.unwrap().unwrap();
-        record.key_sha256 = Some(sha256_hex(KEY));
+        record.auth = auth;
         test.store.write(&record).await.unwrap();
         bot
+    }
+
+    /// Starts a recorder in `room` whose key authenticates it alone.
+    async fn started(test: &TestBots, room: &str) -> BotView {
+        started_with_auth(
+            test,
+            room,
+            BotAuth::Key {
+                key_sha256: sha256_hex(KEY),
+            },
+        )
+        .await
+    }
+
+    /// Starts a recorder in `room` whose ID token and binding key `key` authenticate it.
+    async fn started_cloud_run(test: &TestBots, room: &str, key: &str) -> BotView {
+        started_with_auth(
+            test,
+            room,
+            BotAuth::IdTokenAndKey {
+                key_sha256: sha256_hex(key),
+            },
+        )
+        .await
     }
 
     fn heartbeat(state: BotState) -> Heartbeat {
@@ -567,6 +623,7 @@ mod tests {
                 "recorder",
                 &finished.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Finished),
                 NOW,
             )
@@ -603,6 +660,7 @@ mod tests {
                 "recorder",
                 &bot.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Running),
                 NOW,
             )
@@ -655,7 +713,7 @@ mod tests {
         // Act
         let token = test
             .bots
-            .token("recorder", &bot.id, Some(KEY), NOW)
+            .token("recorder", &bot.id, Some(KEY), None, NOW)
             .await
             .unwrap()
             .unwrap();
@@ -668,13 +726,159 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cloud_run_bot_needs_its_own_binding_key_with_its_id_token() {
+        // Arrange
+        let id_tokens = TestIdTokens::new().await;
+        let token = id_tokens.token();
+        let test = test_bots_with_id_tokens(Some(id_tokens.verifier()));
+        let bot_a = started_cloud_run(&test, "app/a", "key-a").await;
+        let bot_b = started_cloud_run(&test, "app/b", "key-b").await;
+
+        // Act
+        let own = test
+            .bots
+            .token("recorder", &bot_a.id, Some(&token), Some("key-a"), NOW)
+            .await;
+        let without_key = test
+            .bots
+            .token("recorder", &bot_b.id, Some(&token), None, NOW)
+            .await;
+        let with_a_key = test
+            .bots
+            .token("recorder", &bot_b.id, Some(&token), Some("key-a"), NOW)
+            .await;
+        let with_b_key = test
+            .bots
+            .token("recorder", &bot_b.id, Some(&token), Some("key-b"), NOW)
+            .await;
+        let heartbeat_with_a_key = test
+            .bots
+            .heartbeat(
+                "recorder",
+                &bot_b.id,
+                Some(&token),
+                Some("key-a"),
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await;
+        let heartbeat_with_b_key = test
+            .bots
+            .heartbeat(
+                "recorder",
+                &bot_b.id,
+                Some(&token),
+                Some("key-b"),
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await;
+
+        // Assert
+        assert!(own.is_ok());
+        assert!(matches!(without_key, Err(BotError::Unauthorized)));
+        assert!(matches!(with_a_key, Err(BotError::Unauthorized)));
+        assert!(matches!(heartbeat_with_a_key, Err(BotError::Unauthorized)));
+        assert!(with_b_key.is_ok());
+        assert!(!heartbeat_with_b_key.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_binding_key_without_an_id_token_is_refused_for_a_cloud_run_bot() {
+        // Arrange
+        let id_tokens = TestIdTokens::new().await;
+        let test = test_bots_with_id_tokens(Some(id_tokens.verifier()));
+        let bot = started_cloud_run(&test, "app/a", "key-a").await;
+
+        // Act
+        let key_as_bearer = test
+            .bots
+            .token("recorder", &bot.id, Some("key-a"), None, NOW)
+            .await;
+        let key_without_bearer = test
+            .bots
+            .token("recorder", &bot.id, None, Some("key-a"), NOW)
+            .await;
+        let key_as_both = test
+            .bots
+            .token("recorder", &bot.id, Some("key-a"), Some("key-a"), NOW)
+            .await;
+
+        // Assert
+        assert!(matches!(key_as_bearer, Err(BotError::Unauthorized)));
+        assert!(matches!(key_without_bearer, Err(BotError::Unauthorized)));
+        assert!(matches!(key_as_both, Err(BotError::Unauthorized)));
+    }
+
+    #[tokio::test]
+    async fn a_record_without_a_key_still_accepts_its_id_token() {
+        // Arrange
+        let id_tokens = TestIdTokens::new().await;
+        let token = id_tokens.token();
+        let test = test_bots_with_id_tokens(Some(id_tokens.verifier()));
+        let bot = started_with_auth(&test, "app/a", BotAuth::IdToken).await;
+
+        // Act
+        let with_token = test
+            .bots
+            .token("recorder", &bot.id, Some(&token), None, NOW)
+            .await;
+        let without_token = test.bots.token("recorder", &bot.id, None, None, NOW).await;
+
+        // Assert
+        assert!(with_token.unwrap().is_some());
+        assert!(matches!(without_token, Err(BotError::Unauthorized)));
+    }
+
+    #[test]
+    fn a_cloud_run_launch_uses_a_binding_key_while_local_and_kubernetes_use_the_key_alone() {
+        // Arrange
+        let types = BotTypes::parse(
+            r#"{"cloud": {"launcher": {"kind": "cloud-run", "job": "projects/p/locations/r/jobs/j"},
+                          "grace_seconds": 30, "max_seconds": 60, "max_running": 1},
+                "local": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                          "grace_seconds": 30, "max_seconds": 60, "max_running": 1},
+                "kubernetes": {"launcher": {"kind": "kubernetes", "job": {
+                                   "metadata": {"generateName": "bot-"},
+                                   "spec": {"template": {"spec": {"containers": [{"image": "bot"}]}}}}},
+                               "grace_seconds": 30, "max_seconds": 60, "max_running": 1}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let key = "launch-key";
+        let hash = BotAuth::Key {
+            key_sha256: sha256_hex(key),
+        };
+
+        // Act
+        let (cloud_auth, cloud_env) = launched_with(types.get("cloud").unwrap(), key);
+        let (local_auth, local_env) = launched_with(types.get("local").unwrap(), key);
+        let (kubernetes_auth, kubernetes_env) =
+            launched_with(types.get("kubernetes").unwrap(), key);
+
+        // Assert
+        assert_eq!(cloud_env, BOT_BINDING_KEY_ENV);
+        assert_eq!(
+            cloud_auth,
+            BotAuth::IdTokenAndKey {
+                key_sha256: sha256_hex(key)
+            }
+        );
+        assert!(!serde_json::to_string(&cloud_auth).unwrap().contains(key));
+        assert_eq!(local_env, BOT_KEY_ENV);
+        assert_eq!(local_auth, hash);
+        assert_eq!(kubernetes_env, BOT_KEY_ENV);
+        assert_eq!(kubernetes_auth, hash);
+    }
+
+    #[tokio::test]
     async fn a_bot_is_found_only_under_its_own_type() {
         // Arrange
         let test = test_bots();
         let bot = started(&test, "app/a").await;
 
         // Act
-        let other_type = test.bots.token("chat", &bot.id, Some(KEY), NOW).await;
+        let other_type = test.bots.token("chat", &bot.id, Some(KEY), None, NOW).await;
 
         // Assert
         assert!(matches!(other_type, Err(BotError::NotFound)));
@@ -692,6 +896,7 @@ mod tests {
                 "recorder",
                 &ended.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Failed),
                 NOW,
             )
@@ -701,20 +906,24 @@ mod tests {
         // Act / Assert
         assert!(matches!(
             test.bots
-                .token("recorder", &bot.id, Some("other"), NOW)
+                .token("recorder", &bot.id, Some("other"), None, NOW)
                 .await,
             Err(BotError::Unauthorized)
         ));
         assert!(matches!(
-            test.bots.token("recorder", &bot.id, None, NOW).await,
+            test.bots.token("recorder", &bot.id, None, None, NOW).await,
             Err(BotError::Unauthorized)
         ));
         assert!(matches!(
-            test.bots.token("recorder", "missing", Some(KEY), NOW).await,
+            test.bots
+                .token("recorder", "missing", Some(KEY), None, NOW)
+                .await,
             Err(BotError::NotFound)
         ));
         assert!(matches!(
-            test.bots.token("recorder", &ended.id, Some(KEY), NOW).await,
+            test.bots
+                .token("recorder", &ended.id, Some(KEY), None, NOW)
+                .await,
             Err(BotError::Ended)
         ));
     }
@@ -748,6 +957,7 @@ mod tests {
                 "recorder",
                 &stopped.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Running),
                 NOW,
             )
@@ -759,6 +969,7 @@ mod tests {
                 "recorder",
                 &long.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Running),
                 NOW + 59_000,
             )
@@ -770,6 +981,7 @@ mod tests {
                 "recorder",
                 &long.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Running),
                 NOW + 60_000,
             )
@@ -799,17 +1011,31 @@ mod tests {
 
         // Act
         test.bots
-            .heartbeat("recorder", &bot.id, Some(KEY), beat(output("r1")), NOW)
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                beat(output("r1")),
+                NOW,
+            )
             .await
             .unwrap();
         let reported = test.bots.latest("recorder", "app/a", NOW).await.unwrap();
         test.bots
-            .heartbeat("recorder", &bot.id, Some(KEY), beat(None), NOW)
+            .heartbeat("recorder", &bot.id, Some(KEY), None, beat(None), NOW)
             .await
             .unwrap();
         let dropped = test.bots.latest("recorder", "app/a", NOW).await.unwrap();
         test.bots
-            .heartbeat("recorder", &bot.id, Some(KEY), beat(output("r2")), NOW)
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                beat(output("r2")),
+                NOW,
+            )
             .await
             .unwrap();
         let replaced = test.bots.latest("recorder", "app/a", NOW).await.unwrap();
@@ -841,6 +1067,7 @@ mod tests {
                 "recorder",
                 &recorder.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Finished),
                 NOW,
             )
@@ -871,6 +1098,7 @@ mod tests {
                 "recorder",
                 &finished.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Finished),
                 NOW,
             )
@@ -908,6 +1136,7 @@ mod tests {
                 "recorder",
                 &bot.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Running),
                 NOW,
             )
@@ -949,6 +1178,7 @@ mod tests {
                 "recorder",
                 &recorder.id,
                 Some(KEY),
+                None,
                 heartbeat(BotState::Finished),
                 NOW + 1,
             )

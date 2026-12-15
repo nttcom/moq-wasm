@@ -302,6 +302,21 @@ impl Ledger {
         self.group_objects(group_id, from).next().cloned()
     }
 
+    /// Whether every position from `from` up to `until` in `group_id` is decided.
+    pub(super) fn positions_decided(
+        &self,
+        group_id: u64,
+        from: ObjectCursor,
+        until: LocationCursor,
+    ) -> bool {
+        match from {
+            ObjectCursor::At(object_id) => self
+                .known_ranges
+                .covers_until(LocationCursor::At(location(group_id, object_id)), until),
+            ObjectCursor::PastGroup => true,
+        }
+    }
+
     pub(super) fn has_open_subgroup_in_group(&self, group_id: u64) -> bool {
         self.live_groups.contains_key(&group_id)
     }
@@ -343,6 +358,15 @@ impl Ledger {
 
     pub(super) fn largest_location(&self) -> Option<moqt::object::Location> {
         self.objects.last_key_value().map(|(location, _)| *location)
+    }
+
+    /// The newest object holding a payload, in memory or on disk.
+    pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {
+        self.objects
+            .iter()
+            .rev()
+            .find(|(_, object)| object.payload_len() > 0)
+            .map(|(location, _)| *location)
     }
 
     pub(super) fn has_object_in(

@@ -89,7 +89,9 @@ export type MoqVersion = 'draft-14' | 'draft-18'
 export type TransportStats = { readonly sentBytes: number; readonly receivedBytes: number }
 
 export type MoqConnectOptions = {
-  /// Called before each CLIENT_SETUP, a reconnect or a GOAWAY move included.
+  /// Called before each CLIENT_SETUP (a reconnect or a GOAWAY move included), and during a
+  /// session before the token expires, so the session can hand the relay a later token without
+  /// reconnecting.
   token?: string | (() => Promise<string>)
   /// The drafts offered to the relay, most preferred first; draft-18, then draft-14, when omitted.
   versions?: MoqVersion[]

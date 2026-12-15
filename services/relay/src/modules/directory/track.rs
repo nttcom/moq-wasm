@@ -17,6 +17,7 @@ use crate::modules::{
         delivery_stats::{DeliveryCounters, DeliveryStats},
         new_group_request_gate::NewGroupRequestGate,
         publish_done_reason::PublishDoneReason,
+        publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
@@ -200,10 +201,34 @@ enum UpstreamSubscribe {
         ended: HashSet<u64>,
         /// The relay handled the publisher's PUBLISH of the track meanwhile.
         publish_handled: bool,
+        /// The publisher's namespace or track match; only an exact match
+        /// keeps a track whose last producer left waiting for this SUBSCRIBE
+        /// (`Track::outlive_last_producer`).
+        match_kind: PublisherMatch,
     },
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
     /// (draft-18 §5.1), and the relay has yet to handle that PUBLISH.
-    TakenByPublish,
+    TakenByPublish { match_kind: PublisherMatch },
+}
+
+#[derive(Default)]
+struct PendingProducers {
+    total: usize,
+    exact: usize,
+}
+
+impl PendingProducers {
+    fn add(&mut self, count: usize, exact_count: usize) {
+        self.total += count;
+        self.exact += exact_count;
+    }
+
+    fn end(&mut self, match_kind: PublisherMatch) {
+        self.total = self.total.saturating_sub(1);
+        if match_kind == PublisherMatch::Exact {
+            self.exact = self.exact.saturating_sub(1);
+        }
+    }
 }
 
 /// The relay's state for one track: every publisher feeding it and every
@@ -215,7 +240,7 @@ pub(crate) struct Track {
     creation: watch::Sender<CreationState>,
     /// Upstream SUBSCRIBEs sent for the track and not yet answered, each
     /// until the PUBLISH that took its place is handled, if one did.
-    pending_producers: usize,
+    pending_producers: PendingProducers,
     /// Publisher sessions an upstream SUBSCRIBE is on its way to.
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
     last_failure: Option<CreationFailure>,
@@ -238,7 +263,7 @@ impl Track {
             producers: BTreeMap::new(),
             consumers: HashMap::new(),
             creation: watch::channel(state).0,
-            pending_producers: 0,
+            pending_producers: PendingProducers::default(),
             subscribing: HashMap::new(),
             last_failure: None,
             last_producer_end: None,
@@ -282,8 +307,8 @@ impl Track {
         });
     }
 
-    pub(crate) fn add_pending_producers(&mut self, count: usize) {
-        self.pending_producers += count;
+    pub(crate) fn add_pending_producers(&mut self, count: usize, exact_count: usize) {
+        self.pending_producers.add(count, exact_count);
     }
 
     /// Claims the upstream SUBSCRIBE to `publisher_session_id`. Returns
@@ -292,7 +317,11 @@ impl Track {
     /// subscription would start after the objects the first one carries and
     /// could replace it. Pair with `end_upstream_subscribe` once the answer
     /// is handled.
-    pub(crate) fn begin_upstream_subscribe(&mut self, publisher_session_id: SessionId) -> bool {
+    pub(crate) fn begin_upstream_subscribe(
+        &mut self,
+        publisher_session_id: SessionId,
+        match_kind: PublisherMatch,
+    ) -> bool {
         if self.producers.contains_key(&publisher_session_id)
             || self.subscribing.contains_key(&publisher_session_id)
         {
@@ -303,6 +332,7 @@ impl Track {
             UpstreamSubscribe::Unanswered {
                 ended: HashSet::new(),
                 publish_handled: false,
+                match_kind,
             },
         );
         true
@@ -344,14 +374,17 @@ impl Track {
     /// (`publish_handled`); false, ending the SUBSCRIBE, when the relay
     /// handled it already.
     pub(crate) fn take_by_publish(&mut self, publisher_session_id: SessionId) -> bool {
-        match self.subscribing.get_mut(&publisher_session_id) {
-            Some(
-                subscribe @ UpstreamSubscribe::Unanswered {
-                    publish_handled: false,
-                    ..
-                },
-            ) => {
-                *subscribe = UpstreamSubscribe::TakenByPublish;
+        match self.subscribing.get(&publisher_session_id) {
+            Some(UpstreamSubscribe::Unanswered {
+                publish_handled: false,
+                match_kind,
+                ..
+            }) => {
+                let match_kind = *match_kind;
+                self.subscribing.insert(
+                    publisher_session_id,
+                    UpstreamSubscribe::TakenByPublish { match_kind },
+                );
                 true
             }
             _ => {
@@ -362,44 +395,55 @@ impl Track {
     }
 
     /// The relay handled a PUBLISH of the track from `publisher_session_id`,
-    /// whatever its outcome. Returns true when it ends the wait of the
-    /// upstream SUBSCRIBE it took the place of (`end_publish_wait`).
-    pub(crate) fn publish_handled(&mut self, publisher_session_id: SessionId) -> bool {
+    /// whatever its outcome. Returns `Some(match_kind)` when it ends the wait
+    /// of the upstream SUBSCRIBE it took the place of (`end_publish_wait`):
+    /// the caller then ends its pending producer with that match.
+    pub(crate) fn publish_handled(
+        &mut self,
+        publisher_session_id: SessionId,
+    ) -> Option<PublisherMatch> {
         if let Some(UpstreamSubscribe::Unanswered {
             publish_handled, ..
         }) = self.subscribing.get_mut(&publisher_session_id)
         {
             *publish_handled = true;
-            return false;
+            return None;
         }
         self.end_publish_wait(publisher_session_id)
     }
 
     /// Ends the wait of the upstream SUBSCRIBE to `publisher_session_id`
-    /// whose place its PUBLISH took. Returns true when there was one: the
-    /// caller then ends its pending producer.
-    pub(crate) fn end_publish_wait(&mut self, publisher_session_id: SessionId) -> bool {
-        let waits = self.awaits_publish_of(publisher_session_id);
-        if waits {
-            self.subscribing.remove(&publisher_session_id);
-        }
-        waits
+    /// whose place its PUBLISH took. Returns `Some(match_kind)` when there
+    /// was one: the caller then ends its pending producer with that match.
+    pub(crate) fn end_publish_wait(
+        &mut self,
+        publisher_session_id: SessionId,
+    ) -> Option<PublisherMatch> {
+        let Some(UpstreamSubscribe::TakenByPublish { match_kind }) =
+            self.subscribing.get(&publisher_session_id)
+        else {
+            return None;
+        };
+        let match_kind = *match_kind;
+        self.subscribing.remove(&publisher_session_id);
+        Some(match_kind)
     }
 
     pub(crate) fn awaits_publish_of(&self, publisher_session_id: SessionId) -> bool {
         matches!(
             self.subscribing.get(&publisher_session_id),
-            Some(UpstreamSubscribe::TakenByPublish)
+            Some(UpstreamSubscribe::TakenByPublish { .. })
         )
     }
 
-    /// Keeps the track its last producer left while an upstream SUBSCRIBE is
-    /// in flight, so its consumers wait for that publisher instead of ending;
-    /// `end` ends them if no producer comes of it. The track is `Creating`
-    /// again, so a SUBSCRIBE that finds it waits for that publisher too.
-    /// Returns false, keeping nothing, when no SUBSCRIBE is in flight.
+    /// Keeps the track its last producer left while an upstream SUBSCRIBE to
+    /// a publisher of the exact namespace or track is in flight, so its
+    /// consumers wait for that publisher instead of ending; `end` ends them
+    /// if no producer comes of it. The track is `Creating` again, so a
+    /// SUBSCRIBE that finds it waits for that publisher too. Returns false,
+    /// keeping nothing, when no exact-match SUBSCRIBE is in flight.
     pub(crate) fn outlive_last_producer(&mut self, end: PublishDoneReason) -> bool {
-        if self.pending_producers == 0 {
+        if self.pending_producers.exact == 0 {
             return false;
         }
         self.last_producer_end = Some(end);
@@ -407,19 +451,25 @@ impl Track {
         true
     }
 
-    /// One upstream SUBSCRIBE ended without a producer. When it was the last
-    /// one and the track has no producer, the creation fails with the last
-    /// failure, which also ends a track kept by `outlive_last_producer`; the
-    /// caller then removes the entry.
+    /// One upstream SUBSCRIBE ended without a producer; `match_kind` is how
+    /// its publisher matched the track. When it was the last one and the
+    /// track has no producer, the creation fails with the last failure, which
+    /// also ends a track kept by `outlive_last_producer`; the caller then
+    /// removes the entry.
     pub(crate) fn pending_producer_ended(
         &mut self,
         failure: Option<CreationFailure>,
+        match_kind: PublisherMatch,
     ) -> PendingProducersOutcome {
-        self.pending_producers = self.pending_producers.saturating_sub(1);
+        self.pending_producers.end(match_kind);
         if failure.is_some() {
             self.last_failure = failure;
         }
-        if self.pending_producers > 0 || !self.producers.is_empty() {
+        if !self.producers.is_empty() {
+            return PendingProducersOutcome::Kept;
+        }
+        let held_by_exact = self.last_producer_end.is_some() && self.pending_producers.exact > 0;
+        if self.pending_producers.total > 0 && (self.last_producer_end.is_none() || held_by_exact) {
             return PendingProducersOutcome::Kept;
         }
         let failure = self
