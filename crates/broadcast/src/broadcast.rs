@@ -84,6 +84,26 @@ struct Lifecycle {
     sources: Mutex<Vec<Weak<SourceEnding>>>,
 }
 
+/// Hands the first `close` call's result to later calls, or a failure when
+/// that call's future is dropped before it finishes.
+struct CloseOutcome(Option<Arc<Lifecycle>>);
+
+impl CloseOutcome {
+    fn send(&mut self, result: Result<(), String>) {
+        if let Some(lifecycle) = self.0.take() {
+            lifecycle.close_result.send_replace(Some(result));
+        }
+    }
+}
+
+impl Drop for CloseOutcome {
+    fn drop(&mut self) {
+        self.send(Err(
+            "the first close was cancelled before it finished".to_string()
+        ));
+    }
+}
+
 impl Broadcast {
     /// Adds to `session` a handler that answers SUBSCRIBE, UNSUBSCRIBE, FETCH,
     /// FETCH_CANCEL and TRACK_STATUS for the broadcast's tracks ahead of the
@@ -153,10 +173,10 @@ impl Broadcast {
             .map(|source| source.end(self))
             .collect();
         let relay = self.relay.clone();
-        let lifecycle = closing.then(|| self.lifecycle.clone());
+        let outcome = closing.then(|| CloseOutcome(Some(self.lifecycle.clone())));
         let mut close_result = self.lifecycle.close_result.subscribe();
         async move {
-            let Some(lifecycle) = lifecycle else {
+            let Some(mut outcome) = outcome else {
                 let result = close_result
                     .wait_for(Option::is_some)
                     .await
@@ -170,11 +190,10 @@ impl Broadcast {
                 result = result.and(ended.await);
             }
             let result = result.and(relay.close().await);
-            let shared = match &result {
+            outcome.send(match &result {
                 Ok(()) => Ok(()),
                 Err(error) => Err(format!("{error:#}")),
-            };
-            lifecycle.close_result.send_replace(Some(shared));
+            });
             result
         }
     }
@@ -1696,6 +1715,23 @@ mod tests {
                 on_demand: false,
             },
         )
+    }
+
+    #[tokio::test]
+    async fn a_later_close_fails_once_the_first_close_is_dropped() {
+        // Arrange
+        let broadcast = unwatched_broadcast("close-dropped", &["live"]).await;
+        let first = broadcast.close();
+        let second = broadcast.close();
+
+        // Act
+        drop(first);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+            .await
+            .expect("the later close returns instead of waiting forever");
+
+        // Assert
+        assert!(result.is_err());
     }
 
     #[tokio::test]
