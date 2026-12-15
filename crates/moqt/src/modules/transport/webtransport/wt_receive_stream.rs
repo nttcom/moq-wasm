@@ -47,7 +47,13 @@ fn io_error_to_read_error(error: &std::io::Error) -> ReadError {
         }
         std::io::ErrorKind::NotConnected => ReadError::Closed,
         std::io::ErrorKind::UnexpectedEof => ReadError::Closed,
-        _ => todo!("handle other web-transport-quinn read errors: {:?}", error),
+        // Nothing can resume the rest, so the stream ends like a closed one; from
+        // a live stream this is quinn's InvalidInput for an ordered read after an
+        // unordered one.
+        _ => {
+            tracing::debug!(%error, "stream read ended");
+            ReadError::Closed
+        }
     }
 }
 
@@ -103,6 +109,18 @@ mod tests {
     fn a_closed_stream_is_closed() {
         // Arrange
         let error = std::io::Error::from(quinn::ReadError::ClosedStream);
+
+        // Act
+        let mapped = io_error_to_read_error(&error);
+
+        // Assert
+        assert_eq!(mapped, ReadError::Closed);
+    }
+
+    #[test]
+    fn an_ordered_read_after_an_unordered_one_ends_the_stream() {
+        // Arrange: quinn reports IllegalOrderedRead as InvalidInput
+        let error = std::io::Error::from(quinn::ReadError::IllegalOrderedRead);
 
         // Act
         let mapped = io_error_to_read_error(&error);
