@@ -4,6 +4,7 @@ import gc
 import hashlib
 import signal
 import ssl
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -67,6 +68,11 @@ async def test_a_namespace_watch_collected_without_close_unsubscribes(relay_url)
     prefix = room()
     watcher = await _native.connect(relay_url, verify_certificate=False)
     watch = await within(watcher.watch_namespaces(prefix))
+
+    # The tokio thread that delivered the watch drops its reference a moment after the await returns
+    unshared = object()
+    while sys.getrefcount(watch) > sys.getrefcount(unshared):
+        await asyncio.sleep(0.001)
 
     # Act: the watch is collected without close()
     del watch
