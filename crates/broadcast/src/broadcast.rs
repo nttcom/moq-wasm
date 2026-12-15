@@ -196,7 +196,10 @@ impl Broadcast {
     /// Has `close` end `source` while it lives.
     pub(crate) fn add_source(&self, source: &Arc<SourceEnding>) {
         let mut sources = self.lifecycle.sources.lock().unwrap();
-        sources.retain(|known| known.strong_count() > 0);
+        sources.retain(|known| match known.upgrade() {
+            Some(known) => known.video != source.video,
+            None => false,
+        });
         sources.push(Arc::downgrade(source));
     }
 
@@ -841,7 +844,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_support::{FakeRelay, unwatched_broadcast};
+    use crate::{
+        media_source::{MediaSource, MediaSourceConfig},
+        test_support::{FakeRelay, unwatched_broadcast},
+    };
 
     const FIXTURE_SPS: [u8; 24] = [
         0x67, 0x42, 0xd0, 0x0b, 0xda, 0x0a, 0x37, 0xe4, 0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04,
@@ -1674,6 +1680,47 @@ mod tests {
 
         // Assert
         assert!(offered.is_err());
+    }
+
+    fn media_source_on(broadcast: Broadcast, video: &str) -> MediaSource {
+        MediaSource::new(
+            broadcast,
+            MediaSourceConfig {
+                video: video.to_string(),
+                audio: None,
+                label: video.to_string(),
+                video_bitrate: None,
+                video_framerate: None,
+                video_still_frame_repeat: None,
+                cmaf: false,
+                on_demand: false,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn adding_a_source_with_the_same_video_replaces_the_earlier_one() {
+        // Arrange
+        let broadcast = unwatched_broadcast("source-replaced", &["live"]).await;
+        let first = media_source_on(broadcast.clone(), "video");
+        let second = media_source_on(broadcast.clone(), "video");
+        let screen = media_source_on(broadcast.clone(), "screen");
+
+        // Act: the dropped second source is the entry registered last
+        drop(second);
+        let live: Vec<String> = broadcast
+            .lifecycle
+            .sources
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|source| source.video.clone())
+            .collect();
+
+        // Assert: only the newer source and the different video remain registered
+        assert_eq!(live, ["screen"]);
+        drop((first, screen));
     }
 
     #[tokio::test]
