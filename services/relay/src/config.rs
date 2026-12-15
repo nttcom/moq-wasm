@@ -102,7 +102,9 @@ pub struct DiskCacheConfig {
 
 const DEFAULT_DISK_CACHE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
-/// How long the in-memory cache keeps objects.
+const DEFAULT_MEMORY_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// How long the in-memory cache keeps objects and how much it may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheConfig {
     /// Age at which eviction drops an object, or with the disk cache only its
@@ -111,6 +113,9 @@ pub struct CacheConfig {
     /// Must be non-zero: zero panics the eviction task and the cache is then
     /// never evicted.
     pub evict_interval: Duration,
+    /// Cap on in-memory payload bytes across all tracks; the oldest payloads
+    /// go first.
+    pub memory_cache_bytes: u64,
 }
 
 impl Default for CacheConfig {
@@ -118,6 +123,7 @@ impl Default for CacheConfig {
         Self {
             ttl: Duration::from_secs(60),
             evict_interval: Duration::from_secs(5),
+            memory_cache_bytes: DEFAULT_MEMORY_CACHE_BYTES,
         }
     }
 }
@@ -126,6 +132,7 @@ impl CacheConfig {
     fn from_env_values(
         ttl: Option<String>,
         evict_interval: Option<String>,
+        memory_cache_bytes: Option<String>,
     ) -> anyhow::Result<Self> {
         let defaults = Self::default();
         let ttl = seconds(ttl, "RELAY_CACHE_TTL_SECS", defaults.ttl)?;
@@ -137,9 +144,15 @@ impl CacheConfig {
         if evict_interval.is_zero() {
             bail!("RELAY_CACHE_EVICT_INTERVAL_SECS must be at least 1");
         }
+        let memory_cache_bytes = non_negative_integer(
+            memory_cache_bytes,
+            "RELAY_MEMORY_CACHE_BYTES",
+            defaults.memory_cache_bytes,
+        )?;
         Ok(Self {
             ttl,
             evict_interval,
+            memory_cache_bytes,
         })
     }
 }
@@ -284,6 +297,7 @@ impl RelayConfig {
         let cache = CacheConfig::from_env_values(
             non_empty_env("RELAY_CACHE_TTL_SECS"),
             non_empty_env("RELAY_CACHE_EVICT_INTERVAL_SECS"),
+            non_empty_env("RELAY_MEMORY_CACHE_BYTES"),
         )?;
         let disk_cache = DiskCacheConfig::from_env_values(
             non_empty_env("RELAY_DISK_CACHE_DIR"),
@@ -490,16 +504,34 @@ mod tests {
     #[test]
     fn cache_defaults_without_values() {
         // Act
-        let config = CacheConfig::from_env_values(None, None).unwrap();
+        let config = CacheConfig::from_env_values(None, None, None).unwrap();
 
         // Assert
         assert_eq!(config, CacheConfig::default());
     }
 
     #[test]
+    fn cache_memory_byte_cap_is_read_from_the_environment() {
+        // Act
+        let config = CacheConfig::from_env_values(None, None, Some("1024".to_string())).unwrap();
+
+        // Assert
+        assert_eq!(config.memory_cache_bytes, 1024);
+    }
+
+    #[test]
     fn cache_ttl_that_is_not_a_number_is_an_error() {
         // Act
-        let result = CacheConfig::from_env_values(Some("1m".to_string()), None);
+        let result = CacheConfig::from_env_values(Some("1m".to_string()), None, None);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn cache_memory_byte_cap_that_is_not_a_number_is_an_error() {
+        // Act
+        let result = CacheConfig::from_env_values(None, None, Some("2Gi".to_string()));
 
         // Assert
         assert!(result.is_err());
@@ -508,7 +540,7 @@ mod tests {
     #[test]
     fn cache_evict_interval_of_zero_is_an_error() {
         // Act
-        let result = CacheConfig::from_env_values(None, Some("0".to_string()));
+        let result = CacheConfig::from_env_values(None, Some("0".to_string()), None);
 
         // Assert
         assert!(result.is_err());
