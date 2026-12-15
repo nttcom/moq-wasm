@@ -453,11 +453,10 @@ async def test_no_writer_takes_a_track_of_a_media_broadcast_until_it_was_left(na
 
 @pytest.mark.parametrize(
     ("video", "audio", "implied"),
-    [("video", "audio", "chat"), ("camera", "audio", "chat"), ("video", "mic", "chat"), ("video", "mic", "audio")],
+    [("video", "audio", "chat"), ("camera", "audio", "chat"), ("video", "mic", "chat")],
 )
 async def test_no_writer_takes_a_track_the_native_catalog_lists_next_to_a_source(video, audio, implied):
-    # Arrange: the native catalog lists the chat next to the default video or audio, and an audio
-    # placeholder next to the default video
+    # Arrange: the native catalog lists the chat next to the default video or audio
     relay = FakeRelay()
     session = await open_session(relay)
     declared = create_broadcast(session, BOT)
@@ -482,7 +481,7 @@ async def test_sources_share_the_tracks_the_native_catalog_lists_next_to_them():
     session = await open_session(relay)
     bot = create_broadcast(session, BOT)
 
-    # Act: the second source's audio takes the place of the first one's audio placeholder
+    # Act: the first source's default video brings the chat, the second its audio
     bot.add_media_source("video", "mic", label="camera")
     bot.add_media_source("screen", "audio", label="screen")
 
@@ -498,24 +497,23 @@ async def test_sources_share_the_tracks_the_native_catalog_lists_next_to_them():
     await session.close()
 
 
-@pytest.mark.parametrize(
-    ("first", "second"), [(("video", "mic"), ("audio", "aux")), (("audio", "aux"), ("video", "mic"))]
-)
-async def test_only_a_sources_audio_takes_the_place_of_the_audio_placeholder(first, second):
-    # Arrange: one source's catalog lists an audio placeholder, the other's video is named audio
+async def test_a_source_with_another_audio_name_does_not_claim_the_default_audio_track():
+    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     bot = create_broadcast(session, BOT)
-    bot.add_media_source(*first, label="first")
+    bot.add_media_source("video", "mic", label="camera")
 
-    # Act / Assert
-    with pytest.raises(RuntimeError, match="already publishes track audio "):
-        bot.add_media_source(*second, label="second")
+    # Act
+    writer = bot.publish_track("audio")
+
+    # Assert
+    assert writer.name == "audio"
     await session.close()
 
 
-async def test_a_source_naming_its_video_as_its_audio_is_refused_while_an_audio_placeholder_is_listed():
-    # Arrange: the first source's catalog lists an audio placeholder
+async def test_a_source_naming_its_video_as_its_audio_is_refused():
+    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     bot = create_broadcast(session, BOT)
@@ -607,9 +605,10 @@ async def test_every_track_of_a_native_catalog_is_one_the_broadcast_claimed(rela
         catalog = await within(catalog_listing(catalogs, {"video", "screen_audio"}, push_frame))
         await catalogs.aclose()
 
-        # Assert: the catalog lists the chat and the audio placeholder too
+        # Assert: the catalog lists the chat and no audio placeholder for the source whose audio is `mic`
         listed = {track.name for track in catalog.tracks}
-        assert {"chat", "audio"} <= listed
+        assert "chat" in listed
+        assert "audio" not in listed
         for name in listed - {"catalog"}:
             with pytest.raises(RuntimeError, match=f"already publishes track {name} "):
                 await publisher.publish_track(namespace, name)

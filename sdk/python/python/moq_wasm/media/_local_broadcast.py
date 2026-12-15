@@ -14,7 +14,7 @@ from moq_wasm._session import (
 )
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME
 from moq_wasm.media._event_timeline import EventTimeline
-from moq_wasm.media._media_source import DEFAULT_AUDIO, MediaSource
+from moq_wasm.media._media_source import MediaSource
 
 logger = logging.getLogger("moq_wasm")
 
@@ -121,7 +121,7 @@ class LocalBroadcast:
     ) -> MediaSource:
         """Add an encoded video/audio source listed in `catalog` with `<video>_timeline` (and `_cmaf` siblings when `cmaf=True`).
 
-        Must be called before the first `await` inside `async with` (default `"video"`/`"audio"` also claim `chat` and an `audio` placeholder).
+        Must be called before the first `await` inside `async with` (default `"video"`/`"audio"` also claim `chat`).
         `audio=None` adds a video-only source, which lists no audio and refuses `configure_audio`.
         Raises `RuntimeError` if called too late, after exit, or on track-name collision;
         `ValueError` for invalid bitrate/framerate or conflicting prior session registrations; `TypeError` for wrong option types.
@@ -152,17 +152,11 @@ class LocalBroadcast:
     def _claim_source_tracks(self, source: MediaSource) -> None:
         own = [*([] if self._media_sources else [CATALOG_TRACK_NAME]), *source._track_names()]
         self._refuse_duplicates(own)
-        replacing = {name for name in own if name in self._implied_tracks}
-        for name in replacing - ({DEFAULT_AUDIO} & {source.audio}):
-            raise RuntimeError(f"the broadcast already publishes track {name} of {self.namespace}")
-        placeholder_taken = any(added.audio == DEFAULT_AUDIO for added in self._media_sources)
-        implied = []
-        for name in source._implied_track_names():
-            if name in self._implied_tracks or (name == DEFAULT_AUDIO and placeholder_taken):
-                continue
-            implied.append(name)
-        self._claim_media_tracks([*(name for name in own if name not in replacing), *implied])
-        self._implied_tracks -= replacing
+        for name in own:
+            if name in self._implied_tracks:
+                raise RuntimeError(f"the broadcast already publishes track {name} of {self.namespace}")
+        implied = [name for name in source._implied_track_names() if name not in self._implied_tracks]
+        self._claim_media_tracks([*own, *implied])
         self._implied_tracks.update(implied)
 
     def _claim_media_tracks(self, names: list[str]) -> None:
