@@ -176,19 +176,25 @@ impl FileEvents {
         };
         let shift = current.shift;
         let read = current.file.read(&mut self.buffer)?;
-        let events = if read == 0 {
-            let events = current.demuxer.finish().unwrap_or_else(|error| {
+        // A recorder killed mid-way leaves a fragment cut short; the
+        // fragments before it are complete.
+        let mut ended = read == 0;
+        let result = if ended {
+            current.demuxer.finish()
+        } else {
+            current.demuxer.push(&self.buffer[..read])
+        };
+        let events = match result {
+            Ok(events) => events,
+            Err(error) => {
+                ended = true;
                 tracing::warn!(file_path = %current.path.display(), %error, "recorded file ends early");
                 Vec::new()
-            });
-            self.current = None;
-            events
-        } else {
-            current
-                .demuxer
-                .push(&self.buffer[..read])
-                .with_context(|| format!("cannot read {}", current.path.display()))?
+            }
         };
+        if ended {
+            self.current = None;
+        }
         let kind = self.kind;
         self.pending.extend(
             events
@@ -238,6 +244,53 @@ mod tests {
             position += size;
         }
         panic!("{} has no moov", path.display());
+    }
+
+    fn file_events(files: &[(&PathBuf, Timestamp)], kind: Kind) -> Vec<MediaEvent> {
+        FileEvents {
+            files: files
+                .iter()
+                .map(|(path, shift)| (path.to_path_buf(), *shift))
+                .collect(),
+            current: None,
+            pending: VecDeque::new(),
+            kind,
+            buffer: vec![0; READ_CHUNK_BYTES],
+        }
+        .collect::<Result<Vec<_>>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn keeps_the_media_before_a_zero_filled_tail_and_reads_the_next_file() {
+        // Arrange: a recorder killed mid-write can leave a tail of zeros longer
+        // than one read chunk
+        let dir = scratch_dir();
+        let clean = dir.join("clean.mp4");
+        write_fixture_fmp4(&clean);
+        let damaged = dir.join("damaged.mp4");
+        let mut damaged_bytes = std::fs::read(&clean).unwrap();
+        damaged_bytes.extend(std::iter::repeat_n(0, READ_CHUNK_BYTES + 1));
+        std::fs::write(&damaged, damaged_bytes).unwrap();
+        let next = dir.join("next.mp4");
+        write_fixture_fmp4(&next);
+        let shift = |millis| ORIGIN.saturating_add(Timestamp::from_millis(millis));
+        let expected_files = [(&clean, shift(0)), (&next, shift(2_000))];
+        let damaged_files = [(&damaged, shift(0)), (&next, shift(2_000))];
+
+        // Act
+        let expected: Vec<_> = [Kind::Video, Kind::Audio]
+            .into_iter()
+            .flat_map(|kind| file_events(&expected_files, kind))
+            .collect();
+        let actual: Vec<_> = [Kind::Video, Kind::Audio]
+            .into_iter()
+            .flat_map(|kind| file_events(&damaged_files, kind))
+            .collect();
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(actual, expected);
     }
 
     #[tokio::test]
