@@ -502,24 +502,17 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_remote_relay_keeps_the_namespace_another_client_publishes_while_the_last_one_withdraws()
-     {
-        // Arrange
-        const REMOTE_RELAY: SessionId = 4;
-        let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+    const REMOTE_RELAY: SessionId = 4;
+
+    async fn relay_announcing_to_a_remote_relay() -> (
+        RelayContext,
+        Arc<InMemoryRouteRegistry>,
+        RecordedControlMessages,
+    ) {
         let route_registry = Arc::new(InMemoryRouteRegistry::with_namespace_subscriber_relay(
             "relay-2",
         ));
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
-        drop(
-            namespace_routes
-                .reconcile_publisher(&ns(NAMESPACE), &namespaces)
-                .await,
-        );
         let repository = session_repository_with_sessions(
             vec![
                 (
@@ -538,12 +531,27 @@ mod tests {
         let inter_relay_connection_manager = inter_relay_connection_manager(repository.clone());
         inter_relay_connection_manager.record_dialed("relay-2", REMOTE_RELAY);
         let ctx = RelayContext {
-            namespaces,
             namespace_routes,
             route_registry: route_registry.clone(),
             inter_relay_connection_manager,
             ..RelayContext::for_test(repository)
         };
+        (ctx, route_registry, remote_relay)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_remote_relay_keeps_the_namespace_another_client_publishes_while_the_last_one_withdraws()
+     {
+        // Arrange
+        let (ctx, route_registry, remote_relay) = relay_announcing_to_a_remote_relay().await;
+        ctx.namespaces
+            .state()
+            .publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+        drop(
+            ctx.namespace_routes
+                .reconcile_publisher(&ns(NAMESPACE), &ctx.namespaces)
+                .await,
+        );
         ctx.namespaces
             .deliver(
                 &ctx.forwarder.repository,
@@ -579,6 +587,44 @@ mod tests {
                 format!("done {NAMESPACE}"),
                 format!("publish {NAMESPACE}"),
             ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_remote_relay_is_told_done_when_a_failed_registration_withdraws_another_clients_route()
+     {
+        // Arrange
+        let (ctx, route_registry, remote_relay) = relay_announcing_to_a_remote_relay().await;
+        let refused = MockPublishNamespaceHandler::new(NAMESPACE);
+        let accepted = MockPublishNamespaceHandler::new(NAMESPACE);
+        let done = PublishNamespaceDoneHandler {
+            track_namespace: ns(NAMESPACE),
+            request_id: None,
+        };
+        route_registry.fail_next_namespace_registration();
+        let registration_released = route_registry.hold_next_route_call();
+
+        // Act: the refused client's rollback waits behind the other client's registration
+        let refused_publication = PublishNamespace.handle(&ctx, REMAINING_PUBLISHER, &refused);
+        let short_publication = async {
+            PublishNamespace
+                .handle(&ctx, LEAVING_PUBLISHER, &accepted)
+                .await;
+            PublishNamespaceDone
+                .handle(&ctx, LEAVING_PUBLISHER, &done)
+                .await;
+        };
+        let release = async {
+            // Paused time advances only once both handlers wait.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            registration_released.notify_one();
+        };
+        tokio::join!(biased; refused_publication, short_publication, release);
+
+        // Assert
+        assert_eq!(
+            remote_relay.namespace_announcements(),
+            [format!("publish {NAMESPACE}"), format!("done {NAMESPACE}")]
         );
     }
 

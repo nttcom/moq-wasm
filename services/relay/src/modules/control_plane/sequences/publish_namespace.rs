@@ -189,13 +189,7 @@ impl PublishNamespace {
             .unpublish(session_id, Some(handler.request_id()), track_namespace);
         PublishNamespaceDone::notify_local_subscribers(ctx, session_id, true, track_namespace)
             .await;
-        if let Err(err) = ctx
-            .namespace_routes
-            .reconcile_publisher(track_namespace, &ctx.namespaces)
-            .await
-        {
-            tracing::warn!(error = ?err, track_namespace = %track_namespace, "failed to register namespace route");
-        }
+        PublishNamespaceDone::withdraw_namespace_publication(ctx, track_namespace).await;
         if handler
             .error(
                 RequestErrorCode::InternalError,
