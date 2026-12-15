@@ -9,7 +9,7 @@ use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
@@ -52,7 +52,7 @@ use outlet_send_task::{OutletSendTask, Payload};
 const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 const FETCH_SUBGROUP_ID: u64 = 0;
 
-type TrackKey = (String, String);
+type TrackKey = (TrackNamespace, TrackName);
 type SessionKey = u64;
 type RequestKey = (SessionKey, u64);
 
@@ -121,7 +121,7 @@ impl OriginState {
     fn track_mut(&mut self, key: &TrackKey) -> Result<&mut OriginTrack> {
         self.tracks.get_mut(key).with_context(|| {
             format!(
-                "track {}/{} is not registered with the origin",
+                "track {}--{} is not registered with the origin",
                 key.0, key.1
             )
         })
@@ -193,25 +193,24 @@ struct OriginTrack {
 #[non_exhaustive]
 pub enum PublishTrackError {
     /// The track sent objects with the other Object Forwarding Preference (draft-14 §10).
-    #[error("track {namespace}/{track} sends its objects {}", if *datagram { "in datagrams" } else { "on subgroup streams" })]
+    #[error("track {namespace}--{track} sends its objects {}", if *datagram { "in datagrams" } else { "on subgroup streams" })]
     OtherDelivery {
-        namespace: String,
-        track: String,
+        namespace: TrackNamespace,
+        track: TrackName,
         datagram: bool,
     },
     /// The track was registered with another retention, which its cache keeps.
-    #[error("track {namespace}/{track} keeps {retention}")]
+    #[error("track {namespace}--{track} keeps {retention}")]
     OtherRetention {
-        namespace: String,
-        track: String,
+        namespace: TrackNamespace,
+        track: TrackName,
         retention: Retention,
     },
-    /// The PUBLISH failed, or a Track Namespace element passed to
-    /// `client::Session::publish_track` or `publish` contains `/`.
-    #[error("publish {namespace}/{track}")]
+    /// The PUBLISH failed.
+    #[error("publish {namespace}--{track}")]
     Request {
-        namespace: String,
-        track: String,
+        namespace: TrackNamespace,
+        track: TrackName,
         #[source]
         failure: RequestFailure,
     },
@@ -225,7 +224,7 @@ pub enum PublishTrackError {
 /// 1, as `OriginalPublisher::publish_on_demand` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackDemand {
-    pub track_name: String,
+    pub track_name: TrackName,
     pub wanted: bool,
 }
 
@@ -394,8 +393,8 @@ impl OriginalPublisher {
     /// `PublishTrackError::OtherRetention` and changes nothing.
     pub async fn ensure_track(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         first_group_id: u64,
         retention: Retention,
     ) -> Result<(), PublishTrackError> {
@@ -408,8 +407,8 @@ impl OriginalPublisher {
             .or_insert_with(|| OriginTrack::new(first_group_id, retention, subscribed));
         if track.cache.retention() != retention {
             return Err(PublishTrackError::OtherRetention {
-                namespace: namespace.to_string(),
-                track: track_name.to_string(),
+                namespace: namespace.clone(),
+                track: track_name.clone(),
                 retention: track.cache.retention(),
             });
         }
@@ -423,7 +422,11 @@ impl OriginalPublisher {
     /// counts; one the new connection refuses stops counting once the session
     /// ends it. `false` for a track not registered yet and once `end_track`
     /// ends it.
-    pub async fn subscribed(&self, namespace: &str, track_name: &str) -> watch::Receiver<bool> {
+    pub async fn subscribed(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> watch::Receiver<bool> {
         self.state
             .lock()
             .await
@@ -446,8 +449,8 @@ impl OriginalPublisher {
     /// has dynamic groups; fails for a track that is not registered.
     pub async fn accept_new_group_requests(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         requested: Arc<Notify>,
     ) -> Result<()> {
         let key = track_key(namespace, track_name);
@@ -470,8 +473,8 @@ impl OriginalPublisher {
     /// registered. A FETCH is answered on a stream either way (§9.16).
     pub async fn set_delivery(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         datagrams: bool,
     ) -> Result<(), PublishTrackError> {
         let key = track_key(namespace, track_name);
@@ -481,8 +484,8 @@ impl OriginalPublisher {
             .delivery
             .set(datagrams)
             .map_err(|decided| PublishTrackError::OtherDelivery {
-                namespace: namespace.to_string(),
-                track: track_name.to_string(),
+                namespace: namespace.clone(),
+                track: track_name.clone(),
                 datagram: decided.datagrams(),
             })
     }
@@ -493,8 +496,8 @@ impl OriginalPublisher {
     /// that is not registered.
     pub async fn set_publisher_priority(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         priority: u8,
     ) -> Result<()> {
         let key = track_key(namespace, track_name);
@@ -511,15 +514,15 @@ impl OriginalPublisher {
     /// after `end_track`; fails for a track that is not registered.
     pub async fn publish_on_demand(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         demand_sender: mpsc::UnboundedSender<TrackDemand>,
     ) -> Result<()> {
         let key = track_key(namespace, track_name);
         let mut state = self.state.lock().await;
         let track = state.track_mut(&key)?;
         let reported = TrackDemand {
-            track_name: track_name.to_string(),
+            track_name: track_name.clone(),
             wanted: track.wanted(),
         };
         let _ = demand_sender.send(reported.clone());
@@ -543,8 +546,8 @@ impl OriginalPublisher {
     pub async fn publish(
         &self,
         session: &Session,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
     ) -> Result<(), PublishTrackError> {
         let key = track_key(namespace, track_name);
         let context = session.context();
@@ -578,16 +581,16 @@ impl OriginalPublisher {
         };
         let publisher = session.publisher();
         let published = tokio::select! {
-            published = publisher.publish(namespace.to_string(), track_name.to_string(), option) => published,
+            published = publisher.publish(namespace.clone(), track_name.clone(), option) => published,
             Ok(()) = withdrawn => return Err(PublishTrackError::Other(anyhow!(
-                "PUBLISH of {namespace}/{track_name} withdrawn before its answer"
+                "PUBLISH of {namespace}--{track_name} withdrawn before its answer"
             ))),
         };
         let subscription = match published {
             Err(RequestFailure::DuplicateSubscription) => return Ok(()),
             published => published.map_err(|failure| PublishTrackError::Request {
-                namespace: namespace.to_string(),
-                track: track_name.to_string(),
+                namespace: namespace.clone(),
+                track: track_name.clone(),
                 failure,
             })?,
         };
@@ -631,8 +634,8 @@ impl OriginalPublisher {
             },
         );
         tracing::debug!(
-            track_namespace = namespace,
-            track_name,
+            track_namespace = %namespace,
+            %track_name,
             track_alias,
             "track published"
         );
@@ -645,8 +648,8 @@ impl OriginalPublisher {
     /// dropped once numbered is still sent.
     pub async fn write(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         object: OutgoingObject,
     ) -> Result<WriteOutcome> {
         let key = track_key(namespace, track_name);
@@ -678,8 +681,8 @@ impl OriginalPublisher {
     /// Sends `payload` as a group of its own, as `write` sends an object.
     pub async fn write_group(
         &self,
-        namespace: &str,
-        track_name: &str,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
         payload: Bytes,
     ) -> Result<WriteOutcome> {
         let key = track_key(namespace, track_name);
@@ -868,7 +871,7 @@ impl OriginalPublisher {
     /// cache are kept. The subscription's open group is reset in the
     /// background without waiting for queued sends, which are dropped: the
     /// subscriber may never read them.
-    pub async fn release(&self, handler: &UnsubscribeHandler) -> Option<(String, String)> {
+    pub async fn release(&self, handler: &UnsubscribeHandler) -> Option<TrackKey> {
         let request = (handler.session_context.id, handler.subscribe_id());
         let mut state = self.lock_state_knowing(request).await;
         let key = state.subscriptions.remove(&request)?.track;
@@ -883,7 +886,7 @@ impl OriginalPublisher {
 
     /// Makes a `publish` of the track still awaiting PUBLISH_OK fail, dropping
     /// its PUBLISH request. Does nothing when none waits.
-    pub async fn withdraw_publish(&self, namespace: &str, track_name: &str) {
+    pub async fn withdraw_publish(&self, namespace: &TrackNamespace, track_name: &TrackName) {
         let key = track_key(namespace, track_name);
         if let Some(withdrawal) = self
             .state
@@ -905,7 +908,11 @@ impl OriginalPublisher {
     /// `publish` takes it up again, with its numbering and cache, at the next
     /// group; FETCH still serves the cache. A track published on demand
     /// reports no demand until `publish_on_demand` is called again.
-    pub async fn end_track(&self, namespace: &str, track_name: &str) -> Result<()> {
+    pub async fn end_track(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> Result<()> {
         self.withdraw_publish(namespace, track_name).await;
         let key = track_key(namespace, track_name);
         let ended = {
@@ -1013,10 +1020,7 @@ impl OriginalPublisher {
     }
 
     pub(crate) async fn answer_track_status(&self, handler: TrackStatusHandler) -> Result<()> {
-        let key = (
-            handler.track_namespace().to_string(),
-            handler.track_name().to_string(),
-        );
+        let key = track_key(handler.track_namespace(), handler.track_name());
         let largest = self
             .state
             .lock()
@@ -1090,7 +1094,7 @@ fn fetch_target(
             end_location,
         } => {
             return Ok((
-                (join_namespace(track_namespace), track_name.clone()),
+                (track_namespace.clone(), track_name.clone()),
                 *start_location,
                 *end_location,
             ));
@@ -1176,8 +1180,8 @@ async fn send_datagrams(
     }
 }
 
-fn track_key(namespace: &str, track_name: &str) -> TrackKey {
-    (namespace.to_string(), track_name.to_string())
+fn track_key(namespace: &TrackNamespace, track_name: &TrackName) -> TrackKey {
+    (namespace.clone(), track_name.clone())
 }
 
 fn content_exists(largest: Option<Location>) -> ContentExists {
@@ -1193,7 +1197,7 @@ fn starts_at_or_before(start: Option<Location>, location: Location) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{pin::pin, time::Duration};
+    use std::{pin::pin, sync::LazyLock, time::Duration};
 
     use bytes::Bytes;
 
@@ -1216,8 +1220,8 @@ mod tests {
         subscribe::{FilterType, SubscribeOption},
     };
 
-    const NAMESPACE: &str = "ns";
-    const TRACK: &str = "track";
+    static NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| TrackNamespace::from(["ns"]));
+    static TRACK: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("track"));
     const FIRST_GROUP_ID: u64 = 7;
     const RETENTION: Retention = Retention::For(Duration::from_secs(60));
 
@@ -1232,7 +1236,7 @@ mod tests {
         let client = Arc::new(client);
         let origin = OriginalPublisher::default();
         origin
-            .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, retention)
+            .ensure_track(&NAMESPACE, &TRACK, FIRST_GROUP_ID, retention)
             .await
             .unwrap();
         Peers {
@@ -1264,7 +1268,7 @@ mod tests {
     async fn publish(peers: &Peers) -> Subscription {
         let (published, accepted) = within(async {
             tokio::join!(
-                peers.origin.publish(&peers.client, NAMESPACE, TRACK),
+                peers.origin.publish(&peers.client, &NAMESPACE, &TRACK),
                 accept_publish(&peers.server)
             )
         })
@@ -1273,7 +1277,7 @@ mod tests {
         accepted
     }
 
-    async fn unsubscribe(peers: &Peers, subscription: &Subscription) -> Option<(String, String)> {
+    async fn unsubscribe(peers: &Peers, subscription: &Subscription) -> Option<TrackKey> {
         let handler = unsubscribe_unreleased(peers, subscription).await;
         peers.origin.release(&handler).await
     }
@@ -1309,7 +1313,7 @@ mod tests {
         let mut subscriber = peers.server.subscriber();
         let (subscription, ()) = within(async {
             tokio::join!(
-                subscriber.subscribe(NAMESPACE.to_string(), TRACK.to_string(), option),
+                subscriber.subscribe(NAMESPACE.clone(), TRACK.clone(), option),
                 async {
                     let SessionEvent::Subscribe(handler) = next_event(&peers.client).await else {
                         panic!("expected SUBSCRIBE from the relay");
@@ -1353,7 +1357,7 @@ mod tests {
 
     async fn fetch(
         peers: &Peers,
-        track_name: &str,
+        track_name: &TrackName,
         start: Location,
         end: Location,
         group_order: GroupOrder,
@@ -1363,13 +1367,7 @@ mod tests {
             group_order,
             ..FetchOption::default()
         };
-        let request = subscriber.fetch(
-            NAMESPACE.to_string(),
-            track_name.to_string(),
-            start,
-            end,
-            option,
-        );
+        let request = subscriber.fetch(NAMESPACE.clone(), track_name.clone(), start, end, option);
         let handle = served(peers, request).await?;
         read_fetch(&mut subscriber, handle).await
     }
@@ -1388,7 +1386,7 @@ mod tests {
 
     async fn track_status(
         peers: &Peers,
-        track_name: &str,
+        track_name: &TrackName,
     ) -> std::result::Result<
         crate::modules::moqt::control_plane::control_messages::messages::subscribe_ok::SubscribeOk,
         RequestFailure,
@@ -1396,7 +1394,7 @@ mod tests {
         let subscriber = peers.server.subscriber();
         let (status, ()) = within(async {
             tokio::join!(
-                subscriber.track_status(NAMESPACE.to_string(), track_name.to_string(), vec![]),
+                subscriber.track_status(NAMESPACE.clone(), track_name.clone(), vec![]),
                 async {
                     let SessionEvent::TrackStatus(handler) = next_event(&peers.client).await else {
                         panic!("expected TRACK_STATUS from the relay");
@@ -1411,7 +1409,7 @@ mod tests {
 
     async fn end_track(peers: &Peers) -> crate::publish::PublishDoneHandler {
         let (ended, done) = within(async {
-            tokio::join!(peers.origin.end_track(NAMESPACE, TRACK), async {
+            tokio::join!(peers.origin.end_track(&NAMESPACE, &TRACK), async {
                 let SessionEvent::PublishDone(done) = next_event(&peers.server).await else {
                     panic!("expected PUBLISH_DONE");
                 };
@@ -1445,7 +1443,7 @@ mod tests {
     async fn publish_accepted_as_asked(peers: &Peers) -> Subscription {
         let (published, accepted) = within(async {
             tokio::join!(
-                peers.origin.publish(&peers.client, NAMESPACE, TRACK),
+                peers.origin.publish(&peers.client, &NAMESPACE, &TRACK),
                 async {
                     let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
                         panic!("expected PUBLISH from the client");
@@ -1485,26 +1483,26 @@ mod tests {
             let origin = &peers.origin;
             let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
             origin
-                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .publish_on_demand(&NAMESPACE, &TRACK, demand_sender)
                 .await
                 .unwrap();
             let accepted = publish_accepted_as_asked(&peers).await;
 
             // Act
             let before_update = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             update_forward(&peers, &accepted, true).await;
             let after_update = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
                 .await
                 .unwrap();
             let received = next_object(&peers, &accepted).await;
 
             // Assert
             let demand = |wanted| TrackDemand {
-                track_name: TRACK.to_string(),
+                track_name: TRACK.clone(),
                 wanted,
             };
             assert_eq!(demand_receiver.try_recv(), Ok(demand(false)));
@@ -1526,7 +1524,7 @@ mod tests {
             let origin = &peers.origin;
             let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
             origin
-                .publish_on_demand(NAMESPACE, TRACK, demand_sender.clone())
+                .publish_on_demand(&NAMESPACE, &TRACK, demand_sender.clone())
                 .await
                 .unwrap();
             let accepted = publish_accepted_as_asked(&peers).await;
@@ -1536,7 +1534,7 @@ mod tests {
             // Act: a SUBSCRIBE comes and goes on the ended track registered again, then another stays while it is published again
             end_track(&peers).await;
             origin
-                .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
+                .ensure_track(&NAMESPACE, &TRACK, FIRST_GROUP_ID, RETENTION)
                 .await
                 .unwrap();
             let early = subscribe(&peers, FilterType::LargestObject).await;
@@ -1544,14 +1542,14 @@ mod tests {
             let ended_reports = std::iter::from_fn(|| demand_receiver.try_recv().ok()).count();
             let subscribed = subscribe(&peers, FilterType::LargestObject).await;
             origin
-                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .publish_on_demand(&NAMESPACE, &TRACK, demand_sender)
                 .await
                 .unwrap();
             unsubscribe(&peers, &subscribed).await;
 
             // Assert: published again, the track reports its demand from the subscriptions it has
             let demand = |wanted| TrackDemand {
-                track_name: TRACK.to_string(),
+                track_name: TRACK.clone(),
                 wanted,
             };
             assert_eq!(ended_reports, 0);
@@ -1565,7 +1563,7 @@ mod tests {
         for version in DRAFTS {
             // Arrange
             let peers = origin_with_track("origin-subscribed", RETENTION, version).await;
-            let subscribed = peers.origin.subscribed(NAMESPACE, TRACK).await;
+            let subscribed = peers.origin.subscribed(&NAMESPACE, &TRACK).await;
 
             // Act
             let before_publish = *subscribed.borrow();
@@ -1602,16 +1600,16 @@ mod tests {
                 client: Arc::new(client),
                 server,
             };
-            let subscribed = peers.origin.subscribed(NAMESPACE, TRACK).await;
+            let subscribed = peers.origin.subscribed(&NAMESPACE, &TRACK).await;
             peers
                 .origin
-                .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
+                .ensure_track(&NAMESPACE, &TRACK, FIRST_GROUP_ID, RETENTION)
                 .await
                 .unwrap();
             let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
             peers
                 .origin
-                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .publish_on_demand(&NAMESPACE, &TRACK, demand_sender)
                 .await
                 .unwrap();
 
@@ -1635,10 +1633,10 @@ mod tests {
             let origin = &peers.origin;
             let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
             origin
-                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .publish_on_demand(&NAMESPACE, &TRACK, demand_sender)
                 .await
                 .unwrap();
-            let mut published = pin!(origin.publish(&peers.client, NAMESPACE, TRACK));
+            let mut published = pin!(origin.publish(&peers.client, &NAMESPACE, &TRACK));
             let handler = tokio::select! {
                 _ = &mut published => panic!("publish returned before PUBLISH_OK"),
                 event = peers.server.receive_event() => {
@@ -1670,7 +1668,7 @@ mod tests {
             updated.unwrap();
             published.unwrap();
             let demand = |wanted| TrackDemand {
-                track_name: TRACK.to_string(),
+                track_name: TRACK.clone(),
                 wanted,
             };
             assert_eq!(demand_receiver.try_recv(), Ok(demand(false)));
@@ -1700,7 +1698,7 @@ mod tests {
             let origin = &peers.origin;
             let accepted = publish(&peers).await;
             let mut streams = data_receiver(&peers.server, &accepted).await;
-            let write = |group, payload| origin.write(NAMESPACE, TRACK, plain(group, payload));
+            let write = |group, payload| origin.write(&NAMESPACE, &TRACK, plain(group, payload));
             let first = write(GroupBoundary::Next, b"a").await.unwrap();
             let (mut first_stream, received_a) = receive_subgroup_with_object(&mut streams).await;
 
@@ -1737,7 +1735,7 @@ mod tests {
             let origin = &peers.origin;
             let accepted = publish(&peers).await;
             let mut streams = data_receiver(&peers.server, &accepted).await;
-            let write = |group, payload| origin.write(NAMESPACE, TRACK, plain(group, payload));
+            let write = |group, payload| origin.write(&NAMESPACE, &TRACK, plain(group, payload));
             write(GroupBoundary::Next, b"a").await.unwrap();
             receive_subgroup_with_object(&mut streams).await;
             update_forward(&peers, &accepted, false).await;
@@ -1772,7 +1770,7 @@ mod tests {
             let peers = origin_with_track("origin-forward-off-reset", RETENTION, version).await;
             let origin = &peers.origin;
             let accepted = publish(&peers).await;
-            let write = |group, payload| origin.write(NAMESPACE, TRACK, plain(group, payload));
+            let write = |group, payload| origin.write(&NAMESPACE, &TRACK, plain(group, payload));
             write(GroupBoundary::Next, b"a").await.unwrap();
             let mut streams = data_receiver(&peers.server, &accepted).await;
             let mut left = within(next_subgroup(&mut streams)).await;
@@ -1815,12 +1813,12 @@ mod tests {
 
             // Act
             let before_publish = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             let accepted = publish(&peers).await;
             let mid_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
                 .await
                 .unwrap();
             let received = next_object(&peers, &accepted).await;
@@ -1834,7 +1832,7 @@ mod tests {
             );
             let (handle, cached) = fetch(
                 &peers,
-                TRACK,
+                &TRACK,
                 location(FIRST_GROUP_ID, 0),
                 location(FIRST_GROUP_ID + 1, 0),
                 GroupOrder::Ascending,
@@ -1853,11 +1851,11 @@ mod tests {
             let peers = origin_with_track("origin-publish-next-group", RETENTION, version).await;
             let origin = &peers.origin;
             origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             let (published, accepted) = within(async {
-                tokio::join!(origin.publish(&peers.client, NAMESPACE, TRACK), async {
+                tokio::join!(origin.publish(&peers.client, &NAMESPACE, &TRACK), async {
                     let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
                         panic!("expected PUBLISH from the client");
                     };
@@ -1874,11 +1872,11 @@ mod tests {
 
             // Act
             let mid_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
                 .await
                 .unwrap();
             let next_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"c"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"c"))
                 .await
                 .unwrap();
             let received = next_object(&peers, &accepted).await;
@@ -1902,7 +1900,7 @@ mod tests {
             for (boundary, payload) in [(GroupBoundary::Next, b"a"), (GroupBoundary::Within, b"b")]
             {
                 origin
-                    .write(NAMESPACE, TRACK, plain(boundary, payload))
+                    .write(&NAMESPACE, &TRACK, plain(boundary, payload))
                     .await
                     .unwrap();
             }
@@ -1929,7 +1927,7 @@ mod tests {
             for (boundary, payload) in [(GroupBoundary::Next, b"a"), (GroupBoundary::Within, b"b")]
             {
                 origin
-                    .write(NAMESPACE, TRACK, plain(boundary, payload))
+                    .write(&NAMESPACE, &TRACK, plain(boundary, payload))
                     .await
                     .unwrap();
             }
@@ -1967,12 +1965,12 @@ mod tests {
 
         // Act
         let (published, (written, accepted)) = within(async {
-            tokio::join!(origin.publish(&peers.client, NAMESPACE, TRACK), async {
+            tokio::join!(origin.publish(&peers.client, &NAMESPACE, &TRACK), async {
                 let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
                     panic!("expected PUBLISH from the client");
                 };
                 let written = origin
-                    .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                    .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                     .await
                     .unwrap();
                 let accepted = handler
@@ -1985,7 +1983,7 @@ mod tests {
         })
         .await;
         let next_group = origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
             .await
             .unwrap();
         let received = next_object(&peers, &accepted).await;
@@ -2021,23 +2019,23 @@ mod tests {
             let peers = origin_with_track("origin-subscribe", RETENTION, version).await;
             let origin = &peers.origin;
             origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
 
             // Act
             let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
             let mid_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
                 .await
                 .unwrap();
             let next_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"c"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"c"))
                 .await
                 .unwrap();
             let received = next_object(&peers, &subscription).await;
-            let status = track_status(&peers, TRACK).await.unwrap();
-            let unknown = track_status(&peers, "other").await;
+            let status = track_status(&peers, &TRACK).await.unwrap();
+            let unknown = track_status(&peers, &TrackName::from("other")).await;
 
             // Assert
             assert_eq!(
@@ -2069,14 +2067,14 @@ mod tests {
             let peers = origin_with_track("origin-subscribe-largest", RETENTION, version).await;
             let origin = &peers.origin;
             origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
 
             // Act
             let subscription = subscribe(&peers, FilterType::LargestObject).await;
             let mid_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
                 .await
                 .unwrap();
             let received = next_object(&peers, &subscription).await;
@@ -2109,7 +2107,7 @@ mod tests {
             ] {
                 outcomes.push(
                     origin
-                        .write(NAMESPACE, TRACK, plain(group, payload))
+                        .write(&NAMESPACE, &TRACK, plain(group, payload))
                         .await
                         .unwrap(),
                 );
@@ -2136,7 +2134,7 @@ mod tests {
         let subscription = subscribe(peers, FilterType::NextGroupStart).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         let mut streams = data_receiver(&peers.server, &subscription).await;
@@ -2177,7 +2175,7 @@ mod tests {
         for payload in [b"a" as &'static [u8], b"b"] {
             peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, payload))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, payload))
                 .await
                 .unwrap();
             if streams.is_none() {
@@ -2221,7 +2219,7 @@ mod tests {
             receive_disconnected(&peers.client).await.unwrap();
 
             // Act
-            let ended = within(peers.origin.end_track(NAMESPACE, TRACK)).await;
+            let ended = within(peers.origin.end_track(&NAMESPACE, &TRACK)).await;
 
             // Assert
             assert!(ended.is_ok(), "{ended:?}");
@@ -2237,7 +2235,7 @@ mod tests {
             let _unsubscribe = unsubscribe_unreleased(&peers, &subscription).await;
 
             // Act
-            let ended = within(peers.origin.end_track(NAMESPACE, TRACK)).await;
+            let ended = within(peers.origin.end_track(&NAMESPACE, &TRACK)).await;
 
             // Assert
             assert!(ended.is_ok(), "{version:?}: {ended:?}");
@@ -2254,7 +2252,7 @@ mod tests {
             let _unsubscribe = unsubscribe_unreleased(&peers, &accepted).await;
 
             // Act
-            let ended = within(peers.origin.end_track(NAMESPACE, TRACK)).await;
+            let ended = within(peers.origin.end_track(&NAMESPACE, &TRACK)).await;
 
             // Assert
             assert!(ended.is_ok(), "{version:?}: {ended:?}");
@@ -2282,7 +2280,7 @@ mod tests {
             })
             .await;
             assert_eq!(
-                origin.state.lock().await.tracks[&track_key(NAMESPACE, TRACK)]
+                origin.state.lock().await.tracks[&track_key(&NAMESPACE, &TRACK)]
                     .outlets
                     .len(),
                 1
@@ -2297,7 +2295,7 @@ mod tests {
             let peers = origin_with_track("origin-datagrams", RETENTION, version).await;
             peers
                 .origin
-                .set_delivery(NAMESPACE, TRACK, true)
+                .set_delivery(&NAMESPACE, &TRACK, true)
                 .await
                 .unwrap();
             let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
@@ -2306,12 +2304,12 @@ mod tests {
             // Act
             let first = peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             let second = peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
                 .await
                 .unwrap();
             let received = [
@@ -2343,22 +2341,22 @@ mod tests {
             // Arrange
             let peers = origin_with_track("origin-datagram-forward", RETENTION, version).await;
             let origin = &peers.origin;
-            origin.set_delivery(NAMESPACE, TRACK, true).await.unwrap();
+            origin.set_delivery(&NAMESPACE, &TRACK, true).await.unwrap();
             let (demand_sender, _demand_receiver) = mpsc::unbounded_channel();
             origin
-                .publish_on_demand(NAMESPACE, TRACK, demand_sender)
+                .publish_on_demand(&NAMESPACE, &TRACK, demand_sender)
                 .await
                 .unwrap();
             let accepted = publish_accepted_as_asked(&peers).await;
 
             // Act
             let before_update = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             update_forward(&peers, &accepted, true).await;
             let after_update = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
                 .await
                 .unwrap();
             let received = next_object(&peers, &accepted).await;
@@ -2379,13 +2377,13 @@ mod tests {
                 let peers = origin_with_track("origin-priority", RETENTION, version).await;
                 peers
                     .origin
-                    .set_publisher_priority(NAMESPACE, TRACK, 7)
+                    .set_publisher_priority(&NAMESPACE, &TRACK, 7)
                     .await
                     .unwrap();
                 if datagrams {
                     peers
                         .origin
-                        .set_delivery(NAMESPACE, TRACK, true)
+                        .set_delivery(&NAMESPACE, &TRACK, true)
                         .await
                         .unwrap();
                 }
@@ -2395,7 +2393,7 @@ mod tests {
                 // Act
                 peers
                     .origin
-                    .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                    .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                     .await
                     .unwrap();
                 let priority = if datagrams {
@@ -2424,28 +2422,28 @@ mod tests {
             let peers = origin_with_track("origin-datagrams-again", RETENTION, version).await;
             peers
                 .origin
-                .set_delivery(NAMESPACE, TRACK, true)
+                .set_delivery(&NAMESPACE, &TRACK, true)
                 .await
                 .unwrap();
             peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
-            peers.origin.end_track(NAMESPACE, TRACK).await.unwrap();
+            peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
             peers
                 .origin
-                .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
+                .ensure_track(&NAMESPACE, &TRACK, FIRST_GROUP_ID, RETENTION)
                 .await
                 .unwrap();
 
             // Act
-            let again = peers.origin.set_delivery(NAMESPACE, TRACK, true).await;
+            let again = peers.origin.set_delivery(&NAMESPACE, &TRACK, true).await;
             let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
             let mut receiver = data_receiver(&peers.server, &subscription).await;
             peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
                 .await
                 .unwrap();
             let object = within(next_datagram(&mut receiver)).await;
@@ -2463,17 +2461,17 @@ mod tests {
         let peers = origin_with_track("origin-stream-switch", RETENTION, Version::Draft14).await;
         peers
             .origin
-            .set_delivery(NAMESPACE, TRACK, true)
+            .set_delivery(&NAMESPACE, &TRACK, true)
             .await
             .unwrap();
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
 
         // Act
-        let switched = peers.origin.set_delivery(NAMESPACE, TRACK, false).await;
+        let switched = peers.origin.set_delivery(&NAMESPACE, &TRACK, false).await;
 
         // Assert: draft-14 §10 gives a track one forwarding preference
         let error = switched.unwrap_err();
@@ -2492,12 +2490,12 @@ mod tests {
         let peers = origin_with_track("origin-datagram-switch", RETENTION, Version::Draft14).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
 
         // Act
-        let switched = peers.origin.set_delivery(NAMESPACE, TRACK, true).await;
+        let switched = peers.origin.set_delivery(&NAMESPACE, &TRACK, true).await;
 
         // Assert: draft-14 §10 gives a track one forwarding preference
         let error = switched.unwrap_err();
@@ -2520,17 +2518,17 @@ mod tests {
             let peers = origin_with_track("origin-delivery-switch", RETENTION, version).await;
             peers
                 .origin
-                .set_delivery(NAMESPACE, TRACK, true)
+                .set_delivery(&NAMESPACE, &TRACK, true)
                 .await
                 .unwrap();
 
             // Act
-            let switched = peers.origin.set_delivery(NAMESPACE, TRACK, false).await;
+            let switched = peers.origin.set_delivery(&NAMESPACE, &TRACK, false).await;
             let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
             let mut receiver = data_receiver(&peers.server, &subscription).await;
             peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             let mut stream = within(next_subgroup(&mut receiver)).await;
@@ -2553,7 +2551,7 @@ mod tests {
         publish(&peers).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         let done = end_track(&peers).await;
@@ -2561,13 +2559,13 @@ mod tests {
         // Act
         let while_ended = peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
             .await
             .unwrap();
         let accepted = publish(&peers).await;
         let after = peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"c"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"c"))
             .await
             .unwrap();
         let received = next_object(&peers, &accepted).await;
@@ -2591,11 +2589,11 @@ mod tests {
 
             // Act
             let (published, (handler, ended)) = within(async {
-                tokio::join!(origin.publish(&peers.client, NAMESPACE, TRACK), async {
+                tokio::join!(origin.publish(&peers.client, &NAMESPACE, &TRACK), async {
                     let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
                         panic!("expected PUBLISH from the client");
                     };
-                    (handler, origin.end_track(NAMESPACE, TRACK).await)
+                    (handler, origin.end_track(&NAMESPACE, &TRACK).await)
                 })
             })
             .await;
@@ -2619,11 +2617,11 @@ mod tests {
 
             // Act
             let (withdrawn, handler) = within(async {
-                tokio::join!(origin.publish(&peers.client, NAMESPACE, TRACK), async {
+                tokio::join!(origin.publish(&peers.client, &NAMESPACE, &TRACK), async {
                     let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
                         panic!("expected PUBLISH from the client");
                     };
-                    origin.withdraw_publish(NAMESPACE, TRACK).await;
+                    origin.withdraw_publish(&NAMESPACE, &TRACK).await;
                     handler
                 })
             })
@@ -2652,7 +2650,7 @@ mod tests {
             let outcome = within(async {
                 loop {
                     let outcome = origin
-                        .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+                        .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
                         .await
                         .unwrap();
                     if !matches!(outcome, WriteOutcome::Sent(_)) {
@@ -2663,11 +2661,11 @@ mod tests {
             })
             .await;
             let within_stopped = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"c"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"c"))
                 .await
                 .unwrap();
             let next_group = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"d"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"d"))
                 .await
                 .unwrap();
             let mut resumed = within(next_subgroup(&mut streams)).await;
@@ -2700,7 +2698,7 @@ mod tests {
             let result = within(async {
                 loop {
                     let result = origin
-                        .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                        .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                         .await;
                     if !matches!(result, Ok(WriteOutcome::Sent(_))) {
                         return result;
@@ -2730,19 +2728,24 @@ mod tests {
                 (GroupBoundary::Next, b"f"),
             ] {
                 origin
-                    .write(NAMESPACE, TRACK, plain(group, payload))
+                    .write(&NAMESPACE, &TRACK, plain(group, payload))
                     .await
                     .unwrap();
             }
             origin
-                .ensure_track(NAMESPACE, "empty", FIRST_GROUP_ID, RETENTION)
+                .ensure_track(
+                    &NAMESPACE,
+                    &TrackName::from("empty"),
+                    FIRST_GROUP_ID,
+                    RETENTION,
+                )
                 .await
                 .unwrap();
 
             // Act
             let (ascending, ascending_objects) = fetch(
                 &peers,
-                TRACK,
+                &TRACK,
                 location(7, 1),
                 location(8, 2),
                 GroupOrder::Ascending,
@@ -2751,7 +2754,7 @@ mod tests {
             .unwrap();
             let (descending, descending_objects) = fetch(
                 &peers,
-                TRACK,
+                &TRACK,
                 location(7, 0),
                 location(10, 0),
                 GroupOrder::Descending,
@@ -2760,7 +2763,7 @@ mod tests {
             .unwrap();
             let unknown = fetch(
                 &peers,
-                "other",
+                &TrackName::from("other"),
                 location(7, 0),
                 location(8, 0),
                 GroupOrder::Ascending,
@@ -2768,7 +2771,7 @@ mod tests {
             .await;
             let empty = fetch(
                 &peers,
-                "empty",
+                &TrackName::from("empty"),
                 location(7, 0),
                 location(8, 0),
                 GroupOrder::Ascending,
@@ -2776,7 +2779,7 @@ mod tests {
             .await;
             let invalid = fetch(
                 &peers,
-                TRACK,
+                &TRACK,
                 location(9, 1),
                 location(10, 0),
                 GroupOrder::Ascending,
@@ -2813,25 +2816,25 @@ mod tests {
         .await;
         let origin = &peers.origin;
         origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
 
         // Act
-        let reclaimed = origin.state.lock().await.tracks[&track_key(NAMESPACE, TRACK)]
+        let reclaimed = origin.state.lock().await.tracks[&track_key(&NAMESPACE, &TRACK)]
             .cache
             .is_empty();
         let expired = fetch(
             &peers,
-            TRACK,
+            &TRACK,
             location(FIRST_GROUP_ID, 0),
             location(FIRST_GROUP_ID, 0),
             GroupOrder::Ascending,
         )
         .await;
         let next = origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
             .await
             .unwrap();
 
@@ -2840,7 +2843,7 @@ mod tests {
         assert_eq!(rejection(expired).code, RequestErrorCode::NoObjects);
         assert_eq!(next, WriteOutcome::NotSent);
         assert_eq!(
-            origin.state.lock().await.tracks[&track_key(NAMESPACE, TRACK)]
+            origin.state.lock().await.tracks[&track_key(&NAMESPACE, &TRACK)]
                 .numbering
                 .largest(),
             Some(location(FIRST_GROUP_ID + 1, 0))
@@ -2859,12 +2862,12 @@ mod tests {
             let accepted = publish(&peers).await;
             let written = peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
 
             // Assert
-            assert_eq!(accepted.track_name(), TRACK);
+            assert_eq!(accepted.track_name(), &*TRACK);
             assert!(matches!(written, WriteOutcome::Sent(_)));
         }
     }
@@ -2877,19 +2880,19 @@ mod tests {
             let origin = &peers.origin;
             let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
             let live = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
 
             // Act
             let released = unsubscribe(&peers, &subscription).await;
             let after_release = origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
                 .await
                 .unwrap();
             let (_, cached) = fetch(
                 &peers,
-                TRACK,
+                &TRACK,
                 location(FIRST_GROUP_ID + 1, 0),
                 location(FIRST_GROUP_ID + 2, 0),
                 GroupOrder::Ascending,
@@ -2899,7 +2902,7 @@ mod tests {
 
             // Assert
             assert_eq!(live, sent(FIRST_GROUP_ID, 0, true));
-            assert_eq!(released, Some((NAMESPACE.to_string(), TRACK.to_string())));
+            assert_eq!(released, Some((NAMESPACE.clone(), TRACK.clone())));
             assert_eq!(after_release, WriteOutcome::NotSent);
             assert_eq!(ids(&cached), [(FIRST_GROUP_ID + 1, 0)]);
         }
@@ -2916,11 +2919,11 @@ mod tests {
 
             // Act
             let first = origin
-                .write_group(NAMESPACE, TRACK, Bytes::from_static(b"c1"))
+                .write_group(&NAMESPACE, &TRACK, Bytes::from_static(b"c1"))
                 .await
                 .unwrap();
             let second = origin
-                .write_group(NAMESPACE, TRACK, Bytes::from_static(b"c2"))
+                .write_group(&NAMESPACE, &TRACK, Bytes::from_static(b"c2"))
                 .await
                 .unwrap();
             let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
@@ -2928,7 +2931,7 @@ mod tests {
             let received_second = within(reader.next_object()).await.unwrap().unwrap();
             let (handle, cached) = fetch(
                 &peers,
-                TRACK,
+                &TRACK,
                 location(0, 0),
                 location(FIRST_GROUP_ID + 100, 0),
                 GroupOrder::Ascending,
@@ -2961,15 +2964,15 @@ mod tests {
 
         // Act
         let last = origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::At(u64::MAX), b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::At(u64::MAX), b"a"))
             .await
             .unwrap();
         let in_group = origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
             .await
             .unwrap();
         let after = origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"c"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"c"))
             .await;
         let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
         let received_last = within(reader.next_object()).await.unwrap().unwrap();
@@ -3005,7 +3008,7 @@ mod tests {
     }
 
     async fn write_dropped_after_numbering(peers: &Peers, object: OutgoingObject) {
-        let mut write = pin!(peers.origin.write(NAMESPACE, TRACK, object));
+        let mut write = pin!(peers.origin.write(&NAMESPACE, &TRACK, object));
         let _ = futures::poll!(&mut write);
     }
 
@@ -3025,8 +3028,8 @@ mod tests {
             let (written, mut received) = within(async {
                 tokio::join!(
                     join_all(payloads.iter().map(|payload| origin.write_group(
-                        NAMESPACE,
-                        TRACK,
+                        &NAMESPACE,
+                        &TRACK,
                         payload.clone()
                     ))),
                     read_objects(&mut reader, payloads.len())
@@ -3066,7 +3069,7 @@ mod tests {
             let accepted = publish(&peers).await;
             let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
             let write = |group, payload| {
-                origin.write(NAMESPACE, TRACK, OutgoingObject::plain(group, payload))
+                origin.write(&NAMESPACE, &TRACK, OutgoingObject::plain(group, payload))
             };
 
             // Act
@@ -3120,7 +3123,7 @@ mod tests {
             .await;
             let (next, received) = within(async {
                 tokio::join!(
-                    origin.write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b")),
+                    origin.write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b")),
                     read_objects(&mut reader, 2)
                 )
             })
@@ -3180,8 +3183,8 @@ mod tests {
             let accepted = publish(&reading).await;
             let mut reader = subscribed_track_reader(&reading.server, &accepted).await;
             let mut in_flight = pin!(origin.write(
-                NAMESPACE,
-                TRACK,
+                &NAMESPACE,
+                &TRACK,
                 OutgoingObject::plain(GroupBoundary::Next, large_payload())
             ));
             let (first_received, _held_stream) = within(async {
@@ -3202,14 +3205,14 @@ mod tests {
             let first = within(in_flight).await;
             let (next, next_received) = within(async {
                 tokio::join!(
-                    origin.write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"b")),
+                    origin.write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b")),
                     read_objects(&mut reader, 1)
                 )
             })
             .await;
 
             // Assert
-            assert_eq!(released, Some((NAMESPACE.to_string(), TRACK.to_string())));
+            assert_eq!(released, Some((NAMESPACE.clone(), TRACK.clone())));
             assert_eq!(first.unwrap(), sent(FIRST_GROUP_ID, 0, true));
             assert_eq!(next.unwrap(), sent(FIRST_GROUP_ID, 1, false));
             assert_eq!(
@@ -3233,13 +3236,13 @@ mod tests {
             GroupBoundary::Within,
         ] {
             origin
-                .write(NAMESPACE, TRACK, plain(group, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(group, b"a"))
                 .await
                 .unwrap();
         }
         let subscription = subscribe(&peers, FilterType::LargestObject).await;
         origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Within, b"live"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"live"))
             .await
             .unwrap();
 
@@ -3264,7 +3267,7 @@ mod tests {
         let subscription = subscribe(&peers, FilterType::LargestObject).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
 
@@ -3282,7 +3285,7 @@ mod tests {
             origin_with_track("origin-joining-fetch-released", RETENTION, Version::Draft14).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         let subscription = subscribe(&peers, FilterType::LargestObject).await;
@@ -3309,7 +3312,7 @@ mod tests {
         .await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
@@ -3342,7 +3345,7 @@ mod tests {
             let peers = origin_with_track("origin-fetch-cancel", RETENTION, version).await;
             let origin = &peers.origin;
             origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
 
@@ -3351,8 +3354,8 @@ mod tests {
             let (result, ()) = within(async {
                 tokio::join!(
                     subscriber.fetch(
-                        NAMESPACE.to_string(),
-                        TRACK.to_string(),
+                        NAMESPACE.clone(),
+                        TRACK.clone(),
                         location(FIRST_GROUP_ID, 0),
                         location(FIRST_GROUP_ID + 1, 0),
                         FetchOption::default()
@@ -3399,14 +3402,14 @@ mod tests {
 
             // Act
             let both = origin
-                .write_group(NAMESPACE, TRACK, Bytes::from_static(b"g0"))
+                .write_group(&NAMESPACE, &TRACK, Bytes::from_static(b"g0"))
                 .await
                 .unwrap();
             let first_object = next_object(&first, &accepted_first).await;
             let second_object = next_object(&second, &accepted_second).await;
             unsubscribe(&first, &accepted_first).await;
             let one = origin
-                .write_group(NAMESPACE, TRACK, Bytes::from_static(b"g1"))
+                .write_group(&NAMESPACE, &TRACK, Bytes::from_static(b"g1"))
                 .await
                 .unwrap();
 
@@ -3440,7 +3443,7 @@ mod tests {
         let peer_publisher = peers.server.publisher();
         for _ in 0..=MAX_UNREAD_EVENTS {
             peer_publisher
-                .publish_namespace_done("other".into())
+                .publish_namespace_done(TrackNamespace::from(["other"]))
                 .await
                 .unwrap();
         }
@@ -3449,7 +3452,7 @@ mod tests {
         let subscribed = tokio::spawn(async move {
             let option = SubscribeOption::default();
             subscriber
-                .subscribe(NAMESPACE.to_string(), TRACK.to_string(), option)
+                .subscribe(NAMESPACE.clone(), TRACK.clone(), option)
                 .await
         });
         let peer_control = &peers.server.context().connection().control;
@@ -3462,7 +3465,7 @@ mod tests {
 
         // Act: the peer accepts the PUBLISH before the origin reads the
         // SUBSCRIBE
-        let mut published = pin!(peers.origin.publish(&peers.client, NAMESPACE, TRACK));
+        let mut published = pin!(peers.origin.publish(&peers.client, &NAMESPACE, &TRACK));
         let accepted = within(async {
             tokio::select! {
                 _ = &mut published => panic!("publish returned before PUBLISH_OK was read"),
@@ -3475,7 +3478,7 @@ mod tests {
         let subscribed = within(subscribed).await.unwrap();
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         let received = next_object(&peers, &accepted).await;
@@ -3496,7 +3499,7 @@ mod tests {
         // Arrange: the peer holds the PUBLISH unanswered
         let peers = origin_with_track("origin-crossing-draft18", RETENTION, Version::Draft18).await;
         let _serving = serve(&peers);
-        let mut published = pin!(peers.origin.publish(&peers.client, NAMESPACE, TRACK));
+        let mut published = pin!(peers.origin.publish(&peers.client, &NAMESPACE, &TRACK));
         let handler = tokio::select! {
             _ = &mut published => panic!("publish returned before PUBLISH_OK"),
             event = next_event(&peers.server) => {
@@ -3510,7 +3513,7 @@ mod tests {
         // Act: a peer that keeps no account of its subscriptions subscribes
         // to the track all the same, then accepts the PUBLISH
         let (_subscribe_stream, mut answers) =
-            raw_draft18_subscribe(&peers.server, NAMESPACE, TRACK).await;
+            raw_draft18_subscribe(&peers.server, &NAMESPACE, &TRACK).await;
         let answer = within(answers.receive()).await;
         let (published, accepted) = within(async {
             tokio::join!(&mut published, async {
@@ -3525,7 +3528,7 @@ mod tests {
         .await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
         let received = next_object(&peers, &accepted).await;
@@ -3560,7 +3563,7 @@ mod tests {
     #[test]
     fn write_outcome_returns_a_send_error_that_is_not_stop_sending() {
         // Arrange
-        let key = track_key(NAMESPACE, TRACK);
+        let key = track_key(&NAMESPACE, &TRACK);
         let placement = Placement {
             location: location(FIRST_GROUP_ID, 0),
             starts_group: true,
@@ -3595,8 +3598,8 @@ mod tests {
             let (subscription, unhandled) = within(async {
                 tokio::join!(
                     subscriber.subscribe(
-                        NAMESPACE.to_string(),
-                        TRACK.to_string(),
+                        NAMESPACE.clone(),
+                        TRACK.clone(),
                         subscribe_option(FilterType::NextGroupStart)
                     ),
                     async {
@@ -3612,7 +3615,7 @@ mod tests {
             let subscription = subscription.unwrap();
             peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
                 .await
                 .unwrap();
             assert_eq!(
@@ -3634,8 +3637,8 @@ mod tests {
             let (subscription, ()) = within(async {
                 tokio::join!(
                     subscriber.subscribe(
-                        NAMESPACE.to_string(),
-                        "other".to_string(),
+                        NAMESPACE.clone(),
+                        TrackName::from("other"),
                         subscribe_option(FilterType::NextGroupStart)
                     ),
                     async {
@@ -3668,15 +3671,15 @@ mod tests {
             // Arrange
             let peers =
                 origin_with_track("origin-handle-ended-subscribe", RETENTION, version).await;
-            peers.origin.end_track(NAMESPACE, TRACK).await.unwrap();
+            peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
             let mut subscriber = peers.server.subscriber();
 
             // Act
             let (subscription, returned) = within(async {
                 tokio::join!(
                     subscriber.subscribe(
-                        NAMESPACE.to_string(),
-                        TRACK.to_string(),
+                        NAMESPACE.clone(),
+                        TRACK.clone(),
                         subscribe_option(FilterType::NextGroupStart)
                     ),
                     async {
@@ -3717,8 +3720,8 @@ mod tests {
             let (subscription, ()) = within(async {
                 tokio::join!(
                     subscriber.subscribe(
-                        NAMESPACE.to_string(),
-                        TRACK.to_string(),
+                        NAMESPACE.clone(),
+                        TRACK.clone(),
                         subscribe_option(FilterType::NextGroupStart)
                     ),
                     async {
@@ -3726,7 +3729,7 @@ mod tests {
                         let state = peers.origin.state.lock().await;
                         let (_, ended, ()) = tokio::join!(
                             peers.origin.handle(event),
-                            peers.origin.end_track(NAMESPACE, TRACK),
+                            peers.origin.end_track(&NAMESPACE, &TRACK),
                             async {
                                 tokio::task::yield_now().await;
                                 drop(state);
@@ -3754,21 +3757,21 @@ mod tests {
             origin_with_track("origin-ended-registered-again", RETENTION, Version::Draft14).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"a"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
             .await
             .unwrap();
-        peers.origin.end_track(NAMESPACE, TRACK).await.unwrap();
+        peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
 
         // Act
         peers
             .origin
-            .ensure_track(NAMESPACE, TRACK, FIRST_GROUP_ID, RETENTION)
+            .ensure_track(&NAMESPACE, &TRACK, FIRST_GROUP_ID, RETENTION)
             .await
             .unwrap();
         let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
         peers
             .origin
-            .write(NAMESPACE, TRACK, plain(GroupBoundary::Next, b"b"))
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
             .await
             .unwrap();
         let received = next_object(&peers, &subscription).await;
@@ -3785,10 +3788,10 @@ mod tests {
         // Arrange
         let peers =
             origin_with_track("origin-ended-track-status", RETENTION, Version::Draft14).await;
-        peers.origin.end_track(NAMESPACE, TRACK).await.unwrap();
+        peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
 
         // Act
-        let status = track_status(&peers, TRACK).await;
+        let status = track_status(&peers, &TRACK).await;
 
         // Assert
         assert_eq!(rejection(status).code, RequestErrorCode::TrackDoesNotExist);
@@ -3803,14 +3806,17 @@ mod tests {
 
             // Act
             let (published, unhandled) = within(async {
-                tokio::join!(publisher.publish_namespace("other".to_string()), async {
-                    let event = next_event(&peers.client).await;
-                    let unhandled = peers.origin.handle(event).await;
-                    if let Some(SessionEvent::PublishNamespace(handler)) = &unhandled {
-                        handler.ok().await.unwrap();
+                tokio::join!(
+                    publisher.publish_namespace(TrackNamespace::from(["other"])),
+                    async {
+                        let event = next_event(&peers.client).await;
+                        let unhandled = peers.origin.handle(event).await;
+                        if let Some(SessionEvent::PublishNamespace(handler)) = &unhandled {
+                            handler.ok().await.unwrap();
+                        }
+                        unhandled
                     }
-                    unhandled
-                })
+                )
             })
             .await;
 
@@ -3825,7 +3831,7 @@ mod tests {
         let requested = Arc::new(Notify::new());
         peers
             .origin
-            .accept_new_group_requests(NAMESPACE, TRACK, requested.clone())
+            .accept_new_group_requests(&NAMESPACE, &TRACK, requested.clone())
             .await
             .unwrap();
         (peers, requested)
@@ -3857,7 +3863,7 @@ mod tests {
             };
             peers
                 .origin
-                .write(NAMESPACE, TRACK, plain(group, b"a"))
+                .write(&NAMESPACE, &TRACK, plain(group, b"a"))
                 .await
                 .unwrap();
         }
@@ -3926,7 +3932,7 @@ mod tests {
         // Act
         peers
             .origin
-            .accept_new_group_requests(NAMESPACE, TRACK, requested.clone())
+            .accept_new_group_requests(&NAMESPACE, &TRACK, requested.clone())
             .await
             .unwrap();
         write_objects(&peers, GroupBoundary::Within, MIN_GROUP_OBJECTS - 1).await;
@@ -3946,7 +3952,7 @@ mod tests {
         let requested = Arc::new(Notify::new());
         peers
             .origin
-            .accept_new_group_requests(NAMESPACE, TRACK, requested.clone())
+            .accept_new_group_requests(&NAMESPACE, &TRACK, requested.clone())
             .await
             .unwrap();
         let accepted = publish(&peers).await;
@@ -3971,7 +3977,7 @@ mod tests {
         // Act
         let (subscription, ()) = within(async {
             tokio::join!(
-                subscriber.subscribe(NAMESPACE.to_string(), TRACK.to_string(), option),
+                subscriber.subscribe(NAMESPACE.clone(), TRACK.clone(), option),
                 async {
                     let event = next_event(&peers.client).await;
                     assert!(peers.origin.handle(event).await.is_none());
@@ -3993,7 +3999,7 @@ mod tests {
         // Act
         let (published, ()) = within(async {
             tokio::join!(
-                peers.origin.publish(&peers.client, NAMESPACE, TRACK),
+                peers.origin.publish(&peers.client, &NAMESPACE, &TRACK),
                 async {
                     let SessionEvent::Publish(mut handler) = next_event(&peers.server).await else {
                         panic!("expected PUBLISH from the client");

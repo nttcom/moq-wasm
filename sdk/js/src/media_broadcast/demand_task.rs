@@ -13,7 +13,7 @@ impl DemandTask {
             while let Some(demand) = demand_changes.next().await {
                 if let Err(error) = on_demand_change.call2(
                     &JsValue::NULL,
-                    &JsValue::from_str(&demand.track_name),
+                    &JsValue::from_str(&String::from_utf8_lossy(demand.track_name.as_bytes())),
                     &JsValue::from_bool(demand.wanted),
                 ) {
                     tracing::warn!(?error, "demand callback failed");

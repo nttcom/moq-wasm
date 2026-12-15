@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ use crate::{
         },
         domains::{
             connection::{Connection, LogicalId},
-            elapsed_ms, namespace_tuple,
+            elapsed_ms,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
             send_targets::SendTargets,
@@ -55,11 +56,14 @@ impl Publisher {
             outcome = tracing::field::Empty,
         )
     )]
-    pub async fn publish_namespace(&self, namespace: String) -> Result<(), RequestFailure> {
+    pub async fn publish_namespace(&self, namespace: TrackNamespace) -> Result<(), RequestFailure> {
         record_outcome(self.publish_namespace_answered(namespace).await)
     }
 
-    async fn publish_namespace_answered(&self, namespace: String) -> Result<(), RequestFailure> {
+    async fn publish_namespace_answered(
+        &self,
+        namespace: TrackNamespace,
+    ) -> Result<(), RequestFailure> {
         let (connection, pending) = self
             .announce(namespace, NamespaceAnnouncement::Publish)
             .await?;
@@ -72,7 +76,7 @@ impl Publisher {
 
     pub async fn begin_publish_namespace(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
     ) -> Result<PendingPublishNamespace, RequestFailure> {
         let (_, pending) = self
             .announce(namespace, NamespaceAnnouncement::Publish)
@@ -90,7 +94,7 @@ impl Publisher {
     /// the session does not announce it again.
     pub async fn begin_publish_subscribed_namespace(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
     ) -> Result<PendingPublishNamespace, RequestFailure> {
         let (_, pending) = self
             .announce(namespace, NamespaceAnnouncement::ToSubscriptions)
@@ -100,7 +104,7 @@ impl Publisher {
 
     async fn announce(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
         announcement: NamespaceAnnouncement,
     ) -> Result<(Arc<Connection>, PendingPublishNamespace), RequestFailure> {
         let request = match announcement {
@@ -138,14 +142,13 @@ impl Publisher {
     /// defines no response message for PUBLISH_NAMESPACE_DONE. Call it only
     /// after `begin_publish_namespace` for the namespace returned: a call
     /// still sending records the namespace after this withdrawal.
-    pub async fn publish_namespace_done(&self, namespace: String) -> anyhow::Result<()> {
+    pub async fn publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.session.withdraw_published_namespace(&namespace).await;
-        let vec_namespace = namespace_tuple(&namespace);
         for connection in self.session.live_connections() {
             connection
                 .control
                 .notify_end(Notification::PublishNamespaceDone(
-                    PublishNamespaceDone::new(vec_namespace.clone()),
+                    PublishNamespaceDone::new(namespace.clone()),
                 ))
                 .await?;
         }
@@ -156,7 +159,7 @@ impl Publisher {
     /// §9.27). Fire-and-forget: the draft defines no response.
     pub async fn publish_namespace_cancel(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
         code: RequestErrorCode,
         error_reason: String,
     ) -> anyhow::Result<()> {
@@ -164,7 +167,7 @@ impl Publisher {
             .connection()
             .control
             .notify(Notification::PublishNamespaceCancel {
-                namespace: namespace_tuple(&namespace),
+                namespace: namespace.clone(),
                 code,
                 reason: error_reason,
             })
@@ -224,8 +227,8 @@ impl Publisher {
     )]
     pub async fn publish(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         option: PublishOption,
     ) -> Result<Subscription, RequestFailure> {
         record_outcome(
@@ -236,8 +239,8 @@ impl Publisher {
 
     async fn publish_answered(
         &self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         option: PublishOption,
     ) -> Result<Subscription, RequestFailure> {
         let (_carried, connection, publish_ok, track_alias) = loop {
@@ -340,10 +343,9 @@ impl Publisher {
 
 pub(crate) async fn send_publish_namespace(
     connection: &Arc<Connection>,
-    namespace: String,
+    namespace: TrackNamespace,
     request: fn(PublishNamespace) -> OutgoingRequest,
 ) -> Result<PendingPublishNamespace, RequestFailure> {
-    let vec_namespace = namespace_tuple(&namespace);
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending = connection
@@ -351,7 +353,7 @@ pub(crate) async fn send_publish_namespace(
             reservation,
             request(PublishNamespace {
                 trace_context: current_trace_context(&connection.control),
-                ..PublishNamespace::new(request_id, vec_namespace, vec![])
+                ..PublishNamespace::new(request_id, namespace.clone(), vec![])
             }),
         )
         .await?;
@@ -365,8 +367,8 @@ pub(crate) async fn send_publish_namespace(
 
 pub(crate) async fn send_publish(
     connection: &Arc<Connection>,
-    track_namespace: &str,
-    track_name: &str,
+    track_namespace: &TrackNamespace,
+    track_name: &TrackName,
     option: &PublishOption,
 ) -> Result<(PublishOk, u64), RequestFailure> {
     if !connection
@@ -381,8 +383,8 @@ pub(crate) async fn send_publish(
     let request_id = reservation.request_id();
     let publish = Publish {
         request_id,
-        track_namespace_tuple: namespace_tuple(track_namespace),
-        track_name: track_name.to_string(),
+        track_namespace_tuple: track_namespace.clone(),
+        track_name: track_name.clone(),
         track_alias,
         content_exists: option.content_exists,
         forward: option.forward,
@@ -400,8 +402,8 @@ pub(crate) async fn send_publish(
         ResponseMessage::PublishOk(message) if message.request_id == request_id => {
             tracing::info!(
                 request_id,
-                track_namespace,
-                track_name,
+                %track_namespace,
+                %track_name,
                 track_alias,
                 duration_ms = elapsed_ms(sent_at),
                 "PUBLISH_OK received"
@@ -414,8 +416,8 @@ pub(crate) async fn send_publish(
         ResponseMessage::PublishError(rejection) => {
             tracing::info!(
                 request_id = rejection.request_id,
-                track_namespace,
-                track_name,
+                %track_namespace,
+                %track_name,
                 error_code = ?rejection.code,
                 reason_phrase = %rejection.reason,
                 duration_ms = elapsed_ms(sent_at),
@@ -431,6 +433,7 @@ pub(crate) async fn send_publish(
 
 #[cfg(test)]
 mod tests {
+    use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -488,8 +491,8 @@ mod tests {
                 client
                     .publisher()
                     .publish(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         PublishOption::default(),
                     )
                     .await
@@ -531,8 +534,8 @@ mod tests {
 
         // Act
         let published = within(client.publisher().publish(
-            "ns".to_string(),
-            "track".to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
             option,
         ))
         .await;
@@ -549,30 +552,39 @@ mod tests {
             // Arrange
             let (client, server) = connected_sessions("publishes-namespace", version).await;
             let publisher = client.publisher();
-            let request =
-                tokio::spawn(
-                    async move { publisher.publish_namespace("live/room".to_string()).await },
-                );
+            let request = tokio::spawn(async move {
+                publisher
+                    .publish_namespace(TrackNamespace::from(["live", "room"]))
+                    .await
+            });
             let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
                 panic!("expected PUBLISH_NAMESPACE from the client");
             };
 
             // Act
-            let while_unanswered = client.publishes_namespace("live/room");
+            let while_unanswered =
+                client.publishes_namespace(&TrackNamespace::from(["live", "room"]));
             handler.ok().await.unwrap();
             within(request).await.unwrap().unwrap();
-            let while_accepted = client.publishes_namespace("live/room");
+            let while_accepted =
+                client.publishes_namespace(&TrackNamespace::from(["live", "room"]));
             client
                 .publisher()
-                .publish_namespace_done("live/room".to_string())
+                .publish_namespace_done(TrackNamespace::from(["live", "room"]))
                 .await
                 .unwrap();
 
             // Assert: a namespace is matched whole, not as a prefix
             assert!(while_unanswered, "{version:?}");
             assert!(while_accepted, "{version:?}");
-            assert!(!client.publishes_namespace("live"), "{version:?}");
-            assert!(!client.publishes_namespace("live/room"), "{version:?}");
+            assert!(
+                !client.publishes_namespace(&TrackNamespace::from(["live"])),
+                "{version:?}"
+            );
+            assert!(
+                !client.publishes_namespace(&TrackNamespace::from(["live", "room"])),
+                "{version:?}"
+            );
         }
     }
 
@@ -582,10 +594,11 @@ mod tests {
             // Arrange
             let (client, server) = connected_sessions("refused-namespace", version).await;
             let publisher = client.publisher();
-            let request =
-                tokio::spawn(
-                    async move { publisher.publish_namespace("live/room".to_string()).await },
-                );
+            let request = tokio::spawn(async move {
+                publisher
+                    .publish_namespace(TrackNamespace::from(["live", "room"]))
+                    .await
+            });
             let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
                 panic!("expected PUBLISH_NAMESPACE from the client");
             };
@@ -599,7 +612,10 @@ mod tests {
 
             // Assert
             assert!(result.is_err(), "{version:?}");
-            assert!(!client.publishes_namespace("live/room"), "{version:?}");
+            assert!(
+                !client.publishes_namespace(&TrackNamespace::from(["live", "room"])),
+                "{version:?}"
+            );
         }
     }
 
@@ -611,7 +627,11 @@ mod tests {
                 .await;
         let publisher = client.publisher();
         let session = publisher.session.clone();
-        let published = tokio::spawn(async move { publisher.publish_namespace("a".into()).await });
+        let published = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -645,7 +665,7 @@ mod tests {
         let subscribed = tokio::spawn(async move {
             subscriber
                 .subscribe_namespace(
-                    "live".into(),
+                    TrackNamespace::from(["live"]),
                     crate::namespace::NamespaceInterest::Namespaces,
                 )
                 .await
@@ -659,7 +679,7 @@ mod tests {
 
         // Act
         let sent = publisher
-            .begin_publish_subscribed_namespace("live/room".into())
+            .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
             .await;
 
         // Assert
@@ -680,7 +700,11 @@ mod tests {
             spawn_connected_native_sessions_following_go_away("carried-withdrawn-namespace").await;
         let publisher = client.publisher();
         let session = publisher.session.clone();
-        let published = tokio::spawn(async move { publisher.publish_namespace("a".into()).await });
+        let published = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -690,7 +714,7 @@ mod tests {
         // Act
         client
             .publisher()
-            .publish_namespace_done("a".to_string())
+            .publish_namespace_done(TrackNamespace::from(["a"]))
             .await
             .unwrap();
 
@@ -701,7 +725,7 @@ mod tests {
             .unwrap()
             .update(|carried| carried.published_namespaces().clone());
         assert!(carried.is_empty(), "{carried:?}");
-        assert!(!session.publishes_namespace("a"));
+        assert!(!session.publishes_namespace(&TrackNamespace::from(["a"])));
     }
 
     #[tokio::test]
@@ -711,7 +735,7 @@ mod tests {
             spawn_connected_native_sessions_following_go_away("dropped-publish-namespace").await;
         let publisher = client.publisher();
         let session = publisher.session.clone();
-        let pending = within(publisher.begin_publish_namespace("a".into()))
+        let pending = within(publisher.begin_publish_namespace(TrackNamespace::from(["a"])))
             .await
             .unwrap();
 
@@ -719,7 +743,7 @@ mod tests {
         drop(pending);
 
         // Assert
-        assert!(!session.publishes_namespace("a"));
+        assert!(!session.publishes_namespace(&TrackNamespace::from(["a"])));
         within(carried_namespaces_empty(&session)).await;
     }
 
@@ -731,7 +755,7 @@ mod tests {
             let publisher = client.publisher();
             let (announced, ()) = within(async {
                 tokio::join!(
-                    publisher.publish_namespace("live/room".into()),
+                    publisher.publish_namespace(TrackNamespace::from(["live", "room"])),
                     accept_namespace(&server)
                 )
             })
@@ -742,7 +766,7 @@ mod tests {
             server
                 .publisher()
                 .publish_namespace_cancel(
-                    "live/room".into(),
+                    TrackNamespace::from(["live", "room"]),
                     RequestErrorCode::Uninterested,
                     "gone".into(),
                 )
@@ -755,7 +779,10 @@ mod tests {
                 matches!(event, SessionEvent::PublishNamespaceCancel(_)),
                 "{version:?}: {event:?}"
             );
-            assert!(!client.publishes_namespace("live/room"), "{version:?}");
+            assert!(
+                !client.publishes_namespace(&TrackNamespace::from(["live", "room"])),
+                "{version:?}"
+            );
         }
     }
 
@@ -768,7 +795,7 @@ mod tests {
         let session = publisher.session.clone();
         let (announced, ()) = within(async {
             tokio::join!(
-                publisher.publish_namespace("a".into()),
+                publisher.publish_namespace(TrackNamespace::from(["a"])),
                 accept_namespace(&server)
             )
         })
@@ -778,7 +805,11 @@ mod tests {
         // Act
         server
             .publisher()
-            .publish_namespace_cancel("a".into(), RequestErrorCode::Uninterested, "gone".into())
+            .publish_namespace_cancel(
+                TrackNamespace::from(["a"]),
+                RequestErrorCode::Uninterested,
+                "gone".into(),
+            )
             .await
             .unwrap();
         next_event(&client).await;
@@ -811,7 +842,7 @@ mod tests {
                 WAIT_TIMEOUT,
                 client
                     .publisher()
-                    .begin_publish_namespace("a/b".to_string()),
+                    .begin_publish_namespace(TrackNamespace::from(["a", "b"])),
             )
             .await
             .expect("sending PUBLISH_NAMESPACE should not wait for the answer")
@@ -840,7 +871,7 @@ mod tests {
             let publisher = client.publisher();
             let (announced, ()) = within(async {
                 tokio::join!(
-                    publisher.publish_namespace("live/room".into()),
+                    publisher.publish_namespace(TrackNamespace::from(["live", "room"])),
                     accept_namespace(&server)
                 )
             })
@@ -849,7 +880,7 @@ mod tests {
 
             // Act
             publisher
-                .publish_namespace_done("live/room".into())
+                .publish_namespace_done(TrackNamespace::from(["live", "room"]))
                 .await
                 .unwrap();
             let event = next_event(&server).await;
@@ -858,7 +889,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = event else {
                 panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
             };
-            assert_eq!(done.track_namespace, "live/room");
+            assert_eq!(done.track_namespace, TrackNamespace::from(["live", "room"]));
         }
     }
 
@@ -870,20 +901,24 @@ mod tests {
                 connected_sessions("publisher-publish-namespace-done-request-id", version).await;
             let publisher = client.publisher();
             let (announced, handler) = within(async {
-                tokio::join!(publisher.publish_namespace("live/room".into()), async {
-                    let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
-                        panic!("expected PUBLISH_NAMESPACE");
-                    };
-                    handler.ok().await.unwrap();
-                    handler
-                })
+                tokio::join!(
+                    publisher.publish_namespace(TrackNamespace::from(["live", "room"])),
+                    async {
+                        let SessionEvent::PublishNamespace(handler) = next_event(&server).await
+                        else {
+                            panic!("expected PUBLISH_NAMESPACE");
+                        };
+                        handler.ok().await.unwrap();
+                        handler
+                    }
+                )
             })
             .await;
             announced.unwrap();
 
             // Act
             publisher
-                .publish_namespace_done("live/room".into())
+                .publish_namespace_done(TrackNamespace::from(["live", "room"]))
                 .await
                 .unwrap();
             let event = next_event(&server).await;
@@ -907,8 +942,11 @@ mod tests {
         let (client, server) =
             spawn_connected_native_sessions("publisher-publish-namespace-ok-log").await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("a/b".to_string()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["a", "b"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -924,7 +962,7 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert!(spans[0].field("request_id").is_some());
         assert_eq!(spans[0].field("request_id"), logged[0].field("request_id"));
-        assert_eq!(logged[0].field("track_namespace"), Some("a/b"));
+        assert_eq!(logged[0].field("track_namespace"), Some("a-b"));
     }
 
     #[tokio::test]
@@ -934,8 +972,11 @@ mod tests {
             spawn_connected_draft18_sessions_following_go_away("publisher-withdrawn-unanswered")
                 .await;
         let publisher = client.publisher();
-        let request =
-            tokio::spawn(async move { publisher.publish_namespace("live/room".into()).await });
+        let request = tokio::spawn(async move {
+            publisher
+                .publish_namespace(TrackNamespace::from(["live", "room"]))
+                .await
+        });
         let SessionEvent::PublishNamespace(_unanswered) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
         };
@@ -943,7 +984,7 @@ mod tests {
         // Act
         client
             .publisher()
-            .publish_namespace_done("live/room".into())
+            .publish_namespace_done(TrackNamespace::from(["live", "room"]))
             .await
             .unwrap();
         let announced = within(request).await.unwrap();
@@ -964,7 +1005,7 @@ mod tests {
         client
             .publisher()
             .publish_namespace_cancel(
-                "live/room".to_string(),
+                TrackNamespace::from(["live", "room"]),
                 RequestErrorCode::Uninterested,
                 "moved".to_string(),
             )
@@ -975,7 +1016,10 @@ mod tests {
         let SessionEvent::PublishNamespaceCancel(cancel) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE_CANCEL from the client");
         };
-        assert_eq!(cancel.track_namespace(), "live/room");
+        assert_eq!(
+            cancel.track_namespace(),
+            &TrackNamespace::from(["live", "room"])
+        );
         assert_eq!(cancel.error_code(), RequestErrorCode::Uninterested);
         assert_eq!(cancel.error_reason(), "moved");
     }
@@ -992,7 +1036,11 @@ mod tests {
         let track_name = track_name.to_string();
         let request = tokio::spawn(async move {
             publisher
-                .publish("ns".to_string(), track_name, PublishOption::default())
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from(track_name),
+                    PublishOption::default(),
+                )
                 .await
         });
         let SessionEvent::Publish(handler) = next_event(server).await else {
@@ -1057,8 +1105,8 @@ mod tests {
         let (client, server) = spawn_connected_native_sessions("publish-drop-after-ok").await;
         let publisher = client.publisher();
         let mut request = Box::pin(publisher.publish(
-            "ns".to_string(),
-            "track".to_string(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
             PublishOption::default(),
         ));
         let SessionEvent::Publish(handler) = send_without_waiting(&mut request, &server).await
@@ -1267,8 +1315,8 @@ mod tests {
         let mut subscriber = server.subscriber();
         let (_, served) = tokio::join!(
             subscriber.subscribe(
-                "ns".to_string(),
-                "track".to_string(),
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
                 SubscribeOption::default()
             ),
             async {

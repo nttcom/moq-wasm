@@ -1,5 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::{
     Arc,
@@ -32,9 +32,8 @@ use crate::{
 pub struct SubscribeHandler {
     pub(crate) session_context: Arc<SessionContext>,
     request_id: u64,
-    pub track_namespace: String,
-    pub track_namespace_tuple: Vec<String>,
-    pub track_name: String,
+    pub track_namespace: TrackNamespace,
+    pub track_name: TrackName,
     pub subscriber_priority: u8,
     pub group_order: GroupOrder,
     pub forward: bool,
@@ -120,8 +119,7 @@ impl SubscribeHandler {
             session_context,
             guard,
             request_id: request_id.get(),
-            track_namespace: join_namespace(&subscribe_message.track_namespace),
-            track_namespace_tuple: subscribe_message.track_namespace,
+            track_namespace: subscribe_message.track_namespace,
             track_name: subscribe_message.track_name,
             subscriber_priority: subscribe_message.subscriber_priority,
             group_order: subscribe_message.group_order,
@@ -292,12 +290,13 @@ mod tests {
         },
         object::{ContentExists, GroupOrder},
     };
+    use crate::{TrackName, TrackNamespace};
 
     fn redirect_target() -> Redirect {
         Redirect {
             connect_uri: "moqt://relay-b.example".to_string(),
-            track_namespace: vec!["live".to_string(), "room-b".to_string()],
-            track_name: "video".to_string(),
+            track_namespace: TrackNamespace::from(["live", "room-b"]),
+            track_name: TrackName::from("video"),
         }
     }
 
@@ -366,8 +365,8 @@ mod tests {
             client
                 .subscriber()
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption::default(),
                 )
                 .await
@@ -396,8 +395,8 @@ mod tests {
             client
                 .subscriber()
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption::default(),
                 )
                 .await
@@ -429,8 +428,8 @@ mod tests {
             client
                 .subscriber()
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption::default(),
                 )
                 .await
@@ -463,8 +462,8 @@ mod tests {
             client
                 .subscriber()
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption::default(),
                 )
                 .await
@@ -499,8 +498,8 @@ mod tests {
                 client
                     .subscriber()
                     .subscribe(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         SubscribeOption {
                             group_order: GroupOrder::Publisher,
                             ..SubscribeOption::default()
@@ -531,8 +530,8 @@ mod tests {
                 client
                     .subscriber()
                     .subscribe(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         SubscribeOption::default(),
                     )
                     .await
@@ -555,7 +554,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exposes_track_namespace_as_tuple_and_joined_string() {
+    async fn exposes_the_track_namespace_fields_as_sent() {
         for version in DRAFTS {
             // Arrange
             let (client, server) = connected_sessions("subscribe-handler-namespace", version).await;
@@ -563,8 +562,8 @@ mod tests {
                 client
                     .subscriber()
                     .subscribe(
-                        "a/b/c".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["a", "b", "c"]),
+                        TrackName::from("track"),
                         SubscribeOption::default(),
                     )
                     .await
@@ -576,8 +575,10 @@ mod tests {
             };
 
             // Assert
-            assert_eq!(handler.track_namespace_tuple, vec!["a", "b", "c"]);
-            assert_eq!(handler.track_namespace, "a/b/c");
+            assert_eq!(
+                handler.track_namespace,
+                TrackNamespace::from(["a", "b", "c"])
+            );
             request.abort();
         }
     }
@@ -598,8 +599,8 @@ mod tests {
                 client
                     .subscriber()
                     .subscribe(
-                        "ns".to_string(),
-                        "track".to_string(),
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from("track"),
                         SubscribeOption {
                             rendezvous_timeout: Some(500),
                             ..SubscribeOption::default()
@@ -627,8 +628,8 @@ mod tests {
         tokio::spawn(async move {
             subscriber
                 .subscribe(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     SubscribeOption::default(),
                 )
                 .await

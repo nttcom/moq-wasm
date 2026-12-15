@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Session,
+    Session, TrackNamespace,
     modules::{
         client::routes::Routes, executor, moqt::domains::namespace_watchers::NamespaceEventReceiver,
     },
@@ -17,7 +17,7 @@ use crate::{
 pub struct NamespaceWatch {
     session: Arc<Session>,
     routes: Arc<Routes>,
-    prefix: String,
+    prefix: TrackNamespace,
     events: NamespaceEventReceiver,
 }
 
@@ -25,7 +25,7 @@ impl NamespaceWatch {
     pub(super) fn new(
         session: Arc<Session>,
         routes: Arc<Routes>,
-        prefix: String,
+        prefix: TrackNamespace,
         events: NamespaceEventReceiver,
     ) -> Self {
         Self {
@@ -69,7 +69,7 @@ impl Drop for NamespaceWatch {
                 .unsubscribe_namespace(prefix.clone())
                 .await
             {
-                tracing::debug!(%error, track_namespace_prefix = prefix, "UNSUBSCRIBE_NAMESPACE of a dropped watch failed");
+                tracing::debug!(%error, track_namespace_prefix = %prefix, "UNSUBSCRIBE_NAMESPACE of a dropped watch failed");
             }
         });
     }

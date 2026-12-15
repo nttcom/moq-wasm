@@ -28,11 +28,11 @@ impl UpstreamSubscription {
         self.inner.track_alias()
     }
 
-    pub(crate) fn track_namespace(&self) -> &str {
+    pub(crate) fn track_namespace(&self) -> &moqt::TrackNamespace {
         self.inner.track_namespace()
     }
 
-    pub(crate) fn track_name(&self) -> &str {
+    pub(crate) fn track_name(&self) -> &moqt::TrackName {
         self.inner.track_name()
     }
 

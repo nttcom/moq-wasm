@@ -4,7 +4,8 @@ use bytes::Bytes;
 use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, mp4::Demuxer, vp8::Vp8Config};
 
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, SessionEvent,
+    CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, SessionEvent, TrackName,
+    TrackNamespace,
     publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
@@ -15,6 +16,17 @@ pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 mod fake_relay;
 
 pub(crate) use fake_relay::FakeRelay;
+
+use crate::namespace_path::join_namespace;
+
+/// `namespace` in the form the tests compare: its UTF-8 fields joined.
+pub(crate) fn utf8_path(namespace: &TrackNamespace) -> String {
+    join_namespace(&namespace.utf8_fields().expect("test namespaces are UTF-8"))
+}
+
+pub(crate) fn utf8_name(track_name: &TrackName) -> &str {
+    track_name.to_str().expect("test track names are UTF-8")
+}
 
 /// A broadcast in `namespace` on a relay whose requests the test does not
 /// look at. `name` keeps the relay's certificate apart from other tests'.
@@ -121,7 +133,9 @@ impl FakePublisher {
             let session = handshake.accept(&tracing::Span::current()).await.unwrap();
             while let Ok(event) = session.receive_event().await {
                 let subscribed = match &event {
-                    SessionEvent::Subscribe(handler) => Some(handler.track_name.clone()),
+                    SessionEvent::Subscribe(handler) => {
+                        Some(utf8_name(&handler.track_name).to_string())
+                    }
                     _ => None,
                 };
                 serving.handle(event).await;

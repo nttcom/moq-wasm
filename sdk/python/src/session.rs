@@ -4,9 +4,9 @@ use std::{
 };
 
 use moqt::{
-    AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, Version,
+    AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, TrackName,
+    TrackNamespace, Version,
     client::{self, FetchError, GroupStartOptions, PublishTrackOptions, SubscribeOptions},
-    namespace::join_namespace,
     object::GroupOrder,
     publish::Retention,
     subscribe::FilterType,
@@ -312,7 +312,7 @@ impl Session {
         self.scope.future_into_py(py, async move {
             session
                 .original_publisher()
-                .end_track(&join_namespace(&namespace), &name)
+                .end_track(&TrackNamespace::from(namespace), &TrackName::from(name))
                 .await?;
             Ok(())
         })

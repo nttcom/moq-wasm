@@ -149,6 +149,8 @@ mod tests {
 
     use super::*;
 
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         session::session_repository::SessionRepository,
@@ -247,8 +249,8 @@ mod tests {
         assert_eq!(
             ctx.subscriber.publishes(),
             vec![SentPublish {
-                track_namespace: "ns".to_string(),
-                track_name: "track".to_string(),
+                track_namespace: ns("ns"),
+                track_name: TrackName::from("track"),
                 content_exists: ContentExists::True {
                     location: location(4, 1)
                 },

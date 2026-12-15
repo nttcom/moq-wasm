@@ -3,6 +3,7 @@ use crate::modules::moqt::control_plane::control_messages::util;
 use anyhow::Context;
 use bytes::{Buf, BufMut, BytesMut};
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt, wire_enum::wire_enum},
     moqt::control_plane::control_messages::{
@@ -28,8 +29,8 @@ wire_enum! {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FetchParams {
     Standalone {
-        track_namespace: Vec<String>,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         start_location: Location,
         end_location: Location,
     },
@@ -181,8 +182,8 @@ mod tests {
                 subscriber_priority: 0,
                 group_order: GroupOrder::Ascending,
                 fetch_params: FetchParams::Standalone {
-                    track_namespace: vec!["test".to_string(), "ns".to_string()],
-                    track_name: "track".to_string(),
+                    track_namespace: TrackNamespace::from(["test", "ns"]),
+                    track_name: TrackName::from("track"),
                     start_location: Location {
                         group_id: 0,
                         object_id: 0,
@@ -209,8 +210,8 @@ mod tests {
                 subscriber_priority: 128,
                 group_order: GroupOrder::Ascending,
                 fetch_params: FetchParams::Standalone {
-                    track_namespace: vec!["a".to_string()],
-                    track_name: "b".to_string(),
+                    track_namespace: TrackNamespace::from(["a"]),
+                    track_name: TrackName::from("b"),
                     start_location: Location {
                         group_id: 0,
                         object_id: 0,
@@ -239,8 +240,8 @@ mod tests {
                 subscriber_priority: 128,
                 group_order: GroupOrder::Ascending,
                 fetch_params: FetchParams::Standalone {
-                    track_namespace: vec!["a".to_string()],
-                    track_name: "b".to_string(),
+                    track_namespace: TrackNamespace::from(["a"]),
+                    track_name: TrackName::from("b"),
                     start_location: Location {
                         group_id: 0,
                         object_id: 0,
