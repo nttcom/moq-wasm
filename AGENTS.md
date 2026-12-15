@@ -114,3 +114,15 @@ Use only field names from `.agents/rules/log-fields.md`. Read it before adding o
   - Browser (`moq-wasm`): `.agents/skills/release-sdk/SKILL.md`
   - Python (`sdk/python`): `.agents/skills/release-python-sdk/SKILL.md`
   - Rust (`sdk/rust`): `.agents/skills/release-rust-sdk/SKILL.md`
+
+## 9. Enforced Rules
+When the user corrects a repeated mistake, fix it, add a row, and enforce it at the highest level that works: architecture, types, a lint or CI check, then prose. Drop a row once its mistake cannot happen.
+
+| Rule | Enforced by |
+| --- | --- |
+| Python tests wait for events or run on `virtual_clock`, not for a fixed time | CI `repo-rules` (`.github/scripts/check-repo-rules.py`), new lines only |
+| `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages | CI `repo-rules`, new lines only |
+| Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
+| An unmatched glob reaches the command (`grep --include=*.rs`) | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
+
+To break a `repo-rules` rule on purpose, ask the user first, then comment the line: `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
