@@ -12,7 +12,8 @@ and its own state:
   timestamp to the sender's wall clock. Reports are kept until the matching
   stream's first packet, including reports for a restarted sender's new SSRC
   carried across `for_next_source`. A report with an NTP timestamp of 0 has no
-  wall clock and is ignored.
+  wall clock and is ignored. At most 16 reports for SSRCs without a stream are
+  kept, since anyone who reaches the RTCP port can name any SSRC.
 - **Holding**: a stream holds its ordered packets until a report for its SSRC
   arrives or `HOLD_TIMEOUT_US` (1 s) passes from its own first packet's arrival
   time, supplied by the caller (`push_arrived`, `push_rtcp`). Other streams keep
@@ -25,12 +26,17 @@ and its own state:
   wall-clock times. The lead keeps a stream captured slightly earlier than the
   first one non-negative; `BroadcastWriter` anchors its capture origin at the
   first sample's arrival time, so the lead shifts PTS and capture origin
-  together and leaves capture timestamps unchanged. A stream without a report,
-  or a later stream when the first has none, starts at 0 as before.
+  together and leaves capture timestamps unchanged. Without a report the first
+  stream starts at 0. A later stream that cannot be compared with the first one
+  starts where the first one did.
 - **Sanity**: when the difference between the report-derived wall-clock offset
   and the offset of the first packets' arrival times exceeds
   `MAX_STREAM_CLOCK_SKEW_US` (10 s), the senders' clocks are unrelated. The
-  later stream ignores reports, starts as today at 0, and logs one `WARN`.
+  later stream ignores its report, starts where the first one did, and logs one
+  `WARN`.
+- **Arrival time**: `arrival_of(pts)` returns when a sample would have arrived
+  without the hold, so a caller that anchors capture time to arrival does not
+  add the hold to it.
 - **Immutable once released**: later reports never move a stream that has
   already been released, and there is no drift correction. Per-stream packet
   ordering, loss handling and codec behavior are unchanged.
