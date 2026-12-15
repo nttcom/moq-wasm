@@ -4,8 +4,8 @@ use tokio::sync::mpsc;
 
 use crate::{
     ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscriber,
-    Subscription as MoqtSubscription, TerminationErrorCode, TokenKeeper, TrackReader,
-    TransferredBytes, TransportClose, TransportStats,
+    Subscription as MoqtSubscription, TerminationErrorCode, TokenKeeper, TrackName, TrackNamespace,
+    TrackReader, TransferredBytes, TransportClose, TransportStats,
     fetch::FetchOption,
     modules::{
         client::{
@@ -13,7 +13,6 @@ use crate::{
             event_handler::{EventHandler, HandlerId},
             event_loop_task::EventLoopTask,
             fetch::Fetch,
-            join_namespace,
             namespace_watch::NamespaceWatch,
             request_error::{FetchError, RequestError},
             routes::Routes,
@@ -23,9 +22,7 @@ use crate::{
             track_writer::TrackWriter,
         },
         executor,
-        moqt::domains::{
-            self as domains, original_publisher::PublishTrackError, track_writer::DEFAULT_PRIORITY,
-        },
+        moqt::domains::{original_publisher::PublishTrackError, track_writer::DEFAULT_PRIORITY},
     },
     namespace::NamespaceInterest,
     object::{GroupOrder, Location},
@@ -209,8 +206,8 @@ impl Session {
     /// SUBSCRIBE (draft-14 §9.7).
     pub async fn subscribe(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
         options: SubscribeOptions,
     ) -> Result<Subscription, RequestError> {
         let option = SubscribeOption {
@@ -224,11 +221,10 @@ impl Session {
             }
             .subscribe_option()
         };
-        let namespace =
-            join_namespace(namespace).map_err(RequestError::of(RequestKind::Subscribe))?;
+        let namespace = TrackNamespace::from_fields(namespace);
         let subscription = self
             .subscriber()
-            .subscribe(namespace, track.to_string(), option)
+            .subscribe(namespace, TrackName::from(track.as_ref()), option)
             .await
             .map_err(RequestError::of(RequestKind::Subscribe))?;
         Ok(self.subscription(subscription, None))
@@ -238,15 +234,18 @@ impl Session {
     /// first object, through a Joining FETCH (draft-14 §9.16.2).
     pub async fn subscribe_current_group(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
         options: GroupStartOptions,
     ) -> Result<Subscription, RequestError> {
-        let namespace =
-            join_namespace(namespace).map_err(RequestError::of(RequestKind::Subscribe))?;
+        let namespace = TrackNamespace::from_fields(namespace);
         let (subscription, reader) = self
             .subscriber()
-            .subscribe_current_group(namespace, track.to_string(), options.subscribe_option())
+            .subscribe_current_group(
+                namespace,
+                TrackName::from(track.as_ref()),
+                options.subscribe_option(),
+            )
             .await
             .map_err(RequestError::of(RequestKind::Subscribe))?;
         Ok(self.subscription(subscription, Some(reader)))
@@ -256,18 +255,17 @@ impl Session {
     /// or sends `NEW_GROUP_REQUEST` (§10.2.13) when a dynamic-group track's largest object ID is >= `new_group_after`.
     pub async fn subscribe_group_start(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
         new_group_after: u64,
         options: GroupStartOptions,
     ) -> Result<Subscription, RequestError> {
-        let namespace =
-            join_namespace(namespace).map_err(RequestError::of(RequestKind::Subscribe))?;
+        let namespace = TrackNamespace::from_fields(namespace);
         let (subscription, reader) = self
             .subscriber()
             .subscribe_group_start(
                 namespace,
-                track.to_string(),
+                TrackName::from(track.as_ref()),
                 new_group_after,
                 options.subscribe_option(),
             )
@@ -289,17 +287,17 @@ impl Session {
     /// stream has arrived.
     pub async fn fetch(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
         start: Location,
         end: Location,
     ) -> Result<Fetch, FetchError> {
-        let namespace = join_namespace(namespace).map_err(RequestError::of(RequestKind::Fetch))?;
+        let namespace = TrackNamespace::from_fields(namespace);
         let mut subscriber = self.subscriber();
         let handle = subscriber
             .fetch(
                 namespace,
-                track.to_string(),
+                TrackName::from(track.as_ref()),
                 start,
                 end,
                 FetchOption::default(),
@@ -317,14 +315,13 @@ impl Session {
     /// `None` while it has none.
     pub async fn track_status(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
     ) -> Result<Option<Location>, RequestError> {
-        let namespace =
-            join_namespace(namespace).map_err(RequestError::of(RequestKind::TrackStatus))?;
+        let namespace = TrackNamespace::from_fields(namespace);
         let status = self
             .subscriber()
-            .track_status(namespace, track.to_string(), Vec::new())
+            .track_status(namespace, TrackName::from(track.as_ref()), Vec::new())
             .await
             .map_err(RequestError::of(RequestKind::TrackStatus))?;
         Ok(status.content_exists.largest())
@@ -334,16 +331,16 @@ impl Session {
     /// Fails on rejection (e.g. `NAMESPACE_PREFIX_OVERLAP` with another `watch_namespaces`, `watch_tracks`, or `follow_track` on this session).
     pub async fn watch_namespaces(
         &self,
-        prefix: &[impl AsRef<str>],
+        prefix: &[impl AsRef<[u8]>],
     ) -> Result<NamespaceWatch, RequestError> {
-        let (joined, elements) = self.prefix_to_subscribe(prefix).await?;
-        let events = self.routes.watchers.watch(elements);
-        self.subscribe_namespace(joined.clone(), NamespaceInterest::Namespaces)
+        let prefix = self.prefix_to_subscribe(prefix).await;
+        let events = self.routes.watchers.watch(prefix.clone());
+        self.subscribe_namespace(prefix.clone(), NamespaceInterest::Namespaces)
             .await?;
         Ok(NamespaceWatch::new(
             self.session.clone(),
             self.routes.clone(),
-            joined,
+            prefix,
             events,
         ))
     }
@@ -352,11 +349,11 @@ impl Session {
     /// Fails on rejection (e.g. `NAMESPACE_PREFIX_OVERLAP` with another `watch_namespaces`, `watch_tracks`, or `follow_track` on this session).
     pub async fn watch_tracks(
         &self,
-        prefix: &[impl AsRef<str>],
+        prefix: &[impl AsRef<[u8]>],
     ) -> Result<TrackWatch, RequestError> {
-        let (joined, elements) = self.prefix_to_subscribe(prefix).await?;
-        let watch = TrackWatch::new(self.session.clone(), self.routes.clone(), elements);
-        self.subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
+        let prefix = self.prefix_to_subscribe(prefix).await;
+        let watch = TrackWatch::new(self.session.clone(), self.routes.clone(), prefix.clone());
+        self.subscribe_namespace(prefix, NamespaceInterest::NamespacesAndTracks)
             .await?;
         Ok(watch)
     }
@@ -370,40 +367,32 @@ impl Session {
     /// namespace.
     pub async fn follow_track(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
     ) -> Result<TrackFollower, RequestError> {
-        let (joined, elements) = self.prefix_to_subscribe(namespace).await?;
-        let announcements = self.routes.watchers.watch(elements.clone());
+        let namespace = self.prefix_to_subscribe(namespace).await;
+        let announcements = self.routes.watchers.watch(namespace.clone());
         let follower = TrackFollower::new(
             self.session.clone(),
             self.routes.clone(),
-            elements,
-            track.to_string(),
+            namespace.clone(),
+            TrackName::from(track.as_ref()),
             announcements,
         );
-        self.subscribe_namespace(joined, NamespaceInterest::NamespacesAndTracks)
+        self.subscribe_namespace(namespace, NamespaceInterest::NamespacesAndTracks)
             .await?;
         Ok(follower)
     }
 
-    async fn prefix_to_subscribe(
-        &self,
-        prefix: &[impl AsRef<str>],
-    ) -> Result<(String, Vec<String>), RequestError> {
-        let joined =
-            join_namespace(prefix).map_err(RequestError::of(RequestKind::SubscribeNamespace))?;
-        self.routes.wait_unsubscribed(&joined).await;
-        let elements = prefix
-            .iter()
-            .map(|element| element.as_ref().to_string())
-            .collect();
-        Ok((joined, elements))
+    async fn prefix_to_subscribe(&self, prefix: &[impl AsRef<[u8]>]) -> TrackNamespace {
+        let prefix = TrackNamespace::from_fields(prefix);
+        self.routes.wait_unsubscribed(&prefix).await;
+        prefix
     }
 
     async fn subscribe_namespace(
         &self,
-        prefix: String,
+        prefix: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<(), RequestError> {
         self.subscriber()
@@ -415,10 +404,9 @@ impl Session {
     /// PUBLISH_NAMESPACE (draft-14 §9.23).
     pub async fn announce(
         &self,
-        namespace: &[impl AsRef<str>],
+        namespace: &[impl AsRef<[u8]>],
     ) -> Result<Announcement, RequestError> {
-        let namespace =
-            join_namespace(namespace).map_err(RequestError::of(RequestKind::PublishNamespace))?;
+        let namespace = TrackNamespace::from_fields(namespace);
         self.session
             .publisher()
             .publish_namespace(namespace.clone())
@@ -430,8 +418,8 @@ impl Session {
     /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26) for `namespace`, also one this
     /// session announced other than with `announce`, as through a
     /// `broadcast::Broadcast`.
-    pub async fn unannounce(&self, namespace: &[impl AsRef<str>]) -> anyhow::Result<()> {
-        let namespace = join_namespace(namespace)?;
+    pub async fn unannounce(&self, namespace: &[impl AsRef<[u8]>]) -> anyhow::Result<()> {
+        let namespace = TrackNamespace::from_fields(namespace);
         self.session
             .publisher()
             .publish_namespace_done(namespace)
@@ -441,9 +429,9 @@ impl Session {
     /// Whether this session announced `namespace` and has not withdrawn it;
     /// see `moqt::Session::publishes_namespace`. A relay echoes such a
     /// namespace to this session's own `watch_namespaces`.
-    pub fn announces(&self, namespace: &[impl AsRef<str>]) -> bool {
-        join_namespace(namespace)
-            .is_ok_and(|namespace| self.session.publishes_namespace(&namespace))
+    pub fn announces(&self, namespace: &[impl AsRef<[u8]>]) -> bool {
+        self.session
+            .publishes_namespace(&TrackNamespace::from_fields(namespace))
     }
 
     /// Registers a track to publish, whose group ids start at the wall-clock
@@ -456,31 +444,32 @@ impl Session {
     /// `PublishTrackError::Request`.
     pub async fn publish_track(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
         options: PublishTrackOptions,
     ) -> Result<TrackWriter, PublishTrackError> {
-        let namespace = join_track_namespace(namespace, track)?;
+        let namespace = TrackNamespace::from_fields(namespace);
+        let track = TrackName::from(track.as_ref());
         let origin = &self.routes.origin;
         origin
             .ensure_track(
                 &namespace,
-                track,
+                &track,
                 executor::system_time().as_micros() as u64,
                 options.retention,
             )
             .await?;
         origin
-            .set_delivery(&namespace, track, options.datagram)
+            .set_delivery(&namespace, &track, options.datagram)
             .await?;
         origin
-            .set_publisher_priority(&namespace, track, options.priority)
+            .set_publisher_priority(&namespace, &track, options.priority)
             .await
             .map_err(PublishTrackError::Other)?;
         let demand_receiver = if options.on_demand {
             let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
             origin
-                .publish_on_demand(&namespace, track, demand_sender)
+                .publish_on_demand(&namespace, &track, demand_sender)
                 .await
                 .map_err(PublishTrackError::Other)?;
             Some(demand_receiver)
@@ -488,12 +477,12 @@ impl Session {
             None
         };
         if options.publish {
-            origin.publish(&self.session, &namespace, track).await?;
+            origin.publish(&self.session, &namespace, &track).await?;
         }
         Ok(TrackWriter::new(
             self.routes.clone(),
             namespace,
-            track.to_string(),
+            track,
             demand_receiver,
         ))
     }
@@ -503,13 +492,16 @@ impl Session {
     /// `OriginalPublisher::publish`.
     pub async fn publish(
         &self,
-        namespace: &[impl AsRef<str>],
-        track: &str,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
     ) -> Result<(), PublishTrackError> {
-        let namespace = join_track_namespace(namespace, track)?;
         self.routes
             .origin
-            .publish(&self.session, &namespace, track)
+            .publish(
+                &self.session,
+                &TrackNamespace::from_fields(namespace),
+                &TrackName::from(track.as_ref()),
+            )
             .await
     }
 
@@ -574,17 +566,6 @@ impl Session {
     }
 }
 
-fn join_track_namespace(
-    namespace: &[impl AsRef<str>],
-    track: &str,
-) -> Result<String, PublishTrackError> {
-    join_namespace(namespace).map_err(|failure| PublishTrackError::Request {
-        namespace: domains::join_namespace(namespace),
-        track: track.to_string(),
-        failure,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
@@ -595,7 +576,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        RequestErrorCode, RequestFailure, SessionEvent, TerminationErrorCode, Version,
+        RequestErrorCode, SessionEvent, TerminationErrorCode, Version,
         client::{GroupReadError, PublishTrackError, SubscriptionEvent},
         modules::{
             client::subscription::ReceivedObject,
@@ -629,8 +610,8 @@ mod tests {
             ..SubscribeOption::default()
         };
         let subscription = within(session.subscriber().subscribe(
-            join_namespace(NAMESPACE).unwrap(),
-            track.to_string(),
+            TrackNamespace::from(NAMESPACE),
+            TrackName::from(track),
             option,
         ))
         .await
@@ -684,7 +665,7 @@ mod tests {
         within(
             server
                 .original_publisher()
-                .end_track(&join_namespace(NAMESPACE).unwrap(), "chat"),
+                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from("chat")),
         )
         .await
         .unwrap();
@@ -772,8 +753,8 @@ mod tests {
             .await
             .unwrap();
         let subscription = within(client.subscriber().subscribe(
-            join_namespace(NAMESPACE).unwrap(),
-            "chat".to_string(),
+            TrackNamespace::from(NAMESPACE),
+            TrackName::from("chat"),
             SubscribeOption::default(),
         ))
         .await
@@ -781,7 +762,7 @@ mod tests {
         within(
             server
                 .original_publisher()
-                .end_track(&join_namespace(NAMESPACE).unwrap(), "chat"),
+                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from("chat")),
         )
         .await
         .unwrap();
@@ -798,27 +779,6 @@ mod tests {
             done.map(|done| done.code),
             Some(PublishDoneCode::TrackEnded)
         );
-    }
-
-    #[tokio::test]
-    async fn announce_and_watch_namespaces_refuse_an_element_containing_slash() {
-        // Arrange
-        let (client, _server) = connected_client_sessions("client-namespace-slash").await;
-        let namespace = ["anon", "room", "directory/filename"];
-
-        // Act
-        let announced = within(client.announce(&namespace)).await;
-        let watched = within(client.watch_namespaces(&namespace)).await;
-
-        // Assert
-        assert!(matches!(
-            announced.err().map(|error| error.failure),
-            Some(RequestFailure::InvalidNamespace)
-        ));
-        assert!(matches!(
-            watched.err().map(|error| error.failure),
-            Some(RequestFailure::InvalidNamespace)
-        ));
     }
 
     #[tokio::test]
@@ -880,7 +840,7 @@ mod tests {
         within(
             server
                 .original_publisher()
-                .end_track(&join_namespace(NAMESPACE).unwrap(), "cursor"),
+                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from("cursor")),
         )
         .await
         .unwrap();
@@ -911,7 +871,7 @@ mod tests {
         within(
             server
                 .original_publisher()
-                .end_track(&join_namespace(NAMESPACE).unwrap(), "cursor"),
+                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from("cursor")),
         )
         .await
         .unwrap();
@@ -1380,7 +1340,7 @@ mod tests {
         let withdrawn = within(watch.next()).await;
 
         // Assert
-        let namespace: Vec<String> = NAMESPACE.iter().map(|e| e.to_string()).collect();
+        let namespace = TrackNamespace::from(NAMESPACE);
         assert_eq!(
             [published, withdrawn],
             [
@@ -1397,28 +1357,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_watch_reports_a_peer_namespace_element_containing_slash_as_one_element() {
-        // Arrange: the peer publishes through `moqt_session()` because `client::Session` refuses `/` in an element
+    async fn a_namespace_field_containing_a_slash_stays_one_field() {
+        // Arrange
         let (client, server) = connected_client_sessions("client-watch-slash").await;
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let namespace = ["room", "directory/filename"];
 
         // Act
-        within(
-            server
-                .moqt_session()
-                .publisher()
-                .publish_namespace(crate::namespace::join_namespace(&namespace)),
-        )
-        .await
-        .unwrap();
+        within(server.announce(&namespace)).await.unwrap();
         let published = within(watch.next()).await;
 
         // Assert
         assert_eq!(
             published,
             Some(NamespaceEvent {
-                namespace: namespace.map(str::to_string).to_vec(),
+                namespace: TrackNamespace::from(namespace),
                 active: true,
             })
         );

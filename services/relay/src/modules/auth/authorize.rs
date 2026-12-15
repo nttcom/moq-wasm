@@ -1,4 +1,4 @@
-use crate::modules::auth::verified_token::VerifiedToken;
+use crate::modules::{auth::verified_token::VerifiedToken, domain::track_key::TrackNamespace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -14,14 +14,14 @@ pub(crate) struct Denied {
 pub(crate) fn authorize(
     token: &VerifiedToken,
     operation: Operation,
-    namespace: &[String],
+    namespace: &TrackNamespace,
 ) -> Result<(), Denied> {
-    let Some((app_id, relative_path)) = namespace.split_first() else {
+    let Some((app_id, relative_path)) = namespace.fields().split_first() else {
         return Err(Denied {
             reason: "namespace is empty",
         });
     };
-    if !token.is_relay && !token.unrestricted && *app_id != token.app_id {
+    if !token.is_relay && !token.unrestricted && app_id.as_ref() != token.app_id.as_bytes() {
         return Err(Denied {
             reason: "namespace does not belong to the token's appId",
         });
@@ -38,7 +38,12 @@ pub(crate) fn authorize(
             },
         });
     };
-    if relative_path.starts_with(granted) {
+    let within_granted = granted.len() <= relative_path.len()
+        && granted
+            .iter()
+            .zip(relative_path)
+            .all(|(granted, field)| granted.as_bytes() == field.as_ref());
+    if within_granted {
         Ok(())
     } else {
         Err(Denied {
@@ -49,14 +54,16 @@ pub(crate) fn authorize(
 
 #[cfg(test)]
 mod tests {
+    use moqt::TrackNamespace;
+
     use super::{Operation, authorize};
     use crate::modules::auth::{
         test_support::{app_token, relay_token},
         verified_token::VerifiedToken,
     };
 
-    fn namespace(elements: &[&str]) -> Vec<String> {
-        elements.iter().map(|element| element.to_string()).collect()
+    fn namespace(elements: &[&str]) -> TrackNamespace {
+        TrackNamespace::from(elements)
     }
 
     #[test]
@@ -168,7 +175,7 @@ mod tests {
         let token = app_token(Some(""), None);
 
         // Act
-        let denied = authorize(&token, Operation::Publish, &[]);
+        let denied = authorize(&token, Operation::Publish, &TrackNamespace::default());
 
         // Assert
         assert_eq!(denied.unwrap_err().reason, "namespace is empty");

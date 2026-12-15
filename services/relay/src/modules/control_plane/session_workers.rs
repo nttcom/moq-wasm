@@ -67,6 +67,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -107,9 +108,12 @@ mod tests {
 
         async fn register_publisher(&self, session_id: SessionId, track_namespace: &str) {
             self.register_session(session_id).await;
-            self.namespaces
-                .state()
-                .publish(session_id, SessionPeer::Client, 0, track_namespace);
+            self.namespaces.state().publish(
+                session_id,
+                SessionPeer::Client,
+                0,
+                &ns(track_namespace),
+            );
         }
 
         async fn register_namespace_subscriber(
@@ -134,7 +138,7 @@ mod tests {
             let recorded = self.register_session(session_id).await;
             assert!(self.namespaces.state().subscribe(
                 session_id,
-                track_namespace_prefix,
+                &ns(track_namespace_prefix),
                 subscription
             ));
             recorded

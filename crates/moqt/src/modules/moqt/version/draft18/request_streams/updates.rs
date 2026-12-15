@@ -2,6 +2,7 @@ use futures::{StreamExt, stream::FuturesOrdered};
 use tokio::sync::oneshot;
 
 use super::emit;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     SessionEvent,
     modules::{
@@ -66,7 +67,7 @@ impl<T> UpdateAnswers<T> {
 pub(super) enum DueUpdate {
     Subscription(Option<Option<Location>>),
     NamespacePrefix {
-        prefix: Vec<String>,
+        prefix: TrackNamespace,
         decision: PrefixUpdateDecision,
         moved_sender: Option<oneshot::Sender<()>>,
     },
@@ -87,7 +88,7 @@ pub(super) async fn subscription_answer(
 
 pub(super) async fn namespace_prefix_answer(
     answer_receiver: NamespaceUpdateAnswerReceiver,
-    prefix: Vec<String>,
+    prefix: TrackNamespace,
 ) -> DueUpdate {
     let (decision, moved_sender) = match answer_receiver
         .within(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT)

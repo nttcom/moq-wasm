@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
+    TrackName, TrackNamespace,
     modules::{
         executor,
         moqt::{
@@ -25,7 +26,6 @@ use crate::{
             },
             domains::{
                 connection::{Connection, LogicalId, SinkReceiver},
-                namespace_tuple,
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
             },
@@ -47,9 +47,9 @@ pub(crate) struct SessionContext {
     pub(crate) event_sender: SessionEventSender,
     pub(crate) receiver_map: tokio::sync::Mutex<HashMap<LogicalId, DataChannel>>,
     pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
-    ledgers: std::sync::Mutex<HashMap<(String, String), Weak<ObjectLedger>>>,
+    ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
-    published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, String>>,
+    published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<HashMap<LogicalId, PublishSubscription>>,
     served_changed: watch::Sender<()>,
     moves: watch::Sender<bool>,
@@ -62,13 +62,13 @@ pub(crate) struct DataChannel {
 
 pub(crate) struct FetchChannel {
     pub(crate) receiver: tokio::sync::mpsc::UnboundedReceiver<FetchDataReceiver>,
-    pub(crate) track_namespace: String,
-    pub(crate) track_name: String,
+    pub(crate) track_namespace: TrackNamespace,
+    pub(crate) track_name: TrackName,
 }
 
 pub(crate) struct PublishSubscription {
-    pub(crate) track_namespace: String,
-    pub(crate) track_name: String,
+    pub(crate) track_namespace: TrackNamespace,
+    pub(crate) track_name: TrackName,
     pub(crate) option: PublishOption,
     pub(crate) targets: Vec<PublishSubscriptionTarget>,
 }
@@ -105,8 +105,8 @@ impl Connections {
 
 #[derive(Default)]
 pub(crate) struct CarriedRequests {
-    pub(crate) namespaces: BTreeMap<LogicalId, (String, NamespaceInterest)>,
-    published_namespaces: BTreeMap<LogicalId, String>,
+    pub(crate) namespaces: BTreeMap<LogicalId, (TrackNamespace, NamespaceInterest)>,
+    published_namespaces: BTreeMap<LogicalId, TrackNamespace>,
     pub(crate) subscriptions: HashMap<LogicalId, CarriedSubscription>,
 }
 
@@ -115,7 +115,7 @@ pub(crate) struct CarriedGuard<'a>(
 );
 
 impl CarriedRequests {
-    pub(crate) fn published_namespaces(&self) -> &BTreeMap<LogicalId, String> {
+    pub(crate) fn published_namespaces(&self) -> &BTreeMap<LogicalId, TrackNamespace> {
         &self.published_namespaces
     }
 }
@@ -137,7 +137,7 @@ impl PublishedNamespaceRecord {
         session: &Arc<SessionContext>,
         carried: Option<&CarriedGuard>,
         request_id: LogicalId,
-        namespace: String,
+        namespace: TrackNamespace,
     ) -> Self {
         lock_ignoring_poison(&session.published_namespaces).insert(request_id, namespace.clone());
         if let Some(carried) = carried {
@@ -181,8 +181,8 @@ impl Drop for PublishedNamespaceRecord {
 }
 
 pub(crate) struct CarriedSubscription {
-    pub(crate) track_namespace: String,
-    pub(crate) track_name: String,
+    pub(crate) track_namespace: TrackNamespace,
+    pub(crate) track_name: TrackName,
     pub(crate) option: SubscribeOption,
 }
 
@@ -239,11 +239,11 @@ impl SessionContext {
 
     pub(crate) fn object_ledger(
         &self,
-        track_namespace: &str,
-        track_name: &str,
+        track_namespace: &TrackNamespace,
+        track_name: &TrackName,
     ) -> Arc<ObjectLedger> {
         let mut ledgers = lock_ignoring_poison(&self.ledgers);
-        let key = (track_namespace.to_string(), track_name.to_string());
+        let key = (track_namespace.clone(), track_name.clone());
         if let Some(ledger) = ledgers.get(&key).and_then(Weak::upgrade) {
             return ledger;
         }
@@ -254,11 +254,15 @@ impl SessionContext {
     }
 
     #[cfg(test)]
-    pub(crate) fn holds_ledger(&self, track_namespace: &str, track_name: &str) -> bool {
+    pub(crate) fn holds_ledger(
+        &self,
+        track_namespace: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> bool {
         self.ledgers
             .lock()
             .unwrap()
-            .get(&(track_namespace.to_string(), track_name.to_string()))
+            .get(&(track_namespace.clone(), track_name.clone()))
             .is_some_and(|ledger| ledger.strong_count() > 0)
     }
 
@@ -266,13 +270,13 @@ impl SessionContext {
         self.carried.is_some()
     }
 
-    pub(crate) fn publishes_namespace(&self, namespace: &str) -> bool {
+    pub(crate) fn publishes_namespace(&self, namespace: &TrackNamespace) -> bool {
         lock_ignoring_poison(&self.published_namespaces)
             .values()
             .any(|published| published == namespace)
     }
 
-    pub(crate) async fn withdraw_published_namespace(&self, namespace: &str) {
+    pub(crate) async fn withdraw_published_namespace(&self, namespace: &TrackNamespace) {
         lock_ignoring_poison(&self.published_namespaces)
             .retain(|_, published| published != namespace);
         if let Some(carried) = self.read_carried().await {
@@ -284,7 +288,11 @@ impl SessionContext {
         }
     }
 
-    pub(crate) fn forget_cancelled_namespace(self: &Arc<Self>, from: u64, namespace: String) {
+    pub(crate) fn forget_cancelled_namespace(
+        self: &Arc<Self>,
+        from: u64,
+        namespace: TrackNamespace,
+    ) {
         lock_ignoring_poison(&self.published_namespaces)
             .retain(|_, published| *published != namespace);
         let session = self.clone();
@@ -298,12 +306,12 @@ impl SessionContext {
     async fn forget_carried_namespaces(
         &self,
         from: Option<u64>,
-        mut forgotten: impl FnMut(&LogicalId, &String) -> bool,
+        mut forgotten: impl FnMut(&LogicalId, &TrackNamespace) -> bool,
     ) {
         let Some(carried) = self.read_carried().await else {
             return;
         };
-        let removed: Vec<(LogicalId, String)> = carried.update(|carried| {
+        let removed: Vec<(LogicalId, TrackNamespace)> = carried.update(|carried| {
             carried
                 .published_namespaces
                 .extract_if(.., |request_id, namespace| forgotten(request_id, namespace))
@@ -322,7 +330,7 @@ impl SessionContext {
                 {
                     continue;
                 }
-                let done = PublishNamespaceDone::new(namespace_tuple(&namespace));
+                let done = PublishNamespaceDone::new(namespace.clone());
                 if let Err(error) = connection
                     .control
                     .notify_end(Notification::PublishNamespaceDone(done))
@@ -422,7 +430,7 @@ impl SessionContext {
 
     pub(crate) fn publish_subscription_requests(
         &self,
-    ) -> Vec<(LogicalId, String, String, PublishOption)> {
+    ) -> Vec<(LogicalId, TrackNamespace, TrackName, PublishOption)> {
         self.publish_subscriptions()
             .iter()
             .map(|(request_id, publish_subscription)| {
@@ -675,8 +683,8 @@ impl SessionContext {
         self: &Arc<Self>,
         connection: &Arc<Connection>,
         request_id: RequestId,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
     ) -> PendingFetch {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<FetchDataReceiver>();
         connection
@@ -757,6 +765,7 @@ impl fmt::Debug for SessionContext {
 #[cfg(test)]
 mod tests {
     use crate::SessionEvent;
+    use crate::TrackNamespace;
     use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
@@ -808,7 +817,7 @@ mod tests {
                 let subscriber = client.subscriber();
                 tokio::spawn(async move {
                     subscriber
-                        .track_status("ns".into(), "track".into(), vec![])
+                        .track_status(TrackNamespace::from(["ns"]), "track".into(), vec![])
                         .await
                 })
             })

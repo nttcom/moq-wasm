@@ -458,7 +458,9 @@ impl FakePublisher {
             let session = accept_session(&endpoint).await;
             while let Ok(event) = session.receive_event().await {
                 let subscribed = match &event {
-                    SessionEvent::Subscribe(handler) => Some(handler.track_name.clone()),
+                    SessionEvent::Subscribe(handler) => {
+                        handler.track_name.to_str().map(str::to_owned)
+                    }
                     _ => None,
                 };
                 serving.handle(event).await;

@@ -5,13 +5,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use mediapack::{MediaEvent, StreamSet, Timestamp};
 use moqt::{
-    Session, Subscriber, Subscription,
+    Session, Subscriber, Subscription, TrackName,
     subscribe::{FilterType, SubscribeOption},
 };
 use tokio::sync::mpsc;
 
 use crate::{
     CatalogReader,
+    namespace_path::parse_namespace_path,
     reader::track_receive_task::{StartPoint, TrackKind, TrackReceiveTask},
     selection::TrackChoice,
 };
@@ -134,14 +135,18 @@ async fn subscribe(
         ..SubscribeOption::default()
     };
     subscriber
-        .subscribe(namespace.to_string(), name.to_string(), option)
+        .subscribe(
+            parse_namespace_path(namespace),
+            TrackName::from(name),
+            option,
+        )
         .await
         .with_context(|| format!("subscribe {namespace}/{name}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::LazyLock, time::Duration};
 
     use bytes::Bytes;
     use mediapack::{
@@ -150,7 +155,7 @@ mod tests {
         mpegts,
     };
     use moqt::{
-        client,
+        TrackNamespace, client,
         publish::{GroupBoundary, OutgoingObject, Retention},
     };
 
@@ -162,6 +167,12 @@ mod tests {
     use msf::{Catalog, KnownPackaging, KnownTrackRole, Track};
 
     const NAMESPACE: &str = "anon/room/alice";
+    static TRACK_NAMESPACE: LazyLock<TrackNamespace> =
+        LazyLock::new(|| parse_namespace_path(NAMESPACE));
+    static CATALOG: LazyLock<TrackName> =
+        LazyLock::new(|| TrackName::from(msf::CATALOG_TRACK_NAME));
+    static VIDEO: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("video"));
+    static AUDIO: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("audio"));
     const FIXTURE_TS: &[u8] = include_bytes!("../../mediapack/fixtures/testsrc.ts");
     /// TOC configuration 31, code 0: one 20 ms CELT frame.
     const OPUS_20_MS_FRAME: [u8; 4] = [0xFC, 0x01, 0x02, 0x03];
@@ -236,15 +247,20 @@ mod tests {
         for track in [msf::CATALOG_TRACK_NAME, "audio"] {
             publisher
                 .origin
-                .ensure_track(NAMESPACE, track, 0, Retention::NewestOnly)
+                .ensure_track(
+                    &TRACK_NAMESPACE,
+                    &TrackName::from(track),
+                    0,
+                    Retention::NewestOnly,
+                )
                 .await
                 .unwrap();
         }
         publisher
             .origin
             .write(
-                NAMESPACE,
-                msf::CATALOG_TRACK_NAME,
+                &TRACK_NAMESPACE,
+                &CATALOG,
                 OutgoingObject::plain(GroupBoundary::Next, meeting_catalog()),
             )
             .await
@@ -265,8 +281,8 @@ mod tests {
         publisher
             .origin
             .write(
-                NAMESPACE,
-                "audio",
+                &TRACK_NAMESPACE,
+                &AUDIO,
                 OutgoingObject {
                     group: GroupBoundary::Next,
                     extension_headers: loc::to_extension_headers(&object.extensions),
@@ -296,13 +312,18 @@ mod tests {
         let video_capture = keyframe.capture_timestamp().unwrap().micros();
         for track in [msf::CATALOG_TRACK_NAME, "video", "audio"] {
             origin
-                .ensure_track(NAMESPACE, track, 0, Retention::NewestOnly)
+                .ensure_track(
+                    &TRACK_NAMESPACE,
+                    &TrackName::from(track),
+                    0,
+                    Retention::NewestOnly,
+                )
                 .await
                 .unwrap();
         }
         let write = |track, group, object: LocObject| {
             origin.write(
-                NAMESPACE,
+                &TRACK_NAMESPACE,
                 track,
                 OutgoingObject {
                     group,
@@ -313,14 +334,14 @@ mod tests {
         };
         let write_catalog = |group| {
             origin.write(
-                NAMESPACE,
-                msf::CATALOG_TRACK_NAME,
+                &TRACK_NAMESPACE,
+                &CATALOG,
                 OutgoingObject::plain(group, meeting_catalog()),
             )
         };
         write_catalog(GroupBoundary::Next).await.unwrap();
         let audio_group = GroupBoundary::At(video_capture - 10_000_000);
-        write("audio", audio_group, opus_object(video_capture - 40_000))
+        write(&AUDIO, audio_group, opus_object(video_capture - 40_000))
             .await
             .unwrap();
         let relay = connect(&publisher.url).await;
@@ -335,11 +356,11 @@ mod tests {
         }
 
         // Act: audio captured before the video's keyframe opens the audio stream and is held back
-        write("video", GroupBoundary::At(video_capture), keyframe)
+        write(&VIDEO, GroupBoundary::At(video_capture), keyframe)
             .await
             .unwrap();
         write(
-            "audio",
+            &AUDIO,
             GroupBoundary::Within,
             opus_object(video_capture - 20_000),
         )
@@ -355,7 +376,7 @@ mod tests {
         })
         .await;
         write(
-            "audio",
+            &AUDIO,
             GroupBoundary::Within,
             opus_object(video_capture + 20_000),
         )

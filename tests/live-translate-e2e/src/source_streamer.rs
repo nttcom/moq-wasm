@@ -7,8 +7,8 @@ use gstreamer::prelude::*;
 use gstreamer_app::{AppSink, AppSinkCallbacks};
 use mediapack::loc::{LocExtension, TIMESTAMP_ID, to_extension_headers};
 use moqt::{
-    ClientConfig, Endpoint, QUIC, RequestErrorCode, Session, SessionEvent, TrackWriter,
-    object::ContentExists, subscribe::SubscribeHandler,
+    ClientConfig, Endpoint, QUIC, RequestErrorCode, Session, SessionEvent, TrackNamespace,
+    TrackWriter, object::ContentExists, subscribe::SubscribeHandler,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -31,7 +31,7 @@ impl SourceStreamer {
         let session = Arc::new(endpoint.connect(relay_url).await?.await?);
         session
             .publisher()
-            .publish_namespace(namespace.to_string())
+            .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
             .await
             .context("announce the source broadcast")?;
         tracing::info!(%namespace, "source broadcast announced");
@@ -62,6 +62,7 @@ fn catalog_payload(namespace: &str) -> Result<Bytes> {
 }
 
 async fn serve(session: Arc<Session>, namespace: String, catalog: Bytes) {
+    let namespace = TrackNamespace::from_fields(namespace.split('/'));
     let mut writers = Vec::new();
     let mut tone = None;
     loop {
@@ -78,11 +79,11 @@ async fn serve(session: Arc<Session>, namespace: String, catalog: Bytes) {
         // The relay also forwards SUBSCRIBEs for namespaces below this one
         // (`<namespace>/translated`), which only live-translate serves.
         let own_track = handler.track_namespace == namespace;
-        let result = match handler.track_name.as_str() {
-            msf::CATALOG_TRACK_NAME if own_track => accept(&session, &handler)
+        let result = match handler.track_name.to_str() {
+            Some(msf::CATALOG_TRACK_NAME) if own_track => accept(&session, &handler)
                 .await
                 .map(|writer| writers.push(spawn_catalog_writer(writer, catalog.clone()))),
-            SOURCE_AUDIO_TRACK if own_track => accept(&session, &handler)
+            Some(SOURCE_AUDIO_TRACK) if own_track => accept(&session, &handler)
                 .await
                 .and_then(tone_task)
                 .map(|task| tone = Some(task)),

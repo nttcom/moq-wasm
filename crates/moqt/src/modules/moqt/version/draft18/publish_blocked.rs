@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bytes::BytesMut;
 
 use super::{ControlChannel, RequestStreamKind, messages};
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     RequestFailure,
     modules::{
@@ -18,8 +19,8 @@ impl ControlChannel {
     pub(super) async fn open_publish_stream(
         &self,
         connection: &Connection,
-        track_namespace: &[String],
-        track_name: &str,
+        track_namespace: &TrackNamespace,
+        track_name: &TrackName,
     ) -> Result<(BoxedSendStream, BoxedReceiveStream), RequestFailure> {
         let namespace_writes = self.namespace_writes.lock().await;
         if self.is_publish_blocked(track_namespace, track_name) {
@@ -49,7 +50,7 @@ impl ControlChannel {
                 if let Some(stream) = self.requests().incoming.get_mut(&subscribe_tracks_id) {
                     stream
                         .blocked_tracks
-                        .insert((track_namespace.to_vec(), track_name.to_string()));
+                        .insert((track_namespace.clone(), track_name.clone()));
                 }
                 subscribe_tracks.send(&publish_blocked).await?;
                 Err(RequestFailure::PublishBlocked)
@@ -57,8 +58,8 @@ impl ControlChannel {
         }
     }
 
-    fn is_publish_blocked(&self, track_namespace: &[String], track_name: &str) -> bool {
-        let track = (track_namespace.to_vec(), track_name.to_string());
+    fn is_publish_blocked(&self, track_namespace: &TrackNamespace, track_name: &TrackName) -> bool {
+        let track = (track_namespace.clone(), track_name.clone());
         self.requests()
             .incoming
             .values()
@@ -67,8 +68,8 @@ impl ControlChannel {
 
     fn publish_blocked_for(
         &self,
-        track_namespace: &[String],
-        track_name: &str,
+        track_namespace: &TrackNamespace,
+        track_name: &TrackName,
     ) -> Option<anyhow::Result<(RequestId, Arc<StreamSender>, BytesMut)>> {
         let (request_id, sender, prefix_len) = self
             .requests()
@@ -78,13 +79,13 @@ impl ControlChannel {
                 RequestStreamKind::SubscribeTracks(prefix)
                     if stream.accepted && track_namespace.starts_with(prefix) =>
                 {
-                    Some((*request_id, stream.sender.clone(), prefix.len()))
+                    Some((*request_id, stream.sender.clone(), prefix.fields().len()))
                 }
                 _ => None,
             })
             .max_by_key(|(_, _, prefix_len)| *prefix_len)?;
         Some(
-            messages::encode_publish_blocked(&track_namespace[prefix_len..], track_name)
+            messages::encode_publish_blocked(&track_namespace.fields_from(prefix_len), track_name)
                 .map(|message| (request_id, sender, message)),
         )
     }
