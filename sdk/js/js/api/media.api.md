@@ -475,7 +475,7 @@ export class Mp4Broadcast {
 export class Mp4Index {
     // (undocumented)
     [Symbol.dispose](): void;
-    constructor(moov: Uint8Array);
+    constructor(moov: Uint8Array, file_size: number);
     // (undocumented)
     annexBVideoSample(avcc: Uint8Array, sync: boolean): Uint8Array;
     // (undocumented)

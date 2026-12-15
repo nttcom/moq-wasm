@@ -149,6 +149,10 @@ jobs:
         run: npx vite build
         working-directory: examples/browser
 
+      - name: Add third-party crate notices
+        run: npm run notices
+        working-directory: examples/browser
+
       - name: Archive GitHub Pages artifact
         run: |
           tar \

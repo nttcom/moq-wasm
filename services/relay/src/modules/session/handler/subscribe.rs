@@ -13,9 +13,8 @@ use crate::modules::session::subscription::DownstreamSubscription;
 pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn subscribe_id(&self) -> u64;
-    fn track_namespace(&self) -> &str;
-    fn track_namespace_tuple(&self) -> &[String];
-    fn track_name(&self) -> &str;
+    fn track_namespace(&self) -> &moqt::TrackNamespace;
+    fn track_name(&self) -> &moqt::TrackName;
     fn _subscriber_priority(&self) -> u8;
     fn _group_order(&self) -> GroupOrder;
     fn forward(&self) -> bool;
@@ -52,13 +51,10 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     fn subscribe_id(&self) -> u64 {
         self.request_id()
     }
-    fn track_namespace(&self) -> &str {
+    fn track_namespace(&self) -> &moqt::TrackNamespace {
         &self.track_namespace
     }
-    fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
-    }
-    fn track_name(&self) -> &str {
+    fn track_name(&self) -> &moqt::TrackName {
         &self.track_name
     }
     fn _subscriber_priority(&self) -> u8 {

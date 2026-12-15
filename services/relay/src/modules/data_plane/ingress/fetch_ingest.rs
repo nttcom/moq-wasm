@@ -366,6 +366,7 @@ impl FetchIngest {
 mod tests {
     use super::*;
     use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         data_plane::cache::{subgroup_key::SubgroupKey, track_cache::FetchRangeResolution},
@@ -415,7 +416,7 @@ mod tests {
         assert!(cache.is_malformed());
 
         let start = FetchIngestStart {
-            track_key: TrackKey::new("ns", "track"),
+            track_key: TrackKey::new(ns("ns"), "track"),
             upstream_publisher_session_id: UPSTREAM_SESSION,
             fetch_handle: moqt::fetch::FetchHandle {
                 request_id: UPSTREAM_FETCH_REQUEST_ID,
@@ -468,7 +469,7 @@ mod tests {
             .expect("malformed detection should be reported to the publisher session");
         assert!(matches!(
             event,
-            SessionEvent::MalformedTrackDetected(track_key) if track_key == TrackKey::new("ns", "track")
+            SessionEvent::MalformedTrackDetected(track_key) if track_key == TrackKey::new(ns("ns"), "track")
         ));
     }
 
@@ -557,7 +558,7 @@ mod tests {
         )
         .await;
         let start = FetchIngestStart {
-            track_key: TrackKey::new("ns", "track"),
+            track_key: TrackKey::new(ns("ns"), "track"),
             upstream_publisher_session_id: UPSTREAM_SESSION,
             fetch_handle: moqt::fetch::FetchHandle {
                 request_id: 7,

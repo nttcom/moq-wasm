@@ -41,6 +41,7 @@ pub(crate) async fn notify(
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackNamespace;
     use crate::{
         Session, SessionEvent, Version,
         fetch::{FetchHandle, FetchHandler, FetchOption},
@@ -75,7 +76,7 @@ mod tests {
         let (handle, handler) = within(async {
             tokio::join!(
                 subscriber.fetch(
-                    "ns".into(),
+                    TrackNamespace::from(["ns"]),
                     "track".into(),
                     location(0, 0),
                     location(1, 0),

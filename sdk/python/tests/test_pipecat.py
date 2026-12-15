@@ -77,7 +77,7 @@ from pipecat.utils.asyncio.task_manager import TaskManager
 from pipecat.workers.runner import WorkerRunner
 from pipecat.tests.utils import SleepFrame, run_test
 
-from tests.cancellation import cancel_as_it_resumes
+from tests.cancellation import CancellableTask
 from tests.fake_native import (
     STAY_OPEN,
     TIMEOUT_SECONDS,
@@ -1595,11 +1595,11 @@ async def test_a_picture_whose_write_was_cancelled_as_its_encode_finished_is_sen
     await room.start("input")
     source = relay.sessions[0].media_broadcasts[0].sources[0]
     await room.write_picture(picture(0), SIZE, "RGB")
-    writing = asyncio.create_task(room.write_picture(picture(10), SIZE, "RGB"))
+    writing = CancellableTask(room.write_picture(picture(10), SIZE, "RGB"))
 
     # Act
-    await within(cancel_as_it_resumes(writing))
-    await asyncio.gather(writing, return_exceptions=True)
+    await within(writing.cancel_as_it_resumes())
+    await asyncio.gather(writing.task, return_exceptions=True)
     await room.write_picture(picture(20), SIZE, "RGB")
 
     # Assert: the third picture refers to the second, which was sent
@@ -1705,14 +1705,14 @@ async def test_a_room_whose_only_starter_was_cancelled_as_it_opened_closes():
     native.announce_gate = asyncio.Event()
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True), sink)
-    starting = asyncio.create_task(room.start("input"))
+    starting = CancellableTask(room.start("input"))
     await asyncio.sleep(0.01)
 
     # Act: pipecat cancels the start as the room finishes opening; nobody stops it after that
-    cancelled = cancel_as_it_resumes(starting)
+    cancelled = starting.cancel_as_it_resumes()
     native.announce_gate.set()
     await within(cancelled)
-    await within(asyncio.gather(starting, return_exceptions=True))
+    await within(asyncio.gather(starting.task, return_exceptions=True))
 
     # Assert
     assert ("unannounce", [*ROOM, "bot"]) in native.calls

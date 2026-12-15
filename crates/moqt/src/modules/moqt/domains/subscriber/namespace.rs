@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use crate::{
             enums::{RequestId, ResponseMessage},
             namespace_interest::NamespaceInterest,
         },
-        domains::{connection::Connection, namespace_tuple, request_failure::record_outcome},
+        domains::{connection::Connection, request_failure::record_outcome},
         version::{Notification, OutgoingRequest, PendingResponse},
     },
 };
@@ -34,7 +35,7 @@ impl Subscriber {
     )]
     pub async fn subscribe_namespace(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<(), RequestFailure> {
         record_outcome(self.subscribe_namespace_answered(namespace, interest).await)
@@ -42,7 +43,7 @@ impl Subscriber {
 
     async fn subscribe_namespace_answered(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<(), RequestFailure> {
         let requests = self
@@ -73,7 +74,7 @@ impl Subscriber {
 
     async fn subscribe_namespace_request(
         &self,
-        namespace: String,
+        namespace: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<(), RequestFailure> {
         let (connection, request_id, pending) = loop {
@@ -123,7 +124,10 @@ impl Subscriber {
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    pub async fn unsubscribe_namespace(&self, namespace: String) -> anyhow::Result<Vec<RequestId>> {
+    pub async fn unsubscribe_namespace(
+        &self,
+        namespace: TrackNamespace,
+    ) -> anyhow::Result<Vec<RequestId>> {
         if let Some(carried) = self.session.read_carried().await {
             carried.update(|carried| {
                 carried
@@ -131,14 +135,13 @@ impl Subscriber {
                     .retain(|_, (carried, _)| *carried != namespace)
             });
         }
-        let vec_namespace = namespace_tuple(&namespace);
         let mut ended = Vec::new();
         for connection in self.session.live_connections() {
             ended.extend(
                 connection
                     .control
                     .unsubscribe_namespace(
-                        vec_namespace.clone(),
+                        namespace.clone(),
                         NamespaceInterest::NamespacesAndTracks,
                     )
                     .await?,
@@ -149,7 +152,7 @@ impl Subscriber {
 
     async fn withdraw_namespace_request(
         &self,
-        namespace: &str,
+        namespace: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> anyhow::Result<()> {
         if let Some(carried) = self.session.read_carried().await {
@@ -159,12 +162,11 @@ impl Subscriber {
                 })
             });
         }
-        let vec_namespace = namespace_tuple(namespace);
         for connection in self.session.live_connections() {
             connection
                 .control
                 .notify_end(Notification::UnsubscribeNamespace {
-                    track_namespace_prefix: vec_namespace.clone(),
+                    track_namespace_prefix: namespace.clone(),
                     interest,
                 })
                 .await?;
@@ -175,7 +177,7 @@ impl Subscriber {
 
 pub(crate) async fn send_subscribe_namespace(
     connection: &Arc<Connection>,
-    namespace: String,
+    namespace: TrackNamespace,
     interest: NamespaceInterest,
 ) -> Result<RequestId, RequestFailure> {
     let (request_id, pending) = begin_subscribe_namespace(connection, &namespace, interest).await?;
@@ -184,15 +186,14 @@ pub(crate) async fn send_subscribe_namespace(
 
 async fn begin_subscribe_namespace(
     connection: &Arc<Connection>,
-    namespace: &str,
+    namespace: &TrackNamespace,
     interest: NamespaceInterest,
 ) -> Result<(RequestId, PendingResponse), RequestFailure> {
-    let vec_namespace = namespace_tuple(namespace);
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let message = SubscribeNamespace {
         trace_context: current_trace_context(&connection.control),
-        ..SubscribeNamespace::new(request_id, vec_namespace, vec![])
+        ..SubscribeNamespace::new(request_id, namespace.clone(), vec![])
     };
     let request = match interest {
         NamespaceInterest::Tracks => OutgoingRequest::SubscribeTracks(message),
@@ -206,7 +207,7 @@ async fn begin_subscribe_namespace(
 
 async fn subscribe_namespace_ok(
     request_id: RequestId,
-    namespace: &str,
+    namespace: &TrackNamespace,
     pending: PendingResponse,
 ) -> Result<RequestId, RequestFailure> {
     let response = pending.response().await?.accept();

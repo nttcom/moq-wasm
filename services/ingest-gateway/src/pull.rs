@@ -279,7 +279,7 @@ fn parse_namespace(value: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::test_support::{TEST_TIMEOUT, TestRelay};
-    use moqt::subscribe::SubscribeOption;
+    use moqt::{TrackName, TrackNamespace, subscribe::SubscribeOption};
 
     #[tokio::test]
     async fn a_subscribe_for_a_declared_profile_track_wakes_the_waiting_broadcast() {
@@ -298,8 +298,8 @@ mod tests {
             relay_session
                 .subscriber()
                 .subscribe(
-                    "cam".to_string(),
-                    "video/profile_1".to_string(),
+                    TrackNamespace::from(["cam"]),
+                    TrackName::from("video/profile_1"),
                     SubscribeOption::default(),
                 )
                 .await

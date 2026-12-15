@@ -1,5 +1,5 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -21,8 +21,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct SubscribeNamespaceHandler {
-    pub track_namespace_prefix: String,
-    pub track_namespace_prefix_tuple: Vec<String>,
+    pub track_namespace_prefix: TrackNamespace,
     pub interest: NamespaceInterest,
     /// The Forward State of the PUBLISH requests this subscription leads to:
     /// the FORWARD parameter of a draft-18 SUBSCRIBE_TRACKS (§10.19), always
@@ -67,8 +66,7 @@ impl SubscribeNamespaceHandler {
         Self {
             guard,
             trace_context: subscribe_namespace.trace_context,
-            track_namespace_prefix: join_namespace(&subscribe_namespace.track_namespace_prefix),
-            track_namespace_prefix_tuple: subscribe_namespace.track_namespace_prefix,
+            track_namespace_prefix: subscribe_namespace.track_namespace_prefix,
             interest,
             forward,
         }
@@ -109,6 +107,7 @@ impl SubscribeNamespaceHandler {
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackNamespace;
     use crate::{
         SessionEvent,
         modules::test_support::{connect_sessions, next_event, spawn_native_server},
@@ -116,7 +115,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn exposes_track_namespace_prefix_as_tuple_and_joined_string() {
+    async fn exposes_the_track_namespace_prefix_fields_as_sent() {
         // Arrange
         let (port, accept) = spawn_native_server("subscribe-namespace-handler-namespace");
         let (client, server) = connect_sessions(&format!("moqt://127.0.0.1:{port}"), accept)
@@ -125,7 +124,10 @@ mod tests {
         let request = tokio::spawn(async move {
             client
                 .subscriber()
-                .subscribe_namespace("a/b/c".to_string(), NamespaceInterest::NamespacesAndTracks)
+                .subscribe_namespace(
+                    TrackNamespace::from(["a", "b", "c"]),
+                    NamespaceInterest::NamespacesAndTracks,
+                )
                 .await
         });
 
@@ -135,8 +137,10 @@ mod tests {
         };
 
         // Assert
-        assert_eq!(handler.track_namespace_prefix_tuple, vec!["a", "b", "c"]);
-        assert_eq!(handler.track_namespace_prefix, "a/b/c");
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["a", "b", "c"])
+        );
         request.abort();
     }
 
@@ -151,7 +155,7 @@ mod tests {
             let request = tokio::spawn(async move {
                 client
                     .subscriber()
-                    .subscribe_namespace("room".to_string(), interest)
+                    .subscribe_namespace(TrackNamespace::from(["room"]), interest)
                     .await
             });
 

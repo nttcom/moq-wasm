@@ -191,13 +191,13 @@ async fn record_part(
                     }
                     let video_name = selection.video.as_ref().map(|v| v.name.as_str());
                     let audio_name = selection.audio.as_ref().map(|a| a.name.as_str());
-                    if video.as_ref().map(|t| t.subscription.track_name()) != video_name {
+                    if video.as_ref().map(|t| t.name.as_str()) != video_name {
                         video = match video_name {
                             Some(name) => Some(ArchiveTrack::subscribe(session, namespace, name, FilterType::NextGroupStart, false).await?),
                             None => None,
                         };
                     }
-                    if audio.as_ref().map(|t| t.subscription.track_name()) != audio_name {
+                    if audio.as_ref().map(|t| t.name.as_str()) != audio_name {
                         audio = match audio_name {
                             Some(name) => Some(ArchiveTrack::subscribe(session, namespace, name, FilterType::LargestObject, false).await?),
                             None => None,
@@ -212,7 +212,7 @@ async fn record_part(
                     if matches!(event, Event::Object(_)) && recorded.video.is_none() {
                         recorded.video = selected.video.clone();
                     }
-                    archive.write_event(track.subscription.track_name(), event).await?;
+                    archive.write_event(&track.name, event).await?;
                 },
                 None => video = None,
             },
@@ -221,12 +221,12 @@ async fn record_part(
                     if matches!(event, Event::Object(_)) && recorded.audio.is_none() {
                         recorded.audio = selected.audio.clone();
                     }
-                    archive.write_event(track.subscription.track_name(), event).await?;
+                    archive.write_event(&track.name, event).await?;
                 },
                 None => audio = None,
             },
             (index, item) = next_of(&mut event_timelines) => match item? {
-                Some(event) => archive.write_event(event_timelines[index].subscription.track_name(), event_timeline_on_clock(clock, event)).await?,
+                Some(event) => archive.write_event(&event_timelines[index].name, event_timeline_on_clock(clock, event)).await?,
                 None => drop(event_timelines.remove(index)),
             },
         }
@@ -354,10 +354,7 @@ async fn subscribe_event_timelines<'a>(
     timelines: &mut Vec<ArchiveTrack>,
 ) -> Result<()> {
     for name in names {
-        if timelines
-            .iter()
-            .any(|track| track.subscription.track_name() == name)
-        {
+        if timelines.iter().any(|track| track.name == name) {
             continue;
         }
         match ArchiveTrack::subscribe(session, namespace, name, FilterType::LargestObject, true)
@@ -520,8 +517,10 @@ impl Archive {
 
 #[cfg(test)]
 mod tests {
+    use broadcast::parse_namespace_path;
     use bytes::Bytes;
     use clap::Parser;
+    use moqt::TrackName;
     use moqt::object::ExtensionHeaders;
     use moqt::publish::{GroupBoundary, OutgoingObject, Retention};
     use msf::{Catalog, KnownPackaging, KnownTrackRole};
@@ -704,19 +703,39 @@ mod tests {
         let namespace = "anon/test";
         let origin = publisher.origin.clone();
         origin
-            .ensure_track(namespace, "catalog", 0, Retention::NewestOnly)
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from("catalog"),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         origin
-            .ensure_track(namespace, "video", 0, Retention::NewestOnly)
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from("video"),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         origin
-            .ensure_track(namespace, "chat", 0, Retention::NewestOnly)
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from("chat"),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         origin
-            .ensure_track(namespace, "video_timeline", 0, Retention::NewestOnly)
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from("video_timeline"),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         let mut video = msf::Track::new("video", KnownPackaging::Loc, true);
@@ -731,24 +750,24 @@ mod tests {
         let catalog = serde_json::to_vec(&Catalog::new(vec![video, chat, timeline], 0)).unwrap();
         origin
             .write(
-                namespace,
-                "catalog",
+                &parse_namespace_path(namespace),
+                &TrackName::from("catalog"),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from(catalog)),
             )
             .await
             .unwrap();
         origin
             .write(
-                namespace,
-                "chat",
+                &parse_namespace_path(namespace),
+                &TrackName::from("chat"),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"hello")),
             )
             .await
             .unwrap();
         origin
             .write(
-                namespace,
-                "video_timeline",
+                &parse_namespace_path(namespace),
+                &TrackName::from("video_timeline"),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"[[0,[1,0],1]]")),
             )
             .await
@@ -784,8 +803,8 @@ mod tests {
         let frame = crate::test_support::fixture().video.remove(0);
         origin
             .write(
-                namespace,
-                "video",
+                &parse_namespace_path(namespace),
+                &TrackName::from("video"),
                 OutgoingObject {
                     group: GroupBoundary::Next,
                     extension_headers: frame.extension_headers.clone(),
@@ -796,8 +815,8 @@ mod tests {
             .unwrap();
         origin
             .write(
-                namespace,
-                "chat",
+                &parse_namespace_path(namespace),
+                &TrackName::from("chat"),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"later")),
             )
             .await
@@ -955,7 +974,12 @@ mod tests {
             for name in ["catalog", "video_480p", "video_720p"] {
                 publisher
                     .origin
-                    .ensure_track(SWITCH_NAMESPACE, name, 0, Retention::NewestOnly)
+                    .ensure_track(
+                        &parse_namespace_path(SWITCH_NAMESPACE),
+                        &TrackName::from(name),
+                        0,
+                        Retention::NewestOnly,
+                    )
                     .await
                     .unwrap();
             }
@@ -1006,8 +1030,8 @@ mod tests {
             self.publisher
                 .origin
                 .write(
-                    SWITCH_NAMESPACE,
-                    track,
+                    &parse_namespace_path(SWITCH_NAMESPACE),
+                    &TrackName::from(track),
                     OutgoingObject {
                         group: GroupBoundary::Next,
                         extension_headers: frame.extension_headers,
@@ -1068,8 +1092,8 @@ mod tests {
         let catalog = serde_json::to_vec(&Catalog::new(tracks, 0)).unwrap();
         origin
             .write(
-                SWITCH_NAMESPACE,
-                "catalog",
+                &parse_namespace_path(SWITCH_NAMESPACE),
+                &TrackName::from("catalog"),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from(catalog)),
             )
             .await
@@ -1126,13 +1150,18 @@ mod tests {
         let namespace = "anon/room/bots/transcriber";
         let origin = publisher.origin.clone();
         origin
-            .ensure_track(namespace, "transcript", 0, Retention::NewestOnly)
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from("transcript"),
+                0,
+                Retention::NewestOnly,
+            )
             .await
             .unwrap();
         origin
             .write(
-                namespace,
-                "transcript",
+                &parse_namespace_path(namespace),
+                &TrackName::from("transcript"),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"first")),
             )
             .await
@@ -1183,8 +1212,8 @@ mod tests {
         // Act
         origin
             .write(
-                namespace,
-                "transcript",
+                &parse_namespace_path(namespace),
+                &TrackName::from("transcript"),
                 OutgoingObject::plain(GroupBoundary::Within, Bytes::from_static(b"second")),
             )
             .await

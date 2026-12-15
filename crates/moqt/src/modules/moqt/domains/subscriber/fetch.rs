@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
 use std::sync::Arc;
 
@@ -17,7 +18,6 @@ use crate::{
             connection::{Connection, LogicalId},
             elapsed_ms,
             fetch_handle::{FetchHandle, FetchRemainder},
-            namespace_tuple,
             request_failure::record_outcome,
             session_context::PendingFetch,
         },
@@ -42,8 +42,8 @@ impl Subscriber {
     )]
     pub async fn fetch(
         &mut self,
-        track_namespace: String,
-        track_name: String,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
         start_location: Location,
         end_location: Location,
         option: FetchOption,
@@ -55,7 +55,7 @@ impl Subscriber {
             &option,
         );
         let fetch_params = FetchParams::Standalone {
-            track_namespace: namespace_tuple(&track_namespace),
+            track_namespace: track_namespace.clone(),
             track_name: track_name.clone(),
             start_location,
             end_location,
@@ -135,15 +135,15 @@ impl Subscriber {
                 });
             };
             FetchParams::Standalone {
-                track_namespace: namespace_tuple(&remainder.track_namespace),
+                track_namespace: remainder.track_namespace.clone(),
                 track_name: remainder.track_name.clone(),
                 start_location: remainder.start,
                 end_location: location.end_after(),
             }
         };
         let track = (
-            subscription.track_namespace().to_string(),
-            subscription.track_name().to_string(),
+            subscription.track_namespace().clone(),
+            subscription.track_name().clone(),
         );
         self.send_fetch(connection, fetch_params, option, remainder, track)
             .await
@@ -155,7 +155,7 @@ impl Subscriber {
         fetch_params: FetchParams,
         option: FetchOption,
         remainder: Option<FetchRemainder>,
-        (track_namespace, track_name): (String, String),
+        (track_namespace, track_name): (TrackNamespace, TrackName),
     ) -> Result<FetchHandle, RequestFailure> {
         let sent = self
             .send_fetch_request(
@@ -174,7 +174,7 @@ impl Subscriber {
         connection: Arc<Connection>,
         fetch_params: FetchParams,
         option: &FetchOption,
-        (track_namespace, track_name): (String, String),
+        (track_namespace, track_name): (TrackNamespace, TrackName),
     ) -> Result<SentFetch, RequestFailure> {
         let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
@@ -214,10 +214,10 @@ impl Subscriber {
     ) -> Result<FetchHandle, RequestFailure> {
         let track_namespace = remainder
             .as_ref()
-            .map(|remainder| remainder.track_namespace.as_str());
+            .map(|remainder| remainder.track_namespace.to_string());
         let track_name = remainder
             .as_ref()
-            .map(|remainder| remainder.track_name.as_str());
+            .map(|remainder| remainder.track_name.to_string());
         let SentFetch {
             connection,
             pending_fetch,
@@ -317,8 +317,8 @@ pub(crate) fn joining_remainder(
 ) -> Option<FetchRemainder> {
     match subscription.content_exists() {
         ContentExists::True { location } => Some(FetchRemainder::new(
-            subscription.track_namespace().to_string(),
-            subscription.track_name().to_string(),
+            subscription.track_namespace().clone(),
+            subscription.track_name().clone(),
             Location {
                 group_id: location.group_id.saturating_sub(joining_start),
                 object_id: 0,

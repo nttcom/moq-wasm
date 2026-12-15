@@ -174,6 +174,7 @@ async fn response_ended(connection: &Weak<Connection>, request_id: u64) -> anyho
 
 #[cfg(test)]
 mod tests {
+    use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
     use bytes::Bytes;
@@ -222,8 +223,8 @@ mod tests {
         tokio::spawn(async move {
             let _ = subscriber
                 .fetch(
-                    "ns".to_string(),
-                    "track".to_string(),
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
                     Location {
                         group_id: 0,
                         object_id: 0,

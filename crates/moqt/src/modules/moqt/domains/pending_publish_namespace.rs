@@ -1,3 +1,4 @@
+use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     RequestFailure,
     modules::moqt::{
@@ -10,7 +11,7 @@ use crate::{
 #[must_use = "dropping this abandons the PUBLISH_NAMESPACE; a late PUBLISH_NAMESPACE_OK is then withdrawn with PUBLISH_NAMESPACE_DONE"]
 pub struct PendingPublishNamespace {
     pub(super) request_id: RequestId,
-    pub(super) track_namespace: String,
+    pub(super) track_namespace: TrackNamespace,
     pub(super) pending: PendingResponse,
     pub(super) record: NamespaceRecord,
 }
@@ -50,7 +51,7 @@ impl PendingPublishNamespace {
             ResponseMessage::PublishNamespaceOk(request_id) if request_id == self.request_id => {
                 tracing::info!(
                     request_id,
-                    track_namespace,
+                    %track_namespace,
                     duration_ms = elapsed_ms(sent_at),
                     "PUBLISH_NAMESPACE_OK received"
                 );
@@ -59,7 +60,7 @@ impl PendingPublishNamespace {
             ResponseMessage::PublishNamespaceError(rejection) => {
                 tracing::info!(
                     request_id = rejection.request_id,
-                    track_namespace,
+                    %track_namespace,
                     error_code = ?rejection.code,
                     reason_phrase = %rejection.reason,
                     duration_ms = elapsed_ms(sent_at),
