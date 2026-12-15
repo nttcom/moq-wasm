@@ -4,6 +4,7 @@ use anyhow::{Context, Result, anyhow};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
+use mediapack::Timestamp;
 use noise_suppressor::NoiseSuppressor;
 use tokio::sync::mpsc;
 
@@ -11,6 +12,11 @@ use crate::media::g711::G711;
 
 pub(crate) const OPUS_SAMPLE_RATE: u32 = 48_000;
 const OPUS_BITRATE: u32 = 24_000;
+
+pub(crate) struct TranscodedAudio {
+    pub(crate) data: Vec<u8>,
+    pub(crate) pts: Timestamp,
+}
 
 pub(crate) struct Transcoder {
     pipeline: gst::Pipeline,
@@ -21,11 +27,11 @@ impl Transcoder {
     pub(crate) fn g711_to_opus(
         codec: G711,
         noise_suppression: bool,
-        packet_sender: mpsc::UnboundedSender<Vec<u8>>,
+        packet_sender: mpsc::UnboundedSender<TranscodedAudio>,
     ) -> Result<Self> {
         Self::run(
             &format!(
-                "appsrc name=source format=time is-live=true do-timestamp=true caps={caps} \
+                "appsrc name=source format=time is-live=true do-timestamp=false caps={caps} \
                  ! {decoder} ! audioconvert ! audioresample \
                  ! audio/x-raw,format=S16LE,rate={OPUS_SAMPLE_RATE},channels=1 \
                  ! opusenc name=encoder frame-size=20 bitrate={OPUS_BITRATE} audio-type=voice \
@@ -41,7 +47,7 @@ impl Transcoder {
     pub(crate) fn opus_to_g711(
         codec: G711,
         channels: u8,
-        g711_sender: mpsc::UnboundedSender<Vec<u8>>,
+        g711_sender: mpsc::UnboundedSender<TranscodedAudio>,
     ) -> Result<Self> {
         Self::run(
             &format!(
@@ -60,7 +66,7 @@ impl Transcoder {
     fn run(
         description: &str,
         noise_suppression: bool,
-        output_sender: mpsc::UnboundedSender<Vec<u8>>,
+        output_sender: mpsc::UnboundedSender<TranscodedAudio>,
     ) -> Result<Self> {
         gst::init()?;
         let pipeline = gst::parse::launch(description)
@@ -81,7 +87,7 @@ impl Transcoder {
             AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     output_sender
-                        .send(pull_bytes(sink)?)
+                        .send(pull_audio(sink)?)
                         .map_err(|_| gst::FlowError::Eos)?;
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -102,8 +108,21 @@ impl Transcoder {
     }
 
     pub(crate) fn push(&self, data: &[u8]) -> Result<()> {
+        self.push_buffer(gst::Buffer::from_slice(data.to_vec()))
+    }
+
+    pub(crate) fn push_at(&self, data: &[u8], pts: Timestamp) -> Result<()> {
+        let mut buffer = gst::Buffer::from_slice(data.to_vec());
+        buffer
+            .get_mut()
+            .expect("a fresh buffer is writable")
+            .set_pts(gst::ClockTime::from_useconds(pts.micros()));
+        self.push_buffer(buffer)
+    }
+
+    fn push_buffer(&self, buffer: gst::Buffer) -> Result<()> {
         self.source
-            .push_buffer(gst::Buffer::from_slice(data.to_vec()))
+            .push_buffer(buffer)
             .map(|_| ())
             .map_err(|error| anyhow!("push into transcoding pipeline: {error:?}"))
     }
@@ -142,11 +161,15 @@ fn denoise_s16le(suppressor: &mut NoiseSuppressor, pcm: &mut [u8]) {
     }
 }
 
-fn pull_bytes(sink: &AppSink) -> Result<Vec<u8>, gst::FlowError> {
+fn pull_audio(sink: &AppSink) -> Result<TranscodedAudio, gst::FlowError> {
     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
     let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+    let pts = buffer.pts().ok_or(gst::FlowError::Error)?;
     let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-    Ok(map.as_slice().to_vec())
+    Ok(TranscodedAudio {
+        data: map.as_slice().to_vec(),
+        pts: Timestamp::from_micros(pts.nseconds() / 1_000),
+    })
 }
 
 #[cfg(test)]
@@ -159,11 +182,16 @@ mod tests {
     const PACKETS: usize = 50;
 
     async fn receive_at_least(
-        receiver: &mut mpsc::UnboundedReceiver<Vec<u8>>,
+        receiver: &mut mpsc::UnboundedReceiver<TranscodedAudio>,
         bytes: usize,
-    ) -> Vec<Vec<u8>> {
-        let mut received = Vec::new();
-        while received.iter().map(Vec::len).sum::<usize>() < bytes {
+    ) -> Vec<TranscodedAudio> {
+        let mut received: Vec<TranscodedAudio> = Vec::new();
+        while received
+            .iter()
+            .map(|packet| packet.data.len())
+            .sum::<usize>()
+            < bytes
+        {
             match tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await {
                 Ok(Some(chunk)) => received.push(chunk),
                 _ => break,
@@ -214,8 +242,10 @@ mod tests {
         let to_g711 = Transcoder::opus_to_g711(G711::Pcmu, 1, g711_sender).unwrap();
 
         // Act
+        let mut pts = Timestamp::ZERO;
         for packet in tone.chunks(SAMPLES_PER_PACKET) {
-            to_opus.push(packet).unwrap();
+            to_opus.push_at(packet, pts).unwrap();
+            pts = Timestamp::from_micros(pts.micros() + 20_000);
         }
         let mut opus = Vec::new();
         while opus.len() < PACKETS - 2 {
@@ -225,29 +255,31 @@ mod tests {
             }
         }
         for packet in &opus {
-            to_g711.push(packet).unwrap();
+            to_g711.push(&packet.data).unwrap();
         }
         let g711 = receive_at_least(&mut g711_receiver, tone.len() * 9 / 10).await;
 
         // Assert: opusenc holds back its last frames until more audio arrives
         assert!(opus.len() >= PACKETS - 2, "got {} Opus packets", opus.len());
-        let samples: usize = g711.iter().map(Vec::len).sum();
+        let samples: usize = g711.iter().map(|packet| packet.data.len()).sum();
         assert!(samples >= tone.len() * 9 / 10, "got {samples} samples");
         assert!(
             g711.iter()
-                .flatten()
+                .flat_map(|packet| &packet.data)
                 .any(|&byte| byte != G711::Pcmu.silence())
         );
     }
 
-    async fn opus_of_a_tone(noise_suppression: bool) -> Vec<Vec<u8>> {
+    async fn opus_of_a_tone(noise_suppression: bool) -> Vec<TranscodedAudio> {
         let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
         let to_opus = Transcoder::g711_to_opus(G711::Pcmu, noise_suppression, opus_sender).unwrap();
         let tone: Vec<u8> = (0..SAMPLES_PER_PACKET * PACKETS)
             .map(|index| if (index / 8) % 2 == 0 { 0x20 } else { 0xA0 })
             .collect();
+        let mut pts = Timestamp::ZERO;
         for packet in tone.chunks(SAMPLES_PER_PACKET) {
-            to_opus.push(packet).unwrap();
+            to_opus.push_at(packet, pts).unwrap();
+            pts = Timestamp::from_micros(pts.micros() + 20_000);
         }
         let mut opus = Vec::new();
         while opus.len() < PACKETS - 2 {
@@ -262,8 +294,16 @@ mod tests {
     #[tokio::test]
     async fn noise_suppression_runs_on_the_audio_before_the_encoder() {
         // Act
-        let plain = opus_of_a_tone(false).await;
-        let suppressed = opus_of_a_tone(true).await;
+        let plain: Vec<Vec<u8>> = opus_of_a_tone(false)
+            .await
+            .into_iter()
+            .map(|packet| packet.data)
+            .collect();
+        let suppressed: Vec<Vec<u8>> = opus_of_a_tone(true)
+            .await
+            .into_iter()
+            .map(|packet| packet.data)
+            .collect();
 
         // Assert: the encoder still makes every packet, of other audio
         assert!(

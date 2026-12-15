@@ -1,6 +1,11 @@
-use std::sync::{Arc, Weak};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use futures::FutureExt;
+use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::{
@@ -56,12 +61,19 @@ use crate::{
                     messages::{self, Message},
                     parameters::Parameter,
                 },
-                track_subscriptions::{Admission, SubscriptionRequest, refuse_duplicate},
+                track_subscriptions::{
+                    Admission, FullTrackName, SameKind, SubscriptionRequest, refuse_duplicate,
+                },
             },
         },
         transport::read_error::ReadError,
     },
 };
+
+/// A received second request of a kind that holds its role waits for the
+/// predecessor to end, because a re-SUBSCRIBE can arrive before the reset of
+/// the old request stream. The limit bounds the wait when both stay open.
+const DUPLICATE_SUBSCRIPTION_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) struct IncomingRequestTask;
 
@@ -100,8 +112,9 @@ impl IncomingRequestTask {
             }
             Ok(None) | Err(StreamReceiveError::Closed(_)) => return,
         };
+        let mut prefetched = VecDeque::new();
         let Some((request_id, stream, mut baseline)) =
-            Self::accept_request(&context, &sender, message).await
+            Self::accept_request(&context, &sender, message, &mut receiver, &mut prefetched).await
         else {
             return;
         };
@@ -116,7 +129,10 @@ impl IncomingRequestTask {
             let next = tokio::select! {
                 received = async {
                     room_for_event(&connection).await;
-                    receiver.receive().await
+                    match prefetched.pop_front() {
+                        Some(message) => Ok(Some(message)),
+                        None => receiver.receive().await,
+                    }
                 }, if reading => Next::Received(received),
                 stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
                 () = stream.reader_stop.notified() => Next::Cancelled,
@@ -237,6 +253,8 @@ impl IncomingRequestTask {
         scope: &Scope,
         sender: &Arc<StreamSender>,
         message: Message,
+        receiver: &mut MessageReceiver,
+        prefetched: &mut VecDeque<Message>,
     ) -> Option<(RequestId, RequestStream, Option<SubscribeUpdate>)> {
         let channel = scope.channel();
         let request_id = match &message {
@@ -271,8 +289,43 @@ impl IncomingRequestTask {
             )),
             _ => None,
         };
-        let mut baseline = None;
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
+        if let Message::Publish { publish } = &message {
+            if let Some((code, reason)) = refused_track(&publish.track_properties) {
+                Self::reject(sender, code, reason).await;
+                return None;
+            }
+            default_publisher_priority =
+                messages::default_publisher_priority(&publish.track_properties);
+        }
+        let mut duplicate = false;
+        if let Some((request, track)) = subscription {
+            let released = channel.requests().subscriptions.released();
+            let admission = match executor::timeout(
+                DUPLICATE_SUBSCRIPTION_WAIT,
+                wait_for_subscription(
+                    scope, &released, request, request_id, &track, receiver, prefetched,
+                ),
+            )
+            .await
+            {
+                Ok(Some(admission)) => admission,
+                Ok(None) => return None,
+                Err(()) => Admission::Duplicate,
+            };
+            match admission {
+                Admission::Admitted => {}
+                Admission::Duplicate | Admission::Waiting => duplicate = true,
+                Admission::Replaces(replaced) => {
+                    for subscribe_id in replaced {
+                        channel
+                            .withdraw_replaced_subscribe(subscribe_id, &track)
+                            .await;
+                    }
+                }
+            }
+        }
+        let mut baseline = None;
         let (kind, event) = match message {
             Message::Subscribe(subscribe) => {
                 baseline = Some(update_baseline(
@@ -317,22 +370,14 @@ impl IncomingRequestTask {
                     )),
                 )
             }
-            Message::Publish { publish } => {
-                if let Some((code, reason)) = refused_track(&publish.track_properties) {
-                    Self::reject(sender, code, reason).await;
-                    return None;
-                }
-                default_publisher_priority =
-                    messages::default_publisher_priority(&publish.track_properties);
-                (
-                    RequestStreamKind::Publish,
-                    SessionEvent::Publish(PublishHandler::new(
-                        scope.session.clone(),
-                        scope.connection.clone(),
-                        publish,
-                    )),
-                )
-            }
+            Message::Publish { publish } => (
+                RequestStreamKind::Publish,
+                SessionEvent::Publish(PublishHandler::new(
+                    scope.session.clone(),
+                    scope.connection.clone(),
+                    publish,
+                )),
+            ),
             Message::PublishNamespace(publish_namespace) => (
                 RequestStreamKind::PublishNamespace(publish_namespace.track_namespace.clone()),
                 SessionEvent::PublishNamespace(PublishNamespaceHandler::new(
@@ -371,27 +416,10 @@ impl IncomingRequestTask {
             default_publisher_priority,
             ..RequestStream::new(kind, sender.clone())
         };
-        if let Some((request, track)) = subscription {
-            let admission =
-                channel
-                    .requests()
-                    .subscriptions
-                    .received(request, request_id, track.clone());
-            match admission {
-                Admission::Admitted => {}
-                Admission::Duplicate => {
-                    channel.deliver_request(request_id, stream, || {});
-                    refuse_duplicate(event).await;
-                    return None;
-                }
-                Admission::Replaces(replaced) => {
-                    for subscribe_id in replaced {
-                        channel
-                            .withdraw_replaced_subscribe(subscribe_id, &track)
-                            .await;
-                    }
-                }
-            }
+        if duplicate {
+            channel.deliver_request(request_id, stream, || {});
+            refuse_duplicate(event).await;
+            return None;
         }
         channel.deliver_request(request_id, stream.clone(), || emit(scope, event));
         Some((request_id, stream, baseline))
@@ -545,6 +573,53 @@ pub(crate) async fn fetch_cancelled(scope: &Scope, request_id: RequestId) {
             FetchCancel::new(request_id),
         )),
     );
+}
+
+async fn wait_for_subscription(
+    scope: &Scope,
+    released: &Arc<Notify>,
+    request: SubscriptionRequest,
+    request_id: RequestId,
+    track: &FullTrackName,
+    receiver: &mut MessageReceiver,
+    prefetched: &mut VecDeque<Message>,
+) -> Option<Admission> {
+    loop {
+        let notified = released.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let mut requests = scope.channel().requests();
+            match requests.subscriptions.received(
+                request,
+                request_id,
+                track.clone(),
+                SameKind::Deferred,
+            ) {
+                Admission::Waiting => {}
+                admission => return Some(admission),
+            }
+        }
+        tokio::select! {
+            () = &mut notified => {}
+            received = receiver.receive() => {
+                match received {
+                    Ok(Some(message)) => prefetched.push_back(message),
+                    Ok(None) | Err(StreamReceiveError::Closed(_)) => return None,
+                    Err(
+                        StreamReceiveError::Decode(reason)
+                        | StreamReceiveError::ProtocolViolation(reason),
+                    ) => {
+                        close_on_violation(scope, &reason);
+                        return None;
+                    }
+                    Err(StreamReceiveError::MalformedTrack(_)) => {
+                        unreachable!("only object streams report a malformed track")
+                    }
+                }
+            }
+        }
+    }
 }
 
 enum Next {

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use rustrtc::{
     AudioCapability, Keying, MediaCapabilities, MediaKind, PeerConnection, PeerConnectionEvent,
     RtcConfiguration, SdpType, SessionDescription, TransceiverDirection,
-    media::{MediaSample, MediaStreamTrack},
+    media::{AudioFrame, MediaSample, MediaStreamTrack},
     rtp::{RtpHeader, RtpPacket},
 };
 
@@ -88,7 +88,11 @@ impl RtpLeg {
         }
     }
 
-    pub(crate) async fn receive(&self, codec: G711, mut on_payload: impl FnMut(&[u8])) {
+    pub(crate) async fn receive(
+        &self,
+        codec: G711,
+        mut on_audio: impl FnMut(&[u8], u32, Option<u32>),
+    ) {
         while let Some(event) = self.peer_connection.recv().await {
             let PeerConnectionEvent::Track(transceiver) = event else {
                 continue;
@@ -99,9 +103,9 @@ impl RtpLeg {
             let track = receiver.track();
             while let Ok(sample) = track.recv().await {
                 if let MediaSample::Audio(frame) = sample
-                    && frame.payload_type == Some(codec.payload_type())
+                    && let Some((data, rtp_timestamp, ssrc)) = audio_of(codec, &frame)
                 {
-                    on_payload(&frame.data);
+                    on_audio(data, rtp_timestamp, ssrc);
                 }
             }
         }
@@ -110,6 +114,16 @@ impl RtpLeg {
     pub(crate) fn close(&self) {
         self.peer_connection.close();
     }
+}
+
+pub(crate) fn audio_of(codec: G711, frame: &AudioFrame) -> Option<(&[u8], u32, Option<u32>)> {
+    (frame.payload_type == Some(codec.payload_type())).then(|| {
+        (
+            frame.data.as_ref(),
+            frame.rtp_timestamp,
+            frame.raw_packet.as_ref().map(|packet| packet.header.ssrc),
+        )
+    })
 }
 
 pub(crate) struct RtpSender {
@@ -303,6 +317,35 @@ mod tests {
 
         // Act / Assert
         assert!(RtpLeg::answer_offer(&offer, None).await.is_err());
+    }
+
+    #[test]
+    fn audio_of_takes_the_timestamp_and_ssrc_and_skips_telephone_event() {
+        // Arrange
+        let packet = RtpPacket::new(RtpHeader::new(0, 7, 1_600, 0x1234_5678), vec![0x20; 160]);
+        let frame = AudioFrame {
+            rtp_timestamp: 1_600,
+            clock_rate: 8_000,
+            data: packet.payload.clone(),
+            sequence_number: Some(7),
+            payload_type: Some(0),
+            marker: false,
+            header_extension: None,
+            source_addr: None,
+            raw_packet: Some(packet),
+        };
+        let mut event = frame.clone();
+        event.payload_type = Some(101);
+
+        // Act
+        let audio = audio_of(G711::Pcmu, &frame);
+
+        // Assert
+        assert_eq!(
+            audio.map(|(data, timestamp, ssrc)| (data.len(), timestamp, ssrc)),
+            Some((160, 1_600, Some(0x1234_5678)))
+        );
+        assert!(audio_of(G711::Pcmu, &event).is_none());
     }
 
     #[tokio::test]

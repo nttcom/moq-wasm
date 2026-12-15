@@ -94,6 +94,22 @@ test('a viewer switches from the original audio to English, hears it with the pi
     // Assert
     await expect.poll(async () => (await viewerStats(viewer)).language, { timeout: 5_000 }).toBe('ja')
     expect(Date.now() - switchedBackAt).toBeLessThan(BACK_TO_ORIGINAL_MAX_MS)
+
+    // Act: back to English, then away and back before its retired subscription closes
+    await listenTo(viewer, 'en')
+    const forwarded = (await viewerStats(viewer)).forwardedAudioObjects['audio_en'] ?? 0
+    await viewer.evaluate(() => {
+      for (const lang of ['ja', 'en']) {
+        document
+          .querySelector<HTMLButtonElement>(`[data-testid="viewer-language-option"][data-lang="${lang}"]`)!
+          .click()
+      }
+    })
+
+    // Assert
+    await expect
+      .poll(async () => (await viewerStats(viewer)).forwardedAudioObjects['audio_en'] ?? 0, { timeout: 30_000 })
+      .toBeGreaterThan(forwarded + 100)
   } finally {
     await context.close()
   }

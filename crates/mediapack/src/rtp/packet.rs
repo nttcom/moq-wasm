@@ -81,7 +81,9 @@ impl Header {
     }
 }
 
-pub(crate) fn extend_wrapping(highest: &mut Option<u64>, value: u64, bits: u32) -> u64 {
+/// Extends a wrapping unsigned value to a monotonic 64-bit timeline, keeping
+/// the highest value seen so later out-of-order values do not move it back.
+pub fn extend_wrapping(highest: &mut Option<u64>, value: u64, bits: u32) -> u64 {
     let cycle = 1_u64 << bits;
     let extended = match *highest {
         None => value + cycle,

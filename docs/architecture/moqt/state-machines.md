@@ -12,7 +12,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- |
 | `ObjectSink {Buffer, Receiver, Cancelled}` | `moqt/domains/connection.rs` |
 | `Entry {Waiting, Abandoned}` (draft-14 inflight request), `LateResponseAction` | `moqt/version/draft14.rs` |
-| `Holders {request, standings}` per role and track (absent = free), `Standing {AwaitingSubscribeOk, Held}` per Request ID, `Admission {Admitted, Duplicate, Replaces}` | `moqt/version/track_subscriptions.rs` (`TrackSubscriptions`, in draft-14 `ControlChannel.subscriptions` and draft-18 `Requests.subscriptions`) |
+| `Holders {request, standings}` per role and track (absent = free), `Standing {AwaitingSubscribeOk, Held}` per Request ID, `Admission {Admitted, Duplicate, Replaces, Waiting}`, `SameKind {Accepted, Deferred}` | `moqt/version/track_subscriptions.rs` (`TrackSubscriptions`, in draft-14 `ControlChannel.subscriptions` and draft-18 `Requests.subscriptions`) |
 | `AnswerSlot {Waiting, Answered, TimedOut}` | `moqt/control_plane/handler/update_answer.rs` |
 | `Outstanding {PassedOn, Delayed}` | `moqt/domains/origin/new_group_requests.rs` |
 | `Carried {Moved, Ends, Stays, Gone}` (outcome, not stored) | `moqt/domains/session/migration_task.rs` |
@@ -62,7 +62,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |
 | Outgoing request stream | `requests.outgoing[id]`; caller side `RequestCancel(CallerState)` (`AwaitingResponse` / `Delivered` / `Ended`) in `version/draft18/sent_requests.rs`; task side `FirstMessage` in `version/draft18/request_streams/outgoing.rs` | `Opening`, `AwaitingResponse`, `Established`, `Rejected`, `Ended` | [`draft18_outgoing_request.qnt`](models/draft18_outgoing_request.qnt) |
-| Incoming request stream | task locals `reading`, `watching_stop`, `go_away_received`, `kind`/`updated_kind`; `requests.incoming[id]` | `Accepting`, `Open`, `AnsweredReading`, `HalfClosed`, `Ended` | — |
+| Incoming request stream | task locals `reading`, `watching_stop`, `go_away_received`, `kind`/`updated_kind`; `requests.incoming[id]`; `accept_request` waiting for a same-kind role in `wait_for_subscription` | `Accepting`, `WaitingForRole`, `Open`, `AnsweredReading`, `HalfClosed`, `Ended` | — |
 | Serving FETCH | `ServedFetch` (`Open` / `ResponseAttached` / `OkSent` / `ResponseEnded`) in `version/draft18/served_fetch.rs`, entry presence | `Open`, `ResponseAttached`, `OkSent`, `ResponseEnded`, `Done`, `Cancelled`, `Rejected` | [`draft18_fetch.qnt`](models/draft18_fetch.qnt) |
 | REQUEST_UPDATE | outbound `UpdateWaiters` queue (`enqueue` / `withdraw_unwritten` / `answer_front`) and per-update typestate `QueuedUpdate` → `UpdateAnswer` in `version/update_answer.rs`; inbound `FuturesOrdered` + `AnswerSlot` | per update: `Queued`, `Written`, `Answered`, `TimedOut` | [`draft18_request_update.qnt`](models/draft18_request_update.qnt) |
 | Namespace subscription / advertisement | `held_namespaces`, `accepted`, `advertised`, `blocked_tracks` | `Unanswered{held}`, `Accepted`, `Removed`; per track `Blocked` | — |
@@ -80,7 +80,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | Migration router | `Router::route` locals `previous: Option<Previous>` and `moving: Option<Move>` (`Move{migrated, deadline}`; `deadline` is unset while the current connection is read) in `moqt/domains/session/migration_task.rs` | `Steady`, `Draining`, `Migrating`, `MigratingCurrentLost`, `Reconnecting`, `Ended` | [`migration.qnt`](models/migration.qnt) |
 | Connection | `go_away_received`, `closed_locally`, `served`, membership in `connections` | `Live`, `GoAwayReceived`, `ClosedLocally`, `ClosedByPeer`, `Retired` | [`migration.qnt`](models/migration.qnt) |
-| Group cutover | `GroupCutover{current_start, state: Cutover}` (`Waiting{newest, _cut_over}` / `At(c)`; dropping `_cut_over` signals the cutover) in `moqt/domains/group_cutover.rs` | `Waiting(newest)`, `At(c)` × `Signalled` | [`group_cutover.qnt`](models/group_cutover.qnt) |
+| Group cutover | `GroupCutover{current_start, newest, state: Cutover}` (`Waiting` / `At(c)`; `changes()` wakes when `newest` or the cutover changes) in `moqt/domains/group_cutover.rs` | `newest` × `Waiting`, `At(c)` | [`group_cutover.qnt`](models/group_cutover.qnt) |
 | Session close | `UnacknowledgedStreams`, no session flag | `Open`, `Closing`, `Closed` | — |
 | Client event loop (`Routes`) | `EventLoopTask` handle, route tables | `Running`, `Ended`, `Closed` | — |
 | `TrackFollower` | `Follow::run` local `follower: Follower` (`Idle` / `Following(Subscription)` / `FollowingWithHandover(Subscription)`) in `client/track_follower.rs` | `Idle`, `Following`, `FollowingWithHandover` | [`track_follower.qnt`](models/track_follower.qnt) |

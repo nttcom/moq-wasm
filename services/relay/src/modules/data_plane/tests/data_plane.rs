@@ -745,3 +745,39 @@ async fn a_subscriber_joining_inside_a_payload_receives_the_object_from_its_firs
         vec![(&b"rame"[..], true)]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_after_a_reopen_during_the_pause_sends_only_objects_after_the_largest() {
+    // Arrange: object 0 went out, the upstream stream was reset, and the subgroup reopened during the pause
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let reset_stream = harness.open_upstream_stream();
+    reset_stream.header(0);
+    reset_stream.object(0);
+    egress.expect_stream_priority().await;
+    egress.expect_sent_object().await;
+    egress.expect_sent_object().await;
+    reset_stream.reset();
+    let (_, end) = receive_objects_until_end(&mut egress).await;
+    assert!(
+        matches!(end, Sent::Reset(DataStreamResetCode::InternalError)),
+        "got {end:?}"
+    );
+    egress.pause();
+    let reopened = harness.open_upstream_stream();
+    reopened.header(0);
+    reopened.object_with_gap(1, 1);
+    harness.wait_largest_location(location(0, 1)).await;
+    egress
+        .assert_nothing_sent_within(Duration::from_millis(200))
+        .await;
+
+    // Act
+    egress.resume(Some(location(0, 1)));
+    reopened.object(2);
+    reopened.fin();
+
+    // Assert
+    let objects = receive_objects_until_close(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2]);
+}
