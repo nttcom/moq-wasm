@@ -1,8 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use crate::modules::{
-    cascading::route_registry::RelayRouteRegistry,
-    domain::track_key::{TrackNamespace, namespace_and_prefixes},
+    cascading::route_registry::RelayRouteRegistry, domain::track_key::TrackNamespace,
     namespace_registry::NamespaceRegistry,
 };
 
@@ -27,7 +26,7 @@ impl WatchedNamespaceRoutes {
         track_namespace: &TrackNamespace,
         namespaces: &NamespaceRegistry,
     ) {
-        for watched in namespace_and_prefixes(track_namespace) {
+        for watched in track_namespace.prefixes() {
             self.watch_one(&watched, namespaces).await;
         }
     }
@@ -54,7 +53,7 @@ impl WatchedNamespaceRoutes {
         namespaces: &NamespaceRegistry,
     ) {
         let watched: HashSet<TrackNamespace> =
-            watched.iter().flat_map(namespace_and_prefixes).collect();
+            watched.iter().flat_map(TrackNamespace::prefixes).collect();
         for track_namespace in &watched {
             self.watch_one(track_namespace, namespaces).await;
         }
