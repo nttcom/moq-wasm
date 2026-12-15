@@ -1,4 +1,4 @@
-import { MoqSession, SessionClosedError } from 'moq-wasm'
+import { MoqSession, type MoqSubscription, SessionClosedError } from 'moq-wasm'
 import {
   type BroadcastWatch,
   type LocalBroadcast,
@@ -39,6 +39,7 @@ let audioContext: AudioContext | undefined
 let broadcast: LocalBroadcast | undefined
 let microphone: LocalSource | undefined
 let room: BroadcastWatch | undefined
+let transcript: Promise<MoqSubscription | undefined> = Promise.resolve(undefined)
 let muted = false
 
 startPageTelemetry('moq-ai-voice-agent', () => urlInput.value.trim())
@@ -77,7 +78,7 @@ async function join(): Promise<void> {
       onAdd: (remote) => {
         setBotStatus(true)
         remote.listen({ onSourceAdd: (view) => botPlayer.append(view.element) })
-        void followTranscript(joined)
+        transcript = transcript.then((previous) => resubscribeTranscript(joined, previous))
       },
       onRemove: () => setBotStatus(false)
     })
@@ -102,6 +103,7 @@ async function leave(text: string, state: StatusState): Promise<void> {
   await broadcast?.close().catch(() => undefined)
   broadcast = undefined
   microphone = undefined
+  transcript = Promise.resolve(undefined)
   leaving?.close()
   await audioContext?.close().catch(() => undefined)
   audioContext = undefined
@@ -123,22 +125,38 @@ async function toggleMute(): Promise<void> {
   muteButton.textContent = muted ? t('ミュート解除', 'Unmute') : t('ミュート', 'Mute')
 }
 
-async function followTranscript(joined: MoqSession): Promise<void> {
+async function resubscribeTranscript(
+  joined: MoqSession,
+  previous: MoqSubscription | undefined
+): Promise<MoqSubscription | undefined> {
   try {
+    await previous?.close()
     const subscription = await joined.subscribe(BOT_NAMESPACE, TRANSCRIPT_TRACK)
+    void readTranscript(joined, subscription)
+    return subscription
+  } catch (error) {
+    await transcriptFailed(joined, error)
+    return undefined
+  }
+}
+
+async function readTranscript(joined: MoqSession, subscription: MoqSubscription): Promise<void> {
+  try {
     for await (const object of subscription) {
       for (const turn of transcriptTurns(object.objectPayload)) {
         showTurn(turn)
       }
     }
   } catch (error) {
-    if (error instanceof SessionClosedError) {
-      if (session === joined) {
-        await leave(getErrorMessage(error), 'error')
-      }
-    } else {
-      console.warn('[moq-ai-voice-agent] transcript read ended', error)
-    }
+    await transcriptFailed(joined, error)
+  }
+}
+
+async function transcriptFailed(joined: MoqSession, error: unknown): Promise<void> {
+  if (!(error instanceof SessionClosedError)) {
+    console.warn('[moq-ai-voice-agent] transcript read ended', error)
+  } else if (session === joined) {
+    await leave(getErrorMessage(error), 'error')
   }
 }
 

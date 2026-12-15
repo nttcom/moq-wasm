@@ -237,13 +237,24 @@ impl SessionRepository {
             .collect()
     }
 
-    pub(crate) fn close_with_protocol_violation(&self, session_id: SessionId, reason: &str) {
+    pub(crate) fn close(
+        &self,
+        session_id: SessionId,
+        code: moqt::TerminationErrorCode,
+        reason: &str,
+    ) {
         match self.sessions.get(&session_id) {
-            Some(entry) => entry
-                .session
-                .close(moqt::TerminationErrorCode::ProtocolViolation, reason),
+            Some(entry) => entry.session.close(code, reason),
             None => tracing::debug!(session_id, "session already gone; nothing to close"),
         }
+    }
+
+    pub(crate) fn close_with_protocol_violation(&self, session_id: SessionId, reason: &str) {
+        self.close(
+            session_id,
+            moqt::TerminationErrorCode::ProtocolViolation,
+            reason,
+        );
     }
 }
 

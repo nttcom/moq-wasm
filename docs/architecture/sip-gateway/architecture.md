@@ -50,7 +50,7 @@ To prevent toll fraud, pages never dial directly. Like bots ([`bot-dispatcher/ar
 | `400` | `invalid_request`, `invalid_destination`, `invalid_peer` | Malformed body, non-E.164 `to`, or `peer` outside room |
 | `401` | `a bearer token is required`, `invalid_token`, `invalid_token_lifetime` | Missing token, VTS rejection, or lifetime > 5 min |
 | `403` | `forbidden`, `destination_not_allowed` | Missing `calls` claim for room, relay token, or disallowed `to` |
-| `429` | `too_many_calls` | Per-app concurrent call limit reached |
+| `429` | `too_many_calls` | Per-app concurrent call limit reached or gateway shutting down |
 | `500` | `internal_error` | Call startup failed |
 | `503` | `vts_unavailable`, `registry_unavailable` | Dependency unreachable |
 
@@ -83,7 +83,7 @@ sequenceDiagram
 ```
 
 #### Inbound Call
-Inbound `INVITE` checks: non-allowlisted signalling IP → `403`; unregistered DID → `404`; per-app call limit reached → `486`; offer lacking SDES-SRTP or G.711 → `488`. Otherwise the gateway replies `180 Ringing` and calls the app's `callWebhook`:
+Inbound `INVITE` checks: non-allowlisted signalling IP → `403`; unregistered DID → `404`; per-app call limit reached or gateway shutting down → `486`; offer lacking SDES-SRTP or G.711 → `488`. Otherwise the gateway replies `180 Ringing` and calls the app's `callWebhook`:
 
 ```http
 POST <callWebhook>
@@ -153,7 +153,7 @@ await call.hangUp()
 - **MoQT → Phone**: `BroadcastReader::run_with_subscriber` takes the call’s `client::Session::subscriber()` with `VideoChoice::Off` (prevents meeting peers from encoding video) → `opusdec` → 8 kHz G.711 → 20 ms playout buffer (starts at 40 ms, drops oldest down to 40 ms above 120 ms; emits comfort silence when empty so trunks do not drop idle RTP). Subscribed from `LargestObject` with short `DELIVERY TIMEOUT`.
 
 #### Teardown & RFC 4028 Session Timers (`sip_trunk/session_timer`)
-- **Teardown triggers**: `BYE` from either side, peer `hangup` or `PUBLISH_NAMESPACE_DONE` (sends `CANCEL` if ringing), 60 s no answer, 30 s trunk RTP silence, max duration, or `SIGTERM` (sends `BYE`/`CANCEL` and waits).
+- **Teardown triggers**: `BYE` from either side, peer `hangup` or `PUBLISH_NAMESPACE_DONE` (sends `CANCEL` if ringing), 60 s no answer, 30 s trunk RTP silence, max duration, or `SIGTERM` (cancels every call including lingering ones, refuses new ones, sends `BYE`/`CANCEL` and waits).
 - **Post-end linger**: Broadcast stays up 5 s after `ended` (skipped on `SIGTERM`) so late `PhoneCall.join` calls still read the end reason via joining FETCH.
 - **Outbound timer**: `INVITE` sends `Supported: timer`, `Session-Expires: 1800`, `Min-SE: 90` (trunk chooses refresher; defaults to gateway UAC if omitted; no timer if 2xx omits header; `422` not retried).
 - **Inbound timer**: Rejects `< 90 s` with `422` (`Min-SE: 90`); otherwise echoes interval and refresher (`uas`, the gateway, when the INVITE lacks `Supported: timer`; otherwise defaults to trunk) with `Require: timer`.

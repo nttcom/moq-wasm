@@ -1,11 +1,12 @@
 use anyhow::Result;
 use broadcast::{Broadcast, BroadcastWriter, SourceTracks, VideoTrackInfo};
-use mediapack::MediaEvent;
+use mediapack::{MediaEvent, Timestamp};
 
 use crate::{
     listen::{
         renditions::RenditionFanout,
         stats_panel::{ConnectionRegistry, Registration},
+        wall_clock,
     },
     relay_target::{RelaySession, RelayTarget},
 };
@@ -61,6 +62,10 @@ struct RelayedStream {
 
 impl IngestPublisher {
     pub fn push(&mut self, event: MediaEvent) -> Result<()> {
+        self.push_arrived(event, wall_clock())
+    }
+
+    pub fn push_arrived(&mut self, event: MediaEvent, arrived_at: Timestamp) -> Result<()> {
         let Some(stream) = &mut self.relayed else {
             return Ok(());
         };
@@ -74,7 +79,7 @@ impl IngestPublisher {
             MediaEvent::Video(sample) => Some(sample.clone()),
             _ => None,
         };
-        stream.writer.push(event)?;
+        stream.writer.push_arrived(event, arrived_at)?;
         if let (Some(renditions), Some(sample)) = (&stream.renditions, rendition_sample) {
             renditions.push(sample);
         }

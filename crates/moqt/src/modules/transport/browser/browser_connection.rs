@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use crate::modules::transport::transport_connection::{BoxedReceiveStream, BoxedSendStream};
 use anyhow::Context;
@@ -9,7 +9,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     ReadableStreamDefaultReader, WebTransport, WebTransportBidirectionalStream,
-    WebTransportCloseInfo, WebTransportDatagramDuplexStream, WritableStream,
+    WebTransportCloseInfo, WebTransportDatagramDuplexStream, WebTransportStats, WritableStream,
     WritableStreamDefaultWriter,
 };
 
@@ -174,6 +174,7 @@ impl TransportConnection for BrowserConnection {
     }
 
     fn stats(&self) -> TransportStats {
+        refresh_rtt(&self.transport, &self.stats);
         self.stats.snapshot()
     }
 
@@ -186,6 +187,32 @@ impl TransportConnection for BrowserConnection {
             protocol: selected_protocol(&self.transport),
         }
     }
+}
+
+/// Starts one `WebTransport.getStats()` call unless a refresh is already in
+/// flight; its `smoothedRtt` replaces the cached one when it resolves. Browsers
+/// without `getStats` and rejected promises leave the cached value alone.
+fn refresh_rtt(transport: &WebTransport, stats: &Rc<BrowserStats>) {
+    let has_get_stats = js_sys::Reflect::get(transport, &JsValue::from_str("getStats"))
+        .ok()
+        .is_some_and(|method| method.is_function());
+    if !has_get_stats || !stats.begin_rtt_refresh() {
+        return;
+    }
+    let promise = transport.get_stats();
+    let stats = stats.clone();
+    spawn_local(async move {
+        if let Ok(value) = JsFuture::from(promise).await {
+            let value: WebTransportStats = value.unchecked_into();
+            if let Some(ms) = value.get_smoothed_rtt()
+                && ms.is_finite()
+                && ms > 0.0
+            {
+                stats.set_rtt(Duration::from_secs_f64(ms / 1_000.0));
+            }
+        }
+        stats.end_rtt_refresh();
+    });
 }
 
 /// Reads `WebTransport.protocol`, which web-sys does not expose. `None` when

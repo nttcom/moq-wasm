@@ -38,6 +38,7 @@ pub(crate) struct PublishQueue {
     keyframe_requests: Option<Arc<Notify>>,
     event_sender: mpsc::Sender<Queued>,
     failure_receiver: oneshot::Receiver<anyhow::Error>,
+    failure_cause: Option<String>,
     awaiting_keyframe: bool,
     backlog_reported: bool,
     dropped: DroppedSamples,
@@ -81,6 +82,7 @@ impl PublishQueue {
                 keyframe_requests,
                 event_sender,
                 failure_receiver,
+                failure_cause: None,
                 awaiting_keyframe: false,
                 backlog_reported: false,
                 dropped: DroppedSamples::default(),
@@ -93,6 +95,9 @@ impl PublishQueue {
     }
 
     pub(crate) fn push(&mut self, event: MediaEvent) -> Result<PushOutcome> {
+        if self.event_sender.is_closed() {
+            return Err(self.failure());
+        }
         self.report_backlog();
         let has_room = self.event_sender.capacity() > CONFIG_HEADROOM;
         match &event {
@@ -194,9 +199,13 @@ impl PublishQueue {
     }
 
     fn failure(&mut self) -> anyhow::Error {
-        match self.failure_receiver.try_recv() {
-            Ok(cause) => cause.context("media publishing stopped"),
-            Err(_) => anyhow!("media publishing stopped"),
+        if let Ok(cause) = self.failure_receiver.try_recv() {
+            self.failure_cause = Some(format!("{cause:#}"));
+            return cause.context("media publishing stopped");
+        }
+        match &self.failure_cause {
+            Some(cause) => anyhow!("{cause}").context("media publishing stopped"),
+            None => anyhow!("media publishing stopped"),
         }
     }
 }
@@ -542,9 +551,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_why_publishing_stopped() {
-        // Arrange
-        let (mut queue, consumer) = open_queue("reports-why-publishing-stopped", None).await;
+    async fn every_push_reports_why_publishing_stopped() {
+        // Arrange: video already waits for a keyframe when publishing stops
+        let (mut queue, consumer) = stalled_queue("reports-why-publishing-stopped").await;
+        queue.push(video(false)).unwrap();
         let QueueConsumer {
             event_receiver,
             failure_sender,
@@ -553,10 +563,12 @@ mod tests {
         drop(event_receiver);
 
         // Act
-        let result = queue.push(audio());
+        let results = [queue.push(video(false)), queue.push(audio())];
 
         // Assert
-        let err = result.unwrap_err();
-        assert_eq!(format!("{err:#}"), "media publishing stopped: relay gone");
+        for result in results {
+            let err = result.unwrap_err();
+            assert_eq!(format!("{err:#}"), "media publishing stopped: relay gone");
+        }
     }
 }

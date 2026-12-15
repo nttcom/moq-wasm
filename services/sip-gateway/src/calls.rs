@@ -13,7 +13,10 @@ use rsipstack::{
 };
 use serde::Deserialize;
 use tokio::{sync::mpsc, task::JoinHandle};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 
 use crate::{
     call::{self, AnsweringInvite, CallContext, CallPlan, Direction, RINGING_TIMEOUT, reject},
@@ -28,27 +31,68 @@ const RELAY_TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) struct Calls {
     context: Arc<CallContext>,
-    max_calls_per_app: usize,
     registry: Option<Arc<RegistryStore>>,
     webhook: CallWebhook,
-    active: Arc<Mutex<HashMap<String, ActiveCall>>>,
-    tasks: TaskTracker,
+    slots: CallSlots,
 }
 
-struct ActiveCall {
-    app_id: String,
-    hang_up: CancellationToken,
+struct CallSlots {
+    max_calls_per_app: usize,
+    shutdown: CancellationToken,
+    tasks: TaskTracker,
+    app_by_call: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl CallSlots {
+    fn new(max_calls_per_app: usize) -> Self {
+        Self {
+            max_calls_per_app,
+            shutdown: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+            app_by_call: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// `None` when the app is at its limit or the gateway is shutting down.
+    fn reserve(&self, app_id: &str) -> Option<CallSlot> {
+        let tracked = self.tasks.token();
+        if self.shutdown.is_cancelled() {
+            return None;
+        }
+        let mut app_by_call = self.app_by_call.lock().expect("calls lock");
+        let in_progress = app_by_call.values().filter(|id| *id == app_id).count();
+        if in_progress >= self.max_calls_per_app {
+            return None;
+        }
+        let call_id = random_hex();
+        let hang_up = self.shutdown.child_token();
+        app_by_call.insert(call_id.clone(), app_id.to_string());
+        Some(CallSlot {
+            call_id,
+            hang_up,
+            app_by_call: self.app_by_call.clone(),
+            _tracked: tracked,
+        })
+    }
+
+    async fn shut_down(&self) {
+        self.shutdown.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
 }
 
 pub(crate) struct CallSlot {
     pub(crate) call_id: String,
     pub(crate) hang_up: CancellationToken,
-    active: Arc<Mutex<HashMap<String, ActiveCall>>>,
+    app_by_call: Arc<Mutex<HashMap<String, String>>>,
+    /// Shutdown waits for a reserved call that is not spawned yet.
+    _tracked: TaskTrackerToken,
 }
 
 impl Drop for CallSlot {
     fn drop(&mut self) {
-        self.active
+        self.app_by_call
             .lock()
             .expect("calls lock")
             .remove(&self.call_id);
@@ -83,11 +127,9 @@ impl Calls {
     ) -> Self {
         Self {
             context: Arc::new(context),
-            max_calls_per_app,
             registry,
             webhook: CallWebhook::default(),
-            active: Arc::new(Mutex::new(HashMap::new())),
-            tasks: TaskTracker::new(),
+            slots: CallSlots::new(max_calls_per_app),
         }
     }
 
@@ -96,7 +138,10 @@ impl Calls {
         authorized: AuthorizedCall,
         request: CallRequest,
     ) -> Result<PlacedCall, PlaceError> {
-        let reservation = self.reserve(&authorized.app_id).ok_or(PlaceError::Busy)?;
+        let reservation = self
+            .slots
+            .reserve(&authorized.app_id)
+            .ok_or(PlaceError::Busy)?;
         let direction = Direction::Outbound {
             from: authorized
                 .from
@@ -116,7 +161,7 @@ impl Calls {
             namespace: plan.namespace.join("/"),
         };
         let context = self.context.clone();
-        self.tasks.spawn(call::run(context, plan));
+        self.slots.tasks.spawn(call::run(context, plan));
         Ok(placed)
     }
 
@@ -140,7 +185,7 @@ impl Calls {
             );
             return reject(&invite.dialog, StatusCode::NotFound);
         };
-        let Some(reservation) = self.reserve(&app.app_id) else {
+        let Some(reservation) = self.slots.reserve(&app.app_id) else {
             return reject(&invite.dialog, StatusCode::BusyHere);
         };
         let (leg, answer, negotiated) =
@@ -223,33 +268,7 @@ impl Calls {
     }
 
     pub(crate) async fn hang_up_all(&self) {
-        for call in self.active.lock().expect("calls lock").values() {
-            call.hang_up.cancel();
-        }
-        self.tasks.close();
-        self.tasks.wait().await;
-    }
-
-    fn reserve(&self, app_id: &str) -> Option<CallSlot> {
-        let mut active = self.active.lock().expect("calls lock");
-        let in_progress = active.values().filter(|call| call.app_id == app_id).count();
-        if in_progress >= self.max_calls_per_app {
-            return None;
-        }
-        let call_id = random_hex();
-        let hang_up = CancellationToken::new();
-        active.insert(
-            call_id.clone(),
-            ActiveCall {
-                app_id: app_id.to_string(),
-                hang_up: hang_up.clone(),
-            },
-        );
-        Some(CallSlot {
-            call_id,
-            hang_up,
-            active: self.active.clone(),
-        })
+        self.slots.shut_down().await;
     }
 
     fn plan(
@@ -298,8 +317,13 @@ impl InboundTask {
     ) -> Self {
         let join_handle = tokio::spawn(async move {
             while let Some(invite) = invites.recv().await {
+                if calls.slots.shutdown.is_cancelled() {
+                    reject(&invite.dialog, StatusCode::BusyHere);
+                    continue;
+                }
                 let answering = calls.clone();
                 calls
+                    .slots
                     .tasks
                     .spawn(async move { answering.answer(invite).await });
             }
@@ -418,8 +442,69 @@ fn random_hex() -> String {
 #[cfg(test)]
 mod tests {
     use auth_token::{decode_unverified_payload, verify_signature};
+    use tokio::time::timeout;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_call_that_released_its_slot_is_still_hung_up_at_shutdown() {
+        // Arrange
+        let slots = CallSlots::new(1);
+        let slot = slots.reserve("app").unwrap();
+        let hang_up = slot.hang_up.clone();
+        drop(slot);
+
+        // Act
+        slots.shut_down().await;
+
+        // Assert
+        assert!(hang_up.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_reserved_call_that_has_not_started() {
+        // Arrange
+        let slots = CallSlots::new(1);
+        let slot = slots.reserve("app").unwrap();
+
+        // Act
+        let with_the_slot = timeout(Duration::ZERO, slots.shut_down()).await;
+        drop(slot);
+        let without_it = timeout(Duration::ZERO, slots.shut_down()).await;
+
+        // Assert
+        assert!(with_the_slot.is_err());
+        assert!(without_it.is_ok());
+    }
+
+    #[tokio::test]
+    async fn no_slot_is_reserved_after_shutdown() {
+        // Arrange
+        let slots = CallSlots::new(1);
+
+        // Act
+        slots.shut_down().await;
+        let slot = slots.reserve("app");
+
+        // Assert
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn an_app_gets_its_slot_back_when_a_call_ends() {
+        // Arrange
+        let slots = CallSlots::new(1);
+        let slot = slots.reserve("app").unwrap();
+
+        // Act
+        let blocked = slots.reserve("app");
+        drop(slot);
+        let next = slots.reserve("app");
+
+        // Assert
+        assert!(blocked.is_none());
+        assert!(next.is_some());
+    }
 
     #[test]
     fn the_peer_is_a_broadcast_of_the_room_other_than_a_call() {

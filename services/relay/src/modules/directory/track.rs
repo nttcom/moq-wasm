@@ -171,6 +171,10 @@ pub(crate) enum PendingProducersOutcome {
     Ended(PublishDoneReason),
 }
 
+/// Identifies one wait for a PUBLISH, so a task gives up only its own wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PublishWaitId(u64);
+
 enum UpstreamSubscribe {
     Unanswered {
         ended: HashSet<u64>,
@@ -179,7 +183,10 @@ enum UpstreamSubscribe {
     },
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
     /// (draft-18 §5.1), and the relay has yet to handle that PUBLISH.
-    TakenByPublish { match_kind: PublisherMatch },
+    TakenByPublish {
+        wait: PublishWaitId,
+        match_kind: PublisherMatch,
+    },
 }
 
 #[derive(Default)]
@@ -208,6 +215,7 @@ pub(crate) struct Track {
     creation: watch::Sender<CreationState>,
     pending_producers: PendingProducers,
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
+    next_publish_wait: u64,
     last_failure: Option<CreationFailure>,
     last_producer_end: Option<PublishDoneReason>,
     reservations: Reservations,
@@ -224,6 +232,7 @@ impl Track {
             creation: watch::channel(state).0,
             pending_producers: PendingProducers::default(),
             subscribing: HashMap::new(),
+            next_publish_wait: 0,
             last_failure: None,
             last_producer_end: None,
             reservations: Reservations::default(),
@@ -317,7 +326,10 @@ impl Track {
 
     /// The publisher's PUBLISH of the track took the place of the upstream
     /// SUBSCRIBE to it (draft-18 §5.1).
-    pub(crate) fn take_by_publish(&mut self, publisher_session_id: SessionId) -> bool {
+    pub(crate) fn take_by_publish(
+        &mut self,
+        publisher_session_id: SessionId,
+    ) -> Option<PublishWaitId> {
         match self.subscribing.get(&publisher_session_id) {
             Some(UpstreamSubscribe::Unanswered {
                 publish_handled: false,
@@ -325,15 +337,17 @@ impl Track {
                 ..
             }) => {
                 let match_kind = *match_kind;
+                let wait = PublishWaitId(self.next_publish_wait);
+                self.next_publish_wait += 1;
                 self.subscribing.insert(
                     publisher_session_id,
-                    UpstreamSubscribe::TakenByPublish { match_kind },
+                    UpstreamSubscribe::TakenByPublish { wait, match_kind },
                 );
-                true
+                Some(wait)
             }
             _ => {
                 self.subscribing.remove(&publisher_session_id);
-                false
+                None
             }
         }
     }
@@ -356,7 +370,7 @@ impl Track {
         &mut self,
         publisher_session_id: SessionId,
     ) -> Option<PublisherMatch> {
-        let Some(UpstreamSubscribe::TakenByPublish { match_kind }) =
+        let Some(UpstreamSubscribe::TakenByPublish { match_kind, .. }) =
             self.subscribing.get(&publisher_session_id)
         else {
             return None;
@@ -364,6 +378,21 @@ impl Track {
         let match_kind = *match_kind;
         self.subscribing.remove(&publisher_session_id);
         Some(match_kind)
+    }
+
+    pub(crate) fn give_up_publish_wait(
+        &mut self,
+        publisher_session_id: SessionId,
+        wait: PublishWaitId,
+    ) -> bool {
+        let waits = matches!(
+            self.subscribing.get(&publisher_session_id),
+            Some(UpstreamSubscribe::TakenByPublish { wait: current, .. }) if *current == wait
+        );
+        if waits {
+            self.subscribing.remove(&publisher_session_id);
+        }
+        waits
     }
 
     pub(crate) fn awaits_publish_of(&self, publisher_session_id: SessionId) -> bool {
@@ -378,6 +407,7 @@ impl Track {
             return false;
         }
         self.last_producer_end = Some(end);
+        self.last_failure = None;
         self.creation.send_replace(CreationState::Creating);
         true
     }
