@@ -18,7 +18,7 @@ use tokio::{
 use crate::{
     archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
-    archive_receiver::CatalogFeed,
+    archive_receiver::{CatalogFeed, CurrentGroup},
     composite::MemberFiles,
     manifest::{MANIFEST_NAME, manifest},
     recorder::{BroadcastOptions, Content, UploadTarget, default_output_path, record_broadcast},
@@ -473,7 +473,13 @@ fn record_member(
     };
     async move {
         let is_archive = archive_target.is_some();
-        let catalog = match CatalogFeed::subscribe(&session, &namespace).await {
+        // An MP4 recording outlives a failed FETCH; an archive must not have the gap.
+        let current_group = if is_archive {
+            CurrentGroup::Required
+        } else {
+            CurrentGroup::Optional
+        };
+        let catalog = match CatalogFeed::subscribe(&session, &namespace, current_group).await {
             Ok(catalog) => catalog,
             Err(error) => {
                 let message = format!("{error:#}");

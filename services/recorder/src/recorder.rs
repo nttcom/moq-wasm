@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     Args,
-    archive_receiver::{CatalogFeed, CatalogStream, Event},
+    archive_receiver::{CatalogFeed, CatalogStream, CurrentGroup, Event},
     recording::{Layout, RecordedFile, Recording, Uploader},
     relay::{self, RelayConnection, ServiceToken, Track},
     token_renewal::{TokenRenewal, read_token_file},
@@ -121,7 +121,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
         .output
         .clone()
         .unwrap_or_else(|| default_output_path(&args.namespace, SystemTime::now()));
-    let catalog = CatalogFeed::subscribe(session, &args.namespace).await?;
+    let catalog = CatalogFeed::subscribe(session, &args.namespace, CurrentGroup::Optional).await?;
     // One listener for the whole recording: tokio drops a SIGINT that arrives
     // while no listener is registered, such as between two `select!` polls.
     let mut interrupt = signal(SignalKind::interrupt())?;
