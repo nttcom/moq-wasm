@@ -3,6 +3,7 @@ use std::sync::Arc;
 use moqt::{namespace::NamespaceInterest, object::ContentExists};
 
 use super::*;
+use crate::modules::test_support::ns;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     domain::session_peer::SessionPeer,
@@ -40,7 +41,7 @@ fn registry_with_session(
     let registry = Arc::new(NamespaceRegistry::default());
     registry
         .state()
-        .publish(PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+        .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
     (registry, Arc::new(tokio::sync::Mutex::new(repository)))
 }
 
@@ -55,7 +56,7 @@ fn registry_with_subscriber(
 fn announcement(kind: AnnouncementKind) -> Announcement {
     Announcement {
         session_id: SUBSCRIBER,
-        track_namespace: NAMESPACE.to_string(),
+        track_namespace: ns(NAMESPACE),
         kind,
     }
 }
@@ -193,7 +194,7 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     let registry = NamespaceRegistry::default();
     registry
         .state()
-        .publish(PUBLISHER, SessionPeer::Client, 0, NAMESPACE);
+        .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
 
     // Act
     registry.deliver(&sessions, published_to_client()).await;

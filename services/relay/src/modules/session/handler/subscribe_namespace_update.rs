@@ -9,9 +9,8 @@ use moqt::{
 /// `moqt::namespace::SubscribeNamespaceUpdateHandler`.
 #[async_trait]
 pub(crate) trait SubscribeNamespaceUpdateHandler: 'static + Send + Sync {
-    fn track_namespace_prefix(&self) -> &str;
-    fn new_track_namespace_prefix(&self) -> &str;
-    fn new_track_namespace_prefix_tuple(&self) -> &[String];
+    fn track_namespace_prefix(&self) -> &moqt::TrackNamespace;
+    fn new_track_namespace_prefix(&self) -> &moqt::TrackNamespace;
     fn interest(&self) -> NamespaceInterest;
     async fn ok(&self) -> PrefixUpdateAnswer;
     async fn error(&self, code: RequestErrorCode, reason_phrase: String);
@@ -19,16 +18,12 @@ pub(crate) trait SubscribeNamespaceUpdateHandler: 'static + Send + Sync {
 
 #[async_trait]
 impl SubscribeNamespaceUpdateHandler for moqt::namespace::SubscribeNamespaceUpdateHandler {
-    fn track_namespace_prefix(&self) -> &str {
+    fn track_namespace_prefix(&self) -> &moqt::TrackNamespace {
         self.track_namespace_prefix()
     }
 
-    fn new_track_namespace_prefix(&self) -> &str {
+    fn new_track_namespace_prefix(&self) -> &moqt::TrackNamespace {
         self.new_track_namespace_prefix()
-    }
-
-    fn new_track_namespace_prefix_tuple(&self) -> &[String] {
-        self.new_track_namespace_prefix_tuple()
     }
 
     fn interest(&self) -> NamespaceInterest {

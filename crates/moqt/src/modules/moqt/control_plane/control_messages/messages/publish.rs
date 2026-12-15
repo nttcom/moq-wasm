@@ -2,6 +2,7 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use anyhow::Context;
 use bytes::{Buf, BufMut, BytesMut};
 
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::control_plane::control_messages::{
@@ -18,8 +19,8 @@ use crate::modules::{
 #[cfg_attr(test, derive(Clone))]
 pub struct Publish {
     pub request_id: u64,
-    pub track_namespace_tuple: Vec<String>,
-    pub track_name: String,
+    pub track_namespace_tuple: TrackNamespace,
+    pub track_name: TrackName,
     pub track_alias: u64,
     pub content_exists: ContentExists,
     pub forward: bool,
@@ -106,6 +107,7 @@ impl Publish {
 #[cfg(test)]
 mod tests {
     mod success {
+        use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::{TEST_TRACEPARENT, TraceContext};
         use bytes::Bytes;
         use crate::modules::moqt::control_plane::control_messages::key_value_pair::KeyValuePair;
@@ -127,8 +129,8 @@ mod tests {
         fn packetize_and_depacketize_with_location_and_params() {
             let publish_message = Publish {
                 request_id: 1,
-                track_namespace_tuple: vec!["moq".to_string(), "news".to_string()],
-                track_name: "video".to_string(),
+                track_namespace_tuple: TrackNamespace::from(["moq", "news"]),
+                track_name: TrackName::from("video"),
                 track_alias: 2,
                 content_exists: ContentExists::True {
                     location: Location {
@@ -173,8 +175,8 @@ mod tests {
         fn packetize_and_depacketize_without_location_or_params() {
             let publish_message = Publish {
                 request_id: 1,
-                track_namespace_tuple: vec!["moq".to_string()],
-                track_name: "audio".to_string(),
+                track_namespace_tuple: TrackNamespace::from(["moq"]),
+                track_name: TrackName::from("audio"),
                 track_alias: 3,
                 content_exists: ContentExists::False,
                 forward: false,
@@ -214,8 +216,8 @@ mod tests {
         fn packetize_check_bytes() {
             let publish_message = Publish {
                 request_id: 1,
-                track_namespace_tuple: vec!["moq".to_string()],
-                track_name: "video".to_string(),
+                track_namespace_tuple: TrackNamespace::from(["moq"]),
+                track_name: TrackName::from("video"),
                 track_alias: 2,
                 content_exists: ContentExists::False,
                 forward: true,
@@ -236,8 +238,8 @@ mod tests {
         fn packetize_and_depacketize_with_authorization_token() {
             let publish_message = Publish {
                 request_id: 1,
-                track_namespace_tuple: vec!["moq".to_string()],
-                track_name: "video".to_string(),
+                track_namespace_tuple: TrackNamespace::from(["moq"]),
+                track_name: TrackName::from("video"),
                 track_alias: 2,
                 content_exists: ContentExists::False,
                 forward: true,
@@ -283,8 +285,8 @@ mod tests {
             // Arrange: draft-14 has no Track Properties to carry them
             let publish = |other| Publish {
                 request_id: 1,
-                track_namespace_tuple: vec!["ns".to_string()],
-                track_name: "track".to_string(),
+                track_namespace_tuple: TrackNamespace::from(["ns"]),
+                track_name: TrackName::from("track"),
                 track_alias: 2,
                 content_exists: ContentExists::False,
                 forward: true,
@@ -310,8 +312,8 @@ mod tests {
             // Arrange
             let message = Publish {
                 request_id: 1,
-                track_namespace_tuple: vec!["room".to_string()],
-                track_name: "video".to_string(),
+                track_namespace_tuple: TrackNamespace::from(["room"]),
+                track_name: TrackName::from("video"),
                 track_alias: 2,
                 content_exists: ContentExists::False,
                 forward: true,

@@ -1,4 +1,4 @@
-use crate::modules::moqt::domains::join_namespace;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
@@ -26,9 +26,8 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct TrackStatusHandler {
     request_id: u64,
-    track_namespace: String,
-    track_namespace_tuple: Vec<String>,
-    track_name: String,
+    track_namespace: TrackNamespace,
+    track_name: TrackName,
     subscriber_priority: u8,
     group_order: GroupOrder,
     forward: bool,
@@ -53,8 +52,7 @@ impl TrackStatusHandler {
                 .connection()
                 .register_request(track_status.request_id)
                 .get(),
-            track_namespace: join_namespace(&track_status.track_namespace),
-            track_namespace_tuple: track_status.track_namespace,
+            track_namespace: track_status.track_namespace,
             track_name: track_status.track_name,
             subscriber_priority: track_status.subscriber_priority,
             group_order: track_status.group_order,
@@ -116,15 +114,11 @@ impl TrackStatusHandler {
         self.request_id
     }
 
-    pub fn track_namespace(&self) -> &str {
+    pub fn track_namespace(&self) -> &TrackNamespace {
         &self.track_namespace
     }
 
-    pub fn track_namespace_tuple(&self) -> &[String] {
-        &self.track_namespace_tuple
-    }
-
-    pub fn track_name(&self) -> &str {
+    pub fn track_name(&self) -> &TrackName {
         &self.track_name
     }
 
@@ -157,6 +151,7 @@ mod tests {
         object::{ContentExists, KeyValuePair, Location, VariantType},
         wire::TrackStatusOk,
     };
+    use crate::{TrackName, TrackNamespace};
     use crate::{TrackProperties, modules::test_support::spawn_connected_draft18_sessions};
 
     use super::TrackStatusHandler;
@@ -183,8 +178,8 @@ mod tests {
             client
                 .subscriber()
                 .track_status(
-                    "app".to_string(),
-                    "update_auth_token".to_string(),
+                    TrackNamespace::from(["app"]),
+                    TrackName::from("update_auth_token"),
                     vec![AuthorizationToken::use_value_utf8("jwt")],
                 )
                 .await
@@ -259,10 +254,10 @@ mod tests {
         let exchange = track_status_exchange("track-status-namespace").await;
 
         // Act
-        let namespace = exchange.handler.track_namespace_tuple().to_vec();
+        let namespace = exchange.handler.track_namespace().clone();
 
         // Assert
-        assert_eq!(namespace, vec!["app".to_string()]);
+        assert_eq!(namespace, TrackNamespace::from(["app"]));
     }
 
     #[tokio::test]

@@ -8,7 +8,6 @@ mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
 
-use crate::modules::moqt::domains::join_namespace;
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
@@ -20,6 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::Span;
 
 use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
+use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 use crate::{
     RequestFailure, TrackProperties,
@@ -514,14 +514,14 @@ impl RequestSummary {
     pub(crate) fn new(
         kind: RequestKind,
         request_id: RequestId,
-        track_namespace: Option<&[String]>,
-        track_name: Option<&str>,
+        track_namespace: Option<&TrackNamespace>,
+        track_name: Option<&TrackName>,
     ) -> Self {
         Self {
             kind,
             request_id,
-            track_namespace: track_namespace.map(join_namespace),
-            track_name: track_name.map(str::to_string),
+            track_namespace: track_namespace.map(ToString::to_string),
+            track_name: track_name.map(ToString::to_string),
         }
     }
 
@@ -780,12 +780,12 @@ pub(crate) enum Notification {
     FetchCancel(FetchCancel),
     PublishNamespaceDone(PublishNamespaceDone),
     PublishNamespaceCancel {
-        namespace: Vec<String>,
+        namespace: TrackNamespace,
         code: RequestErrorCode,
         reason: String,
     },
     UnsubscribeNamespace {
-        track_namespace_prefix: Vec<String>,
+        track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
     },
     GoAway(GoAway),
@@ -1038,7 +1038,7 @@ impl ControlChannel {
 
     pub(crate) async fn unsubscribe_namespace(
         &self,
-        track_namespace_prefix: Vec<String>,
+        track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
     ) -> Result<Vec<RequestId>, TransportSendError> {
         match self {

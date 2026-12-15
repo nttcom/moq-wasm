@@ -96,7 +96,7 @@ pub struct MediaSource {
 /// What ends a `MediaSource`'s tracks; its `Broadcast` keeps it while the
 /// source lives, for `Broadcast::close`.
 pub(crate) struct SourceEnding {
-    video: String,
+    pub(crate) video: String,
     audio: Option<String>,
     /// Weak, so the publish task of a dropped source still stops.
     removals: mpsc::WeakSender<Queued>,

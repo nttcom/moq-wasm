@@ -7,7 +7,7 @@ use broadcast::{
 };
 use bytes::Bytes;
 use mediapack::{AudioConfig, MediaEvent};
-use moqt::client;
+use moqt::{TrackNamespace, client};
 use tokio::{sync::mpsc, task::JoinHandle, time::MissedTickBehavior};
 
 use super::peer_control::{Command, read_commands};
@@ -73,9 +73,10 @@ async fn watch(
 ) -> Result<()> {
     let namespaces = session.watch_namespaces(peer).await?;
     let namespace = peer.join("/");
+    let peer_namespace = TrackNamespace::from(peer);
     loop {
         match namespaces.next().await {
-            Some(event) if event.namespace == peer && event.active => break,
+            Some(event) if event.namespace == peer_namespace && event.active => break,
             Some(_) => {}
             None => anyhow::bail!("the relay session ended"),
         }
@@ -89,7 +90,7 @@ async fn watch(
             tokio::select! {
                 () = &mut commanding => {}
                 event = namespaces.next() => match event {
-                    Some(event) if event.namespace == peer && !event.active => return Ok(()),
+                    Some(event) if event.namespace == peer_namespace && !event.active => return Ok(()),
                     Some(_) => {}
                     None => anyhow::bail!("the relay session ended"),
                 },

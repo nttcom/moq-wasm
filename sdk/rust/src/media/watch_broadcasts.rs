@@ -1,7 +1,7 @@
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use moqt::{
-    client,
+    TrackNamespace, client,
     executor::{self, AbortOnDrop},
 };
 use tokio::time::Instant;
@@ -36,7 +36,8 @@ where
     F: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let client = session.client().clone();
-    let watch = client.watch_namespaces(prefix).await?;
+    let prefix: Vec<&str> = prefix.iter().map(AsRef::as_ref).collect();
+    let watch = client.watch_namespaces(&prefix).await?;
     let mut running: HashMap<Vec<String>, HandlerTask> = HashMap::new();
     let empty_deadline = || {
         options
@@ -56,14 +57,20 @@ where
         let Some(event) = event else {
             return Ok(());
         };
-        if skips(&client, &options, &event.namespace) {
+        // A broadcast's namespace is text, so no handler takes other bytes.
+        let Some(fields) = event.namespace.utf8_fields() else {
+            tracing::debug!(track_namespace = %event.namespace, "non-UTF-8 namespace skipped");
+            continue;
+        };
+        let namespace: Vec<String> = fields.into_iter().map(str::to_owned).collect();
+        if skips(&client, &options, &namespace) {
             continue;
         }
-        running.remove(&event.namespace);
+        running.remove(&namespace);
         if event.active {
-            let broadcast = RemoteBroadcast::new(client.clone(), event.namespace.clone());
-            let task = HandlerTask::run(handler(broadcast), event.namespace.join("/"));
-            running.insert(event.namespace, task);
+            let broadcast = RemoteBroadcast::new(client.clone(), namespace.clone());
+            let task = HandlerTask::run(handler(broadcast), event.namespace);
+            running.insert(namespace, task);
         } else if running.is_empty() {
             empty_until = empty_deadline();
         }
@@ -85,11 +92,11 @@ struct HandlerTask {
 impl HandlerTask {
     fn run(
         handler: impl Future<Output = anyhow::Result<()>> + Send + 'static,
-        track_namespace: String,
+        track_namespace: TrackNamespace,
     ) -> Self {
         let join_handle = executor::spawn("moq-wasm-broadcast-handler", async move {
             if let Err(error) = handler.await {
-                tracing::warn!(error = %format!("{error:#}"), track_namespace, "broadcast handler failed");
+                tracing::warn!(error = %format!("{error:#}"), %track_namespace, "broadcast handler failed");
             }
         })
         .abort_on_drop();
@@ -144,6 +151,36 @@ mod tests {
         // Assert: no handler ran for anon/own, which the relay echoed back
         assert_eq!(first.unwrap().as_deref(), Some("anon/remote"));
         assert!(second.is_err(), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn a_namespace_with_a_field_outside_utf8_runs_no_handler() {
+        // Arrange
+        let mut relay = TestRelay::spawn("watch-non-utf8");
+        let session = Arc::new(relay.connect().await);
+        let (namespace_sender, mut namespace_receiver) = mpsc::unbounded_channel();
+        let watching = session.clone();
+        let _watch = tokio::spawn(async move {
+            watch_broadcasts(&watching, &["anon"], WatchOptions::default(), |broadcast| {
+                let namespace_sender = namespace_sender.clone();
+                async move {
+                    let _ = namespace_sender.send(broadcast.namespace().join("/"));
+                    Ok(())
+                }
+            })
+            .await
+        });
+        relay.next_request().await;
+
+        // Act
+        relay
+            .publish_track_namespace(TrackNamespace::from_fields([&b"anon"[..], b"\xff"]))
+            .await;
+        relay.publish_namespace("anon/remote").await;
+        let first = tokio::time::timeout(TEST_TIMEOUT, namespace_receiver.recv()).await;
+
+        // Assert: the session stays open and only the UTF-8 namespace gets a handler
+        assert_eq!(first.unwrap().as_deref(), Some("anon/remote"));
     }
 
     #[tokio::test]

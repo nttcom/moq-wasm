@@ -15,6 +15,7 @@ use crate::modules::moqt::domains::endpoint::AuthorizationTokenSource;
 use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::domains::session_creator::ClientEndpoint;
 use crate::modules::moqt::domains::session_events::SessionEventReceiver;
+use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::runtime::tasks::connection_tasks::ConnectionTasks;
 use crate::modules::moqt::version::{ControlReceiver, Notification};
 use crate::modules::transport::{
@@ -110,7 +111,7 @@ impl Session {
     /// dropped its `PendingPublishNamespace` unanswered, nor had it refused
     /// or cancelled. A relay echoes such a namespace to this side's own
     /// SUBSCRIBE_NAMESPACE (draft-14 §6.1).
-    pub fn publishes_namespace(&self, namespace: &str) -> bool {
+    pub fn publishes_namespace(&self, namespace: &TrackNamespace) -> bool {
         self.inner.publishes_namespace(namespace)
     }
 

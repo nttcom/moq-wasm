@@ -21,7 +21,7 @@ use anyhow::{Context, bail};
 use bytes::Bytes;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, SessionEvent, Subscription,
+    Session, SessionEvent, Subscription, TrackName, TrackNamespace,
     object::{
         ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, Subgroup,
         SubgroupStart, TrackData,
@@ -209,13 +209,13 @@ async fn cross_relay_pub_sub(config: &Config, tokens: &Tokens, run_id: &str) -> 
     let publisher_session = Arc::new(connect(&config.relay_a_url, Some(&tokens.app)).await?);
     let publisher = publisher_session.publisher();
     publisher
-        .publish_namespace(namespace.clone())
+        .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
         .await
         .context("publisher failed to publish namespace")?;
     let published = publisher
         .publish(
-            namespace.clone(),
-            track_name.clone(),
+            TrackNamespace::from_fields(namespace.split('/')),
+            TrackName::from(track_name.clone()),
             PublishOption::default(),
         )
         .await
@@ -244,8 +244,8 @@ async fn app_token_is_scoped(url: &str, tokens: &Tokens) -> anyhow::Result<()> {
     let error = session
         .subscriber()
         .subscribe(
-            "OTHER/x".to_string(),
-            "video".to_string(),
+            TrackNamespace::from(["OTHER", "x"]),
+            TrackName::from("video"),
             SubscribeOption::default(),
         )
         .await
@@ -255,7 +255,9 @@ async fn app_token_is_scoped(url: &str, tokens: &Tokens) -> anyhow::Result<()> {
 
     let error = session
         .publisher()
-        .publish_namespace(format!("{}/site2", tokens.app_id))
+        .publish_namespace(TrackNamespace::from_fields(
+            format!("{}/site2", tokens.app_id).split('/'),
+        ))
         .await
         .err()
         .context("PUBLISH_NAMESPACE outside the granted path unexpectedly succeeded")?;
@@ -273,13 +275,17 @@ async fn tokenless_anon_reaches_only_anon(
     let session = connect(url, None).await?;
     session
         .publisher()
-        .publish_namespace(format!("anon/demo/{run_id}"))
+        .publish_namespace(TrackNamespace::from_fields(
+            format!("anon/demo/{run_id}").split('/'),
+        ))
         .await
         .context("tokenless session failed to publish under anon/")?;
 
     let error = session
         .publisher()
-        .publish_namespace(format!("{}/site1", tokens.app_id))
+        .publish_namespace(TrackNamespace::from_fields(
+            format!("{}/site1", tokens.app_id).split('/'),
+        ))
         .await
         .err()
         .context("tokenless session unexpectedly published under another appId")?;
@@ -343,7 +349,9 @@ async fn expect_refreshed_session_outlives_short_token(
     tokio::time::sleep_until(connected_at + REFRESH_PROBE_DELAY).await;
     session
         .publisher()
-        .publish_namespace(format!("{}/site1/{run_id}-refreshed", tokens.app_id))
+        .publish_namespace(TrackNamespace::from_fields(
+            format!("{}/site1/{run_id}-refreshed", tokens.app_id).split('/'),
+        ))
         .await
         .context("refreshed session did not survive the short token's expiry")?;
     tracing::info!(
@@ -409,7 +417,11 @@ where
     let option = SubscribeOption::default();
     let subscription = session
         .subscriber()
-        .subscribe(track_namespace, track_name, option)
+        .subscribe(
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
+            option,
+        )
         .await
         .context("subscriber failed to subscribe")?;
     after_subscribe().await?;

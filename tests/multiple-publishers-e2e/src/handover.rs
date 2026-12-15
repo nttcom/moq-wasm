@@ -14,7 +14,7 @@ use std::{
 use crate::{connect, object_payload};
 use anyhow::{Context as _, bail};
 use moqt::{
-    Session, SessionEvent, Subscription,
+    Session, SessionEvent, Subscription, TrackName, TrackNamespace,
     object::{ContentExists, Subgroup, TrackData},
     subscribe::SubscribeOption,
 };
@@ -52,7 +52,7 @@ impl NamespacePublisher {
         let session = Arc::new(connect(relay_url).await?);
         session
             .publisher()
-            .publish_namespace(track_namespace.to_string())
+            .publish_namespace(TrackNamespace::from_fields(track_namespace.split('/')))
             .await
             .context("PUBLISH_NAMESPACE was not accepted")?;
         let event_loop = tokio::spawn(Self::answer_subscribes(session.clone()));
@@ -136,8 +136,8 @@ impl ClockSubscriber {
         let subscription = tokio::time::timeout(
             SUBSCRIBE_DEADLINE,
             subscriber.subscribe(
-                track_namespace.to_string(),
-                TRACK_NAME.to_string(),
+                TrackNamespace::from_fields(track_namespace.split('/')),
+                TrackName::from(TRACK_NAME),
                 SubscribeOption::default(),
             ),
         )

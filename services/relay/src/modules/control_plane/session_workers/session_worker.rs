@@ -348,7 +348,7 @@ impl SessionWorker {
                     .handle(
                         &self.ctx,
                         session_id,
-                        scope_anonymous_root_prefix(
+                        &scope_anonymous_root_prefix(
                             verified_token,
                             &handler.track_namespace_prefix,
                         ),
@@ -592,8 +592,8 @@ impl SessionWorker {
 fn published_track(event: &MoqtSessionEvent) -> Option<TrackKey> {
     match event {
         MoqtSessionEvent::Publish(handler) => Some(TrackKey::new(
-            handler.track_namespace(),
-            handler.track_name(),
+            handler.track_namespace().clone(),
+            handler.track_name().clone(),
         )),
         _ => None,
     }
@@ -608,6 +608,8 @@ mod tests {
         subscribe::{FilterType, SubscribeOption},
     };
 
+    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{
             RunningRelay, app_token, connect_client, spawn_relay_and_connect_client,
@@ -661,7 +663,7 @@ mod tests {
         // Act
         announcer
             .publisher()
-            .publish_namespace_done("APP/room/x".to_string())
+            .publish_namespace_done(ns("APP/room/x"))
             .await
             .unwrap();
         let event = next_event(&watcher).await;
@@ -670,7 +672,7 @@ mod tests {
         let SessionEvent::PublishNamespaceDone(done) = event else {
             panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
         };
-        assert_eq!(done.track_namespace, "APP/room/x");
+        assert_eq!(done.track_namespace, ns("APP/room/x"));
     }
 
     /// `APP/room/x` is published, then watched under `APP/room`; returns once
@@ -694,7 +696,7 @@ mod tests {
         // Act
         announcer
             .publisher()
-            .publish_namespace_done("APP/room/x".to_string())
+            .publish_namespace_done(ns("APP/room/x"))
             .await
             .unwrap();
         let withdrawn = next_event(&watcher).await;
@@ -703,7 +705,7 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(&withdrawn, SessionEvent::PublishNamespaceDone(done) if done.track_namespace == "APP/room/x"),
+            matches!(&withdrawn, SessionEvent::PublishNamespaceDone(done) if done.track_namespace == ns("APP/room/x")),
             "{withdrawn:?}"
         );
         assert!(
@@ -723,7 +725,7 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(&withdrawn, SessionEvent::PublishNamespaceDone(done) if done.track_namespace == "APP/room/x"),
+            matches!(&withdrawn, SessionEvent::PublishNamespaceDone(done) if done.track_namespace == ns("APP/room/x")),
             "{withdrawn:?}"
         );
     }
@@ -760,7 +762,11 @@ mod tests {
         let subscription = subscribe_track(&subscriber, SubscribeOption::default()).await;
 
         // Act
-        publisher.origin.end_track(NAMESPACE, TRACK).await.unwrap();
+        publisher
+            .origin
+            .end_track(&ns(NAMESPACE), &TrackName::from(TRACK))
+            .await
+            .unwrap();
         let done = next_publish_done(&subscriber).await;
 
         // Assert

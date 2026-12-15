@@ -1,15 +1,16 @@
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
+use crate::modules::moqt::names::TrackNamespace;
 
 #[derive(Clone, Debug)]
 pub struct PublishNamespaceCancelHandler {
-    track_namespace: String,
+    track_namespace: TrackNamespace,
     error_code: RequestErrorCode,
     error_reason: String,
 }
 
 impl PublishNamespaceCancelHandler {
     pub(crate) fn new(
-        track_namespace: String,
+        track_namespace: TrackNamespace,
         error_code: RequestErrorCode,
         error_reason: String,
     ) -> Self {
@@ -20,7 +21,7 @@ impl PublishNamespaceCancelHandler {
         }
     }
 
-    pub fn track_namespace(&self) -> &str {
+    pub fn track_namespace(&self) -> &TrackNamespace {
         &self.track_namespace
     }
 

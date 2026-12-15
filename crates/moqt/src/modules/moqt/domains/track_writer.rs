@@ -420,6 +420,7 @@ impl GroupSender {
 
 #[cfg(test)]
 mod tests {
+    use crate::TrackNamespace;
     use bytes::Bytes;
 
     use super::GroupNumbering;
@@ -441,7 +442,11 @@ mod tests {
         let publisher = client.publisher();
         let (published, accepted) = within(async {
             tokio::join!(
-                publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                publisher.publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default()
+                ),
                 accept_publish(&server)
             )
         })
@@ -458,7 +463,11 @@ mod tests {
             let publisher = client.publisher();
             let (published, accepted) = within(async {
                 tokio::join!(
-                    publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default()
+                    ),
                     accept_publish(&server)
                 )
             })
@@ -525,7 +534,11 @@ mod tests {
             let publisher = client.publisher();
             let (published, accepted) = within(async {
                 tokio::join!(
-                    publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default()
+                    ),
                     accept_publish(&server)
                 )
             })
@@ -638,7 +651,11 @@ mod tests {
             let publisher = client.publisher();
             let (published, accepted) = within(async {
                 tokio::join!(
-                    publisher.publish("ns".into(), "track".into(), PublishOption::default()),
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default()
+                    ),
                     accept_publish(&server)
                 )
             })

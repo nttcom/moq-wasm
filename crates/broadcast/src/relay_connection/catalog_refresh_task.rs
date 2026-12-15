@@ -59,7 +59,7 @@ impl CatalogRefreshTask {
             tracing::debug!(%error, "catalog refresh ended with the session or the broadcast");
             return false;
         }
-        tracing::warn!(%error, track_namespace = %catalog.namespace_path, "catalog refresh failed");
+        tracing::warn!(%error, track_namespace = %catalog.track_namespace, "catalog refresh failed");
         true
     }
 }
