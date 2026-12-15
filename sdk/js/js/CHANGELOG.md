@@ -2,7 +2,7 @@
 
 ## 0.10.0
 
-- Breaking: on draft-18, a session can hold one subscription to a track. A second `subscribe`, `subscribeCurrentGroup` or `subscribeGroupStart` to a track the session already subscribes to waits up to 1 s for the first to end, and the relay then refuses it with `DUPLICATE_SUBSCRIPTION` instead of accepting it. The call rejects with a `RequestError` whose `reasonPhrase` is `duplicate subscription` (`errorCode` is `0n`, because draft-14 has no code for it). draft-14 sessions are unchanged.
+- Breaking: on draft-18, a session can hold one subscription to a track. A second `subscribe`, `subscribeCurrentGroup` or `subscribeGroupStart` to a track the session already subscribes to waits up to 1 s for the first to end, and the relay then refuses it with `DUPLICATE_SUBSCRIPTION` instead of accepting it. The call rejects with a `RequestError` whose `reasonPhrase` is `duplicate subscription` (`errorCode` is `0n`, because draft-14 has no code for it). The relay enforces this, so it starts when the relay is updated, also for pages on earlier SDK versions. draft-14 sessions are unchanged.
   - Two `LivePlayer`s on one session can no longer play the same broadcast, because the second one's subscriptions are refused. Open a session for the second player:
 
     ```js
