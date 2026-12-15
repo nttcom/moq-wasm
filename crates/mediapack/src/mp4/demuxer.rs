@@ -612,7 +612,7 @@ mod tests {
         // Assert
         assert_eq!(video_samples(&events).len(), 9);
         assert_eq!(finish_events, events);
-        assert!(push_error.contains("invalid size 0"), "{push_error}");
+        assert_eq!(push_error, r"atom \x00\x00\x00\x00 has invalid size 0");
         assert!(finish_error.contains("invalid size 0"), "{finish_error}");
     }
 

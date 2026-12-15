@@ -35,7 +35,7 @@ pub(crate) fn peek(data: &[u8]) -> Result<Option<(usize, &[u8])>> {
     ensure!(
         size >= HEADER_LENGTH,
         "atom {} has invalid size {size}",
-        String::from_utf8_lossy(kind)
+        kind.escape_ascii()
     );
     Ok(Some((size, kind)))
 }
