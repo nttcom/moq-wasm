@@ -244,7 +244,7 @@ impl PendingProducerTask {
                 let malformed = refused_as_malformed(&error);
                 tracing::warn!(
                     %error,
-                    malformed,
+                    malformed_track = malformed,
                     publisher_session_id = %publisher_session_id,
                     track_namespace = %track_key.track_namespace,
                     track_name = %track_key.track_name,
@@ -261,7 +261,7 @@ impl PendingProducerTask {
             track_namespace = %track_key.track_namespace,
             track_name = %track_key.track_name,
             track_alias = subscription.track_alias(),
-            expires = subscription.expires().unwrap_or(0),
+            subscription_expires = subscription.expires().unwrap_or(0),
             "upstream SUBSCRIBE_OK received"
         );
         if new_group_request.is_some() {
@@ -374,7 +374,7 @@ async fn unsubscribe(
             ?error,
             publisher_session_id = %publisher_session_id,
             request_id = subscription.request_id(),
-            what,
+            unsubscribe_reason = what,
             "failed to unsubscribe"
         );
     }

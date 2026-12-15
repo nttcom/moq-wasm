@@ -9,9 +9,7 @@ use crate::{
     },
 };
 
-/// Cap on `Usage::namespaces`; the busiest are kept.
 const MAX_NAMESPACES: u64 = 20;
-/// Cap on `Usage::sessions`; the busiest are kept.
 const MAX_SESSIONS: u64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,15 +20,8 @@ pub struct UsageQuery {
     pub points: u64,
 }
 
-/// An app's traffic in a range, counted on its client sessions only: a relay
-/// session carries every app's traffic, and counting it too would count the
-/// same bytes once per relay they cross. "Sent" is relay → client (the
-/// subscribers' downlink), "received" client → relay (the publishers'
-/// uplink).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Usage {
-    /// `ingress_mbps`, `egress_mbps`, `sessions` and the other relay metrics,
-    /// summed over the app's client sessions on every relay.
     pub traffic: Series,
     pub relays: Vec<RelayUsage>,
     pub namespaces: Vec<NamespaceUsage>,
@@ -48,9 +39,7 @@ pub struct RelayUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamespaceUsage {
     pub namespace: String,
-    /// Delivered to the app's subscribing clients.
     pub sent_bytes: u64,
-    /// Received from the app's publishing clients.
     pub received_bytes: u64,
 }
 
@@ -71,10 +60,6 @@ fn as_string<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Erro
     serializer.serialize_str(&value.to_string())
 }
 
-/// Each of the app's client sessions in the range with what its counters
-/// grew by. A counter's first sample in the range is its base, so a session
-/// that opens in the range loses what it moved before its first snapshot, at
-/// most a second.
 fn session_totals_sql(database: &str) -> String {
     format!(
         "SELECT relay_id, session_id, \
@@ -104,9 +89,6 @@ fn relays_sql(database: &str) -> String {
     )
 }
 
-/// What each namespace delivered to the app's subscribing clients, per
-/// subscription, and received from its publishing clients, per track, the
-/// busiest first.
 fn namespaces_sql(database: &str) -> String {
     let clients = app_client_sessions_sql(database);
     format!(

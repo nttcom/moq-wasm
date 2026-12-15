@@ -105,7 +105,7 @@ pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn Fet
                 };
                 tracing::warn!(
                     request_id = request.request_id,
-                    ?interrupted,
+                    error = ?interrupted,
                     "fetch cannot be completed from cache; resetting fetch stream"
                 );
                 if let Err(e) = sender.reset(error_code).await {
@@ -155,7 +155,7 @@ async fn deliver_reporting_unknown(
                 Ok(_) => {
                     tracing::info!(
                         request_id = request.request_id,
-                        ?last,
+                        last_location = ?last,
                         "fetch range has objects of unknown status; the fetch stream was reset"
                     );
                     return;

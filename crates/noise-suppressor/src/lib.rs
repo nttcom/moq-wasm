@@ -9,7 +9,6 @@ use nnnoiseless::DenoiseState;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-/// Samples per RNNoise frame: 10 ms at 48 kHz.
 const FRAME_SIZE: usize = DenoiseState::FRAME_SIZE;
 
 /// RNNoise takes and returns samples in the range of 16-bit PCM.
@@ -80,7 +79,6 @@ mod tests {
 
     use super::*;
 
-    /// Low-passed pseudo-random noise, like a fan's.
     fn fan_noise(len: usize) -> Vec<f32> {
         let mut seed: u32 = 1;
         let mut low_passed = 0.0;
@@ -135,7 +133,6 @@ mod tests {
         );
     }
 
-    /// Chunk lengths around a render quantum (128) and a frame (480).
     fn chunk_lengths() -> impl Strategy<Value = Vec<usize>> {
         vec(
             prop_oneof![

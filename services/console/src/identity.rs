@@ -17,8 +17,6 @@ pub struct IdentitySettings {
 }
 
 impl Identity {
-    /// Fails when the settings name no identity, both identities, or a development identity on
-    /// Cloud Run.
     pub fn new(settings: IdentitySettings, iap_keys_url: Url) -> anyhow::Result<Self> {
         match (settings.iap_audience, settings.development_sub) {
             (Some(_), Some(_)) => bail!("set CONSOLE_IAP_AUDIENCE or CONSOLE_DEV_SUB, not both"),

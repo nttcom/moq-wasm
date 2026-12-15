@@ -9,13 +9,12 @@ use serde::Serialize;
 
 use crate::record::{Record, encode_object};
 
-/// How long a broadcast keeps each record of its tracks for a FETCH.
 pub(crate) const RETENTION: Retention = Retention::For(Duration::from_secs(60));
 
 /// The event timeline tracks of a robot room
-/// (`docs/architecture/robotics/architecture.md`, Tracks). The robot's
-/// broadcast publishes `State`, `Control` and `Episode`; each driver's
-/// broadcast (an operator or the policy) publishes `Action`.
+/// (`docs/architecture/robotics/architecture.md`). The robot's broadcast
+/// publishes `State`, `Control` and `Episode`; each driver's broadcast (an
+/// operator or the policy) publishes `Action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TrackKind {
     State,
@@ -72,7 +71,6 @@ impl TrackKind {
     }
 }
 
-/// Sends `data` as one record of `kind` on `broadcast`, stamped now.
 pub(crate) async fn write_record<D: Serialize>(
     broadcast: &Broadcast,
     kind: TrackKind,
@@ -89,7 +87,6 @@ pub(crate) async fn write_record<D: Serialize>(
     Ok(())
 }
 
-/// This host's wall clock in milliseconds since the Unix epoch.
 pub(crate) fn now_ms() -> u64 {
     moqt::executor::system_time().as_millis() as u64
 }

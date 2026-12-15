@@ -26,23 +26,14 @@ pub(crate) enum Layout {
     PerTrack,
 }
 
-/// About 10 s of 20 ms frames, well past the one group the audio can lead
-/// the video by. Beyond it the oldest held object is dropped: it is the most
-/// likely to precede the video.
 const MAX_PENDING_AUDIO: usize = 500;
 
-/// Where the closed files of a recording go: object
-/// `<prefix>/<track>/<started_at_ms>-<index>.mp4`, without `<track>` for the
-/// combined file.
 pub(crate) struct Uploader {
     pub(crate) queue: UploadQueue,
     pub(crate) prefix: object_store::path::Path,
     pub(crate) started_at_ms: u64,
 }
 
-/// A file a recording closed, with the Unix time that presentation time 0 of
-/// the file stands for; `None` when nothing was written. `key` is the object
-/// it is uploaded to, if any.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RecordedFile {
     pub(crate) path: PathBuf,
@@ -50,16 +41,8 @@ pub(crate) struct RecordedFile {
     pub(crate) capture_origin: Option<Timestamp>,
 }
 
-/// The files of one recording. They share one capture origin, the capture
-/// timestamp of the first object of the leading track, so their timelines
-/// line up. The video subscribes from its next group and the audio from its
-/// next object, so the audio can start before the video, and an audio object
-/// can overtake the video's first: the audio waits for the origin while a
-/// video track is read, and audio captured before it is dropped. While no
-/// video track is read, the first audio object sets the origin.
 pub(crate) struct Recording {
     files: Vec<TrackFile>,
-    /// The index of the file each track goes to, kept after the track ends.
     video: Option<usize>,
     audio: Option<usize>,
     reads_video: bool,
@@ -75,7 +58,6 @@ pub(crate) struct Recording {
 struct TrackFile {
     pipeline: Pipeline,
     file: RecordingFile,
-    /// The track the file holds alone; `None` for the combined file.
     track: Option<String>,
 }
 
@@ -117,10 +99,6 @@ impl Recording {
         Ok(recording)
     }
 
-    /// Adds a video track to a recording that reads none: the first, or one
-    /// after a video track ended. A later track goes to the file the ended one
-    /// went to; the per-track layout opens a file only for the first. When the
-    /// track starts in that file follows `Pipeline::add_video`.
     pub(crate) async fn add_video(&mut self, track: &VideoTrack) -> Result<()> {
         let index = match (self.video, self.layout) {
             (Some(index), _) => index,
@@ -143,8 +121,6 @@ impl Recording {
         Ok(())
     }
 
-    /// The video track ended: writes the audio held for it, which sets the
-    /// origin when none is set yet; later audio no longer waits.
     pub(crate) async fn end_video(&mut self) -> Result<()> {
         self.reads_video = false;
         if let Some(index) = self.video {
@@ -157,10 +133,6 @@ impl Recording {
         self.write_pending_audio(pending).await
     }
 
-    /// Adds an audio track to a recording that reads none: the first, or one
-    /// after an audio track ended. A later track goes to the file the ended one
-    /// went to; the per-track layout opens a file only for the first. When the
-    /// track starts in that file follows `Pipeline::add_audio`.
     pub(crate) async fn add_audio(&mut self, track: &AudioTrack) -> Result<()> {
         if let Some(index) = self.audio {
             return self.files[index].pipeline.add_audio(track.config.clone());
@@ -219,7 +191,6 @@ impl Recording {
         }
     }
 
-    /// Keeps holding `pending` while there is no origin yet.
     async fn write_pending_audio(&mut self, pending: VecDeque<TrackObject>) -> Result<()> {
         let Some(origin) = self.capture_origin else {
             self.pending_audio = pending;
@@ -250,8 +221,6 @@ impl Recording {
         Ok(())
     }
 
-    /// Returns every file the recording wrote, the ones rotated away
-    /// included, in closing order.
     pub(crate) async fn finish(mut self) -> Result<Vec<RecordedFile>> {
         for mut file in std::mem::take(&mut self.files) {
             let tail = file.pipeline.finish()?;
@@ -275,7 +244,6 @@ impl Recording {
 }
 
 impl Uploader {
-    /// Queues the file and returns the object it goes to.
     fn upload(&self, track: Option<&str>, closed: &ClosedFile) -> object_store::path::Path {
         let mut key = self.prefix.clone();
         key.extend(track.iter().flat_map(|track| track.split('/')));
@@ -306,7 +274,6 @@ impl TrackFile {
         })
     }
 
-    /// The file `output` closed, if any.
     async fn write(&mut self, output: Output) -> Result<Option<ClosedFile>> {
         let mut closed = None;
         if let Some(tail) = output.previous_file_tail {
@@ -353,8 +320,6 @@ mod tests {
         }
     }
 
-    /// Records the fixture's first two video objects and one audio frame 30 ms
-    /// after the first video object.
     async fn record(layout: Layout, dir: &Path, uploader: Option<Uploader>) -> Vec<PathBuf> {
         let fixture = fixture();
         let video_capture = first_video_capture(&fixture.video[0]);
@@ -523,9 +488,6 @@ mod tests {
         assert_eq!(audio_samples(&recorded)[0].pts, Timestamp::from_millis(20));
     }
 
-    /// Records the fixture's video with an audio frame 20 ms after the video
-    /// start, then adds the same audio track again and records a frame 1 s
-    /// after the video start.
     async fn record_mute_and_unmute(layout: Layout, dir: &Path) -> Vec<PathBuf> {
         let fixture = fixture();
         let start = first_video_capture(&fixture.video[0]);
@@ -610,9 +572,6 @@ mod tests {
         );
     }
 
-    /// Records the fixture's first group, turns the camera off, records two
-    /// audio frames, turns the camera on again with the same track and
-    /// records the second group.
     async fn record_camera_off_and_on(layout: Layout, dir: &Path) -> Vec<PathBuf> {
         let fixture = fixture();
         let start = first_video_capture(&fixture.video[0]);

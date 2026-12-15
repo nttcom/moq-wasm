@@ -1,7 +1,6 @@
 use anyhow::ensure;
 use telemetry::client_report::{ClientReport, MAX_RECORDS};
 
-/// Longest label a report may carry: each becomes a metric attribute.
 const MAX_LABEL_CHARS: usize = 128;
 
 pub(super) fn parse_report(body: &[u8]) -> anyhow::Result<ClientReport> {

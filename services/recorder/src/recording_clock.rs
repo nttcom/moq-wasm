@@ -8,12 +8,10 @@ use crate::state_sync_task::now_ms;
 const MICROS_PER_SECOND: u64 = 1_000_000;
 pub(crate) const MICROS_PER_MILLI: u64 = 1_000;
 
-/// The clock a room recording's archives are stored on: time since the
-/// recording started. Each wall-clock LOC Timestamp becomes media time with a Timescale
-/// of 1,000,000 (draft-ietf-moq-loc-04 §2.3.1.2), and each wall-clock record
+/// Each wall-clock LOC Timestamp becomes media time with a Timescale of
+/// 1,000,000 (draft-ietf-moq-loc-04 §2.3.1.2), and each wall-clock record
 /// (`T`) of an event timeline becomes a media time record (`M`,
-/// draft-ietf-moq-msf-02 §8.2), so every participant shares one time axis and
-/// the replay's media timelines need no wallclock (§7.1.1).
+/// draft-ietf-moq-msf-02 §8.2).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RecordingClock {
     started_at_ms: u64,
@@ -32,9 +30,6 @@ impl RecordingClock {
         self.started_at_ms
     }
 
-    /// `object` with its wall-clock Timestamp as media time; `None` for one
-    /// captured before the recording started. An object without a wall-clock
-    /// Timestamp is kept as it is.
     pub(crate) fn media_object(&self, mut object: Object) -> Option<Object> {
         let pairs = &mut object.extension_headers.key_value_pairs;
         if pairs.iter().any(|pair| pair.key == TIMESCALE_ID) {
@@ -55,9 +50,6 @@ impl RecordingClock {
         Some(object)
     }
 
-    /// An event timeline document with each `T` record as an `M` record, and
-    /// those from before the recording started left out. A payload that is
-    /// not a JSON array of records is kept as it is.
     pub(crate) fn event_timeline(&self, payload: &Bytes) -> Bytes {
         let Ok(records) = serde_json::from_slice::<Vec<Value>>(payload) else {
             return payload.clone();

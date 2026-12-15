@@ -18,7 +18,7 @@ use tokio::{
 use crate::{
     archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
-    archive_receiver::CatalogFeed,
+    archive_receiver::{CatalogFeed, CurrentGroup},
     composite::MemberFiles,
     manifest::{MANIFEST_NAME, manifest},
     recorder::{BroadcastOptions, Content, UploadTarget, default_output_path, record_broadcast},
@@ -30,33 +30,23 @@ use crate::{
     upload_task::UploadTask,
 };
 
-/// The meeting transcriber's namespace elements after the room.
 pub(crate) const TRANSCRIBER_MEMBER: &str = "bots/transcriber";
 
-/// A robot room's policy bot's namespace elements after the room
-/// (docs/architecture/robotics/architecture.md).
 pub(crate) const POLICY_MEMBER: &str = "bots/policy";
 
-/// The track the meeting transcriber publishes, without a catalog to name it.
 pub(crate) const TRANSCRIPT_TRACK_NAME: &str = "transcript";
 
-/// Where a room recording connects and what it records. Every broadcast whose
-/// namespace starts with `namespace_prefix` is recorded on its own, from the
-/// moment it is published until it ends or the recording stops.
 pub(crate) struct RoomConfig {
     pub(crate) relay: String,
     pub(crate) verify_certificate: bool,
     pub(crate) namespace_prefix: String,
     pub(crate) token: ServiceToken,
     pub(crate) output_dir: PathBuf,
-    /// The store the room's files are uploaded to, under `prefix`.
     pub(crate) store: Arc<dyn ObjectStore>,
     pub(crate) prefix: Path,
     pub(crate) options: BroadcastOptions,
     pub(crate) format: RecordingFormat,
     pub(crate) limits: RecordingLimits,
-    /// The namespace the recording publishes for the room to see it,
-    /// `<room>/bots/<type>`.
     pub(crate) presence: String,
 }
 
@@ -72,8 +62,6 @@ struct ArchiveTarget {
     clock: RecordingClock,
 }
 
-/// Records the room until `stop` turns true, the room stops by itself or the
-/// session closes, then waits for the uploads and writes the manifest.
 pub(crate) async fn record(
     config: RoomConfig,
     stop: watch::Receiver<bool>,
@@ -111,7 +99,6 @@ pub(crate) async fn record(
     )
     .await;
     connection.close().await;
-    // The queues the options hold have to go before the upload task can end.
     drop(options);
     tracing::info!(track_namespace_prefix = %config.namespace_prefix, "waiting for the uploads to finish");
     let failed_uploads = upload_task.finish().await;
@@ -153,10 +140,6 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// Returns once `stop` turns true, the room stops by itself (see
-/// `AutoStop`) or the session closes, and every participant's recording has
-/// ended. The files are grouped by participant, ordered by when each was
-/// first recorded.
 async fn follow_members(
     session: &Arc<Session>,
     config: &RoomConfig,
@@ -200,7 +183,7 @@ async fn follow_members(
                 break;
             }
             close = session.closed() => {
-                tracing::warn!(%close, "room session closed");
+                tracing::warn!(error = %close, "room session closed");
                 if archive_target.is_some() {
                     failure = Some(anyhow::anyhow!("relay session closed: {close}"));
                 }
@@ -227,7 +210,6 @@ async fn follow_members(
         match event {
             SessionEvent::PublishNamespace(handler) => {
                 handler.ok().await?;
-                // Members are named by their namespace's text form.
                 let Some(fields) = handler.track_namespace.utf8_fields() else {
                     tracing::debug!(track_namespace = %handler.track_namespace, "non-UTF-8 namespace skipped");
                     continue;
@@ -254,10 +236,8 @@ async fn follow_members(
                 if namespace == format!("{namespace_prefix}/{POLICY_MEMBER}")
                     && archive_target.is_some()
                 {
-                    // The policy's actions are the room's data, but the bot
-                    // keeps no otherwise empty room alive.
                     if event_sources.insert(namespace.clone()) {
-                        tracing::info!(%namespace, "recording the policy bot");
+                        tracing::info!(track_namespace = %namespace, "recording the policy bot");
                         members.spawn(record_member(
                             Arc::clone(session),
                             namespace,
@@ -276,7 +256,7 @@ async fn follow_members(
                 if !recorded.insert(namespace.clone()) {
                     continue;
                 }
-                tracing::info!(%namespace, "recording a participant");
+                tracing::info!(track_namespace = %namespace, "recording a participant");
                 members.spawn(record_member(
                     Arc::clone(session),
                     namespace,
@@ -288,8 +268,6 @@ async fn follow_members(
                 ));
                 auto_stop.members_changed(recorded.len(), Instant::now());
             }
-            // Accepting forwarded PUBLISHes would deliver every track the
-            // participant publishes, not only the selected ones.
             SessionEvent::Publish(handler) => {
                 handler
                     .error(
@@ -299,7 +277,7 @@ async fn follow_members(
                     .await?;
             }
             SessionEvent::PublishNamespaceDone(handler) => {
-                tracing::info!(namespace = %handler.track_namespace, "participant left");
+                tracing::info!(track_namespace = %handler.track_namespace, "participant left");
             }
             SessionEvent::Disconnected() => {
                 if archive_target.is_some() {
@@ -323,8 +301,6 @@ async fn follow_members(
     Ok(by_member(recorded_files))
 }
 
-/// A failed participant task fails a MoQ room recording, whose archive would
-/// miss objects; an MP4 recording leaves that participant out.
 fn member_finished(
     result: Result<MemberFiles, JoinError>,
     archive: bool,
@@ -339,8 +315,6 @@ fn member_finished(
     }
 }
 
-/// Whether `namespace` lies below the room's reserved `element`: `recordings`
-/// holds replayed recordings and `bots` the bots, neither of them a member.
 fn is_under(prefix: &str, namespace: &str, element: &str) -> bool {
     namespace
         .strip_prefix(prefix)
@@ -350,8 +324,6 @@ fn is_under(prefix: &str, namespace: &str, element: &str) -> bool {
         .is_some_and(|suffix| !suffix.is_empty())
 }
 
-/// A participant who joined again is recorded more than once; their files
-/// make one participant.
 fn by_member(recorded: Vec<MemberFiles>) -> Vec<MemberFiles> {
     let mut members: Vec<MemberFiles> = Vec::new();
     for recording in recorded {
@@ -380,20 +352,15 @@ fn by_member(recorded: Vec<MemberFiles>) -> Vec<MemberFiles> {
     members
 }
 
-/// How long a room recording may run by itself.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RecordingLimits {
     pub(crate) max_duration: Duration,
-    /// Stop once no participant has been recorded for this long, counted
-    /// from the start too.
     pub(crate) empty_room_timeout: Duration,
 }
 
-/// The moment a room recording stops by itself.
 struct AutoStop {
     max_end: Instant,
     empty_room_timeout: Duration,
-    /// `None` while some participant is recorded.
     empty_end: Option<Instant>,
 }
 
@@ -436,9 +403,6 @@ pub(crate) fn stopping(status: &Mutex<RoomStatus>) {
     }
 }
 
-/// Records the camera and the microphone (`Content::Camera`) and, apart from
-/// them, the screen share (`Content::ScreenShare`), sharing one catalog
-/// subscription.
 fn record_member(
     session: Arc<Session>,
     namespace: String,
@@ -473,23 +437,29 @@ fn record_member(
     };
     async move {
         let is_archive = archive_target.is_some();
+        // An MP4 recording outlives a failed FETCH; an archive must not have the gap.
+        let current_group = if is_archive {
+            CurrentGroup::Required
+        } else {
+            CurrentGroup::Optional
+        };
+        let catalog = match CatalogFeed::subscribe(&session, &namespace, current_group).await {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                let message = format!("{error:#}");
+                tracing::warn!(track_namespace = %namespace, error = %message, "participant recording failed");
+                let mut status = lock(&status);
+                let member = &mut status.members[index];
+                member.finished = true;
+                member.error = Some(message);
+                return MemberFiles {
+                    namespace,
+                    files: Vec::new(),
+                    screen_share: Vec::new(),
+                };
+            }
+        };
         let (camera, screen_share) = if let Some(target) = archive_target {
-            let catalog = match CatalogFeed::subscribe(&session, &namespace).await {
-                Ok(catalog) => catalog,
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    tracing::warn!(track_namespace = %namespace, error = %message, "participant recording failed");
-                    let mut status = lock(&status);
-                    let member = &mut status.members[index];
-                    member.finished = true;
-                    member.error = Some(message);
-                    return MemberFiles {
-                        namespace,
-                        files: Vec::new(),
-                        screen_share: Vec::new(),
-                    };
-                }
-            };
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
             prefix = prefix.join(format!(
@@ -534,8 +504,15 @@ fn record_member(
             (camera, screen_share)
         } else {
             tokio::join!(
-                record_broadcast(&session, &namespace, path, &options, stop.clone()),
-                record_broadcast(&session, &namespace, share_path, &share_options, stop),
+                record_broadcast(&session, &namespace, path, &options, &catalog, stop.clone()),
+                record_broadcast(
+                    &session,
+                    &namespace,
+                    share_path,
+                    &share_options,
+                    &catalog,
+                    stop
+                ),
             )
         };
         let mut status = lock(&status);
@@ -747,8 +724,7 @@ mod tests {
         tokio::spawn(async { panic!("participant task panicked") }).await
     }
 
-    #[tokio::test]
-    async fn a_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+    async fn assert_one_live_subscription_per_track(archive: bool) {
         use broadcast::parse_namespace_path;
         use bytes::Bytes;
         use moqt::{
@@ -797,11 +773,13 @@ mod tests {
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
-        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        let target = Arc::new(ArchiveTarget {
-            store,
-            prefix: Path::from("archive"),
-            clock: RecordingClock::started_at(0),
+        let target = archive.then(|| {
+            let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+            Arc::new(ArchiveTarget {
+                store,
+                prefix: Path::from("archive"),
+                clock: RecordingClock::started_at(0),
+            })
         });
         let options = BroadcastOptions {
             content: Content::Camera,
@@ -824,7 +802,7 @@ mod tests {
             namespace.to_string(),
             &dir,
             Arc::new(options),
-            Some(target),
+            target,
             stop,
             status,
         ));
@@ -851,6 +829,16 @@ mod tests {
             assert_eq!(count, 1, "live subscriptions to {name}");
         }
         tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+        assert_one_live_subscription_per_track(true).await;
+    }
+
+    #[tokio::test]
+    async fn an_mp4_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
+        assert_one_live_subscription_per_track(false).await;
     }
 
     #[tokio::test]

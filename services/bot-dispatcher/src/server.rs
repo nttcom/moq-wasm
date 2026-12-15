@@ -183,8 +183,6 @@ async fn room(state: &ServerState, headers: &HeaderMap, query: Option<&str>) -> 
     }
 }
 
-/// The launch token's app and the query's `namespace_prefix`, when the
-/// token covers it; otherwise the refusal, already logged.
 async fn authorized_prefix(
     state: &ServerState,
     headers: &HeaderMap,
@@ -231,8 +229,6 @@ async fn stop(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str
     }
 }
 
-/// The bot, when the launch token covers its room; otherwise the refusal,
-/// already logged.
 async fn authorized_record(
     state: &ServerState,
     headers: &HeaderMap,
@@ -367,8 +363,6 @@ mod tests {
     use super::*;
     use crate::test_support::{launch_token_answer, test_bots};
 
-    /// A server over `test_bots()` whose VTS accepts every bearer as the app
-    /// `app`'s launch token for its whole root, and its base URL.
     async fn start_server() -> (String, BotDispatcherServer, StubServer) {
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

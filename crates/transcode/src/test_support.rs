@@ -18,10 +18,8 @@ pub(crate) const FIXTURE_VP9_IVF: &[u8] =
 pub(crate) const FIXTURE_AV1_IVF: &[u8] =
     include_bytes!("../../mediapack/fixtures/testsrc_av1.ivf");
 const FIXTURE_HEVC: &[u8] = include_bytes!("../../mediapack/fixtures/testsrc_hevc.h265");
-/// The VPS, SPS, PPS and slice of the keyframe `FIXTURE_HEVC` starts with.
 const HEVC_KEYFRAME_NAL_UNITS: usize = 4;
 
-/// H.264 + AAC events of `testsrc.ts` in demux order.
 pub(crate) fn fixture_events() -> Vec<MediaEvent> {
     let mut demuxer = mpegts::Demuxer::new();
     let mut events = demuxer.push(FIXTURE_TS).unwrap();
@@ -81,7 +79,6 @@ pub(crate) fn ivf_events(codec: loc::VideoCodec, fixture: &[u8]) -> Vec<MediaEve
     loc_events(codec, ivf_frames(fixture))
 }
 
-/// The keyframe and the inter frame of `FIXTURE_HEVC`.
 pub(crate) fn hevc_events() -> Vec<MediaEvent> {
     let nals: Vec<&[u8]> = nal_units(FIXTURE_HEVC).collect();
     let (keyframe, inter_frame) = nals.split_at(HEVC_KEYFRAME_NAL_UNITS);
@@ -93,7 +90,6 @@ pub(crate) fn hevc_events() -> Vec<MediaEvent> {
     )
 }
 
-/// Timestamps the frames 30 fps apart.
 fn loc_events(codec: loc::VideoCodec, payloads: Vec<Bytes>) -> Vec<MediaEvent> {
     let mut demuxer = loc::Demuxer::video(codec);
     let mut events = Vec::new();

@@ -21,14 +21,11 @@ use crate::listen::{
 /// milliseconds. The kernel default buffer (208 KiB on Linux) overflows
 /// whenever the reader is not scheduled at once, and RTP has no retransmission.
 const UDP_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
-/// RTP carries no end-of-stream signal, so silence this long ends the broadcast.
+/// RTP media packets have no end-of-stream flag, and the demuxer ignores RTCP
+/// BYE.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHANNEL_CAPACITY: usize = 1_024;
 
-/// Receives the RTP session described by `sdp_path` and publishes it under
-/// `namespace`, one broadcast per run of datagrams from one sender: a gap of
-/// `IDLE_TIMEOUT` or a new SSRC starts the next. Fails when the SDP cannot
-/// be read, lists no stream `mediapack::rtp` carries, or a port cannot be bound.
 pub async fn run_rtp_listener(
     sdp_path: PathBuf,
     namespace: Vec<String>,
@@ -44,11 +41,11 @@ pub async fn run_rtp_listener(
     let mut receive_tasks = JoinSet::new();
     for media in &description.media {
         if let Codec::Unsupported(encoding) = &media.codec {
-            tracing::warn!(%encoding, port = media.port, "RTP stream is not bridged");
+            tracing::warn!(%encoding, sdp_port = media.port, "RTP stream is not bridged");
             continue;
         }
         let socket = bind(media.port, description.destination_of(media)).await?;
-        tracing::info!(port = media.port, kind = ?media.kind, "RTP listener started");
+        tracing::info!(listen_port = media.port, media_kind = ?media.kind, "RTP listener started");
         receive_tasks.spawn(receive_datagrams(socket, packet_sender.clone()));
     }
     drop(packet_sender);
@@ -77,8 +74,6 @@ pub fn parse_namespace(text: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
-/// Returns the demuxer for the next stream when a restarted sender ended
-/// this one.
 async fn publish(
     mut demuxer: rtp::Demuxer,
     packet_receiver: &mut mpsc::Receiver<Bytes>,
@@ -89,9 +84,6 @@ async fn publish(
     let mut publisher = options
         .publisher(format!("rtp {label}"), None, namespace)
         .await?;
-    // The writer stamps capture times from its first push, so the datagrams
-    // that queued while the relay session opened would be stamped late; the
-    // stream starts with the next one.
     while packet_receiver.try_recv().is_ok() {}
     let mut packets = 0_u64;
     let mut discontinuities = 0_u64;
@@ -113,7 +105,7 @@ async fn publish(
         if demuxer.discontinuities() > discontinuities {
             discontinuities = demuxer.discontinuities();
             tracing::warn!(
-                discontinuities,
+                discontinuity_count = discontinuities,
                 "RTP packets lost; frames are dropped until the next keyframe"
             );
         }
@@ -127,16 +119,14 @@ async fn publish(
     }
     tracing::info!(
         track_namespace = %label,
-        packets,
-        discontinuities,
+        packet_count = packets,
+        discontinuity_count = discontinuities,
         sender_restarted = restarted_sender.is_some(),
         "RTP stream ended"
     );
     Ok(restarted_sender)
 }
 
-/// Binds the port on every interface and joins `destination` when it is a
-/// multicast group.
 async fn bind(port: u16, destination: Option<IpAddr>) -> Result<UdpSocket> {
     let (domain, unspecified) = match destination {
         Some(IpAddr::V6(_)) => (Domain::IPV6, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),

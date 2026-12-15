@@ -100,7 +100,7 @@ async fn main() -> Result<()> {
         authorization_token: args.auth_token.map(Into::into),
         ..ClientConfig::default()
     })?;
-    tracing::info!(relay = %args.moqt_url, "connecting to relay");
+    tracing::info!(url = %args.moqt_url, "connecting to relay");
     let session = endpoint
         .connect(&args.moqt_url)
         .await
@@ -132,9 +132,6 @@ impl Args {
     }
 }
 
-/// Drops empty elements the way `ingest-gateway` does, so `anon/live/test/`
-/// names the namespace it published rather than one with a trailing empty
-/// element.
 fn normalize_namespace(text: &str) -> Result<String> {
     let parts: Vec<&str> = text.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {

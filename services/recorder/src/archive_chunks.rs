@@ -24,7 +24,6 @@ struct Track {
     seen: HashMap<(u64, u64), [u8; 32]>,
 }
 
-/// Writes immutable data and index chunks before publishing their manifest.
 pub(crate) struct ChunkWriter {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
@@ -42,8 +41,6 @@ impl ChunkWriter {
         }
     }
 
-    /// An empty writer for archive `index` of the same broadcast: this one's
-    /// prefix for 0, `<prefix>-<index>` after it.
     pub(crate) fn part(&self, index: usize) -> Self {
         let prefix = match index {
             0 => self.prefix.clone(),
@@ -180,8 +177,6 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
     });
     let first = locations.clone().min();
     let last = locations.max();
-    // The groups with media, each with its first such object: a status object
-    // alone carries none.
     let mut group_starts: BTreeMap<u64, (u64, Option<String>)> = BTreeMap::new();
     for entry in track.entries.iter().filter(|entry| {
         entry["type"] == "object" && entry["status"] == moqt::object::ObjectStatus::Normal as u8

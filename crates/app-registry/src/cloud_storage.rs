@@ -7,8 +7,6 @@ use crate::{
     store::{Generation, Snapshot},
 };
 
-// Shorter than the 3 seconds the relay waits for the VTS, so the VTS can still answer from the
-// registry it read last.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) struct CloudStorageObject {

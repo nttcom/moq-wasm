@@ -123,9 +123,9 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
     let _server = GatewayServer::run(listener, calls.clone(), call_auth);
-    tracing::info!(port, "sip-gateway listening");
+    tracing::info!(listen_port = port, "sip-gateway listening");
 
-    // As PID 1 in a container the process has no default SIGTERM action.
+    // Linux ignores SIGTERM for PID 1 unless a handler is installed.
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result?,

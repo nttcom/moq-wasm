@@ -9,13 +9,8 @@ use tokio::time::{Instant, interval_at};
 
 use crate::replay::ReplayLease;
 
-/// Short enough that a proxy does not close the open answer as idle. Each
-/// write also lets hyper find a client that went away.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// The body of a `publish` answer: the replay's description as one JSON line,
-/// then an empty line every [`KEEPALIVE_INTERVAL`]. It never ends; hyper drops
-/// it once the client goes away, and with it the lease.
 pub(crate) fn replay_stream(description: &Value, lease: ReplayLease) -> BoxBody<Bytes, Infallible> {
     let description = Bytes::from(format!("{description}\n"));
     let keepalive = interval_at(Instant::now() + KEEPALIVE_INTERVAL, KEEPALIVE_INTERVAL);

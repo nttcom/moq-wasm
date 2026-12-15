@@ -98,6 +98,6 @@ Every writer publishes `<video>_timeline` (default `video_timeline`), even witho
 - **A/V sync & timing**: Audio arriving before (or captured before) the first video object is dropped (untimed audio passes once video starts). Each `loc::Demuxer` measures PTS relative to a shared capture origin (first video object's LOC timestamp, or first audio object if audio-only).
 
 **Joining subscriptions**
-- **Catalog**: `Subscriber::subscribe_current_group` (joining FETCH, MSF §5).
+- **Catalog**: `Subscriber::subscribe_current_group` (joining FETCH, MSF §5); `CatalogReader` ends its subscription when dropped, and `BroadcastReader` ends it once it resolves the selection.
 - **Video**: `NextGroupStart` with `NEW_GROUP_REQUEST = 0` (starts on keyframe, 2 s `DELIVERY TIMEOUT`).
 - **Audio**: `LargestObject` (draft-14 §9.7, 2 s `DELIVERY TIMEOUT`) because audio decodes standalone and meeting audio may use one endless group. No FETCH for media (avoids burst output on RTP).

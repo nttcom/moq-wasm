@@ -4,7 +4,6 @@ mod session;
 
 pub use connection::run_rtmp_listener;
 
-/// Options publishing to `relay`, or only demuxing without one.
 #[cfg(test)]
 fn test_options(
     relay: Option<crate::relay_target::RelayTarget>,

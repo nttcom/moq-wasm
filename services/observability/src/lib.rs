@@ -14,6 +14,4 @@ mod test_support;
 pub mod usage;
 mod viewer;
 
-/// The app of a request or report without a token, as the relay names an
-/// anonymous session's app.
 const ANONYMOUS_APP_ID: &str = "anon";

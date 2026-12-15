@@ -4,7 +4,6 @@ use auth_token::{Access, ClaimPolicy, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
-/// A launch token lives at most this long: an app server signs one per call.
 const LAUNCH_TOKEN_POLICY: ClaimPolicy = ClaimPolicy {
     max_token_ttl: Duration::from_secs(5 * 60),
     clock_leeway: Duration::from_secs(60),
@@ -20,12 +19,8 @@ pub(crate) fn rejected(status: StatusCode, error: &'static str) -> Rejection {
     Rejection { status, error }
 }
 
-/// Verifies the launch token an app server sends as `Authorization: Bearer`
-/// through the VTS, which checks only its signature.
 pub(crate) enum LaunchAuth {
     Vts(VtsClient),
-    /// Accepts every request for the app the prefix starts with
-    /// (`BOT_DISPATCHER_INSECURE_SKIP_AUTH`, a relay without authorization only).
     Insecure,
 }
 
@@ -34,8 +29,6 @@ impl LaunchAuth {
         Self::Vts(VtsClient::new(vts_url))
     }
 
-    /// The app of the verified token, whose `bots` claim covers
-    /// `namespace_prefix`.
     pub(crate) async fn authorize(
         &self,
         headers: &HeaderMap,

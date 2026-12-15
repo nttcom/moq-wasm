@@ -12,23 +12,18 @@ use mediapack::{
 };
 use tokio::{net::UdpSocket, time::Instant};
 
-/// The minimum RTCP interval RFC 3550 §6.2 recommends. A stream's first
-/// report goes out with its first packet instead, so that a receiver aligns
-/// the streams from the start.
+/// The minimum RTCP interval RFC 3550 §6.2 recommends.
 const SENDER_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 
 pub struct RtpOutput {
     pub destination: Destination,
     pub muxer: MuxerOptions,
-    /// Written once the muxer knows every stream, for the receiver to open.
     pub sdp_path: PathBuf,
 }
 
-/// Sends the broadcast's media as RTP, with RTCP sender reports, until every
-/// track has ended. The socket stays unconnected: a connected UDP socket
-/// reports the ICMP port unreachable of a receiver that has not started yet
-/// as an error on the next send, and RTP output must not depend on the
-/// receiver being up.
+/// The socket stays unconnected: a connected UDP socket reports the ICMP port
+/// unreachable of a receiver that has not started yet as an error on the next
+/// send.
 pub async fn run_rtp_output(reader: &mut BroadcastReader, output: &RtpOutput) -> Result<()> {
     let unspecified = match output.destination.address {
         IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),

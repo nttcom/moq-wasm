@@ -5,7 +5,6 @@ use auth_token::{Access, ClaimPolicy, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
-/// A call token lives at most this long: an app server signs one per call.
 const CALL_TOKEN_POLICY: ClaimPolicy = ClaimPolicy {
     max_token_ttl: Duration::from_secs(5 * 60),
     clock_leeway: Duration::from_secs(60),
@@ -21,28 +20,18 @@ fn rejected(status: StatusCode, error: &'static str) -> Rejection {
     Rejection { status, error }
 }
 
-/// The app a call request was authorized for.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AuthorizedCall {
     pub(crate) app_id: String,
-    /// The app's secret, which signs the gateway's relay token; `None`
-    /// without authorization.
     pub(crate) secret: Option<String>,
-    /// The caller the INVITE shows: the app's first number, if it has one.
     pub(crate) from: Option<String>,
 }
 
-/// Verifies the call token an app server sends as `Authorization: Bearer`
-/// through the VTS, which checks only its signature, and the destination
-/// against the app's phone settings in the registry.
 pub(crate) enum CallAuth {
     Vts {
         vts: VtsClient,
         registry: Arc<RegistryStore>,
     },
-    /// Accepts every request for the app the prefix starts with and joins
-    /// the relay with no token (`SIP_GATEWAY_INSECURE_SKIP_AUTH`, a local
-    /// relay without authorization only).
     Insecure,
 }
 
@@ -94,8 +83,6 @@ impl CallAuth {
     }
 }
 
-/// The registered app's call to `to`: refused unless its phone settings
-/// allow the destination.
 fn app_call(apps: &Apps, app_id: &str, to: &str) -> Result<AuthorizedCall, Rejection> {
     let app = apps
         .get(app_id)

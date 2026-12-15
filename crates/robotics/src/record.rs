@@ -25,7 +25,6 @@ pub fn decode_object<D: DeserializeOwned>(payload: &[u8]) -> anyhow::Result<Vec<
     Ok(serde_json::from_slice(payload)?)
 }
 
-/// A `state` record's data: `seq` beside the robot's own fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub seq: u64,
@@ -56,7 +55,6 @@ impl Action {
     }
 }
 
-/// A `control` record's data: who drives the robot and why it changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Control {
     /// The driver's namespace relative to the room, `None` when nobody
@@ -76,8 +74,6 @@ pub enum ControlReason {
 }
 
 impl ControlReason {
-    /// The value as the record writes it, for the `control_reason` log
-    /// field.
     pub fn name(self) -> &'static str {
         match self {
             Self::Action => "action",

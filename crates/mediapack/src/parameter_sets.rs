@@ -11,7 +11,6 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NalKind {
-    /// A slice of a picture a decoder can start at.
     KeyframeSlice,
     /// A parameter set, by the index of its kind in
     /// `NalDecoderConfig::parameter_sets`.
@@ -20,8 +19,6 @@ pub enum NalKind {
     Other,
 }
 
-/// The decoder configuration record of a codec whose access units are NAL
-/// units: H.264 or H.265.
 pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
     const PARAMETER_SET_KINDS: usize;
     /// The index, in `parameter_sets`, of the kind a keyframe that can be
@@ -86,8 +83,8 @@ pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
         )
     }
 
-    /// The access unit as an MP4 sample: length-prefixed, without the
-    /// parameter sets its sample entry holds.
+    /// Converts Annex-B to an MP4 sample with `nal_length_size`-byte length
+    /// prefixes; its sample entry holds the omitted parameter sets.
     fn sample_without_parameter_sets(annexb: &[u8], nal_length_size: usize) -> Bytes {
         let nals = nal_units(annexb)
             .filter(|nal| !matches!(Self::nal_kind(nal), NalKind::ParameterSet(_)));
@@ -95,8 +92,6 @@ pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
     }
 }
 
-/// Reads `count` parameter sets that each follow their 16-bit length, as an
-/// AVC or HEVC decoder configuration record stores them.
 pub(crate) fn read_parameter_sets(
     data: &[u8],
     offset: &mut usize,
@@ -111,7 +106,6 @@ pub(crate) fn read_parameter_sets(
         .collect()
 }
 
-/// Writes `sets` as [`read_parameter_sets`] reads them.
 pub(crate) fn put_parameter_sets(out: &mut BytesMut, sets: &[Bytes]) {
     for set in sets {
         out.put_u16(set.len() as u16);

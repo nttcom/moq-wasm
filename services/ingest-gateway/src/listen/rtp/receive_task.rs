@@ -1,10 +1,8 @@
 use bytes::Bytes;
 use tokio::{net::UdpSocket, sync::mpsc};
 
-/// The largest UDP payload; RTP senders stay far below it.
 const MAX_DATAGRAM: usize = 65_535;
 
-/// Returns when the socket fails or the channel is closed.
 pub(super) async fn receive_datagrams(socket: UdpSocket, packet_sender: mpsc::Sender<Bytes>) {
     let mut buffer = vec![0_u8; MAX_DATAGRAM];
     loop {

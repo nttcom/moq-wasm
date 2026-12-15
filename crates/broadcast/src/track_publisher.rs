@@ -22,21 +22,11 @@ use crate::{
     media_timeline::MediaTimeline,
 };
 
-/// One DEBUG line per sample as it enters (`ingest`) and as it is sent to the
-/// relay (`publish`, with the group id and LOC capture timestamp a viewer
-/// sees), so that what a viewer received can be checked against
-/// what was sent: `RUST_LOG=broadcast::delivery=debug`.
 const DELIVERY_LOG_TARGET: &str = "broadcast::delivery";
-/// A late joiner starts at a group, so this bounds how far it joins behind the
-/// live edge.
 const AUDIO_ONLY_GROUP_DURATION_US: u64 = 1_000_000;
 
-/// The clocks every track of one switching set stamps from, so renditions of
-/// the source video carry the same capture timestamp and group id for the same
-/// presentation time (draft-ietf-moq-cmsf-01 §3.2).
 #[derive(Clone)]
 pub(crate) struct SharedTiming {
-    /// The wall-clock time of presentation time zero.
     capture_origin: Arc<OnceLock<Timestamp>>,
     pub(crate) alignment: Arc<GroupAlignment>,
 }
@@ -49,8 +39,6 @@ impl SharedTiming {
         }
     }
 
-    /// The first call takes the wall clock as the capture time of
-    /// `presentation_time`; later calls ignore it.
     pub(crate) fn capture_origin(&self, presentation_time: Timestamp) -> Timestamp {
         *self
             .capture_origin
@@ -65,12 +53,8 @@ impl SharedTiming {
 pub(crate) struct TrackPublisher {
     broadcast: Broadcast,
     tracks: SourceTracks,
-    /// The group the audio is being written into: the latest video keyframe
-    /// group, so the audio tracks start a group when the video tracks do, or,
-    /// while the source publishes no video, one the audio started itself.
     audio_group_id: Option<u64>,
     audio_only_group_start_us: Option<u64>,
-    /// Between the video's configuration and its removal.
     video_published: bool,
     audio_config: Option<AudioConfig>,
     timeline: MediaTimeline,
@@ -107,8 +91,6 @@ impl TrackPublisher {
         if track_name == self.tracks.video {
             self.video_published = false;
         }
-        // Audio published again starts a group at once instead of writing into
-        // the group the removal ended.
         if self.tracks.audio.as_deref() == Some(track_name) {
             self.audio_only_group_start_us = None;
         }
@@ -177,9 +159,6 @@ impl TrackPublisher {
                 }
                 self.broadcast.update_audio_catalog(&audio, info).await?;
                 self.audio_config = Some(config.clone());
-                // A track published while a group is open is sent from its
-                // next group, which the audio starts at the next video
-                // keyframe.
                 if self.video_published
                     && let Some(requested) = &self.tracks.keyframe_requests
                 {
@@ -270,8 +249,6 @@ impl TrackPublisher {
         Ok(())
     }
 
-    /// The group's first sample was captured at `captured_at`, which is also
-    /// its presentation time on the LOC and CMAF tracks.
     async fn publish_timeline(&mut self, group_id: u64, captured_at: Timestamp) -> Result<()> {
         self.timeline
             .record(group_id, captured_at.micros(), captured_at.millis());
@@ -284,10 +261,6 @@ impl TrackPublisher {
         Ok(())
     }
 
-    /// Audio pushed after the video's configuration and before its first
-    /// keyframe has no group to belong to and is dropped, as the video before
-    /// its first keyframe is. Without video the audio starts the source's
-    /// groups, so it writes their media timeline records.
     async fn publish_audio(&mut self, sample: &AudioSample) -> Result<()> {
         let (Some(_), Some(audio)) = (&self.audio_config, self.tracks.audio.clone()) else {
             bail!("audio sample received before its AudioConfig");
@@ -370,17 +343,10 @@ impl TrackPublisher {
         Ok(())
     }
 
-    /// A rendition numbers a keyframe on its own task, which can be before this
-    /// task takes the video's configuration. A group the audio then numbered for
-    /// an earlier time would have a later id than the keyframe's group, which
-    /// the audio enters next, so the audio numbers none until it has entered
-    /// the newest group.
     fn audio_follows_video(&self) -> bool {
         self.video_published || self.timing.alignment.newest() != self.audio_group_id
     }
 
-    /// Without video the audio takes its group ids from the video's alignment,
-    /// so they keep increasing when video starts.
     fn audio_group(&mut self, presentation_us: u64) -> Option<GroupBoundary> {
         if !self.audio_follows_video() {
             let due = self.audio_only_group_start_us.is_none_or(|start| {
@@ -424,8 +390,6 @@ mod tests {
         },
     };
 
-    /// A publisher whose relay the test does not look at; `name` keeps the
-    /// relay's certificate apart from other tests'.
     async fn publisher(name: &str) -> TrackPublisher {
         TrackPublisher::new(
             unwatched_broadcast(name, &["ns"]).await,
@@ -666,21 +630,17 @@ mod tests {
             group_alignment::{REMEMBERED_KEYFRAMES, StartedGroups},
         };
 
-        /// One VIDEO_TIMESCALE tick of the fMP4 muxer is 11.1 µs, so gaps of
-        /// 0 to 3 ticks reach the samples it moves one tick later.
         fn gap_us(frame_us: u64) -> impl Strategy<Value = u64> {
             prop_oneof![Just(0), 1..=34u64, Just(frame_us)]
         }
 
         #[derive(Debug, Clone)]
         enum Step {
-            /// The source's next frame, and whether the rendition keyframes on it.
             Source {
                 gap_us: u64,
                 is_keyframe: bool,
                 rendition_keyframe: bool,
             },
-            /// The rendition takes the next frame the source has taken, if any.
             Rendition,
             Audio {
                 gap_us: u64,
@@ -718,15 +678,9 @@ mod tests {
             rendition: Vec<GroupBoundary>,
             rendition_cmaf: Vec<GroupBoundary>,
             audio: Vec<GroupBoundary>,
-            /// The rendition keyframes on a source keyframe still remembered
-            /// that neither took its group id nor followed a rendition frame of
-            /// the same time that did, with the id they missed.
             rendition_misses: Vec<(u64, GroupBoundary)>,
         }
 
-        /// The broadcast of every case's publisher, which numbers groups
-        /// without sending anything: a broadcast takes a relay session, too
-        /// slow to open per case. Its runtime keeps serving that session.
         fn numbering_broadcast() -> Broadcast {
             static SHARED: OnceLock<(tokio::runtime::Runtime, Broadcast)> = OnceLock::new();
             let (_, broadcast) = SHARED.get_or_init(|| {
@@ -737,8 +691,6 @@ mod tests {
             broadcast.clone()
         }
 
-        /// Numbers the groups the way `publish_video`, a `FollowSource`
-        /// `RenditionTrack` and `publish_audio` do.
         fn publish(steps: &[Step]) -> Published {
             let mut publisher = TrackPublisher::new(numbering_broadcast(), SourceTracks::default());
             publisher.video_published = true;

@@ -45,7 +45,6 @@ pub(crate) struct OnvifArgs {
     command_track: String,
 }
 
-/// `rtsp_url` carries the camera's credentials.
 pub(super) struct CameraProfile {
     pub(super) token: String,
     pub(super) label: String,
@@ -61,7 +60,6 @@ impl OnvifArgs {
     }
 }
 
-/// Skips a profile whose GetStreamUri fails; fails when no profile is left.
 pub(super) async fn fetch_profiles(target: &Target) -> Result<Vec<CameraProfile>> {
     let client = soap_client::build(target)?;
     let onvif = onvif_client::OnvifClient::initialize_media(client, target.clone()).await?;
@@ -94,7 +92,6 @@ pub(super) async fn fetch_profiles(target: &Target) -> Result<Vec<CameraProfile>
     Ok(camera_profiles)
 }
 
-/// Starts the PTZ worker and follows the command track on `session`.
 pub(super) async fn follow_commands(
     session: &Session,
     args: &OnvifArgs,

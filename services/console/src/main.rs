@@ -38,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
     .context("set CONSOLE_REGISTRY_FILE or CONSOLE_REGISTRY_BUCKET")?;
     let store = RegistryStore::new(location)?;
     let apps = store.load().await?;
-    tracing::info!(apps = apps.len(), "registry loaded");
+    tracing::info!(app_count = apps.len(), "registry loaded");
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
     let static_dir = non_empty_env("CONSOLE_STATIC_DIR").map(PathBuf::from);
@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
         state = state.with_recorder(&recorder_url)?;
     }
     let _server = ConsoleServer::run(listener, Arc::new(state));
-    tracing::info!(port, "console listening");
+    tracing::info!(listen_port = port, "console listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("console shutting down");

@@ -6,27 +6,20 @@ use crate::{
     tracks::TrackKind,
 };
 
-/// An action read from a candidate's `action` track.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct DriverRecord {
-    /// The candidate's namespace relative to the room.
     pub(super) sender: String,
     pub(super) action: Action,
 }
 
-/// What one `DriverTrackTask` reads.
 pub(super) struct DriverTrack {
-    /// The subscription that started with the candidate's PUBLISH of its
-    /// `action` track.
     pub(super) subscription: Subscription,
     pub(super) namespace: TrackNamespace,
     pub(super) sender: String,
     pub(super) record_sender: mpsc::UnboundedSender<DriverRecord>,
 }
 
-/// Reads one PUBLISH of a candidate's `action` track until its subscription
-/// ends. Each record is a group on its own stream, so groups may arrive out
-/// of order; one not after the last read is stale and is not passed on.
+/// Each record is a group on its own stream, so groups may arrive out of order.
 pub(super) struct DriverTrackTask {
     handle: JoinHandle<()>,
 }

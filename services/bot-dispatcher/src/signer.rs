@@ -6,10 +6,6 @@ use auth_token::{Claims, TEMPORARY_APP_ID_PREFIX, sign_token};
 
 const BOT_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
-/// Signs the client token a bot joins its room with, with the secret of the
-/// room's app: a registered app's from the registry, read on every signature
-/// so a rotated secret or a deleted app takes effect at the next renewal, or
-/// the temporary app secret.
 pub(crate) struct BotTokenSigner {
     registry: RegistryStore,
     temporary_app_secret: Option<String>,
@@ -23,11 +19,6 @@ impl BotTokenSigner {
         }
     }
 
-    /// A token that subscribes to the room `namespace_prefix` (`<app>/...`)
-    /// and publishes only under `<room>/bots/<bot_type>`. `now` is Unix
-    /// seconds. Fails when `namespace_prefix` is not a room of `app_id`, for
-    /// an app the registry does not hold, a relay app, or a temporary app
-    /// without the temporary app secret.
     pub(crate) async fn sign(
         &self,
         app_id: &str,

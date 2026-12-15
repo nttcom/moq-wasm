@@ -1,5 +1,3 @@
-/// `anon/live/test` → `["anon", "live", "test"]`; empty elements are dropped,
-/// so a leading, trailing or doubled `/` names the same namespace.
 pub fn split_namespace(path: &str) -> Vec<String> {
     path.split('/')
         .filter(|part| !part.is_empty())

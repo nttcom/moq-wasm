@@ -76,13 +76,13 @@ pub(crate) async fn reject_unauthorized(event: MoqtSessionEvent, denied: Denied)
     if let MoqtSessionEvent::PublishNamespaceDone(handler) = &event {
         // PUBLISH_NAMESPACE_DONE has no error response (draft-14 §9.26).
         tracing::warn!(
-            reason = denied.reason,
+            error_reason = denied.reason,
             track_namespace = %handler.track_namespace,
             "PUBLISH_NAMESPACE_DONE denied; dropped"
         );
         return;
     }
-    tracing::warn!(reason = denied.reason, "request denied");
+    tracing::warn!(error_reason = denied.reason, "request denied");
     let reason = denied.reason.to_string();
     let sent = match event {
         MoqtSessionEvent::PublishNamespace(handler) => {

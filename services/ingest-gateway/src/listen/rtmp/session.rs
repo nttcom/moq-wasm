@@ -27,8 +27,6 @@ pub struct RtmpState {
     pub streams: HashMap<String, RtmpStream>,
 }
 
-/// Each stream has its own relay session because its key may carry its own
-/// token.
 pub struct RtmpStream {
     demuxer: flv::Demuxer,
     publisher: IngestPublisher,
@@ -44,9 +42,6 @@ impl RtmpState {
         }
     }
 
-    /// Connects the stream to the relay before its publish is accepted, so
-    /// none of its media waits for the relay. Fails when the relay cannot be
-    /// reached.
     async fn start_stream(&mut self, request: StreamRequest) -> Result<()> {
         let label = format!("rtmp {} {}", self.label, request.namespace_path);
         let publisher = self
@@ -75,7 +70,7 @@ impl RtmpState {
         };
         *counter += 1;
         if *counter == 1 || counter.is_multiple_of(1000) {
-            tracing::debug!(remote_address = %label, app = %app_name, tag_type = ?tag.tag_type, packets = *counter, "RTMP media packets received");
+            tracing::debug!(remote_address = %label, rtmp_app = %app_name, tag_type = ?tag.tag_type, packet_count = *counter, "RTMP media packets received");
         }
         let namespace_path = StreamRequest::parse(app_name, stream_key).namespace_path;
         let Some(stream) = self.streams.get_mut(&namespace_path) else {
@@ -91,7 +86,7 @@ impl RtmpState {
         };
         for event in events {
             if let MediaEvent::VideoConfig(VideoConfig::Avc(record)) = &event {
-                tracing::info!(remote_address = %label, track_namespace = %namespace_path, codec = %record.codec_string(), "detected video codec");
+                tracing::info!(remote_address = %label, track_namespace = %namespace_path, video_codec = %record.codec_string(), "detected video codec");
             }
             if let Err(err) = stream.publisher.push(event) {
                 tracing::warn!(remote_address = %label, track_namespace = %namespace_path, error = ?err, "failed to publish RTMP media");
@@ -112,7 +107,7 @@ pub async fn handle_event(
             request_id,
             app_name,
         } => {
-            tracing::info!(remote_address = %label, app = %app_name, "RTMP connect requested");
+            tracing::info!(remote_address = %label, rtmp_app = %app_name, "RTMP connect requested");
             queue.extend(session.accept_request(request_id)?);
         }
         ServerSessionEvent::PublishStreamRequested {
@@ -121,10 +116,9 @@ pub async fn handle_event(
             stream_key,
             mode,
         } => {
-            // The stream key may be a token, so only the namespace it names is logged.
             let request = StreamRequest::parse(&app_name, &stream_key);
             let namespace_path = request.namespace_path.clone();
-            tracing::info!(remote_address = %label, app = %app_name, track_namespace = %namespace_path, ?mode, "RTMP publish requested");
+            tracing::info!(remote_address = %label, rtmp_app = %app_name, track_namespace = %namespace_path, publish_mode = ?mode, "RTMP publish requested");
             match state.start_stream(request).await {
                 Ok(()) => queue.extend(session.accept_request(request_id)?),
                 Err(error) => {
@@ -150,7 +144,7 @@ pub async fn handle_event(
             stream_key: _,
             metadata: _,
         } => {
-            tracing::debug!(remote_address = %label, app = %app_name, "RTMP metadata updated");
+            tracing::debug!(remote_address = %label, rtmp_app = %app_name, "RTMP metadata updated");
         }
         ServerSessionEvent::AudioDataReceived {
             app_name,
@@ -193,9 +187,6 @@ pub async fn handle_event(
     Ok(())
 }
 
-/// What a publish asks for: the namespace is the app name followed by every
-/// `/`-separated stream key segment but the last, and that last segment, the
-/// stream name, is the token presented to the relay when it is a JWT.
 #[derive(Debug, PartialEq)]
 struct StreamRequest {
     namespace_path: String,

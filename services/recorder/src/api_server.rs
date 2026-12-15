@@ -19,21 +19,9 @@ use crate::{
     replay_stream::replay_stream,
 };
 
-/// Serves the recordings that `recorder bot` jobs made; `bot-dispatcher` starts and
-/// stops them (docs/architecture/bot-dispatcher/architecture.md):
-/// - `POST /recordings/{id}/publish` exposes a finished recording through relay FETCH
-///   while its answer stays open (see [`replay_stream`])
-/// - `GET /recordings/{id}` and `GET /recordings?namespace_prefix=` report it
-/// - `GET /apps/{app_id}/recordings` lists the app's MP4 recordings with their
-///   files, and `GET /recordings/{id}/file?name=` answers a signed URL that
-///   reads one of them from the store
-///
 /// A POST from a page outside `allowed_origins` is refused: CORS alone would
 /// only hide the answer from that page, and a form or a `text/plain` fetch
-/// needs no preflight. Every request but `/healthz` and a preflight needs a
-/// VTS-verified bearer token whose `subscribe` claim covers the room; an
-/// app's list needs a `subscribe` claim covering the whole app. A failing store
-/// answers 500.
+/// needs no preflight.
 pub(crate) struct ApiServer {
     _http: HttpServer,
 }
@@ -156,9 +144,6 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
     with_cors(response, origin)
 }
 
-/// The namespace the request's token must cover. `None` skips the check, so
-/// only a route naming no namespace answers it. An empty app or prefix is
-/// refused instead.
 async fn authorized_namespace(
     method: &Method,
     segments: &[&str],
@@ -180,7 +165,6 @@ async fn authorized_namespace(
     }
 }
 
-/// Small instead of an `ApiResponse`, which clippy finds too large for an `Err`.
 enum Refusal {
     Status(StatusCode, &'static str),
     Internal(anyhow::Error),

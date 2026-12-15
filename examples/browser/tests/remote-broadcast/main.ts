@@ -12,6 +12,7 @@ import {
 } from 'moq-wasm/media'
 import 'moq-wasm/media/player.css'
 import { connectOptions } from '../../utils/access'
+import { getErrorMessage } from '../../utils/page'
 
 export type ViewSnapshot = {
   name: string
@@ -239,10 +240,14 @@ async function joinCall(url: string, callNamespace: string[], local: string[]): 
   const follower = await MoqSession.connect(url, connectOptions())
   const subscription = await follower.subscribe(local, 'control')
   void (async () => {
-    for await (const object of subscription) {
-      control.push(new TextDecoder().decode(object.objectPayload))
+    try {
+      for await (const object of subscription) {
+        control.push(new TextDecoder().decode(object.objectPayload))
+      }
+      control.push(`done ${(await subscription.done)?.code}`)
+    } catch (error) {
+      control.push(`failed ${getErrorMessage(error)}`)
     }
-    control.push(`done ${(await subscription.done)?.code}`)
   })()
 }
 

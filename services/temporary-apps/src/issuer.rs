@@ -8,12 +8,10 @@ use auth_token::{
 use serde::Serialize;
 
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
-/// A launch token is signed for one call to `bot-dispatcher`.
 const LAUNCH_TOKEN_LIFETIME: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub(crate) enum RefreshError {
-    /// Not a temporary app token signed with this issuer's secret.
     NotIssuedHere,
     Expired,
     Internal(anyhow::Error),
@@ -24,11 +22,9 @@ pub(crate) enum RefreshError {
 pub(crate) struct IssuedToken {
     pub(crate) token: String,
     pub(crate) app_id: String,
-    /// Unix seconds.
     pub(crate) expires_at: u64,
 }
 
-/// Signs the tokens of temporary apps with the secret the VTS verifies them with.
 pub struct TemporaryApps {
     secret: String,
 }
@@ -38,8 +34,6 @@ impl TemporaryApps {
         Self { secret }
     }
 
-    /// A token for a new temporary app, allowed to publish and subscribe
-    /// anywhere under the app's root. `now` is Unix seconds.
     pub(crate) fn issue(&self, now: u64) -> anyhow::Result<IssuedToken> {
         let claims = Claims::issued(
             random_app_id()?,
@@ -51,8 +45,6 @@ impl TemporaryApps {
         self.sign(claims, now)
     }
 
-    /// Another hour for `token`, which keeps its app and every scope claim,
-    /// unless it has a `bots` claim.
     pub(crate) fn refresh(&self, token: &str, now: u64) -> Result<IssuedToken, RefreshError> {
         let claims = self.verify(token, now)?;
         if claims.bots.is_some() {
@@ -61,8 +53,6 @@ impl TemporaryApps {
         self.sign(claims, now).map_err(RefreshError::Internal)
     }
 
-    /// The verified claims of a temporary app token this issuer signed that
-    /// has not expired. `now` is Unix seconds.
     pub(crate) fn verify(&self, token: &str, now: u64) -> Result<Claims, RefreshError> {
         verify_signature(token, &self.secret).map_err(|_| RefreshError::NotIssuedHere)?;
         temporary_app_id(token, now).map_err(|error| match error {
@@ -72,9 +62,6 @@ impl TemporaryApps {
         decode_unverified_claims(token).ok_or(RefreshError::NotIssuedHere)
     }
 
-    /// The launch token `bot-dispatcher` takes from an app server
-    /// (docs/architecture/bot-dispatcher/architecture.md): it may start, stop and read
-    /// bots anywhere under the app's root and grants nothing on the relay.
     pub(crate) fn sign_launch(&self, app_id: &str, now: u64) -> anyhow::Result<String> {
         let claims = Claims {
             bots: Some(String::new()),
@@ -83,7 +70,6 @@ impl TemporaryApps {
         sign_token(&claims, &self.secret)
     }
 
-    /// Signs `claims` with `iat` = `now` and `exp` an hour later.
     fn sign(&self, claims: Claims, now: u64) -> anyhow::Result<IssuedToken> {
         let expires_at = now + TOKEN_LIFETIME.as_secs();
         let claims = Claims {

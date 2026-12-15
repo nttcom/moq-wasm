@@ -4,20 +4,14 @@ use anyhow::{Context, Result};
 use object_store::{ObjectStore, buffered::BufWriter, path::Path};
 use tokio::{io::AsyncWriteExt, sync::mpsc, task::JoinHandle};
 
-/// A closed recording file and the object it becomes. Objects carry no
-/// attributes, since a `file://` store cannot hold them.
+/// Objects carry no attributes, since a `file://` store cannot hold them.
 pub(crate) struct Upload {
     pub(crate) path: PathBuf,
     pub(crate) key: Path,
 }
 
-/// Uploads closed files one at a time, in the order they were queued, and
-/// deletes each local file once its object is complete. A file whose upload
-/// fails after the store's retries stays on disk.
 pub(crate) struct UploadTask {
     handle: JoinHandle<Vec<PathBuf>>,
-    /// An `Option` so that `finish` can drop it to close the queue, which
-    /// the `Drop` impl keeps it from moving out.
     upload_sender: Option<mpsc::UnboundedSender<Upload>>,
 }
 
@@ -55,9 +49,6 @@ impl UploadTask {
         UploadQueue(sender.clone())
     }
 
-    /// Waits until every queued file is uploaded or has failed, and returns
-    /// the files that failed; it returns only once every `UploadQueue` is
-    /// dropped.
     pub(crate) async fn finish(mut self) -> Vec<PathBuf> {
         self.upload_sender = None;
         (&mut self.handle).await.unwrap_or_else(|error| {

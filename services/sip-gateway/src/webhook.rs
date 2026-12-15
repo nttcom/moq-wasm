@@ -4,10 +4,8 @@ use anyhow::{Context, Result, bail};
 use auth_token::sign_token;
 use serde::{Deserialize, Serialize};
 
-/// The webhook token outlives the longest the gateway waits for an answer.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
-/// An INVITE to one of an app's numbers, as its call webhook receives it.
 #[derive(Serialize)]
 pub(crate) struct IncomingCall {
     pub(crate) call_id: String,
@@ -15,12 +13,9 @@ pub(crate) struct IncomingCall {
     pub(crate) to: String,
 }
 
-/// The app server's answer to an incoming call.
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Decision {
-    /// Bridge the call into the room `namespace_prefix` with `peer`, as an
-    /// outbound call's `POST /calls`.
     Answer {
         namespace_prefix: String,
         peer: String,
@@ -33,9 +28,7 @@ pub(crate) enum Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Refusal {
-    /// 486 Busy Here.
     Busy,
-    /// 603 Decline.
     Decline,
 }
 
@@ -48,9 +41,6 @@ impl Refusal {
     }
 }
 
-/// The claims of the token a webhook request carries as `Authorization:
-/// Bearer`, signed with the app's secret (HS256), so the app server knows
-/// the gateway sent it and which call it is about.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WebhookClaims<'a> {
@@ -68,9 +58,6 @@ pub(crate) struct CallWebhook {
 }
 
 impl CallWebhook {
-    /// POSTs `call` to `url` and reads the decision. Fails when the server
-    /// cannot be reached, does not answer 2xx, or answers anything but a
-    /// decision.
     pub(crate) async fn ask(
         &self,
         url: &str,

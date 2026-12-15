@@ -40,10 +40,6 @@ impl Demuxer {
             self.header_parsed = true;
             events.push(MediaEvent::Streams(streams));
         }
-        // Each complete tag is split off the buffer and frozen, so the tag's
-        // data slices those bytes instead of copying them. Only the incomplete
-        // tail stays in the buffer, and appending to it never copies the tag
-        // being accumulated.
         while let Some(consumed) = complete_tag_length(&self.buffer) {
             let tag_bytes = self.buffer.split_to(consumed).freeze();
             let Some((tag, _)) = parse_tag(&tag_bytes)? else {

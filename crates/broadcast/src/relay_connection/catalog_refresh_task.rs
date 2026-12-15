@@ -9,9 +9,6 @@ use super::catalog_track::CatalogTrack;
 /// resends a catalog only when none was sent since the previous tick.
 const CATALOG_REFRESH_TICK: Duration = Duration::from_secs(15);
 
-/// Resends the catalog on a timer, whether or not media flows, and when the
-/// session moves to the relay named in a GOAWAY, since that relay has no
-/// catalog until the next group. Ends with the session or the broadcast.
 pub(super) struct CatalogRefreshTask {
     _join_handle: AbortOnDrop,
 }
@@ -47,9 +44,6 @@ impl CatalogRefreshTask {
         }
     }
 
-    /// Sends the catalog. A failed send is logged, and a later tick sends the
-    /// catalog again. `false` once the session ended or the broadcast closed,
-    /// which ends the refresh.
     pub(super) async fn resend(catalog: &CatalogTrack) -> bool {
         let Err(error) = catalog.send().await else {
             return true;

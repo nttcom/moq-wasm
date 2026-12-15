@@ -25,16 +25,12 @@ use crate::tracks::now_ms;
 
 pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// `future`, or a panic once `TEST_TIMEOUT` has passed.
 pub(super) async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(TEST_TIMEOUT, future)
         .await
         .expect("timed out")
 }
 
-/// The room as the robot's relay session sees it: one peer session that
-/// publishes the candidates' namespaces and tracks, as a relay forwards
-/// them, and accepts every PUBLISH of the robot's tracks.
 pub(super) struct TestRoom {
     pub(super) room: String,
     pub(super) peer: Arc<client::Session>,
@@ -43,7 +39,6 @@ pub(super) struct TestRoom {
     _accept_task: JoinHandle<()>,
 }
 
-/// The subscriptions to the robot's tracks, by track name, as they arrive.
 struct RobotTracks {
     receiver: mpsc::UnboundedReceiver<(String, Subscription)>,
     received: HashMap<String, Subscription>,
@@ -81,7 +76,6 @@ impl TestRoom {
         }
     }
 
-    /// The subscription to the robot's `kind` track; each is taken once.
     pub(super) async fn robot_track(&self, kind: TrackKind) -> Subscription {
         let mut tracks = self.robot_tracks.lock().await;
         loop {
@@ -96,8 +90,6 @@ impl TestRoom {
     }
 }
 
-/// A client and a server session over raw QUIC on 127.0.0.1, as (robot,
-/// peer).
 async fn connected_sessions(name: &str) -> (Arc<client::Session>, Arc<client::Session>) {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("robotics-test-{name}-{}", std::process::id()));
@@ -139,19 +131,16 @@ pub(super) fn elements(path: &str) -> Vec<String> {
     path.split('/').map(str::to_string).collect()
 }
 
-/// A broadcast published on `session`, as the SDKs publish one.
 pub(super) fn broadcast_on(session: &Arc<client::Session>, namespace: &str) -> Broadcast {
     Broadcast::new(session, elements(namespace))
 }
 
-/// A robot in `room` and the session it runs on.
 pub(super) struct TestRobot {
     pub(super) robot: Robot,
     pub(super) session: Arc<client::Session>,
 }
 
 impl TestRobot {
-    /// The robot of `room`, on the session its peer is connected to.
     pub(super) async fn run(room: &mut TestRoom, config: ArbiterConfig) -> Self {
         let session = room.robot_session.take().expect("one robot per room");
         let broadcast = broadcast_on(&session, &format!("{}/robot", room.room));
@@ -173,8 +162,6 @@ impl TestRobot {
     }
 }
 
-/// A candidate publishing `action` in `namespace` on the
-/// room's peer session, as a relay forwards an operator page's.
 pub(super) struct TestDriver {
     peer: Arc<client::Session>,
     namespace: Vec<String>,
@@ -190,7 +177,6 @@ impl TestDriver {
         driver
     }
 
-    /// Publishes the namespace alone, without its tracks.
     pub(super) async fn announce(room: &TestRoom, namespace: &str) -> Self {
         let namespace = elements(namespace);
         let announcement = within(room.peer.announce(&namespace)).await.unwrap();
@@ -220,8 +206,6 @@ impl TestDriver {
         }
     }
 
-    /// PUBLISH_NAMESPACE_DONE, as the relay sends once the operator's session
-    /// ends.
     pub(super) async fn leave(&self) {
         within(self.announcement.close()).await.unwrap();
     }
@@ -234,7 +218,6 @@ impl TestDriver {
             .unwrap();
     }
 
-    /// Sends a chunk of one entry answering an observation made now.
     pub(super) async fn send_fresh_action(&mut self, values: Vec<f64>) {
         self.action_seq += 1;
         let action = crate::record::Action {
@@ -247,7 +230,6 @@ impl TestDriver {
     }
 }
 
-/// The data of the next record on `subscription`.
 pub(super) async fn next_record<D: DeserializeOwned>(subscription: &Subscription) -> D {
     let object = within(subscription.next())
         .await

@@ -190,7 +190,8 @@ async def test_leaving_a_media_broadcast_ends_its_media_and_catalog_for_their_su
     media.configure_audio("opus", 48000, 1)
     await bot.published()
     media.push_audio(b"opus frame 0", 0)
-    catalogs = RemoteBroadcast(subscriber, namespace).catalogs()
+    catalog_reader = await moq_wasm.connect(relay_url, verify_certificate=False)
+    catalogs = RemoteBroadcast(catalog_reader, namespace).catalogs()
     await within(anext(catalogs))
     catalog = await within(subscriber.subscribe(namespace, "catalog"))
     audio = await within(subscriber.subscribe(namespace, "audio"))
@@ -205,7 +206,7 @@ async def test_leaving_a_media_broadcast_ends_its_media_and_catalog_for_their_su
     assert await within(audio.done()) is not None
     assert await within(catalog.done()) is not None
     await catalogs.aclose()
-    for session in (subscriber, publisher):
+    for session in (subscriber, catalog_reader, publisher):
         await session.close()
 
 

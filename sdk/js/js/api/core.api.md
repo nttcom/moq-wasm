@@ -105,7 +105,7 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
     // Warning: (ae-forgotten-export) The symbol "WasmNamespaceWatch" needs to be exported by the entry point index.d.ts
     //
     // @internal
-    constructor(inner: WasmNamespaceWatch);
+    constructor(inner: WasmNamespaceWatch, session?: MoqSession | undefined);
     // (undocumented)
     close(): Promise<void>;
 }
@@ -253,6 +253,13 @@ export const RequestErrorCode: {
     readonly NoObjects: 0x6n;
     readonly UnknownStatusInRange: 0x8n;
 };
+
+// @public (undocumented)
+export class SessionClosedError extends Error {
+    constructor(closeInfo: CloseInfo);
+    // (undocumented)
+    readonly closeInfo: CloseInfo;
+}
 
 // @public (undocumented)
 export interface SpanRecord {

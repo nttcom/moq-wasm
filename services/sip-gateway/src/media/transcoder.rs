@@ -10,19 +10,14 @@ use tokio::sync::mpsc;
 use crate::media::g711::G711;
 
 pub(crate) const OPUS_SAMPLE_RATE: u32 = 48_000;
-/// Enough for narrowband speech; G.711 carries nothing above 4 kHz.
 const OPUS_BITRATE: u32 = 24_000;
 
-/// One GStreamer pipeline from an `appsrc` to an `appsink`, each buffer the
-/// sink pulls sent as bytes.
 pub(crate) struct Transcoder {
     pipeline: gst::Pipeline,
     source: AppSrc,
 }
 
 impl Transcoder {
-    /// G.711 from the phone to one Opus packet per 20 ms, with RNNoise run
-    /// on the 48 kHz audio before the encoder when `noise_suppression` is set.
     pub(crate) fn g711_to_opus(
         codec: G711,
         noise_suppression: bool,
@@ -43,8 +38,6 @@ impl Transcoder {
         )
     }
 
-    /// Opus packets from the peer to G.711 bytes in whatever lengths the
-    /// encoder hands out.
     pub(crate) fn opus_to_g711(
         codec: G711,
         channels: u8,
@@ -64,8 +57,6 @@ impl Transcoder {
         )
     }
 
-    /// `noise_suppression` denoises the mono S16LE buffers entering the
-    /// element named `encoder`.
     fn run(
         description: &str,
         noise_suppression: bool,
@@ -139,7 +130,6 @@ fn suppress_noise(pad: &gst::Pad) {
     });
 }
 
-/// Replaces mono S16LE `pcm` with its denoised samples.
 fn denoise_s16le(suppressor: &mut NoiseSuppressor, pcm: &mut [u8]) {
     let (samples, _) = pcm.as_chunks_mut::<2>();
     let mut denoised: Vec<f32> = samples
@@ -250,7 +240,6 @@ mod tests {
         );
     }
 
-    /// The Opus packets of a second of 500 Hz square wave in μ-law.
     async fn opus_of_a_tone(noise_suppression: bool) -> Vec<Vec<u8>> {
         let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
         let to_opus = Transcoder::g711_to_opus(G711::Pcmu, noise_suppression, opus_sender).unwrap();

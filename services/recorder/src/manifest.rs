@@ -4,11 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{composite::MemberFiles, recording::RecordedFile};
 
-/// The object under a room recording's prefix that lists every uploaded file
-/// by participant: camera and audio in `files`, screen share in
-/// `screen_share_files`. Each file carries its capture origin, the Unix time
-/// in microseconds of its presentation time 0, which places it on the
-/// composite's timeline.
 pub(crate) const MANIFEST_NAME: &str = "manifest.json";
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -20,7 +15,6 @@ pub(crate) struct Manifest {
 pub(crate) struct ManifestMember {
     pub(crate) namespace: String,
     pub(crate) files: Vec<ManifestFile>,
-    /// Empty in a manifest written before screen shares were recorded.
     #[serde(rename = "screen_share_files", default)]
     pub(crate) screen_share: Vec<ManifestFile>,
 }
@@ -31,8 +25,6 @@ pub(crate) struct ManifestFile {
     pub(crate) capture_origin_us: u64,
 }
 
-/// Leaves out the files that hold no media, were not uploaded or whose upload
-/// failed, and the participants left with none.
 pub(crate) fn manifest(members: &[MemberFiles], failed_uploads: &[PathBuf]) -> Manifest {
     let listed = |files: &[RecordedFile]| -> Vec<ManifestFile> {
         files

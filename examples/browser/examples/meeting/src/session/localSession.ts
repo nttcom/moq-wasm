@@ -3,6 +3,7 @@ import {
   MoqSession,
   type MoqSubscription,
   type ReceivedObject,
+  SessionClosedError,
   type TrackWriter
 } from 'moq-wasm'
 import { type TranscriptRecord, type TranscriptSubscription, subscribeTranscript } from 'moq-wasm/media'
@@ -179,7 +180,11 @@ export class LocalSession {
         const handler = kind === 'announced' ? this.publishNamespaceHandler : this.publishNamespaceDoneHandler
         handler?.(namespace)
       }
-    })().catch((error: unknown) => console.warn('[meeting] namespace watch ended', error))
+    })().catch((error: unknown) => {
+      if (!(error instanceof SessionClosedError)) {
+        console.warn('[meeting] namespace watch ended', error)
+      }
+    })
   }
 
   /// A member's chat from its next group on. `onEnded` is called when the
@@ -280,7 +285,11 @@ export class LocalSession {
           onObject(object)
         }
       }
-    })().catch((error: unknown) => console.warn(`[meeting] subscription ${id.toString()} read ended`, error))
+    })().catch((error: unknown) => {
+      if (!(error instanceof SessionClosedError)) {
+        console.warn(`[meeting] subscription ${id.toString()} read ended`, error)
+      }
+    })
   }
 
   private async unsubscribeAllActiveSubscriptions(): Promise<void> {
