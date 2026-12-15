@@ -188,7 +188,8 @@ async fn handle(
 }
 
 fn percent_decode(segment: &str) -> String {
-    let url = Url::parse(&format!("http://fake/?name={segment}")).unwrap();
+    let query_value = segment.replace('+', "%2B");
+    let url = Url::parse(&format!("http://fake/?name={query_value}")).unwrap();
     url.query_pairs().next().unwrap().1.into_owned()
 }
 
