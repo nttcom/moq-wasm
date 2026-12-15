@@ -4188,20 +4188,15 @@ async def test_a_finished_utterance_writes_its_ending_before_a_later_interruptio
     speech = OutputAudioRawFrame(audio=silence + tone(0.02), sample_rate=SAMPLE_RATE, num_channels=1)
 
     # Act: an interruption follows once the output wrote the speech, and the pipeline ends
-    worker, running = await run_worker(transport.output())
+    passed_on = PassedOn()
+    worker, running = await run_worker(transport.output(), passed_on)
     await worker.queue_frames([speech, TTSStoppedFrame()])
-    await until(
-        lambda: any(
-            source.audio_timestamps
-            for broadcast in relay.sessions[0].media_broadcasts
-            for source in broadcast.sources
-        )
-    )
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    await until(lambda: any(isinstance(frame, TTSStoppedFrame) for frame in passed_on.frames))
     await worker.queue_frames([InterruptionFrame(), EndFrame()])
     await within(running)
 
     # Assert: the tone was written
+    source = relay.sessions[0].media_broadcasts[0].sources[0]
     decoder = OpusDecoder(SAMPLE_RATE)
     decoded = b"".join(decoder.decode(call[1]) for call in source.calls if call[0] == "push_audio")
     assert np.abs(np.frombuffer(decoded, np.int16)).max() > 2000
