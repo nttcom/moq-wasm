@@ -29,6 +29,7 @@ export type FakeNamespaceWatch = {
 export class FakeTextTrackSession {
   readonly subscriptions: FakeTextSubscription[] = []
   readonly watches: FakeNamespaceWatch[] = []
+  readonly absentTracks = new Set<string>()
   absent = false
   holdsForPublisher = false
   largest: MoqLocation | undefined
@@ -40,6 +41,7 @@ export class FakeTextTrackSession {
 
   appear(): void {
     this.absent = false
+    this.absentTracks.clear()
     for (const { accept } of this.held.splice(0)) {
       accept()
     }
@@ -59,15 +61,32 @@ export class FakeTextTrackSession {
     return true
   }
 
+  async subscribe(
+    namespace: string[],
+    track: string,
+    options: MoqSubscribeGroupStartOptions = {}
+  ): Promise<MoqSubscription> {
+    return this.subscribeCurrentGroup(namespace, track, options)
+  }
+
+  async subscribeGroupStart(
+    namespace: string[],
+    track: string,
+    _newGroupAfter: number,
+    options: MoqSubscribeGroupStartOptions = {}
+  ): Promise<MoqSubscription> {
+    return this.subscribeCurrentGroup(namespace, track, options)
+  }
+
   async subscribeCurrentGroup(
     namespace: string[],
     track: string,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
-    if (this.absent && this.holdsForPublisher && options.rendezvousTimeoutMs) {
+    if ((this.absent || this.absentTracks.has(track)) && this.holdsForPublisher && options.rendezvousTimeoutMs) {
       await new Promise<void>((accept, refuse) => this.held.push({ accept, refuse }))
     }
-    if (this.absent) {
+    if (this.absent || this.absentTracks.has(track)) {
       throw new RequestError('SUBSCRIBE_ERROR', {
         errorCode: RequestErrorCode.TrackDoesNotExist,
         reasonPhrase: 'track does not exist'
