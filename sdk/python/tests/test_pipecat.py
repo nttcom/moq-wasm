@@ -3003,6 +3003,19 @@ async def test_a_request_whose_picture_a_paused_input_dropped_gets_an_error_afte
 async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_replaced_gets_an_error(monkeypatch):
     # Arrange: the sink holds the picture answering the request past its wait; alice's second
     # catalog renames her camera track, which sends no picture
+    timed_out = asyncio.Event()
+    reached_timeout = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    # The request timeout expires once delivery holds the picture, not after a fixed real time.
+    async def sleep(seconds: float, *args, **kwargs):
+        if seconds == _participant.IMAGE_REQUEST_TIMEOUT_SECONDS:
+            await timed_out.wait()
+            reached_timeout.set()
+            return
+        await real_sleep(seconds, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.05)
     relay = FakeRelay()
     session = await open_session(relay)
@@ -3026,11 +3039,12 @@ async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_re
     await receiver.request_image(request)
     running = asyncio.create_task(receiver.run())
     await within(delivering.wait())
-    await asyncio.sleep(0.1)
 
-    # Act
+    # Act: the wait ends while the sink still holds the picture, then the track is replaced
+    timed_out.set()
+    await within(reached_timeout.wait())
     renaming.set()
-    await asyncio.sleep(0.2)
+    await until(lambda: sink.unanswered)
 
     # Assert
     assert sink.unanswered == [(request, "no picture of camera of alice came in time")]
@@ -4173,9 +4187,13 @@ async def test_a_finished_utterance_writes_its_ending_before_a_later_interruptio
     silence = bytes(int(0.02 * SAMPLE_RATE) * 2)
     speech = OutputAudioRawFrame(audio=silence + tone(0.02), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act: run_test ends the pipeline with an EndFrame
-    frames = [speech, TTSStoppedFrame(), SleepFrame(0.2), InterruptionFrame()]
-    await within(run_test(transport.output(), frames_to_send=frames))
+    # Act: an interruption follows once the output wrote the speech, and the pipeline ends
+    passed_on = PassedOn()
+    worker, running = await run_worker(transport.output(), passed_on)
+    await worker.queue_frames([speech, TTSStoppedFrame()])
+    await until(lambda: any(isinstance(frame, TTSStoppedFrame) for frame in passed_on.frames))
+    await worker.queue_frames([InterruptionFrame(), EndFrame()])
+    await within(running)
 
     # Assert: the tone was written
     source = relay.sessions[0].media_broadcasts[0].sources[0]
@@ -6898,11 +6916,12 @@ async def test_an_interruption_waiting_for_an_uninterruptible_picture_writes_no_
     )
 
     # Assert: the picture was written, and of the speech after the interruption, at most the 40 ms
-    # chunk pipecat's sender may have taken as it came, two packets
+    # chunk pipecat's sender may have taken as it came: two packets, and one more for the delay of
+    # the encoder the chunk started, which the EndFrame writes out
     source = relay.sessions[0].media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 1
     assert len(interrupted_at) == 1
-    assert len([at for at in pushed_at if at > interrupted_at[0]]) <= 2
+    assert len([at for at in pushed_at if at > interrupted_at[0]]) <= 3
     await session.close()
 
 
@@ -7036,13 +7055,19 @@ async def test_an_assistant_image_an_output_that_is_not_live_draws_again_is_pass
     if kind == "sprite":
         frames = [SpriteFrame(images=[assistant_image(0), assistant_image(255)])]
     output = MoqWasmTransport(session, params.model_copy(update={"video_out_is_live": False})).output()
+    passed_on = PassedOn()
+    worker, running = await run_worker(output, passed_on)
+    await until(lambda: None in output._media_senders)
+    source = relay.sessions[0].media_broadcasts[0].sources[0]
 
-    # Act
-    down, _ = await within(run_test(output, frames_to_send=[*frames, SleepFrame(0.25)]))
+    # Act: let it draw its still at least three times, then end the pipeline
+    await worker.queue_frames(frames)
+    await until(lambda: len(source.video_timestamps) > 2)
+    await worker.queue_frame(EndFrame())
+    await within(running)
 
     # Assert: pipecat passes a sprite's pictures on not at all
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
-    passed = [frame.id for frame in down if isinstance(frame, AssistantImageRawFrame)]
+    passed = [frame.id for frame in passed_on.frames if isinstance(frame, AssistantImageRawFrame)]
     assert len(source.video_timestamps) > 2
     assert passed == ([image.id] if kind == "synchronized" else [])
     await session.close()
@@ -7233,22 +7258,45 @@ def alive_frames(ids: set[int]) -> list[Frame]:
 @pytest.mark.parametrize("video", [True, False])
 async def test_an_output_keeps_no_assistant_image_once_drawn_passed_on_or_dropped_by_an_interruption(video):
     # Arrange: an output, with or without video, given six assistant images behind 100 ms of
-    # speech, then twice six behind a second of speech each interrupted 100 ms later
+    # speech, then twice six behind a second of speech each interrupted once its speech is written
     relay = FakeRelay()
     session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_enabled=video, video_out_is_live=False)).output()
-    frames: list[Frame] = [OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)]
-    frames += [assistant_image(value) for value in range(6)]
+    passed_on = PassedOn()
+    first: list[Frame] = [OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)]
+    first += [assistant_image(value) for value in range(6)]
+    turns: list[list[Frame]] = []
     for turn in range(2):
-        frames.append(OutputAudioRawFrame(audio=tone(1.0), sample_rate=SAMPLE_RATE, num_channels=1))
-        frames += [assistant_image(10 * (turn + 1) + value) for value in range(6)]
-        frames += [SleepFrame(0.1), InterruptionFrame()]
-    frames.append(SleepFrame(0.3))
+        turn_frames: list[Frame] = [OutputAudioRawFrame(audio=tone(1.0), sample_rate=SAMPLE_RATE, num_channels=1)]
+        turn_frames += [assistant_image(10 * (turn + 1) + value) for value in range(6)]
+        turns.append(turn_frames)
+    frames = [*first, *(frame for turn_frames in turns for frame in turn_frames)]
     ids = {frame.id for frame in frames if isinstance(frame, AssistantImageRawFrame)}
+    worker, running = await run_worker(output, passed_on)
+    await until(lambda: None in output._media_senders)
+    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    sender = output._media_senders[None]
+    interruptions = 0
 
-    # Act
-    down, _ = await within(run_test(output, frames_to_send=frames))
-    del frames, down
+    # Act: the first images pass on, then each later turn is interrupted as its speech comes out
+    await worker.queue_frames(first)
+    await until(
+        lambda: sum(isinstance(frame, AssistantImageRawFrame) for frame in passed_on.frames) >= 6
+    )
+    for turn_frames in turns:
+        audio_written = len(source.audio_timestamps)
+        await worker.queue_frames(turn_frames)
+        await until(lambda: len(source.audio_timestamps) > audio_written)
+        await worker.queue_frame(InterruptionFrame())
+        interruptions += 1
+        await until(
+            lambda: sum(isinstance(frame, InterruptionFrame) for frame in passed_on.frames) >= interruptions
+        )
+        await until(lambda: sender._interrupting is None)
+    await worker.queue_frame(EndFrame())
+    await within(running)
+    passed_on.frames.clear()
+    del frames, first, turns, turn_frames, passed_on
 
     # Assert: the output, still referenced, holds no image but the still it shows
     assert len(alive_frames(ids)) == (1 if video else 0)
