@@ -71,6 +71,10 @@ impl EvictionQueues {
         self.arrivals.insert(entry);
     }
 
+    pub(super) fn return_expiry(&mut self, entry: (Instant, moqt::object::Location)) {
+        self.expiries.insert(entry);
+    }
+
     /// Takes the locations whose expiry is at or before `now`, and those of
     /// the deleted segments.
     pub(super) fn take_expired(&mut self, now: Instant) -> Vec<moqt::object::Location> {

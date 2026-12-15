@@ -188,6 +188,123 @@ test('stop and start with new tracks while the first watch is following its trac
   }
 })
 
+class AttemptSession extends FakeTextTrackSession {
+  readonly attempts: string[] = []
+
+  override async subscribeCurrentGroup(
+    namespace: string[],
+    track: string,
+    options: MoqSubscribeGroupStartOptions = {}
+  ): Promise<MoqSubscription> {
+    this.attempts.push(track)
+    return super.subscribeCurrentGroup(namespace, track, options)
+  }
+}
+
+test('given tracks refused with TrackDoesNotExist wait for the publisher and subscribe once it appears', async () => {
+  // Arrange: the publisher is absent when the player starts with given tracks
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new FakeTextTrackSession()
+    session.absent = true
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    const starting = player.start(session.session, ['room'], {
+      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+    })
+    await flushMicrotasks()
+
+    // Assert: the player waits for the publisher with nothing subscribed
+    await starting
+    expect(session.open('video')).toEqual([])
+    expect(player.state.catalogStatus).toMatchObject({ key: 'waitingForPublisher', returning: false })
+
+    // Act: the publisher appears and the retry timer fires
+    session.appear()
+    environment.advanceTo(environment.nowMs + 2_000)
+    await flushMicrotasks()
+
+    // Assert
+    expect(session.open('video').map((subscription) => subscription.track)).toEqual(['video'])
+    expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('given tracks keep the playing kind subscribed while retrying only the absent kind', async () => {
+  // Arrange: video is published and audio is absent
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new AttemptSession()
+    session.absentTracks.add('audio')
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    await player.start(session.session, ['room'], {
+      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }],
+      audio: [{ name: 'audio', label: 'audio', role: 'audio', isLive: true }]
+    })
+    await flushMicrotasks()
+    const video = session.open('video')[0]
+    expect(video?.track).toBe('video')
+    expect(session.open('audio')).toEqual([])
+
+    // Act: the retry timer fires while audio is still absent
+    environment.advanceTo(environment.nowMs + 2_000)
+    await flushMicrotasks()
+
+    // Assert: video was not torn down or resubscribed, and audio was tried again
+    expect(session.open('video')).toEqual([video])
+    expect(video?.closed).toBe(false)
+    expect(session.attempts.filter((track) => track === 'video')).toHaveLength(1)
+    expect(session.attempts.filter((track) => track === 'audio').length).toBeGreaterThan(1)
+
+    // Act: audio appears and the next retry subscribes it
+    session.absentTracks.delete('audio')
+    environment.advanceTo(environment.nowMs + 2_000)
+    await flushMicrotasks()
+
+    // Assert
+    expect(session.open('video')).toEqual([video])
+    expect(session.open('audio').map((subscription) => subscription.track)).toEqual(['audio'])
+    expect(player.state.catalogStatus).toMatchObject({
+      key: 'tracksLoaded',
+      source: 'given',
+      videoTracks: 1,
+      audioTracks: 1
+    })
+  } finally {
+    environment.uninstall()
+  }
+})
+
+for (const ending of ['stop', 'dispose'] as const) {
+  test(`${ending} while waiting for given tracks ends the retry`, async () => {
+    // Arrange: the player is waiting for an absent given-tracks publisher
+    const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+    try {
+      const session = new AttemptSession()
+      session.absent = true
+      const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+      await player.start(session.session, ['room'], {
+        video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+      })
+      await flushMicrotasks()
+      const attempts = session.attempts.length
+
+      // Act: end the player, then let the publisher appear and the retry timer fire
+      await player[ending]()
+      session.appear()
+      environment.advanceTo(environment.nowMs + 2_000)
+      await flushMicrotasks()
+
+      // Assert: the retry does not subscribe after the player ended
+      expect(session.attempts).toHaveLength(attempts)
+      expect(session.open('video')).toEqual([])
+    } finally {
+      environment.uninstall()
+    }
+  })
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 100; index += 1) {
     await Promise.resolve()

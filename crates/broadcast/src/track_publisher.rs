@@ -133,7 +133,7 @@ impl TrackPublisher {
                     bitrate: self.tracks.video_bitrate,
                     framerate: self.tracks.video_framerate,
                     still_frame_repeat: self.tracks.video_still_frame_repeat,
-                    source_has_audio: self.tracks.audio.is_some(),
+                    source_audio: self.tracks.audio.clone(),
                     ..VideoTrackInfo::from_config(config, self.tracks.video_label.clone())?
                 };
                 self.broadcast
@@ -906,6 +906,32 @@ mod tests {
         assert!(track("video/profile_1_cmaf").is_none());
         assert!(track("video/profile_1_timeline").is_some());
         assert!(track("video_timeline").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_source_with_another_audio_name_lists_no_audio_placeholder() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("publisher-no-audio-placeholder");
+        let mut publisher = relay_publisher(
+            &relay,
+            SourceTracks {
+                video: "video".to_string(),
+                audio: Some("mic".to_string()),
+                ..SourceTracks::default()
+            },
+        )
+        .await;
+
+        // Act
+        publisher
+            .push(&MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let catalog = relay.newest_catalog().await;
+
+        // Assert
+        assert!(catalog.tracks.iter().any(|track| track.name == "video"));
+        assert!(!catalog.tracks.iter().any(|track| track.name == "audio"));
     }
 
     #[tokio::test]

@@ -176,9 +176,8 @@ impl Session {
         Ok(Self::new(session))
     }
 
-    /// The wrapped session, for what this type does not cover; its events
-    /// are not for the caller.
-    pub fn moqt_session(&self) -> &Arc<MoqtSession> {
+    #[cfg(test)]
+    pub(crate) fn moqt_session(&self) -> &Arc<MoqtSession> {
         &self.session
     }
 

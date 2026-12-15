@@ -18,6 +18,16 @@ use crate::{
     store::BotRecord,
 };
 
+const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
+
+fn binding_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(BOT_BINDING_KEY_HEADER)?
+        .to_str()
+        .ok()
+        .filter(|key| !key.is_empty())
+}
+
 pub(crate) struct BotDispatcherServer {
     _http: HttpServer,
 }
@@ -254,7 +264,13 @@ async fn authorized_record(
 async fn token(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str) -> JsonResponse {
     match state
         .bots
-        .token(bot_type, id, bearer_token(headers), now_ms())
+        .token(
+            bot_type,
+            id,
+            bearer_token(headers),
+            binding_key(headers),
+            now_ms(),
+        )
         .await
     {
         Ok(token) => {
@@ -278,7 +294,14 @@ async fn heartbeat(
     let reported = heartbeat.state;
     match state
         .bots
-        .heartbeat(bot_type, id, bearer_token(headers), heartbeat, now_ms())
+        .heartbeat(
+            bot_type,
+            id,
+            bearer_token(headers),
+            binding_key(headers),
+            heartbeat,
+            now_ms(),
+        )
         .await
     {
         Ok(stop) => {
@@ -531,6 +554,19 @@ mod tests {
         assert_eq!(running["bots"].as_array().unwrap().len(), 1);
         assert_eq!(running["bots"][0]["id"], started["id"]);
         assert_eq!(unknown_state, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn a_binding_key_is_read_from_its_header() {
+        // Arrange
+        let mut headers = HeaderMap::new();
+
+        // Act / Assert
+        assert_eq!(binding_key(&headers), None);
+        headers.insert(BOT_BINDING_KEY_HEADER, "key".parse().unwrap());
+        assert_eq!(binding_key(&headers), Some("key"));
+        headers.insert(BOT_BINDING_KEY_HEADER, "".parse().unwrap());
+        assert_eq!(binding_key(&headers), None);
     }
 
     #[tokio::test]
