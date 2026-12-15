@@ -89,11 +89,11 @@ impl Drop for ForwardedPublish {
 }
 
 /// Keeps a track wanting its producers for a subscriber that found it and is
-/// about to register its consumer. Dropping it only gives the reservation
-/// back, which suits a subscriber whose consumer is registered or whose entry
-/// is gone; a subscriber leaving without a consumer calls `release`
-/// (`sequences::release_reservation`), which lets go of the producers the
-/// track no longer wants too.
+/// about to register its consumer. A subscriber that stops holding it calls
+/// `release` (`sequences::release_reservation`), which lets go of the
+/// producers the track no longer wants too. Dropping it is only the fallback
+/// for a reservation lost to a panic or an aborted task: it gives the
+/// reservation back without releasing those producers.
 pub(crate) struct TrackReservation {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     entry: TrackEntry,
@@ -106,10 +106,10 @@ impl TrackReservation {
         &self.entry
     }
 
-    /// For a subscriber that keeps no consumer of the track: releases its
-    /// reservation and the upstream subscriptions the track no longer wants,
-    /// like `end_downstream_subscription`. The caller sends their
-    /// UNSUBSCRIBEs. `None` when the entry is gone.
+    /// Releases the subscriber's reservation and the upstream subscriptions
+    /// the track no longer wants, like `end_downstream_subscription`; for a
+    /// registered consumer or an entry that is gone, it releases nothing.
+    /// The caller sends their UNSUBSCRIBEs. `None` when the entry is gone.
     pub(crate) fn release(mut self) -> Option<RemovedDownstreamSubscription> {
         self.released = true;
         let mut track = self.directory.occupied_track(&self.entry)?;

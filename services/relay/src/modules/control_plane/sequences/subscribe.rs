@@ -281,9 +281,15 @@ fn look_up_track(
 }
 
 /// The track a SUBSCRIBE waited for, now that its creation ended without
-/// failing; `None` when its entry went away meanwhile.
-fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrackAccess> {
-    let upstream_track = ctx.directory.entry_state(track.reservation.entry())?;
+/// failing; `Err` with the reservation when its entry went away or has no
+/// producer meanwhile.
+fn created_track(
+    ctx: &RelayContext,
+    track: AwaitedTrack,
+) -> Result<UpstreamTrackAccess, TrackReservation> {
+    let Some(upstream_track) = ctx.directory.entry_state(track.reservation.entry()) else {
+        return Err(track.reservation);
+    };
     // The creator advertises the Largest Location of subscribe time: the
     // upstream SUBSCRIBE uses the Largest Object filter, so the objects a
     // burst cached meanwhile are delivered, not skipped.
@@ -301,7 +307,7 @@ fn created_track(ctx: &RelayContext, track: AwaitedTrack) -> Option<UpstreamTrac
             &upstream_track,
         ),
     };
-    Some(UpstreamTrackAccess {
+    Ok(UpstreamTrackAccess {
         upstream_track,
         largest_location,
         reservation: track.reservation,
@@ -330,7 +336,7 @@ impl Subscribe {
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
         let Some(timeout) = self.hold(&*request.handler) else {
-            return self.serve(ctx, session_id, request).await;
+            return self.serve(ctx, session_id, request, None).await;
         };
         let track_key = request.track_key();
         // Registered before the hold's first lookup, so a publisher
@@ -377,7 +383,7 @@ impl Subscribe {
         match (awaiting, end) {
             (Awaiting::Publisher(waiter), WaitEnd::Hold(HoldEnd::PublisherAppeared)) => {
                 drop(waiter);
-                self.serve(ctx, session_id, request).await
+                self.serve(ctx, session_id, request, None).await
             }
             (Awaiting::Publisher(_), WaitEnd::Hold(HoldEnd::TimedOut)) => {
                 self.timeout(session_id, &*request.handler).await;
@@ -427,23 +433,30 @@ impl Subscribe {
     }
 
     /// Serves the SUBSCRIBE with its track, or refuses it; waits when the
-    /// track is being created (`look_up_track`).
+    /// track is being created (`look_up_track`). A `previous_reservation` is
+    /// released after the lookup, so the lookup still sees a track kept up
+    /// only by it for an in-flight exact-match upstream SUBSCRIBE.
     async fn serve(
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
         mut request: SubscribeRequest,
+        mut previous_reservation: Option<TrackReservation>,
     ) -> SubscribeStep {
         let track_key = request.track_key();
         loop {
             let new_group_request = request.handler.new_group_request();
-            let access = match look_up_track(
+            let lookup = look_up_track(
                 ctx,
                 session_id,
                 request.requester,
                 &track_key,
                 new_group_request,
-            ) {
+            );
+            if let Some(reservation) = previous_reservation.take() {
+                super::release_reservation(ctx, reservation).await;
+            }
+            let access = match lookup {
                 Lookup::Malformed => {
                     self.response_malformed(session_id, &*request.handler).await;
                     return SubscribeStep::Answered;
@@ -465,7 +478,8 @@ impl Subscribe {
         }
     }
 
-    /// Look up the track again if its entry went away during creation.
+    /// Look up the track again if its entry went away or has no producer
+    /// during creation.
     async fn creation_ended(
         &self,
         ctx: &RelayContext,
@@ -473,12 +487,17 @@ impl Subscribe {
         mut request: SubscribeRequest,
         track: AwaitedTrack,
     ) -> SubscribeStep {
-        let Some(access) = created_track(ctx, track) else {
-            return self.serve(ctx, session_id, request).await;
+        let access = match created_track(ctx, track) {
+            Ok(access) => access,
+            Err(reservation) => {
+                return self
+                    .serve(ctx, session_id, request, Some(reservation))
+                    .await;
+            }
         };
         match self.accept(ctx, session_id, &mut request, access).await {
             Some(step) => step,
-            None => self.serve(ctx, session_id, request).await,
+            None => self.serve(ctx, session_id, request, None).await,
         }
     }
 
@@ -814,7 +833,7 @@ mod tests {
                     {
                         return Err(failure);
                     }
-                    if let Some(access) = created_track(ctx, track) {
+                    if let Ok(access) = created_track(ctx, track) {
                         return Ok(access);
                     }
                 }
