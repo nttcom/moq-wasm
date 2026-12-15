@@ -1,10 +1,7 @@
-use std::{
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
-    time::Duration,
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc,
 };
 
 use pyo3::{
@@ -22,9 +19,6 @@ use tracing_subscriber::{
     layer::{Context, SubscriberExt},
 };
 
-/// How long `wait_log_records` waits for a first record before it returns an
-/// empty list, so the thread that calls it sees its stop flag at exit.
-const WAIT: Duration = Duration::from_millis(500);
 const MAX_BATCH: usize = 256;
 const QUEUE_CAPACITY: usize = 16 * MAX_BATCH;
 
@@ -34,7 +28,14 @@ struct LogSinkRecord {
     token: Option<String>,
 }
 
-static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkRecord>>> = OnceLock::new();
+enum LogSinkMessage {
+    Record(LogSinkRecord),
+    Stop,
+}
+
+static RECORDS: OnceLock<Mutex<mpsc::Receiver<LogSinkMessage>>> = OnceLock::new();
+static RECORD_SENDER: OnceLock<Mutex<mpsc::SyncSender<LogSinkMessage>>> = OnceLock::new();
+static STOPPED: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Installs the process-wide `tracing` subscriber that queues every event at
@@ -49,6 +50,7 @@ pub fn set_log_sink(level: &str, spans: bool) -> PyResult<()> {
         .parse()
         .map_err(|_| PyValueError::new_err(format!("unknown log level: {level}")))?;
     let (record_sender, record_receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
+    let stop_sender = record_sender.clone();
     let span_sender = record_sender.clone();
     let span_layer = spans.then(|| {
         SpanRecordLayer {
@@ -66,6 +68,7 @@ pub fn set_log_sink(level: &str, spans: bool) -> PyResult<()> {
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|_| PyRuntimeError::new_err("the log sink is already set"))?;
     let _ = RECORDS.set(Mutex::new(record_receiver));
+    let _ = RECORD_SENDER.set(Mutex::new(stop_sender));
     moqt::executor::set_spawn_wrapper(carry_scope);
     if spans {
         moqt::set_trace_context_provider(current_traceparent);
@@ -77,18 +80,25 @@ pub fn set_log_sink(level: &str, spans: bool) -> PyResult<()> {
 /// The records queued since the last call, as `(kind, json, token)` with
 /// `kind` `log` or `span` and the token of the session the record belongs to,
 /// led by a `log records dropped` warning when the queue was
-/// full meanwhile; waits half a second for the first one, without holding
-/// the GIL, and returns an empty list after that. Fails before
-/// `set_log_sink`.
+/// full meanwhile; blocks without holding the GIL until a record or
+/// `stop_log_sink` arrives, and returns an empty list after the stop. Fails
+/// before `set_log_sink`.
 #[pyfunction]
 pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, Option<String>)>> {
     let records = RECORDS
         .get()
         .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))?;
     Ok(py.detach(|| {
-        let records = records.lock().unwrap();
-        let Ok(first) = records.recv_timeout(WAIT) else {
+        if STOPPED.load(Ordering::Relaxed) {
             return Vec::new();
+        }
+        let records = records.lock().unwrap();
+        let first = match records.recv() {
+            Ok(LogSinkMessage::Record(record)) => record,
+            Ok(LogSinkMessage::Stop) | Err(_) => {
+                STOPPED.store(true, Ordering::Relaxed);
+                return Vec::new();
+            }
         };
         let dropped = DROPPED.swap(0, Ordering::Relaxed);
         let dropped = (dropped > 0).then(|| LogSinkRecord {
@@ -103,30 +113,50 @@ pub fn wait_log_records(py: Python<'_>) -> PyResult<Vec<(&'static str, String, O
             .to_string(),
             token: None,
         });
-        dropped
+        let mut batch: Vec<LogSinkRecord> =
+            dropped.into_iter().chain(std::iter::once(first)).collect();
+        for message in records.try_iter().take(MAX_BATCH - batch.len()) {
+            match message {
+                LogSinkMessage::Record(record) => batch.push(record),
+                LogSinkMessage::Stop => {
+                    STOPPED.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        batch
             .into_iter()
-            .chain(std::iter::once(first))
-            .chain(records.try_iter().take(MAX_BATCH - 1))
             .map(|record| (record.kind, record.json, record.token))
             .collect()
     }))
 }
 
+/// Wakes `wait_log_records` so the thread that drains records exits after
+/// delivering the queued ones. Fails before `set_log_sink`.
+#[pyfunction]
+pub fn stop_log_sink(py: Python<'_>) -> PyResult<()> {
+    let sender = RECORD_SENDER
+        .get()
+        .ok_or_else(|| PyRuntimeError::new_err("call set_log_sink first"))?;
+    py.detach(|| sender.lock().unwrap().send(LogSinkMessage::Stop))
+        .map_err(|_| PyRuntimeError::new_err("the log sink is stopped"))
+}
+
 fn queue(
-    sender: &mpsc::SyncSender<LogSinkRecord>,
+    sender: &mpsc::SyncSender<LogSinkMessage>,
     kind: &'static str,
     json: String,
     token: Option<String>,
 ) {
     if sender
-        .try_send(LogSinkRecord { kind, json, token })
+        .try_send(LogSinkMessage::Record(LogSinkRecord { kind, json, token }))
         .is_err()
     {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-struct LogLayer(mpsc::SyncSender<LogSinkRecord>);
+struct LogLayer(mpsc::SyncSender<LogSinkMessage>);
 
 impl<S: Subscriber> Layer<S> for LogLayer {
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {

@@ -102,6 +102,7 @@ def init(
 
         def stop() -> None:
             sink.stopped.set()
+            _native.stop_log_sink()
             pumping.join(STOP_TIMEOUT_SECONDS)
 
         # atexit runs the last registered first, so the sink drains before the final report.
