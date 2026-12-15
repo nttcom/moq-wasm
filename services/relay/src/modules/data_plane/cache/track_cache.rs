@@ -106,6 +106,7 @@ struct Eviction {
 impl Eviction {
     fn remove(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
         if let Some(object) = ledger.objects.remove(&at) {
+            ledger.record_evicted(object.subgroup_key(), at.object_id);
             ledger
                 .eviction_queues
                 .forget_memory_payload((object.received_at, at));
@@ -850,7 +851,7 @@ mod tests {
         assert!(
             cache
                 .read()
-                .next_subgroup_object(key, ObjectCursor::At(0), Instant::now())
+                .next_subgroup_object(key, ObjectCursor::At(0))
                 .is_some()
         );
     }
@@ -2025,7 +2026,7 @@ mod max_cache_duration_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn live_read_skips_an_object_past_its_max_cache_duration() {
+    async fn live_read_reports_an_object_past_its_max_cache_duration_as_lost() {
         // Arrange: object 0 expires, object 1 was received without a limit
         let cache = TrackCache::new();
         let open = cache.open_subgroup(stream_key(0));
@@ -2038,11 +2039,14 @@ mod max_cache_duration_tests {
             .await
             .unwrap();
 
-        // Assert
-        let NextObject::Object(object) = next else {
-            panic!("expected an object");
-        };
-        assert_eq!(object.object.location, location(0, 1));
+        // Assert: the sender resets before object 1 goes out on a new stream
+        assert!(
+            matches!(
+                next,
+                NextObject::Evicted { resume_from } if resume_from == ObjectCursor::after(0)
+            ),
+            "{next:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

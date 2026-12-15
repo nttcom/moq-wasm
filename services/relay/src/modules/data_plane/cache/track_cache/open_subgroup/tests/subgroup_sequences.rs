@@ -103,6 +103,7 @@ struct ModelSubgroup {
     finished: bool,
     aborted: bool,
     reopened_runs: Vec<ObjectCursor>,
+    largest_evicted_object_id: Option<u64>,
 }
 
 impl ModelSubgroup {
@@ -127,6 +128,7 @@ struct Harness<'a> {
     streams: Vec<Option<Stream<'a>>>,
     subgroups: BTreeMap<(u64, u64), ModelSubgroup>,
     objects: BTreeSet<(u64, u64, u64)>,
+    ever_objects: BTreeSet<(u64, u64, u64)>,
     known: BTreeSet<(u64, u64)>,
     live_frontiers: BTreeMap<u64, ObjectCursor>,
     next_opening_id: u64,
@@ -145,6 +147,7 @@ impl<'a> Harness<'a> {
                 .map(|subgroup| (subgroup, ModelSubgroup::default()))
                 .collect(),
             objects: BTreeSet::new(),
+            ever_objects: BTreeSet::new(),
             known: BTreeSet::new(),
             live_frontiers: BTreeMap::new(),
             next_opening_id: 0,
@@ -196,16 +199,29 @@ impl<'a> Harness<'a> {
                     self.cache
                         .insert(stream_object_in_subgroup(group_id, subgroup_id, object_id));
                 self.objects.insert((group_id, subgroup_id, object_id));
+                self.ever_objects.insert((group_id, subgroup_id, object_id));
             }
             Operation::Evict => {
                 self.runtime
                     .block_on(tokio::time::advance(TTL + Duration::from_secs(1)));
                 self.cache.evict(TTL);
-                for (group_id, _, object_id) in std::mem::take(&mut self.objects) {
+                for (group_id, subgroup_id, object_id) in std::mem::take(&mut self.objects) {
                     self.known.remove(&(group_id, object_id));
+                    if self.group_is_live(group_id) {
+                        let subgroup = self
+                            .subgroups
+                            .get_mut(&(group_id, subgroup_id))
+                            .unwrap_or_else(|| unreachable!("the model holds every subgroup"));
+                        subgroup.largest_evicted_object_id = Some(
+                            subgroup
+                                .largest_evicted_object_id
+                                .map_or(object_id, |largest| largest.max(object_id)),
+                        );
+                    }
                 }
                 for group_id in GROUP_IDS {
                     if !self.group_is_live(group_id) {
+                        self.ever_objects.retain(|(group, _, _)| *group != group_id);
                         for subgroup_id in 0..SUBGROUPS {
                             self.subgroups
                                 .insert((group_id, subgroup_id), ModelSubgroup::default());
@@ -306,6 +322,7 @@ impl<'a> Harness<'a> {
             }
         }
         self.objects.insert((group_id, subgroup_id, object_id));
+        self.ever_objects.insert((group_id, subgroup_id, object_id));
         // A live object proves only its own position (§10.4.2).
         self.known.insert((group_id, object_id));
         if let Some(frontier) = self.live_frontiers.get_mut(&group_id) {
@@ -368,14 +385,34 @@ impl<'a> Harness<'a> {
             .range((group_id, subgroup_id, from)..=(group_id, subgroup_id, u64::MAX))
             .map(|(_, _, object_id)| *object_id)
             .find(|object_id| run_end.is_none_or(|end| ObjectCursor::At(*object_id) < end));
+        if let Some(evicted) = subgroup
+            .largest_evicted_object_id
+            .filter(|evicted| *evicted >= from)
+            && next.is_none_or(|object_id| object_id > evicted)
+        {
+            return Next::Evicted(ObjectCursor::after(evicted));
+        }
         match next {
             Some(object_id) => Next::Object(object_id),
             // A superseded run never continues into the next one (§10.4.3).
             None if run_end.is_some() => Next::Aborted,
             None if subgroup.opening.is_some() => Next::Waits,
             None if subgroup.aborted => Next::Aborted,
-            None => Next::Finished,
+            None if subgroup.finished => Next::Finished,
+            // The ledger forgot this Stream subgroup or never knew it ended.
+            None => Next::Aborted,
         }
+    }
+
+    fn missed_object_since(&self, group_id: u64, subgroup_id: u64, from: u64) -> bool {
+        self.ever_objects
+            .iter()
+            .any(|&(group, subgroup, object_id)| {
+                group == group_id
+                    && subgroup == subgroup_id
+                    && object_id >= from
+                    && !self.objects.contains(&(group, subgroup, object_id))
+            })
     }
 
     fn check(&self) -> Result<(), TestCaseError> {
@@ -384,6 +421,15 @@ impl<'a> Harness<'a> {
                 for from in positions() {
                     let actual =
                         poll_next(self.cache, key(*group_id, *subgroup_id), generation, from);
+                    if matches!(actual, Next::Finished) {
+                        prop_assert!(
+                            !self.missed_object_since(*group_id, *subgroup_id, from),
+                            "Finished returned after a missed object of group {} subgroup {} from {}",
+                            group_id,
+                            subgroup_id,
+                            from
+                        );
+                    }
                     prop_assert_eq!(
                         actual,
                         self.expected_next(*group_id, *subgroup_id, generation, from),
@@ -421,6 +467,7 @@ impl<'a> Harness<'a> {
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Object(u64),
+    Evicted(ObjectCursor),
     Finished,
     Aborted,
     Waits,
@@ -433,6 +480,7 @@ fn poll_next(cache: &TrackCache, key: SubgroupKey, generation: usize, from: u64)
         Poll::Ready(Ok(NextObject::Object(object))) => {
             Next::Object(object.object.location.object_id)
         }
+        Poll::Ready(Ok(NextObject::Evicted { resume_from })) => Next::Evicted(resume_from),
         Poll::Ready(Ok(NextObject::Finished)) => Next::Finished,
         Poll::Ready(Ok(NextObject::Aborted)) => Next::Aborted,
         Poll::Ready(other) => {

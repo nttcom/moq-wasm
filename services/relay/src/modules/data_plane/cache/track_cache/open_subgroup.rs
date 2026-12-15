@@ -121,6 +121,10 @@ pub(crate) struct SubgroupRun {
 pub(crate) enum NextObject {
     Object(Arc<CachedObject>),
     Partial(Arc<PartialObject>),
+    /// The cache lost objects of the subgroup before `resume_from`.
+    Evicted {
+        resume_from: ObjectCursor,
+    },
     Finished,
     Aborted,
 }
@@ -343,7 +347,7 @@ impl TrackCache {
             let in_run =
                 |object_id: u64| run_end.is_none_or(|end| ObjectCursor::At(object_id) < end);
             let next_object = ledger
-                .next_subgroup_object(key, from, Instant::now())
+                .next_subgroup_object(key, from)
                 .filter(|object| in_run(object.object.location.object_id));
             let next_partial = ledger
                 .next_subgroup_partial(key, from)
@@ -353,12 +357,38 @@ impl TrackCache {
                         partial.object.location.object_id < object.object.location.object_id
                     })
                 });
+            let next_object_id = match (&next_object, &next_partial) {
+                (_, Some(partial)) => Some(partial.object.location.object_id),
+                (Some(object), None) => Some(object.object.location.object_id),
+                (None, None) => None,
+            };
+            let evicted_before_next = ledger
+                .largest_evicted_object_ids
+                .get(&key)
+                .copied()
+                .filter(|evicted| ObjectCursor::At(*evicted) >= from)
+                .filter(|evicted| next_object_id.is_none_or(|next| *evicted < next));
+            let expired_next = next_object
+                .as_ref()
+                .filter(|object| next_partial.is_none() && object.is_expired(Instant::now()))
+                .map(|object| object.object.location.object_id);
+            if let Some(lost) = evicted_before_next.or(expired_next) {
+                return Some(NextObject::Evicted {
+                    resume_from: ObjectCursor::after(lost),
+                });
+            }
             match (next_object, next_partial) {
                 (_, Some(partial)) => Some(NextObject::Partial(partial)),
                 (Some(object), None) => Some(NextObject::Object(object)),
                 (None, None) if run_end.is_some() => Some(NextObject::Aborted),
                 (None, None) if ledger.is_open(key) => None,
                 (None, None) if ledger.aborted_subgroups.contains(&key) => {
+                    Some(NextObject::Aborted)
+                }
+                (None, None)
+                    if matches!(key, SubgroupKey::Stream { .. })
+                        && !ledger.finished_subgroups.contains(&key) =>
+                {
                     Some(NextObject::Aborted)
                 }
                 (None, None) => Some(NextObject::Finished),
@@ -414,13 +444,21 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        data_plane::cache::track_cache::MAX_SUBGROUPS_PER_GROUP,
+        data_plane::cache::{cached_object::CacheStamp, track_cache::MAX_SUBGROUPS_PER_GROUP},
         test_support::relay_harness::fixtures::cached_object::{
             arriving_object, datagram_object, fill_group_with_subgroups, insert_aborted_group,
             next_subgroup_object, open_group, stream_key, stream_object, stream_object_in_subgroup,
             subgroup_key,
         },
     };
+
+    fn expiring_after(object: CachedObject, duration: Duration) -> CachedObject {
+        CacheStamp {
+            max_cache_duration: Some(duration),
+            ..CacheStamp::default()
+        }
+        .apply(object)
+    }
 
     async fn next_at(cache: &TrackCache, object_id: u64) -> NextObject {
         next_subgroup_object(cache, stream_key(0), 0, ObjectCursor::At(object_id))
@@ -469,15 +507,173 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn next_subgroup_object_or_wait_is_finished_for_never_opened_subgroup() {
+    async fn next_subgroup_object_or_wait_is_aborted_for_never_opened_subgroup() {
         // Arrange: a fetch fill wrote the object without any live stream
         let cache = TrackCache::new();
         let _ = cache.insert(stream_object(0, 0));
-        // Act / Assert: nothing will ever close it, so waiting would hang
+        // Act / Assert: the ledger does not know that the subgroup finished
         assert!(matches!(
             next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(1)).await,
-            Ok(NextObject::Finished)
+            Ok(NextObject::Aborted)
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_reports_an_evicted_tail_then_finishes() {
+        // Arrange: closed subgroup with objects 0, 1, 2; tail object 2 expired and evicted
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object(0, 0));
+        let _ = open.insert(stream_object(0, 1));
+        let _ = open.insert(expiring_after(stream_object(0, 2), Duration::from_secs(1)));
+        open.finish();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        cache.evict(Duration::from_secs(10));
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(2)).await;
+        let after = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::after(2)).await;
+        // Assert: the sender resets for the lost object, then closes with FIN
+        assert!(
+            matches!(
+                next,
+                Ok(NextObject::Evicted { resume_from }) if resume_from == ObjectCursor::after(2)
+            ),
+            "{next:?}"
+        );
+        assert!(matches!(after, Ok(NextObject::Finished)), "{after:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_reports_a_middle_eviction_before_later_objects() {
+        // Arrange: object 1 expired and evicted while object 2 remains cached
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object(0, 0));
+        let _ = open.insert(expiring_after(stream_object(0, 1), Duration::from_secs(1)));
+        let _ = open.insert(stream_object(0, 2));
+        open.finish();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        cache.evict(Duration::from_secs(10));
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(1)).await;
+        let after = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(2)).await;
+        // Assert: object 2 waits for the reset that follows lost object 1
+        assert!(
+            matches!(
+                next,
+                Ok(NextObject::Evicted { resume_from }) if resume_from == ObjectCursor::after(1)
+            ),
+            "{next:?}"
+        );
+        assert_eq!(
+            after.unwrap().unwrap().object.location.object_id,
+            2,
+            "object 2 is sent on the new stream"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_treats_an_expired_object_as_lost_before_eviction() {
+        // Arrange: object 0 expired, not evicted yet; object 1 is still readable
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(expiring_after(stream_object(0, 0), Duration::from_secs(1)));
+        let _ = open.insert(stream_object(0, 1));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+        // Assert: the sender must not step over the expired object silently
+        assert!(
+            matches!(
+                next,
+                Ok(NextObject::Evicted { resume_from }) if resume_from == ObjectCursor::after(0)
+            ),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_ignores_an_eviction_below_from() {
+        // Arrange: object 0 expired and evicted; object 1 remains cached
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(expiring_after(stream_object(0, 0), Duration::from_secs(1)));
+        let _ = open.insert(stream_object(0, 1));
+        open.finish();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        cache.evict(Duration::from_secs(10));
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(1)).await;
+        // Assert: no object in [from, M], as M is below from
+        assert_eq!(
+            next.unwrap().unwrap().object.location.object_id,
+            1,
+            "object 1 is not blocked by an eviction below the cursor"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_reports_eviction_in_an_open_subgroup() {
+        // Arrange: the subgroup stays open after object 0 expired and evicted
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(expiring_after(stream_object(0, 0), Duration::from_secs(1)));
+        let _ = open.insert(stream_object(0, 1));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        cache.evict(Duration::from_secs(10));
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+        let after = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(1)).await;
+        // Assert
+        assert!(
+            matches!(
+                next,
+                Ok(NextObject::Evicted { resume_from }) if resume_from == ObjectCursor::after(0)
+            ),
+            "{next:?}"
+        );
+        assert_eq!(
+            after.unwrap().unwrap().object.location.object_id,
+            1,
+            "the open subgroup continues with its cached object"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_is_aborted_when_a_finished_group_vanished() {
+        // Arrange: the finished subgroup's only object expired and was evicted
+        let cache = TrackCache::new();
+        open_group(&cache, 0, &[0]).finish();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        cache.evict(Duration::from_secs(10));
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+        // Assert: the ledger forgot the finished subgroup, so it cannot claim a FIN
+        assert!(matches!(next, Ok(NextObject::Aborted)), "{next:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_subgroup_object_or_wait_is_aborted_when_an_aborted_group_vanished() {
+        // Arrange: the aborted subgroup's only object expired and was evicted
+        let cache = TrackCache::new();
+        insert_aborted_group(&cache, 0, &[0]);
+        tokio::time::advance(Duration::from_secs(11)).await;
+        cache.evict(Duration::from_secs(10));
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+        // Assert
+        assert!(matches!(next, Ok(NextObject::Aborted)), "{next:?}");
+    }
+
+    #[tokio::test]
+    async fn next_subgroup_object_or_wait_is_finished_after_a_finished_subgroup_was_sent() {
+        // Arrange: every object is sent and still cached
+        let cache = TrackCache::new();
+        open_group(&cache, 0, &[0, 1]).finish();
+        // Act
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(2)).await;
+        // Assert
+        assert!(matches!(next, Ok(NextObject::Finished)), "{next:?}");
     }
 
     #[tokio::test]

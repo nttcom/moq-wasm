@@ -62,6 +62,9 @@ pub(super) struct Ledger {
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
+    /// The largest Object ID evicted from each Stream subgroup; an open group
+    /// can outlive many objects, so only the high-water mark is kept.
+    pub(super) largest_evicted_object_ids: BTreeMap<SubgroupKey, u64>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
     pub(super) groups_closed_since_eviction: Vec<u64>,
     pub(super) known_ranges: KnownRanges,
@@ -120,11 +123,24 @@ impl Ledger {
                 self.finished_subgroups
                     .extract_if(keys.clone(), |_| true)
                     .for_each(drop);
+                self.largest_evicted_object_ids
+                    .extract_if(keys.clone(), |_, _| true)
+                    .for_each(drop);
                 self.reopened_run_first_object_ids
                     .extract_if(keys, |_, _| true)
                     .for_each(drop);
             }
         }
+    }
+
+    pub(super) fn record_evicted(&mut self, key: SubgroupKey, object_id: u64) {
+        if !matches!(key, SubgroupKey::Stream { .. }) {
+            return;
+        }
+        self.largest_evicted_object_ids
+            .entry(key)
+            .and_modify(|largest| *largest = (*largest).max(object_id))
+            .or_insert(object_id);
     }
 
     pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {
@@ -147,15 +163,22 @@ impl Ledger {
             let status_objects: Vec<_> = self
                 .group_objects(group_id, ObjectCursor::At(0))
                 .filter(|object| object.persisted)
-                .map(|object| (object.received_at, object.object.location))
+                .map(|object| {
+                    (
+                        object.received_at,
+                        object.object.location,
+                        object.subgroup_key(),
+                    )
+                })
                 .collect();
-            for (received_at, at) in status_objects {
+            for (received_at, at, key) in status_objects {
                 if Some(at) == newest_of_live_track {
                     self.eviction_queues.return_arrival((received_at, at));
                 } else {
                     self.eviction_queues
                         .forget_memory_payload((received_at, at));
                     self.objects.remove(&at);
+                    self.record_evicted(key, at.object_id);
                     removed.push(at);
                 }
             }
@@ -254,10 +277,9 @@ impl Ledger {
         &self,
         key: SubgroupKey,
         from: ObjectCursor,
-        now: Instant,
     ) -> Option<Arc<CachedObject>> {
         self.group_objects(key.group_id(), from)
-            .find(|object| object.subgroup_key() == key && !object.is_expired(now))
+            .find(|object| object.subgroup_key() == key)
             .cloned()
     }
 

@@ -241,15 +241,19 @@ impl SubgroupSource {
         let subgroup_ended = async move {
             let mut cursor = unsent;
             loop {
-                let object_id = match cache
+                cursor = match cache
                     .next_subgroup_object_or_wait(key, generation, cursor)
                     .await
                 {
-                    Ok(NextObject::Object(object)) => object.object.location.object_id,
-                    Ok(NextObject::Partial(partial)) => partial.object.location.object_id,
+                    Ok(NextObject::Object(object)) => {
+                        ObjectCursor::after(object.object.location.object_id)
+                    }
+                    Ok(NextObject::Partial(partial)) => {
+                        ObjectCursor::after(partial.object.location.object_id)
+                    }
+                    Ok(NextObject::Evicted { resume_from }) => resume_from,
                     _ => break,
                 };
-                cursor = ObjectCursor::after(object_id);
             }
         };
         let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
@@ -510,6 +514,14 @@ impl GroupSender {
                     let deadline = task.source.delivery_deadline(partial.received_at);
                     (NextObject::Partial(partial), first, deadline)
                 }
+                SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
+                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    stream_priority = None;
+                    last_deadline = None;
+                    sent.end_reason = "evicted";
+                    sent.unsent = resume_from;
+                    continue;
+                }
                 SubgroupNext::Cache(NextObject::Finished) => {
                     if let Some(mut sender) = sender {
                         if let Err(error) = sender.close().await {
@@ -645,7 +657,17 @@ impl GroupSender {
                         sent.object_count += 1;
                     }
                     Err(error) => {
-                        tracing::debug!(object_id, ?error, "skipping unloadable object")
+                        tracing::debug!(
+                            object_id,
+                            ?error,
+                            "unloadable object lost; resetting egress stream"
+                        );
+                        Self::reset_after_loss(&mut task, &mut sender).await;
+                        stream_priority = None;
+                        last_deadline = None;
+                        sent.end_reason = "unloadable";
+                        sent.unsent = ObjectCursor::after(object_id);
+                        continue;
                     }
                 },
                 NextObject::Partial(partial) => {
@@ -696,12 +718,26 @@ impl GroupSender {
                         }
                     }
                 }
-                NextObject::Finished | NextObject::Aborted => {
+                NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
                     unreachable!("only objects reach this point")
                 }
             }
             last_deadline = deadline;
             sent.unsent = ObjectCursor::after(object_id);
+        }
+    }
+
+    /// draft-14 §10.4.3: an object after a lost one is not the next object of the
+    /// stream, so it goes on a new one.
+    async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
+        task.preemptible = None;
+        if let Some(sender) = sender.take() {
+            Self::reset(
+                sender,
+                &task.delivery_stats,
+                DataStreamResetCode::InternalError,
+            )
+            .await;
         }
     }
 
@@ -896,6 +932,10 @@ impl GroupSender {
         loop {
             let object = match task.source.next(cursor, None).await {
                 SubgroupNext::Cache(NextObject::Object(object)) => object,
+                SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
+                    cursor = resume_from;
+                    continue;
+                }
                 SubgroupNext::Held => match task.source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -992,6 +1032,10 @@ impl GroupSender {
         loop {
             let object = match source.next(cursor, None).await {
                 SubgroupNext::Cache(NextObject::Object(object)) => object,
+                SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
+                    cursor = resume_from;
+                    continue;
+                }
                 SubgroupNext::Held => match source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1162,6 +1206,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use anyhow::Context;
+    use bytes::Bytes;
     use moqt::TransportSendError;
     use tokio::sync::{mpsc, watch};
 
@@ -1171,7 +1216,12 @@ mod tests {
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
-        data_plane::cache::track_cache::TrackCache,
+        data_plane::cache::{
+            cached_object::{CacheStamp, CachedObject},
+            disk_cache::DiskCacheTask,
+            store::TrackCacheStore,
+            track_cache::TrackCache,
+        },
         domain::{
             delivery_control::DeliveryControl, object_cursor::ObjectCursor,
             publish_done_reason::PublishDoneReason, track_key::TrackKey,
@@ -1182,13 +1232,44 @@ mod tests {
             relay_harness::{
                 MockPublisher, MockPublisherObservers, Sent,
                 fixtures::{
-                    cached_object::{next_subgroup_object, open_group, stream_key},
+                    cached_object::{
+                        next_subgroup_object, open_group, stream_key, stream_object,
+                        stream_object_with_payload,
+                    },
+                    disk_cache::{TempDir, wait_until_stored},
+                    location,
                     subscription::make_subscription,
                 },
             },
             within,
         },
     };
+
+    fn expiring_after(object: CachedObject, duration: Duration) -> CachedObject {
+        CacheStamp {
+            max_cache_duration: Some(duration),
+            ..CacheStamp::default()
+        }
+        .apply(object)
+    }
+
+    async fn next_events(sent: &mut mpsc::UnboundedReceiver<Sent>, count: usize) -> Vec<String> {
+        let mut events = Vec::new();
+        while events.len() < count {
+            events.push(match within(sent.recv()).await {
+                Some(Sent::Object(moqt::object::SubgroupPart::Header(start))) => {
+                    format!("header {}", start.group_id)
+                }
+                Some(Sent::Object(moqt::object::SubgroupPart::Object(object))) => {
+                    format!("{}/{}", object.location.group_id, object.location.object_id)
+                }
+                Some(Sent::Closed) => "fin".to_string(),
+                Some(Sent::Reset(code)) => format!("reset {code:?}"),
+                other => panic!("unexpected downstream event: {other:?}"),
+            });
+        }
+        events
+    }
 
     fn run_group_sender(
         cache: &Arc<TrackCache>,
@@ -1483,6 +1564,115 @@ mod tests {
         assert!(DELIVERY_TIMEOUT < STREAM_CREDIT_TIMEOUT);
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(priorities.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_evicted_tail_resets_the_stream_and_ends_without_a_fin() {
+        // Arrange: closed subgroup 0, 1, 2; only object 2 expired and was evicted
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object(0, 0));
+        let _ = open.insert(stream_object(0, 1));
+        let _ = open.insert(expiring_after(
+            stream_object(0, 2),
+            Duration::from_millis(1),
+        ));
+        open.finish();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        cache.evict(Duration::from_secs(10));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher);
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+        let steps = next_events(&mut observers.sent, 4).await;
+        let no_more = tokio::time::timeout(Duration::from_millis(50), observers.sent.recv()).await;
+
+        // Assert: the tail loss resets the stream and sends no FIN
+        assert_eq!(steps, vec!["header 0", "0/0", "0/1", "reset InternalError"]);
+        assert!(no_more.is_err(), "no FIN may follow the reset: {no_more:?}");
+    }
+
+    #[tokio::test]
+    async fn an_evicted_middle_object_resets_the_stream_and_later_objects_use_a_new_one() {
+        // Arrange: open subgroup 0, 1, 2; object 1 expired and was evicted
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object(0, 0));
+        let _ = open.insert(expiring_after(
+            stream_object(0, 1),
+            Duration::from_millis(1),
+        ));
+        let _ = open.insert(stream_object(0, 2));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        cache.evict(Duration::from_secs(10));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher);
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+        let first = next_events(&mut observers.sent, 5).await;
+        let _ = open.insert(stream_object(0, 3));
+        let later = next_events(&mut observers.sent, 1).await;
+        open.finish();
+        let end = next_events(&mut observers.sent, 1).await;
+
+        // Assert: object 2 and the later live object 3 arrive on the new stream
+        assert_eq!(
+            first,
+            vec!["header 0", "0/0", "reset InternalError", "header 0", "0/2"]
+        );
+        assert_eq!(later, vec!["0/3"]);
+        assert_eq!(end, vec!["fin"]);
+    }
+
+    #[tokio::test]
+    async fn an_unloadable_payload_resets_the_stream_and_later_objects_use_a_new_one() {
+        // Arrange: object 1 is the oldest, spills to disk and its segment disappears
+        let dir = TempDir::new("group-sender-unloadable");
+        let disk = DiskCacheTask::run(dir.config(u64::MAX));
+        let payload_len = stream_object(0, 0).object.payload.len() as u64;
+        let store = TrackCacheStore::with_disk(Some(disk.handle()), 2 * payload_len);
+        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        let stamp = CacheStamp {
+            max_cache_duration: None,
+            persist: true,
+            status_may_change: false,
+        };
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stamp.apply(stream_object_with_payload(
+            0,
+            1,
+            Bytes::from_static(b"stored!"),
+        )));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let _ = open.insert(stream_object(0, 0));
+        let _ = open.insert(stream_object(0, 2));
+        open.finish();
+        wait_until_stored(&cache, location(0, 1)).await;
+        store.evict(Duration::from_secs(3600));
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher);
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+        let steps = next_events(&mut observers.sent, 6).await;
+
+        // Assert
+        assert_eq!(
+            steps,
+            vec![
+                "header 0",
+                "0/0",
+                "reset InternalError",
+                "header 0",
+                "0/2",
+                "fin"
+            ]
+        );
     }
 
     #[tokio::test]

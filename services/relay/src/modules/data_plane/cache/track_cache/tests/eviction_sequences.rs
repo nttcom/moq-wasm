@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::pin,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
 
 use moqt::{TrackProperties, object::Location};
 use proptest::{collection::vec, prelude::*, sample::select};
@@ -7,9 +12,10 @@ use tokio::time::Instant;
 use crate::modules::{
     data_plane::cache::{
         cached_object::CacheStamp,
-        track_cache::{CacheOccupancy, PUBLISHER_GONE_GRACE, TrackCache, location},
+        track_cache::{CacheOccupancy, NextObject, PUBLISHER_GONE_GRACE, TrackCache, location},
     },
-    test_support::relay_harness::fixtures::cached_object::stream_object,
+    domain::object_cursor::ObjectCursor,
+    test_support::relay_harness::fixtures::cached_object::{stream_key, stream_object},
 };
 
 const TTL: Duration = Duration::from_secs(10);
@@ -68,6 +74,7 @@ struct Harness<'a> {
     cache: TrackCache,
     runtime: &'a tokio::runtime::Runtime,
     objects: BTreeMap<Location, ModelObject>,
+    ever_inserted: BTreeSet<Location>,
     live_ingests: usize,
     publisher_left_at: Option<Instant>,
     eviction_generation: u64,
@@ -79,6 +86,7 @@ impl<'a> Harness<'a> {
             cache: TrackCache::new(),
             runtime,
             objects: BTreeMap::new(),
+            ever_inserted: BTreeSet::new(),
             live_ingests: 0,
             publisher_left_at: None,
             eviction_generation: 0,
@@ -103,6 +111,20 @@ impl<'a> Harness<'a> {
             self.cache.insert(object)
         };
         self.objects.entry(at).or_insert(model).live |= live;
+        self.ever_inserted.insert(at);
+    }
+
+    fn missed_objects_in(&self, group_id: u64, from: u64) -> impl Iterator<Item = Location> + '_ {
+        let now = Instant::now();
+        self.ever_inserted.iter().copied().filter(move |at| {
+            at.group_id == group_id
+                && at.object_id >= from
+                && self.objects.get(at).is_none_or(|object| {
+                    object
+                        .expires_at
+                        .is_some_and(|expires_at| now >= expires_at)
+                })
+        })
     }
 
     fn apply(&mut self, operation: &Operation) {
@@ -205,6 +227,27 @@ impl<'a> Harness<'a> {
                     "knowledge of {:?}",
                     at
                 );
+            }
+            for from in OBJECT_IDS.into_iter().chain([3, u64::MAX]) {
+                let next = pin!(self.cache.next_subgroup_object_or_wait(
+                    stream_key(group_id),
+                    0,
+                    ObjectCursor::At(from),
+                ));
+                match next.poll(&mut Context::from_waker(Waker::noop())) {
+                    Poll::Ready(Ok(NextObject::Finished)) => {
+                        let missed: Vec<Location> =
+                            self.missed_objects_in(group_id, from).collect();
+                        prop_assert!(
+                            missed.is_empty(),
+                            "Finished returned for group {} from {} after missing {:?}",
+                            group_id,
+                            from,
+                            missed
+                        );
+                    }
+                    Poll::Ready(_) | Poll::Pending => {}
+                }
             }
         }
         Ok(())
