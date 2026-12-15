@@ -7,8 +7,9 @@
   `subscribe_group_start` of a track the session still subscribes to, like a
   second PUBLISH of a track it still publishes, waits up to 1 s for the first
   to end and then fails with a `RequestError` whose `code()` is
-  `RequestErrorCode::DuplicateSubscription`, instead of being accepted.
-  draft-14 sessions still accept it. To migrate:
+  `RequestErrorCode::DuplicateSubscription`, instead of being accepted. The
+  relay refuses it, so this starts when the relay is updated, also for
+  earlier SDK versions. draft-14 sessions still accept it. To migrate:
   - read the track through one `Subscription` and pass its objects to every
     consumer in the application;
   - to subscribe again, drop the first `Subscription` or call its `close()`
