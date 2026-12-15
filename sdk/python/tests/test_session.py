@@ -12,7 +12,7 @@ import pytest
 import moq_wasm
 from moq_wasm import _native
 from moq_wasm.media import create_broadcast
-from tests.cancellation import cancel_as_it_resumes
+from tests.cancellation import CancellableTask
 from tests.conftest import REPO_ROOT, started_relay
 from tests.relay_sessions import TIMEOUT_SECONDS, TRACK, connect, publisher_with_track, room, within
 
@@ -67,10 +67,10 @@ async def test_an_announce_cancelled_as_the_relay_accepted_it_withdraws_the_name
     watcher = await connect(relay_url)
     events = await within(watcher.watch_namespaces(prefix))
     publisher = await connect(relay_url)
-    announcing = asyncio.create_task(publisher.announce([*prefix, "alice"]))
+    announcing = CancellableTask(publisher.announce([*prefix, "alice"]))
 
     # Act
-    await within(cancel_as_it_resumes(announcing))
+    await within(announcing.cancel_as_it_resumes())
     latest = await within(anext(events))
     if latest.active:
         latest = await within(anext(events))
@@ -86,8 +86,8 @@ async def test_a_watch_cancelled_as_the_relay_accepted_it_lets_the_session_watch
     # Arrange
     prefix = room()
     watcher = await connect(relay_url)
-    watching = asyncio.create_task(watcher.watch_namespaces(prefix))
-    await within(cancel_as_it_resumes(watching))
+    watching = CancellableTask(watcher.watch_namespaces(prefix))
+    await within(watching.cancel_as_it_resumes())
     publisher = await connect(relay_url)
 
     # Act
@@ -105,10 +105,10 @@ async def test_a_subscribe_cancelled_as_the_relay_accepted_it_unsubscribes(relay
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
-    subscribing = asyncio.create_task(subscriber.subscribe(namespace, TRACK))
+    subscribing = CancellableTask(subscriber.subscribe(namespace, TRACK))
 
     # Act
-    await within(cancel_as_it_resumes(subscribing))
+    await within(subscribing.cancel_as_it_resumes())
 
     # Assert: the relay stops taking the publisher's objects once nobody subscribes
     async def taken_by_nobody() -> None:

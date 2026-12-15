@@ -10,7 +10,7 @@ from moq_wasm._session import _Connecting
 from moq_wasm import _token
 from moq_wasm._token import TokenKeeper
 
-from tests.cancellation import cancel_as_it_resumes
+from tests.cancellation import CancellableTask
 from tests.fake_native import TIMEOUT_SECONDS, FakeRelay, native_future, open_session, unsigned_token, until, within
 
 NAMESPACE = ["anon", "room", "bot"]
@@ -1045,10 +1045,10 @@ async def test_a_track_publish_cancelled_as_the_relay_accepted_it_ends_before_th
     native = relay.sessions[0]
     registering = native.publish_track
     native.publish_track = lambda namespace, name, **options: native_future(registering(namespace, name, **options))
-    publishing = asyncio.create_task(session.publish_track(NAMESPACE, "status", publish=True))
-    await within(cancel_as_it_resumes(publishing))
+    publishing = CancellableTask(session.publish_track(NAMESPACE, "status", publish=True))
+    await within(publishing.cancel_as_it_resumes())
     with pytest.raises(asyncio.CancelledError):
-        await publishing
+        await publishing.task
 
     # Act
     await within(session.publish_track(NAMESPACE, "status", publish=True))
@@ -1064,9 +1064,9 @@ async def test_a_subscriber_that_came_as_its_waiter_was_cancelled_goes_to_the_ne
     session = await open_session(relay)
     writer = await session.publish_track(NAMESPACE, "status")
     native_writer = relay.sessions[0].writers["status"]
-    waiting = asyncio.create_task(writer.next_subscriber())
+    waiting = CancellableTask(writer.next_subscriber())
     await until(lambda: native_writer.subscriber_waits > 0)
-    cancelled = cancel_as_it_resumes(waiting)
+    cancelled = waiting.cancel_as_it_resumes()
 
     # Act
     native_writer.subscribers.put_nowait(True)
@@ -1074,6 +1074,6 @@ async def test_a_subscriber_that_came_as_its_waiter_was_cancelled_goes_to_the_ne
 
     # Assert
     with pytest.raises(asyncio.CancelledError):
-        await waiting
+        await waiting.task
     assert await within(writer.next_subscriber()) is True
     await session.close()
