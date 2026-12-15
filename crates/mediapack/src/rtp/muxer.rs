@@ -242,6 +242,7 @@ impl Muxer {
                 },
                 ssrc: Some(self.ssrc_attribute(&self.video)),
                 rtcp_mux: destination.rtcp_mux,
+                rtcp_port: None,
             });
         }
         if streams.has_audio {
@@ -267,6 +268,7 @@ impl Muxer {
                 },
                 ssrc: Some(self.ssrc_attribute(&self.audio)),
                 rtcp_mux: destination.rtcp_mux,
+                rtcp_port: None,
             });
         }
         Some(SessionDescription {
