@@ -201,6 +201,8 @@ impl CatalogFeed {
             let mut track = track;
             let mut latest: Option<Event> = None;
             let mut readers: Vec<mpsc::UnboundedSender<Result<Event, String>>> = Vec::new();
+            let mut open = true;
+            let mut failure: Option<String> = None;
             loop {
                 tokio::select! {
                     reader = new_readers.recv() => match reader {
@@ -208,24 +210,33 @@ impl CatalogFeed {
                             if let Some(latest) = &latest {
                                 let _ = reader.send(Ok(latest.clone()));
                             }
-                            readers.push(reader);
+                            if let Some(failure) = &failure {
+                                let _ = reader.send(Err(failure.clone()));
+                            }
+                            if open {
+                                readers.push(reader);
+                            }
                         }
                         None => break,
                     },
-                    item = track.next() => match item {
+                    item = track.next(), if open => match item {
                         Ok(Some(event)) => {
-                            if matches!(event, Event::Object(_)) {
+                            if matches!(&event, Event::Object(object) if !object.payload.is_empty()) {
                                 latest = Some(event.clone());
                             }
                             readers.retain(|reader| reader.send(Ok(event.clone())).is_ok());
                         }
-                        Ok(None) => break,
+                        Ok(None) => {
+                            open = false;
+                            readers.clear();
+                        }
                         Err(error) => {
+                            open = false;
                             let message = format!("{error:#}");
                             for reader in readers.drain(..) {
                                 let _ = reader.send(Err(message.clone()));
                             }
-                            return;
+                            failure = Some(message);
                         }
                     },
                 }
@@ -238,7 +249,8 @@ impl CatalogFeed {
     }
 
     /// A reader that starts with the latest catalog object and then receives
-    /// every later event.
+    /// every later event; once the track ended, the latest object is all it
+    /// receives.
     pub(crate) fn reader(&self) -> Result<CatalogStream> {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.readers
@@ -266,14 +278,107 @@ impl CatalogStream {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, ObjectStatus};
+    use moqt::{
+        object::{ExtensionHeaders, ForwardingPreference, Location, ObjectStatus},
+        publish::{GroupBoundary, OutgoingObject, Retention},
+    };
     use std::time::Duration;
 
     use super::*;
     use crate::{
         relay::RelayConnection,
-        test_support::{datagram_publisher, reset_stream_publisher},
+        test_support::{FakePublisher, datagram_publisher, reset_stream_publisher},
     };
+
+    async fn next_payload(stream: &mut CatalogStream) -> Option<Bytes> {
+        let event = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()?;
+        match event {
+            Event::Object(object) => Some(object.payload),
+            Event::Header(_) | Event::End { .. } => Some(Bytes::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_opened_after_the_catalog_ended_gets_the_latest_catalog() {
+        // Arrange
+        let publisher = FakePublisher::spawn();
+        let (namespace, name) = (
+            parse_namespace_path("anon/test"),
+            TrackName::from("catalog"),
+        );
+        publisher
+            .origin
+            .ensure_track(&namespace, &name, 0, Retention::NewestOnly)
+            .await
+            .unwrap();
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test")
+            .await
+            .unwrap();
+        let mut first = feed.reader().unwrap();
+        // A track that ends without a stream keeps its subscription open for
+        // the PUBLISH_DONE grace period.
+        let catalog = OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"catalog"));
+        publisher
+            .origin
+            .write(&namespace, &name, catalog)
+            .await
+            .unwrap();
+        while next_payload(&mut first).await.as_deref() != Some(&b"catalog"[..]) {}
+        publisher.origin.end_track(&namespace, &name).await.unwrap();
+        while next_payload(&mut first).await.is_some() {}
+
+        // Act
+        let mut late = feed.reader().unwrap();
+
+        // Assert
+        assert_eq!(
+            next_payload(&mut late).await.as_deref(),
+            Some(&b"catalog"[..])
+        );
+        assert_eq!(next_payload(&mut late).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_status_object_does_not_replace_the_latest_catalog() {
+        // Arrange
+        let object = |object_id, status, payload| Object {
+            location: Location {
+                group_id: 7,
+                object_id,
+            },
+            forwarding: ForwardingPreference::Datagram,
+            publisher_priority: 42,
+            status,
+            extension_headers: ExtensionHeaders::default(),
+            payload: Bytes::from_static(payload),
+            ends_group: false,
+        };
+        let url = datagram_publisher(vec![
+            object(0, ObjectStatus::Normal, b"catalog"),
+            object(1, ObjectStatus::EndOfGroup, b""),
+        ]);
+        let connection = RelayConnection::connect(&url, false, None).await.unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test")
+            .await
+            .unwrap();
+        let mut first = feed.reader().unwrap();
+        while next_payload(&mut first).await != Some(Bytes::new()) {}
+
+        // Act
+        let mut late = feed.reader().unwrap();
+
+        // Assert
+        assert_eq!(
+            next_payload(&mut late).await.as_deref(),
+            Some(&b"catalog"[..])
+        );
+    }
 
     #[tokio::test]
     async fn receives_datagrams_and_empty_status_objects_without_losing_fields() {
