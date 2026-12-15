@@ -239,7 +239,7 @@ async function sleepUntilUnixMicros(dueMicros: number): Promise<void> {
 
 async function openMp4(file: File): Promise<Mp4Media> {
   await loadMoqt()
-  const index = new Mp4Index(await readMoovAtom(file))
+  const index = new Mp4Index(await readMoovAtom(file), file.size)
   try {
     const video = index.video()
     if (!video) {
