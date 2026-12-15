@@ -21,6 +21,11 @@ spec:
     spec:
       # Longer than RELAY_DRAIN_TIMEOUT_SECS (30 s) so that clients get GOAWAY and time to leave.
       terminationGracePeriodSeconds: 45
+      {{- if $diskCacheBytes }}
+      # The image runs as uid 65532, which must be able to write the disk cache.
+      securityContext:
+        fsGroup: 65532
+      {{- end }}
       containers:
         - name: relay
           image: {{ include "moq-wasm.image" (dict "root" . "name" "relay") }}
