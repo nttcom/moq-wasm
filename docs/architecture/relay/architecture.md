@@ -202,7 +202,7 @@ Client `GOAWAY` is logged only. Relay-peer `GOAWAY` re-runs `UpstreamPublisherRe
 With `RELAY_MOQT_VERSIONS=draft-14,draft-18`, peers of both drafts share tracks transparently:
 - **Mandatory Track Properties**: Refused at receipt by `moqt` (`UNSUPPORTED_EXTENSION`, mapped to `NOT_SUPPORTED` for draft-14); cached checks use `SubscribeHandler::understands` / `FetchHandler::understands`.
 - **Single-preference conversion for draft-14**: `TrackCache::fix_single_preference` locks a draft-14 session's first scheduled preference for the track (consistent across live + FETCH to avoid `ObjectLedger` conflicts). Stream-locked sessions wrap datagrams as single-object streams on reserved Subgroup ID `2^61 + object_id` (`≥ 2^61` dropped); datagram-locked sessions send stream objects as datagrams (oversized dropped & counted in `datagrams_dropped`).
-- **Draft-18 values ≥ 2^62 (`UnencodableObject`)**: Extension header → reset subgroup stream and resume on new stream (or drop datagram); Group/Object ID → reset + end subscription with `PUBLISH_DONE(INTERNAL_ERROR)`; Subgroup ID → reset subgroup; FETCH → reset `INTERNAL_ERROR`.
+- **Unencodable objects (`UnencodableObject`)**: Draft-18 values ≥ 2^62 toward draft-14 and a `DoesNotExist` status toward draft-18. Extension header or status → reset subgroup stream and resume on new stream (or drop datagram); Group/Object ID → reset + end subscription with `PUBLISH_DONE(INTERNAL_ERROR)`; Subgroup ID → reset subgroup; FETCH → reset `INTERNAL_ERROR` (draft-18 FETCH skips non-Normal statuses as a gap).
 - **Cascading**: Inner endpoints negotiate `RELAY_MOQT_VERSIONS`, preserving draft-18 properties/mixed preferences across draft-18 relays.
 
 ## Cascading relays (`modules/cascading`)

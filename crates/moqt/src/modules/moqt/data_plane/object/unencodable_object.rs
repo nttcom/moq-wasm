@@ -1,9 +1,13 @@
 use thiserror::Error;
 
+use super::object_status::ObjectStatus;
+
 /// The field of an object that the session's draft cannot carry: a draft-18
 /// value of 2^62 or more sent on draft-14, whose varints stop below it
-/// (draft-14 §1.4). Nothing of the object was written. A send that fails for
-/// this reason has it in its error chain (`UnencodableObject::in_chain`).
+/// (draft-14 §1.4), or a draft-14 DoesNotExist status sent on draft-18,
+/// which has no such status (draft-18 §11.2.1.1). Nothing of the object was
+/// written. A send that fails for this reason has it in its error chain
+/// (`UnencodableObject::in_chain`).
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnencodableObject {
@@ -19,6 +23,10 @@ pub enum UnencodableObject {
     /// fails; the next one of the same subgroup can still be sent.
     #[error("extension header {key} exceeds a draft-14 varint")]
     ExtensionHeaders { key: u64 },
+    /// The Object Status. Only this object fails; the next one of the same
+    /// datagram run or subgroup can still be sent.
+    #[error("Object status {status:?} is not carried by draft-18")]
+    Status { status: ObjectStatus },
 }
 
 impl UnencodableObject {

@@ -21,6 +21,7 @@ use crate::modules::moqt::{
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
             subgroup::object_id_from_delta,
+            unencodable_object::UnencodableObject,
         },
         stream::{
             fetch_data_receiver::{Fetch, FetchDataReceiver},
@@ -72,7 +73,7 @@ fn status_code(status: ObjectStatus) -> anyhow::Result<u64> {
         ObjectStatus::Normal => Ok(0x0),
         ObjectStatus::EndOfGroup => Ok(0x3),
         ObjectStatus::EndOfTrack => Ok(0x4),
-        ObjectStatus::DoesNotExist => anyhow::bail!("draft-18 has no DoesNotExist status"),
+        ObjectStatus::DoesNotExist => Err(UnencodableObject::Status { status }.into()),
     }
 }
 
@@ -1001,6 +1002,7 @@ mod tests {
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
+            unencodable_object::UnencodableObject,
         },
         runtime::dispatch::incoming_object::IncomingDatagram,
         version::{
@@ -1127,6 +1129,35 @@ mod tests {
                 end_of_group
             ]
         );
+    }
+
+    #[test]
+    fn a_does_not_exist_status_is_unencodable_by_datagrams_and_subgroup_objects() {
+        // Arrange
+        let mut missing_datagram = object(3, 1, ForwardingPreference::Datagram, b"");
+        missing_datagram.status = ObjectStatus::DoesNotExist;
+        let mut missing_subgroup = object(3, 1, subgroup(0), b"");
+        missing_subgroup.status = ObjectStatus::DoesNotExist;
+        let mut encoder = SubgroupEncoder::new(9);
+        encoder.header(SubgroupStart {
+            group_id: 3,
+            subgroup_id: 0,
+            publisher_priority: 128,
+            ends_group: false,
+        });
+
+        // Act
+        let datagram_error = encode_datagram(11, &missing_datagram).unwrap_err();
+        let subgroup_error = encoder.object(&missing_subgroup).unwrap_err();
+        let next = encoder.object(&object(3, 2, subgroup(0), b"b")).unwrap();
+
+        // Assert
+        let expected = Some(UnencodableObject::Status {
+            status: ObjectStatus::DoesNotExist,
+        });
+        assert_eq!(UnencodableObject::in_chain(&datagram_error), expected);
+        assert_eq!(UnencodableObject::in_chain(&subgroup_error), expected);
+        assert_eq!(next[0], 2);
     }
 
     #[test]
