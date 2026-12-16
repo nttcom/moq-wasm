@@ -2250,7 +2250,7 @@ mod tests {
     #[test]
     fn subscriber_leaving_ends_the_stream_as_routine() {
         // Arrange
-        let stopped = send_error(TransportSendError::Stopped { code: 0 });
+        let stopped = send_error(TransportSendError::Stopped { code: Some(0) });
         let lost = send_error(TransportSendError::ConnectionLost {
             reason: "timed out".into(),
         });

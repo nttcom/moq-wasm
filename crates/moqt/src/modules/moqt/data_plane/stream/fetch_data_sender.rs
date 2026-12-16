@@ -119,7 +119,7 @@ impl FetchDataSender {
         self.ended.store(true, Ordering::Relaxed);
         if let Some(Some(code)) = self.stream_sender.stopped().now_or_never() {
             self.stopped_by_peer().await;
-            return Err(TransportSendError::Stopped { code }.into());
+            return Err(TransportSendError::Stopped { code: Some(code) }.into());
         }
         self.stream_sender.close().await?;
         response_ended(&self.connection, self.request_id).await

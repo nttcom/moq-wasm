@@ -14,9 +14,11 @@ use web_sys::{WebTransportSendStream, WritableStreamDefaultWriter};
 
 use super::{
     browser_stats::BrowserStats,
-    js_value::{is_session_error, js_error, stream_error_code, web_transport_error},
+    js_value::{error_name, error_source, js_error, stream_error_code, web_transport_error},
 };
-use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
+use crate::modules::transport::transport_send_stream::{
+    SendFailure, TransportSendError, TransportSendStream, classify_send_failure,
+};
 
 #[derive(Debug)]
 pub struct BrowserSendStream {
@@ -136,15 +138,18 @@ impl Drop for BrowserSendStream {
 }
 
 fn send_error(error: JsValue) -> TransportSendError {
-    if let Some(code) = stream_error_code(&error) {
-        TransportSendError::Stopped { code }
-    } else if is_session_error(&error) {
-        TransportSendError::SessionError {
+    let failure = classify_send_failure(
+        stream_error_code(&error),
+        error_source(&error).as_deref(),
+        error_name(&error).as_deref(),
+    );
+    match failure {
+        SendFailure::Stopped { code } => TransportSendError::Stopped { code },
+        SendFailure::Session => TransportSendError::SessionError {
             reason: format!("{error:?}"),
-        }
-    } else {
-        TransportSendError::Transport {
+        },
+        SendFailure::Other => TransportSendError::Transport {
             source: js_error(error),
-        }
+        },
     }
 }

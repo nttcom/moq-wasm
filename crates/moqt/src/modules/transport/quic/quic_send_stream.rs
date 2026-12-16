@@ -108,7 +108,7 @@ impl Drop for QUICSendStream {
 fn quic_write_error_to_transport_send_error(error: quinn::WriteError) -> TransportSendError {
     match error {
         quinn::WriteError::Stopped(code) => TransportSendError::Stopped {
-            code: code.into_inner(),
+            code: Some(code.into_inner()),
         },
         quinn::WriteError::ConnectionLost(error) => TransportSendError::ConnectionLost {
             reason: error.to_string(),
