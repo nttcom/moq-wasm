@@ -598,7 +598,7 @@ async fn ensure_origin_track(
 mod tests {
     use bytes::Bytes;
     use moqt::{
-        Session, Subscription,
+        RequestFailure, Session, Subscription,
         fetch::{Fetch, FetchOption},
         object::Location,
         publish::{GroupBoundary, PublishOption},
@@ -1090,19 +1090,28 @@ mod tests {
         (broadcast, passed_on)
     }
 
-    async fn relay_subscribe(relay_session: &Session, namespace: &str, track: &str) -> bool {
+    async fn answered_subscribe(
+        relay_session: &Session,
+        namespace: &str,
+        track: &str,
+    ) -> Option<Result<Subscription, RequestFailure>> {
         let mut subscriber = relay_session.subscriber();
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            subscriber.subscribe(
+                parse_namespace_path(namespace),
+                TrackName::from(track),
+                moqt::subscribe::SubscribeOption::default(),
+            ),
+        )
+        .await
+        .ok()
+    }
+
+    async fn relay_subscribe(relay_session: &Session, namespace: &str, track: &str) -> bool {
         matches!(
-            tokio::time::timeout(
-                TEST_TIMEOUT,
-                subscriber.subscribe(
-                    parse_namespace_path(namespace),
-                    TrackName::from(track),
-                    moqt::subscribe::SubscribeOption::default(),
-                ),
-            )
-            .await,
-            Ok(Ok(_))
+            answered_subscribe(relay_session, namespace, track).await,
+            Some(Ok(_))
         )
     }
 
@@ -1190,6 +1199,83 @@ mod tests {
         // Assert
         assert!(!subscribed);
         assert!(passed_on.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_listed_name_in_another_namespace_is_passed_on() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("listed-name-elsewhere");
+        let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+
+        // Act
+        relay_subscribe(&relay_session, "other/ns", "video_cmaf").await;
+
+        // Assert
+        assert_eq!(
+            passed_on.try_recv().ok().as_deref(),
+            Some("other/ns/video_cmaf")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_track_is_rejected_as_not_in_the_catalog_any_more() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("removed-track-code");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        broadcast.remove_track(VIDEO_TRACK_NAME).await.unwrap();
+        relay
+            .wait_for_publish_done("live/cam", &[VIDEO_TRACK_NAME])
+            .await;
+        let relay_session = relay.session().await;
+
+        // Act
+        let answer = answered_subscribe(&relay_session, "live/cam", VIDEO_TRACK_NAME).await;
+
+        // Assert
+        let Some(Err(RequestFailure::Rejected { code, reason, .. })) = answer else {
+            panic!("the SUBSCRIBE must be rejected: {answer:?}");
+        };
+        assert_eq!(code, RequestErrorCode::TrackDoesNotExist);
+        assert_eq!(reason, "video is not in the catalog any more");
+    }
+
+    #[tokio::test]
+    async fn a_listed_track_the_origin_keeps_otherwise_is_rejected_as_an_internal_error() {
+        // Arrange: the session registered the track with another retention than the
+        // broadcast's
+        let mut relay = FakeRelay::spawn("other-retention");
+        let broadcast = connected_broadcast(&relay).await;
+        broadcast
+            .session()
+            .publish_track(
+                &["live", "cam"],
+                "prompt",
+                client::PublishTrackOptions {
+                    retention: Retention::NewestOnly,
+                    ..client::PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        broadcast
+            .declare_tracks(&["prompt".to_string()])
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+
+        // Act
+        let answer = answered_subscribe(&relay_session, "live/cam", "prompt").await;
+
+        // Assert
+        let Some(Err(RequestFailure::Rejected { code, reason, .. })) = answer else {
+            panic!("the SUBSCRIBE must be rejected: {answer:?}");
+        };
+        assert_eq!(code, RequestErrorCode::InternalError);
+        assert!(reason.contains("prompt keeps"), "{reason}");
     }
 
     #[tokio::test]
