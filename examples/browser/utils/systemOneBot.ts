@@ -1,10 +1,11 @@
-import { MoqSession, SessionClosedError, type TrackWriter } from 'moq-wasm'
+import { MoqSession, type TrackWriter } from 'moq-wasm'
 import { connectOptions } from './access'
 import { RoomBotButton } from './roomBots'
 import { SystemOneStatusView } from './systemOneStatus'
 import { element, getErrorMessage, setStatus } from './page'
 import { type StatusState, botNamespace, botTypeOf } from 'moq-wasm/media'
 import { setUpRelayUrlControls } from './relayPicker'
+import { warnUnlessSessionClosed } from './sessionClosed'
 import { t } from './i18n'
 
 const EVENT_TIMELINE_TRACK = 'eventtimeline'
@@ -50,15 +51,7 @@ export function setUpSystemOneBotPage(options: SystemOneBotPageOptions): void {
       for await (const object of timeline) {
         options.onTimelineObject(object.objectPayload)
       }
-    })().catch((error: unknown) => {
-      if (error instanceof SessionClosedError) {
-        if (session === joined) {
-          void reset(getErrorMessage(error), 'error')
-        }
-      } else {
-        console.warn(`[${logTag}] event timeline read ended`, error)
-      }
-    })
+    })().catch((error: unknown) => warnUnlessSessionClosed(`[${logTag}] event timeline read ended`, error))
     await systemOneStatus.follow(joined, ownBotNamespace)
   }
 
@@ -90,15 +83,7 @@ export function setUpSystemOneBotPage(options: SystemOneBotPageOptions): void {
             await followBot(joined).catch((error) => console.warn(`[${logTag}] bot subscribe failed`, error))
           }
         }
-      })().catch((error: unknown) => {
-        if (error instanceof SessionClosedError) {
-          if (session === joined) {
-            void reset(getErrorMessage(error), 'error')
-          }
-        } else {
-          console.warn(`[${logTag}] namespace watch ended`, error)
-        }
-      })
+      })().catch((error: unknown) => warnUnlessSessionClosed(`[${logTag}] namespace watch ended`, error))
       await options.afterConnect?.(joined)
       setStatus('connection-status', t('接続済み', 'Connected'), 'ok')
       leaveButton.disabled = false

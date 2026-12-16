@@ -1,5 +1,6 @@
-import { type MoqSession, SessionClosedError } from 'moq-wasm'
+import type { MoqSession } from 'moq-wasm'
 import { latestObjects } from './latestObjects'
+import { warnUnlessSessionClosed } from './sessionClosed'
 import { t } from './i18n'
 
 const STATUS_TRACK = 'status'
@@ -26,11 +27,7 @@ export class SystemOneStatusView {
         )
         this.show(state, since)
       }
-    })().catch((error: unknown) => {
-      if (!(error instanceof SessionClosedError)) {
-        console.warn('[systemOneStatus] status read ended', error)
-      }
-    })
+    })().catch((error: unknown) => warnUnlessSessionClosed('[systemOneStatus] status read ended', error))
   }
 
   reset(): void {
