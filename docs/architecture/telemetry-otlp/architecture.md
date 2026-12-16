@@ -47,7 +47,7 @@ OTLP exporters start **only** when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTE
 
 | Helper | Carrier | Role |
 | --- | --- | --- |
-| `inject_trace_context` / `current_trace_headers` | `http::HeaderMap` | Injects W3C `traceparent` **and** `x-original-traceparent` on outgoing HTTP calls (including `auth_token::VtsClient`). |
+| `current_trace_headers` | `http::HeaderMap` | Returns W3C `traceparent` **and** `x-original-traceparent` for outgoing HTTP calls (including `auth_token::VtsClient`). |
 | `continue_trace_from` | `http::HeaderMap` | Attaches a server span to `x-original-traceparent`, falling back to `traceparent`. |
 | `current_traceparent` / `continue_trace_from_traceparent` | `String` | Non-HTTP propagation (e.g., relay ↔ `moqt` `TRACE_CONTEXT`). |
 

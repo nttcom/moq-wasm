@@ -47,7 +47,7 @@ let _entered = req_span.entered();
 | --- | --- |
 | `init(TelemetryConfig)` → `TelemetryGuard` | Installs the global `tracing` subscriber; `guard.event_logger(scope)` and `guard.meter(scope)` expose OTLP handles |
 | `EventLogger::emit` | Writes a structured record directly to the OTLP logger provider (bypasses `tracing` filters and stdout) |
-| `inject_trace_context`, `current_trace_headers`, `continue_trace_from` | W3C Trace Context propagation over HTTP headers |
+| `current_trace_headers`, `continue_trace_from` | W3C Trace Context propagation over HTTP headers |
 | `current_traceparent`, `continue_trace_from_traceparent` | Raw W3C `traceparent` propagation (used for MoQT `TRACE_CONTEXT` parameters) |
 | `non_empty_env(name)` | Returns `None` if `name` is unset or empty (`""`); whitespace-only values return `Some` |
 
@@ -76,7 +76,7 @@ Optional Cargo feature: `testing` exposes `testing::set_default` to avoid `traci
 
 - **No-op when OTLP is off**: Without `OTEL_EXPORTER_OTLP_ENDPOINT` (or with `OTEL_SDK_DISABLED=true`), `event_logger()`, `meter()`, and `current_traceparent()` return `None`, and trace helpers are no-ops.
 - **Span timing**: Call `continue_trace_from` / `continue_trace_from_traceparent` on a `Span` **before** entering it.
-- **Cloud Run `traceparent` preservation**: `inject_trace_context` writes both `traceparent` and `x-original-traceparent` because Cloud Run rewrites `traceparent`; `continue_trace_from` reads `x-original-traceparent` first.
+- **Cloud Run `traceparent` preservation**: `current_trace_headers` writes both `traceparent` and `x-original-traceparent` because Cloud Run rewrites `traceparent`; `continue_trace_from` reads `x-original-traceparent` first.
 - **Single initialization**: `init()` returns an error if a global `tracing` subscriber is already installed.
 
 ## Further reading
