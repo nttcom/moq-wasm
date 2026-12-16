@@ -692,11 +692,14 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
 
+    use moqt::subscribe::SubscribeOption;
+
     use super::*;
+    use crate::modules::auth::test_support::{app_token, spawn_relay_and_connect_client};
     use crate::modules::auth::verified_token::VerifiedToken;
     use crate::modules::data_plane::cache::store::TrackCacheStore;
     use crate::modules::data_plane::cache::track_cache::TrackCache;
-    use crate::modules::domain::track_key::TrackNamespace;
+    use crate::modules::domain::track_key::{TrackName, TrackNamespace};
     use crate::modules::session::session_repository::SessionRepository;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
@@ -713,6 +716,9 @@ mod tests {
         session_repository_with_upstream_session_and_mailbox, wait_until,
     };
     use crate::modules::test_support::ns;
+    use crate::modules::test_support::relay_clients::{
+        NAMESPACE, TRACK, TrackPublisher, subscribe_track,
+    };
     use crate::modules::test_support::relay_harness::fixtures::cached_object::insert_closed_group;
     use crate::modules::test_support::relay_harness::fixtures::subscription::unknown_track_properties;
     use crate::modules::test_support::within;
@@ -1244,6 +1250,42 @@ mod tests {
 
         // Assert: both the creating and the joining SUBSCRIBE take it
         assert_eq!(largest_locations, vec![Some(location), Some(location)]);
+    }
+
+    async fn subscribe_ok_content_exists(written: bool) -> ContentExists {
+        let (relay, subscriber) =
+            spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
+        let publisher = TrackPublisher::run(&relay).await;
+        if written {
+            let payload = bytes::Bytes::from_static(b"catalog");
+            publisher
+                .origin
+                .write_group(&ns(NAMESPACE), &TrackName::from(TRACK), payload)
+                .await
+                .unwrap();
+        }
+        subscribe_track(&subscriber, SubscribeOption::default())
+            .await
+            .content_exists()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn subscribe_ok_reports_the_largest_location_of_the_track() {
+        // Arrange / Act
+        let empty_track = subscribe_ok_content_exists(false).await;
+        let written_track = subscribe_ok_content_exists(true).await;
+
+        // Assert
+        assert_eq!(empty_track, ContentExists::False);
+        assert_eq!(
+            written_track,
+            ContentExists::True {
+                location: Location {
+                    group_id: 0,
+                    object_id: 0,
+                },
+            }
+        );
     }
 
     async fn accept_downstream(
