@@ -58,6 +58,21 @@ impl WireStream {
 }
 
 impl<S> StreamDataSender<S> {
+    async fn send_encoded(
+        &mut self,
+        mut encode: impl FnMut(&mut SubgroupEncoder) -> anyhow::Result<BytesMut>,
+    ) -> anyhow::Result<()> {
+        let mut results = Vec::with_capacity(self.streams.len());
+        for stream in &mut self.streams {
+            let result = match encode(&mut stream.encoder) {
+                Ok(bytes) => stream.stream_sender.send(&bytes).await.map_err(Into::into),
+                Err(error) => Err(error),
+            };
+            results.push(result);
+        }
+        self.settle(results)
+    }
+
     fn settle(&mut self, results: Vec<anyhow::Result<()>>) -> anyhow::Result<()> {
         if results.iter().all(Result::is_err) {
             return any_sent(results);
@@ -148,15 +163,7 @@ impl StreamDataSender<Uninitialized> {
         start: SubgroupStart,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         tracing::debug!(?start, "Sending new subgroup header");
-        let mut results = Vec::with_capacity(self.streams.len());
-        for stream in &mut self.streams {
-            let result = match stream.encoder.header(start) {
-                Ok(header) => stream.stream_sender.send(&header).await.map_err(Into::into),
-                Err(error) => Err(error),
-            };
-            results.push(result);
-        }
-        self.settle(results)?;
+        self.send_encoded(|encoder| encoder.header(start)).await?;
         Ok(self.into_header_sent())
     }
 
@@ -167,15 +174,13 @@ impl StreamDataSender<Uninitialized> {
         subgroup_id: crate::modules::moqt::data_plane::object::subgroup::SubgroupId,
         publisher_priority: u8,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
-        let mut results = Vec::with_capacity(self.streams.len());
-        for stream in &mut self.streams {
-            let SubgroupEncoder::Draft14(encoder) = &mut stream.encoder else {
+        self.send_encoded(|encoder| {
+            let SubgroupEncoder::Draft14(encoder) = encoder else {
                 panic!("raw draft-14 fields need a draft-14 session");
             };
-            let bytes = encoder.raw_header(group_id, subgroup_id.clone(), publisher_priority)?;
-            results.push(stream.stream_sender.send(&bytes).await.map_err(Into::into));
-        }
-        self.settle(results)?;
+            encoder.raw_header(group_id, subgroup_id.clone(), publisher_priority)
+        })
+        .await?;
         Ok(self.into_header_sent())
     }
 
@@ -194,15 +199,7 @@ impl StreamDataSender<HeaderSent> {
     /// session's draft cannot carry one of the object's fields.
     pub async fn send_object(&mut self, object: &Object) -> anyhow::Result<()> {
         self.ensure_no_open_payload()?;
-        let mut results = Vec::with_capacity(self.streams.len());
-        for stream in &mut self.streams {
-            let result = match stream.encoder.object(object) {
-                Ok(bytes) => stream.stream_sender.send(&bytes).await.map_err(Into::into),
-                Err(error) => Err(error),
-            };
-            results.push(result);
-        }
-        self.settle(results)
+        self.send_encoded(|encoder| encoder.object(object)).await
     }
 
     /// Sends `object` up to its payload; `send_payload` then delivers its
@@ -221,15 +218,8 @@ impl StreamDataSender<HeaderSent> {
             object.payload.is_empty(),
             "begin_object takes the payload through send_payload"
         );
-        let mut results = Vec::with_capacity(self.streams.len());
-        for stream in &mut self.streams {
-            let result = match stream.encoder.object_head(object, payload_len) {
-                Ok(bytes) => stream.stream_sender.send(&bytes).await.map_err(Into::into),
-                Err(error) => Err(error),
-            };
-            results.push(result);
-        }
-        self.settle(results)?;
+        self.send_encoded(|encoder| encoder.object_head(object, payload_len))
+            .await?;
         self.payload_remaining = payload_len;
         Ok(())
     }
@@ -259,15 +249,13 @@ impl StreamDataSender<HeaderSent> {
         object_id_delta: u64,
         subgroup_object: crate::modules::moqt::data_plane::object::subgroup::SubgroupObject,
     ) -> anyhow::Result<()> {
-        let mut results = Vec::with_capacity(self.streams.len());
-        for stream in &mut self.streams {
-            let SubgroupEncoder::Draft14(encoder) = &stream.encoder else {
+        self.send_encoded(|encoder| {
+            let SubgroupEncoder::Draft14(encoder) = encoder else {
                 panic!("raw draft-14 fields need a draft-14 session");
             };
-            let bytes = encoder.raw_object_field(object_id_delta, subgroup_object.clone());
-            results.push(stream.stream_sender.send(&bytes).await.map_err(Into::into));
-        }
-        self.settle(results)
+            Ok(encoder.raw_object_field(object_id_delta, subgroup_object.clone()))
+        })
+        .await
     }
 }
 
