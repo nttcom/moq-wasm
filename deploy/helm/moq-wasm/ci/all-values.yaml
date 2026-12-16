@@ -4,6 +4,7 @@ image:
   tag: ci
 relayUrl: https://relay.example.com:443
 relay:
+  minZones: 3
   replicas: 3
   publicHost: relay-$(POD_INDEX).example.com:443
   tls:
