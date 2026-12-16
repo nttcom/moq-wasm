@@ -235,13 +235,9 @@ fn created_track(
         return Err(track.reservation);
     };
     let largest_location = match track.cache_before_subscribe {
-        Some(cache_before_subscribe) => {
-            let upstream_largest = match upstream_track.content_exists() {
-                ContentExists::True { location } => Some(location),
-                ContentExists::False => None,
-            };
-            upstream_largest.max(cache_before_subscribe)
-        }
+        Some(cache_before_subscribe) => upstream_track
+            .largest_location()
+            .max(cache_before_subscribe),
         None => existing_track_largest(
             &ctx.cache_store,
             &track.reservation.entry().track_key,
