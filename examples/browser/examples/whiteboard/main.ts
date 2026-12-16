@@ -1,11 +1,4 @@
-import {
-  type Announcement,
-  MoqSession,
-  type MoqNamespaceWatch,
-  type MoqSubscription,
-  SessionClosedError,
-  type TrackWriter
-} from 'moq-wasm'
+import { type Announcement, MoqSession, type MoqNamespaceWatch, type MoqSubscription, type TrackWriter } from 'moq-wasm'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { pageRoomId } from '../../utils/roomId'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
@@ -13,6 +6,7 @@ import { randomName } from '../../utils/randomName'
 import { canvasContext } from '../../utils/canvas'
 import { element, getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import { Board, type BoardOp, type Stroke, decodeOp, encodeOp, strokeId } from './board'
 import { t } from '../../utils/i18n'
 
@@ -181,13 +175,7 @@ async function followPeers(target: Joined): Promise<void> {
       renderParticipants()
     }
   } catch (error) {
-    if (error instanceof SessionClosedError) {
-      if (joined === target) {
-        void leave(getErrorMessage(error))
-      }
-    } else {
-      console.warn('[whiteboard] namespace watch ended', error)
-    }
+    warnUnlessSessionClosed('[whiteboard] namespace watch ended', error)
   }
 }
 
@@ -208,13 +196,7 @@ async function readPeer(target: Joined, peer: string, namespace: string[]): Prom
       }
     }
   } catch (error) {
-    if (error instanceof SessionClosedError) {
-      if (joined === target) {
-        void leave(getErrorMessage(error))
-      }
-    } else {
-      console.warn(`[whiteboard] reading ${peer} ended`, error)
-    }
+    warnUnlessSessionClosed(`[whiteboard] reading ${peer} ended`, error)
   }
 }
 

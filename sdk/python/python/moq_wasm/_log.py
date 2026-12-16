@@ -37,14 +37,10 @@ class _Sink:
         self.level = LEVELS[level]
         self.on_log = on_log
         self.on_span = on_span
-        self.stopped = threading.Event()
 
     def pump(self) -> None:
-        while True:
-            records = _native.wait_log_records()
+        while records := _native.wait_log_records():
             self.deliver(records)
-            if self.stopped.is_set() and not records:
-                return
 
     def deliver(self, records: list[tuple[str, str, str | None]]) -> None:
         for kind, payload, token in records:
@@ -101,7 +97,6 @@ def init(
         pumping.start()
 
         def stop() -> None:
-            sink.stopped.set()
             _native.stop_log_sink()
             pumping.join(STOP_TIMEOUT_SECONDS)
 

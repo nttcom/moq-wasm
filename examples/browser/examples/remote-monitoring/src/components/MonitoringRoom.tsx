@@ -155,8 +155,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
     setStageLost(false)
   }
 
-  const canStepBack = mode === 'review' && stageState !== undefined && stageState.seek.seekable
-  const canStepForward = canStepBack
+  const canStep = mode === 'review' && stageState !== undefined && stageState.seek.seekable
   const canSkipForward = stageState !== undefined && stepsForwardWithinReview(stageState)
 
   useEffect(() => {
@@ -169,13 +168,12 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
       switch (event.key) {
         case 'ArrowLeft':
           if (mode === 'live') switchStage(-1)
-          else if (canStepBack && !stepPending) (event.shiftKey ? handleStepBack : handleSkipBack)()
+          else if (canStep && !stepPending) (event.shiftKey ? handleStepBack : handleSkipBack)()
           break
         case 'ArrowRight':
           if (mode === 'live') switchStage(1)
           else if (stepPending) break
-          else if (event.shiftKey ? canStepForward : canSkipForward)
-            (event.shiftKey ? handleStepForward : handleSkipForward)()
+          else if (event.shiftKey ? canStep : canSkipForward) (event.shiftKey ? handleStepForward : handleSkipForward)()
           break
         case 'ArrowDown':
           enterReview()
@@ -291,8 +289,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
                 onStepBack={handleStepBack}
                 onStepForward={handleStepForward}
                 onReturnToLive={handleReturnToLive}
-                canStepBack={canStepBack}
-                canStepForward={canStepForward}
+                canStep={canStep}
                 canSkipForward={canSkipForward}
               />
             </div>

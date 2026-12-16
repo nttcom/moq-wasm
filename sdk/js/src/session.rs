@@ -70,46 +70,31 @@ impl Session {
                 // The browser session is !Send, but wasm32 runs on one thread.
                 #[allow(clippy::arc_with_non_send_sync)]
                 let session = Arc::new(client::Session::new(session));
-                let token_keeper = token_refresh.and_then(|refresh| {
-                    let keeper = match session.keep_token_fresh(refresh.clone()) {
-                        Ok(keeper) => keeper,
-                        Err(error) => {
-                            tracing::debug!(
-                                error = %format!("{error:#}"),
-                                "in-session token refresh is off"
-                            );
-                            return None;
-                        }
-                    };
-                    let task = spawn("moq-wasm-token-keeper", {
-                        let session = session.clone();
-                        async move {
-                            let mut keeper = keeper;
-                            let mut generation = session.connection_generation();
-                            loop {
-                                tokio::select! {
-                                    _ = keeper.expired() => {}
-                                    _ = session.closed() => break,
-                                }
-                                if !session.moved_past(generation).await {
+                let token_keeper = token_refresh.map(|refresh| {
+                    let session = session.clone();
+                    spawn("moq-wasm-token-keeper", async move {
+                        loop {
+                            let generation = session.connection_generation();
+                            let keeper = match session.keep_token_fresh(refresh.clone()) {
+                                Ok(keeper) => keeper,
+                                Err(error) => {
+                                    tracing::debug!(
+                                        error = %format!("{error:#}"),
+                                        "in-session token refresh is off"
+                                    );
                                     break;
                                 }
-                                generation = session.connection_generation();
-                                match session.keep_token_fresh(refresh.clone()) {
-                                    Ok(next) => keeper = next,
-                                    Err(error) => {
-                                        tracing::debug!(
-                                            error = %format!("{error:#}"),
-                                            "in-session token refresh is off"
-                                        );
-                                        break;
-                                    }
-                                }
+                            };
+                            tokio::select! {
+                                _ = keeper.expired() => {}
+                                _ = session.closed() => break,
+                            }
+                            if !session.moved_past(generation).await {
+                                break;
                             }
                         }
                     })
-                    .abort_on_drop();
-                    Some(task)
+                    .abort_on_drop()
                 });
                 let closed = future_to_promise(scope.scoped({
                     let closed = session.closed();

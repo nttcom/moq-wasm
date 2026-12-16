@@ -1,9 +1,10 @@
-import { type Announcement, MoqSession, type MoqSubscription, SessionClosedError, type TrackWriter } from 'moq-wasm'
+import { type Announcement, MoqSession, type MoqSubscription, type TrackWriter } from 'moq-wasm'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { canvasContext } from '../../utils/canvas'
 import { element, getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import {
   type CursorSample,
   type LatencyPoint,
@@ -153,11 +154,7 @@ async function readLane(lane: Lane, subscription: MoqSubscription): Promise<void
       }
     }
   } catch (error) {
-    if (error instanceof SessionClosedError) {
-      void stop(getErrorMessage(error))
-    } else {
-      console.warn(`[datagram] ${lane} subscription ended`, error)
-    }
+    warnUnlessSessionClosed(`[datagram] ${lane} subscription ended`, error)
   }
 }
 

@@ -1,4 +1,4 @@
-import { isSessionClosedError, type MoqSession, type PublishDone } from '../core/session'
+import { type MoqSession, type PublishDone, SessionClosedError } from '../core/session'
 import { sdkLog } from '../core/log'
 import { botNamespace } from './bots'
 import { callPage } from './internal/callPage'
@@ -55,7 +55,7 @@ export async function subscribeTranscript(
       }
     }
   })().catch((error: unknown) => {
-    if (!isSessionClosedError(error)) {
+    if (!(error instanceof SessionClosedError)) {
       sdkLog(session, 'warn', TARGET, 'reading the transcript failed', { error: getErrorMessage(error) })
     }
   })
