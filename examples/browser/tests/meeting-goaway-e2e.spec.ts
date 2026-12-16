@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { processAlive, relayAPid } from './goaway-e2e-arrange'
 import {
   arrangeMeetingClient,
