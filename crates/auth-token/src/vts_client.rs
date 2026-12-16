@@ -152,6 +152,8 @@ fn check_access(
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use http_server::testing::StubServer;
     use hyper::StatusCode;
     use serde_json::json;
@@ -281,6 +283,36 @@ mod tests {
             matches!(unauthorized, Err(AuthorizeError::Unauthorized(ref reason)) if reason == "bad")
         );
         assert!(matches!(unavailable, Err(AuthorizeError::Unavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn authorize_reports_a_vts_failure_with_its_message_and_cause() {
+        // Arrange
+        let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
+        let failing = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
+        let authorize = |server: &StubServer| {
+            let client = VtsClient::new(format!("{}/verify", server.url()));
+            async move {
+                let error = client
+                    .authorize(Some("jwt"), Access::Calls, "APP/room", POLICY)
+                    .await
+                    .unwrap_err();
+                let cause = error.source().map(ToString::to_string);
+                (error.to_string(), cause)
+            }
+        };
+
+        // Act
+        let unauthorized = authorize(&rejecting).await;
+        let unavailable = authorize(&failing).await;
+
+        // Assert
+        assert_eq!(unauthorized, ("token rejected: bad".to_string(), None));
+        let cause = "unexpected VTS status 500 Internal Server Error".to_string();
+        assert_eq!(
+            unavailable,
+            (format!("VTS unavailable: {cause}"), Some(cause))
+        );
     }
 
     #[tokio::test]
