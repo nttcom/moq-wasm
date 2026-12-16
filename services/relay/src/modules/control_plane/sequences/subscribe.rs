@@ -520,10 +520,9 @@ impl Subscribe {
 
         let subscriber_track_alias = handler.allocate_track_alias();
 
-        let content_exists = match largest_location {
-            Some(location) => ContentExists::True { location },
-            None => upstream_track.content_exists(),
-        };
+        let content_exists = largest_location.map_or(ContentExists::False, |location| {
+            ContentExists::True { location }
+        });
 
         let downstream_subscription = handler.to_downstream_subscription(subscriber_track_alias);
         let filter_type = downstream_subscription.filter_type();
