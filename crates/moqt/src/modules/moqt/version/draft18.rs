@@ -1903,7 +1903,7 @@ mod tests {
 
             // Assert: §5.2 STOP_SENDING with CANCELLED (§3.3.3)
             assert!(
-                matches!(refused, Ok(TransportSendError::Stopped { code: 0x1 })),
+                matches!(refused, Ok(TransportSendError::Stopped { code: Some(0x1) })),
                 "{scheme}: {refused:?}"
             );
         }

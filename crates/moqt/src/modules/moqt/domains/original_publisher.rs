@@ -3561,6 +3561,28 @@ mod tests {
     }
 
     #[test]
+    fn write_outcome_treats_a_stop_without_a_code_as_stopped_by_peer() {
+        // Arrange: a browser stream the peer stopped reports no code
+        let key = track_key(&NAMESPACE, &TRACK);
+        let placement = Placement {
+            location: location(FIRST_GROUP_ID, 0),
+            starts_group: true,
+            prior_group_id_gap: 0,
+        };
+        let stopped = Err::<bool, _>(TransportSendError::Stopped { code: None })
+            .context("send subgroup object");
+
+        // Act
+        let outcome = write_outcome(&key, placement, vec![stopped]);
+
+        // Assert
+        assert!(
+            matches!(outcome, Ok(WriteOutcome::Stopped(found)) if found.location == placement.location),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
     fn write_outcome_returns_a_send_error_that_is_not_stop_sending() {
         // Arrange
         let key = track_key(&NAMESPACE, &TRACK);

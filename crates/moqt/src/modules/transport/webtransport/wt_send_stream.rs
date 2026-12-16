@@ -92,12 +92,12 @@ fn webtransport_write_error_to_transport_send_error(
 ) -> TransportSendError {
     match error {
         web_transport_quinn::WriteError::Stopped(code) => TransportSendError::Stopped {
-            code: u64::from(code),
+            code: Some(u64::from(code)),
         },
         // A peer's quinn RecvStream sends STOP_SENDING(0) without the WebTransport code mapping
         // when dropped, so a code outside the WebTransport range is still a STOP_SENDING.
         web_transport_quinn::WriteError::InvalidStopped(code) => TransportSendError::Stopped {
-            code: code.into_inner(),
+            code: Some(code.into_inner()),
         },
         web_transport_quinn::WriteError::SessionError(error) => TransportSendError::SessionError {
             reason: error.to_string(),
@@ -123,7 +123,10 @@ mod tests {
         let mapped = webtransport_write_error_to_transport_send_error(error);
 
         // Assert
-        assert!(matches!(mapped, TransportSendError::Stopped { code: 0 }));
+        assert!(matches!(
+            mapped,
+            TransportSendError::Stopped { code: Some(0) }
+        ));
     }
 
     #[tokio::test]

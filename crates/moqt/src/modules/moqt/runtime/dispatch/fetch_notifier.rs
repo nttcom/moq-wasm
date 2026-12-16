@@ -62,7 +62,7 @@ mod tests {
     /// explicit stop.
     fn stop_code(error: &anyhow::Error) -> Option<u64> {
         match TransportSendError::in_chain(error) {
-            Some(TransportSendError::Stopped { code }) => Some(*code),
+            Some(TransportSendError::Stopped { code }) => *code,
             _ => None,
         }
     }
