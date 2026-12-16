@@ -34,7 +34,21 @@ metadata:
   name: {{ .root.Release.Name }}-{{ .name }}
   labels:
     {{- include "moq-wasm.labels" .root | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
+  {{- if and .type (ne .type "ClusterIP") }}
+  type: {{ .type }}
+  {{- end }}
+  {{- with .loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  {{- with .loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     {{- include "moq-wasm.selector" . | nindent 4 }}
   ports:

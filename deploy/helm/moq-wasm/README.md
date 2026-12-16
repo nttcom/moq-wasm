@@ -59,7 +59,7 @@ Without `relay.tls.secretName` the relays serve a self-signed certificate: clien
 
 ## Observability
 
-With `observability.enabled` the services export to the collector, which writes to ClickHouse; rows expire after seven days. HyperDX has no Ingress: reach it with `kubectl port-forward service/<release>-hyperdx 8080`.
+With `observability.enabled` the services export to the collector, which writes to ClickHouse; rows expire after seven days. HyperDX must sit behind an authenticating proxy: its first visitor creates the team, so do not expose it bare; annotate `hyperdx.service` for the proxy and set `hyperdx.url` to its URL (the default only works through `kubectl port-forward service/<release>-hyperdx 8080`). To let services outside the cluster export OTLP to the collector, set `collector.service.type` to `LoadBalancer` and the other `collector.service` fields as needed.
 
 To keep a collector you already run, leave `observability.enabled` off and set `observability.otlpEndpoint`: the services export there instead.
 
@@ -69,6 +69,6 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 
 ## Limitations
 
-- The Secrets the chart generates (inner certificate, temporary-app secret, ClickHouse password) are read back from the cluster on upgrade. A tool that renders the chart without reaching the cluster makes new ones every time.
+- The Secrets the chart generates (inner certificate, temporary-app secret, ClickHouse password, HyperDX secret) are read back from the cluster on upgrade. A tool that renders the chart without reaching the cluster makes new ones every time.
 - Signed download URLs of recordings need a `gs://` store.
 - `bot-dispatcher` keeps its records on a volume unless `botDispatcher.store` names an object store, and then runs as one replica.
