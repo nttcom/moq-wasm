@@ -1,17 +1,18 @@
-//! A draft-18 publisher's value of 2^62 or more toward a draft-14
-//! subscriber, whose varints stop below it.
+//! An object the subscriber's draft cannot carry: a draft-18 publisher's value
+//! of 2^62 or more toward a draft-14 subscriber, whose varints stop below it,
+//! or a draft-14 publisher's DoesNotExist status toward a draft-18 subscriber.
 
 use std::time::Duration;
 
 use moqt::{
-    object::{DataStreamResetCode, Object, SubgroupPart},
+    object::{DataStreamResetCode, ForwardingPreference, Object, ObjectStatus, SubgroupPart},
     publish::PublishDoneCode,
 };
 
 use crate::modules::test_support::relay_harness::{
     DRAFT14_VARINT_LIMIT, EgressRunnerHandle, FetchSent, RelayHarness, Sent,
     fixtures::{
-        cached_object::{datagram_object, stream_object},
+        cached_object::{datagram_object, status_object, stream_object},
         data_object::make_header_with,
         location,
     },
@@ -28,6 +29,10 @@ fn with_unencodable_extension(mut object: Object) -> Object {
         .extension_headers
         .push_prior_group_id_gap(DRAFT14_VARINT_LIMIT);
     object
+}
+
+fn does_not_exist(group_id: u64, object_id: u64) -> Object {
+    status_object(group_id, object_id, ObjectStatus::DoesNotExist).object
 }
 
 async fn next_steps(egress: &mut EgressRunnerHandle, count: usize) -> Vec<String> {
@@ -107,6 +112,37 @@ async fn a_priority_update_after_a_skipped_object_applies_to_the_new_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_does_not_exist_subgroup_object_is_skipped_and_the_rest_goes_on_a_new_stream() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_draft18_egress().await;
+    let upstream = harness.open_upstream_stream();
+
+    // Act
+    upstream.send(make_header_with(0, 0, false));
+    upstream.send(SubgroupPart::Object(object(0, 0)));
+    upstream.send(SubgroupPart::Object(does_not_exist(0, 1)));
+    upstream.send(SubgroupPart::Object(object(0, 2)));
+    upstream.fin();
+
+    // Assert
+    assert_eq!(
+        next_steps(&mut egress, 6).await,
+        vec![
+            "header 0",
+            "0/0",
+            "reset InternalError",
+            "header 0",
+            "0/2",
+            "fin"
+        ]
+    );
+    egress
+        .assert_no_publish_done_within(NO_PUBLISH_DONE_WINDOW)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unencodable_object_id_ends_the_subscription_with_internal_error() {
     // Arrange
     let harness = RelayHarness::new();
@@ -155,7 +191,7 @@ async fn an_unencodable_subgroup_id_resets_only_that_subgroup() {
     let unencodable = harness.open_upstream_stream();
     let next = harness.open_upstream_stream();
     let mut in_unencodable_subgroup = object(0, 0);
-    in_unencodable_subgroup.forwarding = moqt::object::ForwardingPreference::Subgroup {
+    in_unencodable_subgroup.forwarding = ForwardingPreference::Subgroup {
         subgroup_id: DRAFT14_VARINT_LIMIT,
     };
 
@@ -188,6 +224,26 @@ async fn a_datagram_with_an_unencodable_extension_is_skipped_and_the_next_is_sen
 
     // Act
     upstream.datagram(with_unencodable_extension(datagram_object(0, 0).object));
+    upstream.datagram(datagram_object(0, 1).object);
+
+    // Assert
+    assert_eq!(next_steps(&mut egress, 1).await, vec!["0/1"]);
+    egress
+        .assert_no_publish_done_within(NO_PUBLISH_DONE_WINDOW)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_does_not_exist_datagram_is_skipped_and_the_next_is_sent() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_draft18_egress().await;
+    let upstream = harness.start_track_ingest();
+    let mut unencodable = does_not_exist(0, 0);
+    unencodable.forwarding = ForwardingPreference::Datagram;
+
+    // Act
+    upstream.datagram(unencodable);
     upstream.datagram(datagram_object(0, 1).object);
 
     // Assert

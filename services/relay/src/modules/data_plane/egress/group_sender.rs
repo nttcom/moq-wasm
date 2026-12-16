@@ -96,6 +96,14 @@ impl Unencodable {
                 );
                 Refusal::Object
             }
+            UnencodableObject::DoesNotExistStatus => {
+                tracing::warn!(
+                    session_id = %self.session_id, request_id = self.request_id,
+                    %track_namespace, %track_name, group_id, object_id, error = %field,
+                    "object skipped: the subscriber's draft cannot carry its status"
+                );
+                Refusal::Object
+            }
             UnencodableObject::SubgroupId { subgroup_id } => {
                 tracing::warn!(
                     session_id = %self.session_id, request_id = self.request_id,
