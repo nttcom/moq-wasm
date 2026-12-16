@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 // Two relays sharing a Redis route registry, ingest-gateway publishing an RTMP
 // stream to relay A and the live viewer watching it there. The spec stops
 // relay A with SIGINT, which makes it send GOAWAY naming relay B. Relay A is
-// then restarted and drained again with recorder serve and a meeting
-// participant on it.
+// then restarted twice and drained again, first with recorder serve and a
+// meeting participant on it, then with two meeting participants on it.
 
 import {
   registerSignalHandlers,
@@ -156,7 +156,12 @@ async function main() {
       { cwd: repoRoot },
     );
     childProcesses.push(bridge);
-    await waitForOutput(bridge, /RTMP listener started/, "ingest-gateway", 60_000);
+    await waitForOutput(
+      bridge,
+      /RTMP listener started/,
+      "ingest-gateway",
+      60_000,
+    );
     const ffmpeg = spawnProcess(
       "ffmpeg",
       "ffmpeg",
@@ -203,6 +208,22 @@ async function main() {
         },
       },
     );
+
+    const meetingRelayA = spawnRelay(relays[0]);
+    childProcesses.push(meetingRelayA);
+    await waitForOutput(
+      meetingRelayA,
+      /Relay server started/,
+      "relay-a",
+      60_000,
+    );
+    await runCommand(resolveCommandName("npm"), ["run", "e2e:meeting-goaway"], {
+      cwd: jsDir,
+      env: {
+        ...specEnv,
+        GOAWAY_E2E_RELAY_A_PID: String(meetingRelayA.pid),
+      },
+    });
   } finally {
     await cleanup();
   }

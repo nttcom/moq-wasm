@@ -2,9 +2,11 @@ import { expect, test, type Browser, type Page } from '@playwright/test'
 import {
   MEETING_JWT,
   arrangeMeetingClient,
+  decodedFrames,
   enableMedia,
   expectCatalogStatus,
   expectTrackStatus,
+  expectVideoPlaying,
   getChatMessageByText,
   getLocalScreenShareVideo,
   getMemberCard,
@@ -17,34 +19,18 @@ import {
   openMemberDetails,
   sendChatMessage,
   startScreenShare,
+  subscribeMedia,
   throttleCpu
 } from './meeting-e2e-arrange'
 
 // 4:3, unlike the 16:9 screen share renditions, so a share stretched to a rendition changes the aspect ratio bob decodes.
 const SHARED_TAB_VIEWPORT = { width: 960, height: 720 }
 
-// Assert that a video element is actively playing (decoded frames, time advancing, not paused).
-async function expectVideoPlaying(video: import('@playwright/test').Locator): Promise<void> {
-  await expect
-    .poll(async () => video.evaluate((el) => (el as HTMLVideoElement).readyState), { timeout: 30_000 })
-    .toBeGreaterThanOrEqual(2)
-  await expect
-    .poll(async () => video.evaluate((el) => (el as HTMLVideoElement).currentTime), { timeout: 30_000 })
-    .toBeGreaterThan(0)
-  await expect.poll(async () => video.evaluate((el) => (el as HTMLVideoElement).paused)).toBe(false)
-}
-
 // Assert that inter-frames decode too: the publisher sends a keyframe every 30 seconds and when
 // a viewer asks for one, so ten more frames within the timeout are mostly inter-frames.
 async function expectInterFramesDecoded(video: import('@playwright/test').Locator): Promise<void> {
-  const initialFrames = await video.evaluate(
-    (el) => (el as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames
-  )
-  await expect
-    .poll(async () => video.evaluate((el) => (el as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames), {
-      timeout: 30_000
-    })
-    .toBeGreaterThanOrEqual(initialFrames + 10)
+  const initialFrames = await decodedFrames(video)
+  await expect.poll(() => decodedFrames(video), { timeout: 30_000 }).toBeGreaterThanOrEqual(initialFrames + 10)
 }
 
 // Assert that the member's audio plays: the A/V offset is only reported while audio chunks are
@@ -80,13 +66,6 @@ function videoAspectRatio(video: import('@playwright/test').Locator): Promise<nu
 // Wait until a remote member's catalog is fully subscribed on the viewer's screen.
 async function expectCatalogSubscribed(viewer: import('@playwright/test').Page, memberName: string): Promise<void> {
   await expectCatalogStatus(viewer, memberName, 'subscribed', 60_000)
-}
-
-// Wait until the viewer has subscribed a remote member's video+audio, which it does
-// on its own while the member's tile is on the stage.
-async function subscribeMedia(viewer: import('@playwright/test').Page, memberName: string): Promise<void> {
-  await expectTrackStatus(viewer, 'video', memberName, 'subscribed', 60_000)
-  await expectTrackStatus(viewer, 'audio', memberName, 'subscribed', 60_000)
 }
 
 // Assert a remote member's video is playing and audio is being heard.
