@@ -127,9 +127,7 @@ impl Unencodable {
         delivery_stats: &DeliveryStats,
     ) -> Refusal {
         let refusal = self.refuse(field, group_id, object_id);
-        if let Some(sender) = sender {
-            GroupSender::reset(sender, delivery_stats, DataStreamResetCode::InternalError).await;
-        }
+        GroupSender::reset(sender, delivery_stats, DataStreamResetCode::InternalError).await;
         refusal
     }
 }
@@ -704,15 +702,15 @@ impl GroupSender {
                 SubgroupNext::Cache(NextObject::Aborted) => {
                     // draft-14 §10.4.3: a subgroup that ended upstream without a FIN
                     // may be missing objects, so the downstream stream is reset.
-                    if let Some(sender) = sender {
-                        Self::reset(
-                            sender,
-                            &task.delivery_stats,
-                            DataStreamResetCode::InternalError,
-                        )
-                        .await;
+                    if sender.is_some() {
                         sent.end_reason = "upstream_aborted";
                     }
+                    Self::reset(
+                        sender,
+                        &task.delivery_stats,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     return sent;
                 }
                 // The runner terminates the subscription with PUBLISH_DONE; a FIN
@@ -722,10 +720,7 @@ impl GroupSender {
                     return sent;
                 }
                 SubgroupNext::PastEnd => {
-                    if let Some(sender) = sender {
-                        Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled)
-                            .await;
-                    }
+                    Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled).await;
                     sent.end_reason = "left_range";
                     return sent;
                 }
@@ -740,11 +735,15 @@ impl GroupSender {
                 SubgroupNext::Held => {
                     stream_priority = None;
                     task.preemptible = None;
-                    if let Some(sender) = sender.take() {
+                    if sender.is_some() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
-                        Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled)
-                            .await;
                     }
+                    Self::reset(
+                        sender.take(),
+                        &task.delivery_stats,
+                        DataStreamResetCode::Cancelled,
+                    )
+                    .await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => sent.unsent = object_id,
                         None => {
@@ -853,14 +852,12 @@ impl GroupSender {
                         // draft-14 §10.4.3: the upstream stream ended inside the
                         // payload, so the downstream stream is reset.
                         Err(PartialForwardFailure::Aborted) => {
-                            if let Some(sender) = sender {
-                                Self::reset(
-                                    sender,
-                                    &task.delivery_stats,
-                                    DataStreamResetCode::InternalError,
-                                )
-                                .await;
-                            }
+                            Self::reset(
+                                sender,
+                                &task.delivery_stats,
+                                DataStreamResetCode::InternalError,
+                            )
+                            .await;
                             sent.end_reason = "upstream_aborted";
                             return sent;
                         }
@@ -894,14 +891,12 @@ impl GroupSender {
     /// stream, so it goes on a new one.
     async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
         task.preemptible = None;
-        if let Some(sender) = sender.take() {
-            Self::reset(
-                sender,
-                &task.delivery_stats,
-                DataStreamResetCode::InternalError,
-            )
-            .await;
-        }
+        Self::reset(
+            sender.take(),
+            &task.delivery_stats,
+            DataStreamResetCode::InternalError,
+        )
+        .await;
     }
 
     /// `None` when the subscriber's draft cannot carry only that object: a later
@@ -986,14 +981,12 @@ impl GroupSender {
     /// Resets the stream of a subgroup whose object passed its delivery
     /// deadline (draft-14 §9.2.1.2) and returns the subgroup's end reason.
     async fn timed_out(sender: Option<Box<dyn DataSender>>, task: &StreamSendTask) -> &'static str {
-        if let Some(sender) = sender {
-            Self::reset(
-                sender,
-                &task.delivery_stats,
-                DataStreamResetCode::DeliveryTimeout,
-            )
-            .await;
-        }
+        Self::reset(
+            sender,
+            &task.delivery_stats,
+            DataStreamResetCode::DeliveryTimeout,
+        )
+        .await;
         "delivery_timeout"
     }
 
@@ -1081,10 +1074,13 @@ impl GroupSender {
     }
 
     async fn reset(
-        mut sender: Box<dyn DataSender>,
+        sender: Option<Box<dyn DataSender>>,
         delivery_stats: &DeliveryStats,
         code: DataStreamResetCode,
     ) {
+        let Some(mut sender) = sender else {
+            return;
+        };
         delivery_stats.record_stream_reset();
         if let Err(error) = sender.reset(code).await {
             tracing::warn!(?error, "failed to reset egress stream sender");
