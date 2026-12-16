@@ -175,7 +175,11 @@ impl RenditionTrack {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use mediapack::{Timestamp, mp4::Fmp4TrackMuxer};
+    use msf::Dependency;
+    use tokio::sync::{Notify, mpsc};
 
     use super::*;
     use crate::{
@@ -287,6 +291,50 @@ mod tests {
             .unwrap();
         assert_eq!(demand.track_name, "video_low");
     }
+
+    #[tokio::test]
+    async fn a_new_group_request_for_a_rendition_reaches_its_source() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("rendition-new-group");
+        let broadcast = relay.broadcast(&["live"]).await;
+        let requested = Arc::new(Notify::new());
+        let writer = BroadcastWriter::run(
+            broadcast,
+            SourceTracks {
+                keyframe_requests: Some(requested.clone()),
+                ..SourceTracks::default()
+            },
+        );
+        let mut rendition = RenditionTrack::new(
+            &writer,
+            RenditionConfig {
+                cmaf: true,
+                ..rendition_config(RenditionKeyframes::SameFrames)
+            },
+        );
+        rendition
+            .push(MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_low_cmaf").await;
+        let relay_session = relay.session().await;
+
+        // Act
+        let sent = relay_session
+            .subscriber()
+            .request_new_group(&subscription, None)
+            .await
+            .unwrap();
+
+        // Assert
+        assert!(sent, "the rendition must be published with dynamic groups");
+        assert!(
+            tokio::time::timeout(TEST_TIMEOUT, requested.notified())
+                .await
+                .is_ok()
+        );
+    }
+
     #[tokio::test]
     async fn a_rendition_is_listed_with_its_config_in_its_source_s_switching_set() {
         // Arrange: the source is a camera profile, as `ingest-gateway pull` names it
@@ -340,7 +388,12 @@ mod tests {
         assert_eq!(low.still_frame_repeat, Some(1_000));
         assert!(low.alt_group.is_some() && low.alt_group == profile.alt_group);
         assert!(track("video_low_cmaf").is_none());
-        assert!(track("video/profile_1_timeline").is_some());
+        let timeline = track("video/profile_1_timeline").expect("the source must have a timeline");
+        assert_eq!(
+            timeline.depends,
+            Some(vec![Dependency::RenderGroup(1)]),
+            "the one timeline must cover the source and its rendition"
+        );
         assert!(track("video_timeline").is_none());
     }
 
