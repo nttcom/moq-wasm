@@ -231,10 +231,7 @@ impl ControlMessageReceiveTask {
         }
         match received_message {
             ReceivedMessage::Subscribe(subscribe) => {
-                let track = (
-                    subscribe.track_namespace.clone(),
-                    subscribe.track_name.clone(),
-                );
+                let track = subscribe.full_track_name();
                 let admission = ControlChannel::of(connection).subscriptions().received(
                     SubscriptionRequest::Subscribe,
                     subscribe.request_id,
@@ -266,10 +263,7 @@ impl ControlMessageReceiveTask {
                 ResponseMessage::SubscribeError,
             ),
             ReceivedMessage::Publish(publish) => {
-                let track = (
-                    publish.track_namespace_tuple.clone(),
-                    publish.track_name.clone(),
-                );
+                let track = publish.full_track_name();
                 let admission = ControlChannel::of(connection).subscriptions().received(
                     SubscriptionRequest::Publish,
                     publish.request_id,

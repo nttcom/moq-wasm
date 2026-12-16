@@ -478,20 +478,12 @@ pub(crate) enum OutgoingRequest {
 impl OutgoingRequest {
     fn subscription(&self) -> Option<(SubscriptionRequest, FullTrackName)> {
         match self {
-            Self::Subscribe(subscribe) => Some((
-                SubscriptionRequest::Subscribe,
-                (
-                    subscribe.track_namespace.clone(),
-                    subscribe.track_name.clone(),
-                ),
-            )),
-            Self::Publish(publish) => Some((
-                SubscriptionRequest::Publish,
-                (
-                    publish.track_namespace_tuple.clone(),
-                    publish.track_name.clone(),
-                ),
-            )),
+            Self::Subscribe(subscribe) => {
+                Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
+            }
+            Self::Publish(publish) => {
+                Some((SubscriptionRequest::Publish, publish.full_track_name()))
+            }
             Self::TrackStatus(_)
             | Self::Fetch(_)
             | Self::PublishNamespace(_)

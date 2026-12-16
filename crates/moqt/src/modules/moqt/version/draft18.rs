@@ -405,10 +405,7 @@ impl ControlChannel {
         };
         let subscription = request.subscription();
         let published_track = match &request {
-            OutgoingRequest::Publish(publish) => Some((
-                publish.track_namespace_tuple.clone(),
-                publish.track_name.clone(),
-            )),
+            OutgoingRequest::Publish(publish) => Some(publish.full_track_name()),
             _ => None,
         };
         let subscribed_only = matches!(request, OutgoingRequest::SubscribedNamespace(_));

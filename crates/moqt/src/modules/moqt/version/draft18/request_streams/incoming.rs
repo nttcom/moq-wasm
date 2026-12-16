@@ -271,20 +271,12 @@ impl IncomingRequestTask {
             return None;
         }
         let subscription = match &message {
-            Message::Subscribe(subscribe) => Some((
-                SubscriptionRequest::Subscribe,
-                (
-                    subscribe.track_namespace.clone(),
-                    subscribe.track_name.clone(),
-                ),
-            )),
-            Message::Publish { publish } => Some((
-                SubscriptionRequest::Publish,
-                (
-                    publish.track_namespace_tuple.clone(),
-                    publish.track_name.clone(),
-                ),
-            )),
+            Message::Subscribe(subscribe) => {
+                Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
+            }
+            Message::Publish { publish } => {
+                Some((SubscriptionRequest::Publish, publish.full_track_name()))
+            }
             _ => None,
         };
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
