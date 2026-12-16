@@ -32,8 +32,6 @@ const FETCH_CACHE_RETENTION: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct NamespaceState {
-    track_namespace: TrackNamespace,
-    namespace_path: String,
     announced: bool,
     catalog: Option<CatalogMetadata>,
     catalog_sent_since_tick: Option<bool>,
@@ -47,14 +45,6 @@ struct NamespaceState {
 }
 
 impl NamespaceState {
-    fn new(track_namespace: TrackNamespace, namespace_path: String) -> Self {
-        Self {
-            track_namespace,
-            namespace_path,
-            ..Self::default()
-        }
-    }
-
     fn disconnect(&mut self) {
         self.disconnected = true;
         self.subscribed = None;
@@ -77,7 +67,7 @@ impl NamespaceState {
 
     fn tracks(&self) -> Result<Vec<String>> {
         let mut tracks: BTreeSet<String> = match &self.catalog {
-            Some(metadata) => catalog_track_names(&self.namespace_path, metadata)?,
+            Some(metadata) => catalog_track_names(metadata)?,
             None => HashSet::new(),
         }
         .into_iter()
@@ -102,7 +92,7 @@ impl NamespaceState {
         }
         self.catalog
             .as_ref()
-            .and_then(|metadata| catalog_track_names(&self.namespace_path, metadata).ok())
+            .and_then(|metadata| catalog_track_names(metadata).ok())
             .is_some_and(|track_names| track_names.contains(track_name))
     }
 
@@ -123,11 +113,11 @@ impl NamespaceState {
         let Some(metadata) = self.catalog.as_mut() else {
             return Ok(None);
         };
-        let before = catalog_track_names(&self.namespace_path, metadata)?;
+        let before = catalog_track_names(metadata)?;
         if !metadata.remove_track(track_name) {
             return Ok(None);
         }
-        let after = catalog_track_names(&self.namespace_path, metadata)?;
+        let after = catalog_track_names(metadata)?;
         Ok(Some(before.difference(&after).cloned().collect()))
     }
 
@@ -148,7 +138,6 @@ pub(crate) struct ConnectedRelay {
     origin: OriginalPublisher,
     namespace: Vec<String>,
     track_namespace: TrackNamespace,
-    namespace_path: String,
     state: Arc<Mutex<NamespaceState>>,
     announcing: Mutex<()>,
     catalog: Arc<CatalogTrack>,
@@ -158,6 +147,7 @@ pub(crate) struct ConnectedRelay {
 
 struct RelayEvents {
     origin: OriginalPublisher,
+    track_namespace: TrackNamespace,
     state: Arc<Mutex<NamespaceState>>,
     ledger: StreamLedger,
 }
@@ -168,14 +158,11 @@ impl ConnectedRelay {
     pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
         let origin = client.original_publisher().clone();
         let track_namespace = TrackNamespace::from(namespace.as_slice());
-        let namespace_path = join_namespace(&namespace);
         let ledger = StreamLedger::default();
-        let state = Arc::new(Mutex::new(NamespaceState::new(
-            track_namespace.clone(),
-            namespace_path.clone(),
-        )));
+        let state = Arc::new(Mutex::new(NamespaceState::default()));
         let handler = client.add_handler(Arc::new(RelayEvents {
             origin: origin.clone(),
+            track_namespace: track_namespace.clone(),
             state: state.clone(),
             ledger: ledger.clone(),
         }));
@@ -193,7 +180,6 @@ impl ConnectedRelay {
             origin,
             namespace,
             track_namespace,
-            namespace_path,
             state,
             announcing: Mutex::new(()),
             _catalog_refresh: CatalogRefreshTask::run(catalog.clone()),
@@ -277,7 +263,7 @@ impl ConnectedRelay {
                 .announce(&self.namespace)
                 .await
                 .map_err(|error| AnnounceError::Request {
-                    namespace: self.namespace_path.clone(),
+                    namespace: join_namespace(&self.namespace),
                     failure: error.failure,
                 })?;
             self.state.lock().await.announced = true;
@@ -503,14 +489,14 @@ impl EventHandler for RelayEvents {
 impl RelayEvents {
     async fn serve_subscribe(&self, handler: SubscribeHandler) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
+        if namespace != self.track_namespace {
+            return Some(handler);
+        }
         let Some(track_name) = handler.track_name.to_str().map(str::to_string) else {
             return Some(handler);
         };
         let (subscribable, published, retention) = {
             let state = self.state.lock().await;
-            if namespace != state.track_namespace {
-                return Some(handler);
-            }
             (
                 state.subscribable(&track_name),
                 state.published_tracks.contains(&track_name),
@@ -520,25 +506,18 @@ impl RelayEvents {
         if !(subscribable || published) {
             return Some(handler);
         }
-        if !subscribable {
-            if let Err(err) = handler
-                .error(
-                    RequestErrorCode::TrackDoesNotExist,
-                    format!("{track_name} is not in the catalog any more"),
-                )
+        let servable = if subscribable {
+            ensure_origin_track(&self.origin, &namespace, &track_name, retention)
                 .await
-            {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
-            }
-            return None;
-        }
-        if let Err(error) =
-            ensure_origin_track(&self.origin, &namespace, &track_name, retention).await
-        {
-            if let Err(err) = handler
-                .error(RequestErrorCode::InternalError, error.to_string())
-                .await
-            {
+                .map_err(|error| (RequestErrorCode::InternalError, error.to_string()))
+        } else {
+            Err((
+                RequestErrorCode::TrackDoesNotExist,
+                format!("{track_name} is not in the catalog any more"),
+            ))
+        };
+        if let Err((code, reason)) = servable {
+            if let Err(err) = handler.error(code, reason).await {
                 tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
             }
             return None;
@@ -566,11 +545,9 @@ impl Drop for ConnectedRelay {
     }
 }
 
-fn catalog_track_names(
-    namespace_path: &str,
-    metadata: &CatalogMetadata,
-) -> Result<HashSet<String>> {
-    Ok(build_catalog(namespace_path, metadata)?
+fn catalog_track_names(metadata: &CatalogMetadata) -> Result<HashSet<String>> {
+    // Track names do not depend on the namespace.
+    Ok(build_catalog("", metadata)?
         .tracks
         .into_iter()
         .map(|track| track.name)
@@ -598,7 +575,7 @@ async fn ensure_origin_track(
 mod tests {
     use bytes::Bytes;
     use moqt::{
-        Session, Subscription,
+        RequestFailure, Session, Subscription,
         fetch::{Fetch, FetchOption},
         object::Location,
         publish::{GroupBoundary, PublishOption},
@@ -972,14 +949,10 @@ mod tests {
         );
     }
 
-    fn namespace_state(path: &str) -> NamespaceState {
-        NamespaceState::new(parse_namespace_path(path), path.to_string())
-    }
-
     fn sent_catalog(sent_since_tick: Option<bool>) -> NamespaceState {
         NamespaceState {
             catalog_sent_since_tick: sent_since_tick,
-            ..namespace_state("live/test")
+            ..NamespaceState::default()
         }
     }
 
@@ -1012,10 +985,10 @@ mod tests {
     #[test]
     fn the_catalog_is_subscribable_from_the_announce_on() {
         // Arrange
-        let unannounced = namespace_state("live/test");
+        let unannounced = NamespaceState::default();
         let announced = NamespaceState {
             catalog: Some(CatalogMetadata::default()),
-            ..namespace_state("live/test")
+            ..NamespaceState::default()
         };
 
         // Act / Assert
@@ -1027,7 +1000,7 @@ mod tests {
     #[test]
     fn a_declared_track_is_subscribable_before_the_catalog_lists_it() {
         // Arrange
-        let mut state = namespace_state("onvif/client");
+        let mut state = NamespaceState::default();
         state.declared_tracks.insert("video/profile_1".to_string());
 
         // Act / Assert
@@ -1038,9 +1011,9 @@ mod tests {
     #[tokio::test]
     async fn a_wait_for_a_subscriber_ends_on_subscribe_or_disconnect() {
         // Arrange
-        let mut state = namespace_state("live/test");
+        let mut state = NamespaceState::default();
         let mut subscribed = state.subscribed_sender().subscribe();
-        let mut other = namespace_state("live/other");
+        let mut other = NamespaceState::default();
         let mut abandoned = other.subscribed_sender().subscribe();
 
         // Act
@@ -1090,19 +1063,28 @@ mod tests {
         (broadcast, passed_on)
     }
 
-    async fn relay_subscribe(relay_session: &Session, namespace: &str, track: &str) -> bool {
+    async fn answered_subscribe(
+        relay_session: &Session,
+        namespace: &str,
+        track: &str,
+    ) -> Option<Result<Subscription, RequestFailure>> {
         let mut subscriber = relay_session.subscriber();
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            subscriber.subscribe(
+                parse_namespace_path(namespace),
+                TrackName::from(track),
+                moqt::subscribe::SubscribeOption::default(),
+            ),
+        )
+        .await
+        .ok()
+    }
+
+    async fn relay_subscribe(relay_session: &Session, namespace: &str, track: &str) -> bool {
         matches!(
-            tokio::time::timeout(
-                TEST_TIMEOUT,
-                subscriber.subscribe(
-                    parse_namespace_path(namespace),
-                    TrackName::from(track),
-                    moqt::subscribe::SubscribeOption::default(),
-                ),
-            )
-            .await,
-            Ok(Ok(_))
+            answered_subscribe(relay_session, namespace, track).await,
+            Some(Ok(_))
         )
     }
 
@@ -1190,6 +1172,82 @@ mod tests {
         // Assert
         assert!(!subscribed);
         assert!(passed_on.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_listed_name_in_another_namespace_is_passed_on() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("listed-name-elsewhere");
+        let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+
+        // Act
+        relay_subscribe(&relay_session, "other/ns", "video_cmaf").await;
+
+        // Assert
+        assert_eq!(
+            passed_on.try_recv().ok().as_deref(),
+            Some("other/ns/video_cmaf")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_track_is_rejected_as_not_in_the_catalog_any_more() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("removed-track-code");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+        broadcast.remove_track(VIDEO_TRACK_NAME).await.unwrap();
+        relay
+            .wait_for_publish_done("live/cam", &[VIDEO_TRACK_NAME])
+            .await;
+        let relay_session = relay.session().await;
+
+        // Act
+        let answer = answered_subscribe(&relay_session, "live/cam", VIDEO_TRACK_NAME).await;
+
+        // Assert
+        let Some(Err(RequestFailure::Rejected { code, reason, .. })) = answer else {
+            panic!("the SUBSCRIBE must be rejected: {answer:?}");
+        };
+        assert_eq!(code, RequestErrorCode::TrackDoesNotExist);
+        assert_eq!(reason, "video is not in the catalog any more");
+    }
+
+    #[tokio::test]
+    async fn a_listed_track_the_origin_keeps_otherwise_is_rejected_as_an_internal_error() {
+        // Arrange: the session registered the track with another retention than the broadcast's
+        let mut relay = FakeRelay::spawn("other-retention");
+        let broadcast = connected_broadcast(&relay).await;
+        broadcast
+            .session()
+            .publish_track(
+                &["live", "cam"],
+                "prompt",
+                client::PublishTrackOptions {
+                    retention: Retention::NewestOnly,
+                    ..client::PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        broadcast
+            .declare_tracks(&["prompt".to_string()])
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+
+        // Act
+        let answer = answered_subscribe(&relay_session, "live/cam", "prompt").await;
+
+        // Assert
+        let Some(Err(RequestFailure::Rejected { code, reason, .. })) = answer else {
+            panic!("the SUBSCRIBE must be rejected: {answer:?}");
+        };
+        assert_eq!(code, RequestErrorCode::InternalError);
+        assert!(reason.contains("prompt keeps"), "{reason}");
     }
 
     #[tokio::test]
