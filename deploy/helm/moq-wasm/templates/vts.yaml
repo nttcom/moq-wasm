@@ -77,16 +77,4 @@ spec:
                 path: apps.json
       {{- end }}
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ .Release.Name }}-vts
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-spec:
-  selector:
-    {{- include "moq-wasm.selector" $selector | nindent 4 }}
-  ports:
-    - name: http
-      port: 8081
-      targetPort: http
+{{ include "moq-wasm.service" (dict "root" . "name" "vts" "ports" (dict "http" 8081)) }}
