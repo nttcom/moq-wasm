@@ -6,7 +6,7 @@ use object_store::{
     path::Path,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ pub(crate) enum BotAuth {
     IdTokenAndKey { key_sha256: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BotRecord {
     pub(crate) id: String,
     pub(crate) bot_type: String,
@@ -49,48 +49,17 @@ pub(crate) struct BotRecord {
     pub(crate) output: Option<Map<String, Value>>,
 }
 
-#[derive(Deserialize)]
-struct StoredBotRecord {
-    id: String,
-    bot_type: String,
-    app_id: String,
-    namespace_prefix: String,
-    state: BotState,
-    #[serde(default)]
-    error: Option<String>,
-    created_at_ms: u64,
-    updated_at_ms: u64,
-    #[serde(default)]
-    auth: Option<BotAuth>,
-    #[serde(default)]
-    key_sha256: Option<String>,
-    #[serde(default)]
-    output: Option<Map<String, Value>>,
-}
-
-impl<'de> Deserialize<'de> for BotRecord {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let stored = StoredBotRecord::deserialize(deserializer)?;
-        let auth = match (stored.auth, stored.key_sha256) {
-            (Some(auth), _) => auth,
-            (None, Some(key_sha256)) => BotAuth::Key { key_sha256 },
-            (None, None) => BotAuth::IdToken,
-        };
-        Ok(Self {
-            id: stored.id,
-            bot_type: stored.bot_type,
-            app_id: stored.app_id,
-            namespace_prefix: stored.namespace_prefix,
-            state: stored.state,
-            error: stored.error,
-            created_at_ms: stored.created_at_ms,
-            updated_at_ms: stored.updated_at_ms,
-            auth,
-            output: stored.output,
-        })
+impl BotRecord {
+    fn from_stored(bytes: &[u8]) -> serde_json::Result<Self> {
+        let mut stored: Map<String, Value> = serde_json::from_slice(bytes)?;
+        if stored.get("auth").is_none_or(Value::is_null) {
+            let auth = match stored.remove("key_sha256") {
+                None | Some(Value::Null) => json!({"kind": "id_token"}),
+                Some(key_sha256) => json!({"kind": "key", "key_sha256": key_sha256}),
+            };
+            stored.insert("auth".to_string(), auth);
+        }
+        serde_json::from_value(Value::Object(stored))
     }
 }
 
@@ -128,7 +97,7 @@ impl BotStore {
         let key = self.bot_key(id, "json");
         self.get(&key)
             .await?
-            .map(|bytes| serde_json::from_slice(&bytes).with_context(|| format!("{key}")))
+            .map(|bytes| BotRecord::from_stored(&bytes).with_context(|| format!("{key}")))
             .transpose()
     }
 
@@ -293,7 +262,7 @@ mod tests {
                          "created_at_ms": 1, "updated_at_ms": 2}"#;
 
         // Act
-        let record: BotRecord = serde_json::from_str(stored).unwrap();
+        let record = BotRecord::from_stored(stored.as_bytes()).unwrap();
 
         // Assert
         assert_eq!(record.output, None);
@@ -308,7 +277,7 @@ mod tests {
                          "created_at_ms": 1, "updated_at_ms": 2, "key_sha256": "ab"}"#;
 
         // Act
-        let record: BotRecord = serde_json::from_str(stored).unwrap();
+        let record = BotRecord::from_stored(stored.as_bytes()).unwrap();
 
         // Assert
         assert_eq!(
@@ -338,8 +307,8 @@ mod tests {
         };
 
         // Act
-        let stored = serde_json::to_string(&record).unwrap();
-        let read: BotRecord = serde_json::from_str(&stored).unwrap();
+        let stored = serde_json::to_vec(&record).unwrap();
+        let read = BotRecord::from_stored(&stored).unwrap();
 
         // Assert
         assert_eq!(read, record);
