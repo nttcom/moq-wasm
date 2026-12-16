@@ -732,31 +732,23 @@ mod tests {
 
         // Act
         session_a.go_away(relay_b.url.clone()).await.unwrap();
-        let moved = tokio::time::timeout(TEST_TIMEOUT, async {
-            let mut group_id = 1;
-            loop {
-                broadcast
-                    .send_object(VIDEO_TRACK_NAME, keyframe_object(group_id))
-                    .await
-                    .unwrap();
-                group_id += 1;
-                if relay_b.session.try_recv().is_ok() || !relay_b.requests.is_empty() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut requests_b = relay_b.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
+        for expected in [
+            format!("PUBLISH live/cam/{VIDEO_TRACK_NAME}"),
+            format!("PUBLISH live/cam/{CATALOG_TRACK_NAME}"),
+        ] {
+            if !requests_b.contains(&expected) {
+                requests_b.extend(relay_b.wait_for_request(&expected).await);
             }
-        })
-        .await;
+        }
 
         // Assert
-        assert!(moved.is_ok(), "the broadcast must move to relay B");
-        let requests_b = relay_b.received_requests();
         assert!(
             requests_b.contains(&"PUBLISH_NAMESPACE live/cam".to_string()),
             "{requests_b:?}"
         );
         assert!(
-            requests_b.contains(&"PUBLISH live/cam/video".to_string()),
+            requests_b.contains(&format!("PUBLISH live/cam/{VIDEO_TRACK_NAME}")),
             "{requests_b:?}"
         );
         assert!(
