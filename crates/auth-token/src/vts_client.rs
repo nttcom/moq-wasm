@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use reqwest::{StatusCode, header::HeaderMap};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::{Access, ClaimError, ClaimPolicy, SignedToken};
@@ -74,13 +74,11 @@ impl VtsClient {
     }
 
     pub async fn verify(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
-        let mut headers = HeaderMap::new();
-        telemetry_otlp::inject_trace_context(&tracing::Span::current(), &mut headers);
         let response = self
             .http
             .post(&self.verify_url)
             .timeout(VERIFY_TIMEOUT)
-            .headers(headers)
+            .headers(telemetry_otlp::current_trace_headers())
             .json(&VerifyRequest { token })
             .send()
             .await
