@@ -202,6 +202,19 @@ impl SubgroupSource {
         Some(received_at + timeout)
     }
 
+    fn stream_priority(
+        &self,
+        publisher_priority: u8,
+        subgroup_id: u64,
+    ) -> moqt::object::StreamPriority {
+        moqt::object::StreamPriority {
+            subscriber_priority: self.delivery_control_receiver.borrow().subscriber_priority,
+            publisher_priority,
+            group_position: self.position.as_ref().map_or(0, GroupPosition::current),
+            subgroup_id,
+        }
+    }
+
     async fn next(
         &mut self,
         from: ObjectCursor,
@@ -437,29 +450,6 @@ struct StreamSendTask {
     preemptible: Option<PreemptibleStream>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
-}
-
-impl StreamSendTask {
-    fn stream_priority(
-        &self,
-        publisher_priority: u8,
-        subgroup_id: u64,
-    ) -> moqt::object::StreamPriority {
-        moqt::object::StreamPriority {
-            subscriber_priority: self
-                .source
-                .delivery_control_receiver
-                .borrow()
-                .subscriber_priority,
-            publisher_priority,
-            group_position: self
-                .source
-                .position
-                .as_ref()
-                .map_or(0, GroupPosition::current),
-            subgroup_id,
-        }
-    }
 }
 
 impl GroupSender {
@@ -980,7 +970,9 @@ impl GroupSender {
         sender: &mut Box<dyn DataSender>,
         priority: &mut moqt::object::StreamPriority,
     ) {
-        *priority = task.stream_priority(priority.publisher_priority, priority.subgroup_id);
+        *priority = task
+            .source
+            .stream_priority(priority.publisher_priority, priority.subgroup_id);
         tracing::debug!(
             group_position = priority.group_position,
             transport_priority = priority.transport_priority(),
@@ -1012,7 +1004,7 @@ impl GroupSender {
         publisher_priority: u8,
         deadline: Option<Instant>,
     ) -> Result<(Box<dyn DataSender>, moqt::object::StreamPriority), &'static str> {
-        let priority = task.stream_priority(publisher_priority, subgroup_id);
+        let priority = task.source.stream_priority(publisher_priority, subgroup_id);
         tracing::debug!(
             group_position = priority.group_position,
             transport_priority = priority.transport_priority(),
@@ -1127,19 +1119,9 @@ impl GroupSender {
                 }
             };
             loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
-            let priority = {
-                let control = datagrams.source.delivery_control_receiver.borrow();
-                moqt::object::StreamPriority {
-                    subscriber_priority: control.subscriber_priority,
-                    publisher_priority: loaded.publisher_priority,
-                    group_position: datagrams
-                        .source
-                        .position
-                        .as_ref()
-                        .map_or(0, GroupPosition::current),
-                    subgroup_id,
-                }
-            };
+            let priority = datagrams
+                .source
+                .stream_priority(loaded.publisher_priority, subgroup_id);
             let pending_open = delivery_stats.begin_open();
             let opened = factory.next(priority).await;
             pending_open.completed();
