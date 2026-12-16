@@ -81,6 +81,8 @@ struct Unencodable {
 enum Refusal {
     Object,
     Stream,
+    /// Only this object is skipped and the stream stays open.
+    Nothing,
 }
 
 impl Unencodable {
@@ -102,7 +104,7 @@ impl Unencodable {
                     %track_namespace, %track_name, group_id, object_id, error = %field,
                     "object skipped: the subscriber's draft cannot carry its status"
                 );
-                Refusal::Object
+                Refusal::Nothing
             }
             UnencodableObject::SubgroupId { subgroup_id } => {
                 tracing::warn!(
@@ -817,7 +819,9 @@ impl GroupSender {
                         sent.end_reason = end_reason;
                         return sent;
                     }
-                    stream_priority = None;
+                    if sender.is_none() {
+                        stream_priority = None;
+                    }
                     sent.unsent = ObjectCursor::after(object_id);
                     continue;
                 }
@@ -855,9 +859,11 @@ impl GroupSender {
         .await;
     }
 
-    /// `None` when the subscriber's draft cannot carry only that object: a later
-    /// object of the subgroup must then go on a new stream, as it is no longer
-    /// the next one of the reset stream (draft-14 §10.4.3).
+    /// `None` when the subscriber's draft cannot carry only that object: an
+    /// extension header resets the stream, so a later object of the subgroup
+    /// goes on a new stream as it is no longer the next one of the reset stream
+    /// (draft-14 §10.4.3); a `DoesNotExist` status skips the object on the same
+    /// stream, as draft-18 allows the Object ID gap.
     async fn object_send_failed(
         task: &StreamSendTask,
         sender: &mut Option<Box<dyn DataSender>>,
@@ -872,18 +878,17 @@ impl GroupSender {
             ));
         };
         let group_id = task.source.key.group_id();
-        match task
-            .unencodable
-            .refuse_and_reset(
-                field,
-                group_id,
-                Some(object_id),
+        let refusal = task.unencodable.refuse(field, group_id, Some(object_id));
+        if refusal != Refusal::Nothing {
+            GroupSender::reset(
                 sender.take(),
                 &task.delivery_stats,
+                DataStreamResetCode::InternalError,
             )
-            .await
-        {
-            Refusal::Object => None,
+            .await;
+        }
+        match refusal {
+            Refusal::Object | Refusal::Nothing => None,
             Refusal::Stream => Some("unencodable_object"),
         }
     }

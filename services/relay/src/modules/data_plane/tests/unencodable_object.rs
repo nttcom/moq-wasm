@@ -112,7 +112,7 @@ async fn a_priority_update_after_a_skipped_object_applies_to_the_new_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_does_not_exist_subgroup_object_is_skipped_and_the_rest_goes_on_a_new_stream() {
+async fn a_does_not_exist_subgroup_object_is_skipped_on_the_same_stream() {
     // Arrange
     let harness = RelayHarness::new();
     let mut egress = harness.start_draft18_egress().await;
@@ -125,17 +125,10 @@ async fn a_does_not_exist_subgroup_object_is_skipped_and_the_rest_goes_on_a_new_
     upstream.send(SubgroupPart::Object(object(0, 2)));
     upstream.fin();
 
-    // Assert
+    // Assert: draft-18 allows the Object ID gap, so the stream is not reset
     assert_eq!(
-        next_steps(&mut egress, 6).await,
-        vec![
-            "header 0",
-            "0/0",
-            "reset InternalError",
-            "header 0",
-            "0/2",
-            "fin"
-        ]
+        next_steps(&mut egress, 4).await,
+        vec!["header 0", "0/0", "0/2", "fin"]
     );
     egress
         .assert_no_publish_done_within(NO_PUBLISH_DONE_WINDOW)
