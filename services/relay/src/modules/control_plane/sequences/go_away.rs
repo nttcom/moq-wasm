@@ -37,8 +37,7 @@ impl GoAway {
                 .resolve(
                     table,
                     &ctx.namespaces,
-                    &track_key.track_namespace,
-                    &track_key.track_name,
+                    track_key,
                     SessionPeer::Client,
                 )
                 .await

@@ -2,7 +2,7 @@ name: Lint
 
 on:
   pull_request:
-    paths:
+    paths: &paths
       - "**"
       - "!**.md"
       - "!docs/**"
@@ -16,16 +16,7 @@ on:
     branches:
       - master
       - draft-*
-    paths:
-      - "**"
-      - "!**.md"
-      - "!docs/**"
-      # rustdoc runs the code blocks in the moqt and Rust SDK READMEs as doctests
-      - "crates/moqt/README.md"
-      - "sdk/rust/README.md"
-      # prettier checks the Markdown under examples/browser and sdk/js/js
-      - "examples/browser/**.md"
-      - "sdk/js/js/**.md"
+    paths: *paths
 
 concurrency:
   # Without the run_id fallback, master pushes would share one group and

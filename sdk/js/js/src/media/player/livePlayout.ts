@@ -38,7 +38,7 @@ export class LivePlayout {
   private paused = false
   private catchUp: CatchUp = 'skip'
   private lateSamples: LateSamples = 'move-clock'
-  private audioVideoSync: AudioVideoSync = 'synced'
+  audioVideoSync: AudioVideoSync = 'synced'
   private videoLeadMs = 0
   private videoShedMs = 0
   droppedLateAudio = 0
@@ -155,10 +155,7 @@ export class LivePlayout {
     const restart = (audioVideoSync === 'independent') !== (this.audioVideoSync === 'independent')
     this.audioVideoSync = audioVideoSync
     if (restart) {
-      this.clock.reset()
-      this.jitterBuffer.reset()
-      this.newestAudioCaptureMicros = undefined
-      this.newestVideoCaptureMicros = undefined
+      this.resetClock()
     }
   }
 
@@ -222,10 +219,7 @@ export class LivePlayout {
     this.video.flush()
     this.audio.flush()
     this.dropHeld()
-    this.clock.reset()
-    this.jitterBuffer.reset()
-    this.newestAudioCaptureMicros = undefined
-    this.newestVideoCaptureMicros = undefined
+    this.resetClock()
   }
 
   close(): void {
@@ -260,6 +254,13 @@ export class LivePlayout {
   positionMicros(): number | undefined {
     const nowMs = performance.now()
     return this.video.positionMicrosAt(nowMs) ?? this.audio.positionMicrosAt(nowMs)
+  }
+
+  private resetClock(): void {
+    this.clock.reset()
+    this.jitterBuffer.reset()
+    this.newestAudioCaptureMicros = undefined
+    this.newestVideoCaptureMicros = undefined
   }
 
   private scheduleAudio(audioData: AudioData, captureMicros: number): boolean {

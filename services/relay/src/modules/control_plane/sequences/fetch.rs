@@ -3,14 +3,13 @@ mod upstream_fetch_task;
 use moqt::RequestErrorCode;
 use upstream_fetch_task::{UpstreamFetchStart, UpstreamFetchTask};
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use moqt::fetch::{
     FetchParams, JoinPoint, JoinedSubscription, JoiningFetchError, JoiningFetchRefusal,
     JoiningStart, resolve_joining_fetch,
 };
 
-use crate::modules::domain::track_key::{TrackName, TrackNamespace};
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -29,9 +28,7 @@ use crate::modules::{
     session::handler::fetch::FetchHandler,
 };
 
-pub(crate) struct Fetch {
-    pub(crate) fill_timeout: Duration,
-}
+pub(crate) struct Fetch;
 
 struct CacheTarget {
     cache: Arc<TrackCache>,
@@ -41,8 +38,6 @@ struct CacheTarget {
 
 struct FetchTarget {
     track_key: TrackKey,
-    track_namespace: TrackNamespace,
-    track_name: TrackName,
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
 }
@@ -131,7 +126,7 @@ impl Fetch {
             ..
         } = ctx;
         let request_id = handler.request_id();
-        let fill_budget = FillBudget::new(handler.fill_timeout(), self.fill_timeout);
+        let fill_budget = FillBudget::new(handler.fill_timeout(), ctx.fetch_fill_timeout);
 
         let (target, source) = match self.resolve_target_and_source(
             session_id,
@@ -249,13 +244,7 @@ impl Fetch {
             }
         }
         for resolved in upstream_publisher_resolver
-            .resolve(
-                table,
-                &ctx.namespaces,
-                &target.track_namespace,
-                &target.track_name,
-                requester,
-            )
+            .resolve(table, &ctx.namespaces, &target.track_key, requester)
             .await
         {
             let Some(publisher_session_id) = upstream_publisher_resolver
@@ -283,8 +272,8 @@ impl Fetch {
             Some(failure) => (failure.code(), failure.reason()),
             None => {
                 tracing::warn!(
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     "No upstream publisher found for fetch"
                 );
                 (
@@ -337,8 +326,8 @@ impl Fetch {
         let fetched = forwarder
             .fetch(
                 publisher_session_id,
-                target.track_namespace.clone(),
-                target.track_name.clone(),
+                target.track_key.track_namespace.clone(),
+                target.track_key.track_name.clone(),
                 target.start_location,
                 target.end_location,
                 moqt::fetch::FetchOption {
@@ -353,8 +342,8 @@ impl Fetch {
                     .await;
                 tracing::info!(
                     publisher_session_id,
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     upstream_request_id = handle.request_id,
                     "Upstream FETCH_OK received; starting cache fill"
                 );
@@ -367,8 +356,8 @@ impl Fetch {
                 tracing::warn!(
                     error = %failure,
                     publisher_session_id = publisher_session_id,
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     "Upstream FETCH failed"
                 );
                 Err(failure)
@@ -407,9 +396,7 @@ impl Fetch {
                 start_location,
                 end_location,
             } => Ok(FetchTarget {
-                track_key: TrackKey::new(track_namespace.clone(), track_name.clone()),
-                track_namespace,
-                track_name,
+                track_key: TrackKey::new(track_namespace, track_name),
                 start_location,
                 end_location,
             }),
@@ -446,8 +433,8 @@ impl Fetch {
         let end_location = target.end_location;
         let Some(cache) = cache_store.get(&target.track_key) else {
             tracing::debug!(
-                track_namespace = %target.track_namespace,
-                track_name = %target.track_name,
+                track_namespace = %target.track_key.track_namespace,
+                track_name = %target.track_key.track_name,
                 "No cached track for fetch"
             );
             return Ok(FetchSource::Upstream);
@@ -463,8 +450,8 @@ impl Fetch {
             FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
             FetchRangeResolution::NotCovered => {
                 tracing::debug!(
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     start_group_id = start_location.group_id,
                     start_object_id = start_location.object_id,
                     end_group_id = end_location.group_id,
@@ -547,8 +534,6 @@ impl Fetch {
         }
 
         Ok(FetchTarget {
-            track_namespace: downstream_sub.track_key.track_namespace.clone(),
-            track_name: downstream_sub.track_key.track_name.clone(),
             track_key: downstream_sub.track_key,
             start_location,
             end_location,
@@ -558,8 +543,9 @@ impl Fetch {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
-    use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
     use crate::modules::auth::test_support::RunningRelay;
     use crate::modules::data_plane::cache::track_cache::OpenSubgroupGuard;
     use crate::modules::directory::track::{DownstreamSubscription, ProducerState};
@@ -573,7 +559,7 @@ mod tests {
             verified_token::VerifiedToken,
         },
         directory::track::SubscriptionInitiator,
-        domain::session_peer::SessionPeer,
+        domain::{session_peer::SessionPeer, track_key::TrackName},
         test_support::{
             directory_fixtures::{
                 PUBLISHER_SESSION, active_upstream, producer, producer_with, register_downstream,
@@ -595,10 +581,6 @@ mod tests {
         },
     };
     use moqt::subscribe::{FilterType, SubscribeOption};
-
-    const FETCH: Fetch = Fetch {
-        fill_timeout: DEFAULT_FETCH_FILL_TIMEOUT,
-    };
 
     const CATALOG: &[u8] = b"catalog";
 
@@ -640,7 +622,7 @@ mod tests {
                 producer(SubscriptionInitiator::Subscriber),
             );
         }
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(
@@ -691,7 +673,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(
@@ -750,7 +732,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(
@@ -825,7 +807,7 @@ mod tests {
         )
         .await;
         let oks = handler.oks.clone();
-        FETCH
+        Fetch
             .handle(
                 &RelayContext {
                     directory: table,
@@ -999,7 +981,7 @@ mod tests {
         let end = location(0, 1);
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1011,8 +993,7 @@ mod tests {
         // Assert
         match source {
             FetchSource::Upstream => {
-                assert_eq!(target.track_namespace, ns("ns"));
-                assert_eq!(target.track_name, "track");
+                assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
@@ -1029,7 +1010,7 @@ mod tests {
         let end = location(0, 1);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1053,7 +1034,7 @@ mod tests {
         let end = location(0, 3);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1077,7 +1058,7 @@ mod tests {
         let end = location(1, 2);
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1109,7 +1090,7 @@ mod tests {
         let requested_end = location(2, 0);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, requested_end)),
@@ -1139,7 +1120,7 @@ mod tests {
         cache.begin_live_ingest();
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(0, 1), location(0, 2))),
             &InMemoryLocalPubSubDirectory::new(),
@@ -1171,7 +1152,7 @@ mod tests {
         cache.begin_live_ingest();
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 4))),
             &table,
@@ -1193,7 +1174,7 @@ mod tests {
         let _open_g2 = open_group(&cache, 2, &[0]);
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 0))),
             &InMemoryLocalPubSubDirectory::new(),
@@ -1215,7 +1196,7 @@ mod tests {
         let end = location(1, 4);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1249,7 +1230,7 @@ mod tests {
             session_repository_with_sessions(vec![], VerifiedToken::full_access()).await;
         let handler =
             MockFetchHandler::fetching(standalone_fetch_params(location(1, 2), location(1, 4)));
-        FETCH
+        Fetch
             .handle(
                 &RelayContext {
                     directory: Arc::new(table),
@@ -1335,7 +1316,7 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
 
         // Act
-        let result = FETCH.resolve_fetch_target(
+        let result = Fetch.resolve_fetch_target(
             1,
             &MockFetchHandler::fetching(relative_joining_fetch_params(999)),
             &table,
@@ -1362,7 +1343,7 @@ mod tests {
         );
 
         // Act
-        let result = FETCH.resolve_fetch_target(
+        let result = Fetch.resolve_fetch_target(
             2,
             &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
             &table,
@@ -1417,7 +1398,7 @@ mod tests {
         );
 
         // Act
-        let result = FETCH.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
+        let result = Fetch.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
 
         // Assert: draft-18 §10.12.2
         let Err(error) = result else {
@@ -1441,7 +1422,7 @@ mod tests {
         register_joined(&table, subscription, true);
 
         // Act
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(2, &draft18_joining_fetch(), &table)
             .unwrap();
 
@@ -1456,7 +1437,7 @@ mod tests {
         register_joined(&table, downstream_subscription(key, None), false);
 
         // Act
-        let result = FETCH.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
+        let result = Fetch.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
 
         // Assert
         assert!(
@@ -1550,7 +1531,7 @@ mod tests {
         );
 
         // Act
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
@@ -1560,8 +1541,6 @@ mod tests {
 
         // Assert
         assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
-        assert_eq!(target.track_namespace, ns("ns"));
-        assert_eq!(target.track_name, "track");
         assert_eq!(target.end_location, location(10, 6));
     }
 
@@ -1583,7 +1562,7 @@ mod tests {
         let _open_g1 = open_group(&cache, 1, &[0, 1]);
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(FetchParams::RelativeJoining {
@@ -1598,8 +1577,7 @@ mod tests {
         // Assert
         match source {
             FetchSource::Upstream => {
-                assert_eq!(target.track_namespace, ns("ns"));
-                assert_eq!(target.track_name, "track");
+                assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }
@@ -1624,7 +1602,7 @@ mod tests {
         );
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(FetchParams::AbsoluteJoining {
@@ -1661,7 +1639,7 @@ mod tests {
         );
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(FetchParams::RelativeJoining {
@@ -1698,7 +1676,7 @@ mod tests {
         );
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(FetchParams::AbsoluteJoining {
                 joining_request_id: 100,

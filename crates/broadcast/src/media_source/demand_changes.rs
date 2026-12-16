@@ -17,13 +17,36 @@ use tokio::sync::{Notify, mpsc};
 /// every transition. Clones read the same changes, each change once.
 #[derive(Clone)]
 pub struct DemandChanges {
-    board: Arc<DemandBoard>,
+    unread: Arc<Unread>,
+    _task: Arc<AbortOnDrop>,
 }
 
 impl DemandChanges {
-    pub(super) fn run(demand_receiver: mpsc::UnboundedReceiver<TrackDemand>) -> Self {
+    pub(super) fn run(mut demand_receiver: mpsc::UnboundedReceiver<TrackDemand>) -> Self {
+        let unread = Arc::new(Unread::default());
+        let changes = unread.clone();
+        let task = executor::spawn("media-source-demand", async move {
+            while let Some(demand) = demand_receiver.recv().await {
+                {
+                    let mut state = changes.state.lock().unwrap();
+                    match state
+                        .demands
+                        .iter_mut()
+                        .find(|unread| unread.track_name == demand.track_name)
+                    {
+                        Some(unread) => *unread = demand,
+                        None => state.demands.push_back(demand),
+                    }
+                }
+                changes.changed.notify_waiters();
+            }
+            changes.state.lock().unwrap().ended = true;
+            changes.changed.notify_waiters();
+        })
+        .abort_on_drop();
         Self {
-            board: Arc::new(DemandBoard::run(demand_receiver)),
+            unread,
+            _task: Arc::new(task),
         }
     }
 
@@ -31,7 +54,7 @@ impl DemandChanges {
     /// one. `None` once every track of the source is gone and every change
     /// was read.
     pub fn next(&self) -> impl Future<Output = Option<TrackDemand>> + Send + 'static {
-        let unread = self.board.unread.clone();
+        let unread = self.unread.clone();
         async move {
             loop {
                 // Registered before the check, so a change made between the
@@ -63,41 +86,6 @@ struct Unread {
 struct UnreadState {
     demands: VecDeque<TrackDemand>,
     ended: bool,
-}
-
-struct DemandBoard {
-    unread: Arc<Unread>,
-    _join_handle: AbortOnDrop,
-}
-
-impl DemandBoard {
-    fn run(mut demand_receiver: mpsc::UnboundedReceiver<TrackDemand>) -> Self {
-        let unread = Arc::new(Unread::default());
-        let board = unread.clone();
-        let join_handle = executor::spawn("media-source-demand", async move {
-            while let Some(demand) = demand_receiver.recv().await {
-                {
-                    let mut state = board.state.lock().unwrap();
-                    match state
-                        .demands
-                        .iter_mut()
-                        .find(|unread| unread.track_name == demand.track_name)
-                    {
-                        Some(unread) => *unread = demand,
-                        None => state.demands.push_back(demand),
-                    }
-                }
-                board.changed.notify_waiters();
-            }
-            board.state.lock().unwrap().ended = true;
-            board.changed.notify_waiters();
-        })
-        .abort_on_drop();
-        Self {
-            unread,
-            _join_handle: join_handle,
-        }
-    }
 }
 
 #[cfg(test)]

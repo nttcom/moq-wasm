@@ -2,7 +2,7 @@ name: E2E
 
 on:
   pull_request:
-    paths:
+    paths: &paths
       - ".github/workflows/e2e.yml"
       - ".github/workflows/relay-image.yml"
       - ".github/actions/list-changed-files/**"
@@ -66,65 +66,7 @@ on:
       - master
       - draft-*
       - example-e2e-ci
-    paths:
-      - ".github/workflows/e2e.yml"
-      - ".github/workflows/relay-image.yml"
-      - ".github/actions/list-changed-files/**"
-      - ".github/scripts/cargo-lock-changes.py"
-      - ".github/actions/setup-wasm-pack/**"
-      - ".github/actions/install-playwright-chromium/**"
-      - "tests/browser-e2e/**"
-      - "scripts/dev-env.mjs"
-      - "scripts/ensure-relay-certs.mjs"
-      - "scripts/resolve-local-relay-url.mjs"
-      - "scripts/chrome_linux.sh"
-      - "docker-compose.yml"
-      - "tests/compose-relays.sh"
-      - "examples/browser/**"
-      - "examples/python/moq-chat-moderation/**"
-      - "examples/python/moq-camera-detection/**"
-      - "examples/python/moq-ptz-tracking/**"
-      - "examples/python/moq-bot-job/**"
-      - "examples/python/moq-system-one-bot/**"
-      - "examples/python/moq-meeting-transcriber/**"
-      - "sdk/python/**"
-      - "examples/rust/moq-cli/**"
-      - "sdk/js/**"
-      - "services/ingest-gateway/**"
-      - "services/recorder/**"
-      - "sdk/gstreamer/**"
-      - ".github/actions/install-ffmpeg-deps/**"
-      - ".github/actions/install-apt-packages/**"
-      - "services/relay/**"
-      - "crates/moqt/**"
-      - "crates/mediapack/**"
-      - "crates/msf/**"
-      - "crates/broadcast/**"
-      - "crates/transcode/**"
-      - "services/vts/**"
-      - "services/console/**"
-      - "crates/app-registry/**"
-      - "crates/auth-token/**"
-      - "crates/telemetry/**"
-      - "crates/telemetry-otlp/**"
-      - "crates/telemetry-report/**"
-      - "tests/auth-e2e/**"
-      - "tests/cache-eviction-e2e/**"
-      - "tests/cascading-relay-e2e/**"
-      - "tests/fetch-e2e/**"
-      - "tests/multiple-publishers-e2e/**"
-      - "tests/moqtsink-e2e/**"
-      - "tests/live-translate-e2e/**"
-      - "examples/rust/live-translate/**"
-      - "tests/object-dedup-e2e/**"
-      - "tests/cross-version-e2e/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain"
-      - "!**.md"
-      # The SDKs' unit tests, which no E2E suite runs.
-      - "!sdk/python/tests/**"
-      - "!sdk/js/js/src/**/*.test.ts"
+    paths: *paths
   workflow_dispatch:
 
 concurrency:
@@ -232,88 +174,72 @@ jobs:
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-media-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|examples/browser/examples/media/*|examples/browser/tests/media-e2e*|examples/browser/tests/media-cmaf-e2e*|examples/browser/tests/remote-broadcast*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-media-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|examples/browser/examples/media/*|examples/browser/tests/media-e2e*|examples/browser/tests/media-cmaf-e2e*|examples/browser/tests/remote-broadcast*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   media=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-message-e2e.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|examples/browser/examples/message/*|examples/browser/tests/message-e2e*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-message-e2e.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|examples/browser/examples/message/*|examples/browser/tests/message-e2e*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   message=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-robot-teleop-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|examples/browser/tests/robot-teleop-e2e*|examples/browser/tests/recorder-e2e-arrange.ts|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-robot-teleop-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|examples/browser/tests/robot-teleop-e2e*|examples/browser/tests/recorder-e2e-arrange.ts|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   robot_teleop=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-chat-moderation-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/moq-chat-moderation/*|examples/browser/examples/media/*|examples/browser/tests/chat-moderation-e2e*|examples/browser/tests/fake-system-one.ts|examples/browser/tests/leave-all-pages.ts|examples/python/moq-chat-moderation/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-chat-moderation-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/moq-chat-moderation/*|examples/browser/examples/media/*|examples/browser/tests/chat-moderation-e2e*|examples/browser/tests/fake-system-one.ts|examples/browser/tests/leave-all-pages.ts|examples/python/moq-chat-moderation/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   chat_moderation=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-meeting-transcription-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|.cargo/config.toml|examples/browser/examples/meeting/*|examples/browser/tests/meeting-transcription-e2e*|examples/browser/tests/fake-asr.ts|examples/browser/tests/meeting-e2e-arrange.ts|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-meeting-transcription-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|.cargo/config.toml|examples/browser/examples/meeting/*|examples/browser/tests/meeting-transcription-e2e*|examples/browser/tests/fake-asr.ts|examples/browser/tests/meeting-e2e-arrange.ts|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   meeting_transcription=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-camera-detection-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/moq-camera-detection/*|examples/browser/examples/media/*|examples/browser/tests/camera-detection-e2e*|examples/browser/tests/fake-system-one.ts|examples/browser/tests/leave-all-pages.ts|examples/python/moq-camera-detection/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-camera-detection-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/moq-camera-detection/*|examples/browser/examples/media/*|examples/browser/tests/camera-detection-e2e*|examples/browser/tests/fake-system-one.ts|examples/browser/tests/leave-all-pages.ts|examples/python/moq-camera-detection/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   camera_detection=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-ptz-tracking-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/fake-ingest-gateway-pull.py|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/moq-ptz-tracking/*|examples/browser/examples/media/*|examples/browser/tests/ptz-tracking-e2e*|examples/browser/tests/fake-system-one.ts|examples/browser/tests/leave-all-pages.ts|examples/python/moq-ptz-tracking/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/rust/moq-cli/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-ptz-tracking-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/fake-ingest-gateway-pull.py|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/moq-ptz-tracking/*|examples/browser/examples/media/*|examples/browser/tests/ptz-tracking-e2e*|examples/browser/tests/fake-system-one.ts|examples/browser/tests/leave-all-pages.ts|examples/python/moq-ptz-tracking/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/rust/moq-cli/*|sdk/python/*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   ptz_tracking=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|docker-compose.yml|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|examples/browser/tests/live-viewer-*|examples/browser/tests/recorder-*|examples/browser/tests/goaway-e2e*|examples/browser/tests/message-e2e-arrange.ts|examples/browser/tests/meeting-e2e-arrange.ts|sdk/js/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|docker-compose.yml|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|examples/browser/tests/live-viewer-*|examples/browser/tests/recorder-*|examples/browser/tests/goaway-e2e*|examples/browser/tests/message-e2e-arrange.ts|examples/browser/tests/meeting-e2e-arrange.ts|sdk/js/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   live_viewer=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/live-translate/*|examples/browser/tests/live-translate-e2e*|sdk/js/*|examples/rust/live-translate/*|services/temporary-apps/*|crates/google-cloud/*|crates/http-server/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|examples/browser/examples/live-translate/*|examples/browser/tests/live-translate-e2e*|sdk/js/*|examples/rust/live-translate/*|services/temporary-apps/*|crates/google-cloud/*|crates/http-server/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|services/vts/*|Cargo.toml|rust-toolchain)
                   live_translate=true
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-meeting-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|docker-compose.yml|examples/browser/examples/meeting/*|examples/browser/tests/meeting-e2e*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/run-meeting-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|scripts/chrome_linux.sh|docker-compose.yml|examples/browser/examples/meeting/*|examples/browser/tests/meeting-e2e*|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                   meeting=true
                   ;;
               esac
 
-              case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|tests/cascading-relay-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
-                  compose_suites+=(cascading-relay)
-                  ;;
-              esac
-
-              case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|tests/cache-eviction-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
-                  compose_suites+=(cache-eviction)
-                  ;;
-              esac
-
-              case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|tests/fetch-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
-                  compose_suites+=(fetch)
-                  ;;
-              esac
-
-              case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|tests/multiple-publishers-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
-                  compose_suites+=(multiple-publishers)
-                  ;;
-              esac
+              for suite in cascading-relay cache-eviction fetch multiple-publishers object-dedup; do
+                case "$path" in
+                  .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|tests/"$suite"-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
+                    compose_suites+=("$suite")
+                    ;;
+                esac
+              done
 
               case "$path" in
                 .github/workflows/e2e.yml|.github/workflows/relay-image.yml|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|sdk/gstreamer/*|tests/moqtsink-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
@@ -322,19 +248,13 @@ jobs:
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain|examples/rust/live-translate/*|tests/live-translate-e2e/*)
+                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|.github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain|examples/rust/live-translate/*|tests/live-translate-e2e/*)
                   compose_suites+=(live-translate)
                   ;;
               esac
 
               case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|tests/object-dedup-e2e/*|services/vts/*|Cargo.toml|rust-toolchain)
-                  compose_suites+=(object-dedup)
-                  ;;
-              esac
-
-              case "$path" in
-                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/client-telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|tests/auth-e2e/*|examples/rust/moq-cli/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|tests/auth-e2e/*|examples/rust/moq-cli/*|Cargo.toml|rust-toolchain)
                   compose_suites+=(auth)
                   ;;
               esac
@@ -442,13 +362,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Checkout repository
+      - &checkout
+        name: Checkout repository
         # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
+      - &setup_node_js
+        name: Setup Node.js
         # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -456,7 +378,8 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Setup Rust toolchain
+      - &setup_rust_wasm32
+        name: Setup Rust toolchain
         # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
@@ -543,41 +466,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
 
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
+      - &restore_rust_cache
+        name: Cache Rust build artifacts
         # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: false
           shared-key: e2e
 
-      - name: Install wasm-pack
+      - &install_wasm_pack
+        name: Install wasm-pack
         uses: ./.github/actions/setup-wasm-pack
 
-      - name: Prepare media E2E environment
+      - &prepare_media_e2e
+        name: Prepare media E2E environment
         run: node tests/browser-e2e/setup-media-e2e.mjs
 
-      - name: Install Playwright Chromium
+      - &install_playwright_chromium
+        name: Install Playwright Chromium
         uses: ./.github/actions/install-playwright-chromium
 
       - name: Run media E2E
@@ -623,45 +533,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
 
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Install media build dependencies
+      - &install_media_deps
+        name: Install media build dependencies
         uses: ./.github/actions/install-ffmpeg-deps
 
-      - name: Prepare media E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *prepare_media_e2e
+      - *install_playwright_chromium
 
       - name: Check that ffmpeg has the srt protocol
         if: ${{ matrix.ingest == 'srt' }}
@@ -701,46 +584,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
 
       # live-translate links GStreamer.
-      - name: Install media build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
-
-      - name: Prepare media E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *install_media_deps
+      - *prepare_media_e2e
+      - *install_playwright_chromium
 
       - name: Run live translation E2E
         env:
@@ -764,42 +617,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
 
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Prepare browser E2E environment
+      - &prepare_browser_e2e
+        name: Prepare browser E2E environment
         run: node tests/browser-e2e/setup-media-e2e.mjs
 
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *install_playwright_chromium
 
       - name: Run message E2E
         env:
@@ -823,46 +651,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
 
       # The recorder, which records a robot room, links GStreamer.
-      - name: Install media build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
-
-      - name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *install_media_deps
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
 
       - name: Run robot teleop E2E
         env:
@@ -886,11 +684,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Setup Node.js
         # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
@@ -902,25 +696,20 @@ jobs:
             package-lock.json
             services/console/web/package-lock.json
 
-      - name: Setup Rust toolchain
+      - &setup_rust
+        name: Setup Rust toolchain
         # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
           toolchain: 1.100.0
 
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
+      - *restore_rust_cache
 
       - name: Install Playwright
         run: npm ci
         working-directory: examples/browser
 
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *install_playwright_chromium
 
       - name: Run console E2E
         env:
@@ -942,38 +731,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
 
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Setup uv
+      - &setup_uv
+        name: Setup uv
         # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
         with:
@@ -993,11 +758,8 @@ jobs:
         working-directory: examples/python/moq-system-one-bot
         run: uv run pytest
 
-      - name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
 
       - name: Run chat moderation E2E
         env:
@@ -1022,44 +784,12 @@ jobs:
     # The first run also builds the moqt bindings for the bot.
     timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Setup uv
-        # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
-        with:
-          version: 0.13.4
-          checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
+      - *setup_uv
 
       - name: Install Open JTalk
         # The E2E runner synthesizes the fake microphone's speech with it.
@@ -1067,11 +797,8 @@ jobs:
         with:
           packages: open-jtalk open-jtalk-mecab-naist-jdic hts-voice-nitech-jp-atr503-m001
 
-      - name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
 
       - name: Run meeting transcription E2E
         env:
@@ -1095,54 +822,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Setup uv
-        # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
-        with:
-          version: 0.13.4
-          checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
+      - *setup_uv
 
       - name: Run camera detection unit tests
         working-directory: examples/python/moq-camera-detection
         run: uv run pytest
 
-      - name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
 
       - name: Run camera detection E2E
         env:
@@ -1166,54 +858,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Setup uv
-        # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
-        with:
-          version: 0.13.4
-          checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
+      - *setup_uv
 
       - name: Run PTZ tracking unit tests
         working-directory: examples/python/moq-ptz-tracking
         run: uv run pytest
 
-      - name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
 
       - name: Run PTZ tracking E2E
         env:
@@ -1240,44 +897,16 @@ jobs:
       contents: read
       packages: read
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
 
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Install wasm-pack
-        uses: ./.github/actions/setup-wasm-pack
-
-      - name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
-      - name: Install Playwright Chromium
-        uses: ./.github/actions/install-playwright-chromium
-
-      - name: Download local relay image
+      - &download_local_relay_image
+        name: Download local relay image
         if: ${{ needs.changes.outputs.relay_image_source == 'local' }}
         # actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c = v8.0.1
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -1285,13 +914,15 @@ jobs:
           name: relay-image-local
           path: ${{ runner.temp }}/relay-image
 
-      - name: Load local relay image
+      - &load_local_relay_image
+        name: Load local relay image
         if: ${{ needs.changes.outputs.relay_image_source == 'local' }}
         run: |
           gunzip -c "${RUNNER_TEMP}/relay-image/relay-image.tar.gz" | docker load
           docker tag moqt-relay:local-source moqt-relay:local
 
-      - name: Log in to GHCR
+      - &log_in_to_ghcr
+        name: Log in to GHCR
         if: ${{ needs.changes.outputs.relay_image_source != 'local' }}
         # docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 = v4.4.0
         uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0
@@ -1300,13 +931,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull published relay image
+      - &pull_published_relay_image
+        name: Pull published relay image
         if: ${{ needs.changes.outputs.relay_image_source != 'local' }}
         run: |
           docker pull "${{ needs.changes.outputs.relay_image }}"
           docker tag "${{ needs.changes.outputs.relay_image }}" moqt-relay:local
 
-      - name: Log out from GHCR
+      - &log_out_from_ghcr
+        name: Log out from GHCR
         if: ${{ needs.changes.outputs.relay_image_source != 'local' }}
         run: docker logout ghcr.io
 
@@ -1346,57 +979,14 @@ jobs:
       contents: read
       packages: read
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
-
-      - name: Download local relay image
-        if: ${{ needs.changes.outputs.relay_image_source == 'local' }}
-        # actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c = v8.0.1
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: relay-image-local
-          path: ${{ runner.temp }}/relay-image
-
-      - name: Load local relay image
-        if: ${{ needs.changes.outputs.relay_image_source == 'local' }}
-        run: |
-          gunzip -c "${RUNNER_TEMP}/relay-image/relay-image.tar.gz" | docker load
-          docker tag moqt-relay:local-source moqt-relay:local
-
-      - name: Log in to GHCR
-        if: ${{ needs.changes.outputs.relay_image_source != 'local' }}
-        # docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 = v4.4.0
-        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull published relay image
-        if: ${{ needs.changes.outputs.relay_image_source != 'local' }}
-        run: |
-          docker pull "${{ needs.changes.outputs.relay_image }}"
-          docker tag "${{ needs.changes.outputs.relay_image }}" moqt-relay:local
-
-      - name: Log out from GHCR
-        if: ${{ needs.changes.outputs.relay_image_source != 'local' }}
-        run: docker logout ghcr.io
+      - *checkout
+      - *setup_rust
+      - *restore_rust_cache
+      - *download_local_relay_image
+      - *load_local_relay_image
+      - *log_in_to_ghcr
+      - *pull_published_relay_image
+      - *log_out_from_ghcr
 
       - name: Install GStreamer
         if: ${{ matrix.suite == 'moqtsink' || matrix.suite == 'live-translate' }}
@@ -1415,24 +1005,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout repository
-        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust toolchain
-        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.100.0
-
-      - name: Cache Rust build artifacts
-        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          save-if: false
-          shared-key: e2e
+      - *checkout
+      - *setup_rust
+      - *restore_rust_cache
 
       - name: Run cross-version E2E
         env:

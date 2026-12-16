@@ -1,4 +1,4 @@
-use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 mod announced_namespaces;
 pub(crate) mod codec;
 pub(crate) mod error_codes;
@@ -40,7 +40,7 @@ use crate::{
             domains::{connection::Connection, session_context::SessionContext},
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
-                track_subscriptions::{self, FullTrackName, TrackSubscriptions},
+                track_subscriptions::{self, TrackSubscriptions},
                 update_answer::UpdateWaiters,
             },
         },
@@ -405,10 +405,7 @@ impl ControlChannel {
         };
         let subscription = request.subscription();
         let published_track = match &request {
-            OutgoingRequest::Publish(publish) => Some((
-                publish.track_namespace_tuple.clone(),
-                publish.track_name.clone(),
-            )),
+            OutgoingRequest::Publish(publish) => Some(publish.full_track_name()),
             _ => None,
         };
         let subscribed_only = matches!(request, OutgoingRequest::SubscribedNamespace(_));

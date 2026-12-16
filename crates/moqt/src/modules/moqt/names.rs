@@ -125,6 +125,8 @@ impl FromStr for TrackNamespace {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TrackName(Bytes);
 
+pub(crate) type FullTrackName = (TrackNamespace, TrackName);
+
 impl TrackName {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0

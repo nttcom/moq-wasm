@@ -1,8 +1,8 @@
 import {
-  isSessionClosedError,
   type MoqSubscribeOptions,
   type MoqSubscription,
-  type PublishDone
+  type PublishDone,
+  SessionClosedError
 } from '../../core/session'
 import { type TrackContext, nextDeliveryId, observedObjectHandler, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
@@ -60,7 +60,7 @@ export class TextTracks {
         }
       }
     })().catch((error: unknown) => {
-      if (!isSessionClosedError(error)) {
+      if (!(error instanceof SessionClosedError)) {
         this.context.log('info', `${name} read ended: ${error}`)
       }
     })

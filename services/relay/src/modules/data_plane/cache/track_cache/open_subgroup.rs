@@ -18,7 +18,7 @@ use crate::modules::{
     domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
 };
 
-use super::{TrackCache, TrackMalformed, location};
+use super::{FetchInterrupted, TrackCache, TrackMalformed, location};
 
 const FINISHED_SUBGROUP_EPOCH: u64 = 0;
 
@@ -153,11 +153,10 @@ impl NextObject {
 }
 
 fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
-    if ledger.finished_subgroups.contains(&key) && !matches!(key, SubgroupKey::Datagram { .. }) {
+    if ledger.finished_subgroups.contains(&key) {
         return Opened::Finished;
     }
     if matches!(key, SubgroupKey::Datagram { .. }) {
-        ledger.finished_subgroups.remove(&key);
         ledger.aborted_subgroups.remove(&key);
         if !ledger.is_open(key) {
             ledger.open_datagram_run(key);
@@ -317,14 +316,13 @@ impl TrackCache {
             }
             let completed = finishes_every_stream || open.any_finished;
             live.open_subgroups.remove(&key);
-            let stream_group_closed =
-                matches!(key, SubgroupKey::Stream { .. }) && !live.has_open_stream();
+            let stream_group_closed = is_stream && !live.has_open_stream();
             let knowledge_frontier = live.knowledge_frontier;
             if live.open_subgroups.is_empty() {
                 ledger.live_groups.remove(&group_id);
                 ledger.groups_pending_forget.push(group_id);
             }
-            if matches!(key, SubgroupKey::Datagram { .. }) {
+            if !is_stream {
                 ledger.close_datagram_run(key);
             }
             if finishes_every_stream {
@@ -427,9 +425,7 @@ impl TrackCache {
     ) -> Result<NextDatagram, TrackMalformed> {
         self.wait_until(|ledger| {
             let group_id = key.group_id();
-            let (start, end, closed, superseded) = if let Some(runs) =
-                ledger.datagram_runs.get(&key)
-            {
+            let (start, end, closed) = if let Some(runs) = ledger.datagram_runs.get(&key) {
                 let Some(index) = runs.iter().position(|run| run.generation == generation) else {
                     return Some(NextDatagram::Finished);
                 };
@@ -438,14 +434,13 @@ impl TrackCache {
                     run.first_arrival,
                     runs.get(index + 1).map(|next| next.first_arrival),
                     run.closed,
-                    index + 1 < runs.len(),
                 )
             } else if generation == 0 {
                 let start = match ledger.first_datagram_arrival(group_id) {
                     Some(seq) => seq,
                     None => return Some(NextDatagram::Finished),
                 };
-                (start, None, !ledger.is_open(key), false)
+                (start, None, !ledger.is_open(key))
             } else {
                 return Some(NextDatagram::Finished);
             };
@@ -465,14 +460,10 @@ impl TrackCache {
                     _ => NextDatagram::Skipped { next_seq },
                 });
             }
-            if superseded || closed {
-                Some(if superseded {
-                    NextDatagram::Aborted
-                } else {
-                    NextDatagram::Finished
-                })
+            if end.is_some() {
+                Some(NextDatagram::Aborted)
             } else {
-                None
+                closed.then_some(NextDatagram::Finished)
             }
         })
         .await
@@ -502,10 +493,10 @@ impl TrackCache {
         reopen_count: usize,
         from: ObjectCursor,
         end_exclusive: Option<u64>,
-    ) -> Result<NextObject, TrackMalformed> {
+    ) -> Result<Option<Arc<CachedObject>>, FetchInterrupted> {
         self.wait_until(|ledger| {
             if ledger.reopen_count_in_group(group_id) != reopen_count {
-                return Some(NextObject::Aborted);
+                return Some(Err(FetchInterrupted::Incomplete));
             }
             let range_end = end_exclusive.map_or_else(
                 || LocationCursor::after_group(group_id),
@@ -518,20 +509,17 @@ impl TrackCache {
                 LocationCursor::At(object.object.location)
             });
             if ledger.positions_decided(group_id, from, until) {
-                return Some(match next {
-                    Some(object) => NextObject::Object(object),
-                    None => NextObject::Finished,
-                });
+                return Some(Ok(next));
             }
             if ledger.has_open_subgroup_in_group(group_id) {
                 None
             } else {
                 // draft-18 §10.12.3: an undecided position before the next
                 // object or the range end cannot be claimed non-existent.
-                Some(NextObject::Aborted)
+                Some(Err(FetchInterrupted::Incomplete))
             }
         })
-        .await
+        .await?
     }
 }
 

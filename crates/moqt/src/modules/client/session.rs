@@ -1421,6 +1421,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_peer_closing_the_session_ends_its_namespace_watches() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-peer-close").await;
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+
+        // Act
+        within(server.close()).await;
+
+        // Assert
+        assert_eq!(within(watch.next()).await, None);
+    }
+
+    #[tokio::test]
     async fn unannounce_withdraws_a_namespace_announces_reported() {
         // Arrange
         let (client, server) = connected_client_sessions("client-unannounce").await;

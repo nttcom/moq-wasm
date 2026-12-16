@@ -1,10 +1,10 @@
 import {
-  isSessionClosedError,
   type MoqSession,
   type MoqSubscription,
   type ReceivedObject,
   type StreamResetCode,
-  StreamResetError
+  StreamResetError,
+  SessionClosedError
 } from '../../core/session'
 import { readLocHeader } from '../internal/loc'
 import { isAtOrBefore } from '../internal/location'
@@ -89,7 +89,7 @@ export async function readGroups(
       )
     }
   } catch (error) {
-    if (!isSessionClosedError(error)) {
+    if (!(error instanceof SessionClosedError)) {
       context.log('warn', `subscription read failed: ${error}`)
     }
   }
@@ -119,7 +119,7 @@ export async function readJoinedObjects(
       handler(object.groupId, object, isAtOrBefore(object, subscription.largest))
     }
   } catch (error) {
-    if (!isSessionClosedError(error)) {
+    if (!(error instanceof SessionClosedError)) {
       context.log('warn', `subscription read failed: ${error}`)
     }
   }

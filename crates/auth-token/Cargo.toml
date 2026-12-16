@@ -14,7 +14,6 @@ thiserror = { workspace = true }
 clap = { workspace = true, features = ["derive"], optional = true }
 reqwest = { workspace = true, features = ["json", "rustls"], optional = true }
 telemetry-otlp = { path = "../telemetry-otlp", optional = true }
-tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 http-server = { path = "../http-server", features = ["testing"] }
@@ -28,7 +27,7 @@ default = ["hmac"]
 hmac = ["dep:anyhow", "dep:aws-lc-rs"]
 cli = ["dep:clap", "hmac"]
 temporary-apps-client = ["dep:anyhow", "dep:reqwest"]
-vts-client = ["dep:anyhow", "dep:reqwest", "dep:telemetry-otlp", "dep:tracing"]
+vts-client = ["dep:anyhow", "dep:reqwest", "dep:telemetry-otlp"]
 
 [[bin]]
 name = "auth-token"

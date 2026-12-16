@@ -127,9 +127,7 @@ impl Unencodable {
         delivery_stats: &DeliveryStats,
     ) -> Refusal {
         let refusal = self.refuse(field, group_id, object_id);
-        if let Some(sender) = sender {
-            GroupSender::reset(sender, delivery_stats, DataStreamResetCode::InternalError).await;
-        }
+        GroupSender::reset(sender, delivery_stats, DataStreamResetCode::InternalError).await;
         refusal
     }
 }
@@ -202,6 +200,19 @@ impl SubgroupSource {
         Some(received_at + timeout)
     }
 
+    fn stream_priority(
+        &self,
+        publisher_priority: u8,
+        subgroup_id: u64,
+    ) -> moqt::object::StreamPriority {
+        moqt::object::StreamPriority {
+            subscriber_priority: self.delivery_control_receiver.borrow().subscriber_priority,
+            publisher_priority,
+            group_position: self.position.as_ref().map_or(0, GroupPosition::current),
+            subgroup_id,
+        }
+    }
+
     async fn next(
         &mut self,
         from: ObjectCursor,
@@ -249,25 +260,15 @@ impl SubgroupSource {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
         let receiver = &mut self.delivery_control_receiver;
-        let interrupted = async {
-            let of =
-                |control: &DeliveryControl| match interruption(control, group_id, resumes, None) {
-                    Some(SubgroupNext::PastEnd) => Some(DatagramNext::PastEnd),
-                    _ => None,
-                };
-            let interruption = receiver
-                .wait_for(|control| of(control).is_some())
-                .await
-                .ok()
-                .and_then(|control| of(&control));
-            match interruption {
-                Some(interruption) => interruption,
-                None => std::future::pending().await,
+        let past_end = async {
+            let waited = receiver.wait_for(|control| control.is_past_end(group_id));
+            if waited.await.is_err() {
+                std::future::pending().await
             }
         };
         tokio::select! {
             biased;
-            interruption = interrupted => interruption,
+            () = past_end => DatagramNext::PastEnd,
             next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
                 match next {
                     Ok(next) => match interruption(
@@ -286,19 +287,15 @@ impl SubgroupSource {
         }
     }
 
-    async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
+    async fn released(&mut self, ended: impl Future<Output = ()>) -> Option<DeliveryControl> {
         let group_id = self.key.group_id();
         let releases = |control: &DeliveryControl| control.releases_held(group_id);
-        let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
-        let run_ended = async move {
-            let _ = cache.datagram_run_ended_or_wait(key, generation).await;
-        };
         let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
         let released = self.delivery_control_receiver.wait_for(releases);
         let released = tokio::select! {
             biased;
             released = released => Some(*released.ok()?),
-            () = run_ended => None,
+            () = ended => None,
             _ = schedule_over => None,
         };
         let control =
@@ -307,12 +304,19 @@ impl SubgroupSource {
             return None;
         }
         self.resumes = control.resumes;
+        Some(control)
+    }
+
+    async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
+        let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
+        let run_ended = async move {
+            let _ = cache.datagram_run_ended_or_wait(key, generation).await;
+        };
+        let control = self.released(run_ended).await?;
         Some(control.largest_at_restart)
     }
 
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
-        let group_id = self.key.group_id();
-        let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
         let subgroup_ended = async move {
             let mut cursor = unsent;
@@ -332,22 +336,9 @@ impl SubgroupSource {
                 };
             }
         };
-        let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
-        let released = self.delivery_control_receiver.wait_for(releases);
-        let released = tokio::select! {
-            biased;
-            released = released => Some(*released.ok()?),
-            () = subgroup_ended => None,
-            _ = schedule_over => None,
-        };
-        let control =
-            released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
-        if control.is_past_end(group_id) {
-            return None;
-        }
-        self.resumes = control.resumes;
-        control
-            .resume_object_id(group_id, unsent)
+        self.released(subgroup_ended)
+            .await?
+            .resume_object_id(self.key.group_id(), unsent)
             .map(ObjectCursor::At)
     }
 }
@@ -437,29 +428,6 @@ struct StreamSendTask {
     preemptible: Option<PreemptibleStream>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
-}
-
-impl StreamSendTask {
-    fn stream_priority(
-        &self,
-        publisher_priority: u8,
-        subgroup_id: u64,
-    ) -> moqt::object::StreamPriority {
-        moqt::object::StreamPriority {
-            subscriber_priority: self
-                .source
-                .delivery_control_receiver
-                .borrow()
-                .subscriber_priority,
-            publisher_priority,
-            group_position: self
-                .source
-                .position
-                .as_ref()
-                .map_or(0, GroupPosition::current),
-            subgroup_id,
-        }
-    }
 }
 
 impl GroupSender {
@@ -714,15 +682,15 @@ impl GroupSender {
                 SubgroupNext::Cache(NextObject::Aborted) => {
                     // draft-14 §10.4.3: a subgroup that ended upstream without a FIN
                     // may be missing objects, so the downstream stream is reset.
-                    if let Some(sender) = sender {
-                        Self::reset(
-                            sender,
-                            &task.delivery_stats,
-                            DataStreamResetCode::InternalError,
-                        )
-                        .await;
+                    if sender.is_some() {
                         sent.end_reason = "upstream_aborted";
                     }
+                    Self::reset(
+                        sender,
+                        &task.delivery_stats,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     return sent;
                 }
                 // The runner terminates the subscription with PUBLISH_DONE; a FIN
@@ -732,10 +700,7 @@ impl GroupSender {
                     return sent;
                 }
                 SubgroupNext::PastEnd => {
-                    if let Some(sender) = sender {
-                        Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled)
-                            .await;
-                    }
+                    Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled).await;
                     sent.end_reason = "left_range";
                     return sent;
                 }
@@ -750,11 +715,15 @@ impl GroupSender {
                 SubgroupNext::Held => {
                     stream_priority = None;
                     task.preemptible = None;
-                    if let Some(sender) = sender.take() {
+                    if sender.is_some() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
-                        Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled)
-                            .await;
                     }
+                    Self::reset(
+                        sender.take(),
+                        &task.delivery_stats,
+                        DataStreamResetCode::Cancelled,
+                    )
+                    .await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => sent.unsent = object_id,
                         None => {
@@ -789,45 +758,18 @@ impl GroupSender {
             let Some(open) = sender.as_mut() else {
                 unreachable!("the stream was opened above");
             };
-            match next {
+            let (payload_len, received_at, written) = match next {
                 NextObject::Object(object) => match object.load().await {
                     Ok(loaded) => {
                         tracing::debug!(object_id, "egress sending subgroup object");
-                        let written = unless_preempted(
-                            &mut task.preemptible,
-                            within(deadline, open.send_object(SubgroupPart::Object(loaded))),
-                        )
-                        .await;
-                        match written {
-                            Some(Ok(())) => {}
-                            Some(Err(error)) => {
-                                match Self::object_send_failed(
-                                    &task,
-                                    &mut sender,
-                                    &error,
-                                    object_id,
-                                )
+                        let write = async {
+                            open.send_object(SubgroupPart::Object(loaded))
                                 .await
-                                {
-                                    Some(end_reason) => {
-                                        sent.end_reason = end_reason;
-                                        return sent;
-                                    }
-                                    None => {
-                                        stream_priority = None;
-                                        sent.unsent = ObjectCursor::after(object_id);
-                                        continue;
-                                    }
-                                }
-                            }
-                            None => {
-                                sent.end_reason = Self::timed_out(sender, &task).await;
-                                return sent;
-                            }
-                        }
-                        task.delivery_stats
-                            .record_object_sent(object.payload_len(), object.received_at);
-                        sent.object_count += 1;
+                                .map_err(ObjectSendFailure::SendFailed)
+                        };
+                        let written =
+                            unless_preempted(&mut task.preemptible, within(deadline, write)).await;
+                        (object.payload_len(), object.received_at, written)
                     }
                     Err(error) => {
                         tracing::debug!(
@@ -845,54 +787,47 @@ impl GroupSender {
                 },
                 NextObject::Partial(partial) => {
                     tracing::debug!(object_id, "egress forwarding an arriving subgroup object");
-                    let Some(forwarded) = unless_preempted(
-                        &mut task.preemptible,
-                        within(deadline, forward_partial(open.as_mut(), &partial)),
-                    )
-                    .await
-                    else {
-                        sent.end_reason = Self::timed_out(sender, &task).await;
-                        return sent;
-                    };
-                    match forwarded {
-                        Ok(()) => {
-                            task.delivery_stats
-                                .record_object_sent(partial.payload_len, partial.received_at);
-                            sent.object_count += 1;
-                        }
-                        // draft-14 §10.4.3: the upstream stream ended inside the
-                        // payload, so the downstream stream is reset.
-                        Err(PartialForwardFailure::Aborted) => {
-                            if let Some(sender) = sender {
-                                Self::reset(
-                                    sender,
-                                    &task.delivery_stats,
-                                    DataStreamResetCode::InternalError,
-                                )
-                                .await;
-                            }
-                            sent.end_reason = "upstream_aborted";
-                            return sent;
-                        }
-                        Err(PartialForwardFailure::SendFailed(error)) => {
-                            match Self::object_send_failed(&task, &mut sender, &error, object_id)
-                                .await
-                            {
-                                Some(end_reason) => {
-                                    sent.end_reason = end_reason;
-                                    return sent;
-                                }
-                                None => {
-                                    stream_priority = None;
-                                    sent.unsent = ObjectCursor::after(object_id);
-                                    continue;
-                                }
-                            }
-                        }
-                    }
+                    let write = forward_partial(open.as_mut(), &partial);
+                    let written =
+                        unless_preempted(&mut task.preemptible, within(deadline, write)).await;
+                    (partial.payload_len, partial.received_at, written)
                 }
                 NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
                     unreachable!("only objects reach this point")
+                }
+            };
+            match written {
+                Some(Ok(())) => {
+                    task.delivery_stats
+                        .record_object_sent(payload_len, received_at);
+                    sent.object_count += 1;
+                }
+                Some(Err(ObjectSendFailure::SendFailed(error))) => {
+                    if let Some(end_reason) =
+                        Self::object_send_failed(&task, &mut sender, &error, object_id).await
+                    {
+                        sent.end_reason = end_reason;
+                        return sent;
+                    }
+                    stream_priority = None;
+                    sent.unsent = ObjectCursor::after(object_id);
+                    continue;
+                }
+                // draft-14 §10.4.3: the upstream stream ended inside the
+                // payload, so the downstream stream is reset.
+                Some(Err(ObjectSendFailure::UpstreamAborted)) => {
+                    Self::reset(
+                        sender,
+                        &task.delivery_stats,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
+                    sent.end_reason = "upstream_aborted";
+                    return sent;
+                }
+                None => {
+                    sent.end_reason = Self::timed_out(sender, &task).await;
+                    return sent;
                 }
             }
             last_deadline = deadline;
@@ -904,14 +839,12 @@ impl GroupSender {
     /// stream, so it goes on a new one.
     async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
         task.preemptible = None;
-        if let Some(sender) = sender.take() {
-            Self::reset(
-                sender,
-                &task.delivery_stats,
-                DataStreamResetCode::InternalError,
-            )
-            .await;
-        }
+        Self::reset(
+            sender.take(),
+            &task.delivery_stats,
+            DataStreamResetCode::InternalError,
+        )
+        .await;
     }
 
     /// `None` when the subscriber's draft cannot carry only that object: a later
@@ -980,7 +913,9 @@ impl GroupSender {
         sender: &mut Box<dyn DataSender>,
         priority: &mut moqt::object::StreamPriority,
     ) {
-        *priority = task.stream_priority(priority.publisher_priority, priority.subgroup_id);
+        *priority = task
+            .source
+            .stream_priority(priority.publisher_priority, priority.subgroup_id);
         tracing::debug!(
             group_position = priority.group_position,
             transport_priority = priority.transport_priority(),
@@ -994,14 +929,12 @@ impl GroupSender {
     /// Resets the stream of a subgroup whose object passed its delivery
     /// deadline (draft-14 §9.2.1.2) and returns the subgroup's end reason.
     async fn timed_out(sender: Option<Box<dyn DataSender>>, task: &StreamSendTask) -> &'static str {
-        if let Some(sender) = sender {
-            Self::reset(
-                sender,
-                &task.delivery_stats,
-                DataStreamResetCode::DeliveryTimeout,
-            )
-            .await;
-        }
+        Self::reset(
+            sender,
+            &task.delivery_stats,
+            DataStreamResetCode::DeliveryTimeout,
+        )
+        .await;
         "delivery_timeout"
     }
 
@@ -1012,7 +945,7 @@ impl GroupSender {
         publisher_priority: u8,
         deadline: Option<Instant>,
     ) -> Result<(Box<dyn DataSender>, moqt::object::StreamPriority), &'static str> {
-        let priority = task.stream_priority(publisher_priority, subgroup_id);
+        let priority = task.source.stream_priority(publisher_priority, subgroup_id);
         tracing::debug!(
             group_position = priority.group_position,
             transport_priority = priority.transport_priority(),
@@ -1089,10 +1022,13 @@ impl GroupSender {
     }
 
     async fn reset(
-        mut sender: Box<dyn DataSender>,
+        sender: Option<Box<dyn DataSender>>,
         delivery_stats: &DeliveryStats,
         code: DataStreamResetCode,
     ) {
+        let Some(mut sender) = sender else {
+            return;
+        };
         delivery_stats.record_stream_reset();
         if let Err(error) = sender.reset(code).await {
             tracing::warn!(?error, "failed to reset egress stream sender");
@@ -1127,19 +1063,9 @@ impl GroupSender {
                 }
             };
             loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
-            let priority = {
-                let control = datagrams.source.delivery_control_receiver.borrow();
-                moqt::object::StreamPriority {
-                    subscriber_priority: control.subscriber_priority,
-                    publisher_priority: loaded.publisher_priority,
-                    group_position: datagrams
-                        .source
-                        .position
-                        .as_ref()
-                        .map_or(0, GroupPosition::current),
-                    subgroup_id,
-                }
-            };
+            let priority = datagrams
+                .source
+                .stream_priority(loaded.publisher_priority, subgroup_id);
             let pending_open = delivery_stats.begin_open();
             let opened = factory.next(priority).await;
             pending_open.completed();
@@ -1353,8 +1279,8 @@ fn send_failure_reason(
     }
 }
 
-enum PartialForwardFailure {
-    Aborted,
+enum ObjectSendFailure {
+    UpstreamAborted,
     SendFailed(anyhow::Error),
 }
 
@@ -1393,14 +1319,14 @@ async fn within<T>(deadline: Option<Instant>, work: impl Future<Output = T>) -> 
 async fn forward_partial(
     sender: &mut dyn DataSender,
     partial: &PartialObject,
-) -> Result<(), PartialForwardFailure> {
+) -> Result<(), ObjectSendFailure> {
     sender
         .send_object(SubgroupPart::ObjectStart {
             object: partial.object.clone(),
             payload_len: partial.payload_len,
         })
         .await
-        .map_err(PartialForwardFailure::SendFailed)?;
+        .map_err(ObjectSendFailure::SendFailed)?;
     let mut progress_receiver = partial.subscribe();
     let (mut sent_pieces, mut sent_bytes) = (0, 0);
     loop {
@@ -1408,7 +1334,7 @@ async fn forward_partial(
             let progress = progress_receiver
                 .wait_for(|progress| progress.pieces.len() > sent_pieces || progress.end.is_some())
                 .await
-                .map_err(|_| PartialForwardFailure::Aborted)?;
+                .map_err(|_| ObjectSendFailure::UpstreamAborted)?;
             (progress.pieces[sent_pieces..].to_vec(), progress.end)
         };
         for data in pieces {
@@ -1418,12 +1344,12 @@ async fn forward_partial(
             sender
                 .send_object(SubgroupPart::Payload { data, last })
                 .await
-                .map_err(PartialForwardFailure::SendFailed)?;
+                .map_err(ObjectSendFailure::SendFailed)?;
         }
         match end {
             None => {}
             Some(PartialEnd::Complete) => return Ok(()),
-            Some(PartialEnd::Aborted) => return Err(PartialForwardFailure::Aborted),
+            Some(PartialEnd::Aborted) => return Err(ObjectSendFailure::UpstreamAborted),
         }
     }
 }
@@ -1439,7 +1365,7 @@ mod tests {
 
     use super::{
         Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, send_failure_reason,
+        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, StreamSendTask, send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -1447,6 +1373,7 @@ mod tests {
             cached_object::{CacheStamp, CachedObject},
             disk_cache::DiskCacheTask,
             store::TrackCacheStore,
+            subgroup_key::SubgroupKey,
             track_cache::TrackCache,
         },
         domain::{
@@ -1460,6 +1387,7 @@ mod tests {
                 MockPublisher, MockPublisherObservers, Sent,
                 fixtures::{
                     cached_object::{
+                        datagram_object, insert_aborted_group, insert_closed_group,
                         next_subgroup_object, open_group, stream_key, stream_object,
                         stream_object_with_payload, subgroup_key,
                     },
@@ -1545,7 +1473,27 @@ mod tests {
     ) -> (mpsc::Sender<GroupSendTask>, watch::Sender<DeliveryControl>) {
         let (task_sender, task_receiver) = mpsc::channel(1);
         let (control_sender, control_receiver) = watch::channel(control);
-        let group_sender = GroupSender::new(
+        let group_sender = group_sender(
+            cache,
+            publisher,
+            task_receiver,
+            control_receiver,
+            subscription_end_sender,
+            preemptible_streams,
+        );
+        tokio::spawn(group_sender.run());
+        (task_sender, control_sender)
+    }
+
+    fn group_sender(
+        cache: &Arc<TrackCache>,
+        publisher: MockPublisher,
+        task_receiver: mpsc::Receiver<GroupSendTask>,
+        control_receiver: watch::Receiver<DeliveryControl>,
+        subscription_end_sender: mpsc::Sender<PublishDoneReason>,
+        preemptible_streams: Arc<PreemptibleStreams>,
+    ) -> GroupSender {
+        GroupSender::new(
             TrackKey::new(ns("ns"), "track"),
             cache.clone(),
             Downstream {
@@ -1558,9 +1506,34 @@ mod tests {
             Arc::default(),
             control_receiver,
             subscription_end_sender,
+        )
+    }
+
+    async fn send_stream_of_group_0(
+        cache: &Arc<TrackCache>,
+        control_receiver: watch::Receiver<DeliveryControl>,
+    ) -> (u64, &'static str) {
+        let (publisher, _observers) = MockPublisher::channel();
+        let group_sender = group_sender(
+            cache,
+            publisher,
+            mpsc::channel(1).1,
+            control_receiver,
+            mpsc::channel(1).0,
+            Arc::default(),
         );
-        tokio::spawn(group_sender.run());
-        (task_sender, control_sender)
+        let task = send_task(0);
+        let sent = within(GroupSender::send_stream(StreamSendTask {
+            source: group_sender.source(&task, None),
+            object_id: task.object_id,
+            factory: group_sender.stream_factory(&mut None),
+            preemptible_streams: Arc::default(),
+            preemptible: None,
+            delivery_stats: Arc::default(),
+            unencodable: group_sender.unencodable.clone(),
+        }))
+        .await;
+        (sent.object_count, sent.end_reason)
     }
 
     fn send_task(group_id: u64) -> GroupSendTask {
@@ -1893,6 +1866,92 @@ mod tests {
             ),
             "{next:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stream_reports_how_many_objects_it_sent_and_how_it_ended() {
+        // Arrange
+        let finished = Arc::new(TrackCache::new());
+        insert_closed_group(&finished, 0, &[0, 1]);
+        let aborted = Arc::new(TrackCache::new());
+        insert_aborted_group(&aborted, 0, &[0]);
+        let aborted_before_an_object = Arc::new(TrackCache::new());
+        insert_aborted_group(&aborted_before_an_object, 0, &[]);
+        let (_control_sender, control_receiver) = watch::channel(delivery_control(true));
+
+        // Act
+        let mut sent = Vec::new();
+        for cache in [&finished, &aborted, &aborted_before_an_object] {
+            sent.push(send_stream_of_group_0(cache, control_receiver.clone()).await);
+        }
+
+        // Assert
+        assert_eq!(
+            sent,
+            vec![
+                (2, "cache_closed"),
+                (1, "upstream_aborted"),
+                (0, "no_objects")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_stream_ends_when_its_subgroup_has_ended() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        insert_closed_group(&cache, 0, &[0]);
+        let (_control_sender, control_receiver) = watch::channel(delivery_control(false));
+
+        // Act
+        let sent = send_stream_of_group_0(&cache, control_receiver).await;
+
+        // Assert
+        assert_eq!(sent, (0, "not_resumed"));
+    }
+
+    #[tokio::test]
+    async fn a_held_stream_whose_group_leaves_the_range_is_not_resumed() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (control_sender, control_receiver) = watch::channel(delivery_control(false));
+
+        // Act: the update comes once the stream is held
+        let (sent, ()) = tokio::join!(send_stream_of_group_0(&cache, control_receiver), async {
+            tokio::task::yield_now().await;
+            control_sender.send_modify(|control| control.end_group = Some(0));
+        });
+
+        // Assert
+        assert_eq!(sent, (0, "not_resumed"));
+    }
+
+    #[tokio::test]
+    async fn datagrams_go_on_after_the_last_subscribe_update() {
+        // Arrange: the sender of the updates is gone
+        let cache = Arc::new(TrackCache::new());
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let mut subgroup_opened_receiver = cache.subscribe_subgroup_opened();
+        let datagrams = cache.open_subgroup(key);
+        let generation = subgroup_opened_receiver.try_recv().unwrap().generation;
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher);
+        task_sender
+            .send(GroupSendTask {
+                key,
+                ..send_task_in_generation(0, generation)
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        // Act
+        let _ = datagrams.insert(datagram_object(0, 0));
+        let sent = within(observers.sent.recv()).await;
+
+        // Assert
+        assert!(matches!(sent, Some(Sent::Datagram(_))), "{sent:?}");
     }
 
     #[tokio::test]

@@ -24,7 +24,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-base64 = { workspace = true }
+google-cloud = { path = "../../crates/google-cloud", features = ["testing"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
 app-registry = { path = "../../crates/app-registry", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }

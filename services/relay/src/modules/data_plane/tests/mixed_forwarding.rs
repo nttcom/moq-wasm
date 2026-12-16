@@ -147,6 +147,26 @@ async fn a_single_preference_subscription_that_began_on_a_stream_gets_datagrams_
 }
 
 #[tokio::test]
+async fn a_datagram_sent_on_a_stream_gives_the_stream_its_publisher_priority() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+    send_group(&upstream, false, 0);
+    egress.expect_stream_priority().await;
+    let mut datagram = datagram_object(1, 3).object;
+    datagram.publisher_priority = 7;
+
+    // Act
+    upstream.datagram(datagram);
+    let priority = egress.expect_stream_priority().await;
+
+    // Assert
+    assert_eq!(priority.publisher_priority, 7);
+    assert_eq!(priority.subgroup_id, CONVERTED_DATAGRAM_SUBGROUPS + 3);
+}
+
+#[tokio::test]
 async fn a_single_preference_subscription_that_began_with_a_datagram_gets_stream_objects_as_datagrams()
  {
     // Arrange

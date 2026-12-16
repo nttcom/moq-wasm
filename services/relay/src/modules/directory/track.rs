@@ -567,10 +567,7 @@ impl TrackState {
     pub(crate) fn largest_location(&self) -> Option<Location> {
         self.producers
             .values()
-            .filter_map(|producer| match producer.content_exists {
-                ContentExists::True { location } => Some(location),
-                ContentExists::False => None,
-            })
+            .filter_map(|producer| producer.content_exists.largest())
             .max()
     }
 

@@ -1,4 +1,4 @@
-import { MoqSession, type MoqSubscription, SessionClosedError } from 'moq-wasm'
+import { MoqSession, type MoqSubscription } from 'moq-wasm'
 import {
   type BroadcastWatch,
   type LocalBroadcast,
@@ -14,6 +14,7 @@ import { pageRoomId } from '../../utils/roomId'
 import { RoomBotButton } from '../../utils/roomBots'
 import { element, getErrorMessage, setStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import { randomName } from '../../utils/randomName'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { type TranscriptTurn, transcriptTurns } from './transcript'
@@ -132,15 +133,15 @@ async function resubscribeTranscript(
   try {
     await previous?.close()
     const subscription = await joined.subscribe(BOT_NAMESPACE, TRANSCRIPT_TRACK)
-    void readTranscript(joined, subscription)
+    void readTranscript(subscription)
     return subscription
   } catch (error) {
-    await transcriptFailed(joined, error)
+    warnUnlessSessionClosed('[moq-ai-voice-agent] transcript read ended', error)
     return undefined
   }
 }
 
-async function readTranscript(joined: MoqSession, subscription: MoqSubscription): Promise<void> {
+async function readTranscript(subscription: MoqSubscription): Promise<void> {
   try {
     for await (const object of subscription) {
       for (const turn of transcriptTurns(object.objectPayload)) {
@@ -148,15 +149,7 @@ async function readTranscript(joined: MoqSession, subscription: MoqSubscription)
       }
     }
   } catch (error) {
-    await transcriptFailed(joined, error)
-  }
-}
-
-async function transcriptFailed(joined: MoqSession, error: unknown): Promise<void> {
-  if (!(error instanceof SessionClosedError)) {
-    console.warn('[moq-ai-voice-agent] transcript read ended', error)
-  } else if (session === joined) {
-    await leave(getErrorMessage(error), 'error')
+    warnUnlessSessionClosed('[moq-ai-voice-agent] transcript read ended', error)
   }
 }
 

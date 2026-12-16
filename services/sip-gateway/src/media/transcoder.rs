@@ -232,37 +232,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_of_g711_becomes_opus_and_back() {
-        // Arrange: a 500 Hz square wave in μ-law
-        let tone: Vec<u8> = (0..SAMPLES_PER_PACKET * PACKETS)
-            .map(|index| if (index / 8) % 2 == 0 { 0x20 } else { 0xA0 })
-            .collect();
-        let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
-        let to_opus = Transcoder::g711_to_opus(G711::Pcmu, false, opus_sender).unwrap();
+        // Arrange
         let (g711_sender, mut g711_receiver) = mpsc::unbounded_channel();
         let to_g711 = Transcoder::opus_to_g711(G711::Pcmu, 1, g711_sender).unwrap();
+        let tone_samples = SAMPLES_PER_PACKET * PACKETS;
 
         // Act
-        let mut pts = Timestamp::ZERO;
-        for packet in tone.chunks(SAMPLES_PER_PACKET) {
-            to_opus.push_at(packet, pts).unwrap();
-            pts = Timestamp::from_micros(pts.micros() + 20_000);
-        }
-        let mut opus = Vec::new();
-        while opus.len() < PACKETS - 2 {
-            match tokio::time::timeout(Duration::from_secs(5), opus_receiver.recv()).await {
-                Ok(Some(packet)) => opus.push(packet),
-                _ => break,
-            }
-        }
+        let opus = opus_of_a_tone(false).await;
         for packet in &opus {
             to_g711.push(&packet.data).unwrap();
         }
-        let g711 = receive_at_least(&mut g711_receiver, tone.len() * 9 / 10).await;
+        let g711 = receive_at_least(&mut g711_receiver, tone_samples * 9 / 10).await;
 
         // Assert: opusenc holds back its last frames until more audio arrives
         assert!(opus.len() >= PACKETS - 2, "got {} Opus packets", opus.len());
         let samples: usize = g711.iter().map(|packet| packet.data.len()).sum();
-        assert!(samples >= tone.len() * 9 / 10, "got {samples} samples");
+        assert!(samples >= tone_samples * 9 / 10, "got {samples} samples");
         assert!(
             g711.iter()
                 .flat_map(|packet| &packet.data)
@@ -270,6 +255,7 @@ mod tests {
         );
     }
 
+    /// A 500 Hz square wave in μ-law, as Opus.
     async fn opus_of_a_tone(noise_suppression: bool) -> Vec<TranscodedAudio> {
         let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
         let to_opus = Transcoder::g711_to_opus(G711::Pcmu, noise_suppression, opus_sender).unwrap();

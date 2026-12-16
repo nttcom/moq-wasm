@@ -25,7 +25,7 @@ const ORIGINAL_TRACEPARENT: &str = "x-original-traceparent";
 
 /// Writes `span`'s trace context into `headers` as W3C `traceparent`, and
 /// again as `x-original-traceparent`. Writes nothing while OTLP is off.
-pub fn inject_trace_context(span: &Span, headers: &mut HeaderMap) {
+fn inject_trace_context(span: &Span, headers: &mut HeaderMap) {
     let context = span.context();
     global::get_text_map_propagator(|propagator| {
         propagator.inject_context(&context, &mut HeaderInjector(headers));

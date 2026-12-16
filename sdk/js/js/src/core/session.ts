@@ -79,9 +79,15 @@ export class SessionClosedError extends Error {
   }
 }
 
-/** @internal */
-export function isSessionClosedError(error: unknown): error is SessionClosedError {
-  return error instanceof SessionClosedError
+async function throwIfSessionLost(session: MoqSession, closedByCaller: () => boolean): Promise<void> {
+  if (closedByCaller() || callerClosedSessions.has(session)) {
+    return
+  }
+  const closeInfo = await session.closed
+  if (closedByCaller() || callerClosedSessions.has(session)) {
+    return
+  }
+  throw new SessionClosedError(closeInfo)
 }
 
 export type MoqVersion = 'draft-14' | 'draft-18'
@@ -497,14 +503,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
     if (await this.done) {
       return
     }
-    if (this.closed || callerClosedSessions.has(session)) {
-      return
-    }
-    const closeInfo = await session.closed
-    if (this.closed || callerClosedSessions.has(session)) {
-      return
-    }
-    throw new SessionClosedError(closeInfo)
+    await throwIfSessionLost(session, () => this.closed)
   }
 }
 
@@ -567,15 +566,9 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
   }
 
   private async finished(): Promise<void> {
-    const session = this.session
-    if (this.closed || !session || callerClosedSessions.has(session)) {
-      return
+    if (this.session) {
+      await throwIfSessionLost(this.session, () => this.closed)
     }
-    const closeInfo = await session.closed
-    if (this.closed || callerClosedSessions.has(session)) {
-      return
-    }
-    throw new SessionClosedError(closeInfo)
   }
 }
 

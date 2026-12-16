@@ -108,7 +108,6 @@ pub(crate) struct CutoverStart {
     pub(crate) logical_alias: LogicalId,
     pub(crate) sender: IncomingObjectSender,
     pub(crate) shared: Arc<std::sync::Mutex<GroupCutover>>,
-    pub(crate) previous_open_subgroups: OpenSubgroups,
 }
 
 pub(crate) struct SinkCutover {
@@ -532,7 +531,6 @@ impl Connection {
             logical_alias: receiver.logical_alias,
             sender: receiver.sender.clone(),
             shared,
-            previous_open_subgroups: receiver.open_subgroups.clone(),
         })
     }
 

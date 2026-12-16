@@ -279,7 +279,6 @@ dependencies = [
  "telemetry-otlp",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -395,7 +394,6 @@ dependencies = [
  "app-registry",
  "auth-token",
  "aws-lc-rs",
- "base64 0.23.1",
  "bytes",
  "google-cloud",
  "http-server",
@@ -3624,6 +3622,7 @@ dependencies = [
  "auth-token",
  "bytes",
  "dashmap",
+ "http-server",
  "moqt",
  "opentelemetry",
  "opentelemetry_sdk",

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use moqt::{RequestErrorCode, object::ContentExists};
+use moqt::RequestErrorCode;
 use tokio::task::JoinHandle;
 use tracing::{Instrument, Span};
 
@@ -256,10 +256,10 @@ impl PendingProducerTask {
             "upstream SUBSCRIBE_OK received"
         );
         if new_group_request.is_some() {
-            let largest_group = match subscription.content_exists() {
-                ContentExists::True { location } => Some(location.group_id),
-                ContentExists::False => None,
-            };
+            let largest_group = subscription
+                .content_exists()
+                .largest()
+                .map(|location| location.group_id);
             ctx.directory
                 .new_group_request_subscribe_answered(entry, largest_group);
         }

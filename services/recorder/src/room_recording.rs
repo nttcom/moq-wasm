@@ -402,6 +402,30 @@ pub(crate) fn stopping(status: &Mutex<RoomStatus>) {
     }
 }
 
+fn add_member(status: &Mutex<RoomStatus>, namespace: &str, started_at_ms: u64) -> usize {
+    let mut status = lock(status);
+    status.members.push(MemberStatus {
+        namespace: namespace.to_string(),
+        started_at_ms,
+        finished: false,
+        error: None,
+    });
+    status.members.len() - 1
+}
+
+fn archived_files(
+    path: &std::path::Path,
+    keys: impl IntoIterator<Item = object_store::path::Path>,
+) -> Vec<RecordedFile> {
+    keys.into_iter()
+        .map(|key| RecordedFile {
+            path: path.to_path_buf(),
+            key: Some(key),
+            capture_origin: None,
+        })
+        .collect()
+}
+
 fn record_member(
     session: Arc<Session>,
     namespace: String,
@@ -412,19 +436,11 @@ fn record_member(
     status: Arc<Mutex<RoomStatus>>,
 ) -> impl Future<Output = MemberFiles> + use<> {
     let now = SystemTime::now();
-    let index = {
-        let mut status = lock(&status);
-        status.members.push(MemberStatus {
-            namespace: namespace.clone(),
-            started_at_ms: now
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-            finished: false,
-            error: None,
-        });
-        status.members.len() - 1
-    };
+    let started_at_ms = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let index = add_member(&status, &namespace, started_at_ms);
     let path = output_dir.join(default_output_path(&namespace, now));
     let share_path = output_dir.join(default_output_path(
         &format!("{namespace}/screenshare"),
@@ -461,12 +477,7 @@ fn record_member(
         let (camera, screen_share) = if let Some(target) = archive_target {
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
-            prefix = prefix.join(format!(
-                "{}-{index}",
-                now.duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            ));
+            prefix = prefix.join(format!("{started_at_ms}-{index}"));
             let camera_chunks = ChunkWriter::new(
                 Arc::clone(&target.store),
                 prefix.clone().join("camera"),
@@ -554,14 +565,7 @@ async fn archive_member(
         },
     )
     .await?;
-    Ok(keys
-        .into_iter()
-        .map(|key| RecordedFile {
-            path: path.clone(),
-            key: Some(key),
-            capture_origin: None,
-        })
-        .collect())
+    Ok(archived_files(&path, keys))
 }
 
 fn record_transcript(
@@ -573,16 +577,7 @@ fn record_transcript(
     status: Arc<Mutex<RoomStatus>>,
 ) -> impl Future<Output = MemberFiles> + use<> {
     let now = now_ms();
-    let index = {
-        let mut status = lock(&status);
-        status.members.push(MemberStatus {
-            namespace: namespace.clone(),
-            started_at_ms: now,
-            finished: false,
-            error: None,
-        });
-        status.members.len() - 1
-    };
+    let index = add_member(&status, &namespace, now);
     let path = output_dir.join(format!("transcript-{now}-{index}.jsonl"));
     let mut prefix = target.prefix.clone();
     prefix.extend(namespace.split('/'));
@@ -607,14 +602,7 @@ fn record_transcript(
         let mut member = lock(&status);
         member.members[index].finished = true;
         let files = match result {
-            Ok(key) => key
-                .into_iter()
-                .map(|key| RecordedFile {
-                    path: path.clone(),
-                    key: Some(key),
-                    capture_origin: None,
-                })
-                .collect(),
+            Ok(key) => archived_files(&path, key),
             Err(error) => {
                 member.members[index].error = Some(format!("transcript: {error:#}"));
                 Vec::new()
@@ -723,6 +711,19 @@ mod tests {
         tokio::spawn(async { panic!("participant task panicked") }).await
     }
 
+    fn camera_options() -> BroadcastOptions {
+        BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+        }
+    }
+
     async fn assert_one_live_subscription_per_track(archive: bool) {
         use broadcast::parse_namespace_path;
         use bytes::Bytes;
@@ -780,16 +781,6 @@ mod tests {
                 clock: RecordingClock::started_at(0),
             })
         });
-        let options = BroadcastOptions {
-            content: Content::Camera,
-            video_track: None,
-            max_video_height: 720,
-            audio_track: None,
-            layout: crate::recording::Layout::Combined,
-            from_cache: false,
-            segment_length: None,
-            upload: None,
-        };
         let dir = crate::test_support::scratch_dir();
         let (stop_sender, stop) = watch::channel(false);
         let status = Arc::new(Mutex::new(RoomStatus {
@@ -800,7 +791,7 @@ mod tests {
             Arc::clone(&connection.session),
             namespace.to_string(),
             &dir,
-            Arc::new(options),
+            Arc::new(camera_options()),
             target,
             stop,
             status,
@@ -838,6 +829,106 @@ mod tests {
     #[tokio::test]
     async fn an_mp4_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
         assert_one_live_subscription_per_track(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_participant_is_listed_as_soon_as_its_recording_is_created() {
+        // Arrange
+        let sessions = crate::test_support::connected_sessions().await;
+        let status = Arc::new(status(RoomState::Recording));
+        let (_stop_sender, stop) = watch::channel(false);
+        let before = now_ms();
+
+        // Act
+        let recording = record_member(
+            Arc::clone(&sessions.client.session),
+            "anon/room/alice".to_string(),
+            std::path::Path::new("unused"),
+            Arc::new(camera_options()),
+            None,
+            stop,
+            Arc::clone(&status),
+        );
+
+        // Assert
+        let listed = lock(&status).members.clone();
+        assert!((before..=now_ms()).contains(&listed[0].started_at_ms));
+        assert_eq!(
+            listed,
+            [MemberStatus {
+                namespace: "anon/room/alice".to_string(),
+                started_at_ms: listed[0].started_at_ms,
+                finished: false,
+                error: None,
+            }]
+        );
+        drop(recording);
+        sessions.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_finished_transcript_names_its_archive_and_finishes_only_its_own_member() {
+        // Arrange: another member is listed first
+        let namespace = "anon/room/bots/transcriber";
+        let mut publisher = crate::test_support::FakePublisher::spawn();
+        publisher
+            .origin
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &moqt::TrackName::from(TRANSCRIPT_TRACK_NAME),
+                0,
+                moqt::publish::Retention::NewestOnly,
+            )
+            .await
+            .unwrap();
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let status = Arc::new(status(RoomState::Recording));
+        lock(&status).members.push(MemberStatus {
+            namespace: "anon/room/alice".to_string(),
+            started_at_ms: 1,
+            finished: false,
+            error: None,
+        });
+        let (stop_sender, stop) = watch::channel(false);
+        let recording = tokio::spawn(record_transcript(
+            Arc::clone(&connection.session),
+            namespace.to_string(),
+            std::path::Path::new("out"),
+            Arc::new(ArchiveTarget {
+                store: Arc::new(object_store::memory::InMemory::new()),
+                prefix: Path::from("archive"),
+                clock: RecordingClock::started_at(0),
+            }),
+            stop,
+            Arc::clone(&status),
+        ));
+        publisher.served.recv().await.unwrap();
+
+        // Act
+        stop_sender.send(true).unwrap();
+        let recorded = recording.await.unwrap();
+
+        // Assert
+        let members = lock(&status).members.clone();
+        let started_at_ms = members[1].started_at_ms;
+        assert_eq!(
+            recorded.files,
+            [RecordedFile {
+                path: PathBuf::from(format!("out/transcript-{started_at_ms}-1.jsonl")),
+                key: Some(Path::from(format!(
+                    "archive/{namespace}/{started_at_ms}-1/manifest.json"
+                ))),
+                capture_origin: None,
+            }]
+        );
+        assert_eq!(members[1].namespace, namespace);
+        assert_eq!(
+            members.iter().map(|m| m.finished).collect::<Vec<_>>(),
+            [false, true]
+        );
+        connection.close().await;
     }
 
     #[tokio::test]

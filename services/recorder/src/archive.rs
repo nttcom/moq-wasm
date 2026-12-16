@@ -218,13 +218,7 @@ async fn record_part(
             break;
         }
     }
-    if let Some(track) = video.take() {
-        track.close().await;
-    }
-    if let Some(track) = audio.take() {
-        track.close().await;
-    }
-    for track in event_timelines.drain(..) {
+    for track in video.into_iter().chain(audio).chain(event_timelines) {
         track.close().await;
     }
     drop(catalog);

@@ -30,13 +30,7 @@ pub(super) async fn wait_for_publisher(
     loop {
         let publishers = ctx
             .upstream_publisher_resolver
-            .resolve(
-                &ctx.directory,
-                &ctx.namespaces,
-                &track_key.track_namespace,
-                &track_key.track_name,
-                requester,
-            )
+            .resolve(&ctx.directory, &ctx.namespaces, track_key, requester)
             .await;
         if !publishers.is_empty() {
             return HoldEnd::PublisherAppeared;
