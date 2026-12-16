@@ -21,8 +21,7 @@ pub(crate) enum Event {
 
 pub(crate) struct ArchiveTrack {
     _task: Option<AbortOnDrop>,
-    subscription: Option<Subscription>,
-    subscriber: Option<Subscriber>,
+    live: Option<(Subscription, Subscriber)>,
     pub(crate) name: String,
     receiver: mpsc::Receiver<Result<Event>>,
 }
@@ -158,8 +157,7 @@ impl ArchiveTrack {
         });
         Ok(Self {
             _task: Some(task.abort_on_drop()),
-            subscription: Some(subscription),
-            subscriber: Some(unsubscriber),
+            live: Some((subscription, unsubscriber)),
             name: name.to_owned(),
             receiver,
         })
@@ -175,11 +173,8 @@ impl ArchiveTrack {
 
     pub(crate) async fn close(mut self) {
         drop(self._task.take());
-        if let (Some(subscription), Some(subscriber)) =
-            (self.subscription.take(), self.subscriber.take())
-            && let Err(error) = subscriber.unsubscribe(&subscription).await
-        {
-            tracing::debug!(track_name = %self.name, %error, "could not unsubscribe track");
+        if let Some(live) = self.live.take() {
+            unsubscribe(&self.name, live).await;
         }
     }
 }
@@ -187,19 +182,18 @@ impl ArchiveTrack {
 impl Drop for ArchiveTrack {
     fn drop(&mut self) {
         drop(self._task.take());
-        let (Some(subscription), Some(subscriber)) =
-            (self.subscription.take(), self.subscriber.take())
-        else {
-            return;
-        };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Some(live) = self.live.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
             let name = self.name.clone();
-            runtime.spawn(async move {
-                if let Err(error) = subscriber.unsubscribe(&subscription).await {
-                    tracing::debug!(track_name = %name, %error, "could not unsubscribe track");
-                }
-            });
+            runtime.spawn(async move { unsubscribe(&name, live).await });
         }
+    }
+}
+
+async fn unsubscribe(track_name: &str, (subscription, subscriber): (Subscription, Subscriber)) {
+    if let Err(error) = subscriber.unsubscribe(&subscription).await {
+        tracing::debug!(%track_name, %error, "could not unsubscribe track");
     }
 }
 
@@ -527,6 +521,58 @@ mod tests {
         // Assert: the reset group 0 neither fails the track nor ends a subgroup
         assert_eq!(ended, 1);
         connection.close().await;
+    }
+
+    async fn unsubscribes_after(leave: impl AsyncFnOnce(ArchiveTrack)) -> bool {
+        let publisher = FakePublisher::spawn();
+        let namespace = parse_namespace_path("anon/test");
+        let name = TrackName::from("video");
+        publisher
+            .origin
+            .ensure_track(&namespace, &name, 0, Retention::NewestOnly)
+            .await
+            .unwrap();
+        let mut subscribed = publisher.origin.subscribed(&namespace, &name).await;
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let track = ArchiveTrack::subscribe(
+            &connection.session,
+            "anon/test",
+            "video",
+            FilterType::LargestObject,
+            CurrentGroup::Skipped,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            subscribed.wait_for(|subscribed| *subscribed),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        leave(track).await;
+        let unsubscribed = tokio::time::timeout(
+            Duration::from_secs(5),
+            subscribed.wait_for(|subscribed| !subscribed),
+        )
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+        connection.close().await;
+        unsubscribed
+    }
+
+    #[tokio::test]
+    async fn a_closed_track_is_unsubscribed() {
+        // Act / Assert
+        assert!(unsubscribes_after(ArchiveTrack::close).await);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_track_is_unsubscribed() {
+        // Act / Assert
+        assert!(unsubscribes_after(async |track| drop(track)).await);
     }
 
     #[test]

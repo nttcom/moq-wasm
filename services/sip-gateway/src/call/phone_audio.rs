@@ -6,9 +6,9 @@ use bytes::Bytes;
 use mediapack::{AudioConfig, AudioSample, MediaEvent, Timestamp};
 use tokio::{
     sync::{mpsc, watch},
-    task::JoinHandle,
     time::Instant,
 };
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::media::{
     g711::G711,
@@ -18,7 +18,7 @@ use crate::media::{
 };
 
 pub(crate) struct PhoneAudioTask {
-    join_handle: JoinHandle<()>,
+    _task: AbortOnDropHandle<()>,
 }
 
 impl PhoneAudioTask {
@@ -29,7 +29,7 @@ impl PhoneAudioTask {
         mut writer: BroadcastWriter,
         last_audio_sender: watch::Sender<Instant>,
     ) -> Self {
-        let join_handle = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
             let transcoder = match Transcoder::g711_to_opus(codec, noise_suppression, opus_sender) {
                 Ok(transcoder) => transcoder,
@@ -75,7 +75,9 @@ impl PhoneAudioTask {
                 () = publish => {}
             }
         });
-        Self { join_handle }
+        Self {
+            _task: AbortOnDropHandle::new(task),
+        }
     }
 }
 
@@ -107,12 +109,6 @@ async fn publish_opus(
         if !push(sample) {
             return;
         }
-    }
-}
-
-impl Drop for PhoneAudioTask {
-    fn drop(&mut self) {
-        self.join_handle.abort();
     }
 }
 
@@ -159,6 +155,16 @@ mod tests {
         samples
     }
 
+    /// 30 packets, a 9420 ms gap, then 30 more packets.
+    fn feed_with_a_gap(transcoder: &Transcoder) {
+        for start_ms in [0, 10_000] {
+            for index in 0..30 {
+                let pts = Timestamp::from_millis(start_ms + index * 20);
+                transcoder.push_at(&[0x20; 160], pts).unwrap();
+            }
+        }
+    }
+
     fn assert_gap_and_step(samples: &[AudioSample], expected_gap_micros: u64) {
         assert!(
             samples.windows(2).all(|pair| pair[0].pts <= pair[1].pts),
@@ -186,18 +192,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_timestamp_gap_keeps_its_time_through_the_transcoder() {
-        // Arrange: 30 packets, a 9420 ms gap, then 30 more packets
-        let samples = published(false, 40, |transcoder| {
-            for index in 0..30u32 {
-                let pts = Timestamp::from_millis(u64::from(index) * 20);
-                transcoder.push_at(&[0x20; 160], pts).unwrap();
-            }
-            for index in 0..30u32 {
-                let pts = Timestamp::from_millis(10_000 + u64::from(index) * 20);
-                transcoder.push_at(&[0x20; 160], pts).unwrap();
-            }
-        })
-        .await;
+        // Arrange
+        let samples = published(false, 40, feed_with_a_gap).await;
 
         // Act / Assert
         assert!(samples.len() >= 40, "got {} packets", samples.len());
@@ -207,17 +203,7 @@ mod tests {
     #[tokio::test]
     async fn noise_suppression_keeps_the_timestamp_gap() {
         // Arrange
-        let samples = published(true, 40, |transcoder| {
-            for index in 0..30u32 {
-                let pts = Timestamp::from_millis(u64::from(index) * 20);
-                transcoder.push_at(&[0x20; 160], pts).unwrap();
-            }
-            for index in 0..30u32 {
-                let pts = Timestamp::from_millis(10_000 + u64::from(index) * 20);
-                transcoder.push_at(&[0x20; 160], pts).unwrap();
-            }
-        })
-        .await;
+        let samples = published(true, 40, feed_with_a_gap).await;
 
         // Act / Assert
         assert!(samples.len() >= 40, "got {} packets", samples.len());

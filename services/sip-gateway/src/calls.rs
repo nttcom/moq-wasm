@@ -12,10 +12,10 @@ use rsipstack::{
     sip::StatusCode,
 };
 use serde::Deserialize;
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::sync::mpsc;
 use tokio_util::{
     sync::CancellationToken,
-    task::{TaskTracker, task_tracker::TaskTrackerToken},
+    task::{AbortOnDropHandle, TaskTracker, task_tracker::TaskTrackerToken},
 };
 
 use crate::{
@@ -307,7 +307,7 @@ impl Calls {
 }
 
 pub(crate) struct InboundTask {
-    join_handle: JoinHandle<()>,
+    _task: AbortOnDropHandle<()>,
 }
 
 impl InboundTask {
@@ -315,7 +315,7 @@ impl InboundTask {
         calls: Arc<Calls>,
         mut invites: mpsc::UnboundedReceiver<InboundInvite>,
     ) -> Self {
-        let join_handle = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Some(invite) = invites.recv().await {
                 if calls.slots.shutdown.is_cancelled() {
                     reject(&invite.dialog, StatusCode::BusyHere);
@@ -328,13 +328,9 @@ impl InboundTask {
                     .spawn(async move { answering.answer(invite).await });
             }
         });
-        Self { join_handle }
-    }
-}
-
-impl Drop for InboundTask {
-    fn drop(&mut self) {
-        self.join_handle.abort();
+        Self {
+            _task: AbortOnDropHandle::new(task),
+        }
     }
 }
 

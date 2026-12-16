@@ -3,6 +3,7 @@ use std::{sync::OnceLock, time::Duration};
 use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use telemetry_otlp::non_empty_env;
 
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
@@ -40,13 +41,13 @@ pub(crate) struct BotDispatcherClient {
 
 impl BotDispatcherClient {
     pub(crate) fn from_env(url: String, bot_type: String, id: String) -> Self {
-        let key = std::env::var(BOT_KEY_ENV)
-            .ok()
-            .filter(|key| !key.is_empty());
-        let binding_key = std::env::var(BOT_BINDING_KEY_ENV)
-            .ok()
-            .filter(|key| !key.is_empty());
-        Self::new(url, bot_type, id, key, binding_key)
+        Self::new(
+            url,
+            bot_type,
+            id,
+            non_empty_env(BOT_KEY_ENV),
+            non_empty_env(BOT_BINDING_KEY_ENV),
+        )
     }
 
     fn new(

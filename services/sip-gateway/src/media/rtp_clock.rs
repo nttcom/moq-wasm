@@ -9,6 +9,7 @@ const MICROS_PER_SAMPLE: u64 = 1_000_000 / RTP_CLOCK_RATE;
 /// is a restarted RTP stream.
 const RESTART_TOLERANCE: Duration = Duration::from_secs(1);
 
+#[derive(Default)]
 pub(crate) struct RtpClock {
     highest: Option<u64>,
     stream_origin: u64,
@@ -21,15 +22,7 @@ pub(crate) struct RtpClock {
 
 impl RtpClock {
     pub(crate) fn new() -> Self {
-        Self {
-            highest: None,
-            stream_origin: 0,
-            stream_start: Duration::ZERO,
-            last_output: Duration::ZERO,
-            last_arrival: Duration::ZERO,
-            highest_arrival: Duration::ZERO,
-            last_ssrc: None,
-        }
+        Self::default()
     }
 
     /// Maps an RTP timestamp received at `arrival` to media time from 0. The
@@ -40,46 +33,27 @@ impl RtpClock {
         ssrc: Option<u32>,
         arrival: Duration,
     ) -> Duration {
-        let Some(previous_highest) = self.highest else {
-            let extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
-            self.stream_origin = extended;
-            self.stream_start = Duration::ZERO;
-            self.last_output = Duration::ZERO;
-            self.last_arrival = arrival;
-            self.highest_arrival = arrival;
-            self.last_ssrc = ssrc;
-            return Duration::ZERO;
-        };
-
+        let previous_highest = self.highest;
         let extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
         let ssrc_changed = matches!((self.last_ssrc, ssrc), (Some(previous), Some(current)) if previous != current);
-        let restarted =
-            ssrc_changed || self.is_timestamp_restart(previous_highest, extended, arrival);
+        let restarted = previous_highest.is_none_or(|previous_highest| {
+            ssrc_changed || self.is_timestamp_restart(previous_highest, extended, arrival)
+        });
         if restarted {
-            let advance = arrival.saturating_sub(self.last_arrival);
-            let start = self.last_output + advance;
             self.stream_origin = extended;
-            self.stream_start = start;
+            self.stream_start = match previous_highest {
+                Some(_) => self.last_output + arrival.saturating_sub(self.last_arrival),
+                None => Duration::ZERO,
+            };
             self.highest = Some(extended);
-            self.highest_arrival = arrival;
-            self.last_ssrc = ssrc.or(self.last_ssrc);
-            self.last_arrival = arrival;
-            self.last_output = start;
-            return start;
         }
-
-        if extended > previous_highest {
+        if restarted || Some(extended) > previous_highest {
             self.highest_arrival = arrival;
         }
-        if let Some(ssrc) = ssrc {
-            self.last_ssrc = Some(ssrc);
-        }
+        self.last_ssrc = ssrc.or(self.last_ssrc);
         self.last_arrival = arrival;
-        let candidate = if extended >= self.stream_origin {
-            self.stream_start + samples_to_duration(extended - self.stream_origin)
-        } else {
-            self.stream_start
-        };
+        let candidate =
+            self.stream_start + samples_to_duration(extended.saturating_sub(self.stream_origin));
         self.last_output = candidate.max(self.last_output);
         self.last_output
     }
@@ -132,6 +106,20 @@ mod tests {
         assert_eq!(first, Duration::ZERO);
         assert_eq!(second, PACKET_TIME);
         assert_eq!(third, 2 * PACKET_TIME);
+    }
+
+    #[test]
+    fn the_first_packet_starts_at_zero_however_late_it_arrives() {
+        // Arrange
+        let mut clock = RtpClock::new();
+
+        // Act
+        let first = clock.observe(12_345, Some(1), at(3_000));
+        let second = clock.observe(12_345 + PACKET, Some(1), at(3_020));
+
+        // Assert
+        assert_eq!(first, Duration::ZERO);
+        assert_eq!(second, PACKET_TIME);
     }
 
     #[test]
@@ -248,6 +236,78 @@ mod tests {
         // Assert
         assert_eq!(restarted, before + PACKET_TIME);
         assert_eq!(next, restarted + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_backward_restart_is_followed_even_when_the_next_packet_is_late() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        clock.observe(1_000_000, Some(1), at(0));
+        let restarted = clock.observe(1_000, Some(1), at(20));
+
+        // Act
+        let next = clock.observe(1_000 + PACKET, Some(1), at(100));
+
+        // Assert
+        assert_eq!(next, restarted + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_jump_is_measured_from_the_arrival_of_the_newest_packet() {
+        // Arrange: the second packet was held for five seconds
+        let mut clock = RtpClock::new();
+        clock.observe(1_000, Some(1), at(0));
+        let newest = clock.observe(1_000 + PACKET, Some(1), at(5_000));
+
+        // Act: the timestamp jumps three seconds while 20 ms passed
+        let jumped = clock.observe(1_000 + PACKET + 3 * 8_000, Some(1), at(5_020));
+
+        // Assert: a restart
+        assert_eq!(jumped, newest + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_jump_is_not_measured_from_the_arrival_of_a_late_packet() {
+        // Arrange: an older packet arrives five seconds after the newest one
+        let mut clock = RtpClock::new();
+        clock.observe(1_000, Some(1), at(0));
+        let newest = clock.observe(1_000 + 2 * PACKET, Some(1), at(40));
+        clock.observe(1_000 + PACKET, Some(1), at(5_000));
+
+        // Act
+        let jumped = clock.observe(1_000 + 2 * PACKET + 3 * 8_000, Some(1), at(5_020));
+
+        // Assert: the same stream after a gap
+        assert_eq!(jumped, newest + Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_jump_after_a_restart_is_measured_from_the_restart() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        clock.observe(1_000_000, Some(1), at(0));
+        let restarted = clock.observe(1_000, Some(1), at(5_000));
+
+        // Act: the timestamp jumps three seconds while 20 ms passed
+        let jumped = clock.observe(1_000 + 3 * 8_000, Some(1), at(5_020));
+
+        // Assert: another restart
+        assert_eq!(jumped, restarted + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_packet_without_an_ssrc_keeps_the_stream_s_ssrc() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        clock.observe(1_000, Some(1), at(0));
+        let unmarked = clock.observe(1_000 + PACKET, None, at(20));
+
+        // Act
+        let restarted = clock.observe(1_000 + 2 * PACKET, Some(2), at(100));
+
+        // Assert: a restart advances by the 80 ms of wall time, not by one packet
+        assert_eq!(unmarked, PACKET_TIME);
+        assert_eq!(restarted, unmarked + at(80));
     }
 
     #[test]
