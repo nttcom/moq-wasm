@@ -1,15 +1,12 @@
-use std::sync::Arc;
-
 use anyhow::{Context, Result};
 use mediapack::{
     MediaEvent,
     loc::{Muxer as LocMuxer, VideoCodec, to_extension_headers},
 };
-use moqt::publish::{GroupBoundary, OutgoingObject, TrackDemand};
-use tokio::sync::{Notify, mpsc};
+use moqt::publish::{GroupBoundary, OutgoingObject};
 
 use crate::{
-    broadcast::{Broadcast, VideoTrackInfo, cmaf_track_name},
+    broadcast::{Broadcast, SourceTracks, VideoTrackInfo, cmaf_track_name},
     cmaf_video::CmafVideo,
     group_alignment::{GroupAlignment, StartedGroups},
     track_publisher::{SharedTiming, wall_clock},
@@ -47,14 +44,10 @@ pub struct RenditionTrack {
     broadcast: Broadcast,
     timing: SharedTiming,
     config: RenditionConfig,
-    switching_set: String,
-    source: String,
-    still_frame_repeat: Option<u64>,
+    source: SourceTracks,
     video_codec: VideoCodec,
     groups: StartedGroups,
     cmaf: Option<CmafVideo>,
-    keyframe_requests: Option<Arc<Notify>>,
-    demand_sender: Option<mpsc::UnboundedSender<TrackDemand>>,
 }
 
 impl RenditionTrack {
@@ -62,15 +55,11 @@ impl RenditionTrack {
         Self {
             broadcast: writer.broadcast().clone(),
             timing: writer.shared_timing(),
-            switching_set: writer.source_tracks().switching_set.clone(),
-            source: writer.source_tracks().video.clone(),
-            still_frame_repeat: writer.source_tracks().video_still_frame_repeat,
             config,
+            source: writer.source_tracks().clone(),
             video_codec: VideoCodec::H264,
             groups: StartedGroups::default(),
             cmaf: None,
-            keyframe_requests: writer.source_tracks().keyframe_requests.clone(),
-            demand_sender: writer.source_tracks().demand_sender.clone(),
         }
     }
 
@@ -85,9 +74,9 @@ impl RenditionTrack {
                 let info = VideoTrackInfo {
                     bitrate: self.config.bitrate,
                     framerate: self.config.framerate,
-                    still_frame_repeat: self.still_frame_repeat,
-                    switching_set: self.switching_set.clone(),
-                    source: self.source.clone(),
+                    still_frame_repeat: self.source.video_still_frame_repeat,
+                    switching_set: self.source.switching_set.clone(),
+                    source: self.source.video.clone(),
                     cmaf: self.config.cmaf,
                     ..VideoTrackInfo::from_config(&config, self.config.label.clone())?
                 };
@@ -95,8 +84,8 @@ impl RenditionTrack {
                     .prepare_encoded_video(
                         &self.config.track,
                         self.config.cmaf,
-                        self.keyframe_requests.as_ref(),
-                        self.demand_sender.as_ref(),
+                        self.source.keyframe_requests.as_ref(),
+                        self.source.demand_sender.as_ref(),
                     )
                     .await?;
                 self.broadcast
@@ -157,9 +146,7 @@ impl RenditionTrack {
             _ => Ok(()),
         }
     }
-}
 
-impl RenditionTrack {
     fn boundary(&mut self, is_keyframe: bool, presentation_us: u64) -> GroupBoundary {
         if !is_keyframe {
             return GroupBoundary::Within;
@@ -183,8 +170,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        broadcast::SourceTracks,
-        broadcast::{VIDEO_TRACK_NAME, VideoTrackInfo},
+        broadcast::VIDEO_TRACK_NAME,
         test_support::{
             FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, unwatched_broadcast,
             vp8_config,
