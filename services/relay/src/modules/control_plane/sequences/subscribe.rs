@@ -1600,7 +1600,7 @@ mod tests {
         );
 
         // Act
-        Subscribe
+        let acceptance = Subscribe
             .accept_downstream_subscription(
                 &relay_context(
                     &table,
@@ -1617,6 +1617,7 @@ mod tests {
             .await;
 
         // Assert
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert!(table.downstream_subscription_states().is_empty());
     }
 
