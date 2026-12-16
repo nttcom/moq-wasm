@@ -260,25 +260,15 @@ impl SubgroupSource {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
         let receiver = &mut self.delivery_control_receiver;
-        let interrupted = async {
-            let of =
-                |control: &DeliveryControl| match interruption(control, group_id, resumes, None) {
-                    Some(SubgroupNext::PastEnd) => Some(DatagramNext::PastEnd),
-                    _ => None,
-                };
-            let interruption = receiver
-                .wait_for(|control| of(control).is_some())
-                .await
-                .ok()
-                .and_then(|control| of(&control));
-            match interruption {
-                Some(interruption) => interruption,
-                None => std::future::pending().await,
+        let past_end = async {
+            let waited = receiver.wait_for(|control| control.is_past_end(group_id));
+            if waited.await.is_err() {
+                std::future::pending().await
             }
         };
         tokio::select! {
             biased;
-            interruption = interrupted => interruption,
+            () = past_end => DatagramNext::PastEnd,
             next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
                 match next {
                     Ok(next) => match interruption(
