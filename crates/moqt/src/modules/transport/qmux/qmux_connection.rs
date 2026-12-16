@@ -449,7 +449,10 @@ mod tests {
         .await;
 
         // Assert
-        assert!(matches!(result, TransportSendError::Stopped { code: 0 }));
+        assert!(matches!(
+            result,
+            TransportSendError::Stopped { code: Some(0) }
+        ));
     }
 
     #[tokio::test]

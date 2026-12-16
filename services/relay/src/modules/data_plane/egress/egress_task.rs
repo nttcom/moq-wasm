@@ -101,7 +101,7 @@ mod tests {
         test_support::{
             directory_fixtures::delivery_control,
             relay_harness::{
-                MockPublisher, MockPublisherObservers,
+                MockPublisher, MockPublisherObservers, SubscriberDraft,
                 fixtures::{cached_object::open_group, subscription::make_subscription},
             },
         },
@@ -323,7 +323,7 @@ mod tests {
     async fn runner_that_cannot_encode_an_object_location_reports_the_subscription_ended() {
         // Arrange
         let mut ctx = setup();
-        ctx.publisher = ctx.publisher.clone().refusing_draft14_values();
+        ctx.publisher = ctx.publisher.clone().encoding_as(SubscriberDraft::Draft14);
         let _group = open_group(&ctx.cache, 1 << 62, &[0]);
         let (_runner_stop_sender, runner_stop_receiver) = oneshot::channel();
 

@@ -130,7 +130,7 @@ impl fmt::Debug for FaultyStream {
 impl TransportSendStream for FaultyStream {
     async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
         if self.header_sent && self.faults.write.load(Ordering::SeqCst) {
-            return Err(TransportSendError::Stopped { code: 0 });
+            return Err(TransportSendError::Stopped { code: Some(0) });
         }
         self.header_sent = true;
         self.inner.send(buffer).await

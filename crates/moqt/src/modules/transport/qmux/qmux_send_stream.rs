@@ -83,7 +83,7 @@ impl SendQuota {
         wait_until(&self.notify, || {
             let mut state = self.state.lock().expect("send quota lock");
             if let Some(code) = state.stopped {
-                return Some(Err(TransportSendError::Stopped { code }));
+                return Some(Err(TransportSendError::Stopped { code: Some(code) }));
             }
             if state.connection_lost {
                 return Some(Err(connection_lost()));

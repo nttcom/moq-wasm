@@ -16,11 +16,20 @@ pub(super) fn stream_error_code(error: &JsValue) -> Option<u64> {
         .map(|code| code as u64)
 }
 
-pub(super) fn is_session_error(error: &JsValue) -> bool {
+pub(super) fn error_source(error: &JsValue) -> Option<String> {
     js_sys::Reflect::get(error, &JsValue::from_str("source"))
-        .ok()
-        .and_then(|source| source.as_string())
-        .is_some_and(|source| source == "session")
+        .ok()?
+        .as_string()
+}
+
+pub(super) fn error_name(error: &JsValue) -> Option<String> {
+    js_sys::Reflect::get(error, &JsValue::from_str("name"))
+        .ok()?
+        .as_string()
+}
+
+pub(super) fn is_session_error(error: &JsValue) -> bool {
+    error_source(error).is_some_and(|source| source == "session")
 }
 
 pub(super) async fn read_next(
