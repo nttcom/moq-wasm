@@ -74,7 +74,7 @@ impl Driver {
     }
 
     fn check(&mut self, model: &ModelState) {
-        assert_eq!(self.cutover.cutover(), model.cut, "the cutover");
+        assert_eq!(self.cutover.cutover, model.cut, "the cutover");
         assert_eq!(
             self.cutover.newest, model.newest,
             "the newest group the previous one handed out"

@@ -1,4 +1,4 @@
-use crate::modules::moqt::names::TrackNamespace;
+use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
 pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
 pub(crate) mod error_codes;
@@ -41,7 +41,7 @@ use crate::{
             domains::{connection::Connection, session_context::SessionContext},
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
-                track_subscriptions::{self, FullTrackName, TrackSubscriptions},
+                track_subscriptions::{self, TrackSubscriptions},
             },
         },
         transport::transport_send_stream::TransportSendError,

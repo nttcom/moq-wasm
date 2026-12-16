@@ -5,13 +5,11 @@ use std::{
 
 use tokio::sync::Notify;
 
-use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::names::FullTrackName;
 use crate::{
     SessionEvent,
     modules::moqt::control_plane::{enums::RequestId, error_codes::RequestErrorCode},
 };
-
-pub(crate) type FullTrackName = (TrackNamespace, TrackName);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubscriptionRequest {

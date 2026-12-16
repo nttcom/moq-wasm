@@ -16,7 +16,7 @@ use super::{
         send_update_answer, subscription_answer, update_baseline,
     },
 };
-use crate::modules::moqt::names::TrackNamespace;
+use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
 use crate::{
     SessionEvent,
     modules::{
@@ -61,9 +61,7 @@ use crate::{
                     messages::{self, Message},
                     parameters::Parameter,
                 },
-                track_subscriptions::{
-                    Admission, FullTrackName, SameKind, SubscriptionRequest, refuse_duplicate,
-                },
+                track_subscriptions::{Admission, SameKind, SubscriptionRequest, refuse_duplicate},
             },
         },
         transport::read_error::ReadError,
@@ -273,20 +271,12 @@ impl IncomingRequestTask {
             return None;
         }
         let subscription = match &message {
-            Message::Subscribe(subscribe) => Some((
-                SubscriptionRequest::Subscribe,
-                (
-                    subscribe.track_namespace.clone(),
-                    subscribe.track_name.clone(),
-                ),
-            )),
-            Message::Publish { publish } => Some((
-                SubscriptionRequest::Publish,
-                (
-                    publish.track_namespace_tuple.clone(),
-                    publish.track_name.clone(),
-                ),
-            )),
+            Message::Subscribe(subscribe) => {
+                Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
+            }
+            Message::Publish { publish } => {
+                Some((SubscriptionRequest::Publish, publish.full_track_name()))
+            }
             _ => None,
         };
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;

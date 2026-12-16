@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::Span;
 
 use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
-use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 
 use crate::{
     RequestFailure, TrackProperties,
@@ -69,7 +69,7 @@ use crate::{
                     control_message_decoder::BiStreamReceiver,
                     control_message_receive_task::ControlMessageReceiveTask,
                 },
-                track_subscriptions::{FullTrackName, SubscriptionRequest},
+                track_subscriptions::SubscriptionRequest,
             },
         },
         transport::{
@@ -478,20 +478,12 @@ pub(crate) enum OutgoingRequest {
 impl OutgoingRequest {
     fn subscription(&self) -> Option<(SubscriptionRequest, FullTrackName)> {
         match self {
-            Self::Subscribe(subscribe) => Some((
-                SubscriptionRequest::Subscribe,
-                (
-                    subscribe.track_namespace.clone(),
-                    subscribe.track_name.clone(),
-                ),
-            )),
-            Self::Publish(publish) => Some((
-                SubscriptionRequest::Publish,
-                (
-                    publish.track_namespace_tuple.clone(),
-                    publish.track_name.clone(),
-                ),
-            )),
+            Self::Subscribe(subscribe) => {
+                Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
+            }
+            Self::Publish(publish) => {
+                Some((SubscriptionRequest::Publish, publish.full_track_name()))
+            }
             Self::TrackStatus(_)
             | Self::Fetch(_)
             | Self::PublishNamespace(_)

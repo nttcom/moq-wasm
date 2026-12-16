@@ -58,7 +58,7 @@ module group_cutover {
   // Fix: `retire` keeps `newest` (the code has no `previous_ended`).
   const KEEP_NEWEST: bool
 
-  // `Cutover` (group_cutover.rs:25).
+  // `GroupCutover::cutover` (group_cutover.rs): `Waiting` is `None`.
   type Cutover = Waiting | At(int)
 
   // The previous connection's side of the subscription: the peer and the

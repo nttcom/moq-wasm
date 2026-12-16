@@ -2,7 +2,7 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use anyhow::Context;
 use bytes::{Buf, BufMut, BytesMut};
 
-use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::control_plane::control_messages::{
@@ -32,6 +32,10 @@ pub struct Publish {
 }
 
 impl Publish {
+    pub(crate) fn full_track_name(&self) -> FullTrackName {
+        (self.track_namespace_tuple.clone(), self.track_name.clone())
+    }
+
     pub fn decode(buf: &mut std::io::Cursor<&[u8]>) -> anyhow::Result<Self> {
         let request_id = buf.try_get_varint().context("request id")?;
         let (track_namespace_tuple, track_name) =

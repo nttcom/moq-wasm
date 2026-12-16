@@ -80,7 +80,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | Migration router | `Router::route` locals `previous: Option<Previous>` and `moving: Option<Move>` (`Move{migrated, deadline}`; `deadline` is unset while the current connection is read) in `moqt/domains/session/migration_task.rs` | `Steady`, `Draining`, `Migrating`, `MigratingCurrentLost`, `Reconnecting`, `Ended` | [`migration.qnt`](models/migration.qnt) |
 | Connection | `go_away_received`, `closed_locally`, `served`, membership in `connections` | `Live`, `GoAwayReceived`, `ClosedLocally`, `ClosedByPeer`, `Retired` | [`migration.qnt`](models/migration.qnt) |
-| Group cutover | `GroupCutover{current_start, newest, state: Cutover}` (`Waiting` / `At(c)`; `changes()` wakes when `newest` or the cutover changes) in `moqt/domains/group_cutover.rs` | `newest` × `Waiting`, `At(c)` | [`group_cutover.qnt`](models/group_cutover.qnt) |
+| Group cutover | `GroupCutover{current_start, newest, cutover: Option<u64>}` (`None` is `Waiting`, `Some(c)` is `At(c)`; `changes()` wakes when `newest` or the cutover changes) in `moqt/domains/group_cutover.rs` | `newest` × `Waiting`, `At(c)` | [`group_cutover.qnt`](models/group_cutover.qnt) |
 | Session close | `UnacknowledgedStreams`, no session flag | `Open`, `Closing`, `Closed` | — |
 | Client event loop (`Routes`) | `EventLoopTask` handle, route tables | `Running`, `Ended`, `Closed` | — |
 | `TrackFollower` | `Follow::run` local `follower: Follower` (`Idle` / `Following(Subscription)` / `FollowingWithHandover(Subscription)`) in `client/track_follower.rs` | `Idle`, `Following`, `FollowingWithHandover` | [`track_follower.qnt`](models/track_follower.qnt) |
