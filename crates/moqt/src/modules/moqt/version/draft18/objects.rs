@@ -21,6 +21,7 @@ use crate::modules::moqt::{
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
             subgroup::object_id_from_delta,
+            unencodable_object::UnencodableObject,
         },
         stream::{
             fetch_data_receiver::{Fetch, FetchDataReceiver},
@@ -67,12 +68,12 @@ fn status_from_code(code: u64) -> Result<ObjectStatus, DecodeError> {
     }
 }
 
-fn status_code(status: ObjectStatus) -> anyhow::Result<u64> {
+fn status_code(status: ObjectStatus) -> Result<u64, UnencodableObject> {
     match status {
         ObjectStatus::Normal => Ok(0x0),
         ObjectStatus::EndOfGroup => Ok(0x3),
         ObjectStatus::EndOfTrack => Ok(0x4),
-        ObjectStatus::DoesNotExist => anyhow::bail!("draft-18 has no DoesNotExist status"),
+        ObjectStatus::DoesNotExist => Err(UnencodableObject::DoesNotExistStatus),
     }
 }
 
@@ -1001,6 +1002,7 @@ mod tests {
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
+            unencodable_object::UnencodableObject,
         },
         runtime::dispatch::incoming_object::IncomingDatagram,
         version::{
@@ -1387,6 +1389,42 @@ mod tests {
             );
         }
         assert_eq!(decode_datagram(&mut padding.freeze()), Ok(None));
+    }
+
+    #[test]
+    fn a_does_not_exist_object_fails_and_the_next_object_takes_its_place() {
+        // Arrange
+        let mut encoder = SubgroupEncoder::new(9);
+        encoder.object(&object(3, 0, subgroup(0), b"a")).unwrap();
+        let mut unencodable = object(3, 1, subgroup(0), b"");
+        unencodable.status = ObjectStatus::DoesNotExist;
+
+        // Act
+        let refused = encoder.object(&unencodable);
+        let sent = encoder.object(&object(3, 1, subgroup(0), b"b"));
+
+        // Assert: the next object still follows Object ID 0, at Object ID Delta 0
+        assert_eq!(
+            UnencodableObject::in_chain(&refused.unwrap_err()),
+            Some(UnencodableObject::DoesNotExistStatus)
+        );
+        assert_eq!(sent.unwrap()[0], 0);
+    }
+
+    #[test]
+    fn a_does_not_exist_datagram_fails_naming_the_status() {
+        // Arrange
+        let mut unencodable = object(4, 0, ForwardingPreference::Datagram, b"");
+        unencodable.status = ObjectStatus::DoesNotExist;
+
+        // Act
+        let refused = encode_datagram(11, &unencodable);
+
+        // Assert
+        assert_eq!(
+            UnencodableObject::in_chain(&refused.unwrap_err()),
+            Some(UnencodableObject::DoesNotExistStatus)
+        );
     }
 
     #[test]
