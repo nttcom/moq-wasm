@@ -529,6 +529,58 @@ mod tests {
         connection.close().await;
     }
 
+    async fn unsubscribes_after(leave: impl AsyncFnOnce(ArchiveTrack)) -> bool {
+        let publisher = FakePublisher::spawn();
+        let namespace = parse_namespace_path("anon/test");
+        let name = TrackName::from("video");
+        publisher
+            .origin
+            .ensure_track(&namespace, &name, 0, Retention::NewestOnly)
+            .await
+            .unwrap();
+        let mut subscribed = publisher.origin.subscribed(&namespace, &name).await;
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let track = ArchiveTrack::subscribe(
+            &connection.session,
+            "anon/test",
+            "video",
+            FilterType::LargestObject,
+            CurrentGroup::Skipped,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            subscribed.wait_for(|subscribed| *subscribed),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        leave(track).await;
+        let unsubscribed = tokio::time::timeout(
+            Duration::from_secs(5),
+            subscribed.wait_for(|subscribed| !subscribed),
+        )
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+        connection.close().await;
+        unsubscribed
+    }
+
+    #[tokio::test]
+    async fn a_closed_track_is_unsubscribed() {
+        // Act / Assert
+        assert!(unsubscribes_after(ArchiveTrack::close).await);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_track_is_unsubscribed() {
+        // Act / Assert
+        assert!(unsubscribes_after(async |track| drop(track)).await);
+    }
+
     #[test]
     fn only_a_missing_cache_range_is_not_a_failure() {
         // Arrange
