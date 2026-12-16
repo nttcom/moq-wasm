@@ -4,6 +4,8 @@
 {{- $observability := printf "%s-observability" .Release.Name }}
 {{- $hyperdx := printf "%s-hyperdx" .Release.Name }}
 {{- $mongo := printf "%s-hyperdx-mongo" .Release.Name }}
+{{- $nodeSelector := .Values.observability.nodeSelector }}
+{{- $collectorService := .Values.observability.collector.service }}
 {{- /*
 The ClickHouse password. Kept across upgrades: ClickHouse sets it only when
 it first starts on an empty volume.
@@ -54,6 +56,10 @@ spec:
       # The image runs as uid 101, which must be able to write the volume.
       securityContext:
         fsGroup: 101
+      {{- with $nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: clickhouse
           image: {{ .Values.observability.clickhouse.image }}
@@ -123,6 +129,10 @@ spec:
       labels:
         {{- include "moq-wasm.selector" (dict "root" . "name" "otel-collector") | nindent 8 }}
     spec:
+      {{- with $nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: otel-collector
           image: {{ .Values.observability.collector.image }}
@@ -150,7 +160,7 @@ spec:
           resources:
             {{- toYaml .Values.observability.collector.resources | nindent 12 }}
 ---
-{{ include "moq-wasm.service" (dict "root" . "name" "otel-collector" "ports" (dict "otlp-grpc" 4317 "otlp-http" 4318)) }}
+{{ include "moq-wasm.service" (dict "root" . "name" "otel-collector" "ports" (dict "otlp-grpc" 4317 "otlp-http" 4318) "type" $collectorService.type "annotations" $collectorService.annotations "loadBalancerIP" $collectorService.loadBalancerIP "loadBalancerSourceRanges" $collectorService.loadBalancerSourceRanges) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -168,6 +178,10 @@ spec:
       labels:
         {{- include "moq-wasm.selector" (dict "root" . "name" "observability") | nindent 8 }}
     spec:
+      {{- with $nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: observability
           image: {{ include "moq-wasm.image" (dict "root" . "name" "observability") }}
@@ -200,8 +214,25 @@ spec:
           resources:
             {{- toYaml .Values.observability.resources | nindent 12 }}
 ---
-{{ include "moq-wasm.service" (dict "root" . "name" "observability" "ports" (dict "http" 8095)) }}
+{{ include "moq-wasm.service" (dict "root" . "name" "observability" "ports" (dict "http" 8095) "annotations" .Values.observability.service.annotations) }}
 {{- if .Values.observability.hyperdx.enabled }}
+{{- $existingHyperdx := lookup "v1" "Secret" .Release.Namespace $hyperdx }}
+{{- $sessionSecret := randBytes 32 }}
+{{- $tokenKey := randBytes 32 }}
+{{- if $existingHyperdx }}
+{{- $sessionSecret = index $existingHyperdx.data "express-session-secret" | b64dec }}
+{{- $tokenKey = index $existingHyperdx.data "token-encryption-key" | b64dec }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $hyperdx }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+stringData:
+  express-session-secret: {{ $sessionSecret | quote }}
+  token-encryption-key: {{ $tokenKey | quote }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -220,15 +251,26 @@ spec:
       labels:
         {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx-mongo") | nindent 8 }}
     spec:
+      {{- with $nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: mongo
           image: {{ .Values.observability.hyperdx.mongoImage }}
+          # Without the cache cap Mongo sizes its cache to half the node's RAM.
+          args:
+            - --bind_ip_all
+            - --wiredTigerCacheSizeGB
+            - "0.25"
           ports:
             - name: mongo
               containerPort: 27017
           volumeMounts:
             - name: data
               mountPath: /data/db
+          resources:
+            {{- toYaml .Values.observability.hyperdx.mongoResources | nindent 12 }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -256,15 +298,18 @@ spec:
       labels:
         {{- include "moq-wasm.selector" (dict "root" . "name" "hyperdx") | nindent 8 }}
     spec:
+      {{- with $nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: hyperdx
           image: {{ .Values.observability.hyperdx.image }}
           env:
-            # The browser reaches HyperDX through `kubectl port-forward`.
+            # Where the browser opens HyperDX. Put an authenticating proxy in
+            # front of it and point this at the proxy.
             - name: FRONTEND_URL
-              value: http://localhost:8080
-            - name: HYPERDX_APP_URL
-              value: http://localhost
+              value: {{ .Values.observability.hyperdx.url }}
             - name: HYPERDX_APP_PORT
               value: "8080"
             - name: HYPERDX_API_PORT
@@ -275,6 +320,16 @@ spec:
               value: info
             - name: USAGE_STATS_ENABLED
               value: "false"
+            - name: EXPRESS_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $hyperdx }}
+                  key: express-session-secret
+            - name: TOKEN_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $hyperdx }}
+                  key: token-encryption-key
             - name: MONGO_URI
               value: mongodb://{{ $mongo }}:27017/hyperdx
             - name: DEFAULT_CONNECTIONS
@@ -290,6 +345,6 @@ spec:
           resources:
             {{- toYaml .Values.observability.hyperdx.resources | nindent 12 }}
 ---
-{{ include "moq-wasm.service" (dict "root" . "name" "hyperdx" "ports" (dict "http" 8080)) }}
+{{ include "moq-wasm.service" (dict "root" . "name" "hyperdx" "ports" (dict "http" 8080) "annotations" .Values.observability.hyperdx.service.annotations) }}
 {{- end }}
 {{- end }}

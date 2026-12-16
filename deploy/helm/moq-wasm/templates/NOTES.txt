@@ -10,7 +10,7 @@ Secret of a certificate that names the relays.
 {{- end }}
 {{- if and .Values.observability.enabled .Values.observability.hyperdx.enabled }}
 
-HyperDX has no Ingress. Open http://localhost:8080 after:
+HyperDX opens at {{ .Values.observability.hyperdx.url }}. With the default URL, open it after:
 
   kubectl port-forward --namespace {{ .Release.Namespace }} service/{{ .Release.Name }}-hyperdx 8080
 {{- end }}

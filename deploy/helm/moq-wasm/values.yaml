@@ -171,9 +171,14 @@ ingestGateway:
 # ClickHouse and an OpenTelemetry collector the services export to.
 observability:
   enabled: false
+  # Applied to every Pod of the observability stack.
+  nodeSelector: {}
   # OTLP gRPC endpoint of a collector outside the chart, such as
   # `http://collector:4317`. Used only while `enabled` is false.
   otlpEndpoint: ""
+  # Annotations of the statistics API Service.
+  service:
+    annotations: {}
   resources:
     requests:
       cpu: 100m
@@ -189,20 +194,38 @@ observability:
         memory: 2Gi
   collector:
     image: docker.clickhouse.com/clickhouse/clickstack-otel-collector:2.42.0@sha256:90ca453137798285871190722fcd7c79e7731e9376cf23a922d6f855bf94f3c7
+    # Lets services outside the cluster export through an internal load
+    # balancer; `loadBalancerIP` and `loadBalancerSourceRanges` apply when
+    # `type` is `LoadBalancer`.
+    service:
+      type: ClusterIP
+      annotations: {}
+      loadBalancerIP: ""
+      loadBalancerSourceRanges: []
     resources:
       requests:
         cpu: 100m
         memory: 256Mi
-  # Searches the logs and traces. It has no Ingress: reach it with
-  # `kubectl port-forward service/<release>-hyperdx 8080`.
+  # Searches the logs and traces. Its first visitor creates the team, so keep
+  # it behind an authenticating proxy or `kubectl port-forward`.
   hyperdx:
     enabled: true
+    # URL the browser opens HyperDX at. The default serves
+    # `kubectl port-forward service/<release>-hyperdx 8080`.
+    url: http://localhost:8080
     image: docker.hyperdx.io/hyperdx/hyperdx:2.42.0@sha256:409af6d989595376507283c7703b04912a2f66042af434e830ca4b410fc5a716
     mongoImage: mongo:5.0.32-focal@sha256:3b6c281e1c0825d34b28e503b0bc97174132a283eeb79d402bd3893944cf9fd7
     storage: 1Gi
+    # Annotations of the HyperDX Service.
+    service:
+      annotations: {}
     resources:
       requests:
         cpu: 250m
+        memory: 512Mi
+    mongoResources:
+      requests:
+        cpu: 100m
         memory: 512Mi
 
 # One Ingress for the HTTP services that have a host.

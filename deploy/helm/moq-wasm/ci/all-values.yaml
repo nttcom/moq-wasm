@@ -44,10 +44,31 @@ ingestGateway:
   args: ["--transcode"]
 observability:
   enabled: true
+  nodeSelector:
+    kubernetes.io/os: linux
+  service:
+    annotations:
+      cloud.google.com/backend-config: '{"default": "observability"}'
   clickhouse:
     config:
       parts.xml: |
         <clickhouse><merge_tree><old_parts_lifetime>60</old_parts_lifetime></merge_tree></clickhouse>
+  collector:
+    service:
+      type: LoadBalancer
+      annotations:
+        cloud.google.com/l4-rbs: enabled
+      loadBalancerIP: 203.0.113.13
+      loadBalancerSourceRanges: ["203.0.113.0/24"]
+  hyperdx:
+    url: https://hyperdx.example.com
+    service:
+      annotations:
+        cloud.google.com/backend-config: '{"default": "hyperdx"}'
+    mongoResources:
+      requests:
+        cpu: 200m
+        memory: 1Gi
 ingress:
   enabled: true
   className: nginx
