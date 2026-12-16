@@ -135,6 +135,20 @@ mod tests {
     }
 
     #[test]
+    fn the_first_packet_starts_at_zero_however_late_it_arrives() {
+        // Arrange
+        let mut clock = RtpClock::new();
+
+        // Act
+        let first = clock.observe(12_345, Some(1), at(3_000));
+        let second = clock.observe(12_345 + PACKET, Some(1), at(3_020));
+
+        // Assert
+        assert_eq!(first, Duration::ZERO);
+        assert_eq!(second, PACKET_TIME);
+    }
+
+    #[test]
     fn a_ten_second_gap_advances_the_media_time_by_ten_seconds() {
         // Arrange
         let mut clock = RtpClock::new();
@@ -248,6 +262,78 @@ mod tests {
         // Assert
         assert_eq!(restarted, before + PACKET_TIME);
         assert_eq!(next, restarted + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_backward_restart_is_followed_even_when_the_next_packet_is_late() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        clock.observe(1_000_000, Some(1), at(0));
+        let restarted = clock.observe(1_000, Some(1), at(20));
+
+        // Act
+        let next = clock.observe(1_000 + PACKET, Some(1), at(100));
+
+        // Assert
+        assert_eq!(next, restarted + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_jump_is_measured_from_the_arrival_of_the_newest_packet() {
+        // Arrange: the second packet was held for five seconds
+        let mut clock = RtpClock::new();
+        clock.observe(1_000, Some(1), at(0));
+        let newest = clock.observe(1_000 + PACKET, Some(1), at(5_000));
+
+        // Act: the timestamp jumps three seconds while 20 ms passed
+        let jumped = clock.observe(1_000 + PACKET + 3 * 8_000, Some(1), at(5_020));
+
+        // Assert: a restart
+        assert_eq!(jumped, newest + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_jump_is_not_measured_from_the_arrival_of_a_late_packet() {
+        // Arrange: an older packet arrives five seconds after the newest one
+        let mut clock = RtpClock::new();
+        clock.observe(1_000, Some(1), at(0));
+        let newest = clock.observe(1_000 + 2 * PACKET, Some(1), at(40));
+        clock.observe(1_000 + PACKET, Some(1), at(5_000));
+
+        // Act
+        let jumped = clock.observe(1_000 + 2 * PACKET + 3 * 8_000, Some(1), at(5_020));
+
+        // Assert: the same stream after a gap
+        assert_eq!(jumped, newest + Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_jump_after_a_restart_is_measured_from_the_restart() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        clock.observe(1_000_000, Some(1), at(0));
+        let restarted = clock.observe(1_000, Some(1), at(5_000));
+
+        // Act: the timestamp jumps three seconds while 20 ms passed
+        let jumped = clock.observe(1_000 + 3 * 8_000, Some(1), at(5_020));
+
+        // Assert: another restart
+        assert_eq!(jumped, restarted + PACKET_TIME);
+    }
+
+    #[test]
+    fn a_packet_without_an_ssrc_keeps_the_stream_s_ssrc() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        clock.observe(1_000, Some(1), at(0));
+        let unmarked = clock.observe(1_000 + PACKET, None, at(20));
+
+        // Act
+        let restarted = clock.observe(1_000 + 2 * PACKET, Some(2), at(100));
+
+        // Assert: a restart advances by the 80 ms of wall time, not by one packet
+        assert_eq!(unmarked, PACKET_TIME);
+        assert_eq!(restarted, unmarked + at(80));
     }
 
     #[test]
