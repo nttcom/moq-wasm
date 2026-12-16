@@ -402,7 +402,6 @@ pub(crate) fn stopping(status: &Mutex<RoomStatus>) {
     }
 }
 
-/// Lists the member as being recorded; the index of its status.
 fn add_member(status: &Mutex<RoomStatus>, namespace: &str, started_at_ms: u64) -> usize {
     let mut status = lock(status);
     status.members.push(MemberStatus {
