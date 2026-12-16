@@ -963,6 +963,37 @@ mod tests {
         assert!(demuxer.reports.contains_key(&video_ssrc));
     }
 
+    #[test]
+    fn a_packet_that_arrives_after_the_hold_releases_the_held_stream() {
+        // Arrange
+        let (packets, description) = events_at(1_000, 1_000);
+        let mut demuxer = Demuxer::new(&description).unwrap();
+        let arrival = at_micros(0);
+        let past_hold = at_micros(HOLD_TIMEOUT_US as i64);
+        let mut while_held = Vec::new();
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Video,
+            arrival,
+            &mut while_held,
+        );
+
+        // Act
+        let mut released = Vec::new();
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Audio,
+            past_hold,
+            &mut released,
+        );
+
+        // Assert
+        assert!(video_samples(&while_held).is_empty());
+        assert_eq!(demuxer.arrival_of(Timestamp::ZERO), Some(arrival));
+    }
+
     fn wait_past_hold(demuxer: &mut Demuxer, since: Timestamp, events: &mut Vec<MediaEvent>) {
         let later = since.saturating_add(Timestamp::from_micros(HOLD_TIMEOUT_US));
         // A report for an unknown SSRC advances the stream's clock past its hold.
