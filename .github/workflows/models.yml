@@ -4,17 +4,14 @@ name: Models
 # docs/architecture/moqt/models/README.md).
 on:
   pull_request:
-    paths:
+    paths: &paths
       - "crates/moqt/src/**"
       - "docs/architecture/moqt/models/**"
       - ".github/workflows/models.yml"
   push:
     branches:
       - master
-    paths:
-      - "crates/moqt/src/**"
-      - "docs/architecture/moqt/models/**"
-      - ".github/workflows/models.yml"
+    paths: *paths
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
