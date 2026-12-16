@@ -18,7 +18,7 @@ use crate::modules::{
     domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
 };
 
-use super::{TrackCache, TrackMalformed, location};
+use super::{FetchInterrupted, TrackCache, TrackMalformed, location};
 
 const FINISHED_SUBGROUP_EPOCH: u64 = 0;
 
@@ -493,10 +493,10 @@ impl TrackCache {
         reopen_count: usize,
         from: ObjectCursor,
         end_exclusive: Option<u64>,
-    ) -> Result<NextObject, TrackMalformed> {
+    ) -> Result<Option<Arc<CachedObject>>, FetchInterrupted> {
         self.wait_until(|ledger| {
             if ledger.reopen_count_in_group(group_id) != reopen_count {
-                return Some(NextObject::Aborted);
+                return Some(Err(FetchInterrupted::Incomplete));
             }
             let range_end = end_exclusive.map_or_else(
                 || LocationCursor::after_group(group_id),
@@ -509,20 +509,17 @@ impl TrackCache {
                 LocationCursor::At(object.object.location)
             });
             if ledger.positions_decided(group_id, from, until) {
-                return Some(match next {
-                    Some(object) => NextObject::Object(object),
-                    None => NextObject::Finished,
-                });
+                return Some(Ok(next));
             }
             if ledger.has_open_subgroup_in_group(group_id) {
                 None
             } else {
                 // draft-18 §10.12.3: an undecided position before the next
                 // object or the range end cannot be claimed non-existent.
-                Some(NextObject::Aborted)
+                Some(Err(FetchInterrupted::Incomplete))
             }
         })
-        .await
+        .await?
     }
 }
 
