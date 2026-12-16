@@ -21,8 +21,7 @@ pub(crate) enum Event {
 
 pub(crate) struct ArchiveTrack {
     _task: Option<AbortOnDrop>,
-    subscription: Option<Subscription>,
-    subscriber: Option<Subscriber>,
+    live: Option<(Subscription, Subscriber)>,
     pub(crate) name: String,
     receiver: mpsc::Receiver<Result<Event>>,
 }
@@ -158,8 +157,7 @@ impl ArchiveTrack {
         });
         Ok(Self {
             _task: Some(task.abort_on_drop()),
-            subscription: Some(subscription),
-            subscriber: Some(unsubscriber),
+            live: Some((subscription, unsubscriber)),
             name: name.to_owned(),
             receiver,
         })
@@ -175,11 +173,8 @@ impl ArchiveTrack {
 
     pub(crate) async fn close(mut self) {
         drop(self._task.take());
-        if let (Some(subscription), Some(subscriber)) =
-            (self.subscription.take(), self.subscriber.take())
-            && let Err(error) = subscriber.unsubscribe(&subscription).await
-        {
-            tracing::debug!(track_name = %self.name, %error, "could not unsubscribe track");
+        if let Some(live) = self.live.take() {
+            unsubscribe(&self.name, live).await;
         }
     }
 }
@@ -187,19 +182,18 @@ impl ArchiveTrack {
 impl Drop for ArchiveTrack {
     fn drop(&mut self) {
         drop(self._task.take());
-        let (Some(subscription), Some(subscriber)) =
-            (self.subscription.take(), self.subscriber.take())
-        else {
-            return;
-        };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Some(live) = self.live.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
             let name = self.name.clone();
-            runtime.spawn(async move {
-                if let Err(error) = subscriber.unsubscribe(&subscription).await {
-                    tracing::debug!(track_name = %name, %error, "could not unsubscribe track");
-                }
-            });
+            runtime.spawn(async move { unsubscribe(&name, live).await });
         }
+    }
+}
+
+async fn unsubscribe(track_name: &str, (subscription, subscriber): (Subscription, Subscriber)) {
+    if let Err(error) = subscriber.unsubscribe(&subscription).await {
+        tracing::debug!(%track_name, %error, "could not unsubscribe track");
     }
 }
 
