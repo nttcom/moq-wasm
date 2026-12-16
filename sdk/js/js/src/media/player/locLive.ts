@@ -63,7 +63,6 @@ export class LocLive {
   private readonly audioWorker = new Worker(new URL('../internal/decoders/audioDecoder.ts', import.meta.url), {
     type: 'module'
   })
-  private audioVideoSync: AudioVideoSync = 'synced'
   private readonly decodedFrameIds = new Map<number, DecodedFrameIds>()
   private readonly cachedFrameKeys = new Set<string>()
   private readonly arrivalsMs: Record<MediaKind, number[]> = { video: [], audio: [] }
@@ -173,7 +172,6 @@ export class LocLive {
   }
 
   setAudioVideoSync(audioVideoSync: AudioVideoSync): void {
-    this.audioVideoSync = audioVideoSync
     this.playout.setAudioVideoSync(audioVideoSync)
     this.applyDecoderConfig()
   }
@@ -231,7 +229,7 @@ export class LocLive {
 
   private applyDecoderConfig(): void {
     const holdMs =
-      this.audioVideoSync === 'independent'
+      this.playout.audioVideoSync === 'independent'
         ? 0
         : Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
     this.videoWorker.postMessage({ type: 'config', holdMs, releaseMarginMs: PRESENTATION_MARGIN_MS })
