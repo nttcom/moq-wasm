@@ -26,7 +26,7 @@ app.kubernetes.io/name: {{ .name }}
 {{- end }}
 {{- end -}}
 
-{{/* A ClusterIP Service named after its component. `ports` maps each container port name to its number. */}}
+{{/* `ports` maps each container port name to its number. */}}
 {{- define "moq-wasm.service" -}}
 apiVersion: v1
 kind: Service
