@@ -27,9 +27,7 @@ use crate::{
     vod::{BuiltTrack, build_tracks},
 };
 
-/// Shorter than the Cloud Run request timeout (60 minutes, its maximum), so a
-/// client opens the next answer before Cloud Run ends the current one.
-pub(crate) const RENEW_AFTER: Duration = Duration::from_secs(45 * 60);
+pub(crate) const RENEW_AFTER: Duration = Duration::from_secs(60);
 const MAX_FETCHES: usize = 4;
 
 pub(crate) struct ReplayTask {

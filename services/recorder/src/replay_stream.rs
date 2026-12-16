@@ -7,17 +7,24 @@ use hyper::body::Frame;
 use serde_json::Value;
 use tokio::time::{Instant, interval_at};
 
-use crate::replay::ReplayLease;
+use crate::replay::{RENEW_AFTER, ReplayLease};
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Cloud Run does not report a client that went away, so an answer ends by
+/// itself to free the replay. Leaves a client time to open the next answer.
+const MAX_ANSWER_DURATION: Duration = RENEW_AFTER.saturating_mul(3);
 
 pub(crate) fn replay_stream(description: &Value, lease: ReplayLease) -> BoxBody<Bytes, Infallible> {
     let description = Bytes::from(format!("{description}\n"));
     let keepalive = interval_at(Instant::now() + KEEPALIVE_INTERVAL, KEEPALIVE_INTERVAL);
-    let keepalives = stream::unfold((keepalive, lease), |(mut keepalive, lease)| async move {
-        keepalive.tick().await;
-        Some((Bytes::from_static(b"\n"), (keepalive, lease)))
-    });
+    let ends_at = Instant::now() + MAX_ANSWER_DURATION;
+    let keepalives = stream::unfold(
+        (keepalive, lease),
+        move |(mut keepalive, lease)| async move {
+            keepalive.tick().await;
+            (Instant::now() < ends_at).then(|| (Bytes::from_static(b"\n"), (keepalive, lease)))
+        },
+    );
     let frames = stream::once(future::ready(description))
         .chain(keepalives)
         .map(|data| Ok(Frame::data(data)));
@@ -49,6 +56,21 @@ mod tests {
             first,
             Bytes::from_static(b"{\"namespace_prefix\":\"anon/room/recordings/id\"}\n")
         );
+        assert!(lease_receiver.recv().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ends_the_answer_and_releases_the_lease_of_a_client_that_never_closes_it() {
+        // Arrange
+        let (lease_sender, mut lease_receiver) = mpsc::channel(1);
+        let mut stream = replay_stream(&json!({}), ReplayLease::new(lease_sender));
+        let opened_at = Instant::now();
+
+        // Act
+        while stream.frame().await.is_some() {}
+
+        // Assert: a client has time to renew, and the lease is free before the body is dropped
+        assert_eq!(opened_at.elapsed(), Duration::from_secs(180));
         assert!(lease_receiver.recv().await.is_none());
     }
 }
