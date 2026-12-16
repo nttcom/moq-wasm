@@ -69,7 +69,7 @@ test('records a room and plays its VOD replay through the relay to the end', asy
     // Assert: the answer carries the start, and the catalog and the timeline (wallclock 0) cover the recording
     expect(replay.answer).toEqual({
       namespace_prefix: prefix,
-      renew_after_seconds: 2700,
+      renew_after_seconds: 60,
       started_at_ms: Number(room.started_at_ms)
     })
     expect(catalog.isComplete).toBe(true)
