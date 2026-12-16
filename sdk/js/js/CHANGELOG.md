@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- Fixed when the session moves to another relay after a GOAWAY, as when a relay restarts:
+  - video and audio published from Chromium stopping for good, for every track of the source, when the old relay stopped one of its streams; publishing now resumes at the next group (#2546);
+  - `watchBroadcasts` and `watchNamespaces` removing a broadcast that is still live on the new relay, so a participant disappeared until they joined again (#2540).
+
 ## 0.10.0
 
 - Breaking: on draft-18, a session can hold one subscription to a track. A second `subscribe`, `subscribeCurrentGroup` or `subscribeGroupStart` to a track the session already subscribes to waits up to 1 s for the first to end, and the relay then refuses it with `DUPLICATE_SUBSCRIPTION` instead of accepting it. The call rejects with a `RequestError` whose `reasonPhrase` is `duplicate subscription` (`errorCode` is `0n`, because draft-14 has no code for it). The relay enforces this, so it starts when the relay is updated, also for pages on earlier SDK versions. draft-14 sessions are unchanged.
