@@ -3624,6 +3624,7 @@ dependencies = [
  "auth-token",
  "bytes",
  "dashmap",
+ "http-server",
  "moqt",
  "opentelemetry",
  "opentelemetry_sdk",
