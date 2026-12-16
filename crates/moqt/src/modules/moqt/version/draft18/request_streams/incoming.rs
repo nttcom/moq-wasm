@@ -16,7 +16,7 @@ use super::{
         send_update_answer, subscription_answer, update_baseline,
     },
 };
-use crate::modules::moqt::names::TrackNamespace;
+use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
 use crate::{
     SessionEvent,
     modules::{
@@ -61,9 +61,7 @@ use crate::{
                     messages::{self, Message},
                     parameters::Parameter,
                 },
-                track_subscriptions::{
-                    Admission, FullTrackName, SameKind, SubscriptionRequest, refuse_duplicate,
-                },
+                track_subscriptions::{Admission, SameKind, SubscriptionRequest, refuse_duplicate},
             },
         },
         transport::read_error::ReadError,

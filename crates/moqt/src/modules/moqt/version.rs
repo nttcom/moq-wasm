@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::Span;
 
 use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
-use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 
 use crate::{
     RequestFailure, TrackProperties,
@@ -69,7 +69,7 @@ use crate::{
                     control_message_decoder::BiStreamReceiver,
                     control_message_receive_task::ControlMessageReceiveTask,
                 },
-                track_subscriptions::{FullTrackName, SubscriptionRequest},
+                track_subscriptions::SubscriptionRequest,
             },
         },
         transport::{
