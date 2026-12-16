@@ -395,7 +395,6 @@ dependencies = [
  "app-registry",
  "auth-token",
  "aws-lc-rs",
- "base64 0.23.1",
  "bytes",
  "google-cloud",
  "http-server",

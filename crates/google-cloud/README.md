@@ -54,7 +54,7 @@ Use `IdTokenVerifier::new(GOOGLE_CERTS_URL.parse()?, audience, service_accounts)
 | `CloudStorageBucket`, `Endpoint`, `Versioned`, `Uploaded` | Conditional GCS JSON API `download()` and `upload_if_generation_matches()` |
 | `IapVerifier`, `IapCaller`, `GOOGLE_IAP_KEYS_URL` | Verifies ES256 Cloud IAP JWT assertions against Google's JWK set |
 | `IdTokenVerifier`, `GOOGLE_CERTS_URL` | Verifies RS256 Google ID tokens for an allowlist of service account emails |
-| `testing` feature | Exposes `testing::{FakeCloudStorage, SilentServer, TestIapKey}` for tests (`[dev-dependencies]` only) |
+| `testing` feature | Exposes `testing::{FakeCloudStorage, SilentServer, TestIapKey, TestRsaKey}` for tests (`[dev-dependencies]` only) |
 
 ## Behavior & caveats
 
