@@ -1895,7 +1895,9 @@ mod rendezvous_tests {
 
         // Assert: §10.2.6 TIMEOUT once the capped wait expires
         assert!(rejected_as(&subscribed.err(), RequestErrorCode::Timeout));
-        assert!(started.elapsed() >= Duration::from_millis(150));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(150));
+        assert!(waited < Duration::from_secs(5));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
