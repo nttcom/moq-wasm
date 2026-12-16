@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::{
-    RequestFailure, SessionEvent,
+    RequestFailure, SessionEvent, TrackNamespace,
     modules::{
         executor,
         moqt::{
@@ -69,6 +69,9 @@ pub(crate) struct Connection {
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
     ended_subscriptions: std::sync::Mutex<HashSet<u64>>,
+    /// The namespaces announced to the application on this connection and not
+    /// since withdrawn through it.
+    announced_namespaces: std::sync::Mutex<HashSet<TrackNamespace>>,
     pub(crate) object_sinks: tokio::sync::Mutex<ObjectSinks>,
     pub(crate) fetch_notification_map:
         std::sync::Mutex<HashMap<RequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
@@ -357,6 +360,7 @@ impl Connection {
             ids: std::sync::Mutex::new(ConnectionIds::new(lineage)),
             served: std::sync::Mutex::default(),
             ended_subscriptions: std::sync::Mutex::default(),
+            announced_namespaces: std::sync::Mutex::default(),
             object_sinks: tokio::sync::Mutex::default(),
             fetch_notification_map: std::sync::Mutex::new(HashMap::new()),
             unacknowledged_streams: UnacknowledgedStreams::default(),
@@ -451,6 +455,23 @@ impl Connection {
 
     pub(crate) fn serves_subscriptions(&self) -> bool {
         !lock_ignoring_poison(&self.served).is_empty()
+    }
+
+    pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {
+        match event {
+            SessionEvent::PublishNamespace(handler) => {
+                lock_ignoring_poison(&self.announced_namespaces)
+                    .insert(handler.track_namespace.clone());
+            }
+            SessionEvent::PublishNamespaceDone(handler) => {
+                lock_ignoring_poison(&self.announced_namespaces).remove(&handler.track_namespace);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn announces_namespace(&self, namespace: &TrackNamespace) -> bool {
+        lock_ignoring_poison(&self.announced_namespaces).contains(namespace)
     }
 
     pub(crate) async fn notify_incoming_object(

@@ -74,6 +74,7 @@ Each connection numbers its own requests. The application keeps a logical ID acr
 - `GOAWAY` is consumed when `follow_go_away` is enabled.
 - `Disconnected` fires once when the current connection closes without replacement; previous connection `Disconnected` and `ProtocolViolation` events are dropped.
 - Re-announced `PUBLISH_NAMESPACE` from the new relay is delivered as-is so the app can re-acknowledge it.
+- A `PUBLISH_NAMESPACE_DONE` from the previous connection is dropped when the current connection has a live announcement of the same namespace. Each connection tracks the namespaces it announced to the application and has not since withdrawn (`Connection::announced_namespaces`), across both drafts.
 
 ### Dialing the GOAWAY target
 - **Target**: The New Session URI, or the current URL when it is empty (draft-14 §9.4, draft-18 §10.4: the client MUST use the URI). It also becomes the URL later reconnects dial.

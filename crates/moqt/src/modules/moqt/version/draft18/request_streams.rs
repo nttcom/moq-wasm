@@ -46,6 +46,7 @@ fn emit(scope: &Scope, event: SessionEvent) {
             let _ = publish_done_sender.send(handler.clone());
         }
     }
+    scope.connection.note_namespace_event(&event);
     if let Err(error) = scope.connection.event_sender.send(event) {
         tracing::debug!(?error, "session event dropped: the session is gone");
     }

@@ -217,6 +217,15 @@ impl Router {
                             self.forward(SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                         }
                     }
+                    PreviousSignal::Event(Some(SessionEvent::PublishNamespaceDone(handler))) => {
+                        if previous.is_some()
+                            && !current
+                                .connection
+                                .announces_namespace(&handler.track_namespace)
+                        {
+                            self.forward(SessionEvent::PublishNamespaceDone(handler));
+                        }
+                    }
                     PreviousSignal::Event(Some(event)) => {
                         if let Some(moved_from) = previous.as_ref() {
                             self.forward_from(&moved_from.live.connection, event);
@@ -1944,6 +1953,288 @@ mod tests {
             panic!("expected SUBSCRIBE from the old server");
         };
         handler
+    }
+
+    async fn accept_subscribe_namespace(server: &Session) {
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        within(handler.ok()).await.unwrap();
+    }
+
+    async fn subscribe_namespace(client: &Session, server: &Session, prefix: &str) {
+        let subscriber = client.subscriber();
+        let (subscribed, ()) = tokio::join!(
+            subscriber.subscribe_namespace(
+                TrackNamespace::from([prefix]),
+                NamespaceInterest::Namespaces
+            ),
+            accept_subscribe_namespace(server)
+        );
+        subscribed.unwrap();
+    }
+
+    async fn announce_namespace(client: &Session, server: &Session, namespace: &TrackNamespace) {
+        let publisher = server.publisher();
+        let announced = tokio::spawn({
+            let namespace = namespace.clone();
+            async move { publisher.publish_namespace(namespace).await }
+        });
+        let event = next_event(client).await;
+        let SessionEvent::PublishNamespace(handler) = event else {
+            panic!("expected PUBLISH_NAMESPACE for {namespace}, got {event:?}");
+        };
+        assert_eq!(&handler.track_namespace, namespace);
+        within(handler.ok()).await.unwrap();
+        within(announced).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_from_the_previous_connection_keeps_the_new_announcement() {
+        for version in DRAFTS {
+            // Arrange: the namespace is announced on A, moved to B, and announced on B
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-namespace-withdrawal", Hop::within(version)).await;
+            let namespace = TrackNamespace::from(["room", "alice"]);
+            subscribe_namespace(&client, &server_a, "room").await;
+            announce_namespace(&client, &server_a, &namespace).await;
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            accept_subscribe_namespace(&server_b).await;
+            within(client.moved_past(0)).await;
+            announce_namespace(&client, &server_b, &namespace).await;
+
+            // Act: A withdraws the namespace while its connection is still open
+            server_a
+                .publisher()
+                .publish_namespace_done(namespace.clone())
+                .await
+                .unwrap();
+            let withdrawn = tokio::time::timeout(NO_EVENT_TIMEOUT, client.receive_event()).await;
+
+            // Assert: the current connection still announces it, so the application sees no withdrawal
+            assert!(
+                withdrawn.is_err(),
+                "{version:?}: the application got {withdrawn:?}"
+            );
+
+            // Act: the current connection withdraws the namespace later
+            within(
+                server_b
+                    .publisher()
+                    .publish_namespace_done(namespace.clone()),
+            )
+            .await
+            .unwrap();
+            let withdrawn = next_event(&client).await;
+
+            // Assert: the current connection's withdrawal is delivered
+            let SessionEvent::PublishNamespaceDone(done) = withdrawn else {
+                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
+            };
+            assert_eq!(done.track_namespace, namespace, "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_withdrawn_on_the_previous_connection_before_the_new_announces_it_is_forwarded()
+     {
+        for version in DRAFTS {
+            // Arrange: A announces the namespace, then the session moves to B without an announcement
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(
+                "migration-namespace-withdrawn-before-announced",
+                Hop::within(version),
+            )
+            .await;
+            let namespace = TrackNamespace::from(["room", "alice"]);
+            subscribe_namespace(&client, &server_a, "room").await;
+            announce_namespace(&client, &server_a, &namespace).await;
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            accept_subscribe_namespace(&server_b).await;
+            within(client.moved_past(0)).await;
+
+            // Act: A withdraws the namespace
+            server_a
+                .publisher()
+                .publish_namespace_done(namespace.clone())
+                .await
+                .unwrap();
+            let withdrawn = next_event(&client).await;
+
+            // Assert: the withdrawal is forwarded
+            let SessionEvent::PublishNamespaceDone(done) = withdrawn else {
+                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
+            };
+            assert_eq!(done.track_namespace, namespace, "{version:?}");
+
+            // Act: B announces the namespace afterwards
+            announce_namespace(&client, &server_b, &namespace).await;
+
+            // Assert: the announcement is delivered (announce_namespace checked its namespace)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_never_announced_by_the_new_connection_withdraws_on_the_previous_one() {
+        for version in DRAFTS {
+            // Arrange: A announces the namespace, then the session moves to B
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(
+                "migration-namespace-never-reannounced",
+                Hop::within(version),
+            )
+            .await;
+            let namespace = TrackNamespace::from(["room", "alice"]);
+            subscribe_namespace(&client, &server_a, "room").await;
+            announce_namespace(&client, &server_a, &namespace).await;
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            accept_subscribe_namespace(&server_b).await;
+            within(client.moved_past(0)).await;
+
+            // Act: A withdraws the namespace while B never announced it
+            server_a
+                .publisher()
+                .publish_namespace_done(namespace.clone())
+                .await
+                .unwrap();
+            let withdrawn = next_event(&client).await;
+
+            // Assert: the withdrawal is forwarded
+            let SessionEvent::PublishNamespaceDone(done) = withdrawn else {
+                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
+            };
+            assert_eq!(done.track_namespace, namespace, "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_already_withdrawn_on_the_new_connection_withdraws_again_from_the_previous_one()
+     {
+        for version in DRAFTS {
+            // Arrange: A announces the namespace, then the session moves to B and B announces it
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-namespace-withdrawn-on-new", Hop::within(version))
+                .await;
+            let namespace = TrackNamespace::from(["room", "alice"]);
+            subscribe_namespace(&client, &server_a, "room").await;
+            announce_namespace(&client, &server_a, &namespace).await;
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            accept_subscribe_namespace(&server_b).await;
+            within(client.moved_past(0)).await;
+            announce_namespace(&client, &server_b, &namespace).await;
+
+            // Act: B withdraws the namespace
+            within(
+                server_b
+                    .publisher()
+                    .publish_namespace_done(namespace.clone()),
+            )
+            .await
+            .unwrap();
+            let from_b = next_event(&client).await;
+
+            // Assert: the withdrawal on the current connection is delivered
+            let SessionEvent::PublishNamespaceDone(done) = from_b else {
+                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE from B, got {from_b:?}");
+            };
+            assert_eq!(done.track_namespace, namespace, "{version:?}");
+
+            // Act: A withdraws it afterwards
+            server_a
+                .publisher()
+                .publish_namespace_done(namespace.clone())
+                .await
+                .unwrap();
+            let from_a = next_event(&client).await;
+
+            // Assert: B has no live announcement left, so A's withdrawal is forwarded
+            let SessionEvent::PublishNamespaceDone(done) = from_a else {
+                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE from A, got {from_a:?}");
+            };
+            assert_eq!(done.track_namespace, namespace, "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_from_the_previous_connection_is_checked_against_the_current_one_after_a_second_move()
+     {
+        for version in DRAFTS {
+            // Arrange: A announces, the session moves to B, B announces, then the session moves to C
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-namespace-second-move", Hop::within(version)).await;
+            let namespace = TrackNamespace::from(["room", "alice"]);
+            subscribe_namespace(&client, &server_a, "room").await;
+            announce_namespace(&client, &server_a, &namespace).await;
+            let _kept_a = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            accept_subscribe_namespace(&server_b).await;
+            within(client.moved_past(0)).await;
+            announce_namespace(&client, &server_b, &namespace).await;
+            let _kept_b = keep_old_connection_live(&server_b, &client).await;
+            let (port_c, accept_c) = spawn_server("migration-namespace-second-move-c", version);
+            server_b
+                .go_away(format!("moqt://127.0.0.1:{port_c}"))
+                .await
+                .unwrap();
+            let server_c = accept_c.await.unwrap();
+            accept_subscribe_namespace(&server_c).await;
+            within(client.moved_past(1)).await;
+            let retired = next_event(&client).await;
+            assert!(
+                matches!(retired, SessionEvent::Unsubscribe(_)),
+                "{version:?}: expected UNSUBSCRIBE from the retired connection, got {retired:?}"
+            );
+            announce_namespace(&client, &server_c, &namespace).await;
+
+            // Act: B withdraws the namespace while its connection is still open
+            server_b
+                .publisher()
+                .publish_namespace_done(namespace.clone())
+                .await
+                .unwrap();
+            let withdrawn = tokio::time::timeout(NO_EVENT_TIMEOUT, client.receive_event()).await;
+
+            // Assert: C still announces it, so the application sees no withdrawal
+            assert!(
+                withdrawn.is_err(),
+                "{version:?}: the application got {withdrawn:?}"
+            );
+
+            // Act: C withdraws the namespace later
+            within(
+                server_c
+                    .publisher()
+                    .publish_namespace_done(namespace.clone()),
+            )
+            .await
+            .unwrap();
+            let withdrawn = next_event(&client).await;
+
+            // Assert: the current connection's withdrawal is delivered
+            let SessionEvent::PublishNamespaceDone(done) = withdrawn else {
+                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
+            };
+            assert_eq!(done.track_namespace, namespace, "{version:?}");
+        }
     }
 
     #[tokio::test]
