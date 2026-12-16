@@ -41,7 +41,7 @@ mod mocks;
 
 pub(crate) use self::mocks::downstream_client::{
     DRAFT14_VARINT_LIMIT, FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent,
-    UnknownRangeDraft,
+    SubscriberDraft, UnknownRangeDraft,
 };
 pub(crate) use self::mocks::upstream_client::{
     FailingUpstream, UpstreamSubgroupStream, UpstreamTrack,
@@ -474,9 +474,20 @@ impl RelayHarness {
     }
 
     pub(crate) async fn start_draft14_egress(&self) -> EgressRunnerHandle {
-        let (publisher, observers) = MockPublisher::channel_mixing(false);
+        self.start_egress_encoding_as(SubscriberDraft::Draft14)
+            .await
+    }
+
+    pub(crate) async fn start_draft18_egress(&self) -> EgressRunnerHandle {
+        self.start_egress_encoding_as(SubscriberDraft::Draft18)
+            .await
+    }
+
+    async fn start_egress_encoding_as(&self, draft: SubscriberDraft) -> EgressRunnerHandle {
+        let (publisher, observers) =
+            MockPublisher::channel_mixing(draft == SubscriberDraft::Draft18);
         self.start_egress_to(
-            (publisher.refusing_draft14_values(), observers),
+            (publisher.encoding_as(draft), observers),
             moqt::subscribe::FilterType::LargestObject,
             None,
         )
