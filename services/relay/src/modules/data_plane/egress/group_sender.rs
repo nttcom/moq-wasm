@@ -1439,7 +1439,7 @@ mod tests {
 
     use super::{
         Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, send_failure_reason,
+        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, StreamSendTask, send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -1447,6 +1447,7 @@ mod tests {
             cached_object::{CacheStamp, CachedObject},
             disk_cache::DiskCacheTask,
             store::TrackCacheStore,
+            subgroup_key::SubgroupKey,
             track_cache::TrackCache,
         },
         domain::{
@@ -1460,6 +1461,7 @@ mod tests {
                 MockPublisher, MockPublisherObservers, Sent,
                 fixtures::{
                     cached_object::{
+                        datagram_object, insert_aborted_group, insert_closed_group,
                         next_subgroup_object, open_group, stream_key, stream_object,
                         stream_object_with_payload, subgroup_key,
                     },
@@ -1545,7 +1547,27 @@ mod tests {
     ) -> (mpsc::Sender<GroupSendTask>, watch::Sender<DeliveryControl>) {
         let (task_sender, task_receiver) = mpsc::channel(1);
         let (control_sender, control_receiver) = watch::channel(control);
-        let group_sender = GroupSender::new(
+        let group_sender = group_sender(
+            cache,
+            publisher,
+            task_receiver,
+            control_receiver,
+            subscription_end_sender,
+            preemptible_streams,
+        );
+        tokio::spawn(group_sender.run());
+        (task_sender, control_sender)
+    }
+
+    fn group_sender(
+        cache: &Arc<TrackCache>,
+        publisher: MockPublisher,
+        task_receiver: mpsc::Receiver<GroupSendTask>,
+        control_receiver: watch::Receiver<DeliveryControl>,
+        subscription_end_sender: mpsc::Sender<PublishDoneReason>,
+        preemptible_streams: Arc<PreemptibleStreams>,
+    ) -> GroupSender {
+        GroupSender::new(
             TrackKey::new(ns("ns"), "track"),
             cache.clone(),
             Downstream {
@@ -1558,9 +1580,34 @@ mod tests {
             Arc::default(),
             control_receiver,
             subscription_end_sender,
+        )
+    }
+
+    async fn send_stream_of_group_0(
+        cache: &Arc<TrackCache>,
+        control_receiver: watch::Receiver<DeliveryControl>,
+    ) -> (u64, &'static str) {
+        let (publisher, _observers) = MockPublisher::channel();
+        let group_sender = group_sender(
+            cache,
+            publisher,
+            mpsc::channel(1).1,
+            control_receiver,
+            mpsc::channel(1).0,
+            Arc::default(),
         );
-        tokio::spawn(group_sender.run());
-        (task_sender, control_sender)
+        let task = send_task(0);
+        let sent = within(GroupSender::send_stream(StreamSendTask {
+            source: group_sender.source(&task, None),
+            object_id: task.object_id,
+            factory: group_sender.stream_factory(&mut None),
+            preemptible_streams: Arc::default(),
+            preemptible: None,
+            delivery_stats: Arc::default(),
+            unencodable: group_sender.unencodable.clone(),
+        }))
+        .await;
+        (sent.object_count, sent.end_reason)
     }
 
     fn send_task(group_id: u64) -> GroupSendTask {
@@ -1893,6 +1940,92 @@ mod tests {
             ),
             "{next:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stream_reports_how_many_objects_it_sent_and_how_it_ended() {
+        // Arrange
+        let finished = Arc::new(TrackCache::new());
+        insert_closed_group(&finished, 0, &[0, 1]);
+        let aborted = Arc::new(TrackCache::new());
+        insert_aborted_group(&aborted, 0, &[0]);
+        let aborted_before_an_object = Arc::new(TrackCache::new());
+        insert_aborted_group(&aborted_before_an_object, 0, &[]);
+        let (_control_sender, control_receiver) = watch::channel(delivery_control(true));
+
+        // Act
+        let mut sent = Vec::new();
+        for cache in [&finished, &aborted, &aborted_before_an_object] {
+            sent.push(send_stream_of_group_0(cache, control_receiver.clone()).await);
+        }
+
+        // Assert
+        assert_eq!(
+            sent,
+            vec![
+                (2, "cache_closed"),
+                (1, "upstream_aborted"),
+                (0, "no_objects")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_stream_ends_when_its_subgroup_has_ended() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        insert_closed_group(&cache, 0, &[0]);
+        let (_control_sender, control_receiver) = watch::channel(delivery_control(false));
+
+        // Act
+        let sent = send_stream_of_group_0(&cache, control_receiver).await;
+
+        // Assert
+        assert_eq!(sent, (0, "not_resumed"));
+    }
+
+    #[tokio::test]
+    async fn a_held_stream_whose_group_leaves_the_range_is_not_resumed() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (control_sender, control_receiver) = watch::channel(delivery_control(false));
+
+        // Act: the update comes once the stream is held
+        let (sent, ()) = tokio::join!(send_stream_of_group_0(&cache, control_receiver), async {
+            tokio::task::yield_now().await;
+            control_sender.send_modify(|control| control.end_group = Some(0));
+        });
+
+        // Assert
+        assert_eq!(sent, (0, "not_resumed"));
+    }
+
+    #[tokio::test]
+    async fn datagrams_go_on_after_the_last_subscribe_update() {
+        // Arrange: the sender of the updates is gone
+        let cache = Arc::new(TrackCache::new());
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let mut subgroup_opened_receiver = cache.subscribe_subgroup_opened();
+        let datagrams = cache.open_subgroup(key);
+        let generation = subgroup_opened_receiver.try_recv().unwrap().generation;
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher);
+        task_sender
+            .send(GroupSendTask {
+                key,
+                ..send_task_in_generation(0, generation)
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        // Act
+        let _ = datagrams.insert(datagram_object(0, 0));
+        let sent = within(observers.sent.recv()).await;
+
+        // Assert
+        assert!(matches!(sent, Some(Sent::Datagram(_))), "{sent:?}");
     }
 
     #[tokio::test]
