@@ -738,7 +738,6 @@ async fn carry_subscription(
         logical_alias,
         sender,
         shared: cutover,
-        previous_open_subgroups,
     }) = moved_from
         .start_cutover(
             previous_request_id,
@@ -786,7 +785,7 @@ async fn carry_subscription(
         request_id,
         Carried::Moved(MovingTrack {
             cutover,
-            previous_open: previous_open_subgroups,
+            previous_open,
         }),
     )
 }
