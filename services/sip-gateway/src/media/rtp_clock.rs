@@ -34,18 +34,21 @@ impl RtpClock {
         arrival: Duration,
     ) -> Duration {
         let previous_highest = self.highest;
-        let extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
+        let mut extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
         let ssrc_changed = matches!((self.last_ssrc, ssrc), (Some(previous), Some(current)) if previous != current);
         let restarted = previous_highest.is_none_or(|previous_highest| {
             ssrc_changed || self.is_timestamp_restart(previous_highest, extended, arrival)
         });
         if restarted {
+            // A fresh extension starts one cycle above zero, and a backward step
+            // is at most half a cycle, so it stays above zero.
+            self.highest = None;
+            extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
             self.stream_origin = extended;
             self.stream_start = match previous_highest {
                 Some(_) => self.last_output + arrival.saturating_sub(self.last_arrival),
                 None => Duration::ZERO,
             };
-            self.highest = Some(extended);
         }
         if restarted || Some(extended) > previous_highest {
             self.highest_arrival = arrival;
@@ -81,12 +84,17 @@ fn samples_to_duration(samples: u64) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
     use proptest::prelude::*;
 
     use super::*;
 
     const PACKET: u32 = 160;
     const PACKET_TIME: Duration = Duration::from_millis(20);
+    /// From the largest step 32 bits can express to the first one beyond
+    /// `RESTART_TOLERANCE`.
+    const BACKWARD_RESTART: RangeInclusive<i64> = -(1 << 31)..=-8_001;
 
     fn at(millis: u64) -> Duration {
         Duration::from_millis(millis)
@@ -223,6 +231,23 @@ mod tests {
     }
 
     #[test]
+    fn repeated_backward_restarts_of_almost_half_a_cycle_each_advance_by_the_wall_time() {
+        // Arrange
+        let mut clock = RtpClock::new();
+        let mut timestamp = u32::MAX;
+        clock.observe(timestamp, Some(1), at(0));
+
+        for restart in 1..=8 {
+            // Act
+            timestamp = timestamp.wrapping_sub((1 << 31) - 1);
+            let restarted = clock.observe(timestamp, Some(1), at(20 * restart));
+
+            // Assert
+            assert_eq!(restarted, PACKET_TIME * restart as u32);
+        }
+    }
+
+    #[test]
     fn a_new_ssrc_restarts_even_with_the_same_timestamp() {
         // Arrange
         let mut clock = RtpClock::new();
@@ -347,7 +372,7 @@ mod tests {
     proptest! {
         #[test]
         fn timestamps_follow_their_sample_offsets_and_never_go_back(
-            base in any::<u32>(),
+            mut base in any::<u32>(),
             events in prop::collection::vec(
                 (
                     prop_oneof![
@@ -356,6 +381,8 @@ mod tests {
                         160i64..=800,
                         800i64..=80_000,
                         -800i64..=-160,
+                        BACKWARD_RESTART,
+                        Just(*BACKWARD_RESTART.start()),
                     ],
                     prop_oneof![0u64..=20, Just(5_000)],
                 ),
@@ -367,19 +394,28 @@ mod tests {
             let mut offset = 0i64;
             let mut highest_offset = 0i64;
             let mut arrival = Duration::ZERO;
+            let mut stream_start = Duration::ZERO;
             let mut expected = Duration::ZERO;
             prop_assert_eq!(clock.observe(base, Some(7), arrival), Duration::ZERO);
 
             for (step, jitter_ms) in events {
-                let desired = offset.saturating_add(step);
-                let new_offset = desired.max(highest_offset - 400);
-                let actual_step = new_offset - offset;
-                offset = new_offset;
-                highest_offset = highest_offset.max(offset);
-                if actual_step > 0 {
-                    arrival += samples_to_duration(actual_step as u64);
+                let jitter = Duration::from_millis(jitter_ms);
+                if BACKWARD_RESTART.contains(&step) {
+                    base = base.wrapping_add((highest_offset + step) as u32);
+                    offset = 0;
+                    highest_offset = 0;
+                    stream_start = expected + jitter;
+                } else {
+                    let desired = offset.saturating_add(step);
+                    let new_offset = desired.max(highest_offset - 400);
+                    let actual_step = new_offset - offset;
+                    offset = new_offset;
+                    highest_offset = highest_offset.max(offset);
+                    if actual_step > 0 {
+                        arrival += samples_to_duration(actual_step as u64);
+                    }
                 }
-                arrival += Duration::from_millis(jitter_ms);
+                arrival += jitter;
 
                 // Act
                 let output = clock.observe(base.wrapping_add(offset as u32), Some(7), arrival);
@@ -390,7 +426,7 @@ mod tests {
                 } else {
                     Duration::ZERO
                 };
-                expected = expected.max(candidate);
+                expected = expected.max(stream_start + candidate);
                 prop_assert_eq!(output, expected);
             }
         }
