@@ -15,7 +15,7 @@ use crate::modules::{
     test_support::relay_harness::{
         FetchSent, RelayHarness,
         fixtures::{
-            cached_object::stream_object_with_payload,
+            cached_object::{status_object, stream_key, stream_object, stream_object_with_payload},
             data_object::make_status_object,
             disk_cache::{TempDir, wait_until_stored},
             location,
@@ -133,6 +133,31 @@ async fn the_end_of_group_of_a_persisted_track_stays_without_a_disk_copy() {
     // Assert: the whole group is still served from the cache
     let mut fetch = track.harness.start_fetch(location(0, 0), location(0, 0));
     fetch.expect_objects(&[(0, 0), (0, 1)]).await;
+    assert!(matches!(fetch.expect_end().await, FetchSent::Closed));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_group_of_a_persisted_track_stays_while_a_payload_of_its_group_does() {
+    // Arrange: object 0 alone has a MAX_CACHE_DURATION
+    let track = disk_backed_track("end-of-group-and-payload", u64::MAX, PERSIST);
+    let cache = track.harness.cache();
+    let expiring = CacheStamp {
+        max_cache_duration: Some(Duration::from_millis(1)),
+        ..PERSIST
+    };
+    let open = cache.open_subgroup(stream_key(0));
+    let _ = open.insert(expiring.apply(stream_object(0, 0)));
+    let _ = open.insert(PERSIST.apply(stream_object(0, 1)));
+    let _ = open.insert(PERSIST.apply(status_object(0, 2, ObjectStatus::EndOfGroup)));
+    open.finish();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    // Act
+    cache.evict(Duration::from_secs(60));
+
+    // Assert
+    let mut fetch = track.harness.start_fetch(location(0, 1), location(0, 0));
+    fetch.expect_objects(&[(0, 1), (0, 2)]).await;
     assert!(matches!(fetch.expect_end().await, FetchSent::Closed));
 }
 
