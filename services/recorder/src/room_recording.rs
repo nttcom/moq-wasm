@@ -402,6 +402,31 @@ pub(crate) fn stopping(status: &Mutex<RoomStatus>) {
     }
 }
 
+/// Lists the member as being recorded; the index of its status.
+fn add_member(status: &Mutex<RoomStatus>, namespace: &str, started_at_ms: u64) -> usize {
+    let mut status = lock(status);
+    status.members.push(MemberStatus {
+        namespace: namespace.to_string(),
+        started_at_ms,
+        finished: false,
+        error: None,
+    });
+    status.members.len() - 1
+}
+
+fn archived_files(
+    path: &std::path::Path,
+    keys: impl IntoIterator<Item = object_store::path::Path>,
+) -> Vec<RecordedFile> {
+    keys.into_iter()
+        .map(|key| RecordedFile {
+            path: path.to_path_buf(),
+            key: Some(key),
+            capture_origin: None,
+        })
+        .collect()
+}
+
 fn record_member(
     session: Arc<Session>,
     namespace: String,
@@ -412,19 +437,11 @@ fn record_member(
     status: Arc<Mutex<RoomStatus>>,
 ) -> impl Future<Output = MemberFiles> + use<> {
     let now = SystemTime::now();
-    let index = {
-        let mut status = lock(&status);
-        status.members.push(MemberStatus {
-            namespace: namespace.clone(),
-            started_at_ms: now
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-            finished: false,
-            error: None,
-        });
-        status.members.len() - 1
-    };
+    let started_at_ms = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let index = add_member(&status, &namespace, started_at_ms);
     let path = output_dir.join(default_output_path(&namespace, now));
     let share_path = output_dir.join(default_output_path(
         &format!("{namespace}/screenshare"),
@@ -461,12 +478,7 @@ fn record_member(
         let (camera, screen_share) = if let Some(target) = archive_target {
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
-            prefix = prefix.join(format!(
-                "{}-{index}",
-                now.duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-            ));
+            prefix = prefix.join(format!("{started_at_ms}-{index}"));
             let camera_chunks = ChunkWriter::new(
                 Arc::clone(&target.store),
                 prefix.clone().join("camera"),
@@ -554,14 +566,7 @@ async fn archive_member(
         },
     )
     .await?;
-    Ok(keys
-        .into_iter()
-        .map(|key| RecordedFile {
-            path: path.clone(),
-            key: Some(key),
-            capture_origin: None,
-        })
-        .collect())
+    Ok(archived_files(&path, keys))
 }
 
 fn record_transcript(
@@ -573,16 +578,7 @@ fn record_transcript(
     status: Arc<Mutex<RoomStatus>>,
 ) -> impl Future<Output = MemberFiles> + use<> {
     let now = now_ms();
-    let index = {
-        let mut status = lock(&status);
-        status.members.push(MemberStatus {
-            namespace: namespace.clone(),
-            started_at_ms: now,
-            finished: false,
-            error: None,
-        });
-        status.members.len() - 1
-    };
+    let index = add_member(&status, &namespace, now);
     let path = output_dir.join(format!("transcript-{now}-{index}.jsonl"));
     let mut prefix = target.prefix.clone();
     prefix.extend(namespace.split('/'));
@@ -607,14 +603,7 @@ fn record_transcript(
         let mut member = lock(&status);
         member.members[index].finished = true;
         let files = match result {
-            Ok(key) => key
-                .into_iter()
-                .map(|key| RecordedFile {
-                    path: path.clone(),
-                    key: Some(key),
-                    capture_origin: None,
-                })
-                .collect(),
+            Ok(key) => archived_files(&path, key),
             Err(error) => {
                 member.members[index].error = Some(format!("transcript: {error:#}"));
                 Vec::new()
