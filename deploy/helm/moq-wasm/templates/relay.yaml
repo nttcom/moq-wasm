@@ -34,6 +34,18 @@ spec:
               labelSelector:
                 matchLabels:
                   {{- include "moq-wasm.selector" $selector | nindent 18 }}
+      {{- with int .Values.relay.minZones }}
+      # minDomains, because zones without a node do not count otherwise: the autoscaler would
+      # keep every relay in the zone it started with.
+      topologySpreadConstraints:
+        - topologyKey: topology.kubernetes.io/zone
+          maxSkew: 1
+          minDomains: {{ . }}
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              {{- include "moq-wasm.selector" $selector | nindent 14 }}
+      {{- end }}
       containers:
         - name: relay
           image: {{ include "moq-wasm.image" (dict "root" . "name" "relay") }}

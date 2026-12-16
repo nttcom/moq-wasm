@@ -44,7 +44,7 @@ Without `relay.tls.secretName` the relays serve a self-signed certificate: clien
 - `relay.service.shared.enabled` adds `<release>-relay`, one more `LoadBalancer` over all relays: the address clients start from.
 - Relays dial each other on the Pod network under in-cluster names. The inner port therefore serves a self-signed certificate that the chart generates once (`<release>-relay-inner-tls`), whatever certificate the client port serves.
 - A `LoadBalancer` that carries UDP and TCP on one port needs platform support. `relay.service.annotations` defaults to what GKE needs.
-- Each relay runs on a node of its own, so losing a node stops one relay. The cluster needs a node per relay.
+- Each relay runs on a node of its own, so losing a node stops one relay. The cluster needs a node per relay. Set `relay.minZones` to spread them over zones too.
 - A PodDisruptionBudget lets node upgrades and drains evict one relay at a time.
 - `relay.diskCache.bytes` above 0 caches client payloads on a disk per relay (`RELAY_DISK_CACHE_BYTES`). The disk is 1 GiB larger than the cap, comes from the default StorageClass unless `relay.diskCache.storageClassName` names one, and is deleted with the Pod.
 

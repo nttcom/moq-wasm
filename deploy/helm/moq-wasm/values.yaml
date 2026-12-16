@@ -20,6 +20,10 @@ relay:
   # Scale with this value, not `kubectl scale`: the chart renders one
   # LoadBalancer Service per relay. More than one relay adds Redis for cascading.
   replicas: 1
+  # Spread the relays evenly over at least this many zones, so that losing a
+  # zone stops only its relays. Extra relays stay pending while the cluster offers
+  # fewer zones. 0 ignores zones.
+  minZones: 0
   # Client-facing `host[:port]` named in GOAWAY. `$(POD_INDEX)` expands to the
   # relay's ordinal, e.g. `relay-$(POD_INDEX).example.com:443`. Empty leaves
   # the relay default (`localhost`).
