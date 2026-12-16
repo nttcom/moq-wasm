@@ -35,7 +35,6 @@ pub(crate) const UPSTREAM_ATTEMPTS: usize = 3;
 
 enum Acceptance {
     Answered,
-    Refused,
     UpstreamGone,
 }
 
@@ -468,7 +467,7 @@ impl Subscribe {
             .await;
         super::release_reservation(ctx, access.reservation).await;
         match acceptance {
-            Acceptance::Answered | Acceptance::Refused => return Some(SubscribeStep::Answered),
+            Acceptance::Answered => return Some(SubscribeStep::Answered),
             Acceptance::UpstreamGone => {}
         }
         request.acceptances_left -= 1;
@@ -508,7 +507,7 @@ impl Subscribe {
         let track_key = entry.track_key.clone();
         if is_latched_malformed(&ctx.cache_store, &track_key) {
             self.response_malformed(session_id, handler).await;
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
         let track_properties = upstream_track.track_properties();
         if !handler.understands(&track_properties) {
@@ -520,7 +519,7 @@ impl Subscribe {
                     "mandatory track property not understood".to_string(),
                 )
                 .await;
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
 
         let subscriber_track_alias = handler.allocate_track_alias();
@@ -576,7 +575,7 @@ impl Subscribe {
         )
         .await
         {
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
         if ready_receiver.await.is_err() {
             tracing::debug!(
@@ -602,7 +601,7 @@ impl Subscribe {
                 "failed to send SUBSCRIBE_OK"
             );
             super::remove_downstream_subscription(ctx, session_id, handler.subscribe_id()).await;
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
         let _ = subscribe_ok_sender.send(());
         tracing::info!(
@@ -1305,7 +1304,7 @@ mod tests {
         let acceptance = accept_downstream_with_cache(&table, &handler, &cache_store).await;
 
         // Assert: draft-18 §2.4.2, the track is malformed, not missing
-        assert!(matches!(acceptance, Acceptance::Refused));
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert_eq!(
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::MalformedTrack]
@@ -1331,7 +1330,7 @@ mod tests {
         let acceptance = accept_downstream(&table, &handler).await;
 
         // Assert
-        assert!(matches!(acceptance, Acceptance::Refused));
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert_eq!(
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::InternalError]
@@ -1541,7 +1540,7 @@ mod tests {
         let acceptance = accept_downstream(&table, &handler).await;
 
         // Assert: draft-18 §2.5.1; nothing is registered for it
-        assert!(matches!(acceptance, Acceptance::Refused));
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert_eq!(
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::UnsupportedExtension]
