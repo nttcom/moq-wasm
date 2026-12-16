@@ -199,17 +199,5 @@ spec:
             claimName: {{ $name }}
         {{- end }}
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-spec:
-  selector:
-    {{- include "moq-wasm.selector" $selector | nindent 4 }}
-  ports:
-    - name: http
-      port: 8098
-      targetPort: http
+{{ include "moq-wasm.service" (dict "root" . "name" "bot-dispatcher" "ports" (dict "http" 8098)) }}
 {{- end }}

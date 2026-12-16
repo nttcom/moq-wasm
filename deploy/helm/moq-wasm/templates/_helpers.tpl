@@ -26,6 +26,25 @@ app.kubernetes.io/name: {{ .name }}
 {{- end }}
 {{- end -}}
 
+{{/* `ports` maps each container port name to its number. */}}
+{{- define "moq-wasm.service" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "moq-wasm.labels" .root | nindent 4 }}
+spec:
+  selector:
+    {{- include "moq-wasm.selector" . | nindent 4 }}
+  ports:
+    {{- range $name, $port := .ports }}
+    - name: {{ $name }}
+      port: {{ $port }}
+      targetPort: {{ $name }}
+    {{- end }}
+{{- end -}}
+
 {{- define "moq-wasm.headless" -}}
 {{ .Release.Name }}-relay-headless
 {{- end -}}
