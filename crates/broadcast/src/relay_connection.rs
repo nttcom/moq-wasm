@@ -506,25 +506,18 @@ impl RelayEvents {
         if !(subscribable || published) {
             return Some(handler);
         }
-        if !subscribable {
-            if let Err(err) = handler
-                .error(
-                    RequestErrorCode::TrackDoesNotExist,
-                    format!("{track_name} is not in the catalog any more"),
-                )
+        let servable = if subscribable {
+            ensure_origin_track(&self.origin, &namespace, &track_name, retention)
                 .await
-            {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
-            }
-            return None;
-        }
-        if let Err(error) =
-            ensure_origin_track(&self.origin, &namespace, &track_name, retention).await
-        {
-            if let Err(err) = handler
-                .error(RequestErrorCode::InternalError, error.to_string())
-                .await
-            {
+                .map_err(|error| (RequestErrorCode::InternalError, error.to_string()))
+        } else {
+            Err((
+                RequestErrorCode::TrackDoesNotExist,
+                format!("{track_name} is not in the catalog any more"),
+            ))
+        };
+        if let Err((code, reason)) = servable {
+            if let Err(err) = handler.error(code, reason).await {
                 tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
             }
             return None;
