@@ -778,45 +778,18 @@ impl GroupSender {
             let Some(open) = sender.as_mut() else {
                 unreachable!("the stream was opened above");
             };
-            match next {
+            let (payload_len, received_at, written) = match next {
                 NextObject::Object(object) => match object.load().await {
                     Ok(loaded) => {
                         tracing::debug!(object_id, "egress sending subgroup object");
-                        let written = unless_preempted(
-                            &mut task.preemptible,
-                            within(deadline, open.send_object(SubgroupPart::Object(loaded))),
-                        )
-                        .await;
-                        match written {
-                            Some(Ok(())) => {}
-                            Some(Err(error)) => {
-                                match Self::object_send_failed(
-                                    &task,
-                                    &mut sender,
-                                    &error,
-                                    object_id,
-                                )
+                        let write = async {
+                            open.send_object(SubgroupPart::Object(loaded))
                                 .await
-                                {
-                                    Some(end_reason) => {
-                                        sent.end_reason = end_reason;
-                                        return sent;
-                                    }
-                                    None => {
-                                        stream_priority = None;
-                                        sent.unsent = ObjectCursor::after(object_id);
-                                        continue;
-                                    }
-                                }
-                            }
-                            None => {
-                                sent.end_reason = Self::timed_out(sender, &task).await;
-                                return sent;
-                            }
-                        }
-                        task.delivery_stats
-                            .record_object_sent(object.payload_len(), object.received_at);
-                        sent.object_count += 1;
+                                .map_err(ObjectSendFailure::SendFailed)
+                        };
+                        let written =
+                            unless_preempted(&mut task.preemptible, within(deadline, write)).await;
+                        (object.payload_len(), object.received_at, written)
                     }
                     Err(error) => {
                         tracing::debug!(
@@ -834,52 +807,47 @@ impl GroupSender {
                 },
                 NextObject::Partial(partial) => {
                     tracing::debug!(object_id, "egress forwarding an arriving subgroup object");
-                    let Some(forwarded) = unless_preempted(
-                        &mut task.preemptible,
-                        within(deadline, forward_partial(open.as_mut(), &partial)),
-                    )
-                    .await
-                    else {
-                        sent.end_reason = Self::timed_out(sender, &task).await;
-                        return sent;
-                    };
-                    match forwarded {
-                        Ok(()) => {
-                            task.delivery_stats
-                                .record_object_sent(partial.payload_len, partial.received_at);
-                            sent.object_count += 1;
-                        }
-                        // draft-14 §10.4.3: the upstream stream ended inside the
-                        // payload, so the downstream stream is reset.
-                        Err(PartialForwardFailure::Aborted) => {
-                            Self::reset(
-                                sender,
-                                &task.delivery_stats,
-                                DataStreamResetCode::InternalError,
-                            )
-                            .await;
-                            sent.end_reason = "upstream_aborted";
-                            return sent;
-                        }
-                        Err(PartialForwardFailure::SendFailed(error)) => {
-                            match Self::object_send_failed(&task, &mut sender, &error, object_id)
-                                .await
-                            {
-                                Some(end_reason) => {
-                                    sent.end_reason = end_reason;
-                                    return sent;
-                                }
-                                None => {
-                                    stream_priority = None;
-                                    sent.unsent = ObjectCursor::after(object_id);
-                                    continue;
-                                }
-                            }
-                        }
-                    }
+                    let write = forward_partial(open.as_mut(), &partial);
+                    let written =
+                        unless_preempted(&mut task.preemptible, within(deadline, write)).await;
+                    (partial.payload_len, partial.received_at, written)
                 }
                 NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
                     unreachable!("only objects reach this point")
+                }
+            };
+            match written {
+                Some(Ok(())) => {
+                    task.delivery_stats
+                        .record_object_sent(payload_len, received_at);
+                    sent.object_count += 1;
+                }
+                Some(Err(ObjectSendFailure::SendFailed(error))) => {
+                    if let Some(end_reason) =
+                        Self::object_send_failed(&task, &mut sender, &error, object_id).await
+                    {
+                        sent.end_reason = end_reason;
+                        return sent;
+                    }
+                    stream_priority = None;
+                    sent.unsent = ObjectCursor::after(object_id);
+                    continue;
+                }
+                // draft-14 §10.4.3: the upstream stream ended inside the
+                // payload, so the downstream stream is reset.
+                Some(Err(ObjectSendFailure::UpstreamAborted)) => {
+                    Self::reset(
+                        sender,
+                        &task.delivery_stats,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
+                    sent.end_reason = "upstream_aborted";
+                    return sent;
+                }
+                None => {
+                    sent.end_reason = Self::timed_out(sender, &task).await;
+                    return sent;
                 }
             }
             last_deadline = deadline;
@@ -1331,8 +1299,8 @@ fn send_failure_reason(
     }
 }
 
-enum PartialForwardFailure {
-    Aborted,
+enum ObjectSendFailure {
+    UpstreamAborted,
     SendFailed(anyhow::Error),
 }
 
@@ -1371,14 +1339,14 @@ async fn within<T>(deadline: Option<Instant>, work: impl Future<Output = T>) -> 
 async fn forward_partial(
     sender: &mut dyn DataSender,
     partial: &PartialObject,
-) -> Result<(), PartialForwardFailure> {
+) -> Result<(), ObjectSendFailure> {
     sender
         .send_object(SubgroupPart::ObjectStart {
             object: partial.object.clone(),
             payload_len: partial.payload_len,
         })
         .await
-        .map_err(PartialForwardFailure::SendFailed)?;
+        .map_err(ObjectSendFailure::SendFailed)?;
     let mut progress_receiver = partial.subscribe();
     let (mut sent_pieces, mut sent_bytes) = (0, 0);
     loop {
@@ -1386,7 +1354,7 @@ async fn forward_partial(
             let progress = progress_receiver
                 .wait_for(|progress| progress.pieces.len() > sent_pieces || progress.end.is_some())
                 .await
-                .map_err(|_| PartialForwardFailure::Aborted)?;
+                .map_err(|_| ObjectSendFailure::UpstreamAborted)?;
             (progress.pieces[sent_pieces..].to_vec(), progress.end)
         };
         for data in pieces {
@@ -1396,12 +1364,12 @@ async fn forward_partial(
             sender
                 .send_object(SubgroupPart::Payload { data, last })
                 .await
-                .map_err(PartialForwardFailure::SendFailed)?;
+                .map_err(ObjectSendFailure::SendFailed)?;
         }
         match end {
             None => {}
             Some(PartialEnd::Complete) => return Ok(()),
-            Some(PartialEnd::Aborted) => return Err(PartialForwardFailure::Aborted),
+            Some(PartialEnd::Aborted) => return Err(ObjectSendFailure::UpstreamAborted),
         }
     }
 }
