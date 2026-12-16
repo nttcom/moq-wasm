@@ -460,6 +460,7 @@ async fn emit(
         connection.end_subscription(handler.request_id());
         let _ = publish_done_sender.send(handler.clone());
     }
+    connection.note_namespace_event(&event);
     if let Err(error) = connection.event_sender.send(event) {
         tracing::error!(?error, "failed to send a control message");
     }

@@ -237,6 +237,28 @@ export function getTrackSelect(page: Page, role: 'video' | 'screenshare', member
   return page.getByTestId(`track-select-${role}-${memberName}`)
 }
 
+// Assert that a video element is actively playing (decoded frames, time advancing, not paused).
+export async function expectVideoPlaying(video: Locator): Promise<void> {
+  await expect
+    .poll(async () => video.evaluate((el) => (el as HTMLVideoElement).readyState), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(2)
+  await expect
+    .poll(async () => video.evaluate((el) => (el as HTMLVideoElement).currentTime), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  await expect.poll(async () => video.evaluate((el) => (el as HTMLVideoElement).paused)).toBe(false)
+}
+
+export function decodedFrames(video: Locator): Promise<number> {
+  return video.evaluate((el) => (el as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames)
+}
+
+// Wait until the viewer has subscribed a remote member's video+audio, which it does
+// on its own while the member's tile is on the stage.
+export async function subscribeMedia(viewer: Page, memberName: string): Promise<void> {
+  await expectTrackStatus(viewer, 'video', memberName, 'subscribed', 60_000)
+  await expectTrackStatus(viewer, 'audio', memberName, 'subscribed', 60_000)
+}
+
 // Wait until a remote member's header chip reports a per-role subscription state (e.g. 'subscribed').
 export async function expectTrackStatus(
   page: Page,
