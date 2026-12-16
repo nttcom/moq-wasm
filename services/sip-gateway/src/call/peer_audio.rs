@@ -228,3 +228,35 @@ impl Drop for PlayoutTask {
         self.join_handle.abort();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{g711::G711, rtp_leg::RtpLeg};
+
+    #[tokio::test]
+    async fn dropping_the_playout_stops_it() {
+        // Arrange
+        let (leg, _offer) = RtpLeg::offer(None).await.unwrap();
+        let (audio_sender, audio_receiver) = mpsc::channel(1);
+        let (_digit_sender, digit_receiver) = mpsc::unbounded_channel();
+        let playout = PlayoutTask::run(
+            "call".to_string(),
+            Negotiated {
+                codec: G711::Pcmu,
+                telephone_event: None,
+            },
+            leg.sender(G711::Pcmu),
+            audio_receiver,
+            digit_receiver,
+        );
+        tokio::task::yield_now().await;
+
+        // Act
+        drop(playout);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), audio_sender.closed()).await;
+
+        // Assert
+        assert!(stopped.is_ok());
+    }
+}
