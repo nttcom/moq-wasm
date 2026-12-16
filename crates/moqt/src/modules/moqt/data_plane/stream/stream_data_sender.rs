@@ -472,6 +472,55 @@ mod tests {
         (track, sender)
     }
 
+    #[tokio::test]
+    async fn a_subgroup_on_two_connections_goes_on_without_the_stream_that_fails() {
+        // Arrange: the failing stream is past object 5, so it cannot carry object 3
+        let (track, mut sender) = sender("sender-two-connections").await;
+        let (failing_track, mut failing) = self::sender("sender-two-connections-failing").await;
+        let mut failing_receiver = within(async {
+            failing
+                .send_object(&object(5, ObjectStatus::Normal, b"a"))
+                .await
+                .unwrap();
+            let mut receiver =
+                first_subgroup_stream(&failing_track.server, &failing_track.accepted).await;
+            receiver.receive().await.unwrap();
+            receiver.receive().await.unwrap();
+            receiver
+        })
+        .await;
+        sender.streams.append(&mut failing.streams);
+        let sent = [
+            object(3, ObjectStatus::Normal, b"b"),
+            object(6, ObjectStatus::Normal, b"c"),
+        ];
+
+        within(async {
+            // Act
+            for object in &sent {
+                sender.send_object(object).await.unwrap();
+            }
+            sender.close().await.unwrap();
+
+            // Assert: the failing stream ends at object 3 instead of skipping it
+            let mut receiver = first_subgroup_stream(&track.server, &track.accepted).await;
+            receiver.receive().await.unwrap();
+            for expected in sent {
+                let Some(Subgroup::Object(received)) = receiver.receive().await.unwrap() else {
+                    panic!("expected an object before FIN");
+                };
+                assert_eq!(received, expected);
+            }
+            assert!(receiver.receive().await.unwrap().is_none());
+            let failed = failing_receiver.receive().await;
+            assert!(
+                matches!(failed, Err(StreamReceiveError::Closed(ReadError::Reset(_)))),
+                "{failed:?}"
+            );
+        })
+        .await;
+    }
+
     async fn receive_payload_bytes(receiver: &mut SubgroupPartReceiver, expected: &[u8]) -> bool {
         let mut received = Vec::new();
         loop {
