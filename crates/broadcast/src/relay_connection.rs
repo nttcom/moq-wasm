@@ -1217,8 +1217,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_listed_track_the_origin_keeps_otherwise_is_rejected_as_an_internal_error() {
-        // Arrange: the session registered the track with another retention than the
-        // broadcast's
+        // Arrange: the session registered the track with another retention than the broadcast's
         let mut relay = FakeRelay::spawn("other-retention");
         let broadcast = connected_broadcast(&relay).await;
         broadcast
