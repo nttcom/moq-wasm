@@ -4,23 +4,18 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::modules::directory::track::DownstreamSubscription;
-use crate::{
-    config::DEFAULT_RENDEZVOUS_TIMEOUT,
-    modules::{
-        control_plane::{
-            relay_context::RelayContext, sequences::new_group_request::NewGroupRequest,
-        },
-        data_plane::cache::store::TrackCacheStore,
-        directory::{
-            RendezvousWaiter, RendezvousWake, TrackEntry, TrackLookup, TrackReservation,
-            track::{CreationFailure, CreationState, TrackState},
-        },
-        domain::{
-            delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
-            track_key::TrackKey,
-        },
-        session::handler::subscribe::SubscribeHandler,
+use crate::modules::{
+    control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
+    data_plane::cache::store::TrackCacheStore,
+    directory::{
+        RendezvousWaiter, RendezvousWake, TrackEntry, TrackLookup, TrackReservation,
+        track::{CreationFailure, CreationState, TrackState},
     },
+    domain::{
+        delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
+    },
+    session::handler::subscribe::SubscribeHandler,
 };
 
 use moqt::object::{ContentExists, Location};
@@ -34,24 +29,12 @@ use self::{
     track_creation_task::TrackCreationTask,
 };
 
-#[derive(Clone, Copy)]
-pub(crate) struct Subscribe {
-    pub(crate) rendezvous_timeout: Duration,
-}
-
-impl Default for Subscribe {
-    fn default() -> Self {
-        Self {
-            rendezvous_timeout: DEFAULT_RENDEZVOUS_TIMEOUT,
-        }
-    }
-}
+pub(crate) struct Subscribe;
 
 pub(crate) const UPSTREAM_ATTEMPTS: usize = 3;
 
 enum Acceptance {
     Answered,
-    Refused,
     UpstreamGone,
 }
 
@@ -252,13 +235,9 @@ fn created_track(
         return Err(track.reservation);
     };
     let largest_location = match track.cache_before_subscribe {
-        Some(cache_before_subscribe) => {
-            let upstream_largest = match upstream_track.content_exists() {
-                ContentExists::True { location } => Some(location),
-                ContentExists::False => None,
-            };
-            upstream_largest.max(cache_before_subscribe)
-        }
+        Some(cache_before_subscribe) => upstream_track
+            .largest_location()
+            .max(cache_before_subscribe),
         None => existing_track_largest(
             &ctx.cache_store,
             &track.reservation.entry().track_key,
@@ -290,7 +269,7 @@ impl Subscribe {
             handler,
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
-        let Some(timeout) = self.hold(&*request.handler) else {
+        let Some(timeout) = self.hold(ctx, &*request.handler) else {
             return self.serve(ctx, session_id, request, None).await;
         };
         let track_key = request.track_key();
@@ -358,9 +337,9 @@ impl Subscribe {
     /// How long to hold the SUBSCRIBE for a publisher, capped at the relay's
     /// limit. `None` when RENDEZVOUS_TIMEOUT is 0 or absent (always absent on
     /// draft-14), which asks for an immediate answer (draft-18 §10.2.6).
-    fn hold(&self, handler: &dyn SubscribeHandler) -> Option<Duration> {
+    fn hold(&self, ctx: &RelayContext, handler: &dyn SubscribeHandler) -> Option<Duration> {
         let requested = handler.rendezvous_timeout()?;
-        (!requested.is_zero()).then(|| requested.min(self.rendezvous_timeout))
+        (!requested.is_zero()).then(|| requested.min(ctx.rendezvous_timeout))
     }
 
     /// Refuses the held SUBSCRIBE with TIMEOUT: no publisher appeared within
@@ -484,7 +463,7 @@ impl Subscribe {
             .await;
         super::release_reservation(ctx, access.reservation).await;
         match acceptance {
-            Acceptance::Answered | Acceptance::Refused => return Some(SubscribeStep::Answered),
+            Acceptance::Answered => return Some(SubscribeStep::Answered),
             Acceptance::UpstreamGone => {}
         }
         request.acceptances_left -= 1;
@@ -524,7 +503,7 @@ impl Subscribe {
         let track_key = entry.track_key.clone();
         if is_latched_malformed(&ctx.cache_store, &track_key) {
             self.response_malformed(session_id, handler).await;
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
         let track_properties = upstream_track.track_properties();
         if !handler.understands(&track_properties) {
@@ -536,15 +515,14 @@ impl Subscribe {
                     "mandatory track property not understood".to_string(),
                 )
                 .await;
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
 
         let subscriber_track_alias = handler.allocate_track_alias();
 
-        let content_exists = match largest_location {
-            Some(location) => ContentExists::True { location },
-            None => upstream_track.content_exists(),
-        };
+        let content_exists = largest_location.map_or(ContentExists::False, |location| {
+            ContentExists::True { location }
+        });
 
         let downstream_subscription = handler.to_downstream_subscription(subscriber_track_alias);
         let filter_type = downstream_subscription.filter_type();
@@ -592,7 +570,7 @@ impl Subscribe {
         )
         .await
         {
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
         if ready_receiver.await.is_err() {
             tracing::debug!(
@@ -618,7 +596,7 @@ impl Subscribe {
                 "failed to send SUBSCRIBE_OK"
             );
             super::remove_downstream_subscription(ctx, session_id, handler.subscribe_id()).await;
-            return Acceptance::Refused;
+            return Acceptance::Answered;
         }
         let _ = subscribe_ok_sender.send(());
         tracing::info!(
@@ -713,11 +691,14 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
 
+    use moqt::subscribe::SubscribeOption;
+
     use super::*;
+    use crate::modules::auth::test_support::{app_token, spawn_relay_and_connect_client};
     use crate::modules::auth::verified_token::VerifiedToken;
     use crate::modules::data_plane::cache::store::TrackCacheStore;
     use crate::modules::data_plane::cache::track_cache::TrackCache;
-    use crate::modules::domain::track_key::TrackNamespace;
+    use crate::modules::domain::track_key::{TrackName, TrackNamespace};
     use crate::modules::session::session_repository::SessionRepository;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
@@ -734,6 +715,9 @@ mod tests {
         session_repository_with_upstream_session_and_mailbox, wait_until,
     };
     use crate::modules::test_support::ns;
+    use crate::modules::test_support::relay_clients::{
+        NAMESPACE, TRACK, TrackPublisher, subscribe_track,
+    };
     use crate::modules::test_support::relay_harness::fixtures::cached_object::insert_closed_group;
     use crate::modules::test_support::relay_harness::fixtures::subscription::unknown_track_properties;
     use crate::modules::test_support::within;
@@ -787,11 +771,10 @@ mod tests {
         session_id: SessionId,
         handler: Box<dyn SubscribeHandler>,
     ) {
-        let subscribe = Subscribe::default();
-        let mut step = subscribe.begin(ctx, session_id, handler).await;
+        let mut step = Subscribe.begin(ctx, session_id, handler).await;
         while let SubscribeStep::Waiting(pending, wait) = step {
             let end = wait.run().await;
-            step = subscribe.resume(ctx, session_id, pending, end).await;
+            step = Subscribe.resume(ctx, session_id, pending, end).await;
         }
     }
 
@@ -1268,6 +1251,42 @@ mod tests {
         assert_eq!(largest_locations, vec![Some(location), Some(location)]);
     }
 
+    async fn subscribe_ok_content_exists(written: bool) -> ContentExists {
+        let (relay, subscriber) =
+            spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
+        let publisher = TrackPublisher::run(&relay).await;
+        if written {
+            let payload = bytes::Bytes::from_static(b"catalog");
+            publisher
+                .origin
+                .write_group(&ns(NAMESPACE), &TrackName::from(TRACK), payload)
+                .await
+                .unwrap();
+        }
+        subscribe_track(&subscriber, SubscribeOption::default())
+            .await
+            .content_exists()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn subscribe_ok_reports_the_largest_location_of_the_track() {
+        // Arrange / Act
+        let empty_track = subscribe_ok_content_exists(false).await;
+        let written_track = subscribe_ok_content_exists(true).await;
+
+        // Assert
+        assert_eq!(empty_track, ContentExists::False);
+        assert_eq!(
+            written_track,
+            ContentExists::True {
+                location: Location {
+                    group_id: 0,
+                    object_id: 0,
+                },
+            }
+        );
+    }
+
     async fn accept_downstream(
         table: &Arc<InMemoryLocalPubSubDirectory>,
         handler: &MockSubscribeHandler,
@@ -1292,7 +1311,7 @@ mod tests {
     ) -> Acceptance {
         let (repository, _subscriber, _mailbox_receiver) =
             session_repository_with_upstream_session_and_mailbox(2);
-        Subscribe::default()
+        Subscribe
             .accept_downstream_subscription(
                 &relay_context(table, repository, cache_store),
                 2,
@@ -1322,7 +1341,7 @@ mod tests {
         let acceptance = accept_downstream_with_cache(&table, &handler, &cache_store).await;
 
         // Assert: draft-18 §2.4.2, the track is malformed, not missing
-        assert!(matches!(acceptance, Acceptance::Refused));
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert_eq!(
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::MalformedTrack]
@@ -1348,7 +1367,7 @@ mod tests {
         let acceptance = accept_downstream(&table, &handler).await;
 
         // Assert
-        assert!(matches!(acceptance, Acceptance::Refused));
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert_eq!(
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::InternalError]
@@ -1415,16 +1434,15 @@ mod tests {
             rendezvous_timeout: Some(std::time::Duration::from_secs(10)),
             ..MockSubscribeHandler::default()
         };
-        let SubscribeStep::Waiting(pending, _wait) = Subscribe::default()
-            .begin(&ctx, 2, Box::new(handler.clone()))
-            .await
+        let SubscribeStep::Waiting(pending, _wait) =
+            Subscribe.begin(&ctx, 2, Box::new(handler.clone())).await
         else {
             panic!("the SUBSCRIBE should be held for a publisher");
         };
         assert_eq!(table.watched_namespaces(), [ns("ns")].into());
 
         // Act
-        let step = Subscribe::default()
+        let step = Subscribe
             .resume(&ctx, 2, pending, WaitEnd::Hold(HoldEnd::PublisherAppeared))
             .await;
 
@@ -1454,9 +1472,8 @@ mod tests {
             ..relay_context(&table, repository, &Arc::new(TrackCacheStore::new()))
         };
         let handler = MockSubscribeHandler::default();
-        let SubscribeStep::Waiting(pending, _wait) = Subscribe::default()
-            .begin(&ctx, 2, Box::new(handler.clone()))
-            .await
+        let SubscribeStep::Waiting(pending, _wait) =
+            Subscribe.begin(&ctx, 2, Box::new(handler.clone())).await
         else {
             panic!("the SUBSCRIBE should wait for the track's creation");
         };
@@ -1514,7 +1531,7 @@ mod tests {
         let handler = MockSubscribeHandler::default();
 
         // Act
-        Subscribe::default()
+        Subscribe
             .accept_downstream_subscription(
                 &relay_context(
                     &table,
@@ -1560,7 +1577,7 @@ mod tests {
         let acceptance = accept_downstream(&table, &handler).await;
 
         // Assert: draft-18 §2.5.1; nothing is registered for it
-        assert!(matches!(acceptance, Acceptance::Refused));
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert_eq!(
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::UnsupportedExtension]
@@ -1583,7 +1600,7 @@ mod tests {
         );
 
         // Act
-        Subscribe::default()
+        let acceptance = Subscribe
             .accept_downstream_subscription(
                 &relay_context(
                     &table,
@@ -1600,6 +1617,7 @@ mod tests {
             .await;
 
         // Assert
+        assert!(matches!(acceptance, Acceptance::Answered));
         assert!(table.downstream_subscription_states().is_empty());
     }
 
@@ -1895,7 +1913,9 @@ mod rendezvous_tests {
 
         // Assert: §10.2.6 TIMEOUT once the capped wait expires
         assert!(rejected_as(&subscribed.err(), RequestErrorCode::Timeout));
-        assert!(started.elapsed() >= Duration::from_millis(150));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(150));
+        assert!(waited < Duration::from_secs(5));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

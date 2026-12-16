@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
 use crate::modules::domain::{
-    publisher_match::PublisherMatch,
-    session_id::SessionId,
-    session_peer::SessionPeer,
-    track_key::{TrackKey, TrackName, TrackNamespace},
+    publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer,
+    track_key::TrackKey,
 };
 use crate::modules::{
     cascading::{
@@ -57,21 +55,23 @@ impl UpstreamPublisherResolver {
         level = "debug",
         name = "relay.upstream_publisher_resolver.resolve",
         skip_all,
-        fields(track_namespace = %track_namespace, track_name = %track_name)
+        fields(
+            track_namespace = %track_key.track_namespace,
+            track_name = %track_key.track_name
+        )
     )]
     pub(crate) async fn resolve(
         &self,
         table: &InMemoryLocalPubSubDirectory,
         namespaces: &NamespaceRegistry,
-        track_namespace: &TrackNamespace,
-        track_name: &TrackName,
+        track_key: &TrackKey,
         requester: SessionPeer,
     ) -> Vec<ResolvedPublisher> {
-        let track_key = TrackKey::new(track_namespace.clone(), track_name.clone());
+        let track_namespace = &track_key.track_namespace;
         let mut publishers: Vec<ResolvedPublisher> = {
             let state = namespaces.state();
             let mut local = state.client_publishers_of(track_namespace);
-            let exact_track = table.client_track_publishers(&track_key);
+            let exact_track = table.client_track_publishers(track_key);
             local.extend(exact_track.iter().copied());
             local
                 .into_iter()
@@ -91,7 +91,7 @@ impl UpstreamPublisherResolver {
         if requester == SessionPeer::Relay {
             return publishers;
         }
-        publishers.extend(self.find_publisher_relays(&track_key).await);
+        publishers.extend(self.find_publisher_relays(track_key).await);
         publishers
     }
 
@@ -221,8 +221,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("ns"),
-                &TrackName::from("track"),
+                &TrackKey::new(ns("ns"), "track"),
                 SessionPeer::Client,
             )
             .await;
@@ -243,8 +242,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("ns"),
-                &TrackName::from("track"),
+                &TrackKey::new(ns("ns"), "track"),
                 SessionPeer::Relay,
             )
             .await;
@@ -265,8 +263,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("ns"),
-                &TrackName::from("track"),
+                &TrackKey::new(ns("ns"), "track"),
                 SessionPeer::Client,
             )
             .await;
@@ -300,8 +297,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("ns"),
-                &TrackName::from("track"),
+                &TrackKey::new(ns("ns"), "track"),
                 SessionPeer::Client,
             )
             .await;
@@ -332,8 +328,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("a/b/c"),
-                &TrackName::from("track"),
+                &TrackKey::new(ns("a/b/c"), "track"),
                 SessionPeer::Client,
             )
             .await;
@@ -358,8 +353,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("ns"),
-                &TrackName::from("track"),
+                &TrackKey::new(ns("ns"), "track"),
                 SessionPeer::Client,
             )
             .await;
@@ -390,8 +384,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("room/member"),
-                &TrackName::from("video"),
+                &TrackKey::new(ns("room/member"), "video"),
                 SessionPeer::Relay,
             )
             .await;
@@ -417,8 +410,7 @@ mod tests {
             .resolve(
                 &table,
                 &namespaces,
-                &ns("room/member"),
-                &TrackName::from("video"),
+                &TrackKey::new(ns("room/member"), "video"),
                 SessionPeer::Client,
             )
             .await;

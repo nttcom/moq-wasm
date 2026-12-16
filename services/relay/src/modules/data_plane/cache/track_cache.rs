@@ -134,6 +134,33 @@ impl Eviction {
             .forget_memory_payload((received_at, at));
         ledger.objects.insert(at, swapped);
     }
+
+    fn remove_status_objects_of_emptied_groups(
+        &mut self,
+        ledger: &mut Ledger,
+        newest_of_live_track: Option<moqt::object::Location>,
+    ) {
+        let mut group_ids: Vec<u64> = self.removed.iter().map(|at| at.group_id).collect();
+        group_ids.sort_unstable();
+        group_ids.dedup();
+        for group_id in group_ids {
+            if ledger.group_holds_payload(group_id) {
+                continue;
+            }
+            let status_objects: Vec<_> = ledger
+                .group_objects(group_id, ObjectCursor::At(0))
+                .filter(|object| object.persisted)
+                .map(|object| (object.received_at, object.object.location))
+                .collect();
+            for (received_at, at) in status_objects {
+                if Some(at) == newest_of_live_track {
+                    ledger.eviction_queues.return_arrival((received_at, at));
+                } else {
+                    self.remove(ledger, at);
+                }
+            }
+        }
+    }
 }
 
 impl TrackCache {
@@ -457,7 +484,7 @@ impl TrackCache {
         newest_of_live_track: Option<moqt::object::Location>,
         purge_disk: bool,
     ) {
-        ledger.remove_status_objects_of_emptied_groups(&mut eviction.removed, newest_of_live_track);
+        eviction.remove_status_objects_of_emptied_groups(ledger, newest_of_live_track);
         self.payload_bytes.fetch_sub(
             eviction.removed_payload_bytes + eviction.swapped_payload_bytes,
             AtomicOrdering::Relaxed,
@@ -943,6 +970,19 @@ mod tests {
         // Act / Assert: everything after the largest seen object is known absent
         assert!(cache.covers(location(0, 3), location(0, 0)));
         assert!(!cache.covers(location(0, 1), location(0, 2)));
+    }
+
+    #[test]
+    fn closing_a_datagram_run_decides_nothing_about_the_group() {
+        // Arrange
+        let cache = TrackCache::new();
+        let datagrams = cache.open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+        let _ = datagrams.insert(datagram_object(0, 1));
+        // Act
+        datagrams.finish();
+        // Assert: a lost datagram leaves no trace, so no id of the group is known absent
+        assert!(!cache.covers(location(0, 0), location(0, 1)));
+        assert!(!cache.covers(location(0, 2), location(0, 3)));
     }
 
     #[test]

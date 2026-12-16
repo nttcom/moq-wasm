@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use crate::modules::{
-    data_plane::cache::{cached_object::CachedObject, track_cache::NextObject},
+    data_plane::cache::cached_object::CachedObject,
     domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
 };
 
@@ -114,27 +114,25 @@ impl<'a> FetchCursor<'a> {
                     .flatten();
                 (in_known, cached)
             };
-            let found = match cached {
-                Some(object) => NextObject::Object(object),
-                None if in_known => NextObject::Finished,
-                None => {
-                    self.cache
-                        .next_group_object_or_wait(
-                            group.group_id,
-                            group.reopen_count,
-                            group.next,
-                            group.end_exclusive,
-                        )
-                        .await?
-                }
+            let found = if in_known {
+                cached
+            } else {
+                self.cache
+                    .next_group_object_or_wait(
+                        group.group_id,
+                        group.reopen_count,
+                        group.next,
+                        group.end_exclusive,
+                    )
+                    .await?
             };
             match found {
                 // draft-14 §9.2.1.3: an expired object must not start to be
                 // forwarded, so the FETCH cannot be completed from cache.
-                NextObject::Object(object) if object.is_expired(Instant::now()) => {
+                Some(object) if object.is_expired(Instant::now()) => {
                     return Err(FetchInterrupted::Incomplete);
                 }
-                NextObject::Object(object) => {
+                Some(object) => {
                     let object_id = object.object.location.object_id;
                     group.next = ObjectCursor::after(object_id);
                     if group.reached_end(ObjectCursor::At(object_id)) {
@@ -143,13 +141,8 @@ impl<'a> FetchCursor<'a> {
                     }
                     return Ok(Some(object));
                 }
-                NextObject::Aborted => return Err(FetchInterrupted::Incomplete),
-                NextObject::Evicted { .. } => unreachable!("a group read reports eviction"),
-                // Group reads return only cached objects: FETCH never serves
-                // an object whose payload is still arriving.
-                NextObject::Partial(_) => unreachable!("a group read returned a partial object"),
-                NextObject::Finished if group.is_fully_known() => self.current = None,
-                NextObject::Finished if in_known => {
+                None if group.is_fully_known() => self.current = None,
+                None if in_known => {
                     group.next = group
                         .known_end
                         .and_then(|end| match end {
@@ -158,7 +151,7 @@ impl<'a> FetchCursor<'a> {
                         })
                         .unwrap_or(group.next);
                 }
-                NextObject::Finished => self.current = None,
+                None => self.current = None,
             }
         }
     }

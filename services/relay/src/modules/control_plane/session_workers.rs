@@ -92,6 +92,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
@@ -99,13 +100,14 @@ mod tests {
         namespace_registry::namespace_state::NamespaceSubscription,
         session::{
             handler::publish_namespace::PublishNamespaceHandler,
-            moqt_session_event::MoqtSessionEvent,
+            moqt_session_event::MoqtSessionEvent, session_repository::NewSession,
         },
         test_support::{
             directory_fixtures::{client_subscription, namespaces_and_tracks},
             mock_session::{
-                MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
+                FetchAnswer, MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
                 RecordedControlMessages, SentPublish, mock_new_session,
+                recorded_session_answering_fetch,
             },
             running_session_workers::RunningSessionWorkers,
             stub_route_registry::StubRouteRegistry,
@@ -490,6 +492,41 @@ mod tests {
         workers.session_leaves(2).await.expect(
             "the event after the FETCH should be handled while the upstream FETCH is pending",
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upstream_fetch_that_stalls_is_cancelled_at_the_relay_fill_limit() {
+        // Arrange: the publisher accepts the FETCH and then sends no object
+        let workers = RunningSessionWorkers::start();
+        let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
+        workers.repo.lock().await.add(NewSession {
+            session_id: 1,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        workers
+            .namespaces
+            .state()
+            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        let subscriber = workers.register_session(2).await;
+        let is_cancelled = || {
+            let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();
+            !cancelled.is_empty()
+        };
+
+        // Act
+        subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
+            MockFetchHandler::default(),
+        )));
+        tokio::time::sleep(DEFAULT_FETCH_FILL_TIMEOUT - Duration::from_secs(1)).await;
+        let cancelled_before_the_limit = is_cancelled();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        // Assert: draft-18 §10.2.5, the relay waits its own duration without a FILL_TIMEOUT
+        assert!(!cancelled_before_the_limit);
+        assert!(is_cancelled());
     }
 
     #[tokio::test]

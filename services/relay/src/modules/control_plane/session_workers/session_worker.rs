@@ -138,12 +138,6 @@ impl SessionWorker {
         }
     }
 
-    fn subscribe(&self) -> Subscribe {
-        Subscribe {
-            rendezvous_timeout: self.ctx.rendezvous_timeout,
-        }
-    }
-
     async fn resume_subscribe(&mut self, pending: Pending, end: WaitEnd) {
         let Pending {
             subscribe,
@@ -151,8 +145,7 @@ impl SessionWorker {
             follow_ups,
             ..
         } = pending;
-        let step = self
-            .subscribe()
+        let step = Subscribe
             .resume(&self.ctx, self.session_id, subscribe, end)
             .instrument(span.clone())
             .await;
@@ -352,8 +345,7 @@ impl SessionWorker {
                     .await;
             }
             MoqtSessionEvent::Subscribe(handler) => {
-                let step = self
-                    .subscribe()
+                let step = Subscribe
                     .begin(ctx, session_id, handler)
                     .instrument(event_span.clone())
                     .await;
@@ -457,12 +449,10 @@ impl SessionWorker {
     }
 
     async fn fetch(&self, handler: Box<dyn FetchHandler>, span: Span) {
-        Fetch {
-            fill_timeout: self.ctx.fetch_fill_timeout,
-        }
-        .handle(&self.ctx, self.session_id, handler)
-        .instrument(span)
-        .await;
+        Fetch
+            .handle(&self.ctx, self.session_id, handler)
+            .instrument(span)
+            .await;
     }
 
     async fn subscribe_update(&self, handler: Box<dyn SubscribeUpdateHandler>, event_span: Span) {

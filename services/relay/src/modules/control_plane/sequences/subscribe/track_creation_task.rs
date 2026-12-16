@@ -69,13 +69,7 @@ impl TrackCreationTask {
                 }
                 let publishers = ctx
                     .upstream_publisher_resolver
-                    .resolve(
-                        &ctx.directory,
-                        &ctx.namespaces,
-                        &track_key.track_namespace,
-                        &track_key.track_name,
-                        requester,
-                    )
+                    .resolve(&ctx.directory, &ctx.namespaces, track_key, requester)
                     .await;
                 creation.failure = publishers
                     .is_empty()

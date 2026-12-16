@@ -269,45 +269,6 @@ impl Ledger {
             .any(|object| object.payload_len() > 0)
     }
 
-    pub(super) fn remove_status_objects_of_emptied_groups(
-        &mut self,
-        removed: &mut Vec<moqt::object::Location>,
-        newest_of_live_track: Option<moqt::object::Location>,
-    ) {
-        let mut group_ids: Vec<u64> = removed.iter().map(|at| at.group_id).collect();
-        group_ids.sort_unstable();
-        group_ids.dedup();
-        for group_id in group_ids {
-            if self.group_holds_payload(group_id) {
-                continue;
-            }
-            let status_objects: Vec<_> = self
-                .group_objects(group_id, ObjectCursor::At(0))
-                .filter(|object| object.persisted)
-                .map(|object| {
-                    (
-                        object.received_at,
-                        object.object.location,
-                        object.subgroup_key(),
-                    )
-                })
-                .collect();
-            for (received_at, at, key) in status_objects {
-                if Some(at) == newest_of_live_track {
-                    self.eviction_queues.return_arrival((received_at, at));
-                } else {
-                    self.eviction_queues
-                        .forget_memory_payload((received_at, at));
-                    if let Some(object) = self.objects.remove(&at) {
-                        self.forget_datagram_arrival(&object);
-                    }
-                    self.record_evicted(key, at.object_id);
-                    removed.push(at);
-                }
-            }
-        }
-    }
-
     pub(super) fn start_run_if_reopening_aborted(&mut self, key: SubgroupKey) {
         if self.is_open(key) || !self.aborted_subgroups.remove(&key) {
             return;

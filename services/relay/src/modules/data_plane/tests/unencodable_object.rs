@@ -82,6 +82,31 @@ async fn a_subgroup_object_with_an_unencodable_extension_is_skipped_and_the_rest
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_priority_update_after_a_skipped_object_applies_to_the_new_stream() {
+    // Arrange: the stream was reset and no other is open
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_draft14_egress().await;
+    let upstream = harness.open_upstream_stream();
+    upstream.send(make_header_with(0, 0, false));
+    upstream.send(SubgroupPart::Object(with_unencodable_extension(object(
+        0, 0,
+    ))));
+    let skipped = next_steps(&mut egress, 2).await;
+    egress.expect_stream_priority().await;
+
+    // Act
+    egress.update_subscriber_priority(7);
+    upstream.send(SubgroupPart::Object(object(0, 1)));
+    let sent = next_steps(&mut egress, 2).await;
+    let priority = egress.expect_stream_priority().await;
+
+    // Assert
+    assert_eq!(skipped, vec!["header 0", "reset InternalError"]);
+    assert_eq!(sent, vec!["header 0", "0/1"]);
+    assert_eq!(priority.subscriber_priority, 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unencodable_object_id_ends_the_subscription_with_internal_error() {
     // Arrange
     let harness = RelayHarness::new();

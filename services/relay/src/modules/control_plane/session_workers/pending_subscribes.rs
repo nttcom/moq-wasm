@@ -425,7 +425,7 @@ mod tests {
             rendezvous_timeout: Some(Duration::from_millis(100)),
             ..MockSubscribeHandler::default()
         };
-        let SubscribeStep::Waiting(subscribe, wait) = Subscribe::default()
+        let SubscribeStep::Waiting(subscribe, wait) = Subscribe
             .begin(&ctx, SUBSCRIBER, Box::new(handler.clone()))
             .await
         else {
