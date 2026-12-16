@@ -8,7 +8,8 @@ use broadcast::{
 use bytes::Bytes;
 use mediapack::{AudioConfig, MediaEvent};
 use moqt::{TrackNamespace, client};
-use tokio::{sync::mpsc, task::JoinHandle, time::MissedTickBehavior};
+use tokio::{sync::mpsc, time::MissedTickBehavior};
+use tokio_util::task::AbortOnDropHandle;
 
 use super::peer_control::{Command, read_commands};
 use crate::media::{
@@ -29,7 +30,7 @@ pub(crate) enum PeerAudio {
 }
 
 pub(crate) struct PeerWatchTask {
-    join_handle: JoinHandle<()>,
+    _task: AbortOnDropHandle<()>,
 }
 
 impl PeerWatchTask {
@@ -39,7 +40,7 @@ impl PeerWatchTask {
     ) -> (Self, mpsc::Receiver<PeerAudio>, mpsc::Receiver<Command>) {
         let (audio_sender, audio_receiver) = mpsc::channel(PEER_AUDIO_CAPACITY);
         let (command_sender, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
-        let join_handle = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             match watch(&session, &peer, &audio_sender, &command_sender).await {
                 Ok(()) => {
                     tracing::info!(track_namespace = peer.join("/"), "peer left the call");
@@ -52,13 +53,10 @@ impl PeerWatchTask {
                 ),
             }
         });
-        (Self { join_handle }, audio_receiver, command_receiver)
-    }
-}
-
-impl Drop for PeerWatchTask {
-    fn drop(&mut self) {
-        self.join_handle.abort();
+        let watch = Self {
+            _task: AbortOnDropHandle::new(task),
+        };
+        (watch, audio_receiver, command_receiver)
     }
 }
 
@@ -145,7 +143,7 @@ async fn forward(
 }
 
 pub(crate) struct PlayoutTask {
-    join_handle: JoinHandle<()>,
+    _task: AbortOnDropHandle<()>,
 }
 
 impl PlayoutTask {
@@ -157,7 +155,7 @@ impl PlayoutTask {
         mut digit_receiver: mpsc::UnboundedReceiver<char>,
     ) -> Self {
         let codec = negotiated.codec;
-        let join_handle = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let mut tone: Option<DtmfTone> = None;
             let (g711_sender, mut g711_receiver) = mpsc::unbounded_channel::<TranscodedAudio>();
             let mut transcoder = None;
@@ -207,7 +205,9 @@ impl PlayoutTask {
                 }
             }
         });
-        Self { join_handle }
+        Self {
+            _task: AbortOnDropHandle::new(task),
+        }
     }
 }
 
@@ -221,12 +221,6 @@ fn start_tone(call_id: &str, telephone_event: Option<u8>, digit: char) -> Option
     }
     tracing::info!(call_id, "DTMF tone started");
     DtmfTone::new(digit)
-}
-
-impl Drop for PlayoutTask {
-    fn drop(&mut self) {
-        self.join_handle.abort();
-    }
 }
 
 #[cfg(test)]

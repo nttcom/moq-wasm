@@ -6,9 +6,9 @@ use bytes::Bytes;
 use mediapack::{AudioConfig, AudioSample, MediaEvent, Timestamp};
 use tokio::{
     sync::{mpsc, watch},
-    task::JoinHandle,
     time::Instant,
 };
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::media::{
     g711::G711,
@@ -18,7 +18,7 @@ use crate::media::{
 };
 
 pub(crate) struct PhoneAudioTask {
-    join_handle: JoinHandle<()>,
+    _task: AbortOnDropHandle<()>,
 }
 
 impl PhoneAudioTask {
@@ -29,7 +29,7 @@ impl PhoneAudioTask {
         mut writer: BroadcastWriter,
         last_audio_sender: watch::Sender<Instant>,
     ) -> Self {
-        let join_handle = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let (opus_sender, mut opus_receiver) = mpsc::unbounded_channel();
             let transcoder = match Transcoder::g711_to_opus(codec, noise_suppression, opus_sender) {
                 Ok(transcoder) => transcoder,
@@ -75,7 +75,9 @@ impl PhoneAudioTask {
                 () = publish => {}
             }
         });
-        Self { join_handle }
+        Self {
+            _task: AbortOnDropHandle::new(task),
+        }
     }
 }
 
@@ -107,12 +109,6 @@ async fn publish_opus(
         if !push(sample) {
             return;
         }
-    }
-}
-
-impl Drop for PhoneAudioTask {
-    fn drop(&mut self) {
-        self.join_handle.abort();
     }
 }
 
