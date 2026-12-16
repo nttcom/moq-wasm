@@ -2,60 +2,37 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use moqt::{
-    TrackName, TrackNamespace, client,
-    publish::{OriginalPublisher, WriteOutcome},
-};
+use moqt::{TrackName, publish::WriteOutcome};
 use msf::CATALOG_TRACK_NAME;
 use tokio::sync::Mutex;
 
-use super::{NamespaceState, ensure_origin_track};
-use crate::{
-    broadcast::{build_catalog, is_cmaf},
-    stream_ledger::StreamLedger,
-};
+use super::BroadcastContext;
+use crate::broadcast::{build_catalog, is_cmaf};
 
 pub(super) struct CatalogTrack {
-    pub(super) client: Arc<client::Session>,
-    origin: OriginalPublisher,
-    namespace: Vec<String>,
-    pub(super) track_namespace: TrackNamespace,
-    pub(super) state: Arc<Mutex<NamespaceState>>,
-    ledger: StreamLedger,
+    pub(super) context: Arc<BroadcastContext>,
     sending: Mutex<()>,
 }
 
 impl CatalogTrack {
-    pub(super) fn new(
-        client: Arc<client::Session>,
-        origin: OriginalPublisher,
-        namespace: Vec<String>,
-        track_namespace: TrackNamespace,
-        state: Arc<Mutex<NamespaceState>>,
-        ledger: StreamLedger,
-    ) -> Self {
+    pub(super) fn new(context: Arc<BroadcastContext>) -> Self {
         Self {
-            client,
-            origin,
-            namespace,
-            track_namespace,
-            state,
-            ledger,
+            context,
             sending: Mutex::new(()),
         }
     }
 
     pub(super) async fn send(&self) -> Result<()> {
         let _sending = self.sending.lock().await;
-        let track_namespace = &self.track_namespace;
+        let track_namespace = &self.context.track_namespace;
         let catalog = {
-            let guard = self.state.lock().await;
+            let guard = self.context.state.lock().await;
             guard.ensure_open()?;
             let Some(metadata) = &guard.catalog else {
                 return Ok(());
             };
             // MSF draft-02 §5.2.2 lists the fields as they are, split at `/`.
-            build_catalog(&self.namespace.join("/"), metadata)?
+            build_catalog(&self.context.namespace.join("/"), metadata)?
         };
         let published_tracks = catalog
             .tracks
@@ -67,9 +44,10 @@ impl CatalogTrack {
         }
         let payload = Bytes::from(catalog.to_json());
         tracing::debug!(track_namespace = %track_namespace, catalog = %String::from_utf8_lossy(&payload), "catalog snapshot");
-        self.state.lock().await.catalog_sent_since_tick = Some(true);
+        self.context.state.lock().await.catalog_sent_since_tick = Some(true);
         let bytes = payload.len();
         let outcome = self
+            .context
             .origin
             .write_group(
                 track_namespace,
@@ -78,7 +56,8 @@ impl CatalogTrack {
             )
             .await
             .context("send catalog group")?;
-        self.ledger
+        self.context
+            .ledger
             .record_group(CATALOG_TRACK_NAME, &outcome, bytes);
         match outcome {
             WriteOutcome::Sent(placement) => {
@@ -94,31 +73,36 @@ impl CatalogTrack {
 
     pub(super) async fn end(&self) -> Result<()> {
         let _sending = self.sending.lock().await;
-        let track_namespace = &self.track_namespace;
+        let track_namespace = &self.context.track_namespace;
         {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.context.state.lock().await;
             if guard.disconnected {
                 bail!("MoQ publisher disconnected");
             }
             guard.catalog = None;
             guard.catalog_sent_since_tick = None;
         }
-        self.origin
+        self.context
+            .origin
             .end_track(track_namespace, &TrackName::from(CATALOG_TRACK_NAME))
             .await?;
-        self.ledger.finish(CATALOG_TRACK_NAME);
+        self.context.ledger.finish(CATALOG_TRACK_NAME);
         tracing::info!(track_namespace = %track_namespace, track_name = CATALOG_TRACK_NAME, "track removed");
         Ok(())
     }
 
     async fn publish_track(&self, track_name: &str) -> Result<()> {
-        let retention = self.state.lock().await.retention(track_name);
-        ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await?;
-        self.state
+        self.context.register_track(track_name).await?;
+        self.context
+            .state
             .lock()
             .await
             .published_tracks
             .insert(track_name.to_string());
-        Ok(self.client.publish(&self.namespace, track_name).await?)
+        Ok(self
+            .context
+            .client
+            .publish(&self.context.namespace, track_name)
+            .await?)
     }
 }

@@ -132,19 +132,36 @@ impl NamespaceState {
     }
 }
 
-pub(crate) struct ConnectedRelay {
+struct BroadcastContext {
     client: Arc<client::Session>,
-    handler: HandlerId,
     origin: OriginalPublisher,
     namespace: Vec<String>,
     track_namespace: TrackNamespace,
     state: Arc<Mutex<NamespaceState>>,
-    announcing: Mutex<()>,
-    catalog: Arc<CatalogTrack>,
-    _catalog_refresh: CatalogRefreshTask,
     ledger: StreamLedger,
 }
 
+impl BroadcastContext {
+    async fn register_track(&self, track_name: &str) -> Result<()> {
+        let retention = self.state.lock().await.retention(track_name);
+        self.ensure_track(track_name, retention).await
+    }
+
+    async fn ensure_track(&self, track_name: &str, retention: Retention) -> Result<()> {
+        ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await
+    }
+}
+
+pub(crate) struct ConnectedRelay {
+    context: Arc<BroadcastContext>,
+    handler: HandlerId,
+    announcing: Mutex<()>,
+    catalog: Arc<CatalogTrack>,
+    _catalog_refresh: CatalogRefreshTask,
+}
+
+/// The session owns this handler, so holding the session here would be a
+/// reference cycle.
 struct RelayEvents {
     origin: OriginalPublisher,
     track_namespace: TrackNamespace,
@@ -156,61 +173,53 @@ impl ConnectedRelay {
     // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
-        let origin = client.original_publisher().clone();
-        let track_namespace = TrackNamespace::from(namespace.as_slice());
-        let ledger = StreamLedger::default();
-        let state = Arc::new(Mutex::new(NamespaceState::default()));
-        let handler = client.add_handler(Arc::new(RelayEvents {
-            origin: origin.clone(),
-            track_namespace: track_namespace.clone(),
-            state: state.clone(),
-            ledger: ledger.clone(),
-        }));
-        let catalog = Arc::new(CatalogTrack::new(
-            client.clone(),
-            origin.clone(),
-            namespace.clone(),
-            track_namespace.clone(),
-            state.clone(),
-            ledger.clone(),
-        ));
-        Self {
+        let context = Arc::new(BroadcastContext {
             client: client.clone(),
-            handler,
-            origin,
+            origin: client.original_publisher().clone(),
+            track_namespace: TrackNamespace::from(namespace.as_slice()),
             namespace,
-            track_namespace,
-            state,
+            state: Arc::new(Mutex::new(NamespaceState::default())),
+            ledger: StreamLedger::default(),
+        });
+        let handler = client.add_handler(Arc::new(RelayEvents {
+            origin: context.origin.clone(),
+            track_namespace: context.track_namespace.clone(),
+            state: context.state.clone(),
+            ledger: context.ledger.clone(),
+        }));
+        let catalog = Arc::new(CatalogTrack::new(context.clone()));
+        Self {
+            context,
+            handler,
             announcing: Mutex::new(()),
             _catalog_refresh: CatalogRefreshTask::run(catalog.clone()),
             catalog,
-            ledger,
         }
     }
 
     pub(crate) fn client(&self) -> &Arc<client::Session> {
-        &self.client
+        &self.context.client
     }
 
     pub(crate) fn namespace(&self) -> &[String] {
-        &self.namespace
+        &self.context.namespace
     }
 
     pub(crate) fn streams(&self) -> Vec<StreamRecord> {
-        self.ledger.snapshot()
+        self.context.ledger.snapshot()
     }
 
     pub(crate) fn transport_stats(&self) -> TransportStats {
-        self.client.transport_stats()
+        self.context.client.transport_stats()
     }
 
     fn stop_answering(&self) {
-        self.client.remove_handler(self.handler);
+        self.context.client.remove_handler(self.handler);
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
         let tracks = {
-            let mut state = self.state.lock().await;
+            let mut state = self.context.state.lock().await;
             if state.closed {
                 return Ok(());
             }
@@ -223,28 +232,35 @@ impl ConnectedRelay {
         };
         for track_name in &tracks {
             result = result.and(
-                self.origin
-                    .end_track(&self.track_namespace, &TrackName::from(track_name))
+                self.context
+                    .origin
+                    .end_track(&self.context.track_namespace, &TrackName::from(track_name))
                     .await,
             );
-            self.ledger.finish(track_name);
+            self.context.ledger.finish(track_name);
         }
         result = result.and(self.catalog.end().await);
         {
             let _announcing = self.announcing.lock().await;
-            if self.client.announces(&self.namespace) {
-                result = result.and(self.client.unannounce(&self.namespace).await);
+            if self.context.client.announces(&self.context.namespace) {
+                result = result.and(
+                    self.context
+                        .client
+                        .unannounce(&self.context.namespace)
+                        .await,
+                );
             }
         }
         self.stop_answering();
-        tracing::info!(track_namespace = %self.track_namespace, "broadcast closed");
+        tracing::info!(track_namespace = %self.context.track_namespace, "broadcast closed");
         result
     }
 
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {
-            self.origin
-                .withdraw_publish(&self.track_namespace, &TrackName::from(track_name))
+            self.context
+                .origin
+                .withdraw_publish(&self.context.track_namespace, &TrackName::from(track_name))
                 .await;
         }
     }
@@ -252,21 +268,22 @@ impl ConnectedRelay {
     pub(crate) async fn announce(&self) -> Result<(), AnnounceError> {
         let _announcing = self.announcing.lock().await;
         let announce_needed = {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.context.state.lock().await;
             guard.ensure_open().map_err(AnnounceError::Other)?;
             guard.catalog.get_or_insert_default();
             !guard.announced
         };
 
         if announce_needed {
-            self.client
-                .announce(&self.namespace)
+            self.context
+                .client
+                .announce(&self.context.namespace)
                 .await
                 .map_err(|error| AnnounceError::Request {
-                    namespace: join_namespace(&self.namespace),
+                    namespace: join_namespace(&self.context.namespace),
                     failure: error.failure,
                 })?;
-            self.state.lock().await.announced = true;
+            self.context.state.lock().await.announced = true;
         }
         Ok(())
     }
@@ -279,37 +296,59 @@ impl ConnectedRelay {
         self.origin_track(track_name).await?;
         let bytes = object.payload.len();
         let outcome = self
+            .context
             .origin
-            .write(&self.track_namespace, &TrackName::from(track_name), object)
+            .write(
+                &self.context.track_namespace,
+                &TrackName::from(track_name),
+                object,
+            )
             .await?;
-        Ok(self.ledger.record_object(track_name, &outcome, bytes))
+        Ok(self
+            .context
+            .ledger
+            .record_object(track_name, &outcome, bytes))
     }
 
     pub(crate) async fn send_group(&self, track_name: &str, payload: Bytes) -> Result<bool> {
         self.origin_track(track_name).await?;
         let bytes = payload.len();
         let outcome = self
+            .context
             .origin
-            .write_group(&self.track_namespace, &TrackName::from(track_name), payload)
+            .write_group(
+                &self.context.track_namespace,
+                &TrackName::from(track_name),
+                payload,
+            )
             .await?;
-        Ok(self.ledger.record_group(track_name, &outcome, bytes))
+        Ok(self
+            .context
+            .ledger
+            .record_group(track_name, &outcome, bytes))
     }
 
     async fn origin_track(&self, track_name: &str) -> Result<()> {
         let (retention, on_subgroups) = {
-            let state = self.state.lock().await;
+            let state = self.context.state.lock().await;
             state.ensure_open()?;
             (
                 state.retention(track_name),
                 state.subgroup_tracks.contains(track_name),
             )
         };
-        ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await?;
+        self.context.ensure_track(track_name, retention).await?;
         if !on_subgroups {
-            self.origin
-                .set_delivery(&self.track_namespace, &TrackName::from(track_name), false)
+            self.context
+                .origin
+                .set_delivery(
+                    &self.context.track_namespace,
+                    &TrackName::from(track_name),
+                    false,
+                )
                 .await?;
-            self.state
+            self.context
+                .state
                 .lock()
                 .await
                 .subgroup_tracks
@@ -318,20 +357,16 @@ impl ConnectedRelay {
         Ok(())
     }
 
-    async fn register_track(&self, track_name: &str) -> Result<()> {
-        let retention = self.state.lock().await.retention(track_name);
-        ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await
-    }
-
     pub(crate) async fn accept_new_group_requests(
         &self,
         track_name: &str,
         requested: Arc<Notify>,
     ) -> Result<()> {
-        self.register_track(track_name).await?;
-        self.origin
+        self.context.register_track(track_name).await?;
+        self.context
+            .origin
             .accept_new_group_requests(
-                &self.track_namespace,
+                &self.context.track_namespace,
                 &TrackName::from(track_name),
                 requested,
             )
@@ -339,8 +374,9 @@ impl ConnectedRelay {
     }
 
     pub(crate) async fn subscribed(&self, track_name: &str) -> watch::Receiver<bool> {
-        self.origin
-            .subscribed(&self.track_namespace, &TrackName::from(track_name))
+        self.context
+            .origin
+            .subscribed(&self.context.track_namespace, &TrackName::from(track_name))
             .await
     }
 
@@ -349,10 +385,11 @@ impl ConnectedRelay {
         track_name: &str,
         demand_sender: mpsc::UnboundedSender<TrackDemand>,
     ) -> Result<()> {
-        self.register_track(track_name).await?;
-        self.origin
+        self.context.register_track(track_name).await?;
+        self.context
+            .origin
             .publish_on_demand(
-                &self.track_namespace,
+                &self.context.track_namespace,
                 &TrackName::from(track_name),
                 demand_sender,
             )
@@ -360,7 +397,8 @@ impl ConnectedRelay {
     }
 
     pub(crate) async fn declare_tracks(&self, track_names: &[String]) -> Result<()> {
-        self.state
+        self.context
+            .state
             .lock()
             .await
             .declared_tracks
@@ -370,7 +408,7 @@ impl ConnectedRelay {
 
     pub(crate) async fn wait_for_subscriber(&self) -> Result<()> {
         let mut subscribed = {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.context.state.lock().await;
             guard.ensure_open()?;
             guard.subscribed_sender().subscribe()
         };
@@ -404,15 +442,17 @@ impl ConnectedRelay {
         publisher_priority: u8,
         retention: Retention,
     ) -> Result<()> {
-        ensure_origin_track(&self.origin, &self.track_namespace, &track.name, retention).await?;
-        self.state
+        self.context.ensure_track(&track.name, retention).await?;
+        self.context
+            .state
             .lock()
             .await
             .offered_retentions
             .insert(track.name.clone(), retention);
-        self.origin
+        self.context
+            .origin
             .set_publisher_priority(
-                &self.track_namespace,
+                &self.context.track_namespace,
                 &TrackName::from(&track.name),
                 publisher_priority,
             )
@@ -427,7 +467,7 @@ impl ConnectedRelay {
     ) -> Result<()> {
         self.announce().await?;
         {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.context.state.lock().await;
             guard.ensure_open()?;
             if !update(guard.catalog.get_or_insert_default()) {
                 return Ok(());
@@ -438,7 +478,7 @@ impl ConnectedRelay {
 
     pub(crate) async fn remove_track(&self, track_name: &str) -> Result<()> {
         let dropped = {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.context.state.lock().await;
             guard.ensure_open()?;
             guard.remove_track(track_name)?
         };
@@ -447,11 +487,12 @@ impl ConnectedRelay {
         };
         self.catalog.send().await?;
         for name in dropped {
-            self.origin
-                .end_track(&self.track_namespace, &TrackName::from(&name))
+            self.context
+                .origin
+                .end_track(&self.context.track_namespace, &TrackName::from(&name))
                 .await?;
-            self.ledger.finish(&name);
-            tracing::info!(track_namespace = %self.track_namespace, track_name = %name, "track removed");
+            self.context.ledger.finish(&name);
+            tracing::info!(track_namespace = %self.context.track_namespace, track_name = %name, "track removed");
         }
         Ok(())
     }
@@ -1646,7 +1687,7 @@ mod tests {
             .wait_for_request(&format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}"))
             .await;
         let (refresh_due, resent_on_move) = {
-            let mut state = connected.state.lock().await;
+            let mut state = connected.context.state.lock().await;
             (state.take_refresh_due(), state.catalog_sent())
         };
         connected.catalog.send().await.unwrap();
@@ -1672,6 +1713,7 @@ mod tests {
         broadcast.announce().await.unwrap();
         let connected = broadcast.relay().clone();
         connected
+            .context
             .state
             .lock()
             .await
