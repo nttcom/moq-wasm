@@ -297,19 +297,15 @@ impl SubgroupSource {
         }
     }
 
-    async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
+    async fn released(&mut self, ended: impl Future<Output = ()>) -> Option<DeliveryControl> {
         let group_id = self.key.group_id();
         let releases = |control: &DeliveryControl| control.releases_held(group_id);
-        let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
-        let run_ended = async move {
-            let _ = cache.datagram_run_ended_or_wait(key, generation).await;
-        };
         let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
         let released = self.delivery_control_receiver.wait_for(releases);
         let released = tokio::select! {
             biased;
             released = released => Some(*released.ok()?),
-            () = run_ended => None,
+            () = ended => None,
             _ = schedule_over => None,
         };
         let control =
@@ -318,12 +314,19 @@ impl SubgroupSource {
             return None;
         }
         self.resumes = control.resumes;
+        Some(control)
+    }
+
+    async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
+        let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
+        let run_ended = async move {
+            let _ = cache.datagram_run_ended_or_wait(key, generation).await;
+        };
+        let control = self.released(run_ended).await?;
         Some(control.largest_at_restart)
     }
 
     async fn held(&mut self, unsent: ObjectCursor) -> Option<ObjectCursor> {
-        let group_id = self.key.group_id();
-        let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let (key, generation, cache) = (self.key, self.generation, self.cache.clone());
         let subgroup_ended = async move {
             let mut cursor = unsent;
@@ -343,22 +346,9 @@ impl SubgroupSource {
                 };
             }
         };
-        let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
-        let released = self.delivery_control_receiver.wait_for(releases);
-        let released = tokio::select! {
-            biased;
-            released = released => Some(*released.ok()?),
-            () = subgroup_ended => None,
-            _ = schedule_over => None,
-        };
-        let control =
-            released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
-        if control.is_past_end(group_id) {
-            return None;
-        }
-        self.resumes = control.resumes;
-        control
-            .resume_object_id(group_id, unsent)
+        self.released(subgroup_ended)
+            .await?
+            .resume_object_id(self.key.group_id(), unsent)
             .map(ObjectCursor::At)
     }
 }
