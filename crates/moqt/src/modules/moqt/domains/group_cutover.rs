@@ -4,13 +4,10 @@ pub(crate) struct GroupCutover {
     current_start: u64,
     /// The newest group handed out by the previous connection.
     newest: Option<u64>,
-    state: Cutover,
+    /// The first group left to the current connection; `None` until that
+    /// connection first delivers.
+    cutover: Option<u64>,
     changed: watch::Sender<()>,
-}
-
-enum Cutover {
-    Waiting,
-    At(u64),
 }
 
 impl GroupCutover {
@@ -18,7 +15,7 @@ impl GroupCutover {
         Self {
             current_start,
             newest,
-            state: Cutover::Waiting,
+            cutover: None,
             changed: watch::Sender::new(()),
         }
     }
@@ -26,10 +23,7 @@ impl GroupCutover {
     /// Returns whether the previous connection still owes a group before the
     /// cutover.
     pub(crate) fn previous_owes_group(&self) -> bool {
-        let cutover = match &self.state {
-            Cutover::Waiting => self.cutover_after(self.newest),
-            Cutover::At(cutover) => *cutover,
-        };
+        let cutover = self.cutover.unwrap_or_else(|| self.earliest_cutover());
         self.newest.is_some_and(|newest| newest + 1 < cutover)
     }
 
@@ -39,10 +33,7 @@ impl GroupCutover {
     }
 
     pub(crate) fn take_previous(&mut self, group_id: u64) -> bool {
-        let takes = match &self.state {
-            Cutover::At(cutover) => group_id < *cutover,
-            Cutover::Waiting => true,
-        };
+        let takes = self.cutover.is_none_or(|cutover| group_id < cutover);
         if takes {
             let newest = self.newest.map_or(group_id, |newest| newest.max(group_id));
             if self.newest != Some(newest) {
@@ -54,11 +45,11 @@ impl GroupCutover {
     }
 
     pub(crate) fn take_current(&mut self, group_id: u64) -> bool {
-        let cutover = match &self.state {
-            Cutover::At(cutover) => *cutover,
-            Cutover::Waiting => {
-                let cutover = self.cutover_after(self.newest);
-                self.state = Cutover::At(cutover);
+        let cutover = match self.cutover {
+            Some(cutover) => cutover,
+            None => {
+                let cutover = self.earliest_cutover();
+                self.cutover = Some(cutover);
                 self.changed.send_replace(());
                 cutover
             }
@@ -66,22 +57,14 @@ impl GroupCutover {
         group_id >= cutover
     }
 
-    fn cutover_after(&self, newest: Option<u64>) -> u64 {
-        newest
+    fn earliest_cutover(&self) -> u64 {
+        self.newest
             .map_or(0, |newest| newest + 1)
             .max(self.current_start)
     }
 
-    #[cfg(test)]
-    fn cutover(&self) -> Option<u64> {
-        match self.state {
-            Cutover::Waiting => None,
-            Cutover::At(cutover) => Some(cutover),
-        }
-    }
-
     pub(crate) fn is_cut_over(&self) -> bool {
-        matches!(self.state, Cutover::At(_))
+        self.cutover.is_some()
     }
 }
 
@@ -420,7 +403,7 @@ mod tests {
                             // Act
                             let owed = cutover.previous_owes_group();
                             let newest = cutover.newest;
-                            let expected = match cutover.cutover() {
+                            let expected = match cutover.cutover {
                                 Some(cutover) => {
                                     newest.is_some_and(|newest| newest + 1 < cutover)
                                 }
@@ -448,7 +431,7 @@ mod tests {
                 let mut current_taken = BTreeSet::new();
 
                 for event in migration.events {
-                    let before = (cutover.newest, cutover.cutover());
+                    let before = (cutover.newest, cutover.cutover);
 
                     // Act
                     match event {
@@ -473,8 +456,8 @@ mod tests {
                     // below every group taken from the current one
                     let woken = changes.has_changed().unwrap();
                     changes.mark_unchanged();
-                    prop_assert_eq!(woken, before != (cutover.newest, cutover.cutover()));
-                    if let Some(cut) = cutover.cutover() {
+                    prop_assert_eq!(woken, before != (cutover.newest, cutover.cutover));
+                    if let Some(cut) = cutover.cutover {
                         prop_assert!(
                             previous_taken.iter().all(|group_id| *group_id < cut),
                             "previous groups {:?} not before cutover {}", previous_taken, cut
