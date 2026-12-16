@@ -4,23 +4,18 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::modules::directory::track::DownstreamSubscription;
-use crate::{
-    config::DEFAULT_RENDEZVOUS_TIMEOUT,
-    modules::{
-        control_plane::{
-            relay_context::RelayContext, sequences::new_group_request::NewGroupRequest,
-        },
-        data_plane::cache::store::TrackCacheStore,
-        directory::{
-            RendezvousWaiter, RendezvousWake, TrackEntry, TrackLookup, TrackReservation,
-            track::{CreationFailure, CreationState, TrackState},
-        },
-        domain::{
-            delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
-            track_key::TrackKey,
-        },
-        session::handler::subscribe::SubscribeHandler,
+use crate::modules::{
+    control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
+    data_plane::cache::store::TrackCacheStore,
+    directory::{
+        RendezvousWaiter, RendezvousWake, TrackEntry, TrackLookup, TrackReservation,
+        track::{CreationFailure, CreationState, TrackState},
     },
+    domain::{
+        delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
+    },
+    session::handler::subscribe::SubscribeHandler,
 };
 
 use moqt::object::{ContentExists, Location};
@@ -34,18 +29,7 @@ use self::{
     track_creation_task::TrackCreationTask,
 };
 
-#[derive(Clone, Copy)]
-pub(crate) struct Subscribe {
-    pub(crate) rendezvous_timeout: Duration,
-}
-
-impl Default for Subscribe {
-    fn default() -> Self {
-        Self {
-            rendezvous_timeout: DEFAULT_RENDEZVOUS_TIMEOUT,
-        }
-    }
-}
+pub(crate) struct Subscribe;
 
 pub(crate) const UPSTREAM_ATTEMPTS: usize = 3;
 
@@ -290,7 +274,7 @@ impl Subscribe {
             handler,
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
-        let Some(timeout) = self.hold(&*request.handler) else {
+        let Some(timeout) = self.hold(ctx, &*request.handler) else {
             return self.serve(ctx, session_id, request, None).await;
         };
         let track_key = request.track_key();
@@ -358,9 +342,9 @@ impl Subscribe {
     /// How long to hold the SUBSCRIBE for a publisher, capped at the relay's
     /// limit. `None` when RENDEZVOUS_TIMEOUT is 0 or absent (always absent on
     /// draft-14), which asks for an immediate answer (draft-18 §10.2.6).
-    fn hold(&self, handler: &dyn SubscribeHandler) -> Option<Duration> {
+    fn hold(&self, ctx: &RelayContext, handler: &dyn SubscribeHandler) -> Option<Duration> {
         let requested = handler.rendezvous_timeout()?;
-        (!requested.is_zero()).then(|| requested.min(self.rendezvous_timeout))
+        (!requested.is_zero()).then(|| requested.min(ctx.rendezvous_timeout))
     }
 
     /// Refuses the held SUBSCRIBE with TIMEOUT: no publisher appeared within
@@ -787,11 +771,10 @@ mod tests {
         session_id: SessionId,
         handler: Box<dyn SubscribeHandler>,
     ) {
-        let subscribe = Subscribe::default();
-        let mut step = subscribe.begin(ctx, session_id, handler).await;
+        let mut step = Subscribe.begin(ctx, session_id, handler).await;
         while let SubscribeStep::Waiting(pending, wait) = step {
             let end = wait.run().await;
-            step = subscribe.resume(ctx, session_id, pending, end).await;
+            step = Subscribe.resume(ctx, session_id, pending, end).await;
         }
     }
 
@@ -1292,7 +1275,7 @@ mod tests {
     ) -> Acceptance {
         let (repository, _subscriber, _mailbox_receiver) =
             session_repository_with_upstream_session_and_mailbox(2);
-        Subscribe::default()
+        Subscribe
             .accept_downstream_subscription(
                 &relay_context(table, repository, cache_store),
                 2,
@@ -1415,16 +1398,15 @@ mod tests {
             rendezvous_timeout: Some(std::time::Duration::from_secs(10)),
             ..MockSubscribeHandler::default()
         };
-        let SubscribeStep::Waiting(pending, _wait) = Subscribe::default()
-            .begin(&ctx, 2, Box::new(handler.clone()))
-            .await
+        let SubscribeStep::Waiting(pending, _wait) =
+            Subscribe.begin(&ctx, 2, Box::new(handler.clone())).await
         else {
             panic!("the SUBSCRIBE should be held for a publisher");
         };
         assert_eq!(table.watched_namespaces(), [ns("ns")].into());
 
         // Act
-        let step = Subscribe::default()
+        let step = Subscribe
             .resume(&ctx, 2, pending, WaitEnd::Hold(HoldEnd::PublisherAppeared))
             .await;
 
@@ -1454,9 +1436,8 @@ mod tests {
             ..relay_context(&table, repository, &Arc::new(TrackCacheStore::new()))
         };
         let handler = MockSubscribeHandler::default();
-        let SubscribeStep::Waiting(pending, _wait) = Subscribe::default()
-            .begin(&ctx, 2, Box::new(handler.clone()))
-            .await
+        let SubscribeStep::Waiting(pending, _wait) =
+            Subscribe.begin(&ctx, 2, Box::new(handler.clone())).await
         else {
             panic!("the SUBSCRIBE should wait for the track's creation");
         };
@@ -1514,7 +1495,7 @@ mod tests {
         let handler = MockSubscribeHandler::default();
 
         // Act
-        Subscribe::default()
+        Subscribe
             .accept_downstream_subscription(
                 &relay_context(
                     &table,
@@ -1583,7 +1564,7 @@ mod tests {
         );
 
         // Act
-        Subscribe::default()
+        Subscribe
             .accept_downstream_subscription(
                 &relay_context(
                     &table,

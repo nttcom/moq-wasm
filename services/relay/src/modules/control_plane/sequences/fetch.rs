@@ -3,7 +3,7 @@ mod upstream_fetch_task;
 use moqt::RequestErrorCode;
 use upstream_fetch_task::{UpstreamFetchStart, UpstreamFetchTask};
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use moqt::fetch::{
     FetchParams, JoinPoint, JoinedSubscription, JoiningFetchError, JoiningFetchRefusal,
@@ -28,9 +28,7 @@ use crate::modules::{
     session::handler::fetch::FetchHandler,
 };
 
-pub(crate) struct Fetch {
-    pub(crate) fill_timeout: Duration,
-}
+pub(crate) struct Fetch;
 
 struct CacheTarget {
     cache: Arc<TrackCache>,
@@ -128,7 +126,7 @@ impl Fetch {
             ..
         } = ctx;
         let request_id = handler.request_id();
-        let fill_budget = FillBudget::new(handler.fill_timeout(), self.fill_timeout);
+        let fill_budget = FillBudget::new(handler.fill_timeout(), ctx.fetch_fill_timeout);
 
         let (target, source) = match self.resolve_target_and_source(
             session_id,
@@ -545,8 +543,9 @@ impl Fetch {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
-    use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
     use crate::modules::auth::test_support::RunningRelay;
     use crate::modules::data_plane::cache::track_cache::OpenSubgroupGuard;
     use crate::modules::directory::track::{DownstreamSubscription, ProducerState};
@@ -582,10 +581,6 @@ mod tests {
         },
     };
     use moqt::subscribe::{FilterType, SubscribeOption};
-
-    const FETCH: Fetch = Fetch {
-        fill_timeout: DEFAULT_FETCH_FILL_TIMEOUT,
-    };
 
     const CATALOG: &[u8] = b"catalog";
 
@@ -627,7 +622,7 @@ mod tests {
                 producer(SubscriptionInitiator::Subscriber),
             );
         }
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(
@@ -678,7 +673,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(
@@ -737,7 +732,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(
@@ -812,7 +807,7 @@ mod tests {
         )
         .await;
         let oks = handler.oks.clone();
-        FETCH
+        Fetch
             .handle(
                 &RelayContext {
                     directory: table,
@@ -986,7 +981,7 @@ mod tests {
         let end = location(0, 1);
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1015,7 +1010,7 @@ mod tests {
         let end = location(0, 1);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1039,7 +1034,7 @@ mod tests {
         let end = location(0, 3);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1063,7 +1058,7 @@ mod tests {
         let end = location(1, 2);
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1095,7 +1090,7 @@ mod tests {
         let requested_end = location(2, 0);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, requested_end)),
@@ -1125,7 +1120,7 @@ mod tests {
         cache.begin_live_ingest();
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(0, 1), location(0, 2))),
             &InMemoryLocalPubSubDirectory::new(),
@@ -1157,7 +1152,7 @@ mod tests {
         cache.begin_live_ingest();
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 4))),
             &table,
@@ -1179,7 +1174,7 @@ mod tests {
         let _open_g2 = open_group(&cache, 2, &[0]);
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 0))),
             &InMemoryLocalPubSubDirectory::new(),
@@ -1201,7 +1196,7 @@ mod tests {
         let end = location(1, 4);
 
         // Act
-        let (_, source) = FETCH
+        let (_, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1235,7 +1230,7 @@ mod tests {
             session_repository_with_sessions(vec![], VerifiedToken::full_access()).await;
         let handler =
             MockFetchHandler::fetching(standalone_fetch_params(location(1, 2), location(1, 4)));
-        FETCH
+        Fetch
             .handle(
                 &RelayContext {
                     directory: Arc::new(table),
@@ -1321,7 +1316,7 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
 
         // Act
-        let result = FETCH.resolve_fetch_target(
+        let result = Fetch.resolve_fetch_target(
             1,
             &MockFetchHandler::fetching(relative_joining_fetch_params(999)),
             &table,
@@ -1348,7 +1343,7 @@ mod tests {
         );
 
         // Act
-        let result = FETCH.resolve_fetch_target(
+        let result = Fetch.resolve_fetch_target(
             2,
             &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
             &table,
@@ -1403,7 +1398,7 @@ mod tests {
         );
 
         // Act
-        let result = FETCH.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
+        let result = Fetch.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
 
         // Assert: draft-18 §10.12.2
         let Err(error) = result else {
@@ -1427,7 +1422,7 @@ mod tests {
         register_joined(&table, subscription, true);
 
         // Act
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(2, &draft18_joining_fetch(), &table)
             .unwrap();
 
@@ -1442,7 +1437,7 @@ mod tests {
         register_joined(&table, downstream_subscription(key, None), false);
 
         // Act
-        let result = FETCH.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
+        let result = Fetch.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
 
         // Assert
         assert!(
@@ -1536,7 +1531,7 @@ mod tests {
         );
 
         // Act
-        let target = FETCH
+        let target = Fetch
             .resolve_fetch_target(
                 2,
                 &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
@@ -1567,7 +1562,7 @@ mod tests {
         let _open_g1 = open_group(&cache, 1, &[0, 1]);
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(FetchParams::RelativeJoining {
@@ -1607,7 +1602,7 @@ mod tests {
         );
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(FetchParams::AbsoluteJoining {
@@ -1644,7 +1639,7 @@ mod tests {
         );
 
         // Act
-        let (target, source) = FETCH
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(FetchParams::RelativeJoining {
@@ -1681,7 +1676,7 @@ mod tests {
         );
 
         // Act
-        let result = FETCH.resolve_target_and_source(
+        let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(FetchParams::AbsoluteJoining {
                 joining_request_id: 100,
