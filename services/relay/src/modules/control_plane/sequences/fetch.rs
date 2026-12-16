@@ -249,13 +249,7 @@ impl Fetch {
             }
         }
         for resolved in upstream_publisher_resolver
-            .resolve(
-                table,
-                &ctx.namespaces,
-                &target.track_namespace,
-                &target.track_name,
-                requester,
-            )
+            .resolve(table, &ctx.namespaces, &target.track_key, requester)
             .await
         {
             let Some(publisher_session_id) = upstream_publisher_resolver
