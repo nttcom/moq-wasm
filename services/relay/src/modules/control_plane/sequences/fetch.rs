@@ -10,7 +10,6 @@ use moqt::fetch::{
     JoiningStart, resolve_joining_fetch,
 };
 
-use crate::modules::domain::track_key::{TrackName, TrackNamespace};
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -41,8 +40,6 @@ struct CacheTarget {
 
 struct FetchTarget {
     track_key: TrackKey,
-    track_namespace: TrackNamespace,
-    track_name: TrackName,
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
 }
@@ -277,8 +274,8 @@ impl Fetch {
             Some(failure) => (failure.code(), failure.reason()),
             None => {
                 tracing::warn!(
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     "No upstream publisher found for fetch"
                 );
                 (
@@ -331,8 +328,8 @@ impl Fetch {
         let fetched = forwarder
             .fetch(
                 publisher_session_id,
-                target.track_namespace.clone(),
-                target.track_name.clone(),
+                target.track_key.track_namespace.clone(),
+                target.track_key.track_name.clone(),
                 target.start_location,
                 target.end_location,
                 moqt::fetch::FetchOption {
@@ -347,8 +344,8 @@ impl Fetch {
                     .await;
                 tracing::info!(
                     publisher_session_id,
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     upstream_request_id = handle.request_id,
                     "Upstream FETCH_OK received; starting cache fill"
                 );
@@ -361,8 +358,8 @@ impl Fetch {
                 tracing::warn!(
                     error = %failure,
                     publisher_session_id = publisher_session_id,
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     "Upstream FETCH failed"
                 );
                 Err(failure)
@@ -401,9 +398,7 @@ impl Fetch {
                 start_location,
                 end_location,
             } => Ok(FetchTarget {
-                track_key: TrackKey::new(track_namespace.clone(), track_name.clone()),
-                track_namespace,
-                track_name,
+                track_key: TrackKey::new(track_namespace, track_name),
                 start_location,
                 end_location,
             }),
@@ -440,8 +435,8 @@ impl Fetch {
         let end_location = target.end_location;
         let Some(cache) = cache_store.get(&target.track_key) else {
             tracing::debug!(
-                track_namespace = %target.track_namespace,
-                track_name = %target.track_name,
+                track_namespace = %target.track_key.track_namespace,
+                track_name = %target.track_key.track_name,
                 "No cached track for fetch"
             );
             return Ok(FetchSource::Upstream);
@@ -457,8 +452,8 @@ impl Fetch {
             FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
             FetchRangeResolution::NotCovered => {
                 tracing::debug!(
-                    track_namespace = %target.track_namespace,
-                    track_name = %target.track_name,
+                    track_namespace = %target.track_key.track_namespace,
+                    track_name = %target.track_key.track_name,
                     start_group_id = start_location.group_id,
                     start_object_id = start_location.object_id,
                     end_group_id = end_location.group_id,
@@ -541,8 +536,6 @@ impl Fetch {
         }
 
         Ok(FetchTarget {
-            track_namespace: downstream_sub.track_key.track_namespace.clone(),
-            track_name: downstream_sub.track_key.track_name.clone(),
             track_key: downstream_sub.track_key,
             start_location,
             end_location,
@@ -567,7 +560,7 @@ mod tests {
             verified_token::VerifiedToken,
         },
         directory::track::SubscriptionInitiator,
-        domain::session_peer::SessionPeer,
+        domain::{session_peer::SessionPeer, track_key::TrackName},
         test_support::{
             directory_fixtures::{
                 PUBLISHER_SESSION, active_upstream, producer, producer_with, register_downstream,
@@ -1005,8 +998,7 @@ mod tests {
         // Assert
         match source {
             FetchSource::Upstream => {
-                assert_eq!(target.track_namespace, ns("ns"));
-                assert_eq!(target.track_name, "track");
+                assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
@@ -1554,8 +1546,6 @@ mod tests {
 
         // Assert
         assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
-        assert_eq!(target.track_namespace, ns("ns"));
-        assert_eq!(target.track_name, "track");
         assert_eq!(target.end_location, location(10, 6));
     }
 
@@ -1592,8 +1582,7 @@ mod tests {
         // Assert
         match source {
             FetchSource::Upstream => {
-                assert_eq!(target.track_namespace, ns("ns"));
-                assert_eq!(target.track_name, "track");
+                assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }

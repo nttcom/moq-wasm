@@ -121,7 +121,6 @@ mod tests {
     use moqt::RequestErrorCode;
 
     use super::*;
-    use crate::modules::domain::track_key::TrackName;
     use crate::modules::test_support::ns;
     use crate::{
         config::DEFAULT_FETCH_FILL_TIMEOUT,
@@ -153,8 +152,6 @@ mod tests {
             handler: Box::new(handler),
             target: FetchTarget {
                 track_key: TrackKey::new(ns("ns"), "track"),
-                track_namespace: ns("ns"),
-                track_name: TrackName::from("track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
             },
