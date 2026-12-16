@@ -20,6 +20,7 @@ redis = { version = "1.2.2", default-features = false, features = ["tokio-comp",
 thiserror = { workspace = true }
 
 [dev-dependencies]
+http-server = { path = "../../crates/http-server", features = ["testing"] }
 opentelemetry_sdk = { workspace = true, features = ["testing", "metrics"] }
 tracing-subscriber = { workspace = true, default-features = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }

@@ -9,7 +9,7 @@ Minimal HTTP helpers (over `reqwest`) for Google Cloud APIs. Every call authenti
 | `metadata_token.rs` | `MetadataToken`, `identity_token` | Fetches service-account OAuth access tokens (`Authorization: Bearer`) and audience-scoped Google ID tokens from the metadata server. |
 | `cloud_storage.rs` | `CloudStorageBucket`, `Endpoint` | Downloads objects with generation and uploads with `ifGenerationMatch` via the Cloud Storage JSON API. |
 | `jwt.rs` | `IapVerifier`, `IdTokenVerifier` | Verifies ES256 IAP assertions and RS256 Google ID tokens using a shared JWKS cache. |
-| `testing.rs` | `FakeCloudStorage`, `SilentServer`, `TestIapKey` | In-memory test doubles on `http-server`'s `HttpServer` (behind the `testing` feature). |
+| `testing.rs` | `FakeCloudStorage`, `SilentServer`, `TestIapKey`, `TestRsaKey` | In-memory test doubles on `http-server`'s `HttpServer` (behind the `testing` feature). |
 
 ## Key Details
 

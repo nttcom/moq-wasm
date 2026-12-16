@@ -318,17 +318,12 @@ fn decode_jws_json<T: DeserializeOwned>(segment: &str) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
-    use aws_lc_rs::{
-        rand::SystemRandom,
-        rsa::KeySize,
-        signature::{KeyPair, RSA_PKCS1_SHA256, RsaKeyPair},
-    };
     use http_server::testing::StubServer;
     use hyper::StatusCode;
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::testing::{SilentServer, TestIapKey};
+    use crate::testing::{SilentServer, TestIapKey, TestRsaKey};
 
     const NOW: u64 = 1_800_000_000;
     const IAP_AUDIENCE: &str = "/projects/123/locations/region/services/console";
@@ -352,32 +347,6 @@ mod tests {
             "iat": NOW - 10,
             "exp": NOW + 590,
         })
-    }
-
-    fn rsa_jwk(kid: &str, key: &RsaKeyPair) -> Value {
-        let public = key.public_key();
-        json!({
-            "kid": kid,
-            "kty": "RSA",
-            "alg": "RS256",
-            "n": URL_SAFE_NO_PAD.encode(public.modulus().big_endian_without_leading_zero()),
-            "e": URL_SAFE_NO_PAD.encode(public.exponent().big_endian_without_leading_zero()),
-        })
-    }
-
-    fn sign_rsa(key: &RsaKeyPair, kid: &str, payload: &Value) -> String {
-        let header = URL_SAFE_NO_PAD.encode(json!({ "alg": "RS256", "kid": kid }).to_string());
-        let payload = URL_SAFE_NO_PAD.encode(payload.to_string());
-        let signed = format!("{header}.{payload}");
-        let mut signature = vec![0; key.public_modulus_len()];
-        key.sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            signed.as_bytes(),
-            &mut signature,
-        )
-        .unwrap();
-        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
     }
 
     fn id_token_claims() -> Value {
@@ -515,10 +484,10 @@ mod tests {
     #[tokio::test]
     async fn id_token_of_any_listed_service_account_passes_and_skips_non_rsa_keys() {
         // Arrange
-        let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
+        let key = TestRsaKey::new("k1");
         let ec = TestIapKey::new("ec-1");
-        let keys = jwks_server(vec![ec.jwk(), rsa_jwk("k1", &key)]).await;
-        let token = sign_rsa(&key, "k1", &id_token_claims());
+        let keys = jwks_server(vec![ec.jwk(), key.jwk()]).await;
+        let token = key.sign(&id_token_claims());
 
         // Act / Assert
         id_verifier(&keys).verify(&token, NOW).await.unwrap();
@@ -527,8 +496,8 @@ mod tests {
     #[tokio::test]
     async fn id_token_differing_in_any_checked_claim_is_refused() {
         // Arrange
-        let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
-        let keys = jwks_server(vec![rsa_jwk("k1", &key)]).await;
+        let key = TestRsaKey::new("k1");
+        let keys = jwks_server(vec![key.jwk()]).await;
         let verifier = id_verifier(&keys);
         let changes = [
             ("iss", json!("https://evil.example")),
@@ -541,7 +510,7 @@ mod tests {
         for (claim, value) in changes {
             let mut payload = id_token_claims();
             payload[claim] = value;
-            let token = sign_rsa(&key, "k1", &payload);
+            let token = key.sign(&payload);
 
             // Act / Assert
             assert!(verifier.verify(&token, NOW).await.is_err(), "{claim}");
@@ -551,12 +520,12 @@ mod tests {
     #[tokio::test]
     async fn id_token_signed_by_another_key_or_tampered_with_is_refused() {
         // Arrange
-        let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
-        let other = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
-        let keys = jwks_server(vec![rsa_jwk("k1", &key)]).await;
+        let key = TestRsaKey::new("k1");
+        let other = TestRsaKey::new("k1");
+        let keys = jwks_server(vec![key.jwk()]).await;
         let verifier = id_verifier(&keys);
-        let forged = sign_rsa(&other, "k1", &id_token_claims());
-        let token = sign_rsa(&key, "k1", &id_token_claims());
+        let forged = other.sign(&id_token_claims());
+        let token = key.sign(&id_token_claims());
         let (signed, signature) = token.rsplit_once('.').unwrap();
         let (header, _) = signed.split_once('.').unwrap();
         let mut payload = id_token_claims();
@@ -571,7 +540,7 @@ mod tests {
         assert!(verifier.verify(&tampered, NOW).await.is_err());
         assert!(
             verifier
-                .verify(&sign_rsa(&key, "k2", &id_token_claims()), NOW)
+                .verify(&key.sign_with_kid("k2", &id_token_claims()), NOW)
                 .await
                 .is_err()
         );
@@ -580,13 +549,13 @@ mod tests {
     #[tokio::test]
     async fn id_token_throttles_refetches_for_unknown_kids() {
         // Arrange
-        let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
-        let keys = jwks_server(vec![rsa_jwk("k1", &key)]).await;
+        let key = TestRsaKey::new("k1");
+        let keys = jwks_server(vec![key.jwk()]).await;
         let verifier = id_verifier(&keys);
 
         // Act
         for kid in ["missing-1", "missing-2", "missing-3"] {
-            let token = sign_rsa(&key, kid, &id_token_claims());
+            let token = key.sign_with_kid(kid, &id_token_claims());
             assert!(verifier.verify(&token, NOW).await.is_err());
         }
 
@@ -604,8 +573,8 @@ mod tests {
             vec![ACCOUNT.into()],
         )
         .unwrap();
-        let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
-        let token = sign_rsa(&key, "k1", &id_token_claims());
+        let key = TestRsaKey::new("k1");
+        let token = key.sign(&id_token_claims());
 
         // Act
         let result = tokio::time::timeout(

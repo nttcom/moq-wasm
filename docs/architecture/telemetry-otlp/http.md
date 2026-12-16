@@ -4,7 +4,7 @@
 
 ## What
 
-Add `http` 1.x to `telemetry-otlp` so `inject_trace_context` and `continue_trace_from` read and write W3C `traceparent` headers directly on `http::HeaderMap`.
+Add `http` 1.x to `telemetry-otlp` so `current_trace_headers` and `continue_trace_from` read and write W3C `traceparent` headers directly on `http::HeaderMap`.
 
 ## Context
 

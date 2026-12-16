@@ -62,8 +62,46 @@ fn outcome(result: &Result<VerifiedToken, VerifyError>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::outcome;
-    use crate::modules::auth::{token_verifier::VerifyError, verified_token::VerifiedToken};
+    use auth_token::ClaimPolicy;
+    use http_server::testing::StubServer;
+    use opentelemetry::{global, trace::TracerProvider as _};
+    use opentelemetry_sdk::{propagation::TraceContextPropagator, trace::SdkTracerProvider};
+    use tracing::Instrument;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::{VtsTokenVerifier, outcome};
+    use crate::modules::auth::{
+        token_verifier::{TokenVerifier, VerifyError},
+        verified_token::VerifiedToken,
+    };
+
+    #[tokio::test]
+    async fn the_request_to_the_vts_carries_the_trace_of_the_verification() {
+        // Arrange
+        global::set_text_map_propagator(TraceContextPropagator::new());
+        let provider = SdkTracerProvider::builder().build();
+        let _default = telemetry_otlp::testing::set_default(
+            tracing_subscriber::registry()
+                .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test"))),
+        );
+        let vts = StubServer::run(200u16.try_into().unwrap(), "{}").await;
+        let verifier =
+            VtsTokenVerifier::new(vts.url().to_string(), ClaimPolicy::default()).unwrap();
+        let caller = tracing::info_span!("caller");
+        let caller_traceparent = caller
+            .in_scope(telemetry_otlp::current_traceparent)
+            .unwrap();
+        let trace_id = caller_traceparent.split('-').nth(1).unwrap();
+
+        // Act
+        let _ = verifier.verify("jwt").instrument(caller).await;
+
+        // Assert
+        let headers = &vts.requests()[0].headers;
+        let traceparent = headers["traceparent"].to_str().unwrap();
+        assert_eq!(traceparent.split('-').nth(1), Some(trace_id));
+        assert_eq!(headers["x-original-traceparent"], headers["traceparent"]);
+    }
 
     #[test]
     fn outcome_names_each_verification_result() {

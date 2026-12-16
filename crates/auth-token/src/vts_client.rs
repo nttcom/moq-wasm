@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use reqwest::{StatusCode, header::HeaderMap};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::{Access, ClaimError, ClaimPolicy, SignedToken};
@@ -21,10 +21,8 @@ pub enum VtsVerifyError {
 pub enum AuthorizeError {
     #[error("no token")]
     MissingToken,
-    #[error("token rejected: {0}")]
-    Unauthorized(String),
-    #[error("VTS unavailable: {0:#}")]
-    Unavailable(#[source] anyhow::Error),
+    #[error(transparent)]
+    Verify(#[from] VtsVerifyError),
     /// The lifetime or a namespace claim fails `SignedToken::check`.
     #[error("invalid claims: {0}")]
     InvalidClaims(#[source] ClaimError),
@@ -38,8 +36,12 @@ impl AuthorizeError {
     pub fn http_error(&self) -> (StatusCode, &'static str) {
         match self {
             Self::MissingToken => (StatusCode::UNAUTHORIZED, "a bearer token is required"),
-            Self::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "invalid_token"),
-            Self::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
+            Self::Verify(VtsVerifyError::Unauthorized(_)) => {
+                (StatusCode::UNAUTHORIZED, "invalid_token")
+            }
+            Self::Verify(VtsVerifyError::Unavailable(_)) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable")
+            }
             Self::InvalidClaims(_) => (StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
         }
@@ -74,13 +76,11 @@ impl VtsClient {
     }
 
     pub async fn verify(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
-        let mut headers = HeaderMap::new();
-        telemetry_otlp::inject_trace_context(&tracing::Span::current(), &mut headers);
         let response = self
             .http
             .post(&self.verify_url)
             .timeout(VERIFY_TIMEOUT)
-            .headers(headers)
+            .headers(telemetry_otlp::current_trace_headers())
             .json(&VerifyRequest { token })
             .send()
             .await
@@ -108,9 +108,9 @@ impl VtsClient {
     /// app covers `namespace_prefix` under `policy`.
     ///
     /// Fails with `MissingToken` when `token` is `None` (before calling the
-    /// VTS), `Unauthorized` / `Unavailable` as `verify` does, `InvalidClaims`
-    /// when `SignedToken::check` fails, and `Forbidden` for a relay token or
-    /// a claim that does not cover the prefix.
+    /// VTS), `Verify` with the error of `verify`, `InvalidClaims` when
+    /// `SignedToken::check` fails, and `Forbidden` for a relay token or a
+    /// claim that does not cover the prefix.
     pub async fn authorize(
         &self,
         token: Option<&str>,
@@ -119,10 +119,7 @@ impl VtsClient {
         policy: ClaimPolicy,
     ) -> Result<SignedToken, AuthorizeError> {
         let token = token.ok_or(AuthorizeError::MissingToken)?;
-        let verified = self.verify(token).await.map_err(|error| match error {
-            VtsVerifyError::Unauthorized(reason) => AuthorizeError::Unauthorized(reason),
-            VtsVerifyError::Unavailable(error) => AuthorizeError::Unavailable(error),
-        })?;
+        let verified = self.verify(token).await?;
         check_access(
             &verified,
             access,
@@ -152,6 +149,8 @@ fn check_access(
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use http_server::testing::StubServer;
     use hyper::StatusCode;
     use serde_json::json;
@@ -215,8 +214,8 @@ mod tests {
         assert_eq!(
             [
                 AuthorizeError::MissingToken,
-                AuthorizeError::Unauthorized("bad".to_string()),
-                AuthorizeError::Unavailable(anyhow::anyhow!("down")),
+                VtsVerifyError::Unauthorized("bad".to_string()).into(),
+                VtsVerifyError::Unavailable(anyhow::anyhow!("down")).into(),
                 AuthorizeError::InvalidClaims(ClaimError::Expired),
                 AuthorizeError::Forbidden,
             ]
@@ -278,9 +277,42 @@ mod tests {
         // Assert
         assert_eq!(verified.unwrap().app_id, "APP");
         assert!(
-            matches!(unauthorized, Err(AuthorizeError::Unauthorized(ref reason)) if reason == "bad")
+            matches!(unauthorized, Err(AuthorizeError::Verify(VtsVerifyError::Unauthorized(ref reason))) if reason == "bad")
         );
-        assert!(matches!(unavailable, Err(AuthorizeError::Unavailable(_))));
+        assert!(matches!(
+            unavailable,
+            Err(AuthorizeError::Verify(VtsVerifyError::Unavailable(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn authorize_reports_a_vts_failure_with_its_message_and_cause() {
+        // Arrange
+        let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
+        let failing = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
+        let authorize = |server: &StubServer| {
+            let client = VtsClient::new(format!("{}/verify", server.url()));
+            async move {
+                let error = client
+                    .authorize(Some("jwt"), Access::Calls, "APP/room", POLICY)
+                    .await
+                    .unwrap_err();
+                let cause = error.source().map(ToString::to_string);
+                (error.to_string(), cause)
+            }
+        };
+
+        // Act
+        let unauthorized = authorize(&rejecting).await;
+        let unavailable = authorize(&failing).await;
+
+        // Assert
+        assert_eq!(unauthorized, ("token rejected: bad".to_string(), None));
+        let cause = "unexpected VTS status 500 Internal Server Error".to_string();
+        assert_eq!(
+            unavailable,
+            (format!("VTS unavailable: {cause}"), Some(cause))
+        );
     }
 
     #[tokio::test]
