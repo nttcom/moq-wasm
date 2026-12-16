@@ -61,10 +61,6 @@ impl NamespaceWatchers {
                 self.notify(handler.track_namespace, false);
                 None
             }
-            event @ SessionEvent::Disconnected() => {
-                self.close();
-                Some(event)
-            }
             event => Some(event),
         }
     }
@@ -232,20 +228,6 @@ mod tests {
                 Some(event("anon/room/bob", true)),
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn disconnected_ends_every_watcher_and_is_returned() {
-        // Arrange
-        let watchers = NamespaceWatchers::default();
-        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
-
-        // Act
-        let returned = watchers.handle(SessionEvent::Disconnected()).await;
-
-        // Assert
-        assert!(matches!(returned, Some(SessionEvent::Disconnected())));
-        assert!(room.recv().await.is_none());
     }
 
     #[tokio::test]
