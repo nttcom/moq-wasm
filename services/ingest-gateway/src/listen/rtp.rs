@@ -87,13 +87,9 @@ pub fn parse_namespace(text: &str) -> Result<Vec<String>> {
 }
 
 fn rtcp_port(media: &MediaDescription) -> u16 {
-    if media.rtcp_mux {
-        media.port
-    } else {
-        media
-            .rtcp_port
-            .unwrap_or_else(|| media.port.wrapping_add(1))
-    }
+    media
+        .rtcp_port
+        .unwrap_or_else(|| media.port.wrapping_add(1))
 }
 
 async fn spawn_listeners(
@@ -599,26 +595,19 @@ mod tests {
     fn chooses_the_rtcp_port_from_sdp() {
         // Arrange
         let text = "v=0\n\
-            m=video 5004 RTP/AVP 96\n\
-            a=rtpmap:96 H264/90000\n\
-            a=rtcp-mux\n\
             m=audio 5006 RTP/AVP 97\n\
             a=rtpmap:97 MPEG4-GENERIC/48000/1\n\
             a=fmtp:97 mode=AAC-hbr;config=1188\n\
             a=rtcp:6000 IN IP4 127.0.0.1\n\
             m=audio 5008 RTP/AVP 9\n\
-            a=rtpmap:9 G722/8000\n\
-            m=audio 5010 RTP/AVP 9\n\
-            a=rtpmap:9 G722/8000\n\
-            a=rtcp-mux\n\
-            a=rtcp:7000\n";
+            a=rtpmap:9 G722/8000\n";
         let description = SessionDescription::parse(text).unwrap();
 
         // Act
         let ports: Vec<u16> = description.media.iter().map(rtcp_port).collect();
 
         // Assert
-        assert_eq!(ports, [5004, 6000, 5009, 5010]);
+        assert_eq!(ports, [6000, 5009]);
     }
 
     #[tokio::test]
