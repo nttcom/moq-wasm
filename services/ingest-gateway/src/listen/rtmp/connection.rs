@@ -47,9 +47,13 @@ async fn handle_connection(
 ) -> Result<()> {
     tracing::debug!(remote_address = %label, "RTMP handshake started");
     let mut buf = [0u8; 4096];
-    let leftover = timeout(IDLE_TIMEOUT, perform_handshake(&mut socket, label))
+    let Some(leftover) = timeout(IDLE_TIMEOUT, perform_handshake(&mut socket, label))
         .await
-        .context("RTMP handshake timed out")??;
+        .context("RTMP handshake timed out")??
+    else {
+        tracing::debug!(remote_address = %label, "RTMP client closed without sending anything");
+        return Ok(());
+    };
 
     let (mut session, initial_results) =
         ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
@@ -155,6 +159,33 @@ mod tests {
     async fn read_until_closed(client: &mut TcpStream) {
         let mut buf = [0u8; 4096];
         while matches!(client.read(&mut buf).await, Ok(read) if read > 0) {}
+    }
+
+    #[tokio::test]
+    async fn a_client_that_closes_without_sending_anything_is_not_a_failure() {
+        // Arrange
+        let (client, server) = connected_pair().await;
+        drop(client);
+
+        // Act
+        let result = handle_connection(server, "test", &options()).await;
+
+        // Assert
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_client_that_closes_during_the_handshake_is_a_failure() {
+        // Arrange
+        let (mut client, server) = connected_pair().await;
+        client.write_all(&[3]).await.unwrap();
+        drop(client);
+
+        // Act
+        let result = handle_connection(server, "test", &options()).await;
+
+        // Assert
+        assert!(result.is_err());
     }
 
     #[tokio::test(start_paused = true)]
