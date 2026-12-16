@@ -220,24 +220,8 @@ impl Demuxer {
         datagram: &[u8],
         arrived_at: Timestamp,
     ) -> Result<Vec<MediaEvent>> {
-        self.push_inner(datagram, Some(arrived_at))
-    }
-
-    /// Feeds one RTP datagram with no arrival time or RTCP reports: every
-    /// stream starts at zero at once, as before sender reports could hold it.
-    pub fn push(&mut self, datagram: &[u8]) -> Result<Vec<MediaEvent>> {
-        self.push_inner(datagram, None)
-    }
-
-    fn push_inner(
-        &mut self,
-        datagram: &[u8],
-        arrived_at: Option<Timestamp>,
-    ) -> Result<Vec<MediaEvent>> {
         let mut events = mem::take(&mut self.announcement);
-        if let Some(arrived_at) = arrived_at {
-            self.release_due(arrived_at, &mut events)?;
-        }
+        self.release_due(arrived_at, &mut events)?;
         let (header, payload) = Header::parse(datagram)?;
         let mut release_now = false;
         {
@@ -252,21 +236,12 @@ impl Demuxer {
             let ordered = stream.reorder.push(header, Bytes::copy_from_slice(payload));
             match &mut stream.release {
                 ReleaseState::BeforeFirstPacket => {
-                    if let Some(arrived_at) = arrived_at {
-                        stream.release = ReleaseState::Held {
-                            first_arrived: arrived_at,
-                            first_timestamp: header.timestamp,
-                            items: ordered,
-                        };
-                        release_now = true;
-                    } else {
-                        stream.release = ReleaseState::Released {
-                            base_pts: Timestamp::ZERO,
-                        };
-                        for item in ordered {
-                            self.discontinuities += stream.handle(item, &mut events)?;
-                        }
-                    }
+                    stream.release = ReleaseState::Held {
+                        first_arrived: arrived_at,
+                        first_timestamp: header.timestamp,
+                        items: ordered,
+                    };
+                    release_now = true;
                 }
                 ReleaseState::Held { items, .. } => items.extend(ordered),
                 ReleaseState::Released { .. } => {
@@ -412,7 +387,7 @@ impl Demuxer {
 
     /// The arrival time of a sample at `pts`, counted from the first released
     /// stream's first packet, so it leaves out how long the sample was held.
-    /// `None` before a stream given to `push_arrived` is released.
+    /// `None` before a stream is released.
     pub fn arrival_of(&self, pts: Timestamp) -> Option<Timestamp> {
         let timeline = self.timeline.as_ref()?;
         Some(
