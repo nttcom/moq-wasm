@@ -946,6 +946,19 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_datagram_run_decides_nothing_about_the_group() {
+        // Arrange
+        let cache = TrackCache::new();
+        let datagrams = cache.open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+        let _ = datagrams.insert(datagram_object(0, 1));
+        // Act
+        datagrams.finish();
+        // Assert: a lost datagram leaves no trace, so no id of the group is known absent
+        assert!(!cache.covers(location(0, 0), location(0, 1)));
+        assert!(!cache.covers(location(0, 2), location(0, 3)));
+    }
+
+    #[test]
     fn fill_insert_does_not_register_knowledge() {
         // Arrange
         let cache = TrackCache::new();
