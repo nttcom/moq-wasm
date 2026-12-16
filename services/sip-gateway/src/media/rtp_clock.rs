@@ -9,6 +9,7 @@ const MICROS_PER_SAMPLE: u64 = 1_000_000 / RTP_CLOCK_RATE;
 /// is a restarted RTP stream.
 const RESTART_TOLERANCE: Duration = Duration::from_secs(1);
 
+#[derive(Default)]
 pub(crate) struct RtpClock {
     highest: Option<u64>,
     stream_origin: u64,
@@ -21,15 +22,7 @@ pub(crate) struct RtpClock {
 
 impl RtpClock {
     pub(crate) fn new() -> Self {
-        Self {
-            highest: None,
-            stream_origin: 0,
-            stream_start: Duration::ZERO,
-            last_output: Duration::ZERO,
-            last_arrival: Duration::ZERO,
-            highest_arrival: Duration::ZERO,
-            last_ssrc: None,
-        }
+        Self::default()
     }
 
     /// Maps an RTP timestamp received at `arrival` to media time from 0. The
@@ -40,46 +33,27 @@ impl RtpClock {
         ssrc: Option<u32>,
         arrival: Duration,
     ) -> Duration {
-        let Some(previous_highest) = self.highest else {
-            let extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
-            self.stream_origin = extended;
-            self.stream_start = Duration::ZERO;
-            self.last_output = Duration::ZERO;
-            self.last_arrival = arrival;
-            self.highest_arrival = arrival;
-            self.last_ssrc = ssrc;
-            return Duration::ZERO;
-        };
-
+        let previous_highest = self.highest;
         let extended = extend_wrapping(&mut self.highest, u64::from(timestamp), 32);
         let ssrc_changed = matches!((self.last_ssrc, ssrc), (Some(previous), Some(current)) if previous != current);
-        let restarted =
-            ssrc_changed || self.is_timestamp_restart(previous_highest, extended, arrival);
+        let restarted = previous_highest.is_none_or(|previous_highest| {
+            ssrc_changed || self.is_timestamp_restart(previous_highest, extended, arrival)
+        });
         if restarted {
-            let advance = arrival.saturating_sub(self.last_arrival);
-            let start = self.last_output + advance;
             self.stream_origin = extended;
-            self.stream_start = start;
+            self.stream_start = match previous_highest {
+                Some(_) => self.last_output + arrival.saturating_sub(self.last_arrival),
+                None => Duration::ZERO,
+            };
             self.highest = Some(extended);
-            self.highest_arrival = arrival;
-            self.last_ssrc = ssrc.or(self.last_ssrc);
-            self.last_arrival = arrival;
-            self.last_output = start;
-            return start;
         }
-
-        if extended > previous_highest {
+        if restarted || Some(extended) > previous_highest {
             self.highest_arrival = arrival;
         }
-        if let Some(ssrc) = ssrc {
-            self.last_ssrc = Some(ssrc);
-        }
+        self.last_ssrc = ssrc.or(self.last_ssrc);
         self.last_arrival = arrival;
-        let candidate = if extended >= self.stream_origin {
-            self.stream_start + samples_to_duration(extended - self.stream_origin)
-        } else {
-            self.stream_start
-        };
+        let candidate =
+            self.stream_start + samples_to_duration(extended.saturating_sub(self.stream_origin));
         self.last_output = candidate.max(self.last_output);
         self.last_output
     }
