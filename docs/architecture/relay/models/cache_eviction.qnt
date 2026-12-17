@@ -11,6 +11,9 @@
 // npx -y @informalsystems/quint run --main relay_cache_eviction --invariant safety --max-steps 24 --max-samples 100000 --seed=0x105f348a167fd9e7 cache_eviction.qnt
 // Check every run up to N steps (Apalache, Java 21+):
 // npx -y @informalsystems/quint verify --main relay_cache_eviction --server-endpoint localhost:19102 --invariant safety --max-steps N cache_eviction.qnt
+// models: services/relay/src/modules/data_plane/cache/track_cache.rs
+// models: services/relay/src/modules/data_plane/cache/track_cache/ledger.rs
+// models: services/relay/src/modules/data_plane/cache/track_cache/open_subgroup.rs
 module relay_cache_eviction {
   pure val ids = Set(0, 1, 2)
   pure def larger(a: int, b: int): int = if (a > b) a else b

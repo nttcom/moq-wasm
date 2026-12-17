@@ -22,6 +22,10 @@
 //   $Q test --main relay_upstream_drain upstream_drain.qnt
 //   $Q run --main relay_upstream_drain --invariant safety upstream_drain.qnt
 //   $Q verify --main relay_upstream_drain --server-endpoint localhost:19101 --invariant safety --max-steps 8 upstream_drain.qnt
+// models: services/relay/src/modules/directory.rs
+// models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
+// models: services/relay/src/modules/data_plane/ingress/ingest_task.rs
+// models: services/relay/src/modules/data_plane/ingress/track_reader.rs
 module relay_upstream_drain {
   pure val LIMIT = 2
   pure val UNKNOWN = LIMIT + 1

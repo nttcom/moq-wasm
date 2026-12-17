@@ -23,6 +23,8 @@
 // npx -y @informalsystems/quint test --main relay_egress_scheduler egress_scheduler.qnt
 // npx -y @informalsystems/quint run --main relay_egress_scheduler --invariant safety egress_scheduler.qnt
 // npx -y @informalsystems/quint verify --main relay_egress_scheduler --server-endpoint localhost:19103 --invariant safety --max-steps 6 egress_scheduler.qnt
+// models: services/relay/src/modules/data_plane/egress/scheduler.rs
+// models: services/relay/src/modules/domain/delivery_control.rs
 module relay_egress_scheduler {
   pure val groups = Set(0, 1)
   pure def key(r: int): int = if (r <= 2) 0 else 1
