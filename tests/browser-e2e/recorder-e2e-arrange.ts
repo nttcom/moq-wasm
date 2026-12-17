@@ -6,13 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
-import {
-  type RecordingLayout,
-  type RecordingFormat,
-  type RoomRecording,
-  type Recorder,
-  listRecordings
-} from '../../examples/browser/examples/meeting/src/recording/recorderApi'
+import type { RecordingFormat, RecordingLayout, RoomRecording } from 'moq-wasm/recording'
 import { liveViewerE2EConfig } from './live-viewer-e2e-arrange'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
@@ -206,9 +200,15 @@ async function startRecorderServe() {
     }
   }
   // The recorder runs with --insecure-skip-auth against a relay without authorization.
-  const api: Recorder = { url, token: () => undefined }
+  const listRecordings = async (namespacePrefix: string) =>
+    (
+      await jsonRequest<{ recordings: RoomRecording[] }>(
+        `${url}/recordings?${new URLSearchParams({ namespace_prefix: namespacePrefix })}`,
+        {}
+      )
+    ).recordings
   const current = async (recording: RoomRecording) =>
-    (await listRecordings(api, recording.namespace_prefix)).find((candidate) => candidate.id === recording.id)
+    (await listRecordings(recording.namespace_prefix)).find((candidate) => candidate.id === recording.id)
   /// A recording's files are under its app, the first element of its room.
   const recordingDir = (recording: RoomRecording) =>
     join(storeDir, recording.namespace_prefix.split('/')[0], recording.id)
@@ -242,7 +242,7 @@ async function startRecorderServe() {
         const recording =
           id === undefined
             ? undefined
-            : (await listRecordings(api, namespacePrefix)).find(
+            : (await listRecordings(namespacePrefix)).find(
                 (candidate) => candidate.id === id && candidate.state === 'recording'
               )
         if (recording) {
