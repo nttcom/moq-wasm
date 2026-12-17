@@ -391,9 +391,8 @@ impl TrackCache {
                 (None, None) => None,
             };
             let evicted_before_next = ledger
-                .largest_evicted_in_run(key, generation)
-                .filter(|evicted| ObjectCursor::At(*evicted) >= from)
-                .filter(|evicted| next_object_id.is_none_or(|next| *evicted < next));
+                .last_eviction_before(key, generation, next_object_id)
+                .filter(|evicted| ObjectCursor::At(*evicted) >= from);
             let expired_next = next_object
                 .as_ref()
                 .filter(|object| next_partial.is_none() && object.is_expired(Instant::now()))

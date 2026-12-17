@@ -69,9 +69,9 @@ pub(super) struct Ledger {
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
-    /// The largest Object ID evicted from each run of a Stream subgroup; an
-    /// open group can outlive many objects, so only the high-water mark is kept.
-    largest_evicted_object_ids: BTreeMap<(SubgroupKey, usize), u64>,
+    /// Inclusive ranges of IDs ever evicted per stream run. A refill bounds
+    /// the reader's search, so it need not split a range.
+    evicted_ranges: BTreeMap<(SubgroupKey, usize), BTreeMap<u64, u64>>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
     /// Datagrams by (group ID, arrival sequence); removals follow objects out
     /// of the cache so a slow reader never retains their payloads.
@@ -156,9 +156,9 @@ impl Ledger {
                 self.finished_subgroups
                     .extract_if(keys.clone(), |_| true)
                     .for_each(drop);
-                let largest_keys = (*keys.start(), 0)..=(*keys.end(), usize::MAX);
-                self.largest_evicted_object_ids
-                    .extract_if(largest_keys, |_, _| true)
+                let run_keys = (*keys.start(), 0)..=(*keys.end(), usize::MAX);
+                self.evicted_ranges
+                    .extract_if(run_keys, |_, _| true)
                     .for_each(drop);
                 self.reopened_run_first_object_ids
                     .extract_if(keys, |_, _| true)
@@ -258,10 +258,21 @@ impl Ledger {
                     .map(|(index, _)| index + 1)
             })
             .unwrap_or(0);
-        self.largest_evicted_object_ids
-            .entry((key, generation))
-            .and_modify(|largest| *largest = (*largest).max(object_id))
-            .or_insert(object_id);
+        let ranges = self.evicted_ranges.entry((key, generation)).or_default();
+        let mut start = object_id;
+        if let Some((&prev, &end)) = ranges.range(..=object_id).next_back() {
+            if end >= object_id {
+                return;
+            }
+            if end + 1 == object_id {
+                start = prev;
+            }
+        }
+        let end = object_id
+            .checked_add(1)
+            .and_then(|next| ranges.remove(&next))
+            .unwrap_or(object_id);
+        ranges.insert(start, end);
     }
 
     pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {
@@ -373,14 +384,19 @@ impl Ledger {
             .map(|(_, object)| object)
     }
 
-    pub(super) fn largest_evicted_in_run(
+    pub(super) fn last_eviction_before(
         &self,
         key: SubgroupKey,
         generation: usize,
+        next: Option<u64>,
     ) -> Option<u64> {
-        self.largest_evicted_object_ids
-            .get(&(key, generation))
-            .copied()
+        let ranges = self.evicted_ranges.get(&(key, generation))?;
+        let limit = match next {
+            Some(id) => id.checked_sub(1)?,
+            None => u64::MAX,
+        };
+        let (_, &end) = ranges.range(..=limit).next_back()?;
+        Some(end.min(limit))
     }
 
     pub(super) fn next_subgroup_object(

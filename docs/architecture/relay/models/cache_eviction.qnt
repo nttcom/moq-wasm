@@ -19,7 +19,7 @@ module relay_cache_eviction {
   type Reader = { cursor: int, result: Result }
   type State = {
     phase: Phase, gen: int, boundary: int, nextId: int,
-    cached: Set[int], expired: Set[int], largest: int -> int,
+    cached: Set[int], expired: Set[int], evicted: Set[(int, int)],
     readers: int -> Reader,
     // Ghost history records original writes, reads and explicit resets.
     // Neither eviction nor advancing a cursor erases an unread object.
@@ -29,7 +29,7 @@ module relay_cache_eviction {
   pure def reader(start: int): Reader = { cursor: start, result: Waiting }
   action init = st' = {
     phase: Open, gen: 0, boundary: 0, nextId: 0,
-    cached: Set(), expired: Set(), largest: Map(0 -> -1, 1 -> -1),
+    cached: Set(), expired: Set(), evicted: Set(),
     readers: Map(0 -> reader(0), 1 -> reader(0)),
     atReopen: Set(), unread: Set(), leaked: false
   }
@@ -63,7 +63,7 @@ module relay_cache_eviction {
     all {
       st.expired.contains(i),
       st' = { ...st, cached: st.cached.exclude(Set(i)), expired: st.expired.exclude(Set(i)),
-        largest: st.largest.set(g, larger(st.largest.get(g), i)) }
+        evicted: st.evicted.union(Set((g, i))) }
     }
   }
   // close_subgroup and Ledger::start_run_if_reopening_aborted. The new
@@ -85,8 +85,10 @@ module relay_cache_eviction {
     val old = g < st.gen
     val candidates = st.cached.filter(i => i >= r.cursor and (not(old) or i < st.boundary))
     val first = candidates.fold(3, (a, i) => if (i < a) i else a)
-    val high = st.largest.get(g)
-    val lost = if (high >= r.cursor and high < first) high
+    // The ledger compresses adjacent evictions into inclusive ranges.
+    // A resident object (including a refill) bounds the search.
+    val gap = ids.filter(i => i >= r.cursor and i < first and st.evicted.contains((g, i)))
+    val lost = if (gap != Set()) gap.fold(-1, (a, i) => larger(a, i))
       else if (st.expired.contains(first)) first else -1
     val result = if (lost >= 0) Evicted else if (first < 3) Object
       else if (old or st.phase == Reset) Aborted
@@ -113,8 +115,7 @@ module relay_cache_eviction {
 
   val generationsIsolated = not(st.leaked) and
     (st.gen == 1 implies st.readers.get(0).result != Finished)
-  // Stronger than the Rust sequence test, which checks only IDs at or
-  // beyond the current cursor. A cursor can jump over an unreported gap.
+  // Keep unread obligations even when a cursor jumps past them.
   val noSilentFinish = st.unread.forall(pair => st.readers.get(pair._1).result != Finished)
   val safety = generationsIsolated and noSilentFinish
 
@@ -128,12 +129,11 @@ module relay_cache_eviction {
     .then(poll(0)).expect(st.readers.get(0).result == Aborted)
     .then(poll(1)).expect(st.readers.get(1).result == Object and safety)
 
-  // The high watermark 1 hides loss of 0 when FETCH restores 1. The
-  // reader receives 1 and then Finished without any intervening reset.
+  // A refill must survive the reset for an earlier loss.
   run silentFinishTest = init.then(insert).then(insert)
     .then(expire(0)).then(removeObject(0)).then(expire(1)).then(removeObject(1))
     .then(refill(1)).then(close(Fin)).then(poll(0))
-    .expect(st.readers.get(0).result == Object and st.readers.get(0).cursor == 2)
-    .then(poll(0))
-    .expect(st.readers.get(0).result == Finished and st.unread == Set((0, 0)) and not(safety))
+    .expect(st.readers.get(0) == { cursor: 1, result: Evicted } and safety)
+    .then(poll(0)).expect(st.readers.get(0) == { cursor: 2, result: Object } and safety)
+    .then(poll(0)).expect(st.readers.get(0).result == Finished and safety)
 }
