@@ -16,7 +16,6 @@ async fn main() -> anyhow::Result<()> {
         service_name: "observability",
         service_version: env!("CARGO_PKG_VERSION"),
         default_directives: &["observability=info"],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
     let config = ObservabilityConfig::from_env()?;

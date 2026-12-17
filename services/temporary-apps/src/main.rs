@@ -15,7 +15,6 @@ async fn main() -> anyhow::Result<()> {
         service_name: "temporary-apps",
         service_version: env!("CARGO_PKG_VERSION"),
         default_directives: &["temporary_apps=info"],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
 

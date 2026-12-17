@@ -79,7 +79,6 @@ fn snapshot_for_browser(snapshot: &RelaySnapshot, app_id: &str) -> Value {
     snapshot.sessions.retain(|session| match session.peer {
         SessionPeer::Client => session.app_id == app_id,
         SessionPeer::Relay => named.contains(&session.session_id),
-        SessionPeer::StatsPublisher | SessionPeer::StatsSubscriber => false,
     });
     for session in &mut snapshot.sessions {
         if session.peer == SessionPeer::Client {

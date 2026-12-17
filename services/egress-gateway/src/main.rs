@@ -87,7 +87,6 @@ async fn main() -> Result<()> {
             "msf=info",
             "mediapack=info",
         ],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
 

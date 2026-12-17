@@ -1,7 +1,6 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-pub const NAMESPACE_ROOT: &str = "observability";
 /// `EventName` of the OTLP log record that carries a snapshot.
 pub const EVENT_NAME: &str = "relay.stats.snapshot";
 /// Attribute of that record holding the snapshot as JSON.
@@ -41,8 +40,6 @@ pub struct ProcessStats {
 pub enum SessionPeer {
     Client,
     Relay,
-    StatsPublisher,
-    StatsSubscriber,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

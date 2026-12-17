@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use telemetry::relay_stats;
 
 use crate::{
     clickhouse::ClickHouse,
@@ -55,10 +54,6 @@ pub async fn published_namespaces(
         ("from", query.from_ms.to_string()),
         ("to", query.to_ms.to_string()),
         ("app", query.app_id.clone()),
-        (
-            "excluded_prefix",
-            format!("{}/", relay_stats::NAMESPACE_ROOT),
-        ),
         ("limit", MAX_NAMESPACES.to_string()),
     ];
     let client_sessions = app_client_sessions_sql(database);
@@ -66,7 +61,7 @@ pub async fn published_namespaces(
         "SELECT namespace, groupUniqArray(name) AS tracks, groupUniqArray(relay_id) AS relays, \
          min(timestamp_ms) AS first_seen_ms, max(timestamp_ms) AS last_seen_ms \
          FROM {database}.{TRACK_STATS} \
-         WHERE {RANGE} AND {APP_NAMESPACE} AND NOT startsWith(namespace, {{excluded_prefix:String}}) \
+         WHERE {RANGE} AND {APP_NAMESPACE} \
          GROUP BY namespace ORDER BY last_seen_ms DESC LIMIT {{limit:UInt64}}"
     );
     let subscriptions_sql = format!(
