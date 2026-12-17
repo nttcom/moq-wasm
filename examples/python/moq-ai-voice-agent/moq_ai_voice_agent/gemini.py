@@ -10,7 +10,7 @@ from pipecat.transcriptions.language import Language
 
 # The Gemini transcription, chat and TTS models are served from Vertex AI's global endpoint only.
 VERTEX_LOCATION = "global"
-# Pinned rather than left to pipecat's defaults, which differ between the Gemini API and Vertex AI.
+# Pinned so a pipecat upgrade cannot change them: its LLM default also differs between the Gemini API and Vertex AI.
 STT_MODEL = "gemini-3.5-transcribe-live"
 LLM_MODEL = "gemini-4-hydrogen"
 TTS_MODEL = "gemini-3.8-flash-lite-tts"
