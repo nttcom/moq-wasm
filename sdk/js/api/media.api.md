@@ -738,7 +738,7 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
-export function readRecordedEvents(session: MoqSession, namespace: string[], participant: string, catalog?: BroadcastCatalog): Promise<RecordedEvent[]>;
+export function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]>;
 
 // @public (undocumented)
 export type RecordedEvent = {

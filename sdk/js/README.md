@@ -195,19 +195,31 @@ await broadcast.eventTimeline('chat').send('hello')
 await broadcast.eventTimeline('reaction').push({ emoji: '👍' })
 ```
 
-For a recording opened with `openRecording`, `readRecordedEvents(session, namespace, participant, catalog?)` reads every event timeline track the replay catalog lists, including arbitrary `eventType`s, as `RecordedEvent`s with `atMicros` in microseconds from the recording start (the record's `M` in milliseconds × 1000, the clock of `PlaybackGroup.positionMicros`), `eventType`, `participant`, `data`, and for chat/transcript `kind`, `speaker` and `text`. Pass a `BroadcastCatalog` shared with `LivePlayer.start(session, namespace, catalog)` (`readRecordedEvents`'s fourth argument, `LivePlayer.start`'s third) to subscribe the catalog once: either call may start it, the event tracks are subscribed once each, and the caller closes the catalog after stopping the player. Closing the catalog or the session rejects a pending read; a shared catalog whose publisher is absent rejects without waiting for it. `PlaybackGroup.shownEvents(events)` returns the events at or before the group's position in time order (for chat and transcript lists) along with each speaker's latest transcript from the preceding 4 s as `captions` (for tile captions); pass an explicit `positionMicros` to preview another position. A rejected event timeline subscription or FETCH propagates:
+For a recording opened with `openRecording`, `readRecordedEvents(catalog, participant)` reads every event timeline track the replay catalog of `catalog`'s namespace lists, including arbitrary `eventType`s, as `RecordedEvent`s with `atMicros` in microseconds from the recording start (the record's `M` in milliseconds × 1000, the clock of `PlaybackGroup.positionMicros`), `eventType`, `participant`, `data`, and for chat/transcript `kind`, `speaker` and `text`. `catalog` is a `BroadcastCatalog` for the replay namespace and provides the session and namespace:
+
+```js
+const catalog = new BroadcastCatalog(session, namespace)
+let events
+try {
+  events = await readRecordedEvents(catalog, participant)
+} finally {
+  await catalog.close()
+}
+```
+
+Share the catalog with `LivePlayer.start(session, namespace, catalog)` (its third argument) to subscribe the catalog once: either call may start it, the event tracks are subscribed once each, and the caller closes the catalog after stopping the player. Closing the catalog or the session rejects a pending read; a catalog whose publisher is absent rejects without waiting for it. `PlaybackGroup.shownEvents(events)` returns the events at or before the group's position in time order (for chat and transcript lists) along with each speaker's latest transcript from the preceding 4 s as `captions` (for tile captions); pass an explicit `positionMicros` to preview another position. A rejected event timeline subscription or FETCH propagates:
 
 ```js
 const catalog = new BroadcastCatalog(session, namespace)
 const player = new LivePlayer({ container })
 await player.start(session, namespace, catalog)
-const events = await readRecordedEvents(session, namespace, participant, catalog)
+const events = await readRecordedEvents(catalog, participant)
 // On each render with the recording's PlaybackGroup:
 const { events: shown, captions } = group.shownEvents(events)
 const chat = shown.filter((event) => event.kind === 'chat')
 const caption = captions.get(participant)
 // When done:
-await player.stop()
+await player.dispose()
 await catalog.close()
 ```
 

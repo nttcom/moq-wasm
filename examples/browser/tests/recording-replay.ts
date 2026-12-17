@@ -45,16 +45,6 @@ export async function readReplay(
   }
 }
 
-/// The recorded events of `participant` in a replayed namespace, through the media SDK.
-export async function readEvents(relay: string, namespace: string[], participant: string): Promise<unknown[]> {
-  const session = await MoqSession.connect(relay)
-  try {
-    return await readRecordedEvents(session, namespace, participant)
-  } finally {
-    session.close()
-  }
-}
-
 /// The namespaces SUBSCRIBE_NAMESPACE on `prefix` announces within `waitMs`.
 export async function announcedNamespaces(relay: string, prefix: string[], waitMs: number): Promise<string[]> {
   const session = await MoqSession.connect(relay)
@@ -91,7 +81,7 @@ export async function readEventsWithPlayer(
   const player = new LivePlayer({ container })
   try {
     await player.start(session, namespace, catalog)
-    return await readRecordedEvents(session, namespace, participant, catalog)
+    return await readRecordedEvents(catalog, participant)
   } finally {
     await player.dispose()
     await catalog.close()

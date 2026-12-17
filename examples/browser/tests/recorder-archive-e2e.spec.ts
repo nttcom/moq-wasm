@@ -300,15 +300,12 @@ test('records chat and another event timeline written through the SDK and replay
     const result = await page.evaluate(
       async ({ relay, prefix, namespace }) => {
         const moduleUrl = '/moq-wasm/tests/recording-replay.ts'
-        const { announcedNamespaces, readEvents, readEventsWithPlayer, readReplay } = await import(
-          /* @vite-ignore */ moduleUrl
-        )
+        const { announcedNamespaces, readEventsWithPlayer, readReplay } = await import(/* @vite-ignore */ moduleUrl)
         const [catalog] = await readReplay(relay, prefix.split('/'), namespace.split('/'), ['catalog'])
         return {
           namespaces: await announcedNamespaces(relay, prefix.split('/'), 2_000),
           catalog,
-          events: await readEvents(relay, namespace.split('/'), 'alice'),
-          sharedEvents: await readEventsWithPlayer(relay, namespace.split('/'), 'alice')
+          events: await readEventsWithPlayer(relay, namespace.split('/'), 'alice')
         }
       },
       { relay: liveViewerE2EConfig.moqtUrl, prefix, namespace }
@@ -348,7 +345,6 @@ test('records chat and another event timeline written through the SDK and replay
         })
       ])
     )
-    expect(result.sharedEvents).toEqual(result.events)
     expect(
       result.events.every((event: { atMicros: number }) => event.atMicros > 0 && event.atMicros <= recordingMicros)
     ).toBe(true)

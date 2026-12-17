@@ -209,7 +209,7 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   tile.sources.push(source)
   current.group.add(player)
   await player.start(current.session, namespace, catalog)
-  const events = await readRecordedEvents(current.session, namespace, participant, catalog).catch((error: unknown) => {
+  const events = await readRecordedEvents(catalog, participant).catch((error: unknown) => {
     failureOf(current)(error)
     return []
   })

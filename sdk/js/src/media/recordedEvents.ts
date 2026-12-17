@@ -1,6 +1,6 @@
 import { type CloseInfo, type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
-import { CATALOG_TRACK_NAME, catalogTrackNamespace, extractCatalogTracks } from './catalog'
+import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
 import { parseEventTimelineRecords } from './eventTimeline'
 import type { BroadcastCatalog } from './player/broadcastCatalog'
 
@@ -37,30 +37,24 @@ const EVENT_KINDS: Readonly<Record<string, RecordedEventKind>> = {
 }
 
 /// The events of every event timeline track the replay catalog of
-/// `namespace` lists (draft-ietf-moq-msf-02 §8), sorted by the recording's
-/// media time and with repeated records merged. `participant` is the
-/// participant named by that namespace in the replay. Malformed timeline
+/// `catalog`'s namespace lists (draft-ietf-moq-msf-02 §8), sorted by the
+/// recording's media time and with repeated records merged. `participant` is
+/// the participant named by that namespace in the replay. Malformed timeline
 /// objects and records, and records without a valid `M`, are skipped; a
-/// rejected subscription or FETCH propagates.
+/// rejected event timeline subscription or FETCH propagates.
 ///
-/// Pass the `BroadcastCatalog` a `LivePlayer` is given (`LivePlayer.start`'s
-/// third argument) to share its one catalog subscription; `session` and
-/// `namespace` are then the catalog's. The catalog stays open for the caller
-/// to close, and either this call or `LivePlayer.start` may begin first.
-/// Event timeline tracks are not shared: this call subscribes each once. A
-/// shared catalog whose publisher is absent rejects without waiting for the
-/// publisher, and closing the catalog or the session rejects the wait.
-export async function readRecordedEvents(
-  session: MoqSession,
-  namespace: string[],
-  participant: string,
-  catalog?: BroadcastCatalog
-): Promise<RecordedEvent[]> {
-  if (catalog) {
-    session = catalog.session
-    namespace = catalog.namespace
-  }
-  const document = await currentCatalog(session, namespace, catalog)
+/// `catalog` is the `BroadcastCatalog` for the replay namespace, shared with
+/// a `LivePlayer` (`LivePlayer.start`'s third argument) or created just for
+/// this read (`new BroadcastCatalog(session, namespace)`); it provides the
+/// session and namespace and its one catalog subscription, which this call
+/// starts if needed. Either this call or `LivePlayer.start` may begin first.
+/// The catalog stays open for the caller to close: closing the catalog or the
+/// session rejects the wait, and a catalog whose publisher is absent rejects
+/// without waiting for the publisher. Event timeline tracks are not shared:
+/// this call subscribes each once.
+export async function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]> {
+  const { session, namespace } = catalog
+  const document = parseCatalog(await catalogText(catalog))
   const events: RecordedEvent[] = []
   for (const track of extractCatalogTracks(document)) {
     if (track.packaging !== 'eventtimeline' || !track.eventType) {
@@ -151,30 +145,9 @@ function mergeEvents(events: RecordedEvent[]): RecordedEvent[] {
   return [...merged.values()].sort((a, b) => a.atMicros - b.atMicros)
 }
 
-/// The newest object of a catalog, through SUBSCRIBE with a joining FETCH
-/// (draft-ietf-moq-msf-02 §5), or from a shared `BroadcastCatalog`.
-async function currentCatalog(
-  session: Pick<MoqSession, 'subscribeCurrentGroup'>,
-  namespace: string[],
-  shared?: BroadcastCatalog
-): Promise<unknown> {
-  if (shared) {
-    return parseCatalog(await sharedCatalogText(shared))
-  }
-  const subscription = await session.subscribeCurrentGroup(namespace, CATALOG_TRACK_NAME)
-  try {
-    for await (const object of subscription) {
-      return parseCatalog(new TextDecoder().decode(object.objectPayload))
-    }
-    throw new Error(`${namespace.join('/')} has no catalog`)
-  } finally {
-    await subscription.close()
-  }
-}
-
-/// The newest catalog text a shared `BroadcastCatalog` reports, starting its
+/// The newest catalog text a `BroadcastCatalog` reports, starting its
 /// subscription if needed.
-async function sharedCatalogText(catalog: BroadcastCatalog): Promise<string> {
+async function catalogText(catalog: BroadcastCatalog): Promise<string> {
   let latest: string | undefined
   let absent = false
   let closed = false
