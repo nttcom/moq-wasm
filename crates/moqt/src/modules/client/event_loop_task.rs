@@ -10,14 +10,16 @@ use crate::{
 
 pub(super) struct EventLoopTask {
     handle: JoinHandle,
+    routes: Arc<Routes>,
 }
 
 impl EventLoopTask {
     pub(super) fn run(session: Arc<Session>, routes: Arc<Routes>) -> Self {
+        let routed = Arc::clone(&routes);
         let handle = executor::spawn("moqt-client-session-events", async move {
-            routes.route(&session).await;
+            routed.route(&session).await;
         });
-        Self { handle }
+        Self { handle, routes }
     }
 
     pub(super) fn stop(&self) {
@@ -28,5 +30,6 @@ impl EventLoopTask {
 impl Drop for EventLoopTask {
     fn drop(&mut self) {
         self.handle.abort();
+        self.routes.end();
     }
 }
