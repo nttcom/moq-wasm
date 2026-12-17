@@ -63,11 +63,13 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 
 ## Dependencies
 - Minimize external crates; prefer existing dependencies.
-- Adding a crate requires an ADR at `docs/architecture/<package_name>/<crate>.md` (e.g. `docs/architecture/gst-plugin-moqt/gstreamer.md`) covering:
-  1. **What** — crate and purpose.
+- Adding an external crate or tool that the repository does not use yet requires an ADR at `docs/architecture/decisions/<dependency>.md` (e.g. `docs/architecture/decisions/gstreamer.md`) covering:
+  1. **What** — dependency and purpose.
   2. **Context** — motivating problem or requirement.
   3. **Alternatives** — other crates/approaches and trade-offs.
   4. **Decision** — final choice and rationale.
+- Reusing a dependency that already has an ADR needs no new ADR. Add the package to the ADR's `Usage` section only when its use brings a new capability, feature flag, or constraint.
+- A crate family shares the ADR of its main crate (`gstreamer-app` is in `gstreamer.md`).
 - Style reference: `.agents/rules/adr-example.md`.
 
 ## Unsafe

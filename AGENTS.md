@@ -40,7 +40,8 @@ This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-
 All other crates under `services/`, `crates/`, `sdk/`, and `examples/` are application/integration components (see each crate's `Cargo.toml` `description` and `docs/architecture/<package_name>/`); draft lookup is normally not required.
 
 ### Architecture Documents
-- Located at `docs/architecture/<package_name>/` (`<package_name>` = `Cargo.toml` `name`). Main file: `architecture.md` (`sdk.md` for SDKs, `browser-sdk.md` for `wasm`). ADR-only directories have no main doc.
+- Located at `docs/architecture/<package_name>/` (`<package_name>` = `Cargo.toml` `name`). Main file: `architecture.md` (`sdk.md` for SDKs, `browser-sdk.md` for `wasm`).
+- External dependency ADRs live in `docs/architecture/decisions/`, one per dependency (`.agents/rules/coding-style.md` "Dependencies").
 - Read the architecture doc before structural changes (module layout, layering, task/channel topology).
 - Update it in the same change when altering design intent, module boundaries, runtime flow, or key invariants.
 

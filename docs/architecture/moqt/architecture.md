@@ -231,4 +231,4 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 2. **Non-blocking stream close** (`TransportSendStream::close`): `finish()` / `writer.close()` returns without awaiting peer FIN ACK; only `Session::close` awaits ACKs in batch.
 
 ## Testing Conventions
-Colocated `#[cfg(test)] mod tests` (Arrange/Act/Assert), `proptest` codec properties in sibling `properties` modules using `test_support/*_strategies.rs` ([proptest.md](proptest.md)), and cross-crate E2E suites under `tests/`.
+Colocated `#[cfg(test)] mod tests` (Arrange/Act/Assert), `proptest` codec properties in sibling `properties` modules using `test_support/*_strategies.rs` ([proptest.md](../decisions/proptest.md#moqt)), and cross-crate E2E suites under `tests/`.

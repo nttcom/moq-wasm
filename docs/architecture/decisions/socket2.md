@@ -8,7 +8,7 @@ Add `socket2` as a dependency of `ingest-gateway`. The RTP listener uses it to c
 
 ## Context
 
-Video keyframes arrive as bursts of several hundred kilobytes within milliseconds. The SRT input suffered kernel datagram drops with `srt-tokio`'s 64 KiB default buffer whenever the reader was briefly unscheduled (see [architecture.md](architecture.md)). RTP has no retransmission, so every dropped datagram loses a frame. Unlike `srt-tokio`, neither `tokio::net::UdpSocket` nor `std::net::UdpSocket` exposes receive-buffer sizing.
+Video keyframes arrive as bursts of several hundred kilobytes within milliseconds. The SRT input suffered kernel datagram drops with `srt-tokio`'s 64 KiB default buffer whenever the reader was briefly unscheduled (see [architecture.md](../ingest-gateway/architecture.md)). RTP has no retransmission, so every dropped datagram loses a frame. Unlike `srt-tokio`, neither `tokio::net::UdpSocket` nor `std::net::UdpSocket` exposes receive-buffer sizing.
 
 ## Alternatives
 
