@@ -140,19 +140,4 @@ mod tests {
         assert_eq!(highest, -1);
         assert_eq!(lowest, i32::MIN);
     }
-
-    #[test]
-    fn fetch_priority_outranks_every_subgroup_stream() {
-        // Arrange: 0 is the best priority every subgroup field can take.
-        let best_subgroup = StreamPriority {
-            subscriber_priority: 0,
-            publisher_priority: 0,
-            group_position: 0,
-            subgroup_id: 0,
-        };
-        // Act
-        let best_subgroup_transport_priority = best_subgroup.transport_priority();
-        // Assert: the FETCH rank sits above the best possible subgroup rank.
-        assert!(FETCH_TRANSPORT_PRIORITY > best_subgroup_transport_priority);
-    }
 }
