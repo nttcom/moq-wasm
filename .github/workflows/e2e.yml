@@ -807,7 +807,7 @@ jobs:
 
   meeting_e2e:
     needs: [changes, relay_image_local, relay_image]
-    if: ${{ always() && needs.changes.outputs.meeting == 'true' && (needs.changes.outputs.relay_image_source == 'published' || (needs.changes.outputs.relay_image_source == 'local' && needs.relay_image_local.result == 'success') || (needs.changes.outputs.relay_image_source == 'publish' && needs.relay_image.result == 'success')) }}
+    if: ${{ always() && needs.changes.outputs.meeting == 'true' && (needs.changes.outputs.relay_image_source == 'published' || needs.relay_image_local.result == 'success' || needs.relay_image.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -874,7 +874,7 @@ jobs:
 
   compose_e2e:
     needs: [changes, relay_image_local, relay_image]
-    if: ${{ always() && needs.changes.outputs.compose_suites != '[]' && (needs.changes.outputs.relay_image_source == 'published' || (needs.changes.outputs.relay_image_source == 'local' && needs.relay_image_local.result == 'success') || (needs.changes.outputs.relay_image_source == 'publish' && needs.relay_image.result == 'success')) }}
+    if: ${{ always() && needs.changes.outputs.compose_suites != '[]' && (needs.changes.outputs.relay_image_source == 'published' || needs.relay_image_local.result == 'success' || needs.relay_image.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
