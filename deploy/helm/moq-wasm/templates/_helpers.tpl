@@ -16,7 +16,7 @@ app.kubernetes.io/name: {{ .name }}
 {{- end -}}
 
 {{- define "moq-wasm.image" -}}
-{{ required "image.registry is required" .root.Values.image.registry }}/{{ .name }}:{{ required "image.tag is required" .root.Values.image.tag }}
+{{ required "image.registry is required" .root.Values.image.registry }}/{{ .name }}:{{ .tag | default .root.Values.image.tag | required "image.tag is required" }}
 {{- end -}}
 
 {{- define "moq-wasm.env" -}}
@@ -86,9 +86,12 @@ subjects:
 {{ include "moq-wasm.headless" . }}.{{ .Release.Namespace }}.svc.cluster.local
 {{- end -}}
 
-{{/* Empty for a single relay, which needs no route registry. */}}
+{{/*
+Empty for a single relay, which needs no route registry. Any extra relay group
+counts as a second relay, so that scaling one group to 0 does not restart the other.
+*/}}
 {{- define "moq-wasm.redisUrl" -}}
-{{- if gt (int .Values.relay.replicas) 1 -}}
+{{- if or (gt (int .Values.relay.replicas) 1) .Values.relay.groups -}}
 redis://{{ .Release.Name }}-redis:6379
 {{- end -}}
 {{- end -}}

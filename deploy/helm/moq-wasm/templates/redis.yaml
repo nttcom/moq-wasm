@@ -1,5 +1,5 @@
-{{- /* The route registry of cascading relays: needed from the second relay on. */ -}}
-{{- if gt (int .Values.relay.replicas) 1 }}
+{{- /* The route registry of cascading relays: needed from the second relay or the first relay group on. */ -}}
+{{- if include "moq-wasm.redisUrl" . }}
 {{- $selector := dict "root" . "name" "redis" }}
 apiVersion: apps/v1
 kind: Deployment

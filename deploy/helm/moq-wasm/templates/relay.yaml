@@ -1,23 +1,51 @@
 {{- $selector := dict "root" . "name" "relay" }}
 {{- $innerTls := printf "%s-relay-inner-tls" .Release.Name }}
 {{- $diskCacheBytes := int64 .Values.relay.diskCache.bytes }}
+{{- $groups := list (dict
+  "name" "main"
+  "fullName" (printf "%s-relay" .Release.Name)
+  "replicas" (int .Values.relay.replicas)
+  "tag" .Values.relay.image.tag
+  "publicHost" .Values.relay.publicHost
+  "loadBalancerIPs" .Values.relay.service.loadBalancerIPs
+) }}
+{{- range $name, $group := .Values.relay.groups }}
+{{- if or (eq $name "main") (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $name)) }}
+{{- fail (printf "relay.groups.%s: a group name must be a DNS label other than main" $name) }}
+{{- end }}
+{{- $groups = append $groups (dict
+  "name" $name
+  "fullName" (printf "%s-relay-%s" $.Release.Name $name)
+  "replicas" (int $group.replicas)
+  "tag" (dig "image" "tag" "" $group)
+  "publicHost" $group.publicHost
+  "loadBalancerIPs" (dig "service" "loadBalancerIPs" (list) $group)
+) }}
+{{- end }}
+{{- range $group := $groups }}
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Release.Name }}-relay
+  name: {{ $group.fullName }}
   labels:
     {{- include "moq-wasm.componentLabels" $selector | nindent 4 }}
 spec:
-  serviceName: {{ include "moq-wasm.headless" . }}
-  replicas: {{ .Values.relay.replicas }}
+  serviceName: {{ include "moq-wasm.headless" $ }}
+  replicas: {{ $group.replicas }}
   podManagementPolicy: Parallel
   selector:
     matchLabels:
       {{- include "moq-wasm.selector" $selector | nindent 6 }}
+      {{- /* The selector is immutable: the main group keeps the one its relays were created with. */}}
+      {{- if ne $group.name "main" }}
+      moq-wasm.io/relay-group: {{ $group.name }}
+      {{- end }}
   template:
     metadata:
       labels:
         {{- include "moq-wasm.selector" $selector | nindent 8 }}
+        moq-wasm.io/relay-group: {{ $group.name }}
       annotations:
         # Moving the Pod to another node would disconnect every client of the relay.
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
@@ -37,7 +65,7 @@ spec:
               labelSelector:
                 matchLabels:
                   {{- include "moq-wasm.selector" $selector | nindent 18 }}
-      {{- with int .Values.relay.minZones }}
+      {{- with int $.Values.relay.minZones }}
       # minDomains, because zones without a node do not count otherwise: the autoscaler would
       # keep every relay in the zone it started with.
       topologySpreadConstraints:
@@ -51,8 +79,8 @@ spec:
       {{- end }}
       containers:
         - name: relay
-          image: {{ include "moq-wasm.image" (dict "root" . "name" "relay") }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ include "moq-wasm.image" (dict "root" $ "name" "relay" "tag" $group.tag) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             - name: POD_NAME
               valueFrom:
@@ -65,8 +93,8 @@ spec:
             - name: RELAY_ID
               value: $(POD_NAME)
             - name: RELAY_ADVERTISE_HOST
-              value: $(POD_NAME).{{ include "moq-wasm.innerDomain" . }}
-            {{- with .Values.relay.publicHost }}
+              value: $(POD_NAME).{{ include "moq-wasm.innerDomain" $ }}
+            {{- with $group.publicHost }}
             - name: RELAY_PUBLIC_HOST
               value: {{ . | quote }}
             {{- end }}
@@ -81,16 +109,16 @@ spec:
               value: /etc/relay/inner-tls
             - name: RELAY_INNER_CA_FILE
               value: /etc/relay/inner-tls/cert.pem
-            {{- with include "moq-wasm.redisUrl" . }}
+            {{- with include "moq-wasm.redisUrl" $ }}
             - name: REDIS_URL
               value: {{ . | quote }}
             {{- end }}
             - name: AUTH_VTS_URL
-              value: {{ include "moq-wasm.vtsUrl" . }}
+              value: {{ include "moq-wasm.vtsUrl" $ }}
             - name: AUTH_RELAY_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.authSecret }}
+                  name: {{ $.Values.authSecret }}
                   key: relay-token
             {{- if $diskCacheBytes }}
             - name: RELAY_DISK_CACHE_DIR
@@ -98,10 +126,10 @@ spec:
             - name: RELAY_DISK_CACHE_BYTES
               value: {{ $diskCacheBytes | quote }}
             {{- end }}
-            {{- with include "moq-wasm.otelEnv" . }}
+            {{- with include "moq-wasm.otelEnv" $ }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- include "moq-wasm.env" .Values.relay.env | nindent 12 }}
+            {{- include "moq-wasm.env" $.Values.relay.env | nindent 12 }}
           ports:
             - name: client-udp
               containerPort: 4433
@@ -127,11 +155,11 @@ spec:
               mountPath: /var/cache/relay
             {{- end }}
           resources:
-            {{- toYaml .Values.relay.resources | nindent 12 }}
+            {{- toYaml $.Values.relay.resources | nindent 12 }}
       volumes:
         - name: tls
           secret:
-            secretName: {{ .Values.relay.tls.secretName | default $innerTls }}
+            secretName: {{ $.Values.relay.tls.secretName | default $innerTls }}
             items:
               - key: tls.crt
                 path: cert.pem
@@ -151,7 +179,7 @@ spec:
             volumeClaimTemplate:
               spec:
                 accessModes: [ReadWriteOnce]
-                {{- with .Values.relay.diskCache.storageClassName }}
+                {{- with $.Values.relay.diskCache.storageClassName }}
                 storageClassName: {{ . }}
                 {{- end }}
                 resources:
@@ -159,6 +187,38 @@ spec:
                     # Headroom for the filesystem over the cache's cap.
                     storage: {{ add $diskCacheBytes 1073741824 }}
         {{- end }}
+{{- range $index := until $group.replicas }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $group.fullName }}-{{ $index }}
+  labels:
+    {{- include "moq-wasm.labels" $ | nindent 4 }}
+  {{- with $.Values.relay.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  {{- if lt $index (len $group.loadBalancerIPs) }}
+  loadBalancerIP: {{ index $group.loadBalancerIPs $index }}
+  {{- end }}
+  selector:
+    {{- include "moq-wasm.selector" $selector | nindent 4 }}
+    statefulset.kubernetes.io/pod-name: {{ $group.fullName }}-{{ $index }}
+  ports:
+    - name: client-udp
+      port: {{ $.Values.relay.service.port }}
+      targetPort: client-udp
+      protocol: UDP
+    - name: client-tcp
+      port: {{ $.Values.relay.service.port }}
+      targetPort: client-tcp
+      protocol: TCP
+{{- end }}
+{{- end }}
 ---
 # Node upgrades and drains evict one relay at a time, so its clients can move to another.
 apiVersion: policy/v1
@@ -189,37 +249,6 @@ spec:
     - name: inner
       port: 4434
       protocol: UDP
-{{- range $index := until (int .Values.relay.replicas) }}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $.Release.Name }}-relay-{{ $index }}
-  labels:
-    {{- include "moq-wasm.labels" $ | nindent 4 }}
-  {{- with $.Values.relay.service.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  type: LoadBalancer
-  externalTrafficPolicy: Local
-  {{- if lt $index (len $.Values.relay.service.loadBalancerIPs) }}
-  loadBalancerIP: {{ index $.Values.relay.service.loadBalancerIPs $index }}
-  {{- end }}
-  selector:
-    {{- include "moq-wasm.selector" $selector | nindent 4 }}
-    statefulset.kubernetes.io/pod-name: {{ $.Release.Name }}-relay-{{ $index }}
-  ports:
-    - name: client-udp
-      port: {{ $.Values.relay.service.port }}
-      targetPort: client-udp
-      protocol: UDP
-    - name: client-tcp
-      port: {{ $.Values.relay.service.port }}
-      targetPort: client-tcp
-      protocol: TCP
-{{- end }}
 {{- if .Values.relay.service.shared.enabled }}
 ---
 apiVersion: v1
@@ -240,6 +269,12 @@ spec:
   {{- end }}
   selector:
     {{- include "moq-wasm.selector" $selector | nindent 4 }}
+    {{- with .Values.relay.service.shared.group }}
+    {{- if not (or (eq . "main") (hasKey $.Values.relay.groups .)) }}
+    {{- fail (printf "relay.service.shared.group: no relay group is named %s" .) }}
+    {{- end }}
+    moq-wasm.io/relay-group: {{ . }}
+    {{- end }}
   ports:
     - name: client-udp
       port: {{ .Values.relay.service.port }}

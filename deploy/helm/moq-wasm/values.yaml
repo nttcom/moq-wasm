@@ -12,14 +12,18 @@ authSecret: moq-wasm-auth
 registryBucket: ""
 
 # URL the recorder API, the recording Jobs and ingest-gateway reach a relay at.
-# Empty uses the first relay's in-cluster name, which only the self-signed
-# certificate carries, so they then skip certificate verification.
+# Empty uses the in-cluster name of the main group's first relay, which only the
+# self-signed certificate carries, so they then skip certificate verification.
 relayUrl: ""
 
 relay:
-  # Scale with this value, not `kubectl scale`: the chart renders one
-  # LoadBalancer Service per relay. More than one relay adds Redis for cascading.
+  # Relays of the main group. Scale with this value, not `kubectl scale`: the
+  # chart renders one LoadBalancer Service per relay. More than one relay, or
+  # any entry of `groups`, adds Redis for cascading. May be 0.
   replicas: 1
+  image:
+    # Main group only; empty uses `image.tag`.
+    tag: ""
   # Spread the relays evenly over at least this many zones, so that losing a
   # zone stops only its relays. Extra relays stay pending while the cluster offers
   # fewer zones. 0 ignores zones.
@@ -48,6 +52,9 @@ relay:
     shared:
       enabled: false
       loadBalancerIP: ""
+      # `main` or a key of `groups`: this LoadBalancer sends new connections to
+      # that group's relays only. Empty sends them to every relay.
+      group: ""
   diskCache:
     # RELAY_DISK_CACHE_BYTES. Above 0, each relay gets a disk of this size
     # plus 1 GiB, deleted with its pod; 0 keeps the cache in memory only.
@@ -60,6 +67,18 @@ relay:
     requests:
       cpu: 500m
       memory: 512Mi
+  # More relay groups in the same mesh, such as relays of a new image during
+  # an update (see README.md). Each key, a DNS label other than `main`, adds
+  # the StatefulSet `<release>-relay-<key>` and its LoadBalancer Services
+  # `<release>-relay-<key>-<n>`. The other relay values apply to every group.
+  #   next:
+  #     replicas: 1
+  #     image:
+  #       tag: ""   # empty uses `image.tag`
+  #     publicHost: relay-next-$(POD_INDEX).example.com:443
+  #     service:
+  #       loadBalancerIPs: []
+  groups: {}
 
 vts:
   serviceAccount:
