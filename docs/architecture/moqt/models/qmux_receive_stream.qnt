@@ -23,11 +23,13 @@
 //   stream slot.
 // - `reset(finalSize, code)`: `ReceiveShared::reset` plus `account`. An absent
 //   map entry ignores the RESET_STREAM (RFC 9000 §3.1 allows a reset after
-//   FIN); otherwise a smaller/conflicting final size is a FinalSizeError and a
-//   connection-window violation closes the session before `stream_ended`.
-//   Otherwise it sets `finalSize`, `resetCode`, `received = consumed =
-//   finalSize`, clears buffered chunks, ends/removes the stream, and releases
-//   the peer slot if it was abandoned.
+//   FIN); otherwise a smaller/conflicting final size is a FinalSizeError, a
+//   final size past the advertised stream window is a FlowControlError (both
+//   change no shared state and close the session), and a connection-window
+//   violation closes the session after the shared state was updated but
+//   before `stream_ended`. Otherwise it sets `finalSize`, `resetCode`,
+//   `received = consumed = finalSize`, clears buffered chunks, ends/removes
+//   the stream, and releases the peer slot if it was abandoned.
 // - `read(k)`: `QmuxReceiveStream::poll_read`. A reset reads as `Reset(code)`;
 //   buffered chunks advance `consumed` and may send `MAX_STREAM_DATA` at half
 //   the window (`replenish` skips after a final size is known), then
@@ -46,15 +48,6 @@
 //   every shared stream still in `receive_streams`. A stream already ended
 //   and removed from the map is not updated; its later reads still see EOF or
 //   Reset before ConnectionLost.
-//
-// Known gap: a RESET_STREAM final size is checked against `received`/the
-// known final size and the connection window, not the advertised stream
-// window (RFC 9000 §4.5 requires rejecting a final size past the flow-control
-// limit). A separate Rust fix is in progress; the model keeps today's
-// behavior, so after a reset `received == consumed == finalSize` can exceed
-// `advertised` (reflected in `resetLiveTest`) and the invariant only requires
-// `advertised >= consumed` before a reset. `replenish` never raises the
-// stream window after a final size (`advertisedAtFinal` freezes it).
 //
 // Bounds: stream window 2, connection window 3, total bytes up to 4, reads
 // 1..2 bytes. `dropped` is both the handle dropped and the shared `abandoned`
@@ -76,6 +69,7 @@ module qmux_receive_stream {
   const CONN_WINDOW: int
   const MAX_TOTAL: int
   const RELEASE_ABANDONED: bool
+  const RESET_WINDOW_CHECK: bool
 
   type State = {
     sessionClosed: bool,
@@ -192,6 +186,7 @@ module qmux_receive_stream {
   action reset(finalSize: int, errorCode: int): bool = {
     val sizeBad = finalSize < s.received or
       (s.finalSize != -1 and s.finalSize != finalSize)
+    val flowBad = RESET_WINDOW_CHECK and finalSize > s.advertised
     val counted = finalSize - s.received
     val discarded = finalSize - s.consumed
     val afterStream = {
@@ -211,6 +206,8 @@ module qmux_receive_stream {
       if (not(s.inMap)) all {
         s' = s
       } else if (sizeBad) all {
+        s' = { ...s, failed: true, sessionClosed: true, connectionLost: true }
+      } else if (flowBad) all {
         s' = { ...s, failed: true, sessionClosed: true, connectionLost: true }
       } else if (connReceived > s.connAdvertised) all {
         s' = {
@@ -331,10 +328,7 @@ module qmux_receive_stream {
     (s.finalSize == -1) == (s.advertisedAtFinal == -1),
     s.finalSize == -1 or s.advertised == s.advertisedAtFinal,
     s.advertised >= STREAM_WINDOW,
-    // Known gap (see header): a RESET_STREAM final size may exceed the
-    // stream flow-control window, so only a non-reset stream keeps
-    // advertised >= consumed.
-    (s.resetCode != -1 or s.advertised >= s.consumed),
+    s.advertised >= s.consumed,
     not(s.failed) implies (s.inMap == not(ended(s))),
     0 <= s.peerReleased and s.peerReleased <= 1,
     not(s.failed) implies
@@ -425,24 +419,35 @@ module qmux_receive_stream {
   // A peer reset of a live stream ends it without releasing the slot until
   // the handle is dropped, and reads before the drop see Reset.
   run resetLiveTest = init
-    .then(push(0, 2, false))
-    .then(reset(3, 7))
-    .expect(not(s.inMap) and s.resetCode == 7 and s.consumed == 3 and
-            s.received == 3 and s.chunks == 0 and s.peerReleased == 0 and
+    .then(push(0, 1, false))
+    .then(reset(1, 7))
+    .expect(not(s.inMap) and s.resetCode == 7 and s.consumed == 1 and
+            s.received == 1 and s.chunks == 0 and s.peerReleased == 0 and
             s.advertised == STREAM_WINDOW and safety)
     .then(read(1))
-    .expect(s.consumed == 3 and safety)
+    .expect(s.consumed == 1 and s.resetCode == 7 and safety)
     .then(dropHandle)
     .expect(s.peerReleased == 1 and safety)
 
-  // A reset final size past the connection window fails account after the
-  // shared stream state was updated, before the stream is removed or its
-  // slot released.
-  run resetBeyondConnWindowTest = init
+  // A reset final size past the advertised stream window is a
+  // FlowControlError: it changes no shared state and closes the session.
+  run resetPastStreamWindowTest = init
+    .then(push(0, 2, false))
+    .then(reset(3, 7))
+    .expect(s.failed and s.sessionClosed and s.connectionLost and
+            s.received == 2 and s.consumed == 0 and s.chunks == 2 and
+            s.inMap and s.resetCode == -1 and s.finalSize == -1 and safety)
+
+  // A reset whose final size equals the advertised stream window is accepted
+  // and the reader sees Reset.
+  run resetAtStreamWindowTest = init
     .then(push(0, 1, false))
-    .then(reset(4, 7))
-    .expect(s.failed and s.received == 4 and s.consumed == 4 and
-            s.chunks == 0 and s.inMap and s.connReceived == 4 and safety)
+    .then(reset(2, 7))
+    .expect(not(s.inMap) and s.resetCode == 7 and s.consumed == 2 and
+            s.received == 2 and s.finalSize == 2 and s.chunks == 0 and
+            s.advertised == STREAM_WINDOW and safety)
+    .then(read(1))
+    .expect(s.consumed == 2 and s.resetCode == 7 and safety)
 
   // Connection loss wakes a buffered reader: it can read the buffered bytes
   // and then sees ConnectionLost; a stream that already ended is no longer in
@@ -468,6 +473,7 @@ module qmux_receive_stream_current {
     CONN_WINDOW = 3,
     MAX_TOTAL = 4,
     RELEASE_ABANDONED = true,
+    RESET_WINDOW_CHECK = true,
   ).*
 }
 
@@ -478,5 +484,17 @@ module qmux_receive_stream_without_abandoned_release {
     CONN_WINDOW = 3,
     MAX_TOTAL = 4,
     RELEASE_ABANDONED = false,
+    RESET_WINDOW_CHECK = true,
+  ).*
+}
+
+// expect: violation
+module qmux_receive_stream_without_reset_window_check {
+  import qmux_receive_stream(
+    STREAM_WINDOW = 2,
+    CONN_WINDOW = 3,
+    MAX_TOTAL = 4,
+    RELEASE_ABANDONED = true,
+    RESET_WINDOW_CHECK = false,
   ).*
 }
