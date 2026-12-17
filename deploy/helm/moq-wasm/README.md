@@ -63,6 +63,10 @@ With `observability.enabled` the services export to the collector, which writes 
 
 To keep a collector you already run, leave `observability.enabled` off and set `observability.otlpEndpoint`: the services export there instead.
 
+## Limiting bots and recordings
+
+`maxRunning` limits each bot type, but not the composite Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
+
 ## HTTP services
 
 `ingress.enabled` renders one Ingress with a rule per host under `ingress.hosts`. Browsers call `recorder`, `temporaryApps` and `observability`; app servers outside the cluster call `botDispatcher`.

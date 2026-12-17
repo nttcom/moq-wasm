@@ -145,6 +145,13 @@ bots:
   #       annotations: {}
   types: {}
 
+# Limits on the bot, recording and composite Jobs.
+jobs:
+  # What their Pods may request in total, as ResourceQuota `hard` entries such as
+  # `requests.cpu: "12"`. Every bot type must then set the same requests. A Job
+  # over the quota waits for room. Empty sets no limit.
+  quota: {}
+
 # Issues tokens of temporary apps (`temp-…`) to anyone.
 temporaryApps:
   enabled: false

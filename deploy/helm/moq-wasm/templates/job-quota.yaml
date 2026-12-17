@@ -1,0 +1,13 @@
+{{- with .Values.jobs.quota }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ $.Release.Name }}-jobs
+  labels:
+    {{- include "moq-wasm.labels" $ | nindent 4 }}
+spec:
+  # Pods with `activeDeadlineSeconds`: the Jobs, never the relays or the services.
+  scopes: ["Terminating"]
+  hard:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
