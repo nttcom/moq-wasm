@@ -31,9 +31,9 @@ interface UseMeetingMediaResult {
   localScreenShareStream: MediaStream | null
   /// Changes whenever a remote member's view on the session's `RemotePlayers` does.
   remoteViewVersion: number
-  toggleCamera: () => Promise<boolean>
-  toggleScreenShare: () => Promise<boolean>
-  toggleMicrophone: () => Promise<boolean>
+  toggleCamera: () => Promise<void>
+  toggleScreenShare: () => Promise<void>
+  toggleMicrophone: () => Promise<void>
   playoutSettings: Map<string, PlayoutSettings>
   setPlayoutSettings: (userId: string, settings: PlayoutSettings) => void
   selectedVideoEncoding: VideoEncodingSettings
@@ -54,13 +54,13 @@ interface UseMeetingMediaResult {
 }
 
 export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaResult {
-  const [cameraEnabled, setCameraEnabled] = useState(false)
-  const [screenShareEnabled, setScreenShareEnabled] = useState(false)
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false)
   const [cameraBusy, setCameraBusy] = useState(false)
   const [microphoneBusy, setMicrophoneBusy] = useState(false)
   const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(null)
   const [localScreenShareStream, setLocalScreenShareStream] = useState<MediaStream | null>(null)
+  const cameraEnabled = localVideoStream !== null
+  const screenShareEnabled = localScreenShareStream !== null
   const [remoteViewVersion, setRemoteViewVersion] = useState(0)
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | undefined>(undefined)
   const [speakingMemberIds, setSpeakingMemberIds] = useState<Set<string>>(new Set())
@@ -109,23 +109,15 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     if (!session) {
       setLocalVideoStream(null)
       setLocalScreenShareStream(null)
-      setCameraEnabled(false)
       setMicrophoneEnabled(false)
-      setScreenShareEnabled(false)
       setPlayoutSettingsState(new Map())
       return
     }
 
     const { publisher, players } = session
     publisher.setHandlers({
-      onLocalCameraStream: (stream) => {
-        setLocalVideoStream(stream)
-        setCameraEnabled(Boolean(stream))
-      },
-      onLocalScreenShareStream: (stream) => {
-        setLocalScreenShareStream(stream)
-        setScreenShareEnabled(Boolean(stream))
-      },
+      onLocalCameraStream: setLocalVideoStream,
+      onLocalScreenShareStream: setLocalScreenShareStream,
       onLocalAudioStream: (stream) => setMicrophoneEnabled(!!stream),
       onPublishError: (message) => setNotice(message),
       onMicrophoneSwitched: (track) => {
@@ -153,8 +145,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       players.setHandlers({})
       setLocalVideoStream(null)
       setLocalScreenShareStream(null)
-      setCameraEnabled(false)
-      setScreenShareEnabled(false)
       setMicrophoneEnabled(false)
       setPlayoutSettingsState(new Map())
     }
@@ -224,49 +214,44 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
 
   const toggleCamera = useCallback(async () => {
     if (!session || cameraBusy) {
-      return cameraEnabled
+      return
     }
     const { publisher } = session
-    return withBusy(setCameraBusy, 'Failed to toggle camera:', cameraEnabled, async () => {
+    await withBusy(setCameraBusy, 'Failed to toggle camera:', async () => {
       if (cameraEnabled) {
         await publisher.stopCamera()
       } else {
         await publisher.startCamera(selectedVideoDeviceId ?? undefined)
       }
-      setCameraEnabled(!cameraEnabled)
-      return !cameraEnabled
     })
   }, [cameraBusy, cameraEnabled, session, selectedVideoDeviceId])
 
   const toggleScreenShare = useCallback(async () => {
     if (!session || cameraBusy) {
-      return screenShareEnabled
+      return
     }
     const { publisher } = session
-    return withBusy(setCameraBusy, 'Failed to toggle screen share:', screenShareEnabled, async () => {
+    await withBusy(setCameraBusy, 'Failed to toggle screen share:', async () => {
       if (screenShareEnabled) {
         await publisher.stopScreenShare()
       } else {
         await publisher.startScreenShare()
       }
-      setScreenShareEnabled(!screenShareEnabled)
-      return !screenShareEnabled
     })
   }, [cameraBusy, screenShareEnabled, session])
 
   const toggleMicrophone = useCallback(async () => {
     if (!session || microphoneBusy) {
-      return microphoneEnabled
+      return
     }
     const { publisher } = session
-    return withBusy(setMicrophoneBusy, 'Failed to toggle microphone:', microphoneEnabled, async () => {
+    await withBusy(setMicrophoneBusy, 'Failed to toggle microphone:', async () => {
       if (microphoneEnabled) {
         await publisher.stopAudio()
       } else {
         await publisher.startAudio(selectedAudioDeviceId ?? undefined)
       }
       setMicrophoneEnabled(!microphoneEnabled)
-      return !microphoneEnabled
     })
   }, [microphoneBusy, microphoneEnabled, selectedAudioDeviceId, session])
 
@@ -292,7 +277,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
         return
       }
       const { publisher } = session
-      await withBusy(setCameraBusy, 'Failed to switch camera device', undefined, async () => {
+      await withBusy(setCameraBusy, 'Failed to switch camera device', async () => {
         await publisher.stopCamera()
         await publisher.startCamera(deviceId)
       })
@@ -307,7 +292,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
         return
       }
       const { publisher } = session
-      await withBusy(setMicrophoneBusy, 'Failed to switch audio device', undefined, async () => {
+      await withBusy(setMicrophoneBusy, 'Failed to switch audio device', async () => {
         await publisher.stopAudio()
         await publisher.startAudio(deviceId)
       })
@@ -344,14 +329,12 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       setCameraBusy(busy)
       setMicrophoneBusy(busy)
     }
-    await withBusy(setCaptureBusy, 'Failed to apply getUserMedia settings', undefined, async () => {
+    await withBusy(setCaptureBusy, 'Failed to apply getUserMedia settings', async () => {
       if (captureSettings.videoEnabled) {
         await publisher.stopCamera()
         await publisher.startCamera(selectedVideoDeviceId ?? undefined)
-        setCameraEnabled(true)
       } else if (cameraEnabled) {
         await publisher.stopCamera()
-        setCameraEnabled(false)
       }
 
       if (captureSettings.audioEnabled) {
@@ -405,18 +388,16 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   }
 }
 
-async function withBusy<T>(
+async function withBusy(
   setBusy: (busy: boolean) => void,
   failureMessage: string,
-  fallback: T,
-  action: () => Promise<T>
-): Promise<T> {
+  action: () => Promise<void>
+): Promise<void> {
   setBusy(true)
   try {
-    return await action()
+    await action()
   } catch (error) {
     console.error(failureMessage, error)
-    return fallback
   } finally {
     setBusy(false)
   }
