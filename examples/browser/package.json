@@ -33,8 +33,7 @@
     "e2e:goaway": "playwright test tests/goaway-e2e.spec.ts",
     "e2e:meeting-goaway": "playwright test tests/meeting-goaway-e2e.spec.ts",
     "e2e:live-translate": "playwright test tests/live-translate-e2e.spec.ts",
-    "e2e:recorder-goaway": "playwright test tests/recorder-goaway-e2e.spec.ts",
-    "e2e:console": "playwright test --config playwright.console.config.ts"
+    "e2e:recorder-goaway": "playwright test tests/recorder-goaway-e2e.spec.ts"
   },
   "keywords": [],
   "author": "",
