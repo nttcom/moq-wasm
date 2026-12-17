@@ -83,7 +83,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     frameRate: E2E_CAMERA_SETTINGS?.framerate ?? 30,
     echoCancellation: true,
     noiseSuppression: true,
-    rnnoise: false,
+    rnnoise: true,
     autoGainControl: true
   })
   const [notice, setNotice] = useState<string | null>(null)
