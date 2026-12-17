@@ -10,7 +10,7 @@ use crate::{
 
 #[must_use = "dropping this abandons the PUBLISH_NAMESPACE; a late PUBLISH_NAMESPACE_OK is then withdrawn with PUBLISH_NAMESPACE_DONE"]
 pub struct PendingPublishNamespace {
-    pub(super) request_id: RequestId,
+    pub(crate) request_id: RequestId,
     pub(super) track_namespace: TrackNamespace,
     pub(super) pending: PendingResponse,
     pub(super) record: NamespaceRecord,
@@ -23,7 +23,7 @@ pub(super) enum NamespaceRecord {
 }
 
 impl PendingPublishNamespace {
-    pub(super) fn recorded(&mut self, record: PublishedNamespaceRecord) {
+    pub(crate) fn recorded(&mut self, record: PublishedNamespaceRecord) {
         self.record = NamespaceRecord::Recorded(record);
     }
 
