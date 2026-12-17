@@ -12,7 +12,7 @@
 //   Q() { npx -y @informalsystems/quint "$@"; }
 //   Q typecheck pending_fetch.qnt
 //   Q test pending_fetch.qnt
-//   Q run pending_fetch.qnt --invariant routing --max-samples=10000 --max-steps=30
+//   Q run pending_fetch.qnt --invariant safety --max-samples=10000 --max-steps=30
 //   Q verify pending_fetch.qnt --server-endpoint=localhost:19111 --max-steps=8 --invariant=safety
 //
 // Two generations, one fresh reservation each, same wire ID 0. Index c
@@ -27,14 +27,12 @@
 //
 // Dropping a handle alone is a stutter: neither map changes. A kept
 // receiver is still usable after close, so close alone is not cleanup.
-// retiredCancelTest witnesses a stronger failure: even explicit cancel
-// leaves a session entry when the previous connection has been retired.
-// With no remaining handle it persists until session teardown. Restrict
-// retirement to the ordering where the close watcher has already run.
+// Explicit cancel removes the logical receiver even after retirement.
+// Restrict retirement to the ordering where the close watcher has run.
 // A removed receiver's buffered payload is ignored (queued is history
 // after removal); no recv can read it unless take already won the race.
 //
-// expect: violation
+// expect: ok
 module pending_fetch {
   pure val ids = Set(0, 1)
   pure def logical(c) = 1 - c
@@ -89,14 +87,13 @@ module pending_fetch {
       change(c, { ...s, sender: empty, phase: "removing" }),
     }
   }
-  // A successful lookup pins the Arc through both removals. An absent
-  // generation returns Ok immediately. Model the caller discarding the
-  // last handle after cancel. FetchHandle itself has no Drop cleanup.
+  // A successful lookup pins the Arc through both removals. After
+  // retirement only the session receiver remains to be removed.
   action cancel(c) = {
     val s = slots.get(c)
     all {
       s.phase == "handle",
-      if (c == 0 and forgotten) change(c, s.with("phase", "skipped"))
+      if (c == 0 and forgotten) update(c, s.with("phase", "retiredCancelled"), empty)
       else change(c, { ...s, sender: empty, phase: "removing" }),
     }
   }
@@ -182,12 +179,14 @@ module pending_fetch {
     }
   })
   val safety = routing and ids.forall(c =>
-    slots.get(c).phase == "skipped" implies ownerOf(c) == empty)
+    slots.get(c).phase == "retiredCancelled" implies
+      (ownerOf(c) == empty and slots.get(c).sender == empty))
 
   action check(p) = all { assert(p), change(0, slots.get(0)) }
   run retiredCancelTest = init.then(registerSender(0)).then(registerReceiver(0))
     .then(write(0)).then(reply(0, true)).then(close(0)).then(keep(0))
-    .then(forget).then(cancel(0)).then(check(not(safety) and ownerOf(0) == 0))
+    .then(forget).then(check(ownerOf(0) == 0))
+    .then(cancel(0)).then(check(safety and ownerOf(0) == empty))
   run earlyStreamTest = init.then(registerSender(1)).then(registerReceiver(1))
     .then(write(1)).then(route(1)).then(route(1)).then(notify(1))
     .then(reply(1, true)).then(close(1)).then(keep(1)).then(take(1))

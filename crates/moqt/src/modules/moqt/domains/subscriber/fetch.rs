@@ -79,9 +79,9 @@ impl Subscriber {
         fields(request_id = %fetch.request_id)
     )]
     pub async fn fetch_cancel(&self, fetch: &FetchHandle) -> anyhow::Result<()> {
-        let Some((connection, request_id)) =
-            self.on_live_connection(LogicalId::new(fetch.request_id))
-        else {
+        let logical_id = LogicalId::new(fetch.request_id);
+        let Some((connection, request_id)) = self.on_live_connection(logical_id) else {
+            self.session.take_fetch_receiver(logical_id);
             return Ok(());
         };
         self.session.remove_pending_fetch(&connection, request_id);
@@ -276,10 +276,7 @@ impl Subscriber {
         let request_id = fetch_handle.request_id;
         let mut channel = self
             .session
-            .fetch_receiver_map
-            .lock()
-            .expect("fetch_receiver_map poisoned")
-            .remove(&LogicalId::new(request_id))
+            .take_fetch_receiver(LogicalId::new(request_id))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "fetch stream receiver already consumed for request_id: {}",

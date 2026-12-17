@@ -733,10 +733,14 @@ impl SessionContext {
             .lock()
             .expect("fetch_notification_map poisoned")
             .remove(&request_id);
+        self.take_fetch_receiver(connection.logical_request_id(request_id));
+    }
+
+    pub(crate) fn take_fetch_receiver(&self, logical_id: LogicalId) -> Option<FetchChannel> {
         self.fetch_receiver_map
             .lock()
             .expect("fetch_receiver_map poisoned")
-            .remove(&connection.logical_request_id(request_id));
+            .remove(&logical_id)
     }
 
     pub(crate) async fn unacknowledged_streams_acknowledged(&self) {
@@ -794,6 +798,42 @@ mod tests {
     const REQUEST_ID: u64 = 1;
     const OTHER_REQUEST_ID: u64 = 3;
     const TRACK_ALIAS: u64 = 5;
+
+    #[tokio::test]
+    async fn pending_fetch_receivers_have_one_owner_per_logical_id() {
+        use proptest::{collection::vec, prelude::*};
+        use std::collections::HashSet;
+
+        // Arrange
+        let (client, _server) =
+            connected_sessions("fetch-ownership", super::Version::Draft14).await;
+        let context = client.subscriber().session;
+        let connection = context.connection();
+        proptest!(|(operations in vec((0u64..8, any::<bool>()), 1..64))| {
+            let mut unclaimed: HashSet<_> = (0..8).collect();
+            let mut guards = Vec::new();
+            for &id in &unclaimed {
+                guards.push(context.register_pending_fetch(
+                    &connection, id, TrackNamespace::from(["ns"]), "track".into(),
+                ));
+            }
+
+            // Act / Assert
+            for (id, cancel) in operations {
+                let available = unclaimed.remove(&id);
+                if cancel {
+                    context.remove_pending_fetch(&connection, id);
+                } else {
+                    let channel = context.take_fetch_receiver(LogicalId::new(id));
+                    prop_assert_eq!(channel.is_some(), available);
+                }
+            }
+            for id in 0..8 {
+                let channel = context.take_fetch_receiver(LogicalId::new(id));
+                prop_assert_eq!(channel.is_some(), unclaimed.contains(&id));
+            }
+        });
+    }
 
     #[tokio::test]
     async fn concurrent_callers_get_distinct_request_ids() {
