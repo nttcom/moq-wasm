@@ -2,7 +2,6 @@ use std::{future::Future, sync::Arc};
 
 use tokio::sync::watch;
 
-use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
@@ -146,16 +145,24 @@ impl SubscriptionEnd {
 /// The last SUBSCRIBE_UPDATE sent for a subscription, shared by its clones,
 /// so a later update repeats its range instead of widening it back to the
 /// subscription's filter (draft-14 §9.10).
+///
+/// Hold the mutex from reading the option through the send, and take it
+/// before the session's carried read lock: migration holds that lock for
+/// writing while it resubscribes and does not take this one.
 #[derive(Clone, Debug, Default)]
-pub struct LastSubscribeUpdate(Arc<std::sync::Mutex<Option<SubscribeUpdateOption>>>);
+pub struct LastSubscribeUpdate(Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>);
 
 impl LastSubscribeUpdate {
-    pub(crate) fn get(&self) -> Option<SubscribeUpdateOption> {
-        *lock_ignoring_poison(&self.0)
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>> {
+        self.0.lock().await
     }
 
-    pub(crate) fn set(&self, option: SubscribeUpdateOption) {
-        *lock_ignoring_poison(&self.0) = Some(option);
+    #[cfg(test)]
+    pub(crate) fn try_lock(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>, tokio::sync::TryLockError>
+    {
+        self.0.try_lock()
     }
 }
 

@@ -12,6 +12,7 @@ pub(crate) mod stream_open_gate;
 pub(crate) mod subscription_steps;
 pub(crate) mod task_steps;
 pub(crate) mod track_reader_steps;
+pub(crate) mod update_steps;
 
 pub(crate) use ::model_traces;
 use std::{

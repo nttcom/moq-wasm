@@ -18,6 +18,8 @@ use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 use crate::modules::test_support::subscription_steps::SubscriptionSteps;
 #[cfg(test)]
 use crate::modules::test_support::track_reader_steps::TrackReaderSteps;
+#[cfg(test)]
+use crate::modules::test_support::update_steps::UpdateSteps;
 use crate::{
     TrackName, TrackNamespace,
     modules::{
@@ -69,6 +71,8 @@ pub(crate) struct SessionContext {
     pub(crate) track_reader_steps: TrackReaderSteps,
     #[cfg(test)]
     pub(crate) pending_fetch_steps: PendingFetchSteps,
+    #[cfg(test)]
+    pub(crate) update_steps: UpdateSteps,
 }
 
 pub(crate) struct DataChannel {
@@ -258,6 +262,8 @@ impl SessionContext {
             track_reader_steps: TrackReaderSteps::default(),
             #[cfg(test)]
             pending_fetch_steps: PendingFetchSteps::default(),
+            #[cfg(test)]
+            update_steps: UpdateSteps::default(),
         }
     }
 

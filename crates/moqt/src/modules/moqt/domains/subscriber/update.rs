@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::modules::test_support::update_steps::RecordedUpdate;
 use crate::{
     Subscription,
     modules::moqt::{
@@ -19,9 +21,18 @@ impl Subscriber {
         &self,
         subscription: &Subscription,
         option: SubscribeUpdateOption,
+        mut recorded: tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>,
         start_on: impl Fn(&Connection) -> Location,
     ) -> anyhow::Result<Vec<UpdateAnswer>> {
-        subscription.last_update().set(option);
+        #[cfg(test)]
+        self.session
+            .update_steps
+            .before(RecordedUpdate {
+                end_group: option.end_group,
+                forward: option.forward,
+            })
+            .await;
+        *recorded = Some(option);
         let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
@@ -109,30 +120,30 @@ impl Subscriber {
         subscription: &Subscription,
         forward: bool,
     ) -> anyhow::Result<()> {
-        self.repeat(
-            subscription,
-            SubscribeUpdateOption {
-                forward,
-                ..repeated_update(subscription)
-            },
-        )
+        self.repeat(subscription, |current| SubscribeUpdateOption {
+            forward,
+            ..current
+        })
         .await
     }
 
     /// `update_forward` without waiting for the peer's answer: returns once
     /// the update is written, for a caller that must not wait on the peer,
     /// such as a relay's session worker, which handles the peer's other
-    /// requests in turn.
+    /// requests in turn. It can still wait while another update of the same
+    /// subscription finishes sending; that wait ends with the send, not with
+    /// the peer's answer.
     pub async fn send_forward_update(
         &self,
         subscription: &Subscription,
         forward: bool,
     ) -> anyhow::Result<()> {
-        let option = SubscribeUpdateOption {
+        self.write_repeat(subscription, |current| SubscribeUpdateOption {
             forward,
-            ..repeated_update(subscription)
-        };
-        self.write_repeat(subscription, option).await.map(drop)
+            ..current
+        })
+        .await
+        .map(drop)
     }
 
     pub(crate) async fn update_priority(
@@ -140,13 +151,10 @@ impl Subscriber {
         subscription: &Subscription,
         subscriber_priority: u8,
     ) -> anyhow::Result<()> {
-        self.repeat(
-            subscription,
-            SubscribeUpdateOption {
-                subscriber_priority,
-                ..repeated_update(subscription)
-            },
-        )
+        self.repeat(subscription, |current| SubscribeUpdateOption {
+            subscriber_priority,
+            ..current
+        })
         .await
     }
 
@@ -159,32 +167,32 @@ impl Subscriber {
         subscription: &Subscription,
         group_id: u64,
     ) -> anyhow::Result<()> {
-        self.repeat(
-            subscription,
-            SubscribeUpdateOption {
-                end_group: group_id,
-                ..repeated_update(subscription)
-            },
-        )
+        self.repeat(subscription, |current| SubscribeUpdateOption {
+            end_group: group_id,
+            ..current
+        })
         .await
     }
 
     async fn repeat(
         &self,
         subscription: &Subscription,
-        option: SubscribeUpdateOption,
+        patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<()> {
-        let answers = self.write_repeat(subscription, option).await?;
+        let answers = self.write_repeat(subscription, patch).await?;
         wait_for(answers).await
     }
 
     async fn write_repeat(
         &self,
         subscription: &Subscription,
-        option: SubscribeUpdateOption,
+        patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<Vec<UpdateAnswer>> {
+        let last_update = subscription.last_update().clone();
+        let recorded = last_update.lock().await;
+        let option = patch(repeated_update(subscription, &recorded));
         let start = option.start_location;
-        self.write_update(subscription, option, |connection| {
+        self.write_update(subscription, option, recorded, |connection| {
             connection
                 .carried_start(LogicalId::new(subscription.request_id()))
                 .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
@@ -200,8 +208,11 @@ async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn repeated_update(subscription: &Subscription) -> SubscribeUpdateOption {
-    if let Some(last) = subscription.last_update().get() {
+fn repeated_update(
+    subscription: &Subscription,
+    recorded: &Option<SubscribeUpdateOption>,
+) -> SubscribeUpdateOption {
+    if let Some(last) = *recorded {
         return last;
     }
     let largest = subscription.content_exists().largest();
