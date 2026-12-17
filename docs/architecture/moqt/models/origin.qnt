@@ -15,7 +15,15 @@
 // Check every run up to 7 steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main origin_current --invariant safety --max-steps 7 origin.qnt
 //
-// models: crates/moqt/src/modules/moqt/domains/original_publisher.rs
+// Model-based test (original_publisher/model_based_tests/origin.rs): each
+// subscriber and the PUBLISH peer has a draft-18 session of its own. A peer
+// writes each message in the action where it arrives: `sendSubscribe`,
+// `sendUnsubscribe`, `peerAcceptsPublish` and `peerUnsubscribes` only
+// decide, and the SUBSCRIBE, UNSUBSCRIBE or PUBLISH_OK goes out in
+// `handleSubscribe`, `releaseSubscriber`, `releasePeer` or
+// `registerPublish`. In `withdrawPublish`, the peer answers PUBLISH_OK once
+// `publish` failed. Not replayed: a `release` waiting for `publishing`,
+// since `canRelease` holds when its UNSUBSCRIBE arrives.
 module origin {
   // Subscribers, each with at most one SUBSCRIBE in flight.
   const SUBSCRIBERS: Set[str]
@@ -57,7 +65,7 @@ module origin {
     subscriptions: Set[str],
     // The peer whose `publish` holds `publishing`, or "".
     publishing: str,
-    // Peers whose PUBLISH_OK arrived and that `publish` has not registered yet.
+    // Peers that accepted the PUBLISH and that `publish` has not registered yet.
     registering: Set[str],
     subscribers: str -> SubscribeState,
     peers: str -> PeerState,
@@ -205,7 +213,9 @@ module origin {
 
   // `withdraw_publish` (and `end_track` first): the `publish` waiting for
   // PUBLISH_OK drops its request, fails, and drops `publishing`; the PUBLISH
-  // answered or answered later gets PUBLISH_DONE.
+  // answered or answered later gets PUBLISH_DONE. `publish` reads the
+  // PUBLISH_OK only in `registerPublish`, so the withdrawal also stops a peer
+  // in `registering`.
   action withdrawPublish(p: str): bool = all {
     s.publishing == p,
     s' = {
@@ -237,9 +247,7 @@ module origin {
     s' = { ...s, peers: s.peers.set(p, PIdle) },
   }
 
-  action step = any {
-    ensureTrack,
-    endTrack,
+  action subscriberStep = {
     nondet r = oneOf(SUBSCRIBERS)
     any {
       sendSubscribe(r),
@@ -248,7 +256,10 @@ module origin {
       sendUnsubscribe(r),
       releaseSubscriber(r),
       resubscribe(r),
-    },
+    }
+  }
+
+  action peerStep = {
     nondet p = oneOf(PUBLISH_PEERS)
     any {
       publish(p),
@@ -259,7 +270,14 @@ module origin {
       peerUnsubscribes(p),
       releasePeer(p),
       republish(p),
-    },
+    }
+  }
+
+  action step = any {
+    ensureTrack,
+    endTrack,
+    subscriberStep,
+    peerStep,
   }
 
   val endedTrackTakesNoSubscribe: bool =
@@ -304,6 +322,35 @@ module origin_current {
     CHECK_ENDED = true,
     ATOMIC_HANDLE = true,
   ).*
+}
+
+// `origin_current` with the track taken up and ended less often, so that
+// subscriptions and PUBLISHes take more steps between two ends.
+// mbt: modules::moqt::domains::original_publisher::model_based_tests::origin::the_code_follows_every_trace_of_the_model --max-steps 30
+module origin_replay {
+  import origin(
+    SUBSCRIBERS = Set("s1", "s2"),
+    PUBLISH_PEERS = Set("p1"),
+    CHECK_ENDED = true,
+    ATOMIC_HANDLE = true,
+  ) as model
+
+  action init = model::init
+
+  action step = any {
+    model::ensureTrack,
+    model::endTrack,
+    model::subscriberStep,
+    model::subscriberStep,
+    model::subscriberStep,
+    model::subscriberStep,
+    model::peerStep,
+    model::peerStep,
+    model::peerStep,
+    model::peerStep,
+  }
+
+  val safety = model::safety
 }
 
 // expect: violation

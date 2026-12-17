@@ -29,6 +29,8 @@ use crate::{
 
 mod cache_expiry_task;
 mod fetch_serve_task;
+#[cfg(test)]
+mod model_based_tests;
 mod new_group_delay_task;
 mod new_group_requests;
 mod object_cache;
