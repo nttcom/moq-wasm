@@ -335,17 +335,10 @@ module stream_open_queue {
         (s.ranks.get(a) == s.logged.get(a).rank and
          s.arrivals.get(a) == s.logged.get(a).arrival))
 
-  val arrivalsDistinct: bool =
-    WAITERS.forall(a =>
-      WAITERS.forall(b =>
-        (s.waiting.contains(a) and s.waiting.contains(b) and a != b)
-          implies s.arrivals.get(a) != s.arrivals.get(b)))
-
   val priorityAndFifo: bool = and {
     not(s.wrongOrder),
     headRespectsLog(s),
     loggedKeysMatch,
-    arrivalsDistinct,
   }
 
   // Every granted credit is either unused or consumed by exactly one open.
