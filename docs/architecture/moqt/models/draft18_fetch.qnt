@@ -35,7 +35,8 @@
 //   reset). Each that reaches the stream leaves a pending
 //   `fetch_response_ended`, run by `reportEnded`. A `close` or `reset` of a
 //   stream the cancel path already reset fails after setting `ended`, so it
-//   reports nothing.
+//   reports nothing. `closeResponseFails`: a `close` whose FIN fails
+//   (CLOSE_MAY_FAIL).
 // - `sendObjectStopped`: `send_object` seeing the peer's STOP_SENDING on the
 //   response stream runs `fetch_cancelled`.
 // - `peerStop`: the requester cancels: STOP_SENDING on the request stream
@@ -65,8 +66,15 @@
 //   quint verify --backend tlc --main draft18_fetch_close_may_fail --invariant safety draft18_fetch.qnt
 //   quint verify --backend tlc --main draft18_fetch_without_reset_response_on_error --invariant safety draft18_fetch.qnt
 //
-// models: crates/moqt/src/modules/moqt/version/draft18/served_fetch.rs
-// models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_sender.rs
+// Model-based test (version/draft18/served_fetch/model_based_tests.rs):
+// mbt.sh replays `draft18_fetch_current` on a real draft-18 server session.
+// The requester is a bare QMux transport that writes the FETCH and stops
+// exactly the streams `peerStop` stops. `half` and `resp` are the first
+// `close` or `reset` the server's transport accepts, since the transport
+// itself resets a stream the peer stopped (RFC 9000 §3.5). `appOkAdvance`,
+// `reportEnded` and `noticeStop` are the code after a `FetchStep`
+// (served_fetch/fetch_steps.rs). The peer's reset of its request stream
+// (`peer_ended`) is not replayed.
 module draft18_fetch {
   const RESET_RESPONSE_ON_ERROR: bool
   const ATTACH_CHECKS_ENTRY: bool
@@ -198,15 +206,20 @@ module draft18_fetch {
     if (s.resp == ROpen and s.peerStoppedData)
       s' = { ...cancelled(s), sender: DEnded }
     else if (s.resp == ROpen)
-      any {
-        s' = { ...s, sender: DEnded, resp: RFin, report: ReportPending },
-        // `close` sets `ended`, then `?` returns the FIN error before
-        // `response_ended`.
-        all { CLOSE_MAY_FAIL, s' = { ...s, sender: DEnded } },
-      }
+      s' = { ...s, sender: DEnded, resp: RFin, report: ReportPending }
     else
       // The stream was reset already: `close` fails after setting `ended`.
       s' = { ...s, sender: DEnded },
+  }
+
+  // `close` sets `ended`, then `?` returns the FIN error before
+  // `response_ended`.
+  action closeResponseFails = all {
+    CLOSE_MAY_FAIL,
+    s.sender == DLive,
+    s.resp == ROpen,
+    not(s.peerStoppedData),
+    s' = { ...s, sender: DEnded },
   }
 
   action resetResponse = all {
@@ -262,11 +275,30 @@ module draft18_fetch {
     appError,
     openResponse,
     closeResponse,
+    closeResponseFails,
     resetResponse,
     dropResponse,
     sendObjectStopped,
     reportEnded,
     peerStop,
+    noticeStop,
+  }
+
+  // `step` for the model-based test: the response is opened early and
+  // stopped by the peer more often, or most random traces end the FETCH
+  // before the peer can stop an open response.
+  action traceStep = any {
+    appOkWrite,
+    appOkAdvance,
+    appError,
+    openResponse, openResponse, openResponse,
+    closeResponse,
+    closeResponseFails,
+    resetResponse,
+    dropResponse,
+    sendObjectStopped, sendObjectStopped,
+    reportEnded,
+    peerStop, peerStop,
     noticeStop,
   }
 
@@ -308,6 +340,7 @@ module draft18_fetch {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::served_fetch::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_fetch_current {
   import draft18_fetch(
     RESET_RESPONSE_ON_ERROR = true,

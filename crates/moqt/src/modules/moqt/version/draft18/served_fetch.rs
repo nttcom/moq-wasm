@@ -1,5 +1,7 @@
 use std::{mem, sync::Arc};
 
+#[cfg(test)]
+use self::fetch_steps::FetchStep;
 use super::{
     ControlChannel, RequestEnd, RequestStreamKind, Scope, cancel, cancelled, request_streams,
 };
@@ -102,6 +104,8 @@ impl ControlChannel {
         &self,
         request_id: RequestId,
     ) -> Result<(), TransportSendError> {
+        #[cfg(test)]
+        self.fetch_steps.before(FetchStep::ReportEnded).await;
         self.advance_fetch(request_id, ServedFetch::response_ended)
             .await
     }
@@ -136,6 +140,12 @@ impl ControlChannel {
         true
     }
 }
+
+#[cfg(test)]
+pub(super) mod fetch_steps;
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
