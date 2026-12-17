@@ -62,7 +62,7 @@ Vertex AI を使う場合は `GOOGLE_API_KEY` の代わりに `args` へ `--vert
 | --- | --- | --- |
 | `{app}/moq-ai-voice-agent/{room}/{user}` | `catalog`, `mic_audio` | ページのマイク音声 |
 | `{app}/moq-ai-voice-agent/{room}/bots/voice-agent` | `catalog`, `audio` | bot の音声 |
-| `{app}/moq-ai-voice-agent/{room}/bots/voice-agent` | `transcript` | `draft-ietf-moq-msf-02` §8 の event timeline。`{"T": ms, "data": {"role": "user"\|"assistant", "text", "turn"}}`。返答は文の再生ごとに累積全文を同一 `turn`（最初のレコードの ms）で送信 |
+| `{app}/moq-ai-voice-agent/{room}/bots/voice-agent` | `transcript` | `draft-ietf-moq-msf-02` §8 の event timeline。`{"T": ms, "data": {"role": "user"\|"assistant", "text", "turn", "interim"?}}`。返答は文の再生ごとに累積全文を同一 `turn`（最初のレコードの ms）で送信。ユーザー発話は認識途中の断片を同一 `turn`（最初の断片の ms）と `interim: true` で累積表示し、確定時に同じ `turn` の final レコード（`interim` なし）で置き換える。断片を送った後に確定テキストなしで終わった発話は、同じ `turn` の空 `text` の final レコードで取り消す |
 
 ## テスト
 

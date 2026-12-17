@@ -22,3 +22,4 @@ For manual bot registration without Docker Compose, see [`examples/python/moq-ai
 - Room namespace: `<root>/moq-ai-voice-agent/<room>` (override room with `?room=`).
 - Page publishes its microphone broadcast under `<room>/<participant>`.
 - Bot publishes audio and a `transcript` track under `<room>/bots/voice-agent`.
+- User transcript fragments carry `turn` (the wall-clock ms of the turn's first fragment) and `interim: true`; the final record keeps the same `turn` without `interim`. A turn that emitted fragments and then stopped with no text is retracted by a final record of empty `text` and the same `turn`.
