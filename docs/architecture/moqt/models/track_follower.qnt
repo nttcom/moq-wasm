@@ -7,6 +7,9 @@
 // - `Routes::route` / `Routes::end` (routes.rs): the session's event loop and
 //   what it closes when the session ends; `NamespaceWatchers::close`
 //   (moqt/domains/namespace_watchers.rs) ends every announcement receiver.
+//   `NamespaceWatchers::notify` queues an announcement in the follow task's
+//   `CoalescingQueue` (same file), which keeps one entry per namespace with
+//   its latest state: the followed namespace has at most one queued.
 // - `TrackWatch` (track_watch.rs): `WatchTaker`, the handler in
 //   `Routes::handlers` that owns the sender of the watch's events, and
 //   `TrackWatch::next`, which returns `None` only when `close` was called or
@@ -34,16 +37,17 @@
 //   quint verify --backend tlc --main track_follower_current --invariant safety track_follower.qnt
 // and likewise for the other instances at the end of the file.
 //
-// models: crates/moqt/src/modules/client/track_follower.rs
-// models: crates/moqt/src/modules/client/track_watch.rs
+// Model-based test: mbt.sh replays traces of the instance marked `// mbt:` on
+// a draft-18 client session whose peer the test scripts as the relay
+// (client/track_follower/model_based_tests.rs, stopped by `FollowSteps`). Not
+// covered: objects of the followed track, a PUBLISH while one is followed, and
+// a namespace other than the followed one.
 module track_follower {
   const CLEAR_ON_WITHDRAWAL: bool
   const END_DROPS_HANDLERS: bool
   const END_CLOSES_WATCHERS: bool
 
   pure val PUBLISHERS = Set("p1", "p2")
-  // Announcements queued for the follow task.
-  pure val MAX_INBOX = 2
 
   // The follow task (`Follower` in `Follow::run`).
   type Follower =
@@ -63,7 +67,8 @@ module track_follower {
 
   type State = {
     follower: Follower,
-    // NamespaceEvent.active of the announcements queued for the follow task.
+    // NamespaceEvent.active of the announcement queued for the follow task, if
+    // any.
     inbox: List[bool],
     // The publishers that announced the namespace at the relay.
     announcers: Set[str],
@@ -98,27 +103,27 @@ module track_follower {
 
   def following: bool = Set(Following, FollowingWithHandover).contains(s.follower)
 
-  // A publisher announces the namespace; the relay forwards the first one.
+  // A publisher announces the namespace; the relay forwards the first one,
+  // which takes the place of an announcement still queued.
   action announce(p: str): bool = all {
     s.phase == Live,
     not(s.announcers.contains(p)),
-    s.announcers.size() > 0 or s.inbox.length() < MAX_INBOX,
     s' = {
       ...s,
       announcers: s.announcers.union(Set(p)),
-      inbox: if (s.announcers.size() == 0) s.inbox.append(true) else s.inbox,
+      inbox: if (s.announcers.size() == 0) List(true) else s.inbox,
     },
   }
 
-  // A publisher withdraws the namespace; the relay forwards the last one.
+  // A publisher withdraws the namespace; the relay forwards the last one,
+  // which takes the place of an announcement still queued.
   action withdraw(p: str): bool = all {
     s.phase == Live,
     s.announcers.contains(p),
-    s.announcers.size() > 1 or s.inbox.length() < MAX_INBOX,
     s' = {
       ...s,
       announcers: s.announcers.exclude(Set(p)),
-      inbox: if (s.announcers.size() == 1) s.inbox.append(false) else s.inbox,
+      inbox: if (s.announcers.size() == 1) List(false) else s.inbox,
     },
   }
 
@@ -207,20 +212,32 @@ module track_follower {
     s' = { ...s, watchClosed: true },
   }
 
-  action step = any {
+  action proceeds = any {
     nondet p = oneOf(PUBLISHERS)
     any { announce(p), withdraw(p) },
     takeAnnouncement,
-    subscribeAnswered(true),
-    subscribeAnswered(false),
+    nondet ok = Set(true, false).oneOf()
+    subscribeAnswered(ok),
     takePublish,
     followedLeft,
+    watchCallsNext,
+  }
+
+  action ends = any {
     followerEnds,
     sessionEnds,
     routesEnd,
-    watchCallsNext,
     watchNextEnds,
     watchClose,
+  }
+
+  action step = any { proceeds, ends }
+
+  // `step` for the model-based test: `ends` is rare, or most random traces end
+  // the session before the follower hands over.
+  action traceStep = any {
+    proceeds, proceeds, proceeds, proceeds, proceeds, proceeds,
+    ends,
   }
 
   // The follower sends SUBSCRIBE only for a namespace whose last
@@ -248,6 +265,7 @@ module track_follower {
 }
 
 // expect: ok
+// mbt: modules::client::track_follower::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 30
 module track_follower_current {
   import track_follower(
     CLEAR_ON_WITHDRAWAL = true,

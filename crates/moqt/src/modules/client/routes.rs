@@ -11,6 +11,8 @@ use tracing::Instrument;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::domains::namespace_watchers::NamespaceWatchers;
+#[cfg(test)]
+use crate::modules::test_support::follow_steps::{FollowStep, FollowSteps};
 use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
@@ -46,6 +48,8 @@ pub(super) struct Routes {
     subscriber_watchers: Mutex<HashMap<TrackKey, Arc<Semaphore>>>,
     ended_sender: watch::Sender<bool>,
     unsubscribing: watch::Sender<Vec<TrackNamespace>>,
+    #[cfg(test)]
+    pub(super) steps: Arc<FollowSteps>,
 }
 
 impl Routes {
@@ -136,6 +140,8 @@ impl Routes {
                 break;
             }
         }
+        #[cfg(test)]
+        self.steps.before(FollowStep::EndRoutes).await;
         self.end();
     }
 
@@ -218,6 +224,11 @@ impl Routes {
     #[cfg(test)]
     pub(super) fn subscriber_watchers_is_empty(&self) -> bool {
         lock_ignoring_poison(&self.subscriber_watchers).is_empty()
+    }
+
+    #[cfg(test)]
+    pub(super) fn handler_count(&self) -> usize {
+        lock_ignoring_poison(&self.handlers).len()
     }
 
     pub(super) fn notify_subscribed(&self, track: &TrackKey) {

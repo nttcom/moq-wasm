@@ -84,6 +84,38 @@ impl NamespaceWatchers {
     fn remove(&self, watcher: &Arc<Watcher>) {
         lock_ignoring_poison(&self.watchers).retain(|registered| !Arc::ptr_eq(registered, watcher));
     }
+
+    #[cfg(test)]
+    pub(crate) fn probes(&self) -> Vec<QueueProbe> {
+        lock_ignoring_poison(&self.watchers)
+            .iter()
+            .cloned()
+            .map(QueueProbe)
+            .collect()
+    }
+}
+
+/// Reads the queue of a watcher, also after `close` unregistered it.
+#[cfg(test)]
+pub(crate) struct QueueProbe(Arc<Watcher>);
+
+#[cfg(test)]
+impl QueueProbe {
+    pub(crate) fn queued(&self) -> Vec<NamespaceEvent> {
+        let queue = self.0.queue();
+        queue
+            .order
+            .iter()
+            .map(|namespace| NamespaceEvent {
+                namespace: namespace.clone(),
+                active: queue.active[namespace],
+            })
+            .collect()
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.queue().closed
+    }
 }
 
 pub(crate) struct NamespaceEventReceiver {
