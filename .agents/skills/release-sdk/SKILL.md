@@ -20,6 +20,7 @@ Reference: `docs/architecture/wasm/browser-sdk.md` ("配布").
 6. Create branch `chore/wasm-release-<version>` from `origin/master`:
    - Add `## <version>` under `# Changelog` in `sdk/js/CHANGELOG.md` (*Writing the Section*); fold in and remove `## Unreleased`.
    - Set `<version>` in `sdk/js/package.json` and the `sdk/js` entry in `package-lock.json`.
+   - Update the install command in `sdk/js/README.md` to `js-sdk-v<version>` and `moq-wasm-<version>.tgz`.
    - Verify `node sdk/js/scripts/release-notes.mjs sdk/js/CHANGELOG.md <version>` prints the section; run prettier on changed files.
    - Commit: `chore(wasm): release moq-wasm <version>`.
 7. Open the release PR via `create-pull-request`:
