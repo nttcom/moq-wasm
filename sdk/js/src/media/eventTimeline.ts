@@ -5,9 +5,8 @@ export type EventRecord = { T?: number; L?: [number, number]; M?: number; data: 
 
 /// Parses an MSF event timeline object (draft-ietf-moq-msf-02 §8.2): a JSON
 /// array of records. Returns `[]` on malformed input and drops entries that
-/// are not JSON objects or whose present index field is not a number (`T`,
-/// `M`) or a numeric pair (`L`). The shape of `data` depends on the track's
-/// event type, so each caller validates it.
+/// are not JSON objects or have incorrectly typed index fields. Each caller
+/// validates `data` according to the track's event type.
 export function parseEventTimelineObject(payload: Uint8Array): EventRecord[] {
   return parseEventTimelineRecords(payload) ?? []
 }
