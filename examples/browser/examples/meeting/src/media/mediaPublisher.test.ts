@@ -62,7 +62,7 @@ test('a microphone selected while the ended one is being recaptured stays live a
   finishRecaptureCapture.resolve()
   await settle()
 
-  // Assert: the manual microphone stays live and encoded, and the late recapture is stopped
+  // Assert
   const [manual, stale] = environment.capturedTracks.slice(1) as FakeTrack[]
   expect([manual.stopped, stale.stopped]).toEqual([false, true])
   expect(environment.encoders(manual)).toHaveLength(1)
