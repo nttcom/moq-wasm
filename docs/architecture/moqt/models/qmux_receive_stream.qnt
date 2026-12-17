@@ -47,16 +47,21 @@
 //   and removed from the map is not updated; its later reads still see EOF or
 //   Reset before ConnectionLost.
 //
-// A RESET_STREAM final size is checked against `received`/the known final
-// size and the connection window, not the stream window, so after a reset
-// `received == consumed == finalSize` can exceed `advertised` (reflected in
-// `resetLiveTest`). `replenish` never raises the window after a final size.
+// Known gap: a RESET_STREAM final size is checked against `received`/the
+// known final size and the connection window, not the advertised stream
+// window (RFC 9000 §4.5 requires rejecting a final size past the flow-control
+// limit). A separate Rust fix is in progress; the model keeps today's
+// behavior, so after a reset `received == consumed == finalSize` can exceed
+// `advertised` (reflected in `resetLiveTest`) and the invariant only requires
+// `advertised >= consumed` before a reset. `replenish` never raises the
+// stream window after a final size (`advertisedAtFinal` freezes it).
 //
-// Bounds: stream window 2, connection window 4, total bytes up to 4, reads
+// Bounds: stream window 2, connection window 3, total bytes up to 4, reads
 // 1..2 bytes. `dropped` is both the handle dropped and the shared `abandoned`
 // flag (`Drop` sets them in one step). `failed` stands for a protocol error
 // that closed the session; `sessionClosed` also covers a clean connection
-// loss. `peerReleased` is the ghost of `release_peer_stream` for this stream.
+// loss. `peerReleased` is a counter ghost of `release_peer_stream` for this
+// stream (at most once).
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck qmux_receive_stream.qnt
@@ -79,6 +84,7 @@ module qmux_receive_stream {
     received: int,
     consumed: int,
     advertised: int,
+    advertisedAtFinal: int,
     finalSize: int,
     resetCode: int,
     chunks: int,
@@ -86,7 +92,7 @@ module qmux_receive_stream {
     connectionLost: bool,
     stopSent: bool,
     stopCode: int,
-    peerReleased: bool,
+    peerReleased: int,
     connReceived: int,
     connConsumed: int,
     connAdvertised: int,
@@ -115,6 +121,7 @@ module qmux_receive_stream {
       received: 0,
       consumed: 0,
       advertised: STREAM_WINDOW,
+      advertisedAtFinal: -1,
       finalSize: -1,
       resetCode: -1,
       chunks: 0,
@@ -122,7 +129,7 @@ module qmux_receive_stream {
       connectionLost: false,
       stopSent: false,
       stopCode: -1,
-      peerReleased: false,
+      peerReleased: 0,
       connReceived: 0,
       connConsumed: 0,
       connAdvertised: CONN_WINDOW,
@@ -141,6 +148,8 @@ module qmux_receive_stream {
       ...s,
       received: end,
       finalSize: newFinal,
+      advertisedAtFinal: if (s.finalSize == -1 and newFinal != -1)
+        s.advertised else s.advertisedAtFinal,
       chunks: if (s.dropped) s.chunks else s.chunks + len,
       consumed: if (s.dropped) end else s.consumed,
     }
@@ -171,7 +180,7 @@ module qmux_receive_stream {
           ...afterStream,
           connReceived: connReceived,
           inMap: if (endedNow) false else s.inMap,
-          peerReleased: s.peerReleased or freed,
+          peerReleased: s.peerReleased + (if (freed) 1 else 0),
         }
         s' = if (s.dropped and len > 0)
           withConnConsumed(afterAccount, len)
@@ -190,6 +199,7 @@ module qmux_receive_stream {
       received: finalSize,
       consumed: finalSize,
       finalSize: finalSize,
+      advertisedAtFinal: if (s.finalSize == -1) s.advertised else s.advertisedAtFinal,
       resetCode: if (s.resetCode == -1) errorCode else s.resetCode,
       chunks: 0,
     }
@@ -215,7 +225,8 @@ module qmux_receive_stream {
           ...afterStream,
           connReceived: connReceived,
           inMap: false,
-          peerReleased: s.peerReleased or (s.dropped and RELEASE_ABANDONED),
+          peerReleased: s.peerReleased +
+            (if (s.dropped and RELEASE_ABANDONED) 1 else 0),
         }
         s' = if (discarded > 0)
           withConnConsumed(afterAccount, discarded)
@@ -271,7 +282,8 @@ module qmux_receive_stream {
       withConnConsumed(afterDrain, discarded)
     else afterDrain
     if (ended(afterConn)) all {
-      s' = { ...afterConn, peerReleased: s.peerReleased or RELEASE_ABANDONED }
+      s' = { ...afterConn,
+        peerReleased: s.peerReleased + (if (RELEASE_ABANDONED) 1 else 0) }
     } else if (s.stopSent) all {
       s' = afterConn
     } else all {
@@ -316,11 +328,18 @@ module qmux_receive_stream {
       s.chunks == s.received - s.consumed,
     s.finalSize == -1 or s.received <= s.finalSize,
     s.resetCode == -1 or s.finalSize != -1,
-    (s.resetCode != -1 or s.advertised >= s.consumed),
+    (s.finalSize == -1) == (s.advertisedAtFinal == -1),
+    s.finalSize == -1 or s.advertised == s.advertisedAtFinal,
     s.advertised >= STREAM_WINDOW,
+    // Known gap (see header): a RESET_STREAM final size may exceed the
+    // stream flow-control window, so only a non-reset stream keeps
+    // advertised >= consumed.
+    (s.resetCode != -1 or s.advertised >= s.consumed),
     not(s.failed) implies (s.inMap == not(ended(s))),
-    not(s.failed) implies (s.peerReleased == (ended(s) and s.dropped)),
-    s.peerReleased implies ended(s),
+    0 <= s.peerReleased and s.peerReleased <= 1,
+    not(s.failed) implies
+      (s.peerReleased == (if (ended(s) and s.dropped) 1 else 0)),
+    s.peerReleased > 0 implies ended(s),
     s.stopSent == (s.stopCode != -1),
     s.connectionLost implies (s.inMap or s.failed),
     s.failed implies s.sessionClosed,
@@ -329,6 +348,8 @@ module qmux_receive_stream {
   val connectionInvariants: bool = and {
     0 <= s.connReceived and s.connReceived <= MAX_TOTAL,
     0 <= s.connConsumed and s.connConsumed <= s.connReceived,
+    s.connReceived == s.received,
+    not(s.failed) implies s.connConsumed == s.consumed,
     s.connAdvertised >= CONN_WINDOW,
     not(s.failed) implies s.connReceived <= s.connAdvertised,
     not(s.sessionClosed) implies
@@ -346,13 +367,13 @@ module qmux_receive_stream {
     .expect(s.consumed == 1 and s.chunks == 1 and s.advertised == 3 and safety)
     .then(read(1))
     .expect(s.consumed == 2 and s.chunks == 0 and s.advertised == 4 and
-            s.connAdvertised == 6 and safety)
+            s.connAdvertised == 5 and safety)
     .then(push(2, 2, true))
     .expect(not(s.inMap) and s.finalSize == 4 and s.chunks == 2 and
-            s.peerReleased == false and safety)
+            s.peerReleased == 0 and safety)
     .then(dropHandle)
     .expect(s.dropped and s.consumed == 4 and s.chunks == 0 and
-            s.peerReleased and s.stopCode == -1 and safety)
+            s.peerReleased == 1 and s.stopCode == -1 and safety)
 
   // A reset after FIN is ignored (stream already removed from the map), and
   // data on the ended stream is a StreamStateError that leaves shared state.
@@ -392,7 +413,7 @@ module qmux_receive_stream {
     .expect(s.dropped and s.chunks == 0 and s.consumed == 1 and
             s.inMap and s.stopCode == 7 and safety)
     .then(push(1, 1, true))
-    .expect(not(s.inMap) and s.peerReleased and s.consumed == 2 and
+    .expect(not(s.inMap) and s.peerReleased == 1 and s.consumed == 2 and
             s.connConsumed == 2 and safety)
 
   // A dropped reader without an earlier stop sends STOP_SENDING 0 on Drop.
@@ -407,12 +428,21 @@ module qmux_receive_stream {
     .then(push(0, 2, false))
     .then(reset(3, 7))
     .expect(not(s.inMap) and s.resetCode == 7 and s.consumed == 3 and
-            s.received == 3 and s.chunks == 0 and not(s.peerReleased) and
+            s.received == 3 and s.chunks == 0 and s.peerReleased == 0 and
             s.advertised == STREAM_WINDOW and safety)
     .then(read(1))
     .expect(s.consumed == 3 and safety)
     .then(dropHandle)
-    .expect(s.peerReleased and safety)
+    .expect(s.peerReleased == 1 and safety)
+
+  // A reset final size past the connection window fails account after the
+  // shared stream state was updated, before the stream is removed or its
+  // slot released.
+  run resetBeyondConnWindowTest = init
+    .then(push(0, 1, false))
+    .then(reset(4, 7))
+    .expect(s.failed and s.received == 4 and s.consumed == 4 and
+            s.chunks == 0 and s.inMap and s.connReceived == 4 and safety)
 
   // Connection loss wakes a buffered reader: it can read the buffered bytes
   // and then sees ConnectionLost; a stream that already ended is no longer in
@@ -435,7 +465,7 @@ module qmux_receive_stream {
 module qmux_receive_stream_current {
   import qmux_receive_stream(
     STREAM_WINDOW = 2,
-    CONN_WINDOW = 4,
+    CONN_WINDOW = 3,
     MAX_TOTAL = 4,
     RELEASE_ABANDONED = true,
   ).*
@@ -445,7 +475,7 @@ module qmux_receive_stream_current {
 module qmux_receive_stream_without_abandoned_release {
   import qmux_receive_stream(
     STREAM_WINDOW = 2,
-    CONN_WINDOW = 4,
+    CONN_WINDOW = 3,
     MAX_TOTAL = 4,
     RELEASE_ABANDONED = false,
   ).*
