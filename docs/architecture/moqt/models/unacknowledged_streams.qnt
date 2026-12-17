@@ -1,6 +1,7 @@
 // A model of `UnacknowledgedStreams`
-// (crates/moqt/src/modules/moqt/data_plane/stream/unacknowledged_streams.rs)
-// and `Session::close` (crates/moqt/src/modules/moqt/domains/session.rs).
+// (crates/moqt/src/modules/moqt/data_plane/stream/unacknowledged_streams.rs).
+// Of `Session` (crates/moqt/src/modules/moqt/domains/session.rs), only
+// `Session::close`'s wait on `UnacknowledgedStreams::acknowledged` is modeled.
 //
 // One connection; one action is one critical section or one await step:
 // - `finish(s)`: `StreamSender::close` (stream_sender.rs) finishes stream `s`
@@ -25,14 +26,14 @@
 //   session closes.
 // - `tick`: one time unit passes while closing; reaching `TIMEOUT` fires the
 //   timeout and closes the session.
-// A stream finished while `close` waits is pushed onto the now-empty held
-// list and is not awaited by that close call. This is actual Rust behavior;
-// the model keeps it there. A stream stopped before `close` is still taken
-// and observed ready. The model is one connection with two streams; the
-// multi-connection `join_all` in `unacknowledged_streams_acknowledged`, the
-// `Endpoint::wait_idle` after `close_with_error`, reset streams,
-// STOP_SENDING before `close`, and transport details beyond ready/not-ready
-// are not modeled.
+// A stream finished while `Session::close` waits is pushed onto the
+// now-empty held list and is not awaited by that `Session::close` call. This
+// is actual Rust behavior; the model keeps it there. A stream stopped before
+// `Session::close` is still taken and observed ready. The model is one
+// connection with two streams; the multi-connection `join_all` in
+// `unacknowledged_streams_acknowledged`, the `Endpoint::wait_idle` after
+// `close_with_error`, reset streams, STOP_SENDING before `Session::close`,
+// and transport details beyond ready/not-ready are not modeled.
 //
 // Switches:
 // - `TRY_LOCK_CONSERVATIVE`: `is_acknowledged` treats a busy stream mutex as
@@ -46,10 +47,9 @@
 //   npx -y @informalsystems/quint@0.34.0 typecheck unacknowledged_streams.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=unacknowledged_streams_current unacknowledged_streams.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=unacknowledged_streams_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 unacknowledged_streams.qnt
-//   PATH=/opt/homebrew/opt/openjdk@27/bin:$PATH docs/architecture/moqt/models/check.sh unacknowledged_streams.qnt
+//   ./check.sh unacknowledged_streams.qnt
 //
 // models: crates/moqt/src/modules/moqt/data_plane/stream/unacknowledged_streams.rs
-// models: crates/moqt/src/modules/moqt/domains/session.rs
 module unacknowledged_streams {
   const TRY_LOCK_CONSERVATIVE: bool
   const AWAIT_ALL_HELD: bool
@@ -76,8 +76,6 @@ module unacknowledged_streams {
     awaiting: List[int],
     // Ghost: streams taken by the last `close` call.
     taken: List[int],
-    // Ghost: `hold` pruned a stream that was not acknowledged.
-    prunedUnacked: bool,
     phase: Phase,
     // Time since `Session::close` started waiting.
     elapsed: int,
@@ -92,7 +90,6 @@ module unacknowledged_streams {
     held: List(),
     awaiting: List(),
     taken: List(),
-    prunedUnacked: false,
     phase: Open,
     elapsed: 0,
     timedOut: false,
@@ -104,19 +101,15 @@ module unacknowledged_streams {
     xs.indices().forall(i =>
       xs.indices().forall(j => i != j implies xs[i] != xs[j]))
 
-  // What `hold` does to one previously held stream: "pruned" identifies it,
-  // and "removedUnacked" is the ghost for an entry that was not ready.
+  // Whether `hold` prunes a previously held stream: `try_lock` succeeds and
+  // `is_stopped()` is true.
   def prunedEntry(h: int): bool =
     if (s.locked.get(h)) not(TRY_LOCK_CONSERVATIVE)
     else isReady(s.streams.get(h))
 
-  def removedUnackedEntry(h: int): bool =
-    prunedEntry(h) and not(isReady(s.streams.get(h)))
-
   // `StreamSender::close` followed by `UnacknowledgedStreams::hold`.
   action finish(x: int): bool = {
     val retained = s.held.select(h => not(prunedEntry(h)))
-    val removedUnacked = s.held.select(h => removedUnackedEntry(h)).length() > 0
     all {
       STREAMS.contains(x),
       s.phase != Closed,
@@ -126,7 +119,6 @@ module unacknowledged_streams {
         ...s,
         streams: s.streams.set(x, Fin),
         held: retained.append(x),
-        prunedUnacked: s.prunedUnacked or removedUnacked,
       },
     }
   }
@@ -175,7 +167,6 @@ module unacknowledged_streams {
         phase: if (wait) Closing else Closed,
         elapsed: 0,
         timedOut: false,
-        prunedUnacked: s.prunedUnacked,
       },
     }
   }
@@ -233,7 +224,12 @@ module unacknowledged_streams {
   }
 
   // Observable assertions.
-  val neverPrunesUnacked: bool = not(s.prunedUnacked)
+  // While the session is open, every finished stream is still held.
+  val unackedHeld: bool =
+    s.phase == Open implies
+      STREAMS.forall(x =>
+        s.streams.get(x) == Fin implies
+          s.held.indices().exists(i => s.held[i] == x))
 
   // A close that completed before the timeout needed every taken stream to
   // be acknowledged or stopped.
@@ -264,7 +260,7 @@ module unacknowledged_streams {
   }
 
   val safety: bool = and {
-    neverPrunesUnacked,
+    unackedHeld,
     closeWaitsForTaken,
     timeoutAtDeadline,
     closingWithinTimeout,
@@ -285,8 +281,7 @@ module unacknowledged_streams {
     .then(finish(0))
     .then(lockStream(0))
     .then(finish(1))
-    .expect(s.held == List(0, 1) and s.streams.get(0) == Fin and
-            not(s.prunedUnacked) and safety)
+    .expect(s.held == List(0, 1) and s.streams.get(0) == Fin and safety)
     .then(unlockStream(0))
     .then(ack(0))
     .expect(s.streams.get(0) == Acked and s.held == List(0, 1) and safety)
