@@ -1,10 +1,6 @@
-use std::time::SystemTime;
-
-use auth_token::{Access, ClaimError, ClaimPolicy, SignedToken, VtsClient, VtsVerifyError};
+use auth_token::{Access, ClaimPolicy, VtsClient};
 use http_server::bearer_token;
-use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
-
-const DENIED: &str = "token does not authorize this room";
+use hyper::{HeaderMap, StatusCode};
 
 #[derive(Debug)]
 pub(crate) struct AuthError {
@@ -17,50 +13,43 @@ pub(crate) async fn authorize(
     vts: &VtsClient,
     namespace: &str,
 ) -> Result<(), AuthError> {
-    if headers.get(AUTHORIZATION).is_none() {
-        return Err(rejected(
-            StatusCode::UNAUTHORIZED,
-            "a bearer token is required",
-        ));
-    }
-    let token = bearer_token(headers)
-        .ok_or_else(|| rejected(StatusCode::UNAUTHORIZED, "invalid bearer token"))?;
-    let verified = vts.verify(token).await.map_err(|error| match error {
-        VtsVerifyError::Unauthorized(_) => {
-            rejected(StatusCode::UNAUTHORIZED, "token verification rejected")
-        }
-        _ => rejected(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "token verification unavailable",
-        ),
-    })?;
-    check_claims(&verified, namespace, SystemTime::now())
-}
-
-fn check_claims(verified: &SignedToken, namespace: &str, now: SystemTime) -> Result<(), AuthError> {
-    verified
-        .check(ClaimPolicy::default(), now)
-        .map_err(|error| match error {
-            ClaimError::EmptyElement => rejected(StatusCode::FORBIDDEN, DENIED),
-            _ => rejected(StatusCode::UNAUTHORIZED, "token lifetime is invalid"),
-        })?;
-    if verified.covers(Access::Subscribe, namespace) {
-        Ok(())
-    } else {
-        Err(rejected(StatusCode::FORBIDDEN, DENIED))
-    }
-}
-
-fn rejected(status: StatusCode, message: &'static str) -> AuthError {
-    AuthError { status, message }
+    vts.authorize(
+        bearer_token(headers),
+        Access::Subscribe,
+        namespace,
+        ClaimPolicy::default(),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| {
+        let (status, message) = error.http_error();
+        AuthError { status, message }
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use auth_token::unix_now;
+    use hyper::header::AUTHORIZATION;
+    use serde_json::{Value, json};
 
     use super::*;
-    use serde_json::json;
+
+    async fn authorize_token(token: Value, namespace: &str) -> Result<(), AuthError> {
+        let server = http_server::testing::StubServer::run(StatusCode::OK, token.to_string()).await;
+        let vts = VtsClient::new(format!("{}/verify", server.url()));
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, "Bearer token".parse().unwrap());
+        authorize(&headers, &vts, namespace).await
+    }
+
+    fn token(is_relay: bool, subscribe: &str, iat: u64, exp: u64) -> Value {
+        json!({
+            "appId": "APP",
+            "isRelay": is_relay,
+            "claims": { "appId": "APP", "subscribe": subscribe, "iat": iat, "exp": exp },
+        })
+    }
 
     #[tokio::test]
     async fn every_room_requires_a_successful_vts_response() {
@@ -100,22 +89,55 @@ mod tests {
         );
     }
 
-    #[test]
-    fn scopes_are_checked_on_component_boundaries_and_expired_tokens_fail() {
+    #[tokio::test]
+    async fn a_relay_token_covering_the_namespace_is_forbidden() {
         // Arrange
-        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
-        let mut verified: SignedToken = serde_json::from_value(json!({ "appId": "APP", "isRelay": false, "claims": { "appId": "APP", "subscribe": "room", "iat": 90, "exp": 150 } })).unwrap();
+        let now = unix_now();
+        let relay = token(true, "room", now - 10, now + 60);
+
+        // Act
+        let error = authorize_token(relay, "APP/room").await.unwrap_err();
+
+        // Assert
+        assert_eq!(error.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn scopes_are_checked_on_component_boundaries_and_expired_tokens_fail() {
+        // Arrange
+        let now = unix_now();
 
         // Act / Assert
-        assert!(check_claims(&verified, "APP/room", at(100)).is_ok());
-        assert!(check_claims(&verified, "APP/room/recordings/id", at(100)).is_ok());
-        assert!(check_claims(&verified, "APP/room2", at(100)).is_err());
-        assert!(check_claims(&verified, "OTHER/room", at(100)).is_err());
-        verified.claims.exp = Some(99);
-        assert!(check_claims(&verified, "APP/room", at(100)).is_ok());
-        verified.claims.exp = Some(40);
+        assert!(
+            authorize_token(token(false, "room", now - 10, now + 60), "APP/room")
+                .await
+                .is_ok()
+        );
+        assert!(
+            authorize_token(
+                token(false, "room", now - 10, now + 60),
+                "APP/room/recordings/id"
+            )
+            .await
+            .is_ok()
+        );
         assert_eq!(
-            check_claims(&verified, "APP/room", at(100))
+            authorize_token(token(false, "room", now - 10, now + 60), "APP/room2")
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            authorize_token(token(false, "room", now - 10, now + 60), "OTHER/room")
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            authorize_token(token(false, "room", now - 200, now - 120), "APP/room")
+                .await
                 .unwrap_err()
                 .status,
             StatusCode::UNAUTHORIZED
