@@ -3,7 +3,9 @@
 //
 // Code mapping (actions are one lock hold / one stretch between awaits):
 // - `watch`: `NamespaceWatchers::watch` creates a `Watcher` with an empty
-//   queue and appends it to the watcher list.
+//   queue. If the registry's sticky `closed` flag is set, it marks the
+//   queue closed and leaves the watcher unregistered; otherwise it appends
+//   the watcher to the watcher list.
 // - `notify(active)`: `NamespaceWatchers::handle` for PUBLISH_NAMESPACE
 //   (after `handler.ok().await`, which is not modeled) or
 //   PUBLISH_NAMESPACE_DONE. It iterates the registered watchers, and for
@@ -22,10 +24,11 @@
 //   `CAPTURE_BEFORE_CHECK = false`, to `Uncaptured` first, with
 //   `recvCapture` creating the future afterwards. `recvResume` is the loop
 //   iteration after a wakeup.
-// - `sessionEnd`: `NamespaceWatchers::close` (called by `Routes::end`):
-//   drains the registered list, sets each queue's `closed` flag and calls
-//   `notify_waiters`. It keeps pending events (`order`/`active`), which a
-//   receiver still drains in order before `recv` returns `None`.
+// - `sessionEnd`: `NamespaceWatchers::close` (called by `Routes::end`): sets
+//   the sticky registry `closed` flag, drains the registered list, sets each
+//   queue's `closed` flag and calls `notify_waiters`. It keeps pending
+//   events (`order`/`active`), which a receiver still drains in order before
+//   `recv` returns `None`.
 // - `closeReceiver`: `NamespaceEventReceiver::close`: unregisters the
 //   watcher, replaces its queue with a closed empty one (dropping pending
 //   events) and calls `notify_waiters`. It can be called after a session
@@ -55,7 +58,6 @@
 //   npx -y @informalsystems/quint@0.34.0 typecheck namespace_watchers.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=namespace_watchers_current namespace_watchers.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=namespace_watchers_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 namespace_watchers.qnt
-//   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=namespace_watchers_current --invariant=safety namespace_watchers.qnt
 //   ./check.sh namespace_watchers.qnt
 // and likewise for the other instances at the end of the file.
 
@@ -100,6 +102,8 @@ module namespace_watchers {
 
   type State = {
     receiver: int -> Receiver,
+    // NamespaceWatchers.registry.closed, sticky once close runs.
+    registryClosed: bool,
     // in NamespaceWatchers.watchers
     registered: int -> bool,
     // CoalescingQueue.closed
@@ -124,6 +128,7 @@ module namespace_watchers {
 
   action init = s' = {
     receiver: WATCHERS.mapBy(_ => Absent),
+    registryClosed: false,
     registered: WATCHERS.mapBy(_ => false),
     closed: WATCHERS.mapBy(_ => false),
     order: WATCHERS.mapBy(_ => List()),
@@ -197,8 +202,8 @@ module namespace_watchers {
     s' = {
       ...s,
       receiver: s.receiver.set(w, Live),
-      registered: s.registered.set(w, true),
-      closed: s.closed.set(w, false),
+      registered: s.registered.set(w, not(s.registryClosed)),
+      closed: s.closed.set(w, s.registryClosed),
       order: s.order.set(w, List()),
       active: removeWatcherKeys(s.active, w),
       recv: s.recv.set(w, Idle),
@@ -247,7 +252,7 @@ module namespace_watchers {
     } else st
 
   action sessionEnd = all {
-    s' = WATCHERS.fold(s, (st, w) => endWatcher(st, w)),
+    s' = WATCHERS.fold({ ...s, registryClosed: true }, (st, w) => endWatcher(st, w)),
   }
 
   action closeReceiver(w: int): bool = all {
@@ -373,7 +378,6 @@ module namespace_watchers {
     outputMatchesPrefix(w),
   }
 
-  // No Got event after the first Ended.
   def outputsClosedOrder(w: int): bool = {
     val outs = s.outputs.get(w)
     outs.indices().forall(i =>
@@ -406,6 +410,11 @@ module namespace_watchers {
     }
   }
 
+  // Once the registry is closed no watcher can be registered or open again.
+  def registryClosedExcludesOpenWatchers: bool =
+    not(s.registryClosed) or
+      WATCHERS.forall(w => not(s.registered.get(w)))
+
   // A parked receiver only waits while its queue is empty and open; any
   // notify/close while waiting moves it to Runnable. This fails when a
   // notification lands between the check and future creation.
@@ -425,6 +434,7 @@ module namespace_watchers {
     WATCHERS.forall(w => prefixSafe(w)),
     WATCHERS.forall(w => outputsClosedOrder(w)),
     WATCHERS.forall(w => lifecycle(w)),
+    registryClosedExcludesOpenWatchers,
     WATCHERS.forall(w => noLostWake(w)),
     WATCHERS.forall(w => wokenReady(w)),
   }
@@ -464,6 +474,19 @@ module namespace_watchers {
     .then(recv(0))
     .expect(s.outputs.get(0) == List(Got({ ns: 0, active: false }), Got({ ns: 1, active: true })) and
             s.order.get(0) == List() and safety)
+
+  // A watch created after session end is born closed and unregistered:
+  // notifications queue nothing and recv returns None.
+  run watchAfterSessionEndTest = init
+    .then(sessionEnd)
+    .expect(s.registryClosed and safety)
+    .then(watch(0))
+    .expect(s.receiver.get(0) == Live and not(s.registered.get(0)) and
+            s.closed.get(0) and safety)
+    .then(notify(0, true))
+    .expect(s.order.get(0) == List() and safety)
+    .then(recv(0))
+    .expect(s.outputs.get(0) == List(Ended) and safety)
 
   // Session end wakes a waiting recv; the drained queue ends with None.
   run sessionEndWakesWaitingTest = init
