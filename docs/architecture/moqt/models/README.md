@@ -13,13 +13,13 @@ Quint models of the state machines listed in [`../state-machines.md`](../state-m
 Needs Node and Java 21+ (`quint verify` downloads Apalache, which translates the model for TLC).
 
 ```sh
-docs/architecture/moqt/models/check.sh                    # every instance, TLC, compared with the expectation
-docs/architecture/moqt/models/check.sh migration.qnt      # one file
+docs/architecture/moqt/models/check.sh                    # every instance of every package, TLC, compared with the expectation
+docs/architecture/moqt/models/check.sh migration.qnt      # one file, relative to this directory
 npx @informalsystems/quint@0.34.0 verify --backend tlc --main migration_current --invariant safety migration.qnt
 npx @informalsystems/quint@0.34.0 run --main migration_current --invariant safety migration.qnt   # random simulation, prints a trace
 ```
 
-Each instance module is preceded by `// expect: ok` or `// expect: violation`; `check.sh` compares the TLC outcome of `safety` with it. Run instances one at a time: the TLC backend starts an Apalache server on a fixed port, so concurrent runs collide.
+Each instance module is preceded by `// expect: ok` or `// expect: violation`; `check.sh` compares the TLC outcome of `safety` with it and fails on a mismatch or an error. It also needs python3 and curl, and runs in CI (`model-check`) on the same changes as the model-based tests. `check.sh` starts one Apalache server on a free port for all its instances, so runs in several checkouts don't collide. A bare `quint verify --backend tlc` starts its own server on port 8822 instead: run those one at a time.
 
 To see a counterexample, run `verify` without `--backend tlc` (Apalache, bounded by `--max-steps`) or `run` with the same `--main`; both print the trace.
 
