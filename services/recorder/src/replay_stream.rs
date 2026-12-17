@@ -10,8 +10,9 @@ use tokio::time::{Instant, interval_at};
 use crate::replay::{RENEW_AFTER, ReplayLease};
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-/// Cloud Run does not report a client that went away, so an answer ends by
-/// itself to free the replay. Leaves a client time to open the next answer.
+/// A proxy in front of the API may not report a client that went away (Cloud
+/// Run's front end never does), so an answer ends by itself to free the
+/// replay. Leaves a client time to open the next answer.
 const MAX_ANSWER_DURATION: Duration = RENEW_AFTER.saturating_mul(3);
 
 pub(crate) fn replay_stream(description: &Value, lease: ReplayLease) -> BoxBody<Bytes, Infallible> {

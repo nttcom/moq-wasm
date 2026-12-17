@@ -28,7 +28,7 @@ sequenceDiagram
     participant A as App Server (or temporary-apps)
     participant B as bot-dispatcher
     participant V as VTS
-    participant J as Bot (Cloud Run Job)
+    participant J as Bot (Job)
     participant R as Relay
     P->>A: Request recorder for room X
     A->>B: POST /bots/recorder {namespace_prefix: X} + launch token
@@ -121,7 +121,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 - **Local launcher**: Use `{"kind": "local", "program": "<path>"}` for local dev.
 - **Kubernetes launcher**: `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` creates that Job in `bot-dispatcher`'s own namespace with the bot's arguments appended to its first container's (malformed manifests fail startup). Its `metadata.generateName` plus the 32-character bot ID must fit a Job name (63 characters).
 - **Option allow-list (`options`)**: Optional map from option key to non-empty array of allowed JSON scalars (malformed tables fail startup). `POST /bots/{type}` returns `400 invalid_options` before taking the room on non-objects, unknown keys, or unlisted values (cross-option checks like `composite: true` + `format: "moq"` stay in the bot; types without a table forward unchecked).
-- **CLI args & spend bounds**: Bots receive `args` + `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty: true`), `--max-seconds`, and optional `--options <JSON>`. No per-app limits or opening hours: `max_running`, idle grace (unless `stay_when_empty: true`), `max_seconds`, and the deployment's daily cost cap bound spend.
+- **CLI args & spend bounds**: Bots receive `args` + `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty: true`), `--max-seconds`, and optional `--options <JSON>`. No per-app limits or opening hours: `max_running`, idle grace (unless `stay_when_empty: true`), `max_seconds`, and the deployment's Job quota (Helm `jobs.quota`) bound spend.
 
 | Env var | Purpose |
 | --- | --- |
@@ -149,7 +149,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 
 ### Consequences
 - **Positive**: Operators control launches; bots get scoped renewable tokens with no standalone credentials in args; bots are distinguishable by token and `bots/<type>` namespace; centralized limits.
-- **Negative**: 24/7 operation relies on daily spend cap; registered apps need a server; `bot-dispatcher` becomes the third service holding app secrets (after VTS and console); adds RS256 JWKS verification; Cloud Run Job cold start (~12 s for recorder) is slower than warm services.
+- **Negative**: 24/7 operation relies on the Job quota; registered apps need a server; `bot-dispatcher` becomes the third service holding app secrets (after VTS and console); adds RS256 JWKS verification; a Job's cold start (Pod scheduling and image pull) is slower than warm services.
 
 ### Alternatives Considered
 - **Forward page tokens**: Retains all four Context problems.

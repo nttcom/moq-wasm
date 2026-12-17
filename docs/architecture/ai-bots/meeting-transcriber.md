@@ -78,7 +78,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 
 ### Consequences
 - **Positive**: Runs strictly on demand; audio stays inside deployment.
-- **Negative**: Post-utterance latency (~0.7–1.4 s `qwen3-asr`, several seconds CPU `whisper`); CPU scales with speech; per-room Cloud Run Job + model load cold start; no per-participant opt-out (header badge notifies only).
+- **Negative**: Post-utterance latency (~0.7–1.4 s `qwen3-asr`, several seconds CPU `whisper`); CPU scales with speech; per-room Job + model load cold start; no per-participant opt-out (header badge notifies only).
 
 ### Alternatives Considered
 
