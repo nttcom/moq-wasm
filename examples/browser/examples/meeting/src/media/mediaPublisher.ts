@@ -111,7 +111,9 @@ export class MediaPublisher {
       this.handlers.onLocalCameraStream?.(stream)
       const [track] = stream.getVideoTracks()
       track.onended = () => {
-        this.stopCamera().catch((error) => console.warn('Failed to stop camera on track end', error))
+        if (this.cameraStream === stream) {
+          this.stopCamera().catch((error) => console.warn('Failed to stop camera on track end', error))
+        }
       }
       await camera.setVideo(track)
     } catch (error) {
