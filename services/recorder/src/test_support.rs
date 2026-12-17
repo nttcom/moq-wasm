@@ -22,8 +22,15 @@ use tokio::sync::{mpsc, oneshot};
 use object_store::{ObjectStoreExt, PutPayload};
 
 use crate::{
-    ServeArgs, archive_chunks::ChunkWriter, archive_reader::StoredRecording,
-    archive_receiver::Event, pipeline::capture_timestamp, recordings::Recordings,
+    ServeArgs,
+    archive_chunks::ChunkWriter,
+    archive_reader::StoredRecording,
+    archive_receiver::Event,
+    bot_dispatcher_client::BotDispatcherClient,
+    pipeline::capture_timestamp,
+    recording::Layout,
+    recordings::Recordings,
+    room_state::{RecordingFormat, RoomRecord, RoomState},
     store::RecordingStore,
 };
 
@@ -136,6 +143,29 @@ pub(crate) fn opus_config() -> AudioConfig {
         sample_rate: 48_000,
         channels: 2,
     }
+}
+
+pub(crate) fn room_record(state: RoomState) -> RoomRecord {
+    RoomRecord {
+        id: "id".to_string(),
+        namespace_prefix: "anon/room".to_string(),
+        layout: Layout::Combined,
+        format: RecordingFormat::Mp4,
+        composite: false,
+        state,
+        members: Vec::new(),
+        updated_at_ms: 0,
+    }
+}
+
+pub(crate) fn unreachable_dispatcher() -> Arc<BotDispatcherClient> {
+    Arc::new(BotDispatcherClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "recorder".to_string(),
+        "bot".to_string(),
+        Some("key".to_string()),
+        None,
+    ))
 }
 
 pub(crate) fn scratch_dir() -> std::path::PathBuf {

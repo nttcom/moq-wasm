@@ -77,15 +77,6 @@ pub(super) struct RobotLoop {
     next_episode_id: u64,
 }
 
-enum Step {
-    Namespace(NamespaceEvent),
-    Track(PublishRequest),
-    Record(DriverRecord),
-    Request(Request),
-    Tick,
-    SessionEnded,
-}
-
 impl RobotLoop {
     pub(super) fn new(
         session: Arc<client::Session>,
@@ -122,27 +113,19 @@ impl RobotLoop {
         let closed = session.closed();
         tokio::pin!(closed);
         loop {
-            let step = tokio::select! {
-                _ = &mut closed => Step::SessionEnded,
+            tokio::select! {
+                _ = &mut closed => break,
                 event = self.watch.next() => match event {
-                    Some(WatchEvent::Namespace(event)) => Step::Namespace(event),
-                    Some(WatchEvent::Track(request)) => Step::Track(request),
-                    None => Step::SessionEnded,
+                    Some(WatchEvent::Namespace(event)) => self.namespace(event).await,
+                    Some(WatchEvent::Track(request)) => self.track(request).await,
+                    None => break,
                 },
-                Some(record) = self.record_receiver.recv() => Step::Record(record),
-                Some(request) = self.request_receiver.recv() => Step::Request(request),
-                _ = ticks.tick() => Step::Tick,
-            };
-            match step {
-                Step::Namespace(event) => self.namespace(event).await,
-                Step::Track(request) => self.track(request).await,
-                Step::Record(record) => self.record(record).await,
-                Step::Request(request) => self.request(request).await,
-                Step::Tick => {
+                Some(record) = self.record_receiver.recv() => self.record(record).await,
+                Some(request) = self.request_receiver.recv() => self.request(request).await,
+                _ = ticks.tick() => {
                     let outputs = self.arbiter.tick(now_ms());
                     self.act(outputs).await;
                 }
-                Step::SessionEnded => break,
             }
         }
         self.driver_tracks.clear();

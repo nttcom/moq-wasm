@@ -341,7 +341,7 @@ impl TrackPublisher {
         self.broadcast
             .send_object(
                 &cmaf_track_name(audio),
-                OutgoingObject::plain(group, fragment.data),
+                OutgoingObject::plain(group, fragment),
             )
             .await?;
         Ok(())

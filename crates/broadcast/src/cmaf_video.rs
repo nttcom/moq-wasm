@@ -28,7 +28,7 @@ impl CmafVideo {
         };
         let fragment = self.muxer.push(&MediaEvent::Video(captured))?;
         let held_group = std::mem::replace(&mut self.held_group, group);
-        Ok(fragment.map(|fragment| OutgoingObject::plain(held_group, fragment.data)))
+        Ok(fragment.map(|fragment| OutgoingObject::plain(held_group, fragment)))
     }
 }
 

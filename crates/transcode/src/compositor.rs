@@ -1,4 +1,4 @@
-use std::{path::Path, thread::JoinHandle};
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gstreamer::{self as gst, prelude::*};
@@ -62,7 +62,6 @@ enum Message {
 pub struct Compositor {
     pipeline: gst::Pipeline,
     message_receiver: mpsc::UnboundedReceiver<Message>,
-    _feeders: Vec<JoinHandle<()>>,
 }
 
 impl Compositor {
@@ -129,7 +128,6 @@ impl Compositor {
         forward_bus_messages(&pipeline, message_sender.clone())?;
 
         let last_frame_duration = gst::ClockTime::SECOND / u64::from(FRAMERATE);
-        let mut feeders = Vec::new();
         for (index, ((source, events), frames)) in video_sources.into_iter().zip(frames).enumerate()
         {
             let max_duration = match source.content {
@@ -138,20 +136,16 @@ impl Compositor {
             };
             let source = app_source(&pipeline, &format!("video{index}"))?;
             let message_sender = message_sender.clone();
-            feeders.push(spawn_feeder(
-                format!("video{index}"),
-                message_sender,
-                move || feed_video(&source, events, &frames, max_duration, last_frame_duration),
-            )?);
+            spawn_feeder(format!("video{index}"), message_sender, move || {
+                feed_video(&source, events, &frames, max_duration, last_frame_duration)
+            })?;
         }
         for (index, events) in audio_sources.into_iter().enumerate() {
             let source = app_source(&pipeline, &format!("audio{index}"))?;
             let message_sender = message_sender.clone();
-            feeders.push(spawn_feeder(
-                format!("audio{index}"),
-                message_sender,
-                move || feed_audio(&source, events),
-            )?);
+            spawn_feeder(format!("audio{index}"), message_sender, move || {
+                feed_audio(&source, events)
+            })?;
         }
         pipeline
             .set_state(gst::State::Playing)
@@ -159,7 +153,6 @@ impl Compositor {
         Ok(Self {
             pipeline,
             message_receiver,
-            _feeders: feeders,
         })
     }
 
@@ -246,7 +239,7 @@ fn spawn_feeder(
     name: String,
     message_sender: mpsc::UnboundedSender<Message>,
     feed: impl FnOnce() -> Result<()> + Send + 'static,
-) -> Result<JoinHandle<()>> {
+) -> Result<()> {
     std::thread::Builder::new()
         .name(format!("composite-{name}"))
         .spawn(move || {
@@ -254,7 +247,8 @@ fn spawn_feeder(
                 let _ = message_sender.send(Message::Error(error.context(format!("feed {name}"))));
             }
         })
-        .context("spawn composite feeder")
+        .context("spawn composite feeder")?;
+    Ok(())
 }
 
 fn feed_video(

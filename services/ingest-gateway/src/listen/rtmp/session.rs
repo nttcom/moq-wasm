@@ -21,7 +21,7 @@ pub struct RtmpCounters {
 }
 
 pub struct RtmpState {
-    label: String,
+    pub label: String,
     pub counters: RtmpCounters,
     options: IngestOptions,
     pub streams: HashMap<String, RtmpStream>,
@@ -99,7 +99,6 @@ pub async fn handle_event(
     session: &mut ServerSession,
     queue: &mut VecDeque<ServerSessionResult>,
     event: ServerSessionEvent,
-    label: &str,
     state: &mut RtmpState,
 ) -> Result<()> {
     match event {
@@ -107,7 +106,7 @@ pub async fn handle_event(
             request_id,
             app_name,
         } => {
-            tracing::info!(remote_address = %label, rtmp_app = %app_name, "RTMP connect requested");
+            tracing::info!(remote_address = %state.label, rtmp_app = %app_name, "RTMP connect requested");
             queue.extend(session.accept_request(request_id)?);
         }
         ServerSessionEvent::PublishStreamRequested {
@@ -118,11 +117,11 @@ pub async fn handle_event(
         } => {
             let request = StreamRequest::parse(&app_name, &stream_key);
             let namespace_path = request.namespace_path.clone();
-            tracing::info!(remote_address = %label, rtmp_app = %app_name, track_namespace = %namespace_path, publish_mode = ?mode, "RTMP publish requested");
+            tracing::info!(remote_address = %state.label, rtmp_app = %app_name, track_namespace = %namespace_path, publish_mode = ?mode, "RTMP publish requested");
             match state.start_stream(request).await {
                 Ok(()) => queue.extend(session.accept_request(request_id)?),
                 Err(error) => {
-                    tracing::warn!(remote_address = %label, track_namespace = %namespace_path, error = %format!("{error:#}"), "RTMP publish rejected");
+                    tracing::warn!(remote_address = %state.label, track_namespace = %namespace_path, error = %format!("{error:#}"), "RTMP publish rejected");
                     queue.extend(session.reject_request(
                         request_id,
                         "NetStream.Publish.Failed",
@@ -136,7 +135,7 @@ pub async fn handle_event(
             stream_key,
         } => {
             let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
-            tracing::info!(remote_address = %label, track_namespace = %namespace_path, "RTMP publish finished");
+            tracing::info!(remote_address = %state.label, track_namespace = %namespace_path, "RTMP publish finished");
             state.streams.remove(&namespace_path);
         }
         ServerSessionEvent::StreamMetadataChanged {
@@ -144,7 +143,7 @@ pub async fn handle_event(
             stream_key: _,
             metadata: _,
         } => {
-            tracing::debug!(remote_address = %label, rtmp_app = %app_name, "RTMP metadata updated");
+            tracing::debug!(remote_address = %state.label, rtmp_app = %app_name, "RTMP metadata updated");
         }
         ServerSessionEvent::AudioDataReceived {
             app_name,
@@ -180,10 +179,10 @@ pub async fn handle_event(
             )?);
         }
         ServerSessionEvent::UnhandleableAmf0Command { command_name, .. } => {
-            tracing::debug!(remote_address = %label, rtmp_command = %command_name, "unhandled RTMP event");
+            tracing::debug!(remote_address = %state.label, rtmp_command = %command_name, "unhandled RTMP event");
         }
         _ => {
-            tracing::debug!(remote_address = %label, "unhandled RTMP event");
+            tracing::debug!(remote_address = %state.label, "unhandled RTMP event");
         }
     }
 
@@ -277,15 +276,9 @@ mod tests {
         };
 
         // Act
-        handle_event(
-            &mut session,
-            &mut queue,
-            event,
-            "127.0.0.1:1234",
-            &mut state,
-        )
-        .await
-        .unwrap();
+        handle_event(&mut session, &mut queue, event, &mut state)
+            .await
+            .unwrap();
 
         // Assert
         let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();

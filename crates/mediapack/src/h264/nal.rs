@@ -2,29 +2,14 @@ use anyhow::{Result, bail, ensure};
 
 use crate::bits::BitReader;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NalUnitType {
-    IdrSlice,
-    Sps,
-    Pps,
-    AccessUnitDelimiter,
-    Other(u8),
-}
+// ITU-T H.264 Table 7-1.
+pub(crate) const IDR_SLICE: u8 = 5;
+pub(crate) const SPS: u8 = 7;
+pub(crate) const PPS: u8 = 8;
+pub(crate) const ACCESS_UNIT_DELIMITER: u8 = 9;
 
-impl NalUnitType {
-    pub fn from_header(header: u8) -> Self {
-        match header & 0x1F {
-            5 => Self::IdrSlice,
-            7 => Self::Sps,
-            8 => Self::Pps,
-            9 => Self::AccessUnitDelimiter,
-            other => Self::Other(other),
-        }
-    }
-}
-
-pub fn nal_unit_type(nal: &[u8]) -> Option<NalUnitType> {
-    nal.first().map(|header| NalUnitType::from_header(*header))
+pub(crate) fn nal_unit_type(nal: &[u8]) -> Option<u8> {
+    nal.first().map(|header| header & 0x1F)
 }
 
 pub fn rbsp_from_nal_payload(payload: &[u8]) -> Vec<u8> {
@@ -54,10 +39,7 @@ const HIGH_PROFILES: [u8; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 
 
 impl SequenceParameterSet {
     pub fn parse(nal: &[u8]) -> Result<Self> {
-        ensure!(
-            nal_unit_type(nal) == Some(NalUnitType::Sps),
-            "NAL unit is not an SPS"
-        );
+        ensure!(nal_unit_type(nal) == Some(SPS), "NAL unit is not an SPS");
         let rbsp = rbsp_from_nal_payload(&nal[1..]);
         ensure!(rbsp.len() >= 4, "SPS too short: {} bytes", rbsp.len());
         let profile_idc = rbsp[0];
@@ -195,15 +177,14 @@ mod tests {
         // Arrange
         let idr = [0x65, 0x88];
         let sps = [0x67, 0x42];
+        let non_idr = [0x41];
+        let delimiter = [0x09];
 
         // Act / Assert
-        assert_eq!(nal_unit_type(&idr), Some(NalUnitType::IdrSlice));
-        assert_eq!(nal_unit_type(&sps), Some(NalUnitType::Sps));
-        assert_eq!(NalUnitType::from_header(0x41), NalUnitType::Other(1));
-        assert_eq!(
-            NalUnitType::from_header(0x09),
-            NalUnitType::AccessUnitDelimiter
-        );
+        assert_eq!(nal_unit_type(&idr), Some(IDR_SLICE));
+        assert_eq!(nal_unit_type(&sps), Some(SPS));
+        assert_eq!(nal_unit_type(&non_idr), Some(1));
+        assert_eq!(nal_unit_type(&delimiter), Some(ACCESS_UNIT_DELIMITER));
     }
 
     #[test]

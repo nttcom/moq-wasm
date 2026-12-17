@@ -1,10 +1,10 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::{
     h264::{
         annexb::with_start_codes,
-        nal::{NalUnitType, SequenceParameterSet, nal_unit_type},
+        nal::{ACCESS_UNIT_DELIMITER, IDR_SLICE, PPS, SPS, SequenceParameterSet, nal_unit_type},
     },
     parameter_sets::{NalDecoderConfig, NalKind, put_parameter_sets, read_parameter_sets},
     sample::VideoConfig,
@@ -102,17 +102,17 @@ impl NalDecoderConfig for AvcDecoderConfigurationRecord {
 
     fn nal_kind(nal: &[u8]) -> NalKind {
         match nal_unit_type(nal) {
-            Some(NalUnitType::IdrSlice) => NalKind::KeyframeSlice,
-            Some(NalUnitType::Sps) => NalKind::ParameterSet(0),
-            Some(NalUnitType::Pps) => NalKind::ParameterSet(1),
-            Some(NalUnitType::AccessUnitDelimiter) => NalKind::AccessUnitDelimiter,
-            Some(NalUnitType::Other(_)) | None => NalKind::Other,
+            Some(IDR_SLICE) => NalKind::KeyframeSlice,
+            Some(SPS) => NalKind::ParameterSet(0),
+            Some(PPS) => NalKind::ParameterSet(1),
+            Some(ACCESS_UNIT_DELIMITER) => NalKind::AccessUnitDelimiter,
+            _ => NalKind::Other,
         }
     }
 
     /// H.264 Table 7-1, types 1 to 5.
     fn is_slice(nal: &[u8]) -> bool {
-        (1..=5).contains(&raw_nal_unit_type(nal))
+        matches!(nal_unit_type(nal), Some(1..=5))
     }
 
     /// H.264 §7.4.1.2.3: an access unit delimiter, SEI, SPS, PPS or types 14
@@ -123,17 +123,17 @@ impl NalDecoderConfig for AvcDecoderConfigurationRecord {
         if Self::is_slice(nal) {
             return nal.get(1).is_some_and(|byte| byte & 0x80 != 0);
         }
-        matches!(raw_nal_unit_type(nal), 6..=9 | 14..=18)
+        matches!(nal_unit_type(nal), Some(6..=9 | 14..=18))
     }
 
     /// Data partitioning (H.264 Table 7-1, types 2 to 4) is not supported.
     fn ensure_supported(nal: &[u8]) -> Result<()> {
-        let nal_unit_type = raw_nal_unit_type(nal);
-        ensure!(
-            !(2..=4).contains(&nal_unit_type),
-            "H.264 data partitioning (NAL unit type {nal_unit_type}) is not supported; \
-             an H.265 stream reads like this"
-        );
+        if let Some(nal_unit_type @ 2..=4) = nal_unit_type(nal) {
+            bail!(
+                "H.264 data partitioning (NAL unit type {nal_unit_type}) is not supported; \
+                 an H.265 stream reads like this"
+            );
+        }
         Ok(())
     }
 
@@ -161,10 +161,6 @@ impl From<AvcDecoderConfigurationRecord> for VideoConfig {
     fn from(record: AvcDecoderConfigurationRecord) -> Self {
         Self::Avc(record)
     }
-}
-
-fn raw_nal_unit_type(nal: &[u8]) -> u8 {
-    nal.first().map_or(0, |header| header & 0x1F)
 }
 
 pub fn length_prefixed<'a>(

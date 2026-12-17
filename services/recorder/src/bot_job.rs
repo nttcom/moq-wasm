@@ -18,9 +18,9 @@ use crate::{
     recorder::{BroadcastOptions, Content},
     recordings::recording_id,
     relay::ServiceToken,
-    room_recording::{RecordingLimits, RoomConfig, RoomStatus, lock, record},
+    room_recording::{RecordingLimits, RoomConfig, lock, record},
     room_state::{CompositeState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
-    state_sync_task::{StateSyncTask, bot_state, now_ms, with_status},
+    state_sync_task::{StateSyncTask, bot_state, now_ms},
     store::RecordingStore,
     token_renewal::TokenRenewal,
 };
@@ -158,17 +158,19 @@ fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
 
 impl RecordingJob {
     async fn record(self) -> Result<()> {
-        let id = self.record_state.id.clone();
-        let prefix = self.record_state.namespace_prefix.clone();
-        let status = Arc::new(Mutex::new(RoomStatus {
-            state: RoomState::Starting,
-            members: Vec::new(),
-        }));
+        let RoomRecord {
+            id,
+            namespace_prefix: prefix,
+            layout,
+            format,
+            composite,
+            ..
+        } = self.record_state.clone();
+        let record_state = Arc::new(Mutex::new(self.record_state));
         let (stop_sender, stop) = watch::channel(false);
         let sync = StateSyncTask::run(
             self.store.clone(),
-            self.record_state.clone(),
-            Arc::clone(&status),
+            Arc::clone(&record_state),
             stop_sender,
             Arc::clone(&self.dispatcher),
         )?;
@@ -185,16 +187,16 @@ impl RecordingJob {
                 video_track: None,
                 max_video_height: self.room.max_video_height,
                 audio_track: None,
-                layout: self.record_state.layout,
+                layout,
                 from_cache: false,
                 segment_length: self.room.segment_seconds.map(Duration::from_secs),
                 upload: None,
             },
-            format: self.record_state.format,
+            format,
             limits: self.limits,
             presence: format!("{prefix}/bots/{}", self.dispatcher.bot_type()),
         };
-        let result = record(config, stop, &status).await;
+        let result = record(config, stop, &record_state).await;
         sync.finish().await;
         let final_state = match &result {
             Ok(_) => RoomState::Finished,
@@ -204,12 +206,10 @@ impl RecordingJob {
             }
         };
         let finished = {
-            let mut status = lock(&status);
-            status.state = final_state;
-            RoomRecord {
-                updated_at_ms: now_ms(),
-                ..with_status(&self.record_state, &status)
-            }
+            let mut record_state = lock(&record_state);
+            record_state.state = final_state;
+            record_state.updated_at_ms = now_ms();
+            record_state.clone()
         };
         self.store.write_state(&finished).await?;
         let error = match &finished.state {
@@ -227,7 +227,7 @@ impl RecordingJob {
             );
         }
         tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
-        if self.record_state.composite {
+        if composite {
             let composite = match &result {
                 Ok(()) => {
                     launch_composite(&self.launcher, &id, &self.store_url, &self.output_dir).await
@@ -271,5 +271,59 @@ async fn launch_composite(
                 "cannot launch the composite job: {error:#}"
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{room_record, scratch_dir, unreachable_dispatcher};
+
+    #[tokio::test]
+    async fn a_failed_recording_is_written_as_failed_with_the_time_of_its_end() {
+        // Arrange: a relay URL scheme no transport opens
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(&dir).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let job = RecordingJob {
+            store: store.clone(),
+            store_url,
+            launcher: JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            record_state: RoomRecord {
+                composite: true,
+                ..room_record(RoomState::Starting)
+            },
+            room: RoomArgs {
+                relay: "http://127.0.0.1:4433".to_string(),
+                segment_seconds: None,
+                max_video_height: 720,
+                insecure_skip_tls_verify: false,
+            },
+            limits: RecordingLimits {
+                max_duration: Duration::from_secs(60),
+                empty_room_timeout: Duration::from_secs(60),
+            },
+            token: ServiceToken {
+                token: None,
+                renewal: None,
+            },
+            output_dir: dir.join("out"),
+            dispatcher: unreachable_dispatcher(),
+        };
+        let before = now_ms();
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let written = store.read_state("id").await.unwrap().unwrap();
+        let composite = store.read_composite("id").await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(written.state, RoomState::Failed(_)));
+        assert!((before..=now_ms()).contains(&written.updated_at_ms));
+        assert!(matches!(composite, Some(CompositeState::Skipped(_))));
+        assert!(result.is_err());
     }
 }
