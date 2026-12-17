@@ -50,6 +50,7 @@ for file in "${files[@]}"; do
     states=$(grep -oE '[0-9,]+ distinct states' <<<"$out" | head -1)
     if [[ $got == "$want" ]]; then mark=PASS; else mark=FAIL; failed=1; fi
     printf '%s %-55s expected %-9s got %-9s %s\n' "$mark" "$main" "$want" "${got:-error}" "$states"
+    [[ -n $got ]] || tail -n 20 <<<"$out" | sed 's/^/    /'
   done < <(awk '/^\/\/ expect: / { want = $3 } /^module / && want { print want, $2; want = "" }' "$file")
 done
 exit $failed
