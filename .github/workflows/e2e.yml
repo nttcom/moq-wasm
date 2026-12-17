@@ -47,6 +47,7 @@ on:
       - "crates/telemetry-otlp/**"
       - "crates/telemetry-report/**"
       - "tests/auth-e2e/**"
+      - "tests/e2e-client/**"
       - "tests/cache-eviction-e2e/**"
       - "tests/cascading-relay-e2e/**"
       - "tests/fetch-e2e/**"
@@ -194,7 +195,7 @@ jobs:
               esac
 
               case "$path" in
-                tests/browser-e2e/run-chat-moderation-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/chat-moderation-e2e.spec.ts|tests/browser-e2e/chat-moderation-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/fake-system-one.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|examples/browser/examples/moq-chat-moderation/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-chat-moderation/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
+                tests/browser-e2e/run-chat-moderation-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/chat-moderation-e2e.spec.ts|tests/browser-e2e/chat-moderation-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|examples/browser/examples/moq-chat-moderation/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-chat-moderation/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
                   chat_moderation=true
                   ;;
               esac
@@ -206,13 +207,13 @@ jobs:
               esac
 
               case "$path" in
-                tests/browser-e2e/run-camera-detection-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/camera-detection-e2e.spec.ts|tests/browser-e2e/camera-detection-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/fake-system-one.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|examples/browser/examples/moq-camera-detection/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-camera-detection/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
+                tests/browser-e2e/run-camera-detection-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/camera-detection-e2e.spec.ts|tests/browser-e2e/camera-detection-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|examples/browser/examples/moq-camera-detection/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-camera-detection/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
                   camera_detection=true
                   ;;
               esac
 
               case "$path" in
-                tests/browser-e2e/run-ptz-tracking-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/ptz-tracking-e2e.spec.ts|tests/browser-e2e/ptz-tracking-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/fake-system-one.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/fake-ingest-gateway-pull.py|examples/browser/examples/moq-ptz-tracking/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-ptz-tracking/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/rust/moq-cli/*|sdk/python/*|crates/transcode/*)
+                tests/browser-e2e/run-ptz-tracking-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/ptz-tracking-e2e.spec.ts|tests/browser-e2e/ptz-tracking-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/fake-ingest-gateway-pull.py|examples/browser/examples/moq-ptz-tracking/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-ptz-tracking/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/rust/moq-cli/*|sdk/python/*|crates/transcode/*)
                   ptz_tracking=true
                   ;;
               esac
@@ -249,6 +250,12 @@ jobs:
                     ;;
                 esac
               done
+
+              case "$path" in
+                tests/e2e-client/*)
+                  compose_suites+=(cascading-relay auth cache-eviction fetch multiple-publishers moqtsink object-dedup)
+                  ;;
+              esac
 
               case "$path" in
                 .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|sdk/gstreamer/*|tests/moqtsink-e2e/*)
