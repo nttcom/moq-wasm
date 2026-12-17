@@ -2902,6 +2902,73 @@ mod tests {
         (start_location, sender)
     }
 
+    #[tokio::test]
+    async fn retired_cancel_releases_only_the_unclaimed_fetch_on_the_old_connection() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("retired-fetch-cancel", Hop::within(version)).await;
+            let end = location(1, 3);
+            let mut subscriber = client.subscriber();
+            let fetch = async |server: &Session| {
+                let mut subscriber = client.subscriber();
+                let (handle, (_, sender)) = tokio::join!(
+                    subscriber.fetch(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        location(1, 0),
+                        end,
+                        FetchOption::default(),
+                    ),
+                    serve_fetch(server, end)
+                );
+                (handle.unwrap(), sender)
+            };
+            let (old, _sender_a) = within(fetch(&server_a)).await;
+            let old_id = LogicalId::new(old.request_id);
+            let context = client.context();
+            let wire = |id| context.connection_of(id).map(|(_, wire)| wire);
+            let old_wire = wire(old_id).unwrap();
+            let server_b = server_b.named_by(&server_a).await;
+            assert!(within(client.moved_past(0)).await);
+            let (new, sender_b) = within(fetch(&server_b)).await;
+            assert_eq!(Some(old_wire), wire(LogicalId::new(new.request_id)));
+            server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
+            within(async {
+                while wire(old_id).is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            let retained = || {
+                context
+                    .fetch_receiver_map
+                    .lock()
+                    .unwrap()
+                    .contains_key(&old_id)
+            };
+            assert!(retained());
+
+            // Act
+            subscriber.fetch_cancel(&old).await.unwrap();
+
+            // Assert
+            assert!(!retained());
+            subscriber.fetch_cancel(&old).await.unwrap();
+            sender_b.send_object(&fetched_object(0)).await.unwrap();
+            let mut receiver = within(subscriber.accept_fetch_receiver(&new))
+                .await
+                .unwrap();
+            assert!(matches!(
+                within(receiver.receive()).await.unwrap(),
+                Fetch::Object(_)
+            ));
+        }
+    }
+
     async fn assert_continues_a_cut_off_fetch(name: &str, hop: Hop) {
         // Arrange
         let Migration {

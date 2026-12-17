@@ -1,0 +1,169 @@
+// models: crates/moqt/src/modules/moqt/domains/track_reader.rs
+// models: crates/moqt/src/modules/moqt/domains/subscriber/subscribe.rs
+// models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
+//
+// subscribe_group_start uses Largest Object and Forward. Start after SUBSCRIBE_OK
+// for dynamic groups with content and largest.object_id >= new_group_after.
+// Even a failed NEW_GROUP_REQUEST enters awaiting_new_group. Other subscriptions
+// bypass this race (fetch first if content exists). Relative Joining FETCH(0)
+// starts at object zero of the snapshot group, not the group live has reached.
+//
+// One live step consumes next_event, not a network arrival. The one-second
+// deadline can win any select, including a tie. While fetching and replaying,
+// live arrivals queue upstream. Assume a connected consumer, successful sends,
+// no cancellation and no fairness. EOF and malformed-track error are observed
+// after upstream draining. Ignore UnknownRange and filtered non-events.
+// Bound to three live events and two visible fetch events. Each symbol denotes
+// one occurrence, not a unique location. Old means <= snapshot group (normally
+// same group, later object). Concurrent subgroups allow late old events and
+// EndOfGroup before another subgroup's media. Repeated symbols may overlap
+// across inputs. The wrapper neither deduplicates nor globally sorts them.
+//
+// From this directory with Java 27 on PATH:
+// npx -y @informalsystems/quint typecheck track_reader.qnt
+// npx -y @informalsystems/quint test track_reader.qnt
+// npx -y @informalsystems/quint run track_reader.qnt --invariant=safety --max-samples=10000 --max-steps=10
+// npx -y @informalsystems/quint verify track_reader.qnt --backend=tlc --invariant=safety
+// npx -y @informalsystems/quint verify track_reader.qnt --invariant=safety --max-steps=6 --server-endpoint=localhost:19112
+
+// expect: ok
+module track_reader {
+  pure val old = 1
+  pure val oldEnd = 2
+  pure val oldReset = 3
+  pure val fresh = 4
+  pure val freshEnd = 5
+  pure val freshReset = 6
+  pure val eof = 7
+  pure val malformed = 8
+
+  var phase: str
+  var held: List[int]
+  var output: List[int]
+
+  // Input monitor partitions the trace by the first fresh object or timeout.
+  // The input alphabet places all snapshot-group events below fresh. Record
+  // their arrival order independently of the reader's buffering decisions.
+  // output.concat(held) checks this order even partway through replay.
+  var before: List[int]
+  var bypass: List[int]
+  var fetched: List[int]
+  var direct: List[int]
+  var timers: int
+  var terminal: int
+
+  action init = all {
+    phase' = "wait", held' = [], output' = [],
+    before' = [], bypass' = [], fetched' = [], direct' = [],
+    timers' = 0, terminal' = 0,
+  }
+
+  val undecided = timers == 0 and direct.length() == 0
+  val liveCount = before.length() + bypass.length() + direct.length()
+  action live(e: int): bool = all {
+    phase == "wait" or phase == "live",
+    liveCount < 3,
+    val buffer = phase == "wait" and (e == old or e == oldEnd or e == oldReset)
+    all {
+      held' = if (buffer) held.append(e) else held,
+      output' = if (buffer) output else output.append(e),
+      phase' = if (e == fresh) "live" else phase,
+      before' = if (undecided and e < fresh) before.append(e) else before,
+      bypass' = if (undecided and e > fresh) bypass.append(e) else bypass,
+      direct' = if (undecided and e != fresh) direct else direct.append(e),
+      timers' = timers, fetched' = fetched, terminal' = terminal,
+    },
+  }
+
+  action unchangedLive = all {
+    before' = before, bypass' = bypass, direct' = direct,
+  }
+
+  action timeout = all {
+    phase == "wait", phase' = "fetch", timers' = timers + 1,
+    held' = held, output' = output, fetched' = fetched,
+    unchangedLive, terminal' = terminal,
+  }
+
+  // A missing event represents FETCH completion or failure, even mid-stream.
+  action fetch(e: int): bool = all {
+    phase == "fetch", e == 0 or fetched.length() < 2,
+    phase' = if (e == 0) "drain" else phase,
+    output' = if (e == 0) output else output.append(e),
+    fetched' = if (e == 0) fetched else fetched.append(e),
+    held' = held, timers' = timers, unchangedLive, terminal' = terminal,
+  }
+
+  action replay = all {
+    phase == "drain",
+    phase' = if (held.length() == 0) "live" else phase,
+    output' = if (held.length() == 0) output else output.append(held.head()),
+    held' = if (held.length() == 0) held else held.tail(),
+    fetched' = fetched, timers' = timers, unchangedLive, terminal' = terminal,
+  }
+
+  action finish(e: int): bool = all {
+    phase == "wait" or phase == "live",
+    phase' = "done", terminal' = e,
+    output' = if (e == malformed) output.append(e) else output,
+    held' = held, fetched' = fetched, timers' = timers, unchangedLive,
+  }
+
+  action step = any {
+    nondet e = 1.to(6).oneOf()
+    live(e),
+    timeout,
+    nondet e = 0.to(2).oneOf()
+    fetch(e),
+    replay,
+    finish(eof), finish(malformed),
+    all {
+      phase == "done", phase' = phase, output' = output, held' = held,
+      fetched' = fetched, timers' = timers, unchangedLive, terminal' = terminal,
+    },
+  }
+
+  val prefix = bypass.concat(fetched)
+  val suffix = if (terminal == malformed) direct.append(malformed) else direct
+  val safety = and {
+    timers <= 1,
+    (phase == "done") == (terminal != 0),
+    (phase == "wait") == (undecided and terminal == 0),
+    timers == 1 or fetched.length() == 0,
+    if (phase == "fetch" or phase == "drain")
+      and {
+        timers == 1, direct.length() == 0,
+        output.concat(held) == prefix.concat(before),
+        phase != "fetch" or output == prefix,
+      }
+    else if (timers == 1)
+      output == prefix.concat(before).concat(suffix) and held.length() == 0
+    else
+      output == bypass.concat(suffix) and held == before,
+  }
+
+  // The unused held Vec stays allocated until the task returns.
+  run freshWinsTest = init.then(live(old)).then(live(fresh)).then(live(oldEnd))
+    .then(finish(eof)).expect(safety and output == [fresh, oldEnd])
+
+  run fallbackTest = init.then(live(old)).then(live(oldEnd)).then(timeout)
+    .then(fetch(old)).then(fetch(0)).then(replay).then(replay).then(replay)
+    .then(live(fresh)).expect(safety and output == [old, old, oldEnd, fresh])
+
+  run bypassTest = init.then(live(oldEnd)).then(live(freshReset)).then(live(freshEnd))
+    .then(timeout).then(fetch(0)).then(replay).then(replay)
+    .then(finish(malformed)).expect(safety and output == [freshReset, freshEnd, oldEnd, malformed])
+
+  run resetFollowsMediaTest = init.then(live(old)).then(live(oldReset))
+    .then(timeout).then(fetch(0)).then(replay).then(replay)
+    .expect(safety and output == [old, oldReset])
+
+  run freshWinsAfterResetTest = init.then(live(old)).then(live(oldReset))
+    .then(live(fresh)).expect(safety and output == [fresh])
+
+  run earlyEofTest = init.then(live(old)).then(finish(eof))
+    .expect(safety and output == [])
+
+  run earlyErrorTest = init.then(live(oldEnd)).then(finish(malformed))
+    .expect(safety and output == [malformed])
+}

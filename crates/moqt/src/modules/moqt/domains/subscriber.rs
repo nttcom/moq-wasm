@@ -193,6 +193,8 @@ mod tests {
 
     use bytes::Bytes;
     use futures::FutureExt;
+    use proptest::prelude::*;
+    use tokio::runtime::Builder;
 
     use crate::namespace::NamespaceInterest;
     use crate::object::GroupOrder;
@@ -202,7 +204,7 @@ mod tests {
 
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
-        TerminationErrorCode, TrackReader, Version,
+        TerminationErrorCode, TrackEvent, TrackReader, Version,
         fetch::{
             Fetch, FetchCancelHandler, FetchDataReceiver, FetchDataSender, FetchHandle,
             FetchHandler, FetchOption, FetchParams,
@@ -211,18 +213,20 @@ mod tests {
             moqt::domains::connection::{IncomingObjectNotification, LogicalId},
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, capture_telemetry,
-                connected_sessions, data_receiver, first_subgroup_stream, location, next_event,
-                next_subgroup, notify_datagram, object_with_extensions, read_fetch_objects,
-                read_subgroup_objects, receive_disconnected, send_subgroup_object,
-                send_until_stopped, send_without_waiting, sent_update,
-                spawn_connected_draft18_sessions, spawn_connected_native_sessions,
-                spawn_connected_native_sessions_following_go_away, subscribe_namespace_accepted,
-                subscribed_track, wait_for_control_delivery, wait_for_draft14_response, within,
+                connected_sessions, data_receiver, first_subgroup_stream,
+                in_memory_draft18_sessions, location, next_event, next_subgroup, notify_datagram,
+                object_with_extensions, open_subgroup, read_fetch_objects, read_subgroup_objects,
+                receive_disconnected, send_subgroup_object, send_until_stopped,
+                send_without_waiting, sent_update, spawn_connected_draft18_sessions,
+                spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
+                subscribe_namespace_accepted, subscribed_track, wait_for_control_delivery,
+                wait_for_draft14_response, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
         object::{
-            ContentExists, ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
+            ContentExists, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
+            Object, ObjectStatus,
         },
         subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
     };
@@ -1812,6 +1816,101 @@ mod tests {
         assert_eq!(update.new_group_request(), Some(4));
         assert_eq!(update.filter(), None);
         assert_eq!(payloads, ["new"]);
+    }
+
+    async fn reset_live_subgroup(count: u64) -> (Session, Session, Subscription, TrackReader) {
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut reader, served) =
+            start_subscribe_group_start(&client, &server, largest(3, NEW_GROUP_AFTER), true).await;
+        next_request_update(&server).await;
+        let mut stream = open_subgroup(&server.publisher().create_stream(&served), 3).await;
+        for id in 6..6 + count {
+            stream
+                .sender
+                .send_object(&fetch_object(location(3, id), b"rest"))
+                .await
+                .unwrap();
+        }
+        // Let the paused runtime drain the media before QMux discards unread bytes on reset.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), reader.next_event())
+                .await
+                .is_err()
+        );
+        stream
+            .sender
+            .reset(DataStreamResetCode::Cancelled)
+            .await
+            .unwrap();
+
+        (client, server, served, reader)
+    }
+
+    async fn refuse_joining_fetch(server: &Session) {
+        let SessionEvent::Fetch(fetch) = next_event(server).await else {
+            panic!("expected the joining FETCH");
+        };
+        fetch
+            .error(RequestErrorCode::InternalError, "rejected".to_string())
+            .await
+            .unwrap();
+    }
+
+    proptest! {
+        #[test]
+        fn subscribe_group_start_keeps_or_discards_the_entire_subgroup(
+            count in prop_oneof![1u64..8, 63u64..=65], fresh in any::<bool>()
+        ) {
+            // Arrange
+            let runtime = Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let (_client, server, served, mut reader) = reset_live_subgroup(count).await;
+
+                // Act
+                if fresh {
+                    send_subgroup_object(&server, &served, &fetch_object(location(4, 0), b"new")).await;
+                } else {
+                    refuse_joining_fetch(&server).await;
+                }
+
+                // Assert
+                if fresh {
+                    let event = within(reader.next_event()).await.unwrap().unwrap();
+                    assert!(matches!(event, TrackEvent::Object(object) if object.group_id == 4));
+                } else {
+                    for id in 6..6 + count {
+                        let event = within(reader.next_event()).await.unwrap().unwrap();
+                        assert!(matches!(event, TrackEvent::Object(object) if object.object_id == id));
+                    }
+                    let event = within(reader.next_event()).await.unwrap().unwrap();
+                    assert!(matches!(event, TrackEvent::Reset { group_id: 3, .. }));
+                }
+            });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn subscribe_group_start_replays_media_before_reset_after_failed_fetch() {
+        // Arrange
+        let (_client, server, _served, mut reader) = reset_live_subgroup(1).await;
+
+        // Act
+        refuse_joining_fetch(&server).await;
+        let first = within(reader.next_event()).await.unwrap().unwrap();
+        let second = within(reader.next_event()).await.unwrap().unwrap();
+
+        // Assert
+        assert!(
+            matches!((&first, &second),
+                (TrackEvent::Object(object), TrackEvent::Reset { group_id: 3, code: DataStreamResetCode::Cancelled })
+                if object.group_id == 3 && object.object_id == 6 && object.payload == b"rest"[..]
+            ),
+            "{first:?}, {second:?}"
+        );
     }
 
     #[tokio::test]
