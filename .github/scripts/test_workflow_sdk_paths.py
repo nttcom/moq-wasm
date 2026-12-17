@@ -8,13 +8,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 DEPLOY = REPO / ".github/workflows/deploy.yml"
-# wasm and noise-suppressor build for wasm32; python and moq-wasm are native.
+# wasm and noise-suppressor build for wasm32; python and moq-wasm build for any native target.
 # The browser SDK builds noise-suppressor as its own wasm, not as a dependency of wasm.
 SDK_ROOTS = (
     ("wasm", "wasm32-unknown-unknown"),
     ("noise-suppressor", "wasm32-unknown-unknown"),
-    ("python", None),
-    ("moq-wasm", None),
+    ("python", "all"),
+    ("moq-wasm", "all"),
 )
 
 
@@ -27,14 +27,14 @@ def cargo_tree(root, target):
         root,
         "-e",
         "normal,build",
-        "--no-dedupe",
         "--prefix",
         "none",
         "--format",
         "{p}",
+        "--target",
+        target,
     ]
-    if target:
-        command.extend(["--target", target])
+
     result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())

@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[2]
 @cache
 def cargo_metadata():
     result = subprocess.run(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
         cwd=REPO,
         capture_output=True,
         text=True,
