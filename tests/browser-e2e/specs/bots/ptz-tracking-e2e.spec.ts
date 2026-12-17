@@ -1,9 +1,8 @@
 import { expect, test } from '@playwright/test'
-import { delaySystemOneAnswers } from '../../fake-system-one'
 import { leaveAllPages } from '../../leave-all-pages'
 import {
-  SYSTEM_ONE_ORIGIN,
   type PtzCommand,
+  delaySystemOneAnswers,
   joinCamera,
   placeBoxes,
   receivedCommands,
@@ -18,7 +17,7 @@ const PAN_LEFT_TEXT = 'パン -1.48 秒・チルト 0.00 秒'
 test.describe('MoQ PTZ Tracking', () => {
   test.afterEach(async ({ browser }) => {
     await leaveAllPages(browser, 'ptz-tracking-leave-button')
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, 0)
+    await delaySystemOneAnswers(0)
   })
 
   test('pans the camera toward a box past the right margin', async ({ page }) => {
@@ -90,7 +89,7 @@ test.describe('MoQ PTZ Tracking', () => {
   test('shows the System One status while its answers are late', async ({ page }) => {
     // Arrange
     await placeBoxes({ 人: [[0.4, 0.4, 0.6, 0.6]] })
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, LATE_ANSWER_MS)
+    await delaySystemOneAnswers(LATE_ANSWER_MS)
     const position = await joinCamera(page)
 
     // Act
@@ -99,7 +98,7 @@ test.describe('MoQ PTZ Tracking', () => {
     // Assert
     const systemOneStatus = page.getByTestId('ptz-tracking-system-one-status')
     await expect(systemOneStatus).toContainText('d1-2B', { timeout: 30_000 })
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, 0)
+    await delaySystemOneAnswers(0)
     await expect(position).toHaveText('人 1', { timeout: 30_000 })
     await expect(systemOneStatus).toBeHidden()
   })

@@ -9,14 +9,20 @@ export function roomBotE2E(envPrefix: string) {
   const temporaryAppsUrl = env('TEMPORARY_APPS_URL')!
   const appFragment = `#jwt=${env('TEMPORARY_APP_TOKEN')!}`
   const systemOneOrigin = env('SYSTEM_ONE_ORIGIN')!
+  // `PUT /<setting>` on the fake System One server (tests/browser-e2e/system-one-bot-e2e.mjs).
+  const setSystemOne = async (setting: string, body: string): Promise<void> => {
+    const response = await fetch(`${systemOneOrigin}/${setting}`, { method: 'PUT', body })
+    expect(response.ok).toBe(true)
+  }
   return {
-    systemOneOrigin,
     /// The boxes the fake System One server finds for each target, as [left, top, right, bottom];
     /// a target left out has none.
-    placeBoxes: async (boxes: Record<string, [number, number, number, number][]>): Promise<void> => {
-      const response = await fetch(`${systemOneOrigin}/boxes`, { method: 'PUT', body: JSON.stringify(boxes) })
-      expect(response.ok).toBe(true)
-    },
+    placeBoxes: (boxes: Record<string, [number, number, number, number][]>) =>
+      setSystemOne('boxes', JSON.stringify(boxes)),
+    /// Makes the fake System One server answer every choice question with `choice`.
+    answerWith: (choice: string) => setSystemOne('answer', choice),
+    /// Delays every answer of the fake System One server by `milliseconds`.
+    delayAnswers: (milliseconds: number) => setSystemOne('delay', String(milliseconds)),
     clickJoin: async (page: Page, path: string, testIdPrefix: string, room?: string): Promise<void> => {
       const params = new URLSearchParams({ moqtUrl, temporaryAppsUrl, ...(room === undefined ? {} : { room }) })
       await page.goto(`${path}?${params}${appFragment}`)

@@ -6,7 +6,7 @@ import { leavePage } from './leave-all-pages'
 const roomBot = roomBotE2E('CHAT_MODERATION')
 /// The room every page joins unless a test passes another, so the pages of one test meet one moderator.
 const ROOM = 'e2e'
-export const SYSTEM_ONE_ORIGIN = roomBot.systemOneOrigin
+export const delaySystemOneAnswers = roomBot.delayAnswers
 
 export const LEAVE_BUTTON_TEST_ID = 'chat-moderation-leave-button'
 /// The fake System One gives a label 0.95 when the message contains `e2e-<label name>`.

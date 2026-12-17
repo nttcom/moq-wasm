@@ -5,13 +5,9 @@ import { pressStartBot, roomBotE2E } from './room-bot'
 const roomBot = roomBotE2E('CAMERA_DETECTION')
 /// The bot runs one room at a time, so every test shares this room.
 const ROOM = 'e2e'
-export const SYSTEM_ONE_ORIGIN = roomBot.systemOneOrigin
 export const placeBoxes = roomBot.placeBoxes
-
-export async function answerDetectorWith(choice: string): Promise<void> {
-  const response = await fetch(`${SYSTEM_ONE_ORIGIN}/answer`, { method: 'PUT', body: choice })
-  expect(response.ok).toBe(true)
-}
+export const answerDetectorWith = roomBot.answerWith
+export const delaySystemOneAnswers = roomBot.delayAnswers
 
 export async function askCamera(page: Page, question: string, choices: string): Promise<void> {
   await page.getByTestId('camera-detection-question-input').fill(question)
