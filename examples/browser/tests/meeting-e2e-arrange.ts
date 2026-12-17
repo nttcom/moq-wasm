@@ -182,6 +182,68 @@ export async function enableMedia(model: MeetingClientPageModel, { camera = true
   await expect(model.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ', { timeout: 15_000 })
 }
 
+// Serialized into the page by addInitScript, so nothing outside its body is in scope.
+function recordCapturedMicrophones(): void {
+  const page = window as unknown as { microphones: MediaStreamTrack[] }
+  page.microphones = []
+  const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+  navigator.mediaDevices.getUserMedia = async (constraints) => {
+    const stream = await getUserMedia(constraints)
+    page.microphones.push(...stream.getAudioTracks())
+    return stream
+  }
+}
+
+// Arrange: join alice and bob, with bob's page recording every microphone it
+// captures and alice watching bob's audio status changes.
+export async function arrangeAudioRecaptureMeeting(browser: Browser, roomPrefix: string) {
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+  try {
+    await bob.context.addInitScript(recordCapturedMicrophones)
+    await bob.page.page.reload()
+    const roomName = `${roomPrefix}-${Date.now()}`
+    await joinRoom(alice.page, roomName, 'alice', 'a')
+    await joinRoom(bob.page, roomName, 'bob', 'a')
+    await enableMedia(bob.page)
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed', 60_000)
+    await alice.page.page.getByTestId('member-chip-bob').evaluate((chip) => {
+      const statuses: (string | null)[] = []
+      ;(window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses = statuses
+      new MutationObserver(() => statuses.push(chip.getAttribute('data-audio-status'))).observe(chip, {
+        attributeFilter: ['data-audio-status']
+      })
+    })
+    return { alice, bob }
+  } catch (error) {
+    await alice.context.close()
+    await bob.context.close()
+    throw error
+  }
+}
+
+export interface CapturedMicrophone {
+  live: boolean
+  label: string
+  echoCancellation: boolean | undefined
+}
+
+// Read back the captured microphones' state on bob's page.
+export function readCapturedMicrophones(page: Page): Promise<CapturedMicrophone[]> {
+  return page.evaluate(() =>
+    (window as unknown as { microphones: MediaStreamTrack[] }).microphones.map((track) => ({
+      live: track.readyState === 'live',
+      label: track.label,
+      echoCancellation: track.getSettings().echoCancellation
+    }))
+  )
+}
+
+// Read back the audio status values alice's view of bob recorded on change.
+export function readBobAudioStatuses(page: Page): Promise<(string | null)[]> {
+  return page.evaluate(() => (window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses)
+}
+
 // Share this client's own tab, which the Playwright config picks without a dialog.
 export async function startScreenShare(model: MeetingClientPageModel): Promise<void> {
   await expect(model.screenShareButton).toBeEnabled({ timeout: 30_000 })
