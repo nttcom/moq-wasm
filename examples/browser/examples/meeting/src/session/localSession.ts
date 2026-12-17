@@ -1,11 +1,12 @@
+import { MoqSession, type MoqSubscription, type ReceivedObject, type TrackWriter } from 'moq-wasm'
 import {
-  type MoqNamespaceWatch,
-  MoqSession,
-  type MoqSubscription,
-  type ReceivedObject,
-  type TrackWriter
-} from 'moq-wasm'
-import { type TranscriptRecord, type TranscriptSubscription, subscribeTranscript } from 'moq-wasm/media'
+  type BroadcastWatch,
+  type RemoteBroadcast,
+  type TranscriptRecord,
+  type TranscriptSubscription,
+  subscribeTranscript,
+  watchBroadcasts
+} from 'moq-wasm/media'
 import { LocalMember } from '../types/member'
 import { ChatMessage } from '../types/chat'
 import { MediaPublisher } from '../media/mediaPublisher'
@@ -14,6 +15,8 @@ import { parseTranscriberStatus, type TranscriberStatus } from '../media/transcr
 import { connectOptions } from '../../../../utils/access'
 import { warnUnlessSessionClosed } from '../../../../utils/sessionClosed'
 import {
+  type ParsedTrackNamespace,
+  TRANSCRIBER_BOT_TYPE,
   buildNamespacePrefix,
   buildTrackNamespace,
   buildTranscriberNamespace,
@@ -38,7 +41,11 @@ export enum LocalSessionState {
   Disconnected = 'disconnected'
 }
 
-type NamespaceHandler = (trackNamespace: string[]) => void
+export type RoomWatchHandlers = {
+  onMemberAdd: (member: ParsedTrackNamespace, broadcast: RemoteBroadcast) => void
+  onMemberRemove: (member: ParsedTrackNamespace, broadcast: RemoteBroadcast) => void
+  onTranscriberChange: (present: boolean) => void
+}
 
 export class LocalSession {
   readonly roomName: string
@@ -49,12 +56,11 @@ export class LocalSession {
   /// Publishes the member's media and chat and subscribes to the others' chat;
   /// `players` play the others' media on it.
   private session: MoqSession | null = null
-  private namespaceWatch: Promise<MoqNamespaceWatch> | null = null
+  private roomWatch: Promise<BroadcastWatch> | null = null
+  private roomWatchHandlers: RoomWatchHandlers | null = null
   private readonly chatTrack = new SharedPublish<TrackWriter>()
   private state: LocalSessionState = LocalSessionState.Idle
   private chatMessageHandler: ((message: ChatMessage) => void) | null = null
-  private publishNamespaceHandler: NamespaceHandler | null = null
-  private publishNamespaceDoneHandler: NamespaceHandler | null = null
   /// Keyed by the id that `subscribeChat` and the transcriber subscriptions return.
   private readonly subscriptions = new Map<bigint, MoqSubscription | TranscriptSubscription>()
   private nextSubscriptionId = 0n
@@ -78,12 +84,8 @@ export class LocalSession {
     return buildNamespacePrefix(this.roomName)
   }
 
-  setOnPublishNamespaceHandler(handler: NamespaceHandler | null): void {
-    this.publishNamespaceHandler = handler
-  }
-
-  setOnPublishNamespaceDoneHandler(handler: NamespaceHandler | null): void {
-    this.publishNamespaceDoneHandler = handler
+  setRoomWatchHandlers(handlers: RoomWatchHandlers | null): void {
+    this.roomWatchHandlers = handlers
   }
 
   setOnChatMessageHandler(handler: ((message: ChatMessage) => void) | null): void {
@@ -111,7 +113,6 @@ export class LocalSession {
         .writer(() => session.publishTrack(this.trackNamespace, CHAT_TRACK_NAME))
         .catch((error: unknown) => console.warn('[meeting] chat track publish failed', error))
       await this.publisher.start(session)
-      this.players.connect(session)
       this.state = LocalSessionState.Ready
     } catch (error) {
       this.session?.close()
@@ -129,16 +130,15 @@ export class LocalSession {
     this.state = LocalSessionState.Disconnecting
     try {
       await this.unsubscribeAllActiveSubscriptions()
-      await this.namespaceWatch
+      await this.roomWatch
         ?.then((watch) => watch.close())
-        .catch((error) => console.warn('[meeting] failed to unsubscribe the namespace', error))
+        .catch((error) => console.warn('[meeting] failed to close the room watch', error))
       await this.publisher.dispose().catch((error) => console.warn('[meeting] failed to stop the media', error))
       this.players.dispose()
     } finally {
-      this.namespaceWatch = null
+      this.roomWatch = null
+      this.roomWatchHandlers = null
       this.chatMessageHandler = null
-      this.publishNamespaceHandler = null
-      this.publishNamespaceDoneHandler = null
       this.chatTrack.reset()
       const session = this.session
       this.session = null
@@ -154,33 +154,66 @@ export class LocalSession {
     return this.session
   }
 
-  /// Calls the namespace handlers for every member and bot published in the
-  /// room, those already present included. Only the first call sends
+  /// Calls the room handlers for every member and bot published in the room,
+  /// those already present included. Only the first call sends
   /// SUBSCRIBE_NAMESPACE (draft-14 §9.28 rejects an overlapping one on the
   /// session); later calls wait for it.
-  async subscribeNamespace(): Promise<void> {
-    if (this.namespaceWatch) {
-      await this.namespaceWatch
+  async watchRoom(handlers: RoomWatchHandlers): Promise<void> {
+    this.roomWatchHandlers = handlers
+    if (this.roomWatch) {
+      await this.roomWatch
       return
     }
-    const watching = this.connected('subscribe namespace').watchNamespaces(this.trackNamespacePrefix)
-    this.namespaceWatch = watching
-    const watch = await watching.catch((error: unknown) => {
-      if (this.namespaceWatch === watching) {
-        this.namespaceWatch = null
+    const watching = watchBroadcasts(this.connected('watch room'), this.trackNamespacePrefix, {
+      filter: (namespace) => this.state === LocalSessionState.Ready && this.roomMember(namespace) !== null,
+      onBotChange: (botType, present) => {
+        if (botType === TRANSCRIBER_BOT_TYPE) {
+          this.activeRoomWatchHandlers()?.onTranscriberChange(present)
+        }
+      },
+      onAdd: (broadcast) => {
+        const member = this.roomMember(broadcast.namespace)
+        const handlers = this.activeRoomWatchHandlers()
+        if (member && handlers) {
+          handlers.onMemberAdd(member, broadcast)
+        }
+      },
+      onRemove: (broadcast) => {
+        const member = this.roomMember(broadcast.namespace)
+        const handlers = this.activeRoomWatchHandlers()
+        if (member && handlers) {
+          handlers.onMemberRemove(member, broadcast)
+        }
+      },
+      onLog: (level, message) => {
+        if (level !== 'info') {
+          console[level](`[meeting] ${message}`)
+        }
+      }
+    })
+    this.roomWatch = watching
+    try {
+      await watching
+    } catch (error) {
+      if (this.roomWatch === watching) {
+        this.roomWatch = null
       }
       throw error
-    })
-    void (async () => {
-      for await (const { kind, namespace } of watch) {
-        console.info(
-          `[meeting][moqt] ${kind === 'announced' ? 'PUBLISH_NAMESPACE' : 'PUBLISH_NAMESPACE_DONE'}`,
-          namespace
-        )
-        const handler = kind === 'announced' ? this.publishNamespaceHandler : this.publishNamespaceDoneHandler
-        handler?.(namespace)
-      }
-    })().catch((error: unknown) => warnUnlessSessionClosed('[meeting] namespace watch ended', error))
+    }
+  }
+
+  /// The remote member a namespace of this room announces, other than the local
+  /// member; null for the transcriber's namespace and anything else.
+  private roomMember(namespace: string[]): ParsedTrackNamespace | null {
+    const announced = parseTrackNamespace(namespace)
+    if (!announced || announced.roomName !== this.roomName || announced.userName === this.localMember.name) {
+      return null
+    }
+    return announced
+  }
+
+  private activeRoomWatchHandlers(): RoomWatchHandlers | null {
+    return this.state === LocalSessionState.Ready ? this.roomWatchHandlers : null
   }
 
   /// A member's chat from its next group on. `onEnded` is called when the

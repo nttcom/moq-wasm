@@ -153,8 +153,6 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
 
   useSessionEventHandlers({
     session,
-    roomName,
-    userName,
     setRoom,
     setChatMessages,
     setTranscriberPresent
