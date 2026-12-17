@@ -1,5 +1,7 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
+#[cfg(test)]
+use crate::modules::test_support::subscription_steps::SubscriptionStep;
 use std::sync::Arc;
 
 use crate::{
@@ -99,6 +101,11 @@ impl Subscriber {
                 }
             }
         };
+        #[cfg(test)]
+        self.session
+            .subscription_steps
+            .before(SubscriptionStep::Register)
+            .await;
         let logical_alias = match self
             .session
             .register_data_receiver(&connection, message.request_id, message.track_alias)
@@ -121,6 +128,11 @@ impl Subscriber {
             track_alias = message.track_alias,
             "subscriber registered incoming object receiver after SUBSCRIBE_OK"
         );
+        #[cfg(test)]
+        self.session
+            .subscription_steps
+            .before(SubscriptionStep::Return)
+            .await;
         let request_id = connection.logical_request_id(message.request_id);
         if let Some(carried) = &carried {
             carried.update(|carried| {
@@ -402,3 +414,6 @@ async fn subscribe_ok(
         )),
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;

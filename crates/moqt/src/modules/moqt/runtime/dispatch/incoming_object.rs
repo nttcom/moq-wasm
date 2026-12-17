@@ -119,6 +119,16 @@ impl IncomingObjectReceiver {
         object
     }
 
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.receiver.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.receiver.is_closed()
+    }
+
     fn count_out(&self, object: Option<&IncomingObject>) {
         if let Some(IncomingObject::Datagram(_)) = object {
             self.queued_datagrams.fetch_sub(1, Ordering::Relaxed);

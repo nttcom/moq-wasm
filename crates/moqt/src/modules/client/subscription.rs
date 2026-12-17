@@ -107,7 +107,7 @@ enum Reading {
 }
 
 impl Subscription {
-    pub(super) fn new(
+    pub(crate) fn new(
         session: Arc<Session>,
         subscription: MoqtSubscription,
         reader: Option<TrackReader>,
