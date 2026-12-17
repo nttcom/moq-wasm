@@ -7,14 +7,11 @@ import { join, resolve } from "node:path";
 import {
   registerSignalHandlers,
   runCommand,
+  runMain,
   spawnProcess,
   terminateAll,
 } from "./process.mjs";
-import {
-  getErrorMessage,
-  repoRoot,
-  resolveCommandName,
-} from "../../scripts/dev-env.mjs";
+import { repoRoot, resolveCommandName } from "../../scripts/dev-env.mjs";
 import { findFreePort, waitForHttpOk } from "./helpers.mjs";
 import { startVts, vtsAppsFile, vtsVerifyUrl } from "./vts-dev.mjs";
 
@@ -80,7 +77,4 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(getErrorMessage(error));
-  process.exitCode = 1;
-});
+runMain(main);

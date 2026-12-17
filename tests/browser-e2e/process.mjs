@@ -3,6 +3,14 @@ import { spawn } from "node:child_process";
 import { getErrorMessage, resolveCommandName } from "../../scripts/dev-env.mjs";
 import { jsDir } from "./helpers.mjs";
 
+/// Runs a runner's `main`; if it rejects, prints the error and sets exit code 1.
+export function runMain(main) {
+  main().catch((error) => {
+    console.error(getErrorMessage(error));
+    process.exitCode = 1;
+  });
+}
+
 export function registerSignalHandlers(cleanup) {
   const handler = async () => {
     await cleanup();

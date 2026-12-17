@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
-import { runCommand } from "./process.mjs";
+import { runCommand, runMain } from "./process.mjs";
 import {
   ensureLinuxEnvironment,
-  getErrorMessage,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
 import {
@@ -57,7 +56,4 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(getErrorMessage(error));
-  process.exitCode = 1;
-});
+runMain(main);
