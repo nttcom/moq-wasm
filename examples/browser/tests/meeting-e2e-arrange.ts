@@ -228,7 +228,6 @@ export interface CapturedMicrophone {
   echoCancellation: boolean | undefined
 }
 
-// Read back the captured microphones' state on bob's page.
 export function readCapturedMicrophones(page: Page): Promise<CapturedMicrophone[]> {
   return page.evaluate(() =>
     (window as unknown as { microphones: MediaStreamTrack[] }).microphones.map((track) => ({
@@ -239,7 +238,6 @@ export function readCapturedMicrophones(page: Page): Promise<CapturedMicrophone[
   )
 }
 
-// Read back the audio status values alice's view of bob recorded on change.
 export function readBobAudioStatuses(page: Page): Promise<(string | null)[]> {
   return page.evaluate(() => (window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses)
 }

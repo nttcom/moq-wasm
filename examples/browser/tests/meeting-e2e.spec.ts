@@ -263,15 +263,8 @@ test('applying new audio processing recaptures a running microphone without drop
 
     // Assert: the old microphone is released and alice never sees bob's audio leave subscribed
     await expect
-      .poll(
-        async () =>
-          (await readCapturedMicrophones(bob.page.page)).map(({ live, echoCancellation }) => ({
-            live,
-            echoCancellation
-          })),
-        { timeout: 15_000 }
-      )
-      .toEqual([
+      .poll(() => readCapturedMicrophones(bob.page.page), { timeout: 15_000 })
+      .toMatchObject([
         { live: false, echoCancellation: true },
         { live: true, echoCancellation: false }
       ])
@@ -294,18 +287,15 @@ test('switching the microphone device recaptures it without dropping its track',
     await bob.page.page.getByTestId('microphone-options-button').click()
     const otherDevice = bob.page.page.getByRole('menuitemradio', { checked: false }).first()
     await expect(otherDevice).toBeVisible()
-    const deviceLabel = (await otherDevice.textContent())?.trim() ?? ''
+    const deviceLabel = await otherDevice.innerText()
     await otherDevice.click()
 
     // Assert: the old microphone is released, the new one is live on the chosen device, and alice never sees bob's audio leave subscribed
     await expect
-      .poll(async () => (await readCapturedMicrophones(bob.page.page)).map(({ live, label }) => ({ live, label })), {
-        timeout: 15_000
-      })
-      .toEqual([
-        { live: false, label: expect.any(String) },
-        { live: true, label: deviceLabel }
-      ])
+      .poll(() => readCapturedMicrophones(bob.page.page), { timeout: 15_000 })
+      .toMatchObject([{ live: false }, { live: true, label: deviceLabel }])
+    const [previousMicrophone] = await readCapturedMicrophones(bob.page.page)
+    expect(previousMicrophone.label).not.toBe(deviceLabel)
     await expect(bob.page.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ')
     await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed')
     const statuses = await readBobAudioStatuses(alice.page.page)
