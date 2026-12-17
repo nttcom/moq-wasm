@@ -278,7 +278,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       }
       const { publisher } = session
       await withBusy(setCameraBusy, 'Failed to switch camera device', async () => {
-        await publisher.stopCamera()
         await publisher.startCamera(deviceId)
       })
     },
@@ -331,7 +330,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     }
     await withBusy(setCaptureBusy, 'Failed to apply getUserMedia settings', async () => {
       if (captureSettings.videoEnabled) {
-        await publisher.stopCamera()
         await publisher.startCamera(selectedVideoDeviceId ?? undefined)
       } else if (cameraEnabled) {
         await publisher.stopCamera()
