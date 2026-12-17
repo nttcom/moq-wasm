@@ -616,6 +616,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reset_beyond_the_advertised_window_is_a_flow_control_error() {
+        // Arrange: a raw peer that ignores the stream window this side advertised
+        let (client, mut raw_sink, mut raw_source) =
+            client_with_raw_peer(TransportParameters::default()).await;
+
+        // Act: RESET_STREAM final size past the stream window, still inside the connection window
+        raw_sink
+            .send(record(Frame::ResetStream {
+                stream_id: 3,
+                error_code: 0,
+                final_size: STREAM_RECEIVE_WINDOW + 1,
+            }))
+            .await
+            .unwrap();
+        let close = within(async {
+            loop {
+                let record = raw_source.receive().await.unwrap().unwrap();
+                if let Some(Frame::ConnectionClose(close)) = Frame::decode_record(record)
+                    .unwrap()
+                    .into_iter()
+                    .find(|frame| matches!(frame, Frame::ConnectionClose(_)))
+                {
+                    return close;
+                }
+            }
+        })
+        .await;
+
+        // Assert
+        assert!(matches!(
+            close,
+            ConnectionClose::Transport { error_code, .. }
+                if error_code == TransportErrorCode::FlowControlError as u64
+        ));
+        assert!(within(client.closed()).await.code.is_none());
+    }
+
+    #[tokio::test]
     async fn a_reset_after_the_fin_is_ignored_but_data_after_it_is_not() {
         // Arrange: stream 3 delivered and read to its end
         let (client, mut raw_sink, mut raw_source) =
