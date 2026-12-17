@@ -99,7 +99,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 
 ## Verification results
 
-Every `*_current` instance holds `safety`: TLC found no counterexample in today's code. Each model's fix switches are on in its `*_current`, and each `*_without_<switch>` instance turns one off and shows the defect it fixes. `check.sh` reproduces this.
+A model with an unfixed known defect keeps that fix off in its `*_current` instance and expects `violation`; every other `*_current` holds `safety`, and each `*_without_<switch>` instance turns one guard off and shows the defect it prevents. `check.sh` reproduces this.
 
 `origin_sessions` models the connection's rule that a SUBSCRIBE and a PUBLISH of one track never share a role (draft-18 §5.1, `TrackSubscriptions`), so a session that is both a subscriber and a PUBLISH peer of one track never gets two serving outlets, even from a peer that SUBSCRIBEs to a track it takes by PUBLISH. Without the refusal of a SUBSCRIBE that meets the session's PUBLISH (`origin_sessions_without_subscribe_refusal`), a crossing SUBSCRIBE gets an outlet too; without the refusal to send a PUBLISH while the connection holds the session's SUBSCRIBE (`origin_sessions_without_publish_refusal`), a PUBLISH sent before `OriginalPublisher` handles that SUBSCRIBE does.
 
