@@ -584,14 +584,8 @@ export class MoqGroup implements AsyncIterable<ReceivedObject> {
 
   /// Ends once the stream finishes; throws a `StreamResetError` when the
   /// publisher reset it.
-  async *[Symbol.asyncIterator](): AsyncIterator<ReceivedObject> {
-    try {
-      yield* objects(() => this.inner.next())
-    } catch (error) {
-      throw streamResetError(error)
-    } finally {
-      this.inner.free()
-    }
+  [Symbol.asyncIterator](): AsyncIterator<ReceivedObject> {
+    return streamObjects(this.inner)
   }
 }
 
@@ -601,14 +595,18 @@ export class MoqFetch implements AsyncIterable<ReceivedObject> {
   /** @internal */
   constructor(private readonly inner: WasmStream) {}
 
-  async *[Symbol.asyncIterator](): AsyncIterator<ReceivedObject> {
-    try {
-      yield* objects(() => this.inner.next())
-    } catch (error) {
-      throw streamResetError(error)
-    } finally {
-      this.inner.free()
-    }
+  [Symbol.asyncIterator](): AsyncIterator<ReceivedObject> {
+    return streamObjects(this.inner)
+  }
+}
+
+async function* streamObjects(stream: WasmGroup | WasmStream): AsyncGenerator<ReceivedObject> {
+  try {
+    yield* objects(() => stream.next())
+  } catch (error) {
+    throw streamResetError(error)
+  } finally {
+    stream.free()
   }
 }
 

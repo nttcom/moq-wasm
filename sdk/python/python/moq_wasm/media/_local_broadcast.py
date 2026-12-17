@@ -41,7 +41,6 @@ class LocalBroadcast:
         self._media_tracks: set[str] = set()
         self._implied_tracks: set[str] = set()
         self._media_broadcast: _native.MediaBroadcast | None = None
-        self._left = False
         self._failure: Exception | None = None
         self._failure_raised = False
         self._leaving: Once[None] = Once()
@@ -102,7 +101,7 @@ class LocalBroadcast:
     def _forget(self, writer: TrackWriter) -> None:
         if writer in self._writers:
             self._writers.remove(writer)
-        if writer._closed and writer in self._pending:
+        if writer._ending.started and writer in self._pending:
             self._pending.remove(writer)
 
     def event_timeline(self, name: str, *, retention_seconds: float = DEFAULT_RETENTION_SECONDS) -> EventTimeline:
@@ -178,11 +177,11 @@ class LocalBroadcast:
 
     def _declared_tracks(self) -> dict[str, object]:
         owners: dict[str, object] = {name: self for name in self._media_tracks}
-        owners.update((writer.name, writer) for writer in self._writers if not writer._closed)
+        owners.update((writer.name, writer) for writer in self._writers if not writer._ending.started)
         return owners
 
     def _raise_if_left(self) -> None:
-        if self._left:
+        if self._leaving.started:
             raise RuntimeError(f"the broadcast of {self.namespace} was left")
 
     async def __aenter__(self) -> "LocalBroadcast":
@@ -287,7 +286,6 @@ class LocalBroadcast:
         call waits for it."""
         assert self._publishing is not None
         if not self._leaving.started:
-            self._left = True
             for task in self._registering:
                 task.cancel()
             self._publishing.cancel()

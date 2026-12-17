@@ -207,12 +207,15 @@ export class Mp4Publisher {
         finishedAt: stream.finishedAtMs,
         bytes: stream.bytes,
         objects: stream.objectSentAtMs.length,
-        receivedAtByObjectId: new Map(
-          Array.from(stream.objectSentAtMs, (sentAt, objectId) => [BigInt(objectId), sentAt])
-        ),
-        captureAtByObjectId: new Map(),
-        receivedAtByGroup: new Map(),
-        captureAtByGroup: new Map()
+        groups: new Map([
+          [
+            stream.groupId,
+            {
+              receivedAt: new Map(Array.from(stream.objectSentAtMs, (sentAt, objectId) => [BigInt(objectId), sentAt])),
+              captureAt: new Map()
+            }
+          ]
+        ])
       }
     } finally {
       stream.free()

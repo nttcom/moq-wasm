@@ -31,7 +31,7 @@ use crate::{
     broadcast_namespace::BroadcastNamespaces,
     gemini::{AgentPlatform, GeminiCredentials, MetadataToken},
     root_translation::{TranslationPolicy, TranslationResources, translate_root},
-    session_server::{SessionServer, SessionServerState},
+    session_server::SessionServer,
     target_language::find_by_code,
     temporary_apps::TemporaryApps,
     translation_engine::TranslationEngine,
@@ -169,14 +169,12 @@ async fn run(args: Args) -> Result<()> {
             tracing::info!(port, "serving the pages' requests");
             Some(SessionServer::run(
                 listener,
-                SessionServerState {
-                    temporary_apps: TemporaryApps::new(
-                        args.relay.clone(),
-                        args.insecure,
-                        resources.clone(),
-                        args.max_apps,
-                    ),
-                },
+                TemporaryApps::new(
+                    args.relay.clone(),
+                    args.insecure,
+                    resources.clone(),
+                    args.max_apps,
+                ),
             ))
         }
         None => None,

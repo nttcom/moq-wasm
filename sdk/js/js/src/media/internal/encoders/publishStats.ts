@@ -48,26 +48,26 @@ export type SourcePublicationStats = {
 
 const RATE_WINDOW_MS = 1000
 
+function prune(entries: { atMs: number }[], nowMs: number): void {
+  while (entries.length > 0 && entries[0].atMs <= nowMs - RATE_WINDOW_MS) {
+    entries.shift()
+  }
+}
+
 class EncodedRate {
   private readonly chunks: { atMs: number; byteLength: number }[] = []
 
   add(byteLength: number, nowMs: number): void {
     this.chunks.push({ atMs: nowMs, byteLength })
-    this.prune(nowMs)
+    prune(this.chunks, nowMs)
   }
 
   stats(nowMs: number): EncodedRateStats {
-    this.prune(nowMs)
+    prune(this.chunks, nowMs)
     const bytes = this.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
     return {
       encodedKbps: (bytes * 8) / RATE_WINDOW_MS,
       encodedFramesPerSecond: (this.chunks.length * 1000) / RATE_WINDOW_MS
-    }
-  }
-
-  private prune(nowMs: number): void {
-    while (this.chunks.length > 0 && this.chunks[0].atMs <= nowMs - RATE_WINDOW_MS) {
-      this.chunks.shift()
     }
   }
 }
@@ -128,11 +128,11 @@ class AudioInputs {
   add({ sampleRate, numberOfChannels, level }: AudioInput, nowMs: number): void {
     this.inputs.push({ atMs: nowMs, level })
     this.format = { sampleRate, numberOfChannels }
-    this.prune(nowMs)
+    prune(this.inputs, nowMs)
   }
 
   stats(nowMs: number): AudioInputStats {
-    this.prune(nowMs)
+    prune(this.inputs, nowMs)
     const levels = this.inputs.map(({ level }) => -level)
     return {
       framesPerSecond: (levels.length * 1000) / RATE_WINDOW_MS,
@@ -143,12 +143,6 @@ class AudioInputs {
         levels.length > 0
           ? 10 * Math.log10(levels.reduce((sum, level) => sum + 10 ** (level / 10), 0) / levels.length)
           : undefined
-    }
-  }
-
-  private prune(nowMs: number): void {
-    while (this.inputs.length > 0 && this.inputs[0].atMs <= nowMs - RATE_WINDOW_MS) {
-      this.inputs.shift()
     }
   }
 }

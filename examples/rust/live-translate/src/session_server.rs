@@ -29,13 +29,9 @@ pub(crate) struct SessionServer {
     accept_handle: JoinHandle<()>,
 }
 
-pub(crate) struct SessionServerState {
-    pub(crate) temporary_apps: TemporaryApps,
-}
-
 impl SessionServer {
-    pub(crate) fn run(listener: TcpListener, state: SessionServerState) -> Self {
-        let state = Arc::new(state);
+    pub(crate) fn run(listener: TcpListener, temporary_apps: TemporaryApps) -> Self {
+        let temporary_apps = Arc::new(temporary_apps);
         let accept_handle = tokio::spawn(async move {
             loop {
                 let (stream, _) = match listener.accept().await {
@@ -45,11 +41,11 @@ impl SessionServer {
                         continue;
                     }
                 };
-                let state = state.clone();
+                let temporary_apps = temporary_apps.clone();
                 tokio::spawn(async move {
                     let service = service_fn(move |request| {
-                        let state = state.clone();
-                        async move { Ok::<_, Infallible>(handle(request, state).await) }
+                        let temporary_apps = temporary_apps.clone();
+                        async move { Ok::<_, Infallible>(handle(request, temporary_apps).await) }
                     });
                     if let Err(error) = http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -72,7 +68,7 @@ impl Drop for SessionServer {
 
 type ServerResponse = Response<BoxBody<Bytes, Infallible>>;
 
-async fn handle(request: Request<Incoming>, state: Arc<SessionServerState>) -> ServerResponse {
+async fn handle(request: Request<Incoming>, temporary_apps: Arc<TemporaryApps>) -> ServerResponse {
     let (head, _body) = request.into_parts();
     let span = tracing::info_span!(
         "live_translate.request",
@@ -84,7 +80,7 @@ async fn handle(request: Request<Incoming>, state: Arc<SessionServerState>) -> S
         match (&head.method, head.uri.path()) {
             (&Method::GET, "/healthz") => json_response(StatusCode::OK, r#"{"status":"ok"}"#),
             (&Method::GET, "/events") => events(),
-            (&Method::POST, "/sessions") => start_session(&state, &head.headers).await,
+            (&Method::POST, "/sessions") => start_session(&temporary_apps, &head.headers).await,
             (&Method::OPTIONS, "/sessions") => empty_response(StatusCode::NO_CONTENT),
             _ => error_response(StatusCode::NOT_FOUND, "not_found"),
         }
@@ -106,11 +102,11 @@ async fn handle(request: Request<Incoming>, state: Arc<SessionServerState>) -> S
     response
 }
 
-async fn start_session(state: &SessionServerState, headers: &HeaderMap) -> ServerResponse {
+async fn start_session(temporary_apps: &TemporaryApps, headers: &HeaderMap) -> ServerResponse {
     let Some(token) = bearer_token(headers) else {
         return error_response(StatusCode::UNAUTHORIZED, "missing_token");
     };
-    match state.temporary_apps.start(token).await {
+    match temporary_apps.start(token).await {
         Ok(()) => empty_response(StatusCode::NO_CONTENT),
         Err(Refusal::NotATemporaryAppToken) => {
             error_response(StatusCode::FORBIDDEN, "not_a_temporary_app_token")
@@ -186,19 +182,17 @@ mod tests {
         });
         let server = SessionServer::run(
             listener,
-            SessionServerState {
-                // No place for an app, so no test dials the relay.
-                temporary_apps: TemporaryApps::new(
-                    "moqt://relay.example:443".to_string(),
-                    false,
-                    TranslationResources {
-                        engine: TranslationEngine::Echo,
-                        capacity: Arc::new(Semaphore::new(1)),
-                        policy,
-                    },
-                    0,
-                ),
-            },
+            // No place for an app, so no test dials the relay.
+            TemporaryApps::new(
+                "moqt://relay.example:443".to_string(),
+                false,
+                TranslationResources {
+                    engine: TranslationEngine::Echo,
+                    capacity: Arc::new(Semaphore::new(1)),
+                    policy,
+                },
+                0,
+            ),
         );
         std::mem::forget(server);
         port

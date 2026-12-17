@@ -16,6 +16,11 @@ const LABEL_WIDTH = 210
 const TOP_MARGIN = 14
 const PALETTE = ['#0f766e', '#e07a5f', '#3d5a80', '#b08968', '#6a4c93', '#2a9d8f']
 
+type GroupArrivals = {
+  receivedAt: Map<bigint, number>
+  captureAt: Map<bigint, number>
+}
+
 export type StreamRecord = {
   kind: DeliveryKind
   deliveryId: bigint
@@ -26,11 +31,9 @@ export type StreamRecord = {
   finishedAt?: number
   bytes: number
   objects: number
-  receivedAtByObjectId: Map<bigint, number>
-  captureAtByObjectId: Map<bigint, number>
-  /// FETCH streams span groups, so their arrivals are kept per group.
-  receivedAtByGroup: Map<bigint, Map<bigint, number>>
-  captureAtByGroup: Map<bigint, Map<bigint, number>>
+  /// A subscribe stream is one group, listed from its opening on; a FETCH
+  /// stream spans groups.
+  groups: Map<bigint, GroupArrivals>
 }
 
 function newStreamRecord(
@@ -49,10 +52,25 @@ function newStreamRecord(
     openedAt,
     bytes: 0,
     objects: 0,
-    receivedAtByObjectId: new Map(),
-    captureAtByObjectId: new Map(),
-    receivedAtByGroup: new Map(),
-    captureAtByGroup: new Map()
+    groups: new Map([[groupId, { receivedAt: new Map(), captureAt: new Map() }]])
+  }
+}
+
+function recordObject(
+  record: StreamRecord,
+  groupId: bigint,
+  objectId: bigint,
+  payloadLength: number,
+  now: number,
+  captureMicros?: number
+): void {
+  record.bytes += payloadLength
+  record.objects += 1
+  const group = record.groups.get(groupId) ?? { receivedAt: new Map(), captureAt: new Map() }
+  record.groups.set(groupId, group)
+  group.receivedAt.set(objectId, now)
+  if (captureMicros !== undefined) {
+    group.captureAt.set(objectId, captureMicros)
   }
 }
 
@@ -120,12 +138,7 @@ export class StreamMonitor implements DeliveryObserver {
       record.finishedAt = now
       return
     }
-    record.bytes += payloadLength
-    record.objects += 1
-    record.receivedAtByObjectId.set(objectId, now)
-    if (captureMicros !== undefined) {
-      record.captureAtByObjectId.set(objectId, captureMicros)
-    }
+    recordObject(record, groupId, objectId, payloadLength, now, captureMicros)
   }
 
   fetchObject(
@@ -144,14 +157,7 @@ export class StreamMonitor implements DeliveryObserver {
       this.records.set(key, record)
     }
     record.lastGroupId = groupId
-    record.bytes += payloadLength
-    record.objects += 1
-    const ofGroup = record.receivedAtByGroup.get(groupId) ?? new Map()
-    record.receivedAtByGroup.set(groupId, ofGroup.set(objectId, now))
-    if (captureMicros !== undefined) {
-      const captureOfGroup = record.captureAtByGroup.get(groupId) ?? new Map()
-      record.captureAtByGroup.set(groupId, captureOfGroup.set(objectId, captureMicros))
-    }
+    recordObject(record, groupId, objectId, payloadLength, now, captureMicros)
   }
 
   fetchFinished(deliveryId: bigint, now = Date.now()): void {
@@ -266,9 +272,8 @@ export function playheadRecord(records: StreamRecord[], playhead?: Playhead): St
     (record) =>
       record.kind === playhead.kind &&
       record.deliveryId === playhead.deliveryId &&
-      (record.kind === 'fetch'
-        ? record.groupId <= playhead.groupId && playhead.groupId <= record.lastGroupId
-        : record.groupId === playhead.groupId)
+      record.groupId <= playhead.groupId &&
+      playhead.groupId <= record.lastGroupId
   )
 }
 
@@ -277,9 +282,7 @@ export function playheadReceivedAt(records: StreamRecord[], playhead?: Playhead)
   if (!record || !playhead) {
     return undefined
   }
-  return record.kind === 'fetch'
-    ? record.receivedAtByGroup.get(playhead.groupId)?.get(playhead.objectId)
-    : record.receivedAtByObjectId.get(playhead.objectId)
+  return record.groups.get(playhead.groupId)?.receivedAt.get(playhead.objectId)
 }
 
 export function renderStreamMonitor(
@@ -469,12 +472,7 @@ export function renderDeliveryGrid(
   svg.innerHTML = parts.join('')
 }
 
-type GridGroup = {
-  groupId: bigint
-  receivedAt: Map<bigint, number>
-  captureAt: Map<bigint, number>
-  finished: boolean
-}
+type GridGroup = GroupArrivals & { groupId: bigint; finished: boolean }
 
 /// One grid group per subscribe stream of the delivery id, or per group inside a
 /// FETCH stream; a fetched group is complete once a later group of the same
@@ -485,20 +483,10 @@ function gridGroups(records: StreamRecord[], kind: DeliveryKind, deliveryId?: bi
     if (record.kind !== kind || record.deliveryId !== deliveryId) {
       continue
     }
-    if (record.kind === 'subscribe') {
+    for (const [groupId, arrivals] of record.groups) {
       groups.push({
-        groupId: record.groupId,
-        receivedAt: record.receivedAtByObjectId,
-        captureAt: record.captureAtByObjectId,
-        finished: record.finishedAt !== undefined
-      })
-      continue
-    }
-    for (const [groupId, receivedAt] of record.receivedAtByGroup) {
-      groups.push({
+        ...arrivals,
         groupId,
-        receivedAt,
-        captureAt: record.captureAtByGroup.get(groupId) ?? new Map(),
         finished: record.finishedAt !== undefined || groupId < record.lastGroupId
       })
     }

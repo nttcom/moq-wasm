@@ -601,6 +601,34 @@ test('closing the filmstrip unsubscribes the video of the members it hid', async
   }
 })
 
+test('the camera and screen share buttons follow the streams as each is turned off and on again', async ({
+  browser
+}) => {
+  // Arrange
+  const alice = await arrangeMeetingClient(browser)
+
+  try {
+    await joinRoom(alice.page, `e2e-toggle-media-${Date.now()}`, 'alice', 'a')
+    const { toggleCameraButton, screenShareButton } = alice.page
+    await enableMedia(alice.page)
+    await startScreenShare(alice.page)
+
+    // Act / Assert: each turns off without the other
+    await toggleCameraButton.click()
+    await expect(toggleCameraButton).toHaveAccessibleName('カメラをオン')
+    await expect(screenShareButton).toHaveAccessibleName('画面共有を停止')
+    await screenShareButton.click()
+    await expect(screenShareButton).toHaveAccessibleName('画面共有を開始')
+
+    // Act / Assert: both start again
+    await toggleCameraButton.click()
+    await expect(toggleCameraButton).toHaveAccessibleName('カメラをオフ')
+    await startScreenShare(alice.page)
+  } finally {
+    await alice.context.close()
+  }
+})
+
 test('a viewer decodes a shared tab at the aspect ratio it was captured at', async ({ browser }) => {
   // Arrange: alice's camera keeps the tab repainting, so the tab capture keeps sending frames
   const alice = await arrangeMeetingClient(browser, { viewport: SHARED_TAB_VIEWPORT })
