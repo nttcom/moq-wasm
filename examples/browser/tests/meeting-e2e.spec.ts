@@ -306,10 +306,10 @@ test('switching the microphone device recaptures it without dropping its track',
   }
 })
 
-test('applying new camera capture settings recaptures a running camera without dropping its track', async ({
+test('applying new camera capture settings applies them to the running camera without dropping its track', async ({
   browser
 }) => {
-  // Arrange: bob's page records every camera it captures; alice watches bob's video status
+  // Arrange: bob's page records every camera it captures; alice plays bob's video
   const { alice, bob } = await arrangeRecaptureMeeting(browser, 'e2e-video-constraints', 'video')
 
   try {
@@ -319,12 +319,13 @@ test('applying new camera capture settings recaptures a running camera without d
     await bob.page.page.getByLabel('解像度プリセット').selectOption('144p')
     await bob.page.page.getByRole('button', { name: '適用して getUserMedia' }).click()
 
-    // Assert: the old camera is released, the new one uses the new resolution, and alice never sees bob's video leave subscribed
+    // Assert: the running camera keeps its track with the new resolution, and alice keeps decoding bob's video without it leaving subscribed
     await expect
       .poll(() => readCapturedTracks(bob.page.page), { timeout: 15_000 })
-      .toMatchObject([{ live: false }, { live: true, settings: { width: 256, height: 144 } }])
+      .toMatchObject([{ live: true, settings: { width: 256, height: 144 } }])
     await expect(bob.page.toggleCameraButton).toHaveAccessibleName('カメラをオフ')
     await expectTrackStatus(alice.page.page, 'video', 'bob', 'subscribed')
+    await expectInterFramesDecoded(getMemberVideo(alice.page.page, 'bob'))
     const statuses = await readBobRecapturedStatuses(alice.page.page)
     expect(statuses.filter((status) => status !== 'subscribed')).toEqual([])
   } finally {
