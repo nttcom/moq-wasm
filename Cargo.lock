@@ -2082,6 +2082,7 @@ dependencies = [
  "telemetry-otlp",
  "time",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "transcode",

@@ -24,7 +24,7 @@ fn wall_clock() -> mediapack::Timestamp {
 #[derive(clap::Args, Debug)]
 #[command(group(
     ArgGroup::new("input")
-        .args(["rtmp_addr", "srt_addr", "rtp_sdp"])
+        .args(["rtmp_addr", "rtmps_addr", "srt_addr", "rtp_sdp"])
         .required(true)
         .multiple(true)
 ))]
@@ -32,9 +32,21 @@ pub(crate) struct Args {
     #[command(flatten)]
     pub(crate) relay: RelayArgs,
 
-    /// RTMP listen address (e.g. 0.0.0.0:1935); RTMP input is off without it
+    /// RTMP listen address (e.g. 0.0.0.0:1935); plaintext RTMP input is off without it
     #[arg(long)]
     rtmp_addr: Option<String>,
+
+    /// RTMPS (RTMP over TLS) listen address (e.g. 0.0.0.0:443); RTMPS input is off without it
+    #[arg(long, requires_all = ["tls_cert", "tls_key"])]
+    rtmps_addr: Option<String>,
+
+    /// PEM certificate chain RTMPS serves
+    #[arg(long, requires = "rtmps_addr")]
+    tls_cert: Option<PathBuf>,
+
+    /// PEM private key of --tls-cert
+    #[arg(long, requires = "rtmps_addr")]
+    tls_key: Option<PathBuf>,
 
     /// SRT listen address (e.g. 0.0.0.0:9000); SRT input is off without it
     #[arg(long)]
@@ -69,11 +81,24 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         stats: stats.as_ref().map(|(_, registry)| registry.clone()),
     };
     let rtp_namespace = rtp::parse_namespace(&args.rtp_namespace)?;
-    let (rtmp_options, srt_options) = (options.clone(), options.clone());
+    let rtmps = match (args.rtmps_addr, args.tls_cert, args.tls_key) {
+        (Some(addr), Some(cert), Some(key)) => Some((addr, rtmp::tls_acceptor(&cert, &key)?)),
+        _ => None,
+    };
+    let (rtmp_options, rtmps_options, srt_options) =
+        (options.clone(), options.clone(), options.clone());
     tokio::try_join!(
         async {
             match args.rtmp_addr {
-                Some(addr) => rtmp::run_rtmp_listener(addr, rtmp_options).await,
+                Some(addr) => rtmp::run_rtmp_listener(addr, None, rtmp_options).await,
+                None => Ok(()),
+            }
+        },
+        async {
+            match rtmps {
+                Some((addr, acceptor)) => {
+                    rtmp::run_rtmp_listener(addr, Some(acceptor), rtmps_options).await
+                }
                 None => Ok(()),
             }
         },

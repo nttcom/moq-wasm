@@ -117,6 +117,40 @@ mod tests {
     }
 
     #[test]
+    fn listen_requires_a_certificate_and_key_for_rtmps() {
+        // Act
+        let result = Cli::try_parse_from([
+            "ingest-gateway",
+            "listen",
+            "--rtmps-addr",
+            "0.0.0.0:443",
+            "--tls-cert",
+            "cert.pem",
+        ]);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn listen_accepts_rtmps_alone_with_a_certificate_and_key() {
+        // Act
+        let result = Cli::try_parse_from([
+            "ingest-gateway",
+            "listen",
+            "--rtmps-addr",
+            "0.0.0.0:443",
+            "--tls-cert",
+            "cert.pem",
+            "--tls-key",
+            "key.pem",
+        ]);
+
+        // Assert
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn pull_requires_a_source() {
         // Act
         let result = Cli::try_parse_from(["ingest-gateway", "pull", "--moqt-url", RELAY_URL]);

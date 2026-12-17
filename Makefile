@@ -27,6 +27,9 @@ EGRESS_GATEWAY_TLS_FLAGS = $(if $(filter $(LOCAL_RELAY_URLS),$(EGRESS_GATEWAY_MO
 ONVIF_TLS_FLAGS = $(if $(filter $(LOCAL_RELAY_URLS),$(ONVIF_MOQT_URL)),--insecure-skip-tls-verify)
 RECORDER_TLS_FLAGS = $(if $(filter $(LOCAL_RELAY_URLS),$(RECORDER_MOQT_URL)),--insecure-skip-tls-verify)
 GST_TLS_PROPERTIES = $(if $(filter $(LOCAL_RELAY_URLS),$(GST_MOQT_URL)),insecure-skip-tls-verify=true)
+# Written by `make relay`.
+LOCAL_RELAY_CERT := services/relay/keys/cert.pem
+LOCAL_RELAY_KEY := services/relay/keys/key.pem
 GST_SRT_ADDR ?= 0.0.0.0:9000
 # The ffmpeg-srt targets' stream ID: a namespace, or `%23!::r=<namespace>,m=publish,s=<token>` to publish with a token.
 FFMPEG_SRT_STREAMID ?= anon/live/test
@@ -41,7 +44,7 @@ EGRESS_GATEWAY_SDP ?= assets/egress.sdp
 GST_NAMESPACE ?= anon/live/test
 GST_PLUGIN_FILE := target/debug/libgstmoqt.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
 
-.PHONY: relay browser chrome chrome\:linux ingest-gateway ingest-gateway-transcode ingest-gateway-stats ingest-gateway-rtp egress-gateway gst-plugin gst-srt-publish onvif recorder recorder-serve ffmpeg-rtmp ffmpeg-srt ffmpeg-rtp ffmpeg-srt-bbb-local ffmpeg-srt-bbb-remote test lint lint-fix format relay-certs browser-e2e-media browser-e2e-meeting browser-e2e-meeting-headed browser-e2e-live-viewer browser-e2e-live-translate
+.PHONY: relay browser chrome chrome\:linux ingest-gateway ingest-gateway-transcode ingest-gateway-stats ingest-gateway-rtp ingest-gateway-rtmps egress-gateway gst-plugin gst-srt-publish onvif recorder recorder-serve ffmpeg-rtmp ffmpeg-rtmps ffmpeg-srt ffmpeg-rtp ffmpeg-srt-bbb-local ffmpeg-srt-bbb-remote test lint lint-fix format relay-certs browser-e2e-media browser-e2e-meeting browser-e2e-meeting-headed browser-e2e-live-viewer browser-e2e-live-translate
 
 # Applications
 VTS_APPS_FILE ?= services/vts/apps.example.json
@@ -75,7 +78,7 @@ ingest-gateway:
 	cargo run -p ingest-gateway -- listen \
 		--rtmp-addr 0.0.0.0:1935 \
 		--srt-addr 0.0.0.0:9000 \
-		--moqt-url $(INGEST_GATEWAY_MOQT_URL) $(INGEST_GATEWAY_TLS_FLAGS) $(if $(INGEST_GATEWAY_TRANSCODE),--transcode,) $(if $(INGEST_GATEWAY_STATS),--stats,) $(INGEST_GATEWAY_RTP_FLAGS)
+		--moqt-url $(INGEST_GATEWAY_MOQT_URL) $(INGEST_GATEWAY_TLS_FLAGS) $(if $(INGEST_GATEWAY_TRANSCODE),--transcode,) $(if $(INGEST_GATEWAY_STATS),--stats,) $(INGEST_GATEWAY_RTP_FLAGS) $(INGEST_GATEWAY_RTMPS_FLAGS)
 
 ingest-gateway-transcode: INGEST_GATEWAY_TRANSCODE := 1
 ingest-gateway-transcode: ingest-gateway
@@ -86,6 +89,9 @@ ingest-gateway-stats: ingest-gateway
 # Reads the SDP that `make ffmpeg-rtp` writes, so start the sender first.
 ingest-gateway-rtp: INGEST_GATEWAY_RTP_FLAGS := --rtp-sdp $(INGEST_GATEWAY_RTP_SDP) --rtp-namespace $(INGEST_GATEWAY_RTP_NAMESPACE)
 ingest-gateway-rtp: ingest-gateway
+
+ingest-gateway-rtmps: INGEST_GATEWAY_RTMPS_FLAGS := --rtmps-addr 0.0.0.0:1936 --tls-cert $(LOCAL_RELAY_CERT) --tls-key $(LOCAL_RELAY_KEY)
+ingest-gateway-rtmps: ingest-gateway
 
 # MoQT to RTP: play the result with `ffplay -protocol_whitelist file,udp,rtp $(EGRESS_GATEWAY_SDP)`.
 egress-gateway:
@@ -123,9 +129,15 @@ FFMPEG_AAC := -c:a aac -ar 48000 -ac 2
 relay-certs:
 	node scripts/ensure-relay-certs.mjs
 
+FFMPEG_RTMP_URL = rtmp://localhost:1935/anon/live/test/stream
+
 ffmpeg-rtmp:
 	ffmpeg $(FFMPEG_REALTIME) $(FFMPEG_TEST_SOURCE) $(FFMPEG_H264) $(FFMPEG_AAC) \
-		-f flv "rtmp://localhost:1935/anon/live/test/stream"
+		$(FFMPEG_RTMP_TLS_FLAGS) -f flv "$(FFMPEG_RTMP_URL)"
+
+ffmpeg-rtmps: FFMPEG_RTMP_URL := rtmps://localhost:1936/anon/live/test/stream
+ffmpeg-rtmps: FFMPEG_RTMP_TLS_FLAGS := -ca_file $(LOCAL_RELAY_CERT)
+ffmpeg-rtmps: ffmpeg-rtmp
 
 ffmpeg-srt:
 	ffmpeg $(FFMPEG_REALTIME) $(FFMPEG_TEST_SOURCE) $(FFMPEG_H264) $(FFMPEG_AAC) \

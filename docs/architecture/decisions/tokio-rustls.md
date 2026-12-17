@@ -18,3 +18,8 @@ QMux over WebSocket runs over TCP, where TLS is not built into the transport as 
 ## Decision
 
 Use `tokio-rustls` directly, matching `quinn`'s `rustls` 0.23 version so `ServerConfig`, `ClientConfig`, and `install_default_crypto_provider` (`aws-lc-rs`, see [aws-lc-rs.md](aws-lc-rs.md)) are shared. Both server and client WebSocket TLS configs set ALPN to `http/1.1` for the WebSocket upgrade.
+
+## Usage
+
+- **`moqt`** (2026-10-28): WebSocket TLS, as above.
+- **`ingest-gateway`** (2026-12-17): `listen --rtmps-addr` accepts RTMPS. A `TlsAcceptor` built from the PEM files of `--tls-cert` and `--tls-key` wraps each accepted RTMP `TcpStream`, so stream keys, which may carry tokens, and media are encrypted. It enables the same features as `moqt`, so both share one `rustls` with the `aws-lc-rs` provider ([aws-lc-rs.md](aws-lc-rs.md)).

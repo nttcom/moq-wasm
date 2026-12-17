@@ -7,6 +7,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
 };
+use tokio_rustls::TlsAcceptor;
 
 use super::{
     handshake::perform_handshake,
@@ -16,11 +17,18 @@ use crate::listen::ingest_publisher::IngestOptions;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<()> {
+pub async fn run_rtmp_listener(
+    addr: String,
+    tls: Option<TlsAcceptor>,
+    options: IngestOptions,
+) -> Result<()> {
     let listener = TcpListener::bind(&addr)
         .await
         .with_context(|| format!("bind RTMP listener on {addr}"))?;
-    tracing::info!(listen_address = %addr, "RTMP listener started");
+    match tls {
+        Some(_) => tracing::info!(listen_address = %addr, "RTMPS listener started"),
+        None => tracing::info!(listen_address = %addr, "RTMP listener started"),
+    }
 
     loop {
         let (socket, peer) = match listener.accept().await {
@@ -31,13 +39,45 @@ pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<(
             }
         };
         let label = peer.to_string();
+        let tls = tls.clone();
         let options = options.clone();
         tokio::spawn(async move {
-            if let Err(err) = handle_connection(socket, &label, &options).await {
+            let result = match tls {
+                Some(acceptor) => handle_tls_connection(&acceptor, socket, &label, &options).await,
+                None => handle_connection(socket, &label, &options).await,
+            };
+            if let Err(err) = result {
                 tracing::warn!(remote_address = %label, error = ?err, "RTMP connection failed");
             }
         });
     }
+}
+
+async fn handle_tls_connection(
+    acceptor: &TlsAcceptor,
+    socket: TcpStream,
+    label: &str,
+    options: &IngestOptions,
+) -> Result<()> {
+    let handshake = async {
+        // A TCP health check closes without sending a byte.
+        if socket.peek(&mut [0u8; 1]).await? == 0 {
+            tracing::debug!(remote_address = %label, "RTMPS client closed without sending anything");
+            return Ok(None);
+        }
+        let stream = acceptor
+            .accept(socket)
+            .await
+            .context("TLS handshake failed")?;
+        anyhow::Ok(Some(stream))
+    };
+    let Some(socket) = timeout(IDLE_TIMEOUT, handshake)
+        .await
+        .context("TLS handshake timed out")??
+    else {
+        return Ok(());
+    };
+    handle_connection(socket, label, options).await
 }
 
 async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
@@ -111,11 +151,24 @@ async fn handle_results<S: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    use std::{path::Path, sync::Arc};
+
+    use moqt::server::CertificateFiles;
     use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
     use tokio::time::Instant;
+    use tokio_rustls::{
+        TlsConnector,
+        rustls::{
+            ClientConfig, RootCertStore,
+            pki_types::{CertificateDer, ServerName, pem::PemObject},
+        },
+    };
 
     use super::*;
-    use crate::listen::rtmp::test_options;
+    use crate::{
+        listen::rtmp::{test_options, tls_acceptor},
+        test_support::self_signed_cert,
+    };
 
     fn options() -> IngestOptions {
         test_options(None)
@@ -130,7 +183,23 @@ mod tests {
         (client, server)
     }
 
-    async fn complete_client_handshake(client: &mut TcpStream) {
+    fn tls_endpoints(name: &str) -> (TlsAcceptor, TlsConnector) {
+        let CertificateFiles {
+            cert_path,
+            key_path,
+        } = self_signed_cert(name);
+        let acceptor = tls_acceptor(Path::new(&cert_path), Path::new(&key_path)).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_file(&cert_path).unwrap())
+            .unwrap();
+        let config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (acceptor, TlsConnector::from(Arc::new(config)))
+    }
+
+    async fn complete_client_handshake<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S) {
         let mut handshake = Handshake::new(PeerType::Client);
         let p0_and_p1 = handshake.generate_outbound_p0_and_p1().unwrap();
         client.write_all(&p0_and_p1).await.unwrap();
@@ -149,7 +218,7 @@ mod tests {
         }
     }
 
-    async fn read_until_closed(client: &mut TcpStream) {
+    async fn read_until_closed<S: AsyncRead + Unpin>(client: &mut S) {
         let mut buf = [0u8; 4096];
         while matches!(client.read(&mut buf).await, Ok(read) if read > 0) {}
     }
@@ -226,6 +295,82 @@ mod tests {
         // Assert
         assert!(result.is_err());
         assert!(elapsed >= IDLE_TIMEOUT);
+        read_until_closed(&mut client).await;
+    }
+
+    #[tokio::test]
+    async fn an_rtmps_client_completes_the_rtmp_handshake() {
+        // Arrange
+        let (acceptor, connector) = tls_endpoints("rtmps-handshake");
+        let (client, server) = connected_pair().await;
+        let session = tokio::spawn(async move {
+            handle_tls_connection(&acceptor, server, "test", &options()).await
+        });
+        let mut client = connector
+            .connect(ServerName::try_from("localhost").unwrap(), client)
+            .await
+            .unwrap();
+
+        // Act
+        complete_client_handshake(&mut client).await;
+        let mut first_packet_byte = [0u8; 1];
+        client.read_exact(&mut first_packet_byte).await.unwrap();
+        client.shutdown().await.unwrap();
+
+        // Assert
+        let result = timeout(IDLE_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn an_rtmps_client_that_closes_without_sending_anything_is_not_a_failure() {
+        // Arrange
+        let (acceptor, _) = tls_endpoints("rtmps-health-check");
+        let (client, server) = connected_pair().await;
+        drop(client);
+
+        // Act
+        let result = handle_tls_connection(&acceptor, server, "test", &options()).await;
+
+        // Assert
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_plaintext_rtmp_client_is_refused_on_the_rtmps_listener() {
+        // Arrange
+        let (acceptor, _) = tls_endpoints("rtmps-plaintext");
+        let (mut client, server) = connected_pair().await;
+        let p0_and_p1 = Handshake::new(PeerType::Client)
+            .generate_outbound_p0_and_p1()
+            .unwrap();
+        client.write_all(&p0_and_p1).await.unwrap();
+
+        // Act
+        let result = handle_tls_connection(&acceptor, server, "test", &options()).await;
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_rtmps_client_that_never_starts_tls_is_dropped() {
+        // Arrange
+        let (acceptor, _) = tls_endpoints("rtmps-silent");
+        let (mut client, server) = connected_pair().await;
+        let started = Instant::now();
+
+        // Act
+        let result = timeout(
+            IDLE_TIMEOUT * 2,
+            handle_tls_connection(&acceptor, server, "test", &options()),
+        )
+        .await
+        .expect("the silent client is still connected");
+
+        // Assert
+        assert!(result.is_err());
+        assert!(started.elapsed() >= IDLE_TIMEOUT);
         read_until_closed(&mut client).await;
     }
 }

@@ -4,7 +4,7 @@ Bridges external media into a MoQT relay as MSF broadcasts ([`crates/broadcast`]
 
 | Subcommand | Source |
 | --- | --- |
-| `listen` | Listens for RTMP, SRT, and RTP pushes (one broadcast per stream) |
+| `listen` | Listens for RTMP, RTMPS, SRT, and RTP pushes (one broadcast per stream) |
 | `pull` | Pulls an RTSP stream or an ONVIF camera's profiles (and executes subscribed PTZ commands for ONVIF) |
 
 Both subcommands share `--moqt-url`, `--auth-token` (`MOQT_AUTH_TOKEN`), `--temporary-apps-url` (`TEMPORARY_APPS_URL`), and `--insecure-skip-tls-verify`. With `--temporary-apps-url`, a temporary app's token (`temp-…` root) is renewed at that [`temporary-apps`](../temporary-apps) service before it expires, so a stream or camera keeps publishing past the token's hour.
@@ -24,6 +24,7 @@ Each input is enabled only when its flag is passed (at least one required); `mak
 | Input | Flag | Namespace |
 | --- | --- | --- |
 | RTMP | `--rtmp-addr` | URL app name: `rtmp://host:1935/anon/live/test/<key>` |
+| RTMPS | `--rtmps-addr` with `--tls-cert` and `--tls-key` (PEM files) | URL app name: `rtmps://host/anon/live/test/<key>` |
 | SRT | `--srt-addr` | Stream ID (`anon/live/test` or `#!::r=anon/live/test,m=publish`); default `anon/srt/live` |
 | RTP | `--rtp-sdp` (`make ingest-gateway-rtp`) | `--rtp-namespace` (CLI default `anon/rtp/live`; `make ingest-gateway-rtp` passes `anon/live/test`) |
 
@@ -31,10 +32,10 @@ Publishers without a token can only use `anon/**`. A stream publishes under anot
 
 | Input | Token | Example |
 | --- | --- | --- |
-| RTMP | The stream key, when it is a JWT | OBS server `rtmp://host:1935/temp-…/live/test`, key `<token>` |
+| RTMP, RTMPS | The stream key, when it is a JWT | OBS server `rtmps://host/temp-…/live/test`, key `<token>` |
 | SRT | The `s` key of the access control stream ID | `srt://host:9000?mode=caller&streamid=%23!::r=temp-…/live/test,m=publish,s=<token>` |
 
-The token never appears in logs.
+The token never appears in logs. Plaintext RTMP sends the stream key and its token unencrypted, so publish with a token over RTMPS or SRT.
 
 | Variant | Effect |
 | --- | --- |
@@ -42,6 +43,7 @@ The token never appears in logs.
 | `make ingest-gateway-transcode` | Add `video_720p`/`480p`/`360p` renditions (requires GStreamer; see [`crates/transcode`](../../crates/transcode/README.md)) |
 | `make ingest-gateway-stats` | Print QUIC stats every second |
 | `make ingest-gateway-rtp` | Also ingest the RTP SDP at `INGEST_GATEWAY_RTP_SDP` (default `assets/rtp.sdp`) |
+| `make ingest-gateway-rtmps` | Also listen for RTMPS on `0.0.0.0:1936` with the certificate `make relay` writes to `services/relay/keys` |
 
 ### Test streams
 
@@ -50,6 +52,7 @@ All commands publish to `anon/live/test`:
 | Command | Source |
 | --- | --- |
 | `make ffmpeg-rtmp` | Test pattern + 1 kHz tone over RTMP |
+| `make ffmpeg-rtmps` | The same over RTMPS to `localhost:1936`, trusting the local relay's certificate |
 | `make ffmpeg-rtp` | Test pattern + tone over RTP (writes `assets/rtp.sdp`; start before `make ingest-gateway-rtp`) |
 | `make ffmpeg-srt-bbb-local` | Looped Big Buck Bunny to `localhost:9000` |
 | `make ffmpeg-srt-bbb-remote` | Big Buck Bunny to `ingest.moqt.research.skyway.io:9000` (no local relay needed) |
