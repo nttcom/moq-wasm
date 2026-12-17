@@ -155,6 +155,19 @@ impl RenditionTrack {
         }
     }
 
+    pub(crate) async fn remove(&mut self) -> Result<()> {
+        let finished = self.finish().await;
+        finished.and(self.broadcast.remove_track(&self.config.track).await)
+    }
+
+    pub(crate) fn broadcast(&self) -> &Broadcast {
+        &self.broadcast
+    }
+
+    pub(crate) fn track_name(&self) -> &str {
+        &self.config.track
+    }
+
     fn boundary(&mut self, is_keyframe: bool, presentation_us: u64) -> GroupBoundary {
         if !is_keyframe {
             return GroupBoundary::Within;

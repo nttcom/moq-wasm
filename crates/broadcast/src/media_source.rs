@@ -234,13 +234,7 @@ impl MediaSource {
             keyframes: RenditionKeyframes::SameFrames,
         };
         let track = RenditionTrack::new(&self.writer, config);
-        let broadcast = self.writer.broadcast().clone();
-        let task = RenditionTask::run(
-            track,
-            broadcast.clone(),
-            track_name.clone(),
-            self.keyframe_requests.clone(),
-        );
+        let task = RenditionTask::run(track, self.keyframe_requests.clone());
         self.ending
             .renditions
             .lock()
@@ -252,7 +246,7 @@ impl MediaSource {
         MediaRendition {
             task,
             video: None,
-            broadcast,
+            broadcast: self.writer.broadcast().clone(),
         }
     }
 
