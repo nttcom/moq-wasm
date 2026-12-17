@@ -25,20 +25,7 @@ rules:
     resources: ["jobs"]
     verbs: ["create"]
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $name }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
+{{ include "moq-wasm.roleBinding" (dict "root" . "name" "recorder") }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -112,21 +99,5 @@ spec:
         {{- . | nindent 8 }}
       {{- end }}
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-  {{- with .Values.recorder.service.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  selector:
-    {{- include "moq-wasm.selector" $selector | nindent 4 }}
-  ports:
-    - name: http
-      port: 8096
-      targetPort: http
+{{ include "moq-wasm.service" (dict "root" . "name" "recorder" "ports" (dict "http" 8096) "annotations" .Values.recorder.service.annotations) }}
 {{- end }}

@@ -59,6 +59,24 @@ spec:
     {{- end }}
 {{- end -}}
 
+{{/* Grants the Role `name` to the ServiceAccount of the same name. */}}
+{{- define "moq-wasm.roleBinding" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "moq-wasm.labels" .root | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .root.Release.Name }}-{{ .name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .root.Release.Name }}-{{ .name }}
+    namespace: {{ .root.Release.Namespace }}
+{{- end -}}
+
 {{- define "moq-wasm.headless" -}}
 {{ .Release.Name }}-relay-headless
 {{- end -}}

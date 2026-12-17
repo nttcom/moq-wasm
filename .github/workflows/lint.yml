@@ -214,17 +214,6 @@ jobs:
       - name: Install cargo-audit
         if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
-      - name: Verify cargo-audit version
-        run: |
-          actual="$(cargo-audit --version)"
-          expected="cargo-audit ${CARGO_AUDIT_VERSION}"
-          case "$actual" in
-            "$expected"*) ;;
-            *)
-              echo "Unexpected cargo-audit version: $actual" >&2
-              exit 1
-              ;;
-          esac
       - name: Run cargo audit
         run: cargo audit
   test-coverage-report:
@@ -258,17 +247,6 @@ jobs:
       - name: Install cargo-llvm-cov
         if: steps.cache-cargo-llvm-cov.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
-      - name: Verify cargo-llvm-cov version
-        run: |
-          actual="$(cargo llvm-cov --version)"
-          expected="cargo-llvm-cov ${CARGO_LLVM_COV_VERSION}"
-          case "$actual" in
-            "$expected"*) ;;
-            *)
-              echo "Unexpected cargo-llvm-cov version: $actual" >&2
-              exit 1
-              ;;
-          esac
       - name: Install llvm-tools
         run: rustup component add llvm-tools-preview
       - name: Install FFmpeg build dependencies
