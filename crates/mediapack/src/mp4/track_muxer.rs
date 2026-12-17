@@ -192,6 +192,20 @@ mod tests {
     }
 
     #[test]
+    fn a_video_fragment_finished_after_one_sample_lasts_a_nominal_frame() {
+        // Arrange
+        let mut muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
+        assert!(muxer.push(&video_event(0, true)).unwrap().is_none());
+
+        // Act
+        let flushed = muxer.finish().unwrap().unwrap();
+
+        // Assert
+        let trun = traf_box(&flushed, "trun");
+        assert_eq!(&trun[12..16], 3_000_u32.to_be_bytes());
+    }
+
+    #[test]
     fn audio_fragments_are_emitted_per_sample() {
         // Arrange
         let mut muxer = Fmp4TrackMuxer::audio(AudioConfig::Aac(mono_48k()));
