@@ -182,6 +182,37 @@ const watch = await watchBroadcasts(session, room, {
 - `subscribeTranscript` follows the `transcript` track of `botNamespace(room, 'transcriber')` with a joining FETCH and live subscription, skipping malformed objects and records. `onRecords` receives every record in the order the transcriber published them each time they change; history from the joining FETCH has `live === false`, and `onRecords` is not called after `close()`. It rejects with `RequestError` when the transcriber is absent, and its returned `TranscriptSubscription` exposes `done` (resolving on `PUBLISH_DONE`, or `undefined` if the session ends first) and `close()`.
 - Pages reading `session.watchNamespaces(room)` directly can use `botTypeOf(room, namespace)` to recognize bot namespaces and `botNamespace(room, botType)` to build them.
 
+## Event timelines and recorded events
+
+`createBroadcast` lists event timelines in the catalog with `offerChat` (`chat`, `io.skyway.research.moqt.chat.v1`) or `eventTimelines` (`{ name, eventType, priority?, retentionMs? }`). Write them through `LocalBroadcast.eventTimeline(name)`: the SDK registers each track with the offered priority and retention, indexes records by wall-clock time `T`, and opens one group of incremental objects (§8.4). `chat` adds `send(text)` for `data: { text }`:
+
+```js
+const broadcast = await createBroadcast(session, namespace, {
+  offerChat: true,
+  eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1', retentionMs: 0 }]
+})
+await broadcast.eventTimeline('chat').send('hello')
+await broadcast.eventTimeline('reaction').push({ emoji: '👍' })
+```
+
+For a recording opened with `openRecording`, `readRecordedEvents(catalog, participant)` reads every event timeline track the replay catalog of `catalog`'s namespace lists, including arbitrary `eventType`s, as `RecordedEvent`s with `atMicros` in microseconds from the recording start (the record's `M` in milliseconds × 1000, the clock of `PlaybackGroup.positionMicros`), `eventType`, `participant`, `data`, and for chat/transcript `kind`, `speaker` and `text`. `catalog` is a `BroadcastCatalog` for the replay namespace and provides the session and namespace; to read without a player, create one with `new BroadcastCatalog(session, namespace)` and close it after the read.
+
+Share the catalog with `LivePlayer.start(session, namespace, catalog)` (its third argument) to subscribe the catalog once: either call may start it, the event tracks are subscribed once each, and the caller closes the catalog after stopping the player. Closing the catalog or the session rejects a pending read; a catalog whose publisher is absent rejects without waiting for it. `PlaybackGroup.shownEvents(events)` returns the events at or before the group's position in time order (for chat and transcript lists) along with each speaker's latest transcript from the preceding 4 s as `captions` (for tile captions); pass an explicit `positionMicros` to preview another position. A rejected event timeline subscription or FETCH propagates:
+
+```js
+const catalog = new BroadcastCatalog(session, namespace)
+const player = new LivePlayer({ container })
+await player.start(session, namespace, catalog)
+const events = await readRecordedEvents(catalog, participant)
+// On each render with the recording's PlaybackGroup:
+const { events: shown, captions } = group.shownEvents(events)
+const chat = shown.filter((event) => event.kind === 'chat')
+const caption = captions.get(participant)
+// When done:
+await player.dispose()
+await catalog.close()
+```
+
 ## Authentication
 
 Pass a static JWT or an async provider to `MoqSession.connect`. The provider is called before every `CLIENT_SETUP` (including reconnects and `GOAWAY` moves) and during a session before its token expires, so it must return a token of the same app that expires later than the one the session has:

@@ -31,17 +31,10 @@ export {
   RemoteBroadcast
 } from './remoteBroadcast'
 export { botNamespace, botTypeOf } from './bots'
-export {
-  type ChatPayload,
-  type EventKind,
-  type TimelineEvent,
-  decodeChatPayload,
-  encodeChatPayload,
-  eventKindOf,
-  mergeEvents
-} from './chat'
-export { readRecordedEvents } from './recordedEvents'
+export { type ChatTimeline, type EventTimeline } from './eventTimelineWriter'
+export { type ChatPayload, type EventKind, decodeChatPayload, encodeChatPayload, eventKindOf } from './chat'
 export { type EventRecord, parseEventTimelineObject } from './eventTimeline'
+export { type RecordedEvent, type ShownRecordedEvents, readRecordedEvents } from './recordedEvents'
 export { type TranscriptRecord, type TranscriptSubscription, subscribeTranscript } from './transcript'
 export { type BroadcastWatch, type WatchBroadcastsOptions, watchBroadcasts } from './watchBroadcasts'
 export { type PhoneCallState } from './callStates'

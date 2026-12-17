@@ -255,3 +255,29 @@ test('an onLog that throws is reported and the catalog is still subscribed', asy
 function throwError(error: Error): never {
   throw error
 }
+
+test('close tells listeners onClosed and a later start still notifies them', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  let closed = 0
+  const catalogs: string[] = []
+  catalog.listen({
+    onCatalog: (text) => catalogs.push(text),
+    onPublisherAbsent: () => {},
+    onClosed: () => {
+      closed += 1
+    }
+  })
+  await catalog.start()
+
+  // Act
+  await catalog.close()
+  await catalog.start()
+  fake.open('catalog')[0].deliver(1n, 'v1')
+  await settle()
+
+  // Assert
+  expect(closed).toBe(1)
+  expect(catalogs).toEqual(['v1'])
+})

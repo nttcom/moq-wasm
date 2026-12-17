@@ -18,8 +18,15 @@ import {
 } from './internal/encoders/sourceEncoding'
 import type { SourcePublicationStats } from './internal/encoders/publishStats'
 import type { AudioProcessor, ProcessedAudio } from './audioProcessor'
+import {
+  type ChatTimeline,
+  type EventTimeline,
+  EventTimelineWriter,
+  type EventTimelineSettings
+} from './eventTimelineWriter'
 
 const TARGET = 'moq-wasm::media::local_broadcast'
+const CHAT_TRACK_NAME = 'chat'
 
 const AUDIO_TRACK_EVENT_MESSAGES = {
   mute: 'audio track muted',
@@ -33,18 +40,18 @@ export type EventTimelineOffer = {
   /// Defines the structure of the records' `data` (§5.2.6), such as `io.example.events.v1`.
   eventType: string
   /// The track's Publisher Priority (draft-14 §7.1), 0 to 255, 128 by default.
-  /// `publishTrack` sets it again, 128 when omitted, so pass it the same.
   priority?: number
-  /// How long the track keeps each object for `FETCH`, as `publishTrack`'s
-  /// `retentionMs` (60000 by default; `0` keeps only the newest object).
-  /// `publishTrack` rejects another, so pass it the same.
+  /// How long the track keeps each object for `FETCH` (60000 by default; `0`
+  /// keeps only the newest object).
   retentionMs?: number
 }
 
 export type LocalBroadcastOptions = {
-  /// Lists the `chat` track in the catalog; write it with `session.publishTrack`.
+  /// Lists the `chat` track in the catalog; write it with
+  /// `broadcast.eventTimeline('chat')`.
   offerChat?: boolean
-  /// Lists these event timelines in the catalog; write each with `session.publishTrack`.
+  /// Lists these event timelines in the catalog; write each with
+  /// `broadcast.eventTimeline(name)`.
   eventTimelines?: EventTimelineOffer[]
   /// Receives the encoders' failures. Skips a failure whose `String()` equals
   /// the previous one, such as the "media publishing stopped" every chunk
@@ -139,6 +146,12 @@ export interface LocalBroadcast {
   /// session stays open. Rejects with a source's failure once every source
   /// closed and the namespace is withdrawn.
   close(): Promise<void>
+  /// Writes the offered event timeline `name`, registering its track with the
+  /// offered `priority` and `retentionMs`. Throws for a name the broadcast does
+  /// not offer and once the broadcast is closed. Successive calls return the
+  /// same writer.
+  eventTimeline(name: 'chat'): ChatTimeline
+  eventTimeline(name: string): EventTimeline
 }
 
 /// Announces `namespace` on `session` at once and returns the broadcast its
@@ -158,10 +171,15 @@ export async function createBroadcast(
   if (options.offerChat) {
     await broadcast.offerChat()
   }
+  const offers = new Map<string, EventTimelineSettings>()
+  if (options.offerChat) {
+    offers.set(CHAT_TRACK_NAME, {})
+  }
   for (const timeline of options.eventTimelines ?? []) {
     await broadcast.offerEventTimeline(timeline.name, timeline.eventType, timeline.priority, timeline.retentionMs)
+    offers.set(timeline.name, { priority: timeline.priority, retentionMs: timeline.retentionMs })
   }
-  return new Broadcast(session, namespace, broadcast, reporter(session, options.onError))
+  return new Broadcast(session, namespace, broadcast, offers, reporter(session, options.onError))
 }
 
 function reporter(session: MoqSession, onError: ((error: unknown) => void) | undefined): (error: unknown) => void {
@@ -184,6 +202,7 @@ function reporter(session: MoqSession, onError: ((error: unknown) => void) | und
 class Broadcast implements LocalBroadcast {
   private readonly sources = new Map<string, Source>()
   private readonly pending = new Set<string>()
+  private readonly timelines = new Map<string, EventTimelineWriter>()
   private readonly startedAtMs = performance.now()
   private closed = false
 
@@ -191,8 +210,27 @@ class Broadcast implements LocalBroadcast {
     private readonly session: MoqSession,
     readonly namespace: string[],
     private readonly broadcast: MediaBroadcast,
+    private readonly offers: Map<string, EventTimelineSettings>,
     private readonly report: (error: unknown) => void
   ) {}
+
+  eventTimeline(name: 'chat'): ChatTimeline
+  eventTimeline(name: string): EventTimeline
+  eventTimeline(name: string): EventTimeline {
+    if (this.closed) {
+      throw new Error('the broadcast is closed')
+    }
+    const settings = this.offers.get(name)
+    if (!settings) {
+      throw new Error(`the broadcast does not offer the event timeline ${JSON.stringify(name)}`)
+    }
+    let timeline = this.timelines.get(name)
+    if (!timeline) {
+      timeline = new EventTimelineWriter(this.session, this.namespace, name, settings)
+      this.timelines.set(name, timeline)
+    }
+    return timeline
+  }
 
   async addSource(name: string, input: SourceInput = {}): Promise<LocalSource> {
     if (this.closed) {
@@ -292,6 +330,7 @@ class Broadcast implements LocalBroadcast {
       return
     }
     this.closed = true
+    const timelinesClosed = Promise.allSettled([...this.timelines.values()].map((timeline) => timeline.close()))
     const sources = [...this.sources.values()]
     this.sources.clear()
     try {
@@ -303,6 +342,7 @@ class Broadcast implements LocalBroadcast {
         }
       }
     } finally {
+      await timelinesClosed
       await this.broadcast.close()
     }
   }
