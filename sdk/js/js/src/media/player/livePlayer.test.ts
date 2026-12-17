@@ -305,6 +305,40 @@ for (const ending of ['stop', 'dispose'] as const) {
   })
 }
 
+test('player stats report the frames per second its video presented over the last second', async () => {
+  // Arrange: a live video track presented through a video element
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const globals = globalThis as Record<string, unknown>
+  globals.MediaStreamTrackGenerator = class {
+    readonly writable = { getWriter: () => ({ desiredSize: 1, write: async () => {} }) }
+  }
+  try {
+    const container = new FakePictureContainer()
+    const session = new FakeTextTrackSession()
+    const player = new LivePlayer({ container: container as unknown as HTMLElement })
+    await player.start(session.session, ['room'], {
+      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+    })
+    await flushMicrotasks()
+    const video = container.prepended.find((element) => element.dataset.testid === 'live-player-video')!
+
+    // Act: present 30 frames per second for one second
+    const startedAt = environment.nowMs
+    for (let index = 0; index <= 30; index += 1) {
+      environment.advanceTo(startedAt + (index * 1_000) / 30)
+      video.presentFrame()
+    }
+    const fps = player.stats().videoFramesPerSecond
+
+    // Assert
+    expect(fps).toBe(30)
+    await player.dispose()
+  } finally {
+    delete globals.MediaStreamTrackGenerator
+    environment.uninstall()
+  }
+})
+
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 100; index += 1) {
     await Promise.resolve()

@@ -22,6 +22,9 @@ type LocLiveCallbacks = {
 
 export type LiveStats = {
   frameSize: { width: number; height: number } | undefined
+  /// Frames per second of video presented over the last second;
+  /// undefined while no video is shown.
+  videoFramesPerSecond: number | undefined
   /// How long ago, on the shared wall clock, the publisher captured what is
   /// presented now. Live LOC samples carry that capture timestamp.
   viewerDelayMs: number | undefined
@@ -192,7 +195,7 @@ export class LocLive {
     this.playout.close()
   }
 
-  stats(): LiveStats {
+  stats(): Omit<LiveStats, 'videoFramesPerSecond'> {
     const positionMicros = this.playout.positionMicros()
     return {
       frameSize: this.frameSize,

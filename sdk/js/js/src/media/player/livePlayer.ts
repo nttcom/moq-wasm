@@ -21,6 +21,7 @@ import { CmafReview } from './cmafReview'
 import { type LiveStats, LocLive, formatSyncOffset } from './locLive'
 import { LocReview } from './locReview'
 import { PictureStage } from './pictureStage'
+import { PresentedVideoFrames } from './presentedVideoFrames'
 import { type GroupLink, type GroupMember, registerGroupMember } from './groupMember'
 import { ReviewClock } from './reviewClock'
 import { ReviewGroupStore } from './reviewGroupStore'
@@ -180,6 +181,7 @@ export class LivePlayer {
   private readonly container: HTMLElement
   private readonly resizeObserver: ResizeObserver
   private readonly locLive: LocLive
+  private readonly presentedFrames = new PresentedVideoFrames()
   private readonly cmafLive = new CmafLive()
   private readonly reviewClock = new ReviewClock()
   private readonly locReview: LocReview
@@ -371,7 +373,15 @@ export class LivePlayer {
   }
 
   stats(): LivePlayerStats {
-    return { ...this.locLive.stats(), videoObjects: this.videoObjectCount, audioObjects: this.audioObjectCount }
+    return { ...this.liveStats(), videoObjects: this.videoObjectCount, audioObjects: this.audioObjectCount }
+  }
+
+  private liveStats(): LiveStats {
+    const videoShown = this.videoEnabled && this.playedTrack('video') !== undefined
+    return {
+      ...this.locLive.stats(),
+      videoFramesPerSecond: videoShown ? this.presentedFrames.framesPerSecond(performance.now()) : undefined
+    }
   }
 
   private statsSample(): PlayerStatsSample | undefined {
@@ -382,7 +392,7 @@ export class LivePlayer {
       session: this.context.session,
       trackNamespace: this.context.namespace.join('/'),
       mediaSource: this.source?.video,
-      values: this.locLive.stats()
+      values: this.liveStats()
     }
   }
 
@@ -571,6 +581,7 @@ export class LivePlayer {
     this.endReview()
     this.cmafLive.close()
     this.locLive.reset()
+    this.presentedFrames.reset()
     this.stallWatch.clear()
     this.awaitingLiveFrame = false
     this.stage.show(this.locLive.picture.element)
@@ -707,6 +718,9 @@ export class LivePlayer {
         return
       }
       this.videoEnabled = enabled
+      if (!enabled) {
+        this.presentedFrames.reset()
+      }
       if (this.started) {
         await this.resubscribe('video')
         await this.openLiveMse()
@@ -1513,6 +1527,7 @@ export class LivePlayer {
       return
     }
     this.stallWatch.framePresented(this.subscriptions.get('video')?.track)
+    this.presentedFrames.present(performance.now())
   }
 
   private resumeLiveForward(): void {
