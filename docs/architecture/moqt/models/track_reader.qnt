@@ -23,24 +23,28 @@
 // npx -y @informalsystems/quint typecheck track_reader.qnt
 // npx -y @informalsystems/quint test track_reader.qnt
 // npx -y @informalsystems/quint run track_reader.qnt --invariant=safety --max-samples=10000 --max-steps=10
+// npx -y @informalsystems/quint verify track_reader.qnt --backend=tlc --invariant=safety
 // npx -y @informalsystems/quint verify track_reader.qnt --invariant=safety --max-steps=6 --server-endpoint=localhost:19112
 
 // expect: ok
 module track_reader {
   pure val old = 1
   pure val oldEnd = 2
-  pure val fresh = 3
-  pure val freshEnd = 4
-  pure val reset = 5
-  pure val eof = 6
-  pure val malformed = 7
+  pure val oldReset = 3
+  pure val fresh = 4
+  pure val freshEnd = 5
+  pure val freshReset = 6
+  pure val eof = 7
+  pure val malformed = 8
 
   var phase: str
   var held: List[int]
   var output: List[int]
 
   // Input monitor partitions the trace by the first fresh object or timeout.
-  // Compare the complete visible prefix, including each intermediate replay.
+  // The input alphabet places all snapshot-group events below fresh. Record
+  // their arrival order independently of the reader's buffering decisions.
+  // output.concat(held) checks this order even partway through replay.
   var before: List[int]
   var bypass: List[int]
   var fetched: List[int]
@@ -59,7 +63,7 @@ module track_reader {
   action live(e: int): bool = all {
     phase == "wait" or phase == "live",
     liveCount < 3,
-    val buffer = phase == "wait" and (e == old or e == oldEnd)
+    val buffer = phase == "wait" and (e == old or e == oldEnd or e == oldReset)
     all {
       held' = if (buffer) held.append(e) else held,
       output' = if (buffer) output else output.append(e),
@@ -106,7 +110,7 @@ module track_reader {
   }
 
   action step = any {
-    nondet e = 1.to(5).oneOf()
+    nondet e = 1.to(6).oneOf()
     live(e),
     timeout,
     nondet e = 0.to(2).oneOf()
@@ -146,18 +150,16 @@ module track_reader {
     .then(fetch(old)).then(fetch(0)).then(replay).then(replay).then(replay)
     .then(live(fresh)).expect(safety and output == [old, old, oldEnd, fresh])
 
-  run bypassTest = init.then(live(oldEnd)).then(live(reset)).then(live(freshEnd))
+  run bypassTest = init.then(live(oldEnd)).then(live(freshReset)).then(live(freshEnd))
     .then(timeout).then(fetch(0)).then(replay).then(replay)
-    .then(finish(malformed)).expect(safety and output == [reset, freshEnd, oldEnd, malformed])
+    .then(finish(malformed)).expect(safety and output == [freshReset, freshEnd, oldEnd, malformed])
 
-  // Counterexample to next_event's within-subgroup ordering guarantee.
-  // Choose a single subgroup: read_subgroup sends its media before Reset.
-  // Reset bypasses held, so a failed FETCH exposes the opposite order.
-  // safety checks the wrapper's merge policy. This separate claim about
-  // subgroup order fails even without late or overlapping input.
-  run resetOvertakesMediaTest = init.then(live(old)).then(live(reset))
-    .then(timeout).then(fetch(0)).then(replay)
-    .expect(output == [reset, old] and output != [old, reset])
+  run resetFollowsMediaTest = init.then(live(old)).then(live(oldReset))
+    .then(timeout).then(fetch(0)).then(replay).then(replay)
+    .expect(safety and output == [old, oldReset])
+
+  run freshWinsAfterResetTest = init.then(live(old)).then(live(oldReset))
+    .then(live(fresh)).expect(safety and output == [fresh])
 
   run earlyEofTest = init.then(live(old)).then(finish(eof))
     .expect(safety and output == [])

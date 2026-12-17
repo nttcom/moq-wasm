@@ -66,6 +66,14 @@ pub enum TrackEvent {
 }
 
 impl TrackEvent {
+    fn group_id(&self) -> u64 {
+        match self {
+            Self::Object(object) => object.group_id,
+            Self::Reset { group_id, .. } => *group_id,
+            Self::EndOfGroup { location, .. } => location.group_id,
+        }
+    }
+
     fn from_object(object: Object) -> Option<Self> {
         if object.status == ObjectStatus::EndOfGroup && object.payload.is_empty() {
             return Some(Self::EndOfGroup {
@@ -173,17 +181,13 @@ impl TrackReader {
             loop {
                 let object = tokio::select! {
                     object = live.next_event() => match object {
-                        Ok(Some(TrackEvent::Object(object))) if waiting && object.group_id <= largest_group => {
-                            held.push(TrackEvent::Object(object));
+                        Ok(Some(event)) if waiting && event.group_id() <= largest_group => {
+                            held.push(event);
                             continue;
                         }
-                        Ok(Some(TrackEvent::Object(object))) => {
+                        Ok(Some(event @ TrackEvent::Object(_))) => {
                             waiting = false;
-                            Ok(TrackEvent::Object(object))
-                        }
-                        Ok(Some(end @ TrackEvent::EndOfGroup { location, .. })) if waiting && location.group_id <= largest_group => {
-                            held.push(end);
-                            continue;
+                            Ok(event)
                         }
                         Ok(Some(event)) => Ok(event),
                         Ok(None) => return,

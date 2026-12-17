@@ -193,6 +193,8 @@ mod tests {
 
     use bytes::Bytes;
     use futures::FutureExt;
+    use proptest::prelude::*;
+    use tokio::runtime::Builder;
 
     use crate::namespace::NamespaceInterest;
     use crate::object::GroupOrder;
@@ -1816,19 +1818,19 @@ mod tests {
         assert_eq!(payloads, ["new"]);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn subscribe_group_start_replays_media_before_reset_after_failed_fetch() {
-        // Arrange
+    async fn reset_live_subgroup(count: u64) -> (Session, Session, Subscription, TrackReader) {
         let (client, server) = in_memory_draft18_sessions().await;
         let (mut reader, served) =
             start_subscribe_group_start(&client, &server, largest(3, NEW_GROUP_AFTER), true).await;
         next_request_update(&server).await;
         let mut stream = open_subgroup(&server.publisher().create_stream(&served), 3).await;
-        stream
-            .sender
-            .send_object(&fetch_object(location(3, 6), b"rest"))
-            .await
-            .unwrap();
+        for id in 6..6 + count {
+            stream
+                .sender
+                .send_object(&fetch_object(location(3, id), b"rest"))
+                .await
+                .unwrap();
+        }
         // Let the paused runtime drain the media before QMux discards unread bytes on reset.
         assert!(
             tokio::time::timeout(Duration::from_millis(1), reader.next_event())
@@ -1841,14 +1843,63 @@ mod tests {
             .await
             .unwrap();
 
-        // Act: virtual time advances to the new-group deadline once live delivery is idle.
-        let SessionEvent::Fetch(fetch) = next_event(&server).await else {
+        (client, server, served, reader)
+    }
+
+    async fn refuse_joining_fetch(server: &Session) {
+        let SessionEvent::Fetch(fetch) = next_event(server).await else {
             panic!("expected the joining FETCH");
         };
         fetch
             .error(RequestErrorCode::InternalError, "rejected".to_string())
             .await
             .unwrap();
+    }
+
+    proptest! {
+        #[test]
+        fn subscribe_group_start_keeps_or_discards_the_entire_subgroup(
+            count in prop_oneof![1u64..8, 63u64..=65], fresh in any::<bool>()
+        ) {
+            // Arrange
+            let runtime = Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let (_client, server, served, mut reader) = reset_live_subgroup(count).await;
+
+                // Act
+                if fresh {
+                    send_subgroup_object(&server, &served, &fetch_object(location(4, 0), b"new")).await;
+                } else {
+                    refuse_joining_fetch(&server).await;
+                }
+
+                // Assert
+                if fresh {
+                    let event = within(reader.next_event()).await.unwrap().unwrap();
+                    assert!(matches!(event, TrackEvent::Object(object) if object.group_id == 4));
+                } else {
+                    for id in 6..6 + count {
+                        let event = within(reader.next_event()).await.unwrap().unwrap();
+                        assert!(matches!(event, TrackEvent::Object(object) if object.object_id == id));
+                    }
+                    let event = within(reader.next_event()).await.unwrap().unwrap();
+                    assert!(matches!(event, TrackEvent::Reset { group_id: 3, .. }));
+                }
+            });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn subscribe_group_start_replays_media_before_reset_after_failed_fetch() {
+        // Arrange
+        let (_client, server, _served, mut reader) = reset_live_subgroup(1).await;
+
+        // Act
+        refuse_joining_fetch(&server).await;
         let first = within(reader.next_event()).await.unwrap().unwrap();
         let second = within(reader.next_event()).await.unwrap().unwrap();
 
