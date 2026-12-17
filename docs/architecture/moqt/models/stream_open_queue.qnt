@@ -1,0 +1,463 @@
+// A model of `StreamOpenQueue` and `RankedOpen`
+// (crates/moqt/src/modules/moqt/data_plane/stream/stream_open_queue.rs):
+// one shared queue per connection, one transport `open_uni` in flight.
+//
+// Each action is one atomic step under the queue's state lock, except
+// `grantCredit`, which stands for the transport returning stream credit and
+// waking the waker registered on the in-flight open:
+// - `enqueue`: `open` inserts a waiter with key `(Reverse(rank), arrival)`
+//   and the initial `Waker::noop()`. The new waiter's task is runnable for
+//   its first poll.
+// - `pollWaiter`: `RankedOpen::poll` registers the caller's real waker, lets
+//   only the first waiting place poll the shared in-flight future, inserts
+//   the future with the head's `open` closure when absent, consumes one
+//   credit and completes the waiter when the future returns Ready, then
+//   wakes the new first waiter. A non-head poll returns Pending even when
+//   credit is available.
+// - `dropWaiter`: `Drop` removes a non-completed waiter. Dropping the first
+//   waiter wakes the new first; dropping the last waiter drops the shared
+//   in-flight future (it consumes no credit and yields no stream).
+// - `grantCredit`: adds one unit of transport credit and wakes the waker
+//   last registered on the shared in-flight future, if one exists. Only a
+//   used stream credit is consumed by a completed poll.
+//
+// Executor assumption: a waiter whose last poll returned Pending runs again
+// only when its registered real waker is woken; there are no spurious polls.
+// The initial `Waker::noop()` wake is lost, but the waiter is still runnable
+// for its mandatory first poll. A sleeping waiter has a real registered
+// waker. Dropping a waiter cancels its task, so waking a stale future waker
+// owned by a dropped waiter does nothing. `poll` uses the executor's real
+// waker; no-op only appears before the first poll.
+//
+// Transport assumption: wakeups are delivered only through the waker last
+// passed to the in-flight future's poll (the current or previous head).
+// Multiple credits may arrive (bounded here to two); opening consumes one
+// only when the poll observes Ready. Dropping the in-flight future before
+// Ready cancels the open without consuming credit or producing a stream.
+// Streams returned to completed waiters are unique and never lost.
+//
+// Bounds: three waiters (ids 0..2), ranks -1, 0, 1, arrival numbers 0..2,
+// and at most two granted credits. Each waiter opens once. Poisoned mutex,
+// producer failures, actual payloads and reprioritisation are out of scope.
+//
+// Observations are ghost state: the enqueue log records `(rank, arrival)`
+// independently of the queue's key maps, and opened/credit/attempt counters
+// are compared against the queue state.
+//
+// Check (from docs/architecture/moqt/models):
+//   npx -y @informalsystems/quint typecheck stream_open_queue.qnt
+//   npx -y @informalsystems/quint test stream_open_queue.qnt
+//   npx -y @informalsystems/quint run stream_open_queue.qnt --invariant=safety --max-samples=10000 --max-steps=20
+//   npx -y @informalsystems/quint verify stream_open_queue.qnt --backend=tlc --invariant=safety
+//
+// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_open_queue.rs
+
+// expect: ok
+module stream_open_queue {
+  pure val WAITERS = Set(0, 1, 2)
+  pure val RANKS = Set(-1, 0, 1)
+  pure val MAX_CREDIT = 2
+
+  type Waker = Noop | Real
+
+  type Phase =
+    | Unborn
+    | Runnable   // scheduled for a poll (first poll, or woken again)
+    | Sleeping   // last poll returned Pending; waits for its real waker
+    | Opened     // returned the stream
+    | Cancelled  // dropped before completion
+
+  // One entry of the BTreeMap key, and of its independent enqueue log.
+  type Entry = { waiter: int, rank: int, arrival: int }
+
+  type OpenObservation = { waiter: int, stream: int }
+
+  type State = {
+    phases: int -> Phase,
+    // Waker stored in the waiting map: Noop before first poll, Real after.
+    wakers: int -> Waker,
+    // Actual BTreeMap key fields.
+    ranks: int -> int,
+    arrivals: int -> int,
+    waiting: Set[int],
+    nextArrival: int,
+    credit: int,
+    // Shared in-flight open: -1 when none, otherwise the waiter whose task
+    // waker is currently registered on the in-flight future.
+    flight: int,
+    results: int -> int,
+    nextStream: int,
+    // Independent ghost observations.
+    logged: int -> Entry,
+    opened: List[OpenObservation],
+    grantedTotal: int,
+    openStarts: int,
+    cancelledOpens: int,
+    wrongOrder: bool,
+  }
+
+  var s: State
+
+  action init = s' = {
+    phases: WAITERS.mapBy(a => Unborn),
+    wakers: WAITERS.mapBy(a => Noop),
+    ranks: WAITERS.mapBy(a => 0),
+    arrivals: WAITERS.mapBy(a => -1),
+    waiting: Set(),
+    nextArrival: 0,
+    credit: 0,
+    flight: -1,
+    results: WAITERS.mapBy(a => -1),
+    nextStream: 1,
+    logged: WAITERS.mapBy(a => { waiter: a, rank: 0, arrival: 0 }),
+    opened: List(),
+    grantedTotal: 0,
+    openStarts: 0,
+    cancelledOpens: 0,
+    wrongOrder: false,
+  }
+
+  // `(Reverse(rank), arrival)` ordering: higher rank first, earliest tie.
+  pure def keyLess(r1: int, a1: int, r2: int, a2: int): bool =
+    r1 > r2 or (r1 == r2 and a1 < a2)
+
+  pure def headOf(st: State): int =
+    st.waiting.fold(-1, (best, a) =>
+      if (best == -1) a
+      else if (keyLess(st.ranks.get(a), st.arrivals.get(a),
+                      st.ranks.get(best), st.arrivals.get(best))) a
+      else best)
+
+  pure def expectedHeadOf(st: State): int =
+    st.waiting.fold(-1, (best, a) =>
+      if (best == -1) a
+      else if (keyLess(st.logged.get(a).rank, st.logged.get(a).arrival,
+                      st.logged.get(best).rank, st.logged.get(best).arrival)) a
+      else best)
+
+  // Deliver a wake to a waiter's stored waker. Noop wakes are dropped; a
+  // real wake makes a sleeping task runnable. Completed/dropped tasks ignore
+  // stale wakes.
+  pure def wake(a: int, st: State): State =
+    if (a == -1) st
+    else match st.phases.get(a) {
+      | Sleeping =>
+        if (st.wakers.get(a) == Real)
+          { ...st, phases: st.phases.set(a, Runnable) }
+        else st
+      | _ => st
+    }
+
+  pure def wakeFirst(st: State): State =
+    if (st.waiting == Set()) st
+    else wake(headOf(st), st)
+
+  // The head poll returned Ready: consume one credit, remove the waiter,
+  // clear the in-flight future, record the stream, and wake the next head.
+  pure def finishOpen(a: int, st: State): State = {
+    val after = {
+      ...st,
+      waiting: st.waiting.exclude(Set(a)),
+      phases: st.phases.set(a, Opened),
+      results: st.results.set(a, st.nextStream),
+      nextStream: st.nextStream + 1,
+      credit: st.credit - 1,
+      flight: -1,
+      opened: st.opened.append({ waiter: a, stream: st.nextStream }),
+      wrongOrder: st.wrongOrder or (a != expectedHeadOf(st)),
+    }
+    wakeFirst(after)
+  }
+
+  action enqueue(id: int, rank: int): bool = all {
+    WAITERS.contains(id),
+    RANKS.contains(rank),
+    s.phases.get(id) == Unborn,
+    s' = {
+      ...s,
+      phases: s.phases.set(id, Runnable),
+      wakers: s.wakers.set(id, Noop),
+      ranks: s.ranks.set(id, rank),
+      arrivals: s.arrivals.set(id, s.nextArrival),
+      waiting: s.waiting.union(Set(id)),
+      nextArrival: s.nextArrival + 1,
+      logged: s.logged.set(id, { waiter: id, rank: rank, arrival: s.nextArrival }),
+    },
+  }
+
+  // `grantCredit` wakes only the in-flight future's registered waker. If no
+  // future exists yet, the next head poll will find the credit directly.
+  action grantCredit: bool = {
+    val granted = { ...s, credit: s.credit + 1, grantedTotal: s.grantedTotal + 1 }
+    all {
+      s.credit < MAX_CREDIT,
+      s' = if (s.flight == -1) granted else wake(s.flight, granted),
+    }
+  }
+
+  action pollWaiter(id: int): bool = {
+    val first = headOf(s)
+    val base = { ...s, wakers: s.wakers.set(id, Real) }
+    val starts = base.openStarts + (if (base.flight == -1) 1 else 0)
+    all {
+      s.phases.get(id) == Runnable,
+      s.waiting.contains(id),
+      if (first != id)
+        // Not first: register the waker and stay Pending.
+        s' = { ...base, phases: base.phases.set(id, Sleeping) }
+      else if (s.credit > 0)
+        // Head: create the shared future if absent, poll it Ready, complete.
+        s' = finishOpen(id, { ...base, openStarts: starts })
+      else
+        // Head: create or adopt the shared future, poll it Pending, sleep
+        // with this waiter's waker registered on the in-flight future.
+        s' = {
+          ...base,
+          phases: base.phases.set(id, Sleeping),
+          flight: id,
+          openStarts: starts,
+        },
+    }
+  }
+
+  action dropWaiter(id: int): bool = {
+    val first = headOf(s)
+    val removed = {
+      ...s,
+      phases: s.phases.set(id, Cancelled),
+      waiting: s.waiting.exclude(Set(id)),
+    }
+    all {
+      Set(Runnable, Sleeping).contains(s.phases.get(id)),
+      s.waiting.contains(id),
+      if (removed.waiting == Set())
+        s' = {
+          ...removed,
+          flight: -1,
+          cancelledOpens: removed.cancelledOpens + (if (removed.flight == -1) 0 else 1),
+        }
+      else if (first == id)
+        s' = wakeFirst(removed)
+      else
+        s' = removed,
+    }
+  }
+
+  action step = {
+    nondet id = WAITERS.oneOf()
+    nondet rank = RANKS.oneOf()
+    any {
+      enqueue(id, rank),
+      pollWaiter(id),
+      dropWaiter(id),
+      grantCredit,
+    }
+  }
+
+  def waitingEmpty: bool = s.waiting == Set()
+  def headSleeping: bool =
+    if (waitingEmpty) false else s.phases.get(headOf(s)) == Sleeping
+  def headRunnable: bool =
+    if (waitingEmpty) false else s.phases.get(headOf(s)) == Runnable
+
+  val waitingConsistent: bool =
+    WAITERS.forall(a =>
+      s.waiting.contains(a) ==
+        (s.phases.get(a) == Runnable or s.phases.get(a) == Sleeping))
+
+  // Completed streams follow enqueue priority and arrival order, checked
+  // against the independent enqueue log.
+  val priorityAndFifo: bool = and {
+    not(s.wrongOrder),
+    s.waiting == Set() or headOf(s) == expectedHeadOf(s),
+  }
+
+  // Every granted credit is either unused or consumed by exactly one open.
+  val creditConservation: bool =
+    s.grantedTotal == s.credit + s.opened.length()
+
+  // One shared in-flight open: every started attempt either completed,
+  // was cancelled when the last waiter dropped, or is the current flight.
+  // Handoffs with remaining waiters preserve it without a new start.
+  val singleOutstandingOpen: bool =
+    s.openStarts == s.opened.length() + s.cancelledOpens +
+      (if (s.flight == -1) 0 else 1)
+
+  val streamResults: bool = and {
+    s.nextStream == s.opened.length() + 1,
+    s.opened.indices().forall(i => s.opened[i].stream == i + 1),
+    s.opened.indices().forall(i =>
+      s.opened.indices().forall(j =>
+        i != j implies s.opened[i].waiter != s.opened[j].waiter)),
+    WAITERS.forall(a =>
+      (s.phases.get(a) == Opened) == (s.results.get(a) != -1)),
+    WAITERS.forall(a =>
+      s.results.get(a) != -1 implies
+        (s.results.get(a) >= 1 and s.results.get(a) < s.nextStream)),
+  }
+
+  // No progress is stranded: a sleeping head registered its waker on the
+  // shared in-flight open, which receives the next credit notification;
+  // with credit available the head is already runnable; no-op wakers are
+  // only on never-polled runnable waiters; and the flight dies with its last
+  // waiter.
+  val noStrandedWork: bool = and {
+    WAITERS.forall(a =>
+      s.phases.get(a) == Sleeping implies s.wakers.get(a) == Real),
+    (headSleeping implies
+      (s.flight == headOf(s) and s.wakers.get(headOf(s)) == Real)),
+    (s.credit > 0 and not(waitingEmpty)) implies headRunnable,
+    s.flight != -1 implies not(waitingEmpty),
+  }
+
+  val safety: bool = and {
+    waitingConsistent,
+    priorityAndFifo,
+    creditConservation,
+    singleOutstandingOpen,
+    streamResults,
+    noStrandedWork,
+  }
+
+  // Equal rank: the earlier arrival opens first even when the later one is
+  // polled first; the completer wakes the next real sleeper.
+  run tieTest = init
+    .then(enqueue(1, 0)).then(enqueue(2, 0))
+    .then(pollWaiter(2)).then(grantCredit)
+    .expect(s.phases.get(2) == Sleeping and s.credit == 1 and
+            s.opened == List() and safety)
+    .then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }) and
+            s.phases.get(1) == Opened and s.phases.get(2) == Runnable and
+            s.flight == -1 and safety)
+    .then(pollWaiter(2))
+    .expect(s.phases.get(2) == Sleeping and s.flight == 2 and safety)
+    .then(grantCredit)
+    .expect(s.phases.get(2) == Runnable and safety)
+    .then(pollWaiter(2))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }, { waiter: 2, stream: 2 }) and
+            s.credit == 0 and s.flight == -1 and safety)
+
+  // Higher rank overtakes a sleeping head and reuses its shared in-flight
+  // open without starting another attempt; the lower waiter opens later.
+  run overtakingTest = init
+    .then(enqueue(0, -1)).then(pollWaiter(0))
+    .expect(s.flight == 0 and s.openStarts == 1 and
+            s.phases.get(0) == Sleeping and safety)
+    .then(enqueue(1, 1)).then(pollWaiter(1))
+    .expect(s.flight == 1 and s.openStarts == 1 and
+            s.phases.get(1) == Sleeping and safety)
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.phases.get(1) == Runnable and
+            s.phases.get(0) == Sleeping and safety)
+    .then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }) and
+            s.openStarts == 1 and s.flight == -1 and
+            s.phases.get(0) == Runnable and s.credit == 0 and safety)
+    .then(pollWaiter(0))
+    .expect(s.flight == 0 and s.openStarts == 2 and
+            s.phases.get(0) == Sleeping and safety)
+    .then(grantCredit).then(pollWaiter(0))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }, { waiter: 0, stream: 2 }) and
+            s.openStarts == 2 and s.cancelledOpens == 0 and safety)
+
+  // Dropping the sleeping head wakes the next waiter; the shared in-flight
+  // open survives the handoff, including its stale waker, and completes for
+  // the new head.
+  run dropHeadTest = init
+    .then(enqueue(0, 0)).then(pollWaiter(0))
+    .then(enqueue(1, 0)).then(pollWaiter(1))
+    .expect(s.flight == 0 and s.phases.get(0) == Sleeping and
+            s.phases.get(1) == Sleeping and s.openStarts == 1 and safety)
+    .then(dropWaiter(0))
+    .expect(s.phases.get(0) == Cancelled and s.phases.get(1) == Runnable and
+            s.flight == 0 and s.openStarts == 1 and s.cancelledOpens == 0 and safety)
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.phases.get(1) == Runnable and safety)
+    .then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }) and
+            s.openStarts == 1 and s.flight == -1 and s.cancelledOpens == 0 and safety)
+
+  // Dropping a non-head removes only that waiter; the head's wake and
+  // in-flight open are untouched.
+  run dropNonHeadTest = init
+    .then(enqueue(0, 0)).then(enqueue(1, 0))
+    .then(pollWaiter(0)).then(pollWaiter(1))
+    .expect(s.flight == 0 and s.phases.get(0) == Sleeping and
+            s.phases.get(1) == Sleeping and safety)
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.phases.get(0) == Runnable and
+            s.phases.get(1) == Sleeping and safety)
+    .then(dropWaiter(1))
+    .expect(s.phases.get(1) == Cancelled and s.phases.get(0) == Runnable and
+            s.flight == 0 and s.openStarts == 1 and s.cancelledOpens == 0 and safety)
+    .then(pollWaiter(0))
+    .expect(s.opened == List({ waiter: 0, stream: 1 }) and
+            s.credit == 0 and s.flight == -1 and safety)
+
+  // Dropping the last waiter cancels the in-flight open without consuming
+  // the granted credit; a later waiter starts a fresh open attempt.
+  run dropLastTest = init
+    .then(enqueue(0, 0)).then(pollWaiter(0))
+    .expect(s.flight == 0 and s.openStarts == 1 and
+            s.phases.get(0) == Sleeping and safety)
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.phases.get(0) == Runnable and safety)
+    .then(dropWaiter(0))
+    .expect(s.phases.get(0) == Cancelled and s.flight == -1 and
+            s.credit == 1 and s.cancelledOpens == 1 and s.openStarts == 1 and
+            s.opened == List() and safety)
+    .then(enqueue(1, 0)).then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }) and
+            s.openStarts == 2 and s.cancelledOpens == 1 and
+            s.credit == 0 and s.flight == -1 and safety)
+
+  // A woken head delays its next poll; a higher priority waiter takes the
+  // credit first, and the delayed head remains runnable for the next credit.
+  run delayedPollTest = init
+    .then(enqueue(0, -1)).then(pollWaiter(0))
+    .expect(s.flight == 0 and s.phases.get(0) == Sleeping and safety)
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.phases.get(0) == Runnable and safety)
+    .then(enqueue(1, 1)).then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }) and
+            s.credit == 0 and s.phases.get(0) == Runnable and
+            s.phases.get(1) == Opened and s.flight == -1 and safety)
+    .then(pollWaiter(0))
+    .expect(s.phases.get(0) == Sleeping and s.flight == 0 and
+            s.openStarts == 2 and safety)
+    .then(grantCredit).then(pollWaiter(0))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }, { waiter: 0, stream: 2 }) and
+            s.openStarts == 2 and safety)
+
+  // A woken head drops before its delayed poll; Drop hands the wake to the
+  // next sleeping waiter, which reuses the same in-flight open.
+  run wakeHandoffTest = init
+    .then(enqueue(0, 0)).then(enqueue(1, 0))
+    .then(pollWaiter(0)).then(pollWaiter(1))
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.phases.get(0) == Runnable and
+            s.phases.get(1) == Sleeping and safety)
+    .then(dropWaiter(0))
+    .expect(s.phases.get(0) == Cancelled and s.phases.get(1) == Runnable and
+            s.flight == 0 and s.openStarts == 1 and s.cancelledOpens == 0 and
+            s.credit == 1 and safety)
+    .then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 1, stream: 1 }) and
+            s.openStarts == 1 and s.flight == -1 and s.credit == 0 and safety)
+
+  // A never-polled waiter has the noop waker; wakeFirst drops that wake, but
+  // its mandatory first poll still runs (the task starts runnable).
+  run noopWakerTest = init
+    .then(enqueue(0, 0)).then(enqueue(1, 0))
+    .then(pollWaiter(0)).then(grantCredit).then(pollWaiter(0))
+    .expect(s.opened == List({ waiter: 0, stream: 1 }) and
+            s.phases.get(1) == Runnable and s.wakers.get(1) == Noop and
+            s.waiting == Set(1) and safety)
+    .then(pollWaiter(1))
+    .expect(s.phases.get(1) == Sleeping and s.wakers.get(1) == Real and
+            s.flight == 1 and s.openStarts == 2 and safety)
+    .then(grantCredit).then(pollWaiter(1))
+    .expect(s.opened == List({ waiter: 0, stream: 1 }, { waiter: 1, stream: 2 }) and
+            safety)
+}
