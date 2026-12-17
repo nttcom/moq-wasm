@@ -38,6 +38,7 @@ export const VIDEO_RESOLUTION_OPTIONS: VideoResolutionOption[] = [
 ]
 
 export const VIDEO_HARDWARE_ACCELERATION_OPTIONS: VideoHardwareAccelerationOption[] = [
+  { id: 'no-preference', label: t('自動', 'Automatic'), value: 'no-preference' },
   { id: 'prefer-hardware', label: t('ハードウェア優先', 'Prefer hardware'), value: 'prefer-hardware' },
   { id: 'prefer-software', label: t('ソフトウェア優先', 'Prefer software'), value: 'prefer-software' }
 ]
@@ -48,7 +49,7 @@ export const DEFAULT_VIDEO_ENCODING_SETTINGS: VideoEncodingSettings = {
   height: VIDEO_RESOLUTION_OPTIONS.find((r) => r.id === '1080p')?.height ?? VIDEO_RESOLUTION_OPTIONS[0].height,
   bitrate: 1_000_000,
   framerate: 30,
-  hardwareAcceleration: 'prefer-software'
+  hardwareAcceleration: 'no-preference'
 }
 
 export const DEFAULT_SCREEN_SHARE_ENCODING_SETTINGS: VideoEncodingSettings = {
@@ -57,5 +58,5 @@ export const DEFAULT_SCREEN_SHARE_ENCODING_SETTINGS: VideoEncodingSettings = {
   height: 1080,
   bitrate: 2_000_000,
   framerate: 30,
-  hardwareAcceleration: 'prefer-software'
+  hardwareAcceleration: 'no-preference'
 }
