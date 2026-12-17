@@ -719,6 +719,16 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
+export function readRecordedEventTimelines(session: MoqSession, namespace: string[]): Promise<RecordedEventTimeline[]>;
+
+// @public (undocumented)
+export type RecordedEventTimeline = {
+    name: string;
+    eventType?: string;
+    payloads: Uint8Array[];
+};
+
+// @public (undocumented)
 export class RemoteBroadcast {
     constructor(session: MoqSession, namespace: string[], options?: RemoteBroadcastOptions);
     // (undocumented)

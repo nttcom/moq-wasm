@@ -1,5 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import { CATALOG_TRACK_NAME, LivePlayer, PlaybackGroup, extractCatalogTracks, parseCatalog } from 'moq-wasm/media'
+import { LivePlayer, PlaybackGroup, readRecordedEventTimelines } from 'moq-wasm/media'
 import { type Recording, openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
@@ -146,53 +146,14 @@ function failureOf(current: OpenedRecording): (error: unknown) => void {
   }
 }
 
-/// The newest object of a catalog, through SUBSCRIBE with a joining FETCH
-/// (draft-ietf-moq-msf-02 §5).
-async function currentCatalog(session: MoqSession, namespace: string[]): Promise<unknown> {
-  const subscription = await session.subscribeCurrentGroup(namespace, CATALOG_TRACK_NAME)
-  try {
-    for await (const object of subscription) {
-      return parseCatalog(new TextDecoder().decode(object.objectPayload))
-    }
-    throw new Error(`${namespace.join('/')} has no catalog`)
-  } finally {
-    await subscription.close()
-  }
-}
-
-/// Every object of a track that is not live. The relay answers TRACK_STATUS
-/// only for a track it is subscribed to, so the SUBSCRIBE_OK of a SUBSCRIBE
-/// tells where the track ends.
-async function fetchTrack(session: MoqSession, namespace: string[], name: string): Promise<Uint8Array[]> {
-  const subscription = await session.subscribe(namespace, name)
-  const largest = subscription.largest
-  await subscription.close()
-  if (!largest) {
-    return []
-  }
-  const objects = await session.fetch(
-    namespace,
-    name,
-    { groupId: 0n, objectId: 0n },
-    { groupId: largest.groupId, objectId: largest.objectId + 1n }
-  )
-  const payloads: Uint8Array[] = []
-  for await (const object of objects) {
-    if (object.objectPayloadLength > 0) {
-      payloads.push(object.objectPayload)
-    }
-  }
-  return payloads
-}
-
 /// The chat and the transcript of one replay namespace: the event timelines
 /// (draft-ietf-moq-msf-02 §8) its catalog lists.
 async function readEvents(session: MoqSession, namespace: string[], participant: string): Promise<TimelineEvent[]> {
   const events: TimelineEvent[] = []
-  for (const { name, packaging, eventType } of extractCatalogTracks(await currentCatalog(session, namespace))) {
-    const kind = packaging === 'eventtimeline' ? EVENT_KINDS[eventType ?? ''] : undefined
+  for (const { eventType, payloads } of await readRecordedEventTimelines(session, namespace)) {
+    const kind = EVENT_KINDS[eventType ?? '']
     if (kind) {
-      for (const payload of await fetchTrack(session, namespace, name)) {
+      for (const payload of payloads) {
         events.push(...eventRecords(payload, kind, participant))
       }
     }

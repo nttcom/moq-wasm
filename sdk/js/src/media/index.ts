@@ -31,6 +31,7 @@ export {
   RemoteBroadcast
 } from './remoteBroadcast'
 export { botNamespace, botTypeOf } from './bots'
+export { type RecordedEventTimeline, readRecordedEventTimelines } from './recordedEvents'
 export { type EventRecord, parseEventTimelineObject } from './eventTimeline'
 export { type TranscriptRecord, type TranscriptSubscription, subscribeTranscript } from './transcript'
 export { type BroadcastWatch, type WatchBroadcastsOptions, watchBroadcasts } from './watchBroadcasts'
