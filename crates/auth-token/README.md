@@ -2,7 +2,7 @@
 
 HS256 JWT claims, signing, verification, namespace authorization, VTS verification client, and token-minting CLI for MoQT `CLIENT_SETUP`, bot-launch, SIP call, and relay-to-relay tokens.
 
-Used by workspace services (`vts`, `console`, `relay`, `recorder`, `bot-dispatcher`, `sip-gateway`, `observability`, `temporary-apps`), `sdk/rust`, and operators minting tokens outside `anon/**`. Native-only.
+Used by workspace services (`vts`, `console`, `relay`, `recorder`, `bot-dispatcher`, `sip-gateway`, `observability`, `temporary-apps`), the SDKs, and operators minting tokens outside `anon/**`. Signing and verification are native-only; the unverified claim readers (including the `moqt` feature) build on `wasm32` without default features.
 
 ## Quickstart: Mint a token from the CLI
 
@@ -92,6 +92,7 @@ assert!(signed.covers(Access::Publish, "APP/site1/cam1"));
 | --- | --- |
 | *(default)* | `Claims`, `SignedToken`, `ClaimPolicy`, `Access`, `sign_token`, `verify_signature`, `decode_unverified_payload`, `temporary_app_id`, `unix_now` |
 | `cli` | `auth-token` binary for minting tokens |
+| `moqt` | `token_claims_reader` for `moqt` token refresh |
 | `vts-client` | `VtsClient`, `VtsVerifyError`, and `AuthorizeError` for calling VTS `POST /verify` (`verify`) and checking a claim against a namespace prefix (`authorize`) |
 
 ## Security & validation invariants

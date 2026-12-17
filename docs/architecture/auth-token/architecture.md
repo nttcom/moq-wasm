@@ -4,7 +4,7 @@
 Living document. Update alongside any change to design intent, module boundaries, runtime flow, or invariants.
 
 ## Scope
-`auth-token` defines the workspace's client JWT payload, HS256 signing/verification, post-VTS claim checks, a VTS verification client, and a signing CLI.
+`auth-token` defines the workspace's client JWT payload, HS256 signing/verification, post-VTS claim checks, a VTS verification client, a signing CLI, and an optional `moqt::TokenClaimsReader` factory.
 
 ```mermaid
 flowchart LR
@@ -21,6 +21,7 @@ flowchart LR
 | `lib.rs` | `Claims`, `Claims::issued`, `unix_now`, `TEMPORARY_APP_ID_PREFIX`, `ANONYMOUS_APP_ID` | Claim schema, lifetime helper (`iat`/`exp` in Unix seconds), temporary app `appId` prefix (see [`vts/architecture.md`](../vts/architecture.md)), and anonymous session `appId`. |
 | `temporary_app.rs` | `temporary_app_id`, `TemporaryAppTokenError` | Reads `appId` from an unexpired temporary app token without verifying its signature (`temporary-apps` verifies first; `live-translate` leaves verification to the relay). |
 | `jwt.rs` | `sign_token`, `decode_unverified_payload`, `decode_unverified_claims`, `verify_signature`, `SignatureError` | Compact JWS over `aws-lc-rs` HMAC-SHA256. Header is fixed to `{"alg":"HS256"}`. Signing and verification need the default `hmac` feature; the unverified readers do not, so the SDKs and services read `appId`/`exp` for token refresh (including on `wasm32`) without it. |
+| `moqt.rs` | `token_claims_reader` | Optional (`moqt` feature). Builds the `moqt::TokenClaimsReader` that maps unverified `appId` and `exp` claims for `moqt` token refresh; `moqt` does not depend on `auth-token`. |
 | `signed_token.rs` | `SignedToken`, `ClaimPolicy`, `ClaimError`, `Access` | VTS `/verify` response (`appId`, `isRelay`, `claims`). `check` enforces `ClaimPolicy` (default: 24 h max client TTL, 60 s clock leeway), `iat`/`exp`, and namespace format; `covers` checks element-by-element namespace coverage. |
 | `vts_client.rs` | `VtsClient`, `VtsVerifyError`, `AuthorizeError` | Optional (`vts-client` feature). `verify` calls VTS `POST /verify` with a 3 s timeout and W3C trace context; returns `SignedToken` or `Unauthorized` / `Unavailable`. `authorize` verifies a bearer token, then runs `SignedToken::check` and requires a non-relay token whose claim for an `Access` covers a namespace prefix; `AuthorizeError` separates missing token, VTS rejection, VTS unavailable, invalid claims, and forbidden so HTTP services map each to a status. |
 | `temporary_apps_client.rs` | `renew_temporary_app_token` | Optional (`temporary-apps-client` feature). Calls `POST /tokens/refresh` on [`temporary-apps`](../temporary-apps/architecture.md) (10 s timeout); `moqt::TokenKeeper` decides when. Used by `recorder` replays and `ingest-gateway` streams that outlive the token they started with. |
@@ -42,7 +43,7 @@ flowchart LR
 - **Signers**: `services/console` (`apps.rs`), `services/temporary-apps` (`issuer.rs`), `services/bot-dispatcher` (`signer.rs`), `services/sip-gateway` (`calls.rs`, `webhook.rs`), and the `auth-token` CLI build `Claims::issued` and sign via `sign_token`.
 - **Signature verifier**: `services/vts` (`verify.rs`) calls `decode_unverified_payload` then `verify_signature`.
 - **Token consumers**: `services/relay` (`modules/auth/vts_token_verifier.rs`), `services/recorder` (`api_auth.rs`), and `services/observability` (`app_verifier.rs`) call `VtsClient::verify` and run `SignedToken::check` with their own `ClaimPolicy` and authorization rules (`recorder` also checks `covers`); `services/bot-dispatcher` (`launch_auth.rs`, `bots`) and `services/sip-gateway` (`call_auth.rs`, `calls`) call `VtsClient::authorize` and map `AuthorizeError` to their HTTP responses. They hold no secret and never sign or verify locally.
-- **Token refresh readers**: `sdk/js`, `sdk/python`, `sdk/rust`, `services/recorder`, `services/ingest-gateway`, and `tests/auth-e2e` read `appId`/`exp` with `decode_unverified_claims` and pass a `moqt::TokenClaimsReader` to `moqt` for token refresh; `auth-token` stays out of the protocol crate.
+- **Token refresh readers**: `sdk/js`, `sdk/python`, `sdk/rust`, `services/recorder`, `services/ingest-gateway`, `services/relay` tests, and `tests/auth-e2e` call `auth_token::token_claims_reader()` (feature `moqt`) and pass its `moqt::TokenClaimsReader` to `moqt` for token refresh; `auth-token` optionally depends on `moqt`, and `moqt` does not depend on `auth-token`.
 
 ## Invariants
 
@@ -52,6 +53,6 @@ flowchart LR
 - **Secret isolation**: The crate stores no secrets; callers supply them. The CLI reads `AUTH_TOKEN_SECRET` from the environment only (never CLI args) and does not depend on `app-registry` or storage clients.
 
 **Compatibility & packaging**
-- **Feature-gated dependencies**: `clap` is behind `cli`; `reqwest`, `telemetry-otlp`, and `tracing` behind `vts-client`; `reqwest` alone behind `temporary-apps-client`. Library-only consumers never build unused dependencies.
+- **Feature-gated dependencies**: `clap` is behind `cli`; `moqt` behind `moqt`; `reqwest`, `telemetry-otlp`, and `tracing` behind `vts-client`; `reqwest` alone behind `temporary-apps-client`. Library-only consumers never build unused dependencies.
 - **Forward-compatible claims**: Unknown claims are ignored on read and omitted on write, so VTS passes signed payloads through unchanged while readers inspect only known fields.
 - **Consistent time/path checks**: Every VTS consumer validates timestamps and namespace paths through `SignedToken::check`.
