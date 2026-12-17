@@ -97,5 +97,5 @@ Configure all properties before transitioning out of `READY`:
 ./tests/moqtsink-e2e/run.sh
 ```
 
-- GStreamer usage note: [docs/architecture/gst-plugin-moqt/gstreamer.md](../../docs/architecture/gst-plugin-moqt/gstreamer.md)
+- GStreamer usage note: [docs/architecture/decisions/gstreamer.md](../../docs/architecture/decisions/gstreamer.md#gst-plugin-moqt)
 - Underlying broadcast publisher: [`crates/broadcast`](../../crates/broadcast/README.md)
