@@ -26,7 +26,7 @@ flowchart TB
 
 | Public module | Exports |
 | --- | --- |
-| `moqt::` | `Endpoint`, `Session`, `SessionEvent`, `Publisher`, `Subscriber`, `Subscription`, `TrackWriter`, `TrackReader`, `TokenKeeper`, `RefreshToken`, `TrackNamespace`, `TrackName`, transport markers, GOAWAY/session handlers, general errors |
+| `moqt::` | `Endpoint`, `Session`, `SessionEvent`, `Publisher`, `Subscriber`, `Subscription`, `TrackWriter`, `TrackReader`, `TokenKeeper`, `RefreshToken`, `TokenClaims`, `TokenClaimsReader`, `TrackNamespace`, `TrackName`, transport markers, GOAWAY/session handlers, general errors |
 | `moqt::subscribe` | `SUBSCRIBE`, `SUBSCRIBE_UPDATE`, `UNSUBSCRIBE`, `TRACK_STATUS` options, `FilterType`, handlers |
 | `moqt::publish` | `PUBLISH`, `PUBLISH_DONE` (`PublishOption`, handlers) |
 | `moqt::fetch` | `FETCH`, `FETCH_CANCEL` (`FetchParams`, options, handlers, fetch stream sender/receiver) |
