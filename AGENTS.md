@@ -11,7 +11,7 @@ This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-
 - `services/` — standalone deployed processes (servers and bridges: `relay`, `vts`, `ingest-gateway`).
 - `crates/` — libraries linked by other crates and SDKs (`moqt`, `broadcast`), including libraries with an optional CLI (`auth-token`).
 - `sdk/` — SDKs and plugins released to external users:
-  - `sdk/js`: crate `wasm`, npm package under `js/`.
+  - `sdk/js`: crate `wasm` (Rust in `wasm/`) and npm package `moq-wasm` (TypeScript in `src/`).
   - `sdk/python`: crate `python` and Python package.
   - `sdk/rust`: crate `moq-wasm` (matches the other SDKs' install name for git dependencies).
   - `sdk/gstreamer`: crate `gst-plugin-moqt` (GStreamer `moqtsink` plugin).
@@ -63,7 +63,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Test: `cargo test` (run `cargo test -p <package_name>` after changes to verify no regressions)
 - Lint (Rust): `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all -- --check`
 - Lint (Rust, wasm32): `cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings`
-- Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/js/.prettierignore`
+- Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore`
 - Test (browser unit): `npm test --workspaces`
 - Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>`)
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`

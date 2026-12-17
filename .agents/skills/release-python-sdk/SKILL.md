@@ -22,7 +22,7 @@ Reference: `docs/architecture/python/sdk.md` ("Package").
    - Add `## <version>` under `# Changelog` in `sdk/python/CHANGELOG.md` following `## Writing the Section` in `.agents/skills/release-sdk/SKILL.md` ("page" → "application"); fold in and remove `## Unreleased`.
    - Set `[project].version` in `sdk/python/pyproject.toml` (maturin reads this, not `sdk/python/Cargo.toml`).
    - Run `uv lock` in every directory whose `uv.lock` lists `moq-wasm` (`git grep -l 'name = "moq-wasm"' -- '*uv.lock'`) and verify the diff only updates `moq-wasm` (CI's `uv sync --locked` fails if stale).
-   - Verify `node sdk/js/js/scripts/release-notes.mjs sdk/python/CHANGELOG.md <version>` prints the section.
+   - Verify `node sdk/js/scripts/release-notes.mjs sdk/python/CHANGELOG.md <version>` prints the section.
    - Commit: `chore(python): release moq-wasm (Python) <version>`.
 7. Open the release PR via `create-pull-request`:
    - Title: `chore(python): moq-wasm (Python) <version> をリリースする`

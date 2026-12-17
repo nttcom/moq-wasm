@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path'
 import { bundledCrates, bundledPackages } from './third-party-notices.mjs'
 
 const packageDir = resolve(import.meta.dirname, '..')
-const workspaceModules = resolve(packageDir, '../../../node_modules')
+const workspaceModules = resolve(packageDir, '../../node_modules')
 const versionOf = (name) => JSON.parse(readFileSync(join(workspaceModules, name, 'package.json'), 'utf8')).version
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, stdio: 'inherit' })
 

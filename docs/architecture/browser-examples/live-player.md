@@ -4,7 +4,7 @@
 Implemented. Update alongside any change to layering, module boundaries, public API, or invariants.
 
 ## Scope
-`LivePlayer` is the MoQT browser player (`sdk/js/js/src/media/player`, used by `examples/browser`). It follows an MSF catalog, plays live video/audio (LOC or CMAF), rewinds into the relay's FETCH cache (DVR review), and plays non-live broadcasts (`isLive: false`, e.g., recorder replays) as VOD via FETCH alone.
+`LivePlayer` is the MoQT browser player (`sdk/js/src/media/player`, used by `examples/browser`). It follows an MSF catalog, plays live video/audio (LOC or CMAF), rewinds into the relay's FETCH cache (DVR review), and plays non-live broadcasts (`isLive: false`, e.g., recorder replays) as VOD via FETCH alone.
 
 **Jump to:** [Layering](#layering) · [Public API](#public-api-l1) · [Modules](#modules-l1) · [Conventions & Invariants](#stream-conventions--invariants) · [Playback](#playback-behaviour) · [Consumers](#consumers--test-ids)
 
@@ -12,8 +12,8 @@ Implemented. Update alongside any change to layering, module boundaries, public 
 
 ```mermaid
 flowchart TB
-    L3["L3 Page (live-viewer, onvif, meeting, ...)<br/>forms, MP4 publisher, PTZ, StreamMonitor, charts"] -->|"public API & callbacks"| L2["L2 Controls (sdk/js/js/src/media/controls)<br/>PlayerControls: seek bar, play/pause, LIVE, volume, speed, quality, fullscreen"]
-    L3 -->|"public API & callbacks"| L1["L1 LivePlayer (sdk/js/js/src/media/player)<br/>catalog, subscriptions, live pipelines, seek timeline, review, PlaybackGroup"]
+    L3["L3 Page (live-viewer, onvif, meeting, ...)<br/>forms, MP4 publisher, PTZ, StreamMonitor, charts"] -->|"public API & callbacks"| L2["L2 Controls (sdk/js/src/media/controls)<br/>PlayerControls: seek bar, play/pause, LIVE, volume, speed, quality, fullscreen"]
+    L3 -->|"public API & callbacks"| L1["L1 LivePlayer (sdk/js/src/media/player)<br/>catalog, subscriptions, live pipelines, seek timeline, review, PlaybackGroup"]
     L2 -->|"commands & LivePlayer.state"| L1
     L1 --> L0["L0 Transport & Codecs (MoqSession, decoder workers, MseSink)"]
 ```

@@ -8,7 +8,7 @@ Add `oxlint` and `oxlint-tsgolint` as `devDependencies` of `moq-wasm` and run `o
 
 ## Context
 
-A Promise that is neither `await`ed nor explicitly ignored with `void` drops rejections and lets subsequent code run prematurely. `tsc` does not catch floating promises, and checking them requires type information; `sdk/js/js` previously had no linter in CI.
+A Promise that is neither `await`ed nor explicitly ignored with `void` drops rejections and lets subsequent code run prematurely. `tsc` does not catch floating promises, and checking them requires type information; the TypeScript in `sdk/js` previously had no linter in CI.
 
 ## Alternatives
 

@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'
 
-const SDK_SOURCE = '/sdk/js/js/src/'
+const SDK_SOURCE = '/sdk/js/src/'
 /// A Web Worker's coverage can only be read while it runs, so it is read this often and on page close; what a
 /// worker runs after the last read and before `terminate()` is not recorded.
 const WORKER_READ_MS = 5000

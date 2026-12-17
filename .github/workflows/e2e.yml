@@ -62,7 +62,7 @@ on:
       - "!**.md"
       # The SDKs' unit tests, which no E2E suite runs.
       - "!sdk/python/tests/**"
-      - "!sdk/js/js/src/**/*.test.ts"
+      - "!sdk/js/src/**/*.test.ts"
   push:
     branches:
       - master
@@ -155,7 +155,7 @@ jobs:
 
             while IFS= read -r path; do
               case "$path" in
-                *.md|sdk/python/tests/*|sdk/js/js/src/*.test.ts) continue ;;
+                *.md|sdk/python/tests/*|sdk/js/src/*.test.ts) continue ;;
               esac
 
               # Shared by every browser suite except console. A path under one example

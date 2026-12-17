@@ -4,7 +4,7 @@
 
 ## What
 
-Add `@microsoft/api-extractor` as a `devDependency` of `moq-wasm`. For each typed entry point (`.`, `./media`, `./recording`, `./element`), it reads `types/<entry>/index.d.ts` and writes a committed API report at `sdk/js/js/api/<entry>.api.md`.
+Add `@microsoft/api-extractor` as a `devDependency` of `moq-wasm`. For each typed entry point (`.`, `./media`, `./recording`, `./element`), it reads `types/<entry>/index.d.ts` and writes a committed API report at `sdk/js/api/<entry>.api.md`.
 
 - `npm run api:check` (run in the `sdk-package` CI job) fails if built declarations differ from the committed reports.
 - `npm run api:update` regenerates the reports.
@@ -25,8 +25,8 @@ Adopt `@microsoft/api-extractor` with one config and report per entry point.
 
 ## Consequences
 
-- **Positive:** Any public API change appears directly as a diff in `sdk/js/js/api/*.api.md`; internal refactors stay silent.
+- **Positive:** Any public API change appears directly as a diff in `sdk/js/api/*.api.md`; internal refactors stay silent.
 - **Negative:** Four separate configs and reports (one per entry point).
 - **Negative:** Uses its own TypeScript 6.x analyzer, which cannot emit `typeof import('...')` (the SDK uses `typeof` a namespace import instead).
 - **Negative:** Referenced unexported types are reported by name only, so internal changes to them do not appear in diffs.
-- **Neutral:** Reports are excluded from Prettier (`sdk/js/js/.prettierignore`) because `api:check` compares byte-for-byte.
+- **Neutral:** Reports are excluded from Prettier (`sdk/js/.prettierignore`) because `api:check` compares byte-for-byte.

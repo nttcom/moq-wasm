@@ -52,7 +52,7 @@ For comments, *Redundancy* means restating surrounding names, types, control flo
 Run checks for every touched area regardless of how files were edited (the PostToolUse hook in `.claude/settings.json` only formats Edit/Write changes). Fix failures properly; never loosen checks.
 
 - **Rust**: `Lint (Rust)` in `AGENTS.md`. If touching wasm-built crates (`sdk/js`, `crates/moqt`, `crates/broadcast`, `crates/telemetry`, `crates/telemetry-report`, `crates/mediapack`, `crates/msf`), also run `Lint (Rust, wasm32)`.
-- **Browser SDK / examples** (`sdk/js/js/`, `examples/browser/`): run `npm ci` first (pins prettier), then `Lint (JavaScript)` in `AGENTS.md`. When touching code in `sdk/js/` or `examples/browser/`, also run `Wasm / JS SDK` in `AGENTS.md`, `npm run lint -w moq-wasm && npm run lint -w browser-examples`, `npm run lint:promises -w moq-wasm`, `npm run api:check -w moq-wasm`, and `npm run check:pack -w moq-wasm`.
+- **Browser SDK / examples** (`sdk/js/`, `examples/browser/`): run `npm ci` first (pins prettier), then `Lint (JavaScript)` in `AGENTS.md`. When touching code in `sdk/js/` or `examples/browser/`, also run `Wasm / JS SDK` in `AGENTS.md`, `npm run lint -w moq-wasm && npm run lint -w browser-examples`, `npm run lint:promises -w moq-wasm`, `npm run api:check -w moq-wasm`, and `npm run check:pack -w moq-wasm`.
 - **Console web** (`services/console/web/`): `Console web` in `AGENTS.md`.
 - **Python** (`sdk/python/`, `examples/python/`): `Test (Python)` in `AGENTS.md` for each affected directory.
 
@@ -76,7 +76,7 @@ Run checks for every touched area regardless of how files were edited (the PostT
 | `## やらないこと` | Work deliberately excluded. |
 | `## 影響範囲` | Affected crates and whether breaking (`moqt` affects the whole workspace). For a `fix` affecting an SDK user, also state the first affected release (`git tag --contains <bug-commit> --list '<prefix>*' --sort=v:refname \| head -1`, prefix `js-sdk-v` / `python-sdk-v` / `rust-sdk-v`, or `未リリース`) and the MoQT draft version (`draft-14` / `draft-18`) if version-specific. |
 | `## テスト` | Commands actually run and results; note any skipped checks. |
-| `## リリースノート` / `## リリースノート（Python）` / `## リリースノート（Rust）` | Include only when visible to that SDK's users (API, behavior, or user-facing bug); add one per affected SDK tailored to its API. English bullets in the style of `sdk/js/js/CHANGELOG.md`, `sdk/python/CHANGELOG.md`, or `sdk/rust/CHANGELOG.md` (ready to copy verbatim); prefix breaking changes with `Breaking:` plus migration. Collected by `release-*` skills. Never edit those `CHANGELOG.md` files outside a release PR. |
+| `## リリースノート` / `## リリースノート（Python）` / `## リリースノート（Rust）` | Include only when visible to that SDK's users (API, behavior, or user-facing bug); add one per affected SDK tailored to its API. English bullets in the style of `sdk/js/CHANGELOG.md`, `sdk/python/CHANGELOG.md`, or `sdk/rust/CHANGELOG.md` (ready to copy verbatim); prefix breaking changes with `Breaking:` plus migration. Collected by `release-*` skills. Never edit those `CHANGELOG.md` files outside a release PR. |
 
 ### Do Not Write
 

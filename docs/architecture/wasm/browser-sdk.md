@@ -12,7 +12,7 @@ Web 開発者が npm パッケージ1つで、MoQ のメディア PubSub（接�
 | 再生 | `moq-wasm/media` の `new LivePlayer({ container, callbacks? })` / `start(session, namespace)` |
 | 配信 | `moq-wasm/media` の `createBroadcast(session, namespace)` / `addSource(name, input)` |
 | track 単位 PubSub | `MoqSession` の `subscribe` / `fetch` / `publishTrack`（handle と async iteration） |
-| パッケージ | `sdk/js/js` の `moq-wasm`（examples は `source` condition で TS を直接参照。`npm run build` が `dist`/`types` を生成し、CI が新規 Vite プロジェクトで `npm pack` tarball を検証） |
+| パッケージ | `sdk/js` の `moq-wasm`（examples は `source` condition で TS を直接参照。`npm run build` が `dist`/`types` を生成し、CI が新規 Vite プロジェクトで `npm pack` tarball を検証） |
 
 **目次:** [利用コード](#利用コード) · [パッケージ構成](#パッケージ構成) · [配信 (`crates/broadcast`)](#配信を-cratesbroadcast-に寄せる) · [会議再生 (`LivePlayer`)](#会議の再生を-liveplayer-に載せる) · [source 単位の送受信](#相手ごとに再生しsource-を名前で扱う) · [`PhoneCall`](#電話をつなぐ-phonecall) · [録画再生](#録画を-liveplayer-で再生する) · [`<moq-player>`](#moq-player) · [core API](#core-api) · [bundler/決定事項](#bundler-互換バージョニング決定事項) · [配布](#配布)
 
@@ -62,7 +62,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 
 ## パッケージ構成
 
-1つの npm パッケージに subpath exports を置く（Rust: `sdk/js`、TS: `sdk/js/js/`、ビルド: `wasm-pack --target web` + `tsc` + Vite app build）。
+1つの npm パッケージに subpath exports を置く（Rust: `sdk/js/wasm/`、TS: `sdk/js/src/`、ビルド: `wasm-pack --target web` + `tsc` + Vite app build）。
 
 | Subpath | 公開内容 |
 | --- | --- |
@@ -234,7 +234,7 @@ await call.hangUp()
 
 ## core API
 
-`moqt::Session` を handle 型（`MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`）で包み、request id・track alias・subgroup id を公開しない。wasm 側 (`sdk/js/src/session.rs`) は `moqt::client`（[`moqt/architecture.md`](../moqt/architecture.md)「`client` — the client session」）の薄い `wasm_bindgen` ラッパ。
+`moqt::Session` を handle 型（`MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`）で包み、request id・track alias・subgroup id を公開しない。wasm 側 (`sdk/js/wasm/session.rs`) は `moqt::client`（[`moqt/architecture.md`](../moqt/architecture.md)「`client` — the client session」）の薄い `wasm_bindgen` ラッパ。
 
 - **エラーとデータ**: 失敗リクエストは draft-14 コード付き `RequestError`。受信は `AsyncIterable<ReceivedObject>` / `groups(): AsyncIterable<MoqGroup>` で背圧管理。境界型は `Uint8Array` と `bigint`。`close()` は `"closed by the application"` で即座に返る。
 - **終了とセッション消失**: `MoqSubscription` の反復・`events()`・`groups()` と `MoqNamespaceWatch` の反復は、`PUBLISH_DONE`、呼び出し側の `close()`、`session.close()` で正常終了する。それ以外でセッションが終了したとき（切断・relay の終了・トークン期限切れ）は受信済みの object/group/event を返した後に `SessionClosedError`（`closeInfo: CloseInfo` を持ち、`session.closed` の解決値と同じ）を投げる。再接続や GOAWAY 移行でセッションが存続する場合は終了しない。`subscription.done` は従来どおりセッション終了時に `undefined` を解決する。
@@ -253,7 +253,7 @@ await call.hangUp()
 ### bundler 互換
 - ビルド済み JS を配布（実行時依存ゼロ、React は examples のみ）。
 - **wasm / worker**: `new URL('...', import.meta.url)` で解決（Vite app build で出力。CDN 等は `init({ wasmUrl })`）。Safari AudioWorklet と RNNoise の worklet は文字列取り込み + Blob URL。`noise_suppressor.wasm` は `npm run wasm` が `pkg/` に置き、`new URL` で参照する。
-- **同梱するサードパーティ**: `npm run build` が、2 つの wasm に入る crate（`cargo tree -e normal`）と `dist`（worker を含む）に入る npm パッケージのライセンス文を `sdk/js/js/THIRD_PARTY_NOTICES.md` に生成する（git 管理外、tarball に同梱）。`check:pack` は 1 つでも欠けると失敗する。
+- **同梱するサードパーティ**: `npm run build` が、2 つの wasm に入る crate（`cargo tree -e normal`）と `dist`（worker を含む）に入る npm パッケージのライセンス文を `sdk/js/THIRD_PARTY_NOTICES.md` に生成する（git 管理外、tarball に同梱）。`check:pack` は 1 つでも欠けると失敗する。
 - **wasm サイズ**: 初回読み込みを短くするため、`npm run wasm` はサイズ優先でビルドする（LTO・`codegen-units = 1`・`opt-level = "s"`・`wasm-opt -Os`）。ワークスペースの `[profile.release]` はサービスと共有なので変えず、`--config` で上書きする。
 - **CSS**: JS からは import せず利用側が `player.css` / `controls.css` を読む。
 
