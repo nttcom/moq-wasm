@@ -1,7 +1,7 @@
 # The MoQ bots and the libraries they share, locked together because one image
 # (examples/python/Dockerfile) runs them all from /app/.venv. haas-asr-server and
 # system-one-server are not members: each builds its own CUDA image from its own directory,
-# and haas-asr-server's torch and NeMo overrides would bind every bot.
+# and haas-asr-server's torch constraint and overrides of NeMo's pins would bind every bot.
 [tool.uv.workspace]
 members = ["moq-*"]
 
