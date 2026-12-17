@@ -1,7 +1,44 @@
-use mediapack::mp4::{Mp4Index as SampleIndex, SampleKind};
+use mediapack::mp4::{Mp4Index as SampleIndex, SampleKind, parse_atom_header};
 use wasm_bindgen::prelude::*;
 
 use crate::js_error;
+
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// A top-level MP4 atom header (ISO/IEC 14496-12 §4.2) interpreted by
+/// `parseMp4AtomHeader`.
+#[wasm_bindgen]
+pub struct Mp4AtomHeader {
+    #[wasm_bindgen(getter_with_clone)]
+    pub kind: String,
+    pub size: f64,
+    #[wasm_bindgen(js_name = headerLength)]
+    pub header_length: u32,
+}
+
+/// Interprets the atom header at the start of `bytes`, with `remaining` bytes
+/// left in the file from that atom. A header size of 1 reads the 64-bit size
+/// and a size of 0 runs to the end of the file; the atom must cover its header
+/// and fit in `remaining`.
+#[wasm_bindgen(js_name = parseMp4AtomHeader)]
+pub fn parse_mp4_atom_header(bytes: &[u8], remaining: f64) -> Result<Mp4AtomHeader, JsValue> {
+    if !remaining.is_finite()
+        || remaining < 0.0
+        || remaining.fract() != 0.0
+        || remaining > MAX_SAFE_INTEGER
+    {
+        return Err(js_error(
+            "the remaining byte count must be a non-negative safe integer",
+        ));
+    }
+    let header =
+        parse_atom_header(bytes, remaining as u64).map_err(|err| js_error(err.to_string()))?;
+    Ok(Mp4AtomHeader {
+        kind: header.kind.iter().map(|&byte| byte as char).collect(),
+        size: header.size as f64,
+        header_length: u32::from(header.header_length),
+    })
+}
 
 #[wasm_bindgen]
 pub struct Mp4VideoTrack {

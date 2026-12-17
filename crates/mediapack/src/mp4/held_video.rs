@@ -3,10 +3,14 @@ use crate::{
     sample::{Timestamp, VideoSample},
 };
 
+/// A nominal 30 fps frame in `VIDEO_TIMESCALE` ticks, used for a sample that
+/// has no next sample to define its duration.
+const NOMINAL_FRAME_DURATION: u32 = VIDEO_TIMESCALE / 30;
+
 #[derive(Default)]
 pub(super) struct HeldVideo {
     pending: Option<VideoSample>,
-    last_duration: u32,
+    last_duration: Option<u32>,
 }
 
 impl HeldVideo {
@@ -29,13 +33,19 @@ impl HeldVideo {
         }
         let next_ticks = sample.dts.ticks(VIDEO_TIMESCALE);
         let previous = self.pending.replace(sample)?;
-        self.last_duration = (next_ticks - previous.dts.ticks(VIDEO_TIMESCALE)) as u32;
-        Some((previous, self.last_duration))
+        let duration = (next_ticks - previous.dts.ticks(VIDEO_TIMESCALE)) as u32;
+        self.last_duration = Some(duration);
+        Some((previous, duration))
     }
 
+    /// The held sample, lasting as long as the previous interval, or a
+    /// nominal frame when it is the only sample.
     pub(super) fn finish(&mut self) -> Option<(VideoSample, u32)> {
         let sample = self.pending.take()?;
-        Some((sample, self.last_duration))
+        Some((
+            sample,
+            self.last_duration.take().unwrap_or(NOMINAL_FRAME_DURATION),
+        ))
     }
 }
 
@@ -73,6 +83,19 @@ mod tests {
         assert_eq!((times(&repeated), repeated_duration), ((11, 40_011), 4_499));
     }
 
+    #[test]
+    fn a_track_of_one_sample_ends_at_a_nominal_frame_duration() {
+        // Arrange
+        let mut held = HeldVideo::default();
+        held.push(&sample(0));
+
+        // Act
+        let (_, duration) = held.finish().unwrap();
+
+        // Assert
+        assert_eq!(duration, 3_000);
+    }
+
     mod properties {
         use proptest::{collection::vec, prelude::*};
 
@@ -90,15 +113,20 @@ mod tests {
         }
 
         fn decode_times() -> impl Strategy<Value = Vec<u64>> {
-            (0..1u64 << 40, vec(step(), 0..32)).prop_map(|(start, steps)| {
-                let mut dts = start;
-                std::iter::once(start)
-                    .chain(steps.into_iter().map(|step| {
-                        dts = dts.saturating_add_signed(step);
-                        dts
-                    }))
-                    .collect()
-            })
+            (
+                0..1u64 << 40,
+                prop_oneof![Just(0usize), Just(1usize), 2..32usize],
+            )
+                .prop_flat_map(|(start, len)| (Just(start), vec(step(), len)))
+                .prop_map(|(start, steps)| {
+                    let mut dts = start;
+                    std::iter::once(start)
+                        .chain(steps.into_iter().map(|step| {
+                            dts = dts.saturating_add_signed(step);
+                            dts
+                        }))
+                        .collect()
+                })
         }
 
         fn ticks(sample: &VideoSample) -> u64 {
@@ -118,8 +146,9 @@ mod tests {
                     .collect();
                 out.extend(held.finish());
 
-                // Assert
+                // Assert: every sample has a non-zero duration
                 prop_assert_eq!(out.len(), decode_times.len());
+                prop_assert!(out.iter().all(|(_, duration)| *duration > 0));
                 for pair in out.windows(2) {
                     let [(previous, duration), (next, _)] = pair else { unreachable!() };
                     prop_assert!(ticks(previous) < ticks(next));

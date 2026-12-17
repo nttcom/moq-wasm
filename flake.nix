@@ -55,6 +55,7 @@
               libclang
               nodejs_24
               pkg-config
+              uv
               wasm-pack
             ]
             ++ darwinPackages;

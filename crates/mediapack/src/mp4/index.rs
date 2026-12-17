@@ -4,10 +4,7 @@ use bytes::Bytes;
 use crate::{
     h264::AvcDecoderConfigurationRecord,
     mp4::{
-        atom::{
-            HEADER_LENGTH as ATOM_HEADER_LENGTH, atoms, find, find_full_atom, full_atom, peek,
-            read_u32, read_u64,
-        },
+        atom::{atoms, find, find_full_atom, full_atom, parse_atom_header, read_u32, read_u64},
         track::{Media, annexb_access_unit, find_path, read_timescale, read_track},
     },
     sample::{AudioConfig, Timestamp, VideoConfig},
@@ -50,10 +47,9 @@ impl Mp4Index {
     /// Parses the `moov` atom of a file of `file_size` bytes. Fails when the
     /// sample table places a sample past the end of the file.
     pub fn parse(moov: &[u8], file_size: u64) -> Result<Self> {
-        let (size, kind) = peek(moov)?.context("moov atom header is truncated")?;
-        ensure!(kind == b"moov", "expected a moov atom");
-        ensure!(size <= moov.len(), "moov atom is truncated");
-        let payload = &moov[ATOM_HEADER_LENGTH..size];
+        let header = parse_atom_header(moov, moov.len() as u64)?;
+        ensure!(header.kind == *b"moov", "expected a moov atom");
+        let payload = &moov[usize::from(header.header_length)..header.size as usize];
         let movie_timescale = read_movie_timescale(payload)?;
 
         let mut video = None;
@@ -419,7 +415,7 @@ fn expand_run_lengths(runs: &[(u32, u32)], sample_count: usize) -> Vec<u32> {
 mod tests {
     use super::*;
     use crate::{
-        mp4::Demuxer,
+        mp4::{Demuxer, atom::peek},
         parameter_sets::NalDecoderConfig,
         sample::MediaEvent,
         test_support::{FIXTURE_MP3_MP4, FIXTURE_PROGRESSIVE_MP4, atom_offsets},
@@ -614,7 +610,7 @@ mod tests {
 
     #[test]
     fn rejects_a_moov_header_with_an_invalid_size() {
-        for size in [0u32, 1, 7] {
+        for size in [2u32, 3, 4, 5, 6, 7] {
             // Arrange
             let mut moov = moov(FIXTURE_PROGRESSIVE_MP4).to_vec();
             moov[..4].copy_from_slice(&size.to_be_bytes());
@@ -629,6 +625,33 @@ mod tests {
             assert!(error.contains("moov"), "size {size}: {error}");
             assert!(error.contains(&size.to_string()), "size {size}: {error}");
         }
+    }
+
+    #[test]
+    fn indexes_a_moov_atom_with_a_64_bit_or_running_size() {
+        // Arrange
+        let original = moov(FIXTURE_PROGRESSIVE_MP4);
+        let size = u32::from_be_bytes(original[..4].try_into().unwrap()) as u64;
+        let mut running = original.to_vec();
+        running[..4].copy_from_slice(&0u32.to_be_bytes());
+        let mut extended = vec![0, 0, 0, 1, b'm', b'o', b'o', b'v'];
+        extended.extend_from_slice(&(size + 8).to_be_bytes());
+        extended.extend_from_slice(&original[8..]);
+
+        // Act
+        let expected = of_kind(
+            &parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap(),
+            SampleKind::Video,
+        )
+        .len();
+        let running_index =
+            Mp4Index::parse(&running, FIXTURE_PROGRESSIVE_MP4.len() as u64).unwrap();
+        let extended_index =
+            Mp4Index::parse(&extended, FIXTURE_PROGRESSIVE_MP4.len() as u64).unwrap();
+
+        // Assert
+        assert_eq!(of_kind(&running_index, SampleKind::Video).len(), expected);
+        assert_eq!(of_kind(&extended_index, SampleKind::Video).len(), expected);
     }
 
     #[test]

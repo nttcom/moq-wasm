@@ -268,12 +268,7 @@ mod tests {
             std::time::Duration::from_secs(60),
         );
         let renewed = auth_token::sign_token(&renewed, "secret").unwrap();
-        let read_claims = moqt::TokenClaimsReader::new(|token| {
-            auth_token::decode_unverified_claims(token).map(|claims| moqt::TokenClaims {
-                app_id: claims.app_id,
-                expires_at: claims.exp.map(std::time::Duration::from_secs),
-            })
-        });
+        let read_claims = auth_token::token_claims_reader();
 
         // Act
         let result = tokio::time::timeout(

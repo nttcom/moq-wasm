@@ -89,7 +89,7 @@ jobs:
             case "$path" in
               sdk/js/Cargo.toml|sdk/js/wasm/*) ;;
               # prettier reads .gitignore as an ignore file.
-              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*) js=true ;;
+              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*|tests/browser-e2e/*) js=true ;;
             esac
 
             # The wasm and noise-suppressor crates and the crates they build from (cargo tree -p wasm -p noise-suppressor --target wasm32-unknown-unknown).
@@ -187,6 +187,11 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Install Rust
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
       - name: Test the checker
         run: python3 -m unittest discover .github/scripts
       # HEAD is the pull request's merge commit, whose first parent is the base.
@@ -274,7 +279,7 @@ jobs:
         run: npm ci
         working-directory: examples/browser
       - name: Check code formatting
-        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
+        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
   browser-unit-test:
     needs: changes
     if: needs.changes.outputs.js == 'true'

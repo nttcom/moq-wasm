@@ -1,0 +1,44 @@
+import { type RecordingToken, bearerHeaders } from './http'
+import { RecorderError } from './recording'
+
+export type RecordingLayout = 'combined' | 'per-track'
+export type RecordingFormat = 'mp4' | 'moq'
+
+export type RoomRecordingState = 'starting' | 'recording' | 'stopping' | 'finished' | 'failed'
+
+export type CompositeState = 'waiting' | 'composing' | 'done' | 'skipped' | 'failed'
+
+export interface RoomRecording {
+  id: string
+  namespace_prefix: string
+  layout: RecordingLayout
+  format: RecordingFormat
+  state: RoomRecordingState
+  error: string | null
+  members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
+  /// `null` unless the recording was started with `composite`.
+  composite: { state: CompositeState; error: string | null } | null
+}
+
+/// A recorder and the bearer token its requests carry, read on every request so a refreshed one is used.
+export interface Recorder {
+  url: string
+  token: RecordingToken
+}
+
+/// The recorder's recordings under `namespacePrefix`. Rejects with
+/// `RecorderError` when the recorder refuses the request.
+export async function listRecordings(recorder: Recorder, namespacePrefix: string): Promise<RoomRecording[]> {
+  const query = new URLSearchParams({ namespace_prefix: namespacePrefix })
+  const response = await fetch(`${recorder.url}/recordings?${query}`, {
+    headers: await bearerHeaders(recorder.token)
+  })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new RecorderError(
+      response.status,
+      typeof body.error === 'string' ? body.error : `recorder answered ${response.status}`
+    )
+  }
+  return (body as { recordings: RoomRecording[] }).recordings
+}

@@ -32,13 +32,9 @@ export {
 } from './remoteBroadcast'
 export { botNamespace, botTypeOf } from './bots'
 export { type ChatTimeline, type EventTimeline } from './eventTimelineWriter'
+export { type ChatPayload, type EventKind, decodeChatPayload, encodeChatPayload, eventKindOf } from './chat'
 export { type EventRecord, parseEventTimelineObject } from './eventTimeline'
-export {
-  type RecordedEvent,
-  type RecordedEventKind,
-  type ShownRecordedEvents,
-  readRecordedEvents
-} from './recordedEvents'
+export { type RecordedEvent, type ShownRecordedEvents, readRecordedEvents } from './recordedEvents'
 export { type TranscriptRecord, type TranscriptSubscription, subscribeTranscript } from './transcript'
 export { type BroadcastWatch, type WatchBroadcastsOptions, watchBroadcasts } from './watchBroadcasts'
 export { type PhoneCallState } from './callStates'
@@ -93,4 +89,5 @@ export {
   buildMsfCatalogJson,
   extractCatalogTracks
 } from './catalog'
-export { Mp4AudioTrack, Mp4Broadcast, Mp4Index, Mp4SampleTable, Mp4VideoTrack, parseCatalog } from '../../pkg/moqt'
+export { Mp4Broadcast, parseCatalog } from '../../pkg/moqt'
+export { type Mp4AudioInfo, type Mp4VideoInfo, Mp4File, openMp4 } from './mp4File'

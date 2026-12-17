@@ -8,11 +8,12 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 | --- | --- | --- |
 | `whisper`（既定） | faster-whisper `small`（`--model` で変更） | bot 内 CPU |
 | `granite-speech-5-470m` | Granite Speech 5.0 470m | bot 内 CPU |
+| `cohere-transcribe-2.0-nano` | [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | bot 内 CPU |
 | `qwen3-asr` | Qwen3-ASR-1.7B | GPU Cloud Run（[asr-on-cloud-run.md](../asr-on-cloud-run.md)） |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | GPU Cloud Run（同上） |
 | `haas-ja` | Haas-ja-v1.0 | GPU Cloud Run（[haas-asr-server](../haas-asr-server/README.md)） |
 
-Meeting の選択肢は `haas-ja` だけです。ほかの認識器を使う場合は、bot に設定した `asr` を bot-dispatcher の `options` で指定します。
+Meeting の選択肢は `haas-ja`、`cohere-transcribe-2.0-nano` です。ほかの認識器を使う場合は、bot に設定した `asr` を bot-dispatcher の `options` で指定します。
 
 ```mermaid
 sequenceDiagram

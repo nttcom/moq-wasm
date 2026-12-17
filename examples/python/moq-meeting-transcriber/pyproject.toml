@@ -11,7 +11,7 @@ dependencies = [
     "pipecat-ai[silero]>=1.12",
     "torch>=2.11",
     "torchaudio>=2.11",
-    "transformers>=5.16",
+    "transformers>=5.27",
 ]
 
 [build-system]

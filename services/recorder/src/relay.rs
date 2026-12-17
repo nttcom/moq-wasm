@@ -1,11 +1,10 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use broadcast::parse_namespace_path;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RefreshToken, Session, Subscription,
-    TokenClaims, TokenClaimsReader, TokenKeeper, TrackName, TrackReader,
+    TokenKeeper, TrackName, TrackReader,
     fetch::{FetchDataReceiver, FetchOption},
     object::{ContentExists, Location},
     subscribe::{FilterType, SubscribeOption},
@@ -65,7 +64,7 @@ impl RelayConnection {
         match TokenKeeper::run(
             connection.session.clone(),
             refresh,
-            TokenClaimsReader::new(read_token_claims),
+            auth_token::token_claims_reader(),
         ) {
             Ok(keeper) => connection._token_keeper = Some(keeper),
             Err(error) => {
@@ -82,13 +81,6 @@ impl RelayConnection {
 }
 
 const FETCHED_GROUP_OBJECTS: u64 = 60;
-
-fn read_token_claims(token: &str) -> Option<TokenClaims> {
-    auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
-        app_id: claims.app_id,
-        expires_at: claims.exp.map(Duration::from_secs),
-    })
-}
 
 pub(crate) struct Track {
     pub(crate) subscription: Subscription,

@@ -616,6 +616,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reset_beyond_the_advertised_window_is_a_flow_control_error() {
+        // Arrange: a raw peer that ignores the stream window this side advertised
+        let (client, mut raw_sink, mut raw_source) =
+            client_with_raw_peer(TransportParameters::default()).await;
+
+        // Act: RESET_STREAM final size past the stream window, still inside the connection window
+        raw_sink
+            .send(record(Frame::ResetStream {
+                stream_id: 3,
+                error_code: 0,
+                final_size: STREAM_RECEIVE_WINDOW + 1,
+            }))
+            .await
+            .unwrap();
+        let close = within(async {
+            loop {
+                let record = raw_source.receive().await.unwrap().unwrap();
+                if let Some(Frame::ConnectionClose(close)) = Frame::decode_record(record)
+                    .unwrap()
+                    .into_iter()
+                    .find(|frame| matches!(frame, Frame::ConnectionClose(_)))
+                {
+                    return close;
+                }
+            }
+        })
+        .await;
+
+        // Assert
+        assert!(matches!(
+            close,
+            ConnectionClose::Transport { error_code, .. }
+                if error_code == TransportErrorCode::FlowControlError as u64
+        ));
+        assert!(within(client.closed()).await.code.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reset_at_the_edge_of_the_advertised_window_reaches_the_reader() {
+        // Arrange: stream 3 open and accepted
+        let (client, mut raw_sink, _raw_source) =
+            client_with_raw_peer(TransportParameters::default()).await;
+        raw_sink
+            .send(record(Frame::Stream {
+                stream_id: 3,
+                offset: 0,
+                data: Bytes::from_static(b"x"),
+                fin: false,
+            }))
+            .await
+            .unwrap();
+        let mut receive_stream = within(client.accept_uni()).await.unwrap();
+
+        // Act: RESET_STREAM final size exactly at the stream window
+        raw_sink
+            .send(record(Frame::ResetStream {
+                stream_id: 3,
+                error_code: 9,
+                final_size: STREAM_RECEIVE_WINDOW,
+            }))
+            .await
+            .unwrap();
+        let result = within(read_to_end(&mut receive_stream)).await;
+        raw_sink
+            .send(record(Frame::Stream {
+                stream_id: 7,
+                offset: 0,
+                data: Bytes::from_static(b"y"),
+                fin: true,
+            }))
+            .await
+            .unwrap();
+        let still_open = within(client.accept_uni()).await;
+
+        // Assert
+        assert_eq!(result, Err(ReadError::Reset(9)));
+        assert!(still_open.is_ok());
+    }
+
+    #[tokio::test]
     async fn a_reset_after_the_fin_is_ignored_but_data_after_it_is_not() {
         // Arrange: stream 3 delivered and read to its end
         let (client, mut raw_sink, mut raw_source) =

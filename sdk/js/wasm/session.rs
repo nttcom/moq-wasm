@@ -4,7 +4,7 @@ use js_sys::{Function, Promise, Uint8Array};
 use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers};
 use moqt::{
     AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, RefreshToken, TerminationErrorCode,
-    TokenClaims, TokenClaimsReader, Version,
+    Version,
     client::{
         self, FetchError, FetchReadError, GroupReadError, GroupStartOptions, PublishTrackOptions,
         ReceivedObject, RequestError, SubscribeOptions, SubscriptionEvent,
@@ -72,7 +72,7 @@ impl Session {
                 let session = Arc::new(client::Session::new(session));
                 let token_keeper = token_refresh.map(|refresh| {
                     let session = session.clone();
-                    let read_claims = TokenClaimsReader::new(read_token_claims);
+                    let read_claims = auth_token::token_claims_reader();
                     spawn("moq-wasm-token-keeper", async move {
                         loop {
                             let generation = session.connection_generation();
@@ -825,13 +825,6 @@ pub struct TransportStats {
     /// The current connection's smoothed RTT in ms; absent while unknown.
     #[wasm_bindgen(readonly, js_name = rttMs)]
     pub rtt_ms: Option<f64>,
-}
-
-fn read_token_claims(token: &str) -> Option<TokenClaims> {
-    auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
-        app_id: claims.app_id,
-        expires_at: claims.exp.map(Duration::from_secs),
-    })
 }
 
 fn token_source(

@@ -274,6 +274,7 @@ dependencies = [
  "clap",
  "http-server",
  "hyper 1.12.0",
+ "moqt",
  "reqwest",
  "serde",
  "serde_json",

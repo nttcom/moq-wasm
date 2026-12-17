@@ -15,9 +15,15 @@ pub struct NamespaceEvent {
     pub active: bool,
 }
 
+#[derive(Default)]
+struct Registry {
+    watchers: Vec<Arc<Watcher>>,
+    closed: bool,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct NamespaceWatchers {
-    watchers: Arc<Mutex<Vec<Arc<Watcher>>>>,
+    registry: Arc<Mutex<Registry>>,
 }
 
 struct Watcher {
@@ -39,7 +45,14 @@ impl NamespaceWatchers {
             queue: Mutex::new(CoalescingQueue::default()),
             pushed: Notify::new(),
         });
-        lock_ignoring_poison(&self.watchers).push(watcher.clone());
+        let mut registry = lock_ignoring_poison(&self.registry);
+        // `close` sets `closed` while holding this lock, so a watch either is
+        // drained there or is created already closed.
+        if registry.closed {
+            watcher.queue().closed = true;
+        } else {
+            registry.watchers.push(watcher.clone());
+        }
         NamespaceEventReceiver {
             watchers: self.clone(),
             watcher,
@@ -66,14 +79,16 @@ impl NamespaceWatchers {
     }
 
     pub(crate) fn close(&self) {
-        for watcher in lock_ignoring_poison(&self.watchers).drain(..) {
+        let mut registry = lock_ignoring_poison(&self.registry);
+        registry.closed = true;
+        for watcher in registry.watchers.drain(..) {
             watcher.queue().closed = true;
             watcher.pushed.notify_waiters();
         }
     }
 
     fn notify(&self, namespace: TrackNamespace, active: bool) {
-        for watcher in lock_ignoring_poison(&self.watchers).iter() {
+        for watcher in lock_ignoring_poison(&self.registry).watchers.iter() {
             if namespace.starts_with(&watcher.prefix) {
                 watcher.queue().push(namespace.clone(), active);
                 watcher.pushed.notify_waiters();
@@ -82,12 +97,15 @@ impl NamespaceWatchers {
     }
 
     fn remove(&self, watcher: &Arc<Watcher>) {
-        lock_ignoring_poison(&self.watchers).retain(|registered| !Arc::ptr_eq(registered, watcher));
+        lock_ignoring_poison(&self.registry)
+            .watchers
+            .retain(|registered| !Arc::ptr_eq(registered, watcher));
     }
 
     #[cfg(test)]
     pub(crate) fn probes(&self) -> Vec<QueueProbe> {
-        lock_ignoring_poison(&self.watchers)
+        lock_ignoring_poison(&self.registry)
+            .watchers
             .iter()
             .cloned()
             .map(QueueProbe)
@@ -278,7 +296,7 @@ mod tests {
         // Assert
         assert_eq!(received, None);
         assert!(room.recv().await.is_none());
-        assert!(lock_ignoring_poison(&watchers.watchers).is_empty());
+        assert!(lock_ignoring_poison(&watchers.registry).watchers.is_empty());
     }
 
     #[tokio::test]
@@ -305,7 +323,7 @@ mod tests {
         drop(room);
 
         // Assert
-        assert!(lock_ignoring_poison(&watchers.watchers).is_empty());
+        assert!(lock_ignoring_poison(&watchers.registry).watchers.is_empty());
     }
 
     mod properties {

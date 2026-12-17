@@ -1,6 +1,6 @@
 // Records the V8 coverage of the SDK's modules on every Chromium page a Playwright worker opens, and in the
 // page's Web Workers, when `MOQ_COVERAGE_DIR` is set. `scripts/coverage.mjs` reads the files it writes.
-// Loaded by `examples/browser/playwright.config.ts`, which every Playwright worker evaluates.
+// Loaded by `tests/browser-e2e/playwright.config.ts`, which every Playwright worker evaluates.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'

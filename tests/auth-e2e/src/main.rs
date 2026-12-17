@@ -21,7 +21,7 @@ use anyhow::{Context, bail};
 use bytes::Bytes;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, SessionEvent, Subscription, TokenClaims, TokenClaimsReader, TrackName, TrackNamespace,
+    Session, SessionEvent, Subscription, TrackName, TrackNamespace,
     object::{
         ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, Subgroup,
         SubgroupStart, TrackData,
@@ -326,7 +326,7 @@ async fn expect_refreshed_session_outlives_short_token(
 ) -> anyhow::Result<()> {
     let session = connect(&url, Some(&tokens.short)).await?;
     let connected_at = tokio::time::Instant::now();
-    let read_claims = TokenClaimsReader::new(read_token_claims);
+    let read_claims = auth_token::token_claims_reader();
 
     let error = session
         .refresh_token(tokens.relay.clone(), read_claims.clone())
@@ -360,13 +360,6 @@ async fn expect_refreshed_session_outlives_short_token(
         "refreshed session outlived the short token"
     );
     Ok(())
-}
-
-fn read_token_claims(token: &str) -> Option<TokenClaims> {
-    auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
-        app_id: claims.app_id,
-        expires_at: claims.exp.map(Duration::from_secs),
-    })
 }
 
 fn expect_unauthorized(error: RequestFailure, label: &str) -> anyhow::Result<()> {

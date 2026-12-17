@@ -20,6 +20,7 @@ redis = { version = "1.2.2", default-features = false, features = ["tokio-comp",
 thiserror = { workspace = true }
 
 [dev-dependencies]
+auth-token = { path = "../../crates/auth-token", features = ["moqt"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
 model-traces = { path = "../../tests/model-traces" }
 moqt = { path = "../../crates/moqt", features = ["test-support"] }

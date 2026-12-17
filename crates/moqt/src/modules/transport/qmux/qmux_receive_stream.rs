@@ -130,6 +130,16 @@ impl ReceiveShared {
                 "RESET_STREAM final size disagrees with the data received",
             ));
         }
+        // RFC 9000 §4.5: the final size is flow-control credit the stream consumed.
+        if final_size > state.advertised {
+            return Err(ProtocolError::new(
+                TransportErrorCode::FlowControlError,
+                format!(
+                    "RESET_STREAM final size {final_size} exceeds the window {}",
+                    state.advertised
+                ),
+            ));
+        }
         let counted = final_size - state.received;
         let discarded = final_size - state.consumed;
         let freed = state.abandoned;

@@ -1,13 +1,12 @@
 import { type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
+import { type EventKind, eventKindOf } from './chat'
 import { parseEventTimelineRecords } from './eventTimeline'
 import type { BroadcastCatalog } from './player/broadcastCatalog'
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn
 const CAPTION_US = 4_000_000
-
-export type RecordedEventKind = 'chat' | 'transcript'
 
 /// One record of a participant's event timeline track in a replayed
 /// recording, with its media time in microseconds since the recording
@@ -23,17 +22,11 @@ export type RecordedEvent = {
   readonly data: unknown
   /// `chat` or `transcript` for the event types the SDK understands;
   /// `undefined` for another `eventType`.
-  readonly kind?: RecordedEventKind
+  readonly kind?: EventKind
   /// The transcript record's speaker, or the participant for another event.
   readonly speaker: string
   /// The record's `data.text` when `data` has a string `text`, otherwise `undefined`.
   readonly text?: string
-}
-
-const EVENT_KINDS: Readonly<Record<string, RecordedEventKind>> = {
-  'io.skyway.research.moqt.chat.v1': 'chat',
-  'com.skyway.chat.v1': 'chat',
-  'io.skyway.research.moqt.transcript.v1': 'transcript'
 }
 
 /// The events of every event timeline track the replay catalog of
@@ -62,7 +55,7 @@ export async function readRecordedEvents(catalog: BroadcastCatalog, participant:
     }
     const trackNamespace = catalogTrackNamespace(track, namespace)
     const eventType = track.eventType
-    const kind = EVENT_KINDS[eventType]
+    const kind = eventKindOf(eventType)
     for (const payload of await fetchTrackPayloads(session, trackNamespace, track.name)) {
       for (const record of parseEventTimelineRecords(payload) ?? []) {
         const event = recordedEvent(record, eventType, kind, participant)
@@ -102,7 +95,7 @@ export function shownRecordedEvents(
 function recordedEvent(
   record: { T?: number; L?: [number, number]; M?: number; data: unknown },
   eventType: string,
-  kind: RecordedEventKind | undefined,
+  kind: EventKind | undefined,
   participant: string
 ): RecordedEvent | undefined {
   const { M, data } = record

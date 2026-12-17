@@ -12,6 +12,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true, features = ["derive"], optional = true }
+moqt = { path = "../moqt", optional = true }
 reqwest = { workspace = true, features = ["json", "rustls"], optional = true }
 telemetry-otlp = { path = "../telemetry-otlp", optional = true }
 
@@ -26,6 +27,7 @@ default = ["hmac"]
 # the crate building for wasm32.
 hmac = ["dep:anyhow", "dep:aws-lc-rs"]
 cli = ["dep:clap", "hmac"]
+moqt = ["dep:moqt"]
 temporary-apps-client = ["dep:anyhow", "dep:reqwest"]
 vts-client = ["dep:anyhow", "dep:reqwest", "dep:telemetry-otlp"]
 

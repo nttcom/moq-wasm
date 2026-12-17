@@ -233,6 +233,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_track_finished_after_one_video_sample_lasts_a_nominal_frame() {
+        // Arrange
+        let mut muxer = muxer_with_both_tracks();
+        muxer.push(&video_event(0, true)).unwrap();
+
+        // Act
+        let flushed = muxer.finish().unwrap();
+
+        // Assert
+        let flushed_boxes = boxes(&flushed);
+        let flushed_traf = boxes(boxes(find(&flushed_boxes, "moof"))[1].1);
+        let trun = find(&flushed_traf, "trun");
+        assert_eq!(&trun[12..16], 3_000_u32.to_be_bytes());
+    }
+
+    #[test]
     fn strips_parameter_sets_from_video_sample_data() {
         // Arrange
         let mut muxer = muxer_with_both_tracks();

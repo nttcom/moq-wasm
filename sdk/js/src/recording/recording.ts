@@ -1,5 +1,6 @@
 import { sdkLog } from '../core/log'
 import type { MoqSession } from '../core/session'
+import { type RecordingToken, bearerHeaders } from './http'
 
 const TARGET = 'moq-wasm::recording'
 const OVERLAP_MS = 60_000
@@ -7,7 +8,7 @@ const OVERLAP_MS = 60_000
 export type OpenRecordingOptions = {
   /// Sent as `Authorization: Bearer`. A function is called before each `publish` request,
   /// the renewals included.
-  token?: string | (() => Promise<string>)
+  token?: RecordingToken
 }
 
 /// Recorder `publish` error (401/403 auth, 404 unknown, 409 unfinished or non-moq, 503 busy or cannot verify token).
@@ -32,7 +33,7 @@ const PAGE: RecordingEnvironment = {
   clearTimeout: (timer) => window.clearTimeout(timer)
 }
 
-type PublishRequest = { url: string; token: OpenRecordingOptions['token'] }
+type PublishRequest = { url: string; token: RecordingToken | undefined }
 
 /// Request replay of recording `id` and hold the stream open until `close()` or `session.closed`.
 /// Renews every `renew_after_seconds` (closing the previous response 60 s later) and reopens immediately if a response ends on its own.
@@ -177,10 +178,10 @@ async function openAnswer(
   environment: RecordingEnvironment,
   controller: AbortController
 ): Promise<{ prefix: string[]; startedAtMs: number; answer: Answer }> {
-  const token = typeof request.token === 'function' ? await request.token() : request.token
+  const headers = await bearerHeaders(request.token)
   const response = await environment.fetch(request.url, {
     method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers,
     signal: controller.signal
   })
   if (!response.ok) {

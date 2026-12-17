@@ -21,12 +21,7 @@ registerHooks({
 // as the Vite build does, so unit tests need no built package or wasm module.
 // The media entry point re-exports these names from the wasm package.
 const WASM_STUB = `data:text/javascript,${encodeURIComponent(
-  'export function parseCatalog(text) { return JSON.parse(text) }\n' +
-    'export class Mp4AudioTrack {}\n' +
-    'export class Mp4Broadcast {}\n' +
-    'export class Mp4Index {}\n' +
-    'export class Mp4SampleTable {}\n' +
-    'export class Mp4VideoTrack {}'
+  'export function parseCatalog(text) { return JSON.parse(text) }\n' + 'export class Mp4Broadcast {}'
 )}`
 
 registerHooks({
@@ -43,7 +38,6 @@ registerHooks({
 
 export default defineConfig({
   testDir: '.',
-  testIgnore: ['tests/**'],
   testMatch: /\.test\.ts$/,
   outputDir: './test-results/unit',
   reporter: 'list'
