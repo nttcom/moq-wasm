@@ -89,11 +89,10 @@ export class MediaPublisher {
     await this.camera?.setAudioProcessor(this.audioProcessor())
   }
 
+  /// Replaces a running camera in the same published track.
   async startCamera(deviceId?: string): Promise<void> {
-    if (this.cameraStream) {
-      return
-    }
     const camera = this.started()
+    const previous = this.cameraStream
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
         width: this.videoCaptureConstraints.width ?? this.videoEncodingSettings.width,
@@ -103,13 +102,21 @@ export class MediaPublisher {
       },
       audio: false
     })
-    this.cameraStream = stream
-    this.handlers.onLocalCameraStream?.(stream)
-    const [track] = stream.getVideoTracks()
-    track.onended = () => {
-      this.stopCamera().catch((error) => console.warn('Failed to stop camera on track end', error))
+    try {
+      this.cameraStream = stream
+      this.handlers.onLocalCameraStream?.(stream)
+      const [track] = stream.getVideoTracks()
+      track.onended = () => {
+        this.stopCamera().catch((error) => console.warn('Failed to stop camera on track end', error))
+      }
+      await camera.setVideo(track)
+    } catch (error) {
+      this.cameraStream = previous
+      this.handlers.onLocalCameraStream?.(previous)
+      releaseStream(stream)
+      throw error
     }
-    await camera.setVideo(track)
+    releaseStream(previous)
   }
 
   async stopCamera(): Promise<void> {

@@ -182,37 +182,40 @@ export async function enableMedia(model: MeetingClientPageModel, { camera = true
   await expect(model.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ', { timeout: 15_000 })
 }
 
+export type RecaptureKind = 'audio' | 'video'
+
 // Serialized into the page by addInitScript, so nothing outside its body is in scope.
-function recordCapturedMicrophones(): void {
-  const page = window as unknown as { microphones: MediaStreamTrack[] }
-  page.microphones = []
+function recordCapturedTracks(kind: RecaptureKind): void {
+  const page = window as unknown as { capturedTracks: MediaStreamTrack[] }
+  page.capturedTracks = []
   const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
   navigator.mediaDevices.getUserMedia = async (constraints) => {
     const stream = await getUserMedia(constraints)
-    page.microphones.push(...stream.getAudioTracks())
+    page.capturedTracks.push(...(kind === 'audio' ? stream.getAudioTracks() : stream.getVideoTracks()))
     return stream
   }
 }
 
-// Join alice and bob with bob's microphone on; statuses are recorded only after alice has subscribed bob's audio.
-export async function arrangeAudioRecaptureMeeting(browser: Browser, roomPrefix: string) {
+// Join alice and bob with bob's `kind` device on; statuses are recorded only after alice has subscribed bob's track.
+export async function arrangeRecaptureMeeting(browser: Browser, roomPrefix: string, kind: RecaptureKind) {
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
   try {
-    await bob.context.addInitScript(recordCapturedMicrophones)
+    await bob.context.addInitScript(recordCapturedTracks, kind)
     await bob.page.page.reload()
     const roomName = `${roomPrefix}-${Date.now()}`
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await joinRoom(bob.page, roomName, 'bob', 'a')
     await enableMedia(bob.page)
-    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed', 60_000)
-    await alice.page.page.getByTestId('member-chip-bob').evaluate((chip) => {
+    await expectTrackStatus(alice.page.page, kind, 'bob', 'subscribed', 60_000)
+    const statusAttribute = `data-${kind}-status`
+    await alice.page.page.getByTestId('member-chip-bob').evaluate((chip, attribute) => {
       const statuses: (string | null)[] = []
-      ;(window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses = statuses
-      new MutationObserver(() => statuses.push(chip.getAttribute('data-audio-status'))).observe(chip, {
-        attributeFilter: ['data-audio-status']
+      ;(window as unknown as { bobRecapturedStatuses: (string | null)[] }).bobRecapturedStatuses = statuses
+      new MutationObserver(() => statuses.push(chip.getAttribute(attribute))).observe(chip, {
+        attributeFilter: [attribute]
       })
-    })
+    }, statusAttribute)
     return { alice, bob }
   } catch (error) {
     await alice.context.close()
@@ -221,24 +224,24 @@ export async function arrangeAudioRecaptureMeeting(browser: Browser, roomPrefix:
   }
 }
 
-export interface CapturedMicrophone {
+export interface CapturedTrack {
   live: boolean
   label: string
-  echoCancellation: boolean | undefined
+  settings: MediaTrackSettings
 }
 
-export function readCapturedMicrophones(page: Page): Promise<CapturedMicrophone[]> {
+export function readCapturedTracks(page: Page): Promise<CapturedTrack[]> {
   return page.evaluate(() =>
-    (window as unknown as { microphones: MediaStreamTrack[] }).microphones.map((track) => ({
+    (window as unknown as { capturedTracks: MediaStreamTrack[] }).capturedTracks.map((track) => ({
       live: track.readyState === 'live',
       label: track.label,
-      echoCancellation: track.getSettings().echoCancellation
+      settings: track.getSettings()
     }))
   )
 }
 
-export function readBobAudioStatuses(page: Page): Promise<(string | null)[]> {
-  return page.evaluate(() => (window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses)
+export function readBobRecapturedStatuses(page: Page): Promise<(string | null)[]> {
+  return page.evaluate(() => (window as unknown as { bobRecapturedStatuses: (string | null)[] }).bobRecapturedStatuses)
 }
 
 // Share this client's own tab, which the Playwright config picks without a dialog.

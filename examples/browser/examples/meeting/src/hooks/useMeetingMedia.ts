@@ -272,17 +272,20 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
 
   const selectVideoDevice = useCallback(
     async (deviceId: string) => {
-      setSelectedVideoDeviceId(deviceId)
       if (!session || !cameraEnabled) {
+        setSelectedVideoDeviceId(deviceId)
+        return
+      }
+      if (cameraBusy) {
         return
       }
       const { publisher } = session
       await withBusy(setCameraBusy, 'Failed to switch camera device', async () => {
-        await publisher.stopCamera()
         await publisher.startCamera(deviceId)
+        setSelectedVideoDeviceId(deviceId)
       })
     },
-    [cameraEnabled, session]
+    [cameraBusy, cameraEnabled, session]
   )
 
   const selectAudioDevice = useCallback(
@@ -334,7 +337,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     }
     await withBusy(setCaptureBusy, 'Failed to apply getUserMedia settings', async () => {
       if (captureSettings.videoEnabled) {
-        await publisher.stopCamera()
         await publisher.startCamera(selectedVideoDeviceId ?? undefined)
       } else if (cameraEnabled) {
         await publisher.stopCamera()
