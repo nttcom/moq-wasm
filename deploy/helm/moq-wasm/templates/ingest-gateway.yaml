@@ -16,6 +16,9 @@ spec:
     metadata:
       labels:
         {{- include "moq-wasm.selector" $selector | nindent 8 }}
+      annotations:
+        # Moving the Pod to another node would cut every stream.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       containers:
         - name: ingest-gateway

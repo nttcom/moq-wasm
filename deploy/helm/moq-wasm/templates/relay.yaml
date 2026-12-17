@@ -18,6 +18,9 @@ spec:
     metadata:
       labels:
         {{- include "moq-wasm.selector" $selector | nindent 8 }}
+      annotations:
+        # Moving the Pod to another node would disconnect every client of the relay.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       # Longer than RELAY_DRAIN_TIMEOUT_SECS (30 s) so that clients get GOAWAY and time to leave.
       terminationGracePeriodSeconds: 45
