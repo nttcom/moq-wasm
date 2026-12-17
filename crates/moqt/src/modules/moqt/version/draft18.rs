@@ -51,7 +51,7 @@ use crate::{
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
 use sent_requests::{CallerState, PendingResponse, RequestCancel, SentRequest};
-use served_fetch::ServedFetch;
+use served_fetch::{FetchProgress, ServedFetch};
 
 struct Binding {
     session: Weak<SessionContext>,
@@ -132,7 +132,7 @@ impl RequestStream {
             kind,
             sender,
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
-            fetch: ServedFetch::Open,
+            fetch: ServedFetch::default(),
             reader_stop: Arc::default(),
             drain: watch::channel(false).0,
             peer_ended: watch::channel(false).0,
@@ -562,7 +562,8 @@ impl ControlChannel {
             return Err(TransportSendError::ClosedStream);
         };
         if ends_request
-            && let ServedFetch::ResponseAttached(response) = &stream.fetch
+            && stream.fetch.progress == FetchProgress::Open
+            && let Some(response) = stream.fetch.response()
             && let Err(error) = response.reset(cancelled()).await
         {
             tracing::debug!(%error, request_id, "could not reset the response stream of a rejected FETCH");

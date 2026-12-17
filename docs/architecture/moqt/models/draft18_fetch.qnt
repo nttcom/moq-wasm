@@ -3,8 +3,8 @@
 //
 // Code (crates/moqt/src/modules/moqt/):
 // - version/draft18/served_fetch.rs: the `Requests::incoming` entry with
-//   `fetch` (`ServedFetch`: `Open`, `ResponseAttached`, `OkSent`,
-//   `ResponseEnded`; the entry's removal is `Done`); `advance_fetch`,
+//   `fetch` (`ServedFetch`: `response`, and `progress` of `Open`, `OkSent`,
+//   or `ResponseEnded`; the entry's removal is `Done`); `advance_fetch`,
 //   `fetch_response_ended`, `attach_fetch_response`, `reset_cancelled_fetch`.
 // - version/draft18.rs: `send_on_incoming`, `respond(FetchOk)` and
 //   `respond(Error)`.
@@ -26,7 +26,7 @@
 // - `appError`: `send_on_incoming(REQUEST_ERROR, ends_request)`: takes the
 //   entry and writes REQUEST_ERROR + FIN (the write fails after the peer's
 //   STOP_SENDING). With RESET_RESPONSE_ON_ERROR it first resets an attached
-//   response stream still open (`ServedFetch::ResponseAttached`).
+//   response stream still open (`FetchProgress::Open`).
 // - `openResponse`: `create_fetch_stream` / `FetchDataSender::new`:
 //   `attach_fetch_response` under the lock, or a reset and bail when the
 //   entry is gone (ATTACH_CHECKS_ENTRY).
@@ -73,9 +73,9 @@ module draft18_fetch {
   // already finished or reset, and returns Ok on one the peer stopped.
   const CLOSE_MAY_FAIL: bool
 
-  // The `incoming` entry of the FETCH and its `ServedFetch`.
+  // The `incoming` entry of the FETCH and its `ServedFetch::progress`.
   type Entry =
-    | EDelivered       // `Open` or `ResponseAttached`
+    | EDelivered       // `Open`
     | EOkSent          // `OkSent`
     | EResponseEnded   // `ResponseEnded`
     | ERemoved
@@ -106,7 +106,7 @@ module draft18_fetch {
 
   type State = {
     entry: Entry,
-    // `ServedFetch` holds the response stream.
+    // `ServedFetch::response` is set.
     attached: bool,
     half: Half,
     resp: Resp,
