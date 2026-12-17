@@ -131,7 +131,9 @@ mod tests {
     use mediapack::Timestamp;
 
     use super::*;
-    use crate::test_support::{FakeRelay, keyframe_at, unwatched_broadcast, vp8_config};
+    use crate::test_support::{
+        FakeRelay, cmaf_video_frames, keyframe_at, unwatched_broadcast, video_sample, vp8_config,
+    };
 
     fn wall_clock_micros() -> u64 {
         executor::system_time().as_micros() as u64
@@ -214,6 +216,34 @@ mod tests {
         assert!(
             format!("{err:#}").contains("MoQ publisher disconnected"),
             "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_cmaf_video_carries_the_last_frame_once_the_writer_is_dropped() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("writer-cmaf-last-frame");
+        let broadcast = relay.broadcast(&["live"]).await;
+        let mut writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
+        writer.push(MediaEvent::VideoConfig(vp8_config())).unwrap();
+        relay.newest_catalog().await;
+        let subscription = relay.subscribe("live", "video_cmaf").await;
+        writer.push(keyframe_at(40_000)).unwrap();
+        writer
+            .push(MediaEvent::Video(video_sample(80_000, false)))
+            .unwrap();
+        let timing = writer.shared_timing();
+
+        // Act
+        drop(writer);
+
+        // Assert
+        let fragments = relay.subscribed_objects(&subscription, 2).await;
+        let group = timing.alignment.aligned(40_000).unwrap();
+        let origin = timing.seeded_capture_origin().unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, origin),
+            [(group, 40), (group, 80)]
         );
     }
 }

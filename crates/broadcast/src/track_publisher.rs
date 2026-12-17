@@ -382,15 +382,15 @@ pub(crate) fn wall_clock() -> Timestamp {
 mod tests {
     use std::time::Duration;
 
-    use mediapack::aac::AudioSpecificConfig;
+    use mediapack::{VideoConfig, aac::AudioSpecificConfig, vp8::Vp8Config};
     use tokio::sync::{Notify, mpsc};
 
     use super::*;
     use crate::{
         broadcast::{VIDEO_TRACK_NAME, VideoTrackInfo},
         test_support::{
-            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, unwatched_broadcast,
-            video_sample, vp8_config,
+            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, cmaf_video_frames, decode_times, keyframe_at,
+            unwatched_broadcast, video_sample, vp8_config,
         },
     };
 
@@ -936,6 +936,66 @@ mod tests {
             .saturating_add(Timestamp::from_micros(40_000));
         assert_eq!(decoded.len(), 1);
         assert!(decoded[0].micros().abs_diff(captured.micros()) <= VIDEO_TICK_US);
+    }
+
+    #[tokio::test]
+    async fn the_cmaf_video_carries_the_last_frame_of_the_removed_video() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("publisher-cmaf-video-removed");
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
+        publisher
+            .push(&MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_cmaf").await;
+        publisher.push(&keyframe_at(40_000)).await.unwrap();
+        publisher.push(&video_at(80_000, false)).await.unwrap();
+
+        // Act
+        publisher.remove_track(VIDEO_TRACK_NAME).await.unwrap();
+
+        // Assert
+        let fragments = relay.subscribed_objects(&subscription, 2).await;
+        let group = publisher.timing.alignment.aligned(40_000).unwrap();
+        let origin = publisher.timing.seeded_capture_origin().unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, origin),
+            [(group, 40), (group, 80)]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_cmaf_video_carries_the_keyframe_it_held_at_a_configuration_change() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("publisher-cmaf-video-reconfigured");
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
+        publisher
+            .push(&MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_cmaf").await;
+        publisher.push(&keyframe_at(0)).await.unwrap();
+        publisher.push(&keyframe_at(40_000)).await.unwrap();
+
+        // Act
+        publisher
+            .push(&MediaEvent::VideoConfig(VideoConfig::Vp8(Vp8Config {
+                width: 128,
+                height: 96,
+            })))
+            .await
+            .unwrap();
+        publisher.push(&keyframe_at(80_000)).await.unwrap();
+        publisher.push(&video_at(120_000, false)).await.unwrap();
+
+        // Assert: the keyframe at 40 ms starts its group on the CMAF track too
+        let fragments = relay.subscribed_objects(&subscription, 3).await;
+        let group = |pts_us| publisher.timing.alignment.aligned(pts_us).unwrap();
+        let origin = publisher.timing.seeded_capture_origin().unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, origin),
+            [(group(0), 0), (group(40_000), 40), (group(80_000), 80)]
+        );
     }
 
     #[tokio::test]

@@ -261,6 +261,18 @@ impl FakeRelay {
     }
 
     pub(crate) async fn first_object(&mut self, subscription: &Subscription) -> TrackObject {
+        self.subscribed_objects(subscription, 1)
+            .await
+            .pop()
+            .expect("the track must not end before its first object")
+    }
+
+    /// The first `count` objects of the subscription, or fewer when the track ends first.
+    pub(crate) async fn subscribed_objects(
+        &mut self,
+        subscription: &Subscription,
+        count: usize,
+    ) -> Vec<TrackObject> {
         let session = self.session().await;
         tokio::time::timeout(TEST_TIMEOUT, async {
             let receiver = session
@@ -268,11 +280,10 @@ impl FakeRelay {
                 .accept_data_receiver(subscription)
                 .await
                 .unwrap();
-            TrackReader::new(receiver).next_object().await.unwrap()
+            read_objects(receiver, count).await
         })
         .await
-        .expect("an object must arrive")
-        .expect("the track must not end before its first object")
+        .expect("the objects of the subscription must arrive")
     }
 
     pub(crate) async fn unsubscribe_published(&mut self, session: &Session) {
@@ -405,15 +416,7 @@ impl FakeRelay {
         count: usize,
     ) -> Vec<TrackObject> {
         tokio::time::timeout(TEST_TIMEOUT, async {
-            let mut reader = TrackReader::new(self.track_receiver(track_name).await);
-            let mut objects = Vec::new();
-            while objects.len() < count {
-                match reader.next_object().await.unwrap() {
-                    Some(object) => objects.push(object),
-                    None => break,
-                }
-            }
-            objects
+            read_objects(self.track_receiver(track_name).await, count).await
         })
         .await
         .expect("the objects of the track must arrive")
@@ -441,4 +444,16 @@ impl FakeRelay {
         }
         requests
     }
+}
+
+async fn read_objects(receiver: DataReceiver, count: usize) -> Vec<TrackObject> {
+    let mut reader = TrackReader::new(receiver);
+    let mut objects = Vec::new();
+    while objects.len() < count {
+        match reader.next_object().await.unwrap() {
+            Some(object) => objects.push(object),
+            None => break,
+        }
+    }
+    objects
 }
