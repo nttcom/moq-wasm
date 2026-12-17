@@ -529,10 +529,38 @@ impl GroupSender {
                     } else {
                         arrived_as_datagram
                     };
-                    match (task.key, as_datagram) {
-                        (SubgroupKey::Stream { group_id, subgroup_id }, false) => {
-                            let factory = self.stream_factory(&mut stream_factory);
-                            let position = self.group_positions.enter(group_id);
+                    if as_datagram {
+                        let send = DatagramSendTask {
+                            track_alias,
+                            source: self.source(&task, None),
+                            object_id: task.object_id,
+                            sender: self
+                                .downstream
+                                .publisher
+                                .new_datagram(&self.downstream.subscription),
+                            delivery_stats: self.delivery_stats.clone(),
+                            unencodable: self.unencodable.clone(),
+                        };
+                        if arrived_as_datagram {
+                            joinset.spawn(Self::send_arriving_datagrams(send));
+                        } else {
+                            joinset.spawn(Self::send_datagram_task(send));
+                        }
+                        continue;
+                    }
+                    let factory = self.stream_factory(&mut stream_factory);
+                    let position = self.group_positions.enter(task.key.group_id());
+                    let send = StreamSendTask {
+                        source: self.source(&task, Some(position)),
+                        object_id: task.object_id,
+                        factory,
+                        preemptible_streams: self.downstream.preemptible_streams.clone(),
+                        preemptible: None,
+                        delivery_stats: self.delivery_stats.clone(),
+                        unencodable: self.unencodable.clone(),
+                    };
+                    match task.key {
+                        SubgroupKey::Stream { group_id, subgroup_id } => {
                             let span = tracing::debug_span!(
                                 "relay.dataplane.egress.stream",
                                 track_namespace = %self.track_key.track_namespace, track_name = %self.track_key.track_name,
@@ -546,71 +574,13 @@ impl GroupSender {
                             // Also instrument with the track span, so the task stays inside it
                             // when the debug stream span is disabled.
                             joinset.spawn(
-                                Self::send_stream_task(
-                                    StreamSendTask {
-                                        source: self.source(&task, Some(position)),
-                                        object_id: task.object_id,
-                                        factory,
-                                        preemptible_streams: self
-                                            .downstream
-                                            .preemptible_streams
-                                            .clone(),
-                                        preemptible: None,
-                                        delivery_stats: self.delivery_stats.clone(),
-                                        unencodable: self.unencodable.clone(),
-                                    },
-                                    span.clone(),
-                                )
-                                .instrument(span)
-                                .instrument(Span::current()),
+                                Self::send_stream_task(send, span.clone())
+                                    .instrument(span)
+                                    .instrument(Span::current()),
                             );
                         }
-                        (SubgroupKey::Datagram { group_id }, false) => {
-                            let factory = self.stream_factory(&mut stream_factory);
-                            let position = self.group_positions.enter(group_id);
-                            joinset.spawn(Self::send_datagrams_on_streams(
-                                StreamSendTask {
-                                    source: self.source(&task, Some(position)),
-                                    object_id: task.object_id,
-                                    factory,
-                                    preemptible_streams: self.downstream.preemptible_streams.clone(),
-                                    preemptible: None,
-                                    delivery_stats: self.delivery_stats.clone(),
-                                    unencodable: self.unencodable.clone(),
-                                },
-                            ));
-                        }
-                        (SubgroupKey::Datagram { .. }, true) => {
-                            let sender = self
-                                .downstream
-                                .publisher
-                                .new_datagram(&self.downstream.subscription);
-                            joinset.spawn(Self::send_arriving_datagrams(
-                                DatagramSendTask {
-                                    track_alias,
-                                    source: self.source(&task, None),
-                                    object_id: task.object_id,
-                                    sender,
-                                    delivery_stats: self.delivery_stats.clone(),
-                                    unencodable: self.unencodable.clone(),
-                                },
-                            ));
-                        }
-                        (SubgroupKey::Stream { .. }, true) => {
-                            let sender = self
-                                .downstream
-                                .publisher
-                                .new_datagram(&self.downstream.subscription);
-                            joinset.spawn(Self::send_datagram_task(
-                                DatagramSendTask {
-                                    track_alias,
-                                    source: self.source(&task, None),
-                                    object_id: task.object_id,
-                                    sender,
-                                    delivery_stats: self.delivery_stats.clone(),
-                                    unencodable: self.unencodable.clone(),
-                                },
-                            ));
+                        SubgroupKey::Datagram { .. } => {
+                            joinset.spawn(Self::send_datagrams_on_streams(send));
                         }
                     }
                 }

@@ -55,14 +55,14 @@ pub(crate) fn upstream_subscription(request_id: u64) -> UpstreamSubscription {
     ))
 }
 
-pub(crate) fn upstream_subscription_with_track_properties(
+pub(crate) fn upstream_subscription_with(
     request_id: u64,
-    track_properties: moqt::TrackProperties,
+    edit: impl FnOnce(&mut moqt::SubscriberInitiatedSubscription),
 ) -> UpstreamSubscription {
     let mut subscription =
         subscriber_initiated(request_id, moqt::subscribe::FilterType::LargestObject);
     if let moqt::Subscription::SubscriberInitiated(subscriber_initiated) = &mut subscription {
-        subscriber_initiated.track_properties = track_properties;
+        edit(subscriber_initiated);
     }
     UpstreamSubscription::from(subscription)
 }

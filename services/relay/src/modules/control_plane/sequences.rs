@@ -236,19 +236,13 @@ pub(crate) async fn register_published_subscription(
 ) -> bool {
     let (forward, replaced) =
         table.register_published_subscription(track_key, publisher_session_id, producer);
-    let Some(replaced) = replaced else {
-        return forward;
-    };
-    if let Err(error) = forwarder
-        .unsubscribe(publisher_session_id, &replaced.state.subscription)
-        .await
-    {
-        tracing::warn!(
-            ?error,
-            publisher_session_id = %publisher_session_id,
-            request_id = %replaced.state.subscription.request_id(),
-            "failed to unsubscribe the replaced upstream subscription"
-        );
+    if let Some(replaced) = replaced {
+        release_upstream(
+            forwarder,
+            publisher_session_id,
+            &replaced.state.subscription,
+        )
+        .await;
     }
     forward
 }
