@@ -1,12 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import {
-  CATALOG_TRACK_NAME,
-  type DeliveryObserver,
-  LivePlayer,
-  PlaybackGroup,
-  extractCatalogTracks,
-  parseCatalog
-} from 'moq-wasm/media'
+import { CATALOG_TRACK_NAME, LivePlayer, PlaybackGroup, extractCatalogTracks, parseCatalog } from 'moq-wasm/media'
 import { type Recording, openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
@@ -25,8 +18,6 @@ import { EVENT_KINDS, type TimelineEvent, captionAt, eventRecords, mergeEvents }
 type Source = {
   player: LivePlayer
   container: HTMLElement
-  /// The capture timestamp of the frame the player showed last.
-  shownMicros: number | undefined
 }
 
 /// One participant's camera or screen share; it shows the one of its sources
@@ -209,25 +200,6 @@ async function readEvents(session: MoqSession, namespace: string[], participant:
   return events
 }
 
-/// Notes the capture timestamp of each review frame a player shows.
-function shownFrames(onShown: (captureMicros: number) => void): DeliveryObserver {
-  const ignore = () => {}
-  return {
-    label: ignore,
-    opened: ignore,
-    object: ignore,
-    fetchObject: ignore,
-    fetchFinished: ignore,
-    forget: ignore,
-    clearPlayhead: ignore,
-    setPlayhead: ({ kind, captureMicros }) => {
-      if (kind === 'fetch') {
-        onShown(captureMicros)
-      }
-    }
-  }
-}
-
 function tileFor(current: OpenedRecording, participant: string, content: string): Tile {
   const key = `${participant}/${content}`
   const existing = current.tiles.get(key)
@@ -282,12 +254,9 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
           console[level](`[${key}] ${message}`)
         }
       }
-    },
-    deliveryObserver: shownFrames((captureMicros) => {
-      source.shownMicros = captureMicros
-    })
+    }
   })
-  const source: Source = { player, container, shownMicros: undefined }
+  const source: Source = { player, container }
   current.sources.set(key, source)
   tile.sources.push(source)
   // Read the catalog for the events before the player starts, which follows the catalog from then
@@ -417,8 +386,9 @@ function renderTiles(
     if (source) {
       shown.push(source)
     }
-    if (source?.shownMicros !== undefined) {
-      tile.element.dataset.captureUs = String(source.shownMicros)
+    const shownSeconds = source?.player.state.seek.shownSeconds
+    if (shownSeconds !== undefined) {
+      tile.element.dataset.captureUs = String(Math.round(shownSeconds * 1_000_000))
     } else {
       delete tile.element.dataset.captureUs
     }
