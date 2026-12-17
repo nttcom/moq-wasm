@@ -13,8 +13,8 @@ Quint models of the state machines listed in [`../state-machines.md`](../state-m
 Needs Node and Java 21+ (`quint verify` downloads Apalache, which translates the model for TLC).
 
 ```sh
-docs/architecture/moqt/models/check.sh                    # every instance, TLC, compared with the expectation
-docs/architecture/moqt/models/check.sh migration.qnt      # one file
+docs/architecture/moqt/models/check.sh                    # every instance of every package, TLC, compared with the expectation
+docs/architecture/moqt/models/check.sh migration.qnt      # one file, relative to this directory
 npx @informalsystems/quint@0.34.0 verify --backend tlc --main migration_current --invariant safety migration.qnt
 npx @informalsystems/quint@0.34.0 run --main migration_current --invariant safety migration.qnt   # random simulation, prints a trace
 ```

@@ -3,6 +3,7 @@
 # outcome of its `safety` invariant with the expectation below.
 #
 # Usage (Java 21+, python3, and curl on PATH):  docs/architecture/moqt/models/check.sh [file.qnt ...]
+# A file is relative to this directory (../../relay/models/track.qnt); the default is every model of every package.
 # QUINT overrides the quint command (default: npx @informalsystems/quint@0.34.0).
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -39,7 +40,7 @@ until (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
 done
 
 files=("$@")
-[ ${#files[@]} -eq 0 ] && files=(*.qnt)
+[ ${#files[@]} -eq 0 ] && files=(../../*/models/*.qnt)
 failed=0
 for file in "${files[@]}"; do
   while read -r want main; do
