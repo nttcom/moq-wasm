@@ -267,7 +267,7 @@ impl FakeRelay {
             .expect("the track must not end before its first object")
     }
 
-    /// The first `count` objects of the subscription, or fewer when the track ends first.
+    /// Fewer than `count` when the track ends first.
     pub(crate) async fn subscribed_objects(
         &mut self,
         subscription: &Subscription,

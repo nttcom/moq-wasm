@@ -256,8 +256,6 @@ impl TrackPublisher {
         Ok(())
     }
 
-    /// Sends the last frame of the CMAF video, which waits for a next frame
-    /// to give its duration.
     pub(crate) async fn finish_cmaf_video(&mut self) -> Result<()> {
         let Some(cmaf) = &mut self.video_cmaf else {
             return Ok(());

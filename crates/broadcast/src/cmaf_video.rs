@@ -31,9 +31,8 @@ impl CmafVideo {
         Ok(fragment.map(|fragment| OutgoingObject::plain(held_group, fragment)))
     }
 
-    /// The fragment of the frame `push` still holds, which no next frame
-    /// follows: call it before the track ends or a new `CmafVideo` replaces
-    /// this one.
+    /// Returns the fragment of the frame `push` still holds. Call it before the
+    /// track ends or a new `CmafVideo` replaces this one.
     pub(crate) fn finish(&mut self) -> Result<Option<OutgoingObject>> {
         let fragment = self.muxer.finish()?;
         let held_group = std::mem::replace(&mut self.held_group, GroupBoundary::Within);
