@@ -14,6 +14,7 @@
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck draft14_goaway_received.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main draft14_goaway_received_tests draft14_goaway_received.qnt
+//   npx -y @informalsystems/quint@0.34.0 test --main draft14_goaway_received_server_tests draft14_goaway_received.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main draft14_goaway_received_client --invariant=safety --max-samples=10000 --seed=1 draft14_goaway_received.qnt
 //   ./check.sh draft14_goaway_received.qnt
 // models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
@@ -54,13 +55,11 @@ module draft14_goaway_received {
   action receive(uriNonEmpty: bool): bool = all {
     not(s.closed),
     s.receivedMessages < 2,
-    // `go_away_received.swap(true)` runs before the URI check.
-    val flagAfterSwap = true
     if (s.flag and CHECK_DUPLICATE)
       s' = {
         ...s,
         phase: Violation,
-        flag: flagAfterSwap,
+        flag: true,
         receivedMessages: s.receivedMessages + 1,
         closed: true,
         reason: RSecondGoAway,
@@ -69,7 +68,7 @@ module draft14_goaway_received {
       s' = {
         ...s,
         phase: Violation,
-        flag: flagAfterSwap,
+        flag: true,
         receivedMessages: s.receivedMessages + 1,
         closed: true,
         reason: RServerUri,
@@ -78,7 +77,7 @@ module draft14_goaway_received {
       s' = {
         ...s,
         phase: Received,
-        flag: flagAfterSwap,
+        flag: true,
         receivedMessages: s.receivedMessages + 1,
         events: s.events + 1,
         acceptedUri: s.acceptedUri or (s.receivedMessages == 0 and uriNonEmpty),
@@ -179,4 +178,23 @@ module draft14_goaway_received_tests {
   // A GOAWAY carrying a URI is accepted by a client.
   run uriAcceptedTest = init.then(receive(true))
     .then(check(safety and s.phase == Received and s.events == 1))
+}
+
+// Deterministic run tests on a server model.
+module draft14_goaway_received_server_tests {
+  import draft14_goaway_received(
+    IS_SERVER = true,
+    CHECK_SERVER_URI = true,
+    CHECK_DUPLICATE = true,
+  ).*
+
+  // A server rejects a GOAWAY with a New Session URI as PROTOCOL_VIOLATION
+  // without emitting a GoAway event, and sets the flag first.
+  run serverRejectsUriTest = init.then(receive(true))
+    .then(check(safety and s.phase == Violation and s.reason == RServerUri and
+      s.closed and s.events == 0 and s.flag))
+
+  // A server accepts a GOAWAY without a New Session URI.
+  run serverAcceptsWithoutUriTest = init.then(receive(false))
+    .then(check(safety and s.phase == Received and s.events == 1 and s.flag))
 }
