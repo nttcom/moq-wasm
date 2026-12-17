@@ -59,17 +59,10 @@ async fn handle_connection(
         ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
     let mut state = RtmpState::new(options, label.to_string());
 
-    handle_results(
-        &mut session,
-        &mut socket,
-        initial_results,
-        label,
-        &mut state,
-    )
-    .await?;
+    handle_results(&mut session, &mut socket, initial_results, &mut state).await?;
     if !leftover.is_empty() {
         let results = session.handle_input(&leftover)?;
-        handle_results(&mut session, &mut socket, results, label, &mut state).await?;
+        handle_results(&mut session, &mut socket, results, &mut state).await?;
     }
 
     tracing::info!(remote_address = %label, "RTMP session ready");
@@ -83,7 +76,7 @@ async fn handle_connection(
         }
 
         let results = session.handle_input(&buf[..read])?;
-        handle_results(&mut session, &mut socket, results, label, &mut state).await?;
+        handle_results(&mut session, &mut socket, results, &mut state).await?;
     }
 
     Ok(())
@@ -93,7 +86,6 @@ async fn handle_results(
     session: &mut ServerSession,
     socket: &mut TcpStream,
     results: Vec<ServerSessionResult>,
-    label: &str,
     state: &mut RtmpState,
 ) -> Result<()> {
     let mut queue: VecDeque<ServerSessionResult> = results.into();
@@ -105,10 +97,10 @@ async fn handle_results(
                 .await
                 .context("send RTMP packet")?,
             ServerSessionResult::RaisedEvent(event) => {
-                handle_event(session, &mut queue, event, label, state).await?;
+                handle_event(session, &mut queue, event, state).await?;
             }
             ServerSessionResult::UnhandleableMessageReceived(payload) => {
-                tracing::warn!(remote_address = %label, rtmp_message_type_id = payload.type_id, payload_bytes = payload.data.len(), "unhandled RTMP message");
+                tracing::warn!(remote_address = %state.label, rtmp_message_type_id = payload.type_id, payload_bytes = payload.data.len(), "unhandled RTMP message");
             }
         }
     }
