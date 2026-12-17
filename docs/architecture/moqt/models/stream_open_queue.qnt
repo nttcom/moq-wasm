@@ -76,7 +76,6 @@
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_open_queue_current --invariant=safety stream_open_queue.qnt
 // and likewise for the other instances at the end of the file.
 //
-// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_open_queue.rs
 
 module stream_open_queue {
   const ORDER_BY_RANK: bool
@@ -559,6 +558,7 @@ module stream_open_queue {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::stream_open_queue::model_based_tests::the_code_follows_every_trace_of_the_model
 module stream_open_queue_current {
   import stream_open_queue(
     ORDER_BY_RANK = true,
