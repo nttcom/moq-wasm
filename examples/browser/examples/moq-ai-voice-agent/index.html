@@ -68,6 +68,94 @@
       </details>
       <div class="workspace">
         <div class="workspace-main">
+          <section class="card stack" data-testid="voice-agent-acoustic">
+            <div class="card-head">
+              <h2 data-en="Audio monitor">音声モニター</h2>
+              <span class="hint" data-en="Measured on this page">このページ上で計測</span>
+            </div>
+            <div class="acoustic-grid">
+              <div class="acoustic-channel" data-testid="voice-agent-mic-meter">
+                <div class="acoustic-channel-head">
+                  <span class="acoustic-channel-name" data-en="You">あなた</span>
+                  <span
+                    id="mic-speaking"
+                    class="status-dot"
+                    data-state="idle"
+                    data-testid="voice-agent-mic-speaking"
+                    data-en="Idle"
+                    >待機中</span
+                  >
+                </div>
+                <div
+                  id="mic-meter"
+                  class="acoustic-meter"
+                  role="meter"
+                  aria-label="マイク入力レベル"
+                  data-en-aria-label="Microphone input level"
+                  aria-valuemin="-60"
+                  aria-valuemax="0"
+                  aria-valuenow="-60"
+                >
+                  <div id="mic-level-fill" class="acoustic-meter-fill"></div>
+                  <div id="mic-level-peak" class="acoustic-meter-peak"></div>
+                </div>
+                <div class="acoustic-values">
+                  <span>RMS <span id="mic-rms" class="acoustic-value">—</span></span>
+                  <span
+                    ><span data-en="Peak hold">ピークホールド</span>
+                    <span id="mic-peak" class="acoustic-value">—</span></span
+                  >
+                </div>
+              </div>
+              <div class="acoustic-channel" data-testid="voice-agent-bot-meter">
+                <div class="acoustic-channel-head">
+                  <span class="acoustic-channel-name">bot</span>
+                  <span
+                    id="bot-speaking"
+                    class="status-dot"
+                    data-state="idle"
+                    data-testid="voice-agent-bot-speaking"
+                    data-en="Idle"
+                    >待機中</span
+                  >
+                </div>
+                <div
+                  id="bot-meter"
+                  class="acoustic-meter"
+                  role="meter"
+                  aria-label="bot 出力レベル"
+                  data-en-aria-label="Bot output level"
+                  aria-valuemin="-60"
+                  aria-valuemax="0"
+                  aria-valuenow="-60"
+                >
+                  <div id="bot-level-fill" class="acoustic-meter-fill"></div>
+                  <div id="bot-level-peak" class="acoustic-meter-peak"></div>
+                </div>
+                <div class="acoustic-values">
+                  <span>RMS <span id="bot-rms" class="acoustic-value">—</span></span>
+                  <span
+                    ><span data-en="Peak hold">ピークホールド</span>
+                    <span id="bot-peak" class="acoustic-value">—</span></span
+                  >
+                </div>
+              </div>
+            </div>
+            <canvas
+              id="mic-visualizer"
+              class="acoustic-canvas"
+              width="640"
+              height="96"
+              role="img"
+              aria-label="マイク入力の周波数"
+              data-en-aria-label="Microphone input spectrum"
+              data-testid="voice-agent-mic-visualizer"
+            ></canvas>
+            <div class="acoustic-latency">
+              <span data-en="Response latency (page-observed)">応答遅延（ページ計測）</span>
+              <output id="response-latency" data-testid="voice-agent-response-latency">—</output>
+            </div>
+          </section>
           <section class="card stack">
             <h2 data-en="Conversation">会話</h2>
             <ol id="transcript" class="voice-agent-transcript" data-testid="voice-agent-transcript"></ol>
