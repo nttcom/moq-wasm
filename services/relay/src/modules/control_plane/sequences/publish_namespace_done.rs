@@ -1,4 +1,6 @@
 use crate::modules::domain::track_key::TrackNamespace;
+#[cfg(test)]
+use crate::modules::test_support::namespace_steps::NamespaceStep;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
@@ -91,6 +93,11 @@ impl PublishNamespaceDone {
         publisher_is_client: bool,
         track_namespace: &TrackNamespace,
     ) -> Vec<SessionId> {
+        #[cfg(test)]
+        ctx.namespaces
+            .steps
+            .before(NamespaceStep::Withdraw(track_namespace.clone()))
+            .await;
         let withdrawals = ctx.namespaces.state().withdrawals_of(
             track_namespace,
             publisher_session_id,

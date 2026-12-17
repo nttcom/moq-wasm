@@ -176,12 +176,28 @@ impl Driver {
             }
             other => panic!("unknown action {other}"),
         }
+        self.pass_withdrawals().await;
         self.end_answered_requests().await;
     }
 
     async fn release(&self, task: task::Id) {
         self.ctx.namespaces.steps.release(task);
         settle().await;
+    }
+
+    /// A withdrawal reads its subscribers, none here, within the step that
+    /// started it.
+    async fn pass_withdrawals(&self) {
+        while let Some((task, _)) = self
+            .ctx
+            .namespaces
+            .steps
+            .held()
+            .into_iter()
+            .find(|(_, step)| matches!(step, NamespaceStep::Withdraw(_)))
+        {
+            self.release(task).await;
+        }
     }
 
     async fn reconcile(&self, task: task::Id, registered: bool) {
