@@ -16,8 +16,10 @@
 //
 // Role is fixed to Client: bidirectional ids are 4*index, unidirectional ids
 // are 4*index+2. One kind of peer streams (unidirectional) is modelled with
-// two slots and `LOCAL_MAX_UNI = 1`; bidirectional allocation uses the same
-// `Opening` arithmetic and is included in the send-allocation counters. The
+// three slots (indices 0..2) and `LOCAL_MAX_UNI = 2`, so opening index 1 or 2
+// runs RFC 9000 §3.2 implicit opening of the lower peer streams; bidirectional
+// allocation uses the same `Opening` arithmetic and is included in the
+// send-allocation counters. The
 // handshake ends when the peer parameters arrive; a close during Handshaking
 // still leaves the session Closed (the caller's `establish` then fails).
 //
@@ -42,13 +44,15 @@
 // - `localClose` / `peerClose(code)` / `transportLost`: first close wins;
 //   local close has no code (TransportClose.code None), peer close carries the
 //   application code, transport loss/ProtocolViolation have no code.
-// - `registerSendQuota` / `registerReceiveStream`: a resource registered before
-//   close is marked lost by the first close; one registered after close starts
-//   marked lost (`register_send_stream` / `register_receive_stream` check
-//   `is_closed`).
+// - `insertSendQuota` / `checkSendQuotaClosed` and `insertReceiveStream` /
+//   `checkReceiveStreamClosed`: `register_send_stream` / `register_receive_stream`
+//   insert the resource into the session map, then check `is_closed`. A close
+//   in between marks the inserted resource lost; a resource inserted after
+//   close is marked lost by its own check. The invariant holds once the check
+//   has run.
 //
-// Bounds: two peer uni indices (0,1), peer stream credit max 2, stream
-// limits 0..2, `LOCAL_MAX_UNI = 1`. `allocIds`, `maxStreamsSent`,
+// Bounds: three peer uni indices (0,1,2), peer stream credit max 2, stream
+// limits 0..2, `LOCAL_MAX_UNI = 2`. `allocIds`, `maxStreamsSent`,
 // `lastAllocResult`/`lastAllocId`, and `closeDetail` are independent ghosts.
 //
 // Switches:
@@ -89,8 +93,10 @@ module qmux_session {
     released: Set[int],
     granted: int,
     sendQuotaExists: bool,
+    sendQuotaChecked: bool,
     sendQuotaLost: bool,
     recvStreamExists: bool,
+    recvStreamChecked: bool,
     recvStreamLost: bool,
     allocIds: List[int],
     lastAllocResult: str,
@@ -136,8 +142,10 @@ module qmux_session {
       released: Set(),
       granted: 0,
       sendQuotaExists: false,
+      sendQuotaChecked: false,
       sendQuotaLost: false,
       recvStreamExists: false,
+      recvStreamChecked: false,
       recvStreamLost: false,
       allocIds: List(),
       lastAllocResult: "unset",
@@ -290,18 +298,40 @@ module qmux_session {
     },
   }
 
-  action registerSendQuota: bool = all {
+  action insertSendQuota: bool = all {
+    not(s.sendQuotaExists),
     s' = {
       ...s,
       sendQuotaExists: true,
+      sendQuotaChecked: false,
+      sendQuotaLost: false,
+    },
+  }
+
+  action checkSendQuotaClosed: bool = all {
+    s.sendQuotaExists, not(s.sendQuotaChecked),
+    s' = {
+      ...s,
+      sendQuotaChecked: true,
       sendQuotaLost: s.sendQuotaLost or (s.closedSource != "none"),
     },
   }
 
-  action registerReceiveStream: bool = all {
+  action insertReceiveStream: bool = all {
+    not(s.recvStreamExists),
     s' = {
       ...s,
       recvStreamExists: true,
+      recvStreamChecked: false,
+      recvStreamLost: false,
+    },
+  }
+
+  action checkReceiveStreamClosed: bool = all {
+    s.recvStreamExists, not(s.recvStreamChecked),
+    s' = {
+      ...s,
+      recvStreamChecked: true,
       recvStreamLost: s.recvStreamLost or (s.closedSource != "none"),
     },
   }
@@ -328,8 +358,10 @@ module qmux_session {
     nondet code = 0.to(2).oneOf()
     peerClose(code),
     transportLost,
-    registerSendQuota,
-    registerReceiveStream,
+    insertSendQuota,
+    checkSendQuotaClosed,
+    insertReceiveStream,
+    checkReceiveStreamClosed,
     stutter,
   }
 
@@ -340,10 +372,12 @@ module qmux_session {
       "first_frame_not_parameters", "stream_after_ended", "stream_limit").contains(s.closeDetail),
     (s.closedSource == "none") == (s.closeDetail == "none"),
     s.closeCode == -1 or (s.closedSource == "peer" and s.closeCode >= 0 and s.closeCode <= 16),
-    s.closedSource != "none" implies
-      (not(s.sendQuotaExists) or s.sendQuotaLost),
-    s.closedSource != "none" implies
-      (not(s.recvStreamExists) or s.recvStreamLost),
+    (s.closedSource != "none" and s.sendQuotaExists and s.sendQuotaChecked) implies
+      s.sendQuotaLost,
+    (s.closedSource != "none" and s.recvStreamExists and s.recvStreamChecked) implies
+      s.recvStreamLost,
+    s.sendQuotaChecked implies s.sendQuotaExists,
+    s.recvStreamChecked implies s.recvStreamExists,
     s.closedSource == "none" implies
       (not(s.sendQuotaLost) and not(s.recvStreamLost)),
   }
@@ -374,15 +408,9 @@ module qmux_session {
     s.peerOpened <= LOCAL_MAX_UNI + s.released.size(),
     s.live.union(s.ended).size() == s.peerOpened,
     s.live.intersect(s.ended).size() == 0,
-    s.live.subseteq(s.live.union(s.ended)),
-    s.ended.subseteq(s.live.union(s.ended)),
     s.dropped.subseteq(s.live.union(s.ended)),
-    s.released.subseteq(s.ended),
-    s.released.size() == s.ended.intersect(s.dropped).size(),
-    s.ended.intersect(s.dropped).forall(i => s.released.contains(i)),
-    s.released.forall(i => s.ended.contains(i) and s.dropped.contains(i)),
+    s.released == s.ended.intersect(s.dropped),
     0 <= s.granted and s.granted <= s.released.size(),
-    s.granted <= LOCAL_MAX_UNI + s.released.size(),
     s.maxStreamsSent.length() <= MAX_PEER_INDEX + 1,
     s.maxStreamsSent.indices().forall(i =>
       s.maxStreamsSent[i] > 0 and
@@ -423,9 +451,11 @@ module qmux_session {
             s.closeDetail == "duplicate_parameters" and s.closeCode == -1 and safety)
     .then(tryAllocate("uni"))
     .expect(s.lastAllocResult == "closed" and s.nextUni == 0 and safety)
-    .then(registerSendQuota)
+    .then(insertSendQuota)
+    .then(checkSendQuotaClosed)
     .expect(s.sendQuotaExists and s.sendQuotaLost and safety)
-    .then(registerReceiveStream)
+    .then(insertReceiveStream)
+    .then(checkReceiveStreamClosed)
     .expect(s.recvStreamExists and s.recvStreamLost and safety)
 
   // Before parameters, MaxStreams is the first-frame violation.
@@ -434,13 +464,20 @@ module qmux_session {
     .expect(s.closedSource == "violation" and s.closeDetail == "first_frame_not_parameters" and safety)
 
   // A new peer stream past the local MAX_STREAMS credit violates; opening
-  // index 0, releasing it, then opening index 1 stays within credit and sends
+  // index 0, releasing it, then opening index 2 stays within credit and sends
   // MAX_STREAMS once.
   run streamLimitTest = init
     .then(receiveParameters(1, 1))
-    .then(peerStream(1))
+    .then(peerStream(2))
     .expect(s.closedSource == "violation" and s.closeDetail == "stream_limit" and
             s.peerOpened == 0 and safety)
+
+  // Opening a peer stream implicitly opens all lower peer streams of its kind.
+  run implicitOpenTest = init
+    .then(receiveParameters(1, 1))
+    .then(peerStream(1))
+    .expect(s.peerOpened == 2 and s.live == Set(0, 1) and
+            s.closedSource == "none" and safety)
 
   run peerStreamCreditTest = init
     .then(receiveParameters(1, 1))
@@ -453,9 +490,9 @@ module qmux_session {
     .then(peerFinish(0))
     .expect(s.live == Set() and s.ended == Set(0) and s.released == Set(0) and safety)
     .then(grantReleased)
-    .expect(s.granted == 1 and s.maxStreamsSent == List(2) and safety)
-    .then(peerStream(1))
-    .expect(s.peerOpened == 2 and s.live == Set(1) and safety)
+    .expect(s.granted == 1 and s.maxStreamsSent == List(3) and safety)
+    .then(peerStream(2))
+    .expect(s.peerOpened == 3 and s.live == Set(1, 2) and safety)
 
   // Ending a live stream releases only on Drop; dropping an ended stream
   // releases the slot immediately.
@@ -474,12 +511,14 @@ module qmux_session {
     .then(peerDrop(0))
     .expect(s.released == Set(0) and safety)
     .then(grantReleased)
-    .expect(s.maxStreamsSent == List(2) and s.granted == 1 and safety)
+    .expect(s.maxStreamsSent == List(3) and s.granted == 1 and safety)
 
   // First close wins and marks every registered resource lost.
   run localClosePropagatesTest = init
-    .then(registerSendQuota)
-    .then(registerReceiveStream)
+    .then(insertSendQuota)
+    .then(checkSendQuotaClosed)
+    .then(insertReceiveStream)
+    .then(checkReceiveStreamClosed)
     .then(receiveParameters(1, 1))
     .then(localClose)
     .expect(phase(s) == "Closed" and s.closedSource == "local" and
@@ -491,7 +530,8 @@ module qmux_session {
     .expect(s.closedSource == "local" and safety)
 
   run peerCloseTest = init
-    .then(registerSendQuota)
+    .then(insertSendQuota)
+    .then(checkSendQuotaClosed)
     .then(peerClose(16))
     .expect(s.closedSource == "peer" and s.closeCode == 16 and
             s.closeDetail == "peer" and s.sendQuotaLost and safety)
@@ -499,7 +539,8 @@ module qmux_session {
     .expect(s.closedSource == "peer" and s.closeCode == 16 and safety)
 
   run transportLostTest = init
-    .then(registerReceiveStream)
+    .then(insertReceiveStream)
+    .then(checkReceiveStreamClosed)
     .then(transportLost)
     .expect(s.closedSource == "lost" and s.closeCode == -1 and
             s.closeDetail == "transport_lost" and s.recvStreamLost and safety)
@@ -508,8 +549,8 @@ module qmux_session {
 // expect: ok
 module qmux_session_current {
   import qmux_session(
-    LOCAL_MAX_UNI = 1,
-    MAX_PEER_INDEX = 1,
+    LOCAL_MAX_UNI = 2,
+    MAX_PEER_INDEX = 2,
     MAX_STREAMS_CREDIT = 2,
     ENFORCE_STREAM_LIMIT = true,
     PROPAGATE_LOST = true,
@@ -519,8 +560,8 @@ module qmux_session_current {
 // expect: violation
 module qmux_session_without_stream_limit {
   import qmux_session(
-    LOCAL_MAX_UNI = 1,
-    MAX_PEER_INDEX = 1,
+    LOCAL_MAX_UNI = 2,
+    MAX_PEER_INDEX = 2,
     MAX_STREAMS_CREDIT = 2,
     ENFORCE_STREAM_LIMIT = false,
     PROPAGATE_LOST = true,
@@ -530,8 +571,8 @@ module qmux_session_without_stream_limit {
 // expect: violation
 module qmux_session_without_lost_propagation {
   import qmux_session(
-    LOCAL_MAX_UNI = 1,
-    MAX_PEER_INDEX = 1,
+    LOCAL_MAX_UNI = 2,
+    MAX_PEER_INDEX = 2,
     MAX_STREAMS_CREDIT = 2,
     ENFORCE_STREAM_LIMIT = true,
     PROPAGATE_LOST = false,
