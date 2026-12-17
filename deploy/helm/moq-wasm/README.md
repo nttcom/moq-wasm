@@ -5,7 +5,7 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 | Component | Enabled by | Adds |
 | --- | --- | --- |
 | Relays, VTS | always | `<release>-relay` StatefulSet with one `LoadBalancer` Service per relay, `<release>-vts` Deployment |
-| Redis | `relay.replicas` above `1` | Route registry of cascading relays |
+| Redis | `relay.replicas` above `1`, or `relay.groups` | Route registry of cascading relays |
 | [Recording](../../../services/recorder/README.md) | `recorder.enabled` | `recorder serve` API, and the `recorder` bot type |
 | [Bots](../../../services/bot-dispatcher/README.md) | `recorder.enabled` or `bots.types` | `bot-dispatcher`, which starts each bot as a Job |
 | [Temporary apps](../../../services/temporary-apps/README.md) | `temporaryApps.enabled` | Token issuer for `temp-…` apps, with a generated signing secret |
@@ -41,12 +41,39 @@ Without `relay.tls.secretName` the relays serve a self-signed certificate: clien
 ## Relays
 
 - Clients and GOAWAY name one relay, so each relay has a `LoadBalancer` Service of its own (`<release>-relay-<n>`). Change the count with `relay.replicas`, not `kubectl scale`.
-- `relay.service.shared.enabled` adds `<release>-relay`, one more `LoadBalancer` over all relays: the address clients start from.
+- `relay.service.shared.enabled` adds `<release>-relay`, one more `LoadBalancer` over all relays: the address clients start from. `relay.service.shared.group` narrows it to one relay group.
 - Relays dial each other on the Pod network under in-cluster names. The inner port therefore serves a self-signed certificate that the chart generates once (`<release>-relay-inner-tls`), whatever certificate the client port serves.
 - A `LoadBalancer` that carries UDP and TCP on one port needs platform support. `relay.service.annotations` defaults to what GKE needs.
 - Each relay runs on a node of its own, so losing a node stops one relay. The cluster needs a node per relay. Set `relay.minZones` to spread them over zones too.
 - A PodDisruptionBudget lets node upgrades and drains evict one relay at a time.
 - `relay.diskCache.bytes` above 0 caches client payloads on a disk per relay (`RELAY_DISK_CACHE_BYTES`). The disk is 1 GiB larger than the cap, comes from the default StorageClass unless `relay.diskCache.storageClassName` names one, and is deleted with the Pod.
+
+## Updating the relays without downtime
+
+`relay.groups` runs more relays beside the main group (`relay.replicas`, `relay.image.tag`) in the same mesh. Each group has its own StatefulSet (`<release>-relay-<group>`), image tag, `publicHost` and `LoadBalancer` Services, and shares every other relay value. To move the relays to a new image:
+
+1. Add a group on the new image and wait until its relays are ready. With `relay.replicas: 1`, the first group also adds Redis, which restarts the main relay once.
+
+   ```yaml
+   relay:
+     groups:
+       next:
+         replicas: 3
+         image:
+           tag: <new tag>
+         publicHost: relay-next-$(POD_INDEX).example.com:443
+         service:
+           loadBalancerIPs: [...]
+   ```
+
+2. Set `relay.service.shared.group: next`: the shared address sends new connections to the new relays only.
+3. Set `relayUrl`, whose default names `<release>-relay-0`, and `relay.replicas: 0`. The old relays drain: GOAWAY sends their clients to the new relays.
+
+The next update goes the other way:
+
+1. Set `relay.image.tag` and `relay.replicas`, and wait until the main relays are ready.
+2. Set `relay.service.shared.group: main`.
+3. Set the group's `replicas` to 0.
 
 ## Recording and bots
 

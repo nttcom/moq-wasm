@@ -6,6 +6,8 @@ relayUrl: https://relay.example.com:443
 relay:
   minZones: 3
   replicas: 3
+  image:
+    tag: ci-main
   publicHost: relay-$(POD_INDEX).example.com:443
   tls:
     secretName: relay-tls
@@ -14,6 +16,15 @@ relay:
     shared:
       enabled: true
       loadBalancerIP: 203.0.113.9
+      group: next
+  groups:
+    next:
+      replicas: 2
+      image:
+        tag: ci-next
+      publicHost: relay-next-$(POD_INDEX).example.com:443
+      service:
+        loadBalancerIPs: ["203.0.113.14", "203.0.113.15"]
   diskCache:
     bytes: 5368709120
 recorder:
