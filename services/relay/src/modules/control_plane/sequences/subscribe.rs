@@ -565,7 +565,6 @@ impl Subscribe {
                 ready_sender,
                 runner_signals,
                 subscribe_ok_receiver,
-                largest_location,
             },
         )
         .await

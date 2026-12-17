@@ -66,7 +66,6 @@ struct Delivery {
     cache: Arc<TrackCache>,
     downstream: Downstream,
     ready_sender: oneshot::Sender<()>,
-    largest_location: Option<moqt::object::Location>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     delivery_stats: Arc<DeliveryStats>,
 }
@@ -77,7 +76,6 @@ impl EgressRunner {
         cache: Arc<TrackCache>,
         downstream: Downstream,
         ready_sender: oneshot::Sender<()>,
-        largest_location: Option<moqt::object::Location>,
         signals: DownstreamRunnerSignals,
     ) -> Self {
         let DownstreamRunnerSignals {
@@ -92,7 +90,6 @@ impl EgressRunner {
                 cache,
                 downstream,
                 ready_sender,
-                largest_location,
                 delivery_control_receiver,
                 delivery_stats,
             },
@@ -212,7 +209,6 @@ impl Delivery {
             cache,
             downstream,
             ready_sender,
-            largest_location,
             delivery_control_receiver,
             delivery_stats,
         } = self;
@@ -229,7 +225,6 @@ impl Delivery {
             cache.clone(),
             group_order,
             sender,
-            largest_location,
             delivery_control_receiver.clone(),
             upstream_end_receiver,
         );

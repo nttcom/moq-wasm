@@ -312,7 +312,6 @@ pub(crate) struct EgressRequest {
     pub(crate) ready_sender: oneshot::Sender<()>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
-    pub(crate) largest_location: Option<moqt::object::Location>,
 }
 
 pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
@@ -348,7 +347,6 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         ready_sender: request.ready_sender,
         runner_signals: request.runner_signals,
         subscribe_ok_receiver: request.subscribe_ok_receiver,
-        largest_location: request.largest_location,
     });
     true
 }

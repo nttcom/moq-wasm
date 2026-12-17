@@ -128,7 +128,6 @@ pub(crate) struct EgressScheduler {
     cache: Arc<TrackCache>,
     group_order: GroupOrder,
     sender: mpsc::Sender<GroupSendTask>,
-    largest_location: Option<moqt::object::Location>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     upstream_end_receiver: watch::Receiver<bool>,
 }
@@ -138,7 +137,6 @@ impl EgressScheduler {
         cache: Arc<TrackCache>,
         group_order: GroupOrder,
         sender: mpsc::Sender<GroupSendTask>,
-        largest_location: Option<moqt::object::Location>,
         delivery_control_receiver: watch::Receiver<DeliveryControl>,
         upstream_end_receiver: watch::Receiver<bool>,
     ) -> Self {
@@ -146,7 +144,6 @@ impl EgressScheduler {
             cache,
             group_order,
             sender,
-            largest_location,
             delivery_control_receiver,
             upstream_end_receiver,
         }
@@ -159,7 +156,7 @@ impl EgressScheduler {
 
         let control = *delivery_control_receiver.borrow_and_update();
         let mut position = SchedulePosition {
-            start: resolve_start_location(control.start, &self.largest_location),
+            start: resolve_start_location(control.start, &control.largest_at_restart),
             restarts: (control.restarts, control.resumes),
         };
         if control.forward {
@@ -367,17 +364,23 @@ mod tests {
         forward: bool,
         group_order: GroupOrder,
     ) -> RunningScheduler {
+        let control = DeliveryControl::new(128, forward, &filter_type, largest_location);
+        start_scheduler_controlled(cache, control, group_order).await
+    }
+
+    async fn start_scheduler_controlled(
+        cache: Arc<TrackCache>,
+        control: DeliveryControl,
+        group_order: GroupOrder,
+    ) -> RunningScheduler {
         let (task_sender, task_receiver) = mpsc::channel(16);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let upstream_end_sender = watch::Sender::new(false);
-        let (delivery_control_sender, delivery_control_receiver) = watch::channel(
-            DeliveryControl::new(128, forward, &filter_type, largest_location),
-        );
+        let (delivery_control_sender, delivery_control_receiver) = watch::channel(control);
         let scheduler = EgressScheduler::new(
             cache,
             group_order,
             task_sender,
-            largest_location,
             delivery_control_receiver,
             upstream_end_sender.subscribe(),
         );
@@ -423,6 +426,28 @@ mod tests {
                 restarts: 0
             }
         );
+    }
+
+    #[tokio::test]
+    async fn an_update_before_the_first_read_starts_after_its_largest_object() {
+        // Arrange: Forward turned on when object 1 was the Largest Object
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0, 1]);
+        let mut control =
+            DeliveryControl::new(128, false, &FilterType::LargestObject, Some(location(0, 0)));
+        control.apply_update(control.requested(128, true, None, Some(location(0, 1))));
+
+        // Act
+        let mut scheduler =
+            start_scheduler_controlled(cache.clone(), control, GroupOrder::Ascending).await;
+
+        // Assert
+        let task = scheduler
+            .task_receiver
+            .recv()
+            .await
+            .expect("a task should be scheduled");
+        assert_eq!(task.object_id, ObjectCursor::At(2));
     }
 
     #[tokio::test]
