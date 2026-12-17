@@ -3,12 +3,14 @@ use std::sync::Arc;
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
+    time::{Instant, sleep_until},
 };
 use tracing::{Instrument, Span};
 
 use crate::logging::{link_span, relay_hostname};
 use crate::modules::{
     data_plane::{
+        PUBLISH_DONE_GRACE_PERIOD,
         cache::{cached_object::CacheStamp, track_cache::TrackCache},
         ingress::track_reader::{TrackReadExit, read_track},
     },
@@ -123,23 +125,39 @@ impl IngestTask {
             }
         };
         tracing::debug!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "creating upstream data receiver");
-        let receiver = tokio::select! {
-            _ = stop_receiver.changed() => {
-                tracing::debug!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "upstream ingress stopped before it started");
-                return;
+        let create = subscriber.create_data_receiver(&subscription);
+        tokio::pin!(create);
+        let mut ending: Option<(UpstreamEnd, Instant)> = None;
+        let receiver = loop {
+            let deadline = ending.as_ref().map(|(_, deadline)| *deadline);
+            tokio::select! {
+                _ = stop_receiver.changed() => {
+                    tracing::debug!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "upstream ingress stopped before it started");
+                    return;
+                }
+                end = &mut end_receiver, if ending.is_none() => {
+                    let Ok(end) = end else { return };
+                    if end.stream_count == 0 {
+                        drained(Some(end));
+                        return;
+                    }
+                    ending = Some((end, Instant::now() + PUBLISH_DONE_GRACE_PERIOD));
+                }
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    drained(ending.map(|(end, _)| end));
+                    return;
+                }
+                receiver = &mut create => break receiver,
             }
-            end = &mut end_receiver => {
-                drained(end.ok());
-                return;
-            }
-            receiver = subscriber.create_data_receiver(&subscription) => receiver,
         };
         let receiver = match receiver {
             Ok(receiver) => receiver,
             Err(error) => {
                 tracing::warn!(%error, track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, "failed to start upstream ingress");
-                end_receiver.close();
-                drained(end_receiver.try_recv().ok());
+                drained(ending.map(|(end, _)| end).or_else(|| {
+                    end_receiver.close();
+                    end_receiver.try_recv().ok()
+                }));
                 return;
             }
         };
@@ -161,7 +179,7 @@ impl IngestTask {
             track_name = %track_key.track_name,
         );
         link_span(&track_span, &Span::current());
-        let exit = read_track(ingest, receiver, track_span.clone(), end_receiver)
+        let exit = read_track(ingest, receiver, track_span.clone(), end_receiver, ending)
             .instrument(track_span)
             .await;
         tracing::info!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, relay_hostname = relay_hostname(), "track ingress stopped");
@@ -287,6 +305,119 @@ mod tests {
             stream_sender,
             _ingest: ingest,
         }
+    }
+
+    fn gated_start(
+        recorded: RecordedControlMessages,
+        publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
+    ) -> IngestStart {
+        IngestStart {
+            track_key: TrackKey::new(ns("ns"), "track"),
+            subscriber_session_id: 3,
+            publisher_session_id: FIRST_PUBLISHER,
+            subscriber: MockUpstreamSession::new(recorded).as_subscriber(),
+            subscription: upstream_subscription(FIRST_PUBLISHER),
+            cache: Arc::new(TrackCache::new()),
+            publisher_mailbox_sender,
+            stamp: CacheStamp::default(),
+            publisher_session_span: Span::none(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_and_reading_share_one_grace_period() {
+        use crate::modules::domain::delivery_stats::UNKNOWN_STREAM_COUNT;
+
+        for resume_during_grace in [false, true] {
+            // Arrange
+            let recorded = RecordedControlMessages::default();
+            let resume = recorded.pause_receiver_creation();
+            let _stream_sender = recorded.feed_streams();
+            let (publisher_mailbox_sender, mut mailbox) = mpsc::unbounded_channel();
+            let start = gated_start(recorded, publisher_mailbox_sender);
+            let (_stop_sender, stop_receiver) = watch::channel(false);
+            let (end_sender, end_receiver) = oneshot::channel();
+            end_sender
+                .send(UpstreamEnd {
+                    reason: PublishDoneReason::publisher_session_closed(),
+                    stream_count: UNKNOWN_STREAM_COUNT,
+                })
+                .unwrap();
+            let ingest = IngestTask::ingest(start, stop_receiver, end_receiver);
+            tokio::pin!(ingest);
+
+            // Act
+            let started = Instant::now();
+            tokio::select! {
+                () = &mut ingest => panic!("unknown count ended before grace expired"),
+                () = tokio::time::sleep(PUBLISH_DONE_GRACE_PERIOD / 2) => {}
+            }
+            if resume_during_grace {
+                resume.send(()).unwrap();
+            }
+            ingest.await;
+
+            // Assert
+            assert_eq!(started.elapsed(), PUBLISH_DONE_GRACE_PERIOD);
+            assert!(matches!(
+                mailbox.try_recv(),
+                Ok(SessionEvent::UpstreamSubscriptionDrained { .. })
+            ));
+            assert!(mailbox.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_counted_stream_drains_only_after_reading() {
+        // Arrange
+        let recorded = RecordedControlMessages::default();
+        let resume = recorded.pause_receiver_creation();
+        let stream_sender = recorded.feed_streams();
+        let (publisher_mailbox_sender, mut mailbox) = mpsc::unbounded_channel();
+        let (_stop_sender, stop_receiver) = watch::channel(false);
+        let (end_sender, end_receiver) = oneshot::channel();
+        let start = gated_start(recorded, publisher_mailbox_sender);
+        let cache = start.cache.clone();
+        let ingest = IngestTask::ingest(start, stop_receiver, end_receiver);
+        tokio::pin!(ingest);
+
+        // Act
+        end_sender
+            .send(UpstreamEnd {
+                reason: PublishDoneReason::publisher_session_closed(),
+                stream_count: 1,
+            })
+            .unwrap();
+        tokio::select! {
+            biased;
+            () = &mut ingest => panic!("ingest ended while receiver creation was pending"),
+            () = std::future::ready(()) => {}
+        }
+
+        // Assert
+        assert!(mailbox.is_empty());
+        resume.send(()).unwrap();
+        let stream = UpstreamSubgroupStream::open(|receiver| {
+            stream_sender.send(receiver).unwrap();
+            tokio::spawn(async {})
+        });
+        stream.header(0);
+        stream.object(0);
+        tokio::select! {
+            () = &mut ingest => panic!("ingest ended before stream EOF"),
+            _ = wait_largest_location(&cache, location(0, 0)) => {}
+        }
+        assert!(mailbox.is_empty());
+        drop(stream);
+        ingest.await;
+        assert!(matches!(
+            mailbox.try_recv(),
+            Ok(SessionEvent::UpstreamSubscriptionDrained {
+                request_id: FIRST_PUBLISHER,
+                ..
+            })
+        ));
+        assert!(mailbox.is_empty());
     }
 
     #[tokio::test]

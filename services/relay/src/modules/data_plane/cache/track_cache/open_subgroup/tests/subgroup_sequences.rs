@@ -6,7 +6,11 @@ use std::{
 };
 
 use moqt::object::Location;
-use proptest::{collection::vec, prelude::*, sample::select};
+use proptest::{
+    collection::{btree_map, vec},
+    prelude::*,
+    sample::select,
+};
 use tokio::sync::broadcast::Receiver;
 
 use crate::modules::{
@@ -432,6 +436,13 @@ impl<'a> Harness<'a> {
                     is_latest && (subgroup.finished || subgroup.opening.is_some());
                 match actual {
                     Next::Object(object_id) => {
+                        prop_assert_eq!(
+                            run.delivered
+                                .iter()
+                                .find(|&&id| ObjectCursor::At(id) >= from),
+                            Some(&object_id),
+                            "reader skipped an unreported loss"
+                        );
                         prop_assert!(
                             self.objects.contains(&(group_id, subgroup_id, object_id)),
                             "returned uncached object {object_id} of group {group_id} subgroup {subgroup_id}"
@@ -463,28 +474,23 @@ impl<'a> Harness<'a> {
                         run.cursor = ObjectCursor::after(object_id);
                     }
                     Next::Evicted(resume_from) => {
-                        let missed: Vec<u64> = run
+                        let missed_before_resume: Vec<u64> = run
                             .delivered
                             .iter()
                             .copied()
-                            .filter(|&object_id| {
-                                ObjectCursor::At(object_id) >= from
-                                    && !run.received.contains(&object_id)
-                            })
-                            .collect();
-                        let missed_before_resume: Vec<u64> = missed
-                            .iter()
-                            .copied()
-                            .filter(|&object_id| ObjectCursor::At(object_id) < resume_from)
+                            .filter(|&id| (from..resume_from).contains(&ObjectCursor::At(id)))
                             .collect();
                         prop_assert!(
                             !missed_before_resume.is_empty(),
                             "Evicted({resume_from:?}) at {from:?} without a missed object of group {group_id} subgroup {subgroup_id} run {generation}"
                         );
-                        if finished_or_open {
+                        let next_run = subgroup.runs.get(generation + 1);
+                        for id in missed_before_resume {
+                            let in_run = next_run
+                                .is_none_or(|next| ObjectCursor::At(id) < next.first_object_id);
                             prop_assert!(
-                                !missed.is_empty(),
-                                "Evicted({resume_from:?}) returned to a reader that missed nothing of group {group_id} subgroup {subgroup_id} run {generation}"
+                                !in_run || !self.objects.contains(&(group_id, subgroup_id, id)),
+                                "reset skipped cached object {id}"
                             );
                         }
                         let run = &mut self
@@ -708,5 +714,77 @@ fn a_reopened_run_does_not_reset_after_reading_its_first_object() {
     // Act / Assert
     if let Err(error) = run_sequence(&operations) {
         panic!("{error:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refilling_the_last_eviction_preserves_earlier_loss() {
+    // Arrange
+    let cache = TrackCache::new();
+    let _token = cache.hold_group_runs(0);
+    let subgroup = key(0, 0);
+    let guard = cache.open_subgroup(subgroup);
+    for id in [0, 1] {
+        guard.insert(stream_object_in_subgroup(0, 0, id)).unwrap();
+    }
+    tokio::time::advance(TTL + Duration::from_secs(1)).await;
+    cache.evict(TTL);
+    assert_eq!(cache.largest_location(), None);
+
+    // Act
+    cache.insert(stream_object_in_subgroup(0, 0, 1)).unwrap();
+    guard.finish();
+
+    // Assert
+    let next = |id| poll_next(&cache, subgroup, 0, ObjectCursor::At(id));
+    assert_eq!(next(0), Next::Evicted(ObjectCursor::At(1)));
+    assert_eq!(next(1), Next::Object(1));
+    assert_eq!(next(2), Next::Finished);
+}
+
+proptest! {
+    #[test]
+    fn refills_bound_each_loss_report(
+        objects in btree_map(select(positions().collect::<Vec<_>>()), any::<bool>(), 1..=10),
+    ) {
+        // Arrange
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        let cache = TrackCache::new();
+        let _token = cache.hold_group_runs(0);
+        for &id in objects.keys() {
+            cache.insert(stream_object_in_subgroup(0, 0, id)).unwrap();
+        }
+        runtime.block_on(tokio::time::advance(TTL + Duration::from_secs(1)));
+        cache.evict(TTL);
+
+        // Act
+        for (&id, &restore) in &objects {
+            if restore {
+                cache.insert(stream_object_in_subgroup(0, 0, id)).unwrap();
+            }
+        }
+
+        // Assert
+        for from in positions() {
+            let mut pending = objects.range(from..);
+            let expected = match pending.next() {
+                None => Next::Finished,
+                Some((&id, true)) => Next::Object(id),
+                Some((&id, false)) => {
+                    let last = pending
+                        .take_while(|(_, restored)| !**restored)
+                        .map(|(&id, _)| id)
+                        .last()
+                        .unwrap_or(id);
+                    Next::Evicted(ObjectCursor::after(last))
+                }
+            };
+            prop_assert_eq!(poll_next(&cache, key(0, 0), 0, ObjectCursor::At(from)), expected);
+        }
     }
 }

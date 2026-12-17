@@ -323,6 +323,7 @@ impl RelayHarness {
             receiver,
             tracing::Span::none(),
             oneshot::channel().1,
+            None,
         ));
         upstream
     }
@@ -341,6 +342,7 @@ impl RelayHarness {
             receiver,
             tracing::Span::none(),
             end_receiver,
+            None,
         ));
         (upstream, end_sender, ingest)
     }
@@ -353,6 +355,7 @@ impl RelayHarness {
                 Box::new(upstream),
                 tracing::Span::none(),
                 oneshot::channel().1,
+                None,
             ),
         )
         .await
