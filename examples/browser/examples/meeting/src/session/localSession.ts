@@ -4,6 +4,8 @@ import {
   type RemoteBroadcast,
   type TranscriptRecord,
   type TranscriptSubscription,
+  decodeChatPayload,
+  encodeChatPayload,
   subscribeTranscript,
   watchBroadcasts
 } from 'moq-wasm/media'
@@ -341,35 +343,4 @@ export class LocalSession {
     const writer = await this.chatTrack.writer(() => session.publishTrack(this.trackNamespace, CHAT_TRACK_NAME))
     await writer.writeGroup(new TextEncoder().encode(encodeChatPayload(message)))
   }
-}
-
-type ChatEventRecord = {
-  T?: number
-  data?: { text?: string }
-}
-
-function decodeChatPayload(payload: string): { text: string; timestamp: number } {
-  const fallback = { text: payload, timestamp: Date.now() }
-  try {
-    const parsed = JSON.parse(payload)
-    const record = Array.isArray(parsed) ? parsed[parsed.length - 1] : parsed
-    if (!isObject(record)) {
-      return fallback
-    }
-    const data = isObject(record.data) ? record.data : null
-    const text = typeof data?.text === 'string' && data.text.trim() ? data.text : payload
-    const timestamp = typeof record.T === 'number' && Number.isFinite(record.T) ? record.T : fallback.timestamp
-    return { text, timestamp }
-  } catch {
-    return fallback
-  }
-}
-
-function encodeChatPayload(message: string): string {
-  const record: ChatEventRecord = { T: Date.now(), data: { text: message } }
-  return JSON.stringify([record])
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }

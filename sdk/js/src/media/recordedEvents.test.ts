@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { MoqLocation, MoqSession, MoqSubscription, ReceivedObject } from '../core/session'
-import { readRecordedEventTimelines } from './recordedEvents'
+import { readRecordedEventTimelines, readRecordedEvents } from './recordedEvents'
 
 type CatalogSubscription = {
   objects: ReceivedObject[]
@@ -292,4 +292,86 @@ test('a fetch stream that fails mid-way propagates its error', async () => {
 
   // Act / Assert
   await expect(readRecordedEventTimelines(session.asSession(), ['room', 'alice'])).rejects.toThrow('stream reset')
+})
+
+test('recorded events recognize legacy event types and merge repeats with the participant as chat speaker', async () => {
+  // Arrange
+  const catalog = json({
+    tracks: [
+      {
+        name: 'chat',
+        packaging: 'eventtimeline',
+        eventType: 'com.skyway.chat.v1',
+        role: 'chat'
+      },
+      {
+        name: 'transcript',
+        packaging: 'eventtimeline',
+        eventType: 'io.skyway.research.moqt.transcript.v1',
+        role: 'subtitle'
+      },
+      { name: 'other', packaging: 'eventtimeline', eventType: 'io.example.other.v1' }
+    ]
+  })
+  const session = new FakeRecordedEventsSession(
+    { objects: [object(0n, 0n, catalog)], closed: 0 },
+    {
+      chat: { largest: { groupId: 2n, objectId: 1n }, closed: 0 },
+      transcript: { largest: { groupId: 1n, objectId: 0n }, closed: 0 },
+      other: { largest: { groupId: 1n, objectId: 0n }, closed: 0 }
+    }
+  )
+  session.setFetch('chat', {
+    objects: [
+      object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }])),
+      object(2n, 0n, json([{ M: 100, data: { text: 'hello' } }]))
+    ]
+  })
+  session.setFetch('transcript', {
+    objects: [
+      object(
+        1n,
+        0n,
+        json([
+          { M: 200, data: { speaker: 'bob', text: 'old' } },
+          { M: 200, data: { speaker: 'bob', text: 'corrected' } }
+        ])
+      )
+    ]
+  })
+  session.setFetch('other', { objects: [object(1n, 0n, json([{ M: 1, data: { text: 'ignored' } }]))] })
+
+  // Act
+  const events = await readRecordedEvents(session.asSession(), ['room', 'alice'], 'alice')
+
+  // Assert
+  expect(events).toEqual([
+    { at: 100_000, kind: 'chat', speaker: 'alice', text: 'hello' },
+    { at: 200_000, kind: 'transcript', speaker: 'bob', text: 'corrected' }
+  ])
+})
+
+test('a malformed recorded event payload rejects the read', async () => {
+  // Arrange
+  const session = new FakeRecordedEventsSession(
+    {
+      objects: [
+        object(
+          0n,
+          0n,
+          json({
+            tracks: [{ name: 'chat', packaging: 'eventtimeline', eventType: 'io.skyway.research.moqt.chat.v1' }]
+          })
+        )
+      ],
+      closed: 0
+    },
+    { chat: { largest: { groupId: 1n, objectId: 0n }, closed: 0 } }
+  )
+  session.setFetch('chat', { objects: [object(1n, 0n, json([{ data: { text: 'no clock' } }]))] })
+
+  // Act / Assert
+  await expect(readRecordedEvents(session.asSession(), ['room', 'alice'], 'alice')).rejects.toThrow(
+    'Event has no media time or text'
+  )
 })

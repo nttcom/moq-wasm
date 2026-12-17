@@ -67,7 +67,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 | Subpath | 公開内容 |
 | --- | --- |
 | `moq-wasm` | core: `init`, `MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`, `RequestError`, `SessionClosedError`, 型 |
-| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEventTimelines` |
+| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEventTimelines`, `readRecordedEvents`, `encodeChatPayload`, `decodeChatPayload`, `eventRecords`, `mergeEvents` |
 | `moq-wasm/media/{player,controls}.css` | プレイヤー / コントロール用スタイル |
 | `moq-wasm/recording` | `openRecording`, `Recording`, `RecorderError`, `listRecordings`, `Recorder`, `RoomRecording`（recorder HTTP API のみ。wasm/media 非依存） |
 | `moq-wasm/element` | `<moq-player>`（import 時に `customElements.define` を実行） |
@@ -221,7 +221,7 @@ await call.hangUp()
 | `LivePlayer` / `PlaybackGroup` | `isLive: false` 時は media `SUBSCRIBE` せず FETCH 窓（4 group ずつ）で再生し終了時 `state.ended`。`PlaybackGroup` は巻き戻し・VOD 中のみ単一 `AudioContext`（player に `audioContext` があればそれ。異なる context の player は `add` で例外）+ capture/media time 位置で複数 player を同期し、範囲外 player は FETCH せず保持。一時停止は context を suspend せず、予約済み音声を止めて再開時に組み直す。seek は対象を含む keyframe group から再生。位置より前のフレームは表示せず最速で decode し、位置のフレームは decode され次第表示。全 player が位置のフレームを decode するまで `ReviewClock` を止め、位置ちょうどから再生（動作中の clock に後から合流する player は止めない）。映像 track を再生しない LOC broadcast は音声 track の group を seek 対象とし、音声だけの FETCH 窓を再生する |
 | `moq-wasm/recording` | `openRecording(session, recorderUrl, id, { token })` が `POST /recordings/{id}/publish` 応答を保持し `{ prefix, startedAtMs }` を返す。`renew_after_seconds` ごとに新応答を開き 60 秒重ねてから旧応答を閉じる（relay の FETCH タイムアウト 10 s + 20 s を吸収）。想定外終了時は即再接続、失敗時 `closed` がエラー解決。`listRecordings(recorder, namespacePrefix)` は `GET /recordings?namespace_prefix=…` を読み、`Recorder.token` をリクエストごとに呼び、値を返さなければ `Authorization` を付けない |
 
-`examples/browser/examples/recording-player` は `openRecording` + `watchNamespaces` + 参加者別 `LivePlayer` + `PlaybackGroup` で再生し、chat / transcript は `readRecordedEventTimelines` でカタログの `eventType` (§5.2.6) から識別し、`SUBSCRIBE_OK` の Largest Location までを1回の FETCH で読む。MP4 録画の replay・v1 manifest・カメラ/画面共有専用独自フィールドは範囲外。
+`examples/browser/examples/recording-player` は `openRecording` + `watchNamespaces` + 参加者別 `LivePlayer` + `PlaybackGroup` で再生し、chat / transcript は `readRecordedEvents`（カタログの `eventType` (§5.2.6) から識別し、`SUBSCRIBE_OK` の Largest Location までを1回の FETCH で読む）で得る。録画イベントは strict な `M`（ms）を安全に µs へ変換し、legacy `eventType`、chat の participant speaker fallback、重複・訂正の merge を SDK が担う。meeting の live chat は `encodeChatPayload` / `decodeChatPayload`（`T` の fallback、プレーンテキストと旧 JSON を許容）を使う。キャプションの表示時間（`captionAt`）など表示ポリシーはページに残す。MP4 録画の replay・v1 manifest・カメラ/画面共有専用独自フィールドは範囲外。
 
 ## `<moq-player>`
 `moq-wasm/element` が登録する Custom Element（Shadow DOM 不使用、要素自体を container とし CSS はページが import）。
