@@ -6,17 +6,20 @@
 // `grantCredit`, which stands for the transport returning stream credit and
 // waking the waker registered on the in-flight open:
 // - `enqueue`: `open` inserts a waiter with key `(Reverse(rank), arrival)`
-//   and the initial `Waker::noop()`. The new waiter's task is runnable for
-//   its first poll.
+//   and the initial `Waker::noop()`. Rust registers the waiter in `open()`
+//   (`stream_open_queue.rs:41-44`), not at its first poll; the model treats
+//   the new waiter's task as runnable for its first poll, which relies on
+//   callers awaiting immediately (`stream_data_sender_factory.rs:27`).
 // - `pollWaiter`: `RankedOpen::poll` registers the caller's real waker, lets
 //   only the first waiting place poll the shared in-flight future, inserts
 //   the future with the head's `open` closure when absent, consumes one
 //   credit and completes the waiter when the future returns Ready, then
 //   wakes the new first waiter. A non-head poll returns Pending even when
-//   credit is available.
+//   credit is available. A sleeping waiter may be polled again spuriously.
 // - `dropWaiter`: `Drop` removes a non-completed waiter. Dropping the first
 //   waiter wakes the new first; dropping the last waiter drops the shared
-//   in-flight future (it consumes no credit and yields no stream).
+//   in-flight future (for raw QUIC it consumes no credit and yields no
+//   stream).
 // - `grantCredit`: adds one unit of transport credit and wakes the waker
 //   last registered on the shared in-flight future, if one exists. Only a
 //   used stream credit is consumed by a completed poll.
@@ -24,42 +27,62 @@
 // Executor assumption: each waiter is a distinct task with a stable waker
 // identity. Waking a waiter's real waker schedules that waiter's task and no
 // other, even when another waiter has become the head. A waiter whose last
-// poll returned Pending runs again only when its own waker is woken; there
-// are no spurious polls. The initial `Waker::noop()` wake is lost, but the
-// waiter is still runnable for its mandatory first poll. A sleeping waiter
-// has a real registered waker. Dropping a waiter cancels its task, so waking
-// a stale future waker owned by a dropped waiter does nothing. `poll` uses
-// the executor's real waker; no-op only appears before the first poll.
+// poll returned Pending runs again when its own waker is woken, but the model
+// also allows a spurious poll while Sleeping. The initial `Waker::noop()`
+// wake is lost, but the waiter is still runnable for its mandatory first
+// poll. A sleeping waiter has a real registered waker. Dropping a waiter
+// cancels its task, so waking a stale future waker owned by a dropped waiter
+// does nothing. `poll` uses the executor's real waker; no-op only appears
+// before the first poll.
 //
 // Transport assumption: wakeups are delivered only through the waker last
 // passed to the in-flight future's poll (the current or previous head), and
 // that waker belongs to the task that passed it. Multiple credits may arrive
 // at once; at most two unused credits are available at once (a consumed
 // credit allows another to be granted later). Opening consumes one only when
-// the poll observes Ready. Dropping the in-flight future before Ready
-// cancels the open without consuming credit or producing a stream. Streams
-// returned to completed waiters are unique and never lost.
+// the poll observes Ready. For raw QUIC, dropping the in-flight future
+// before Ready cancels the open without consuming credit or producing a
+// stream. For WebTransport that does not hold: `TransportConnection::open_uni`
+// (`wt_connection.rs:119`) calls web-transport-quinn `open_uni_owned`, which
+// first takes a quinn stream credit via `open_uni`, then writes the session
+// header with `write_full`, which can wait on flow control; dropping the
+// future there loses the credit and no waiter gets a stream (the peer
+// tolerates a header-less stream end, `uni_stream_receive_task.rs:59-66`).
+// Streams returned to completed waiters are unique and never lost.
+//
+// Switches:
+// - ORDER_BY_RANK (guard): `keyLess` prefers the higher rank. Off reverses
+//   the rank comparison (`priorityAndFifo`).
+// - WAKE_NEXT_ON_DROP (guard): dropping the head wakes the new head
+//   (`noStrandedWork`).
+// - CREDIT_WAKES (guard): `grantCredit` wakes the in-flight future's waker
+//   (`noStrandedWork`).
 //
 // Bounds: three waiters (ids 0..2), ranks -1, 0, 1, arrival numbers 0..2,
 // and at most two unused credits. Each waiter opens once. Poisoned mutex,
 // producer failures, actual payloads and reprioritisation are out of scope.
 //
 // Observations are ghost state: the enqueue log records `(rank, arrival)`
-// independently of the queue's key maps, and the safety oracle checks the
-// head and winner against that log using its own `forall` comparison rather
-// than the queue's ordering helper. Opened/credit/attempt counters are also
-// compared against the queue state.
+// independently of the queue's key maps and the `nextArrival` counter (its
+// arrival is the count of waiters already enqueued), and the safety oracle
+// checks the head and winner against that log using its own `forall`
+// comparison rather than the queue's ordering helper. Opened/credit/attempt
+// counters are also compared against the queue state.
 //
-// Check (from docs/architecture/moqt/models):
-//   npx -y @informalsystems/quint typecheck stream_open_queue.qnt
-//   npx -y @informalsystems/quint test stream_open_queue.qnt
-//   npx -y @informalsystems/quint run stream_open_queue.qnt --invariant=safety --max-samples=10000 --max-steps=20
-//   npx -y @informalsystems/quint verify stream_open_queue.qnt --backend=tlc --invariant=safety
+// Check (from docs/architecture/moqt/models, Java 21+):
+//   npx -y @informalsystems/quint@0.34.0 typecheck stream_open_queue.qnt
+//   npx -y @informalsystems/quint@0.34.0 test --main=stream_open_queue_current stream_open_queue.qnt
+//   npx -y @informalsystems/quint@0.34.0 run --main=stream_open_queue_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_open_queue.qnt
+//   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_open_queue_current --invariant=safety stream_open_queue.qnt
+// and likewise for the other instances at the end of the file.
 //
 // models: crates/moqt/src/modules/moqt/data_plane/stream/stream_open_queue.rs
 
-// expect: ok
 module stream_open_queue {
+  const ORDER_BY_RANK: bool
+  const WAKE_NEXT_ON_DROP: bool
+  const CREDIT_WAKES: bool
+
   pure val WAITERS = Set(0, 1, 2)
   pure val RANKS = Set(-1, 0, 1)
   pure val MAX_CREDIT = 2
@@ -125,7 +148,8 @@ module stream_open_queue {
 
   // `(Reverse(rank), arrival)` ordering: higher rank first, earliest tie.
   pure def keyLess(r1: int, a1: int, r2: int, a2: int): bool =
-    r1 > r2 or (r1 == r2 and a1 < a2)
+    (if (ORDER_BY_RANK) r1 > r2 else r1 < r2) or
+      (r1 == r2 and a1 < a2)
 
   pure def headOf(st: State): int =
     st.waiting.fold(-1, (best, a) =>
@@ -189,20 +213,23 @@ module stream_open_queue {
     wakeFirst(after)
   }
 
-  action enqueue(id: int, rank: int): bool = all {
-    WAITERS.contains(id),
-    RANKS.contains(rank),
-    s.phases.get(id) == Unborn,
-    s' = {
-      ...s,
-      phases: s.phases.set(id, Runnable),
-      wakers: s.wakers.set(id, Noop),
-      ranks: s.ranks.set(id, rank),
-      arrivals: s.arrivals.set(id, s.nextArrival),
-      waiting: s.waiting.union(Set(id)),
-      nextArrival: s.nextArrival + 1,
-      logged: s.logged.set(id, { waiter: id, rank: rank, arrival: s.nextArrival }),
-    },
+  action enqueue(id: int, rank: int): bool = {
+    val arrival = WAITERS.filter(a => s.phases.get(a) != Unborn).size()
+    all {
+      WAITERS.contains(id),
+      RANKS.contains(rank),
+      s.phases.get(id) == Unborn,
+      s' = {
+        ...s,
+        phases: s.phases.set(id, Runnable),
+        wakers: s.wakers.set(id, Noop),
+        ranks: s.ranks.set(id, rank),
+        arrivals: s.arrivals.set(id, s.nextArrival),
+        waiting: s.waiting.union(Set(id)),
+        nextArrival: s.nextArrival + 1,
+        logged: s.logged.set(id, { waiter: id, rank: rank, arrival: arrival }),
+      },
+    }
   }
 
   // `grantCredit` wakes only the in-flight future's registered waker. If no
@@ -211,7 +238,8 @@ module stream_open_queue {
     val granted = { ...s, credit: s.credit + 1, grantedTotal: s.grantedTotal + 1 }
     all {
       s.credit < MAX_CREDIT,
-      s' = if (s.flight == -1) granted else wake(s.flight, granted),
+      s' = if (s.flight == -1 or not(CREDIT_WAKES)) granted
+        else wake(s.flight, granted),
     }
   }
 
@@ -220,7 +248,7 @@ module stream_open_queue {
     val base = { ...s, wakers: s.wakers.set(id, Real) }
     val starts = base.openStarts + (if (base.flight == -1) 1 else 0)
     all {
-      s.phases.get(id) == Runnable,
+      Set(Runnable, Sleeping).contains(s.phases.get(id)),
       s.waiting.contains(id),
       if (first != id)
         // Not first: register the waker and stay Pending.
@@ -257,7 +285,7 @@ module stream_open_queue {
           cancelledOpens: removed.cancelledOpens + (if (removed.flight == -1) 0 else 1),
         }
       else if (first == id)
-        s' = wakeFirst(removed)
+        s' = if (WAKE_NEXT_ON_DROP) wakeFirst(removed) else removed
       else
         s' = removed,
     }
@@ -307,10 +335,17 @@ module stream_open_queue {
         (s.ranks.get(a) == s.logged.get(a).rank and
          s.arrivals.get(a) == s.logged.get(a).arrival))
 
+  val arrivalsDistinct: bool =
+    WAITERS.forall(a =>
+      WAITERS.forall(b =>
+        (s.waiting.contains(a) and s.waiting.contains(b) and a != b)
+          implies s.arrivals.get(a) != s.arrivals.get(b)))
+
   val priorityAndFifo: bool = and {
     not(s.wrongOrder),
     headRespectsLog(s),
     loggedKeysMatch,
+    arrivalsDistinct,
   }
 
   // Every granted credit is either unused or consumed by exactly one open.
@@ -528,4 +563,40 @@ module stream_open_queue {
     .expect(s.opened == List({ waiter: 0, stream: 1 }) and
             s.phases.get(0) == Opened and s.flight == -1 and s.credit == 0 and
             s.openStarts == 1 and safety)
+}
+
+// expect: ok
+module stream_open_queue_current {
+  import stream_open_queue(
+    ORDER_BY_RANK = true,
+    WAKE_NEXT_ON_DROP = true,
+    CREDIT_WAKES = true,
+  ).*
+}
+
+// expect: violation
+module stream_open_queue_without_order_by_rank {
+  import stream_open_queue(
+    ORDER_BY_RANK = false,
+    WAKE_NEXT_ON_DROP = true,
+    CREDIT_WAKES = true,
+  ).*
+}
+
+// expect: violation
+module stream_open_queue_without_wake_next_on_drop {
+  import stream_open_queue(
+    ORDER_BY_RANK = true,
+    WAKE_NEXT_ON_DROP = false,
+    CREDIT_WAKES = true,
+  ).*
+}
+
+// expect: violation
+module stream_open_queue_without_credit_wake {
+  import stream_open_queue(
+    ORDER_BY_RANK = true,
+    WAKE_NEXT_ON_DROP = true,
+    CREDIT_WAKES = false,
+  ).*
 }
