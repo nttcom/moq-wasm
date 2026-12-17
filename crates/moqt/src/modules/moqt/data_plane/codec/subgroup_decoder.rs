@@ -150,7 +150,7 @@ mod tests {
         SubgroupObjectField {
             object_id_delta: 0,
             extension_headers: ExtensionHeaders::default(),
-            subgroup_object: SubgroupObject::new_payload(Bytes::from_static(payload)),
+            subgroup_object: SubgroupObject::Payload(Bytes::from_static(payload)),
         }
         .encode(header().message_type)
     }
@@ -217,7 +217,7 @@ mod tests {
         };
         assert_eq!(
             field.subgroup_object,
-            SubgroupObject::new_payload(Bytes::from_static(b"frame"))
+            SubgroupObject::Payload(Bytes::from_static(b"frame"))
         );
     }
 
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(&data[..], b"keyframe");
         assert_eq!(
             field.subgroup_object,
-            SubgroupObject::new_payload(Bytes::from_static(b"delta"))
+            SubgroupObject::Payload(Bytes::from_static(b"delta"))
         );
     }
 
