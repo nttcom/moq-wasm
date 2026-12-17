@@ -8,6 +8,7 @@ on:
     paths: &paths
       - "crates/model-traces/**"
       - "crates/moqt/src/**"
+      - "crates/robotics/**"
       - "services/relay/src/**"
       - "docs/architecture/*/models/**"
       - ".github/scripts/check-model-sync.py"

@@ -287,6 +287,9 @@ fn is_operator(sender: &str) -> bool {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
