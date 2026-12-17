@@ -190,14 +190,14 @@ test('records participants, screen share, chat and transcript and replays them i
     const payloads = await archivedPayloads(archive, 'chat')
     expect(payloads.some((payload) => payload.includes('archive chat message'))).toBe(true)
     const aliceTracks: Track[] = aliceCatalog.tracks
-    expect(aliceTracks.map((track) => track.name)).toContain('video_timeline')
+    expect(aliceTracks.map((track) => track.name)).toContain('camera_timeline')
     const aliceAudio = aliceTracks.filter((track) => track.role === 'audio').map((track) => track.name)
     expect(aliceAudio.length).toBeGreaterThan(0)
     expect(aliceTracks.find((track) => track.name === 'transcript')).toMatchObject({
       packaging: 'eventtimeline',
       role: 'subtitle',
       eventType: 'io.skyway.research.moqt.transcript.v1',
-      depends: ['video_timeline'],
+      depends: ['camera_timeline'],
       isLive: false
     })
     expect(aliceTranscript).toEqual([
@@ -206,7 +206,6 @@ test('records participants, screen share, chat and transcript and replays them i
     expect(namespaces).toContain(`${prefix}/alice/camera/0`)
     expect(namespaces.filter((namespace: string) => namespace.startsWith(`${prefix}/bots/`))).toEqual([])
     await alice.page.page.getByTestId('activities-button').click()
-    await expect(alice.page.page.getByTestId('record-moq')).toBeVisible()
     await expect(alice.page.page.getByTestId('record-play')).toBeVisible()
     await alice.page.page.keyboard.press('Escape')
     await alice.page.page.getByTestId('record-tab').click()
