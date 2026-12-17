@@ -219,13 +219,13 @@ browser-e2e-media:
 	node tests/browser-e2e/setup-media-e2e.mjs
 	node tests/browser-e2e/run-media-e2e.mjs
 
-# Two-relay meeting E2E: brings up relay-a/relay-b via docker compose, then Playwright.
 browser-e2e-live-viewer:
 	node tests/browser-e2e/run-live-viewer-e2e.mjs
 
 browser-e2e-live-translate:
 	node tests/browser-e2e/run-live-translate-e2e.mjs
 
+# Two-relay meeting E2E: brings up relay-a/relay-b via docker compose, then Playwright.
 browser-e2e-meeting:
 	node tests/browser-e2e/setup-media-e2e.mjs
 	node tests/browser-e2e/run-meeting-e2e.mjs
