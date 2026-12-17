@@ -35,7 +35,7 @@ sequenceDiagram
 
 **Start & Stop**
 - **Who starts it**: Meeting UI shows the STT selector (bottom bar Activities menu) in temporary-app rooms (via `temporary-apps`); registered apps start it through their server via `bot-dispatcher`.
-- **Meeting's choice**: the selector offers `haas-ja`, `haas-ja-ternary`, and `cohere-transcribe-2.0-nano` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>`; the other two run in the bot. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
+- **Meeting's choice**: the selector offers `haas-ja` and `cohere-transcribe-2.0-nano` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>`; Cohere Nano runs in the bot. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
 - **Start flow**: Choosing a model sends `POST /bots/transcriber` with `namespace_prefix` and `options: {"asr": "<name>"}` (`409` if already running). The bot joins with its bot token and heartbeats every 5 s; the page polls `bot-dispatcher` every 5 s until the bot's namespace appears (or shows `transcriber failed to start`).
 - **Stop flow**: Exits after 30 s with no participants and no queued in-flight utterances (including from startup; new joiners reset the timer), at the 1 h cap, or on "Stop transcription" (`DELETE /bots/transcriber/{id}`, dropping in-flight utterances immediately).
 
@@ -54,7 +54,6 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 | `whisper` (default) | faster-whisper `small` (`--model`) | In-bot CPU | Single shared model across pipelines (serial queue per segment); ~2.7× faster than `medium` (30 s fixed encoder window). Loaded lazily on `whisper` room join. |
 | `granite-speech-5-470m` | Granite Speech 5.0 470m | In-bot CPU | CTC (no fixed window, language-agnostic); shared float32 model (bfloat16 is ~4× slower on CPU; ~0.8 s vs 1.3 s Whisper for 8 s speech). Lazy-loads torch/transformers + 3 GB weights from image. |
 | `cohere-transcribe-2.0-nano` | Cohere Transcribe 2.0 Nano (450M encoder-decoder) | In-bot CPU | Shared float32 model via transformers (`language=ja`); splits utterances > 35 s at quiet points. ~5 s for 25 s speech on an Apple Silicon Mac. |
-| `haas-ja-ternary` | Haas-ja-v1.0-Ternary (unofficial ternary weights of Haas-ja-v1.0) | In-bot CPU | Runs the model repository's own `haas.py` at a pinned revision (no NeMo); 167 MB weights, splits utterances > 30 s at quiet points. ~2.4 s for 25 s speech on an Apple Silicon Mac. |
 | `qwen3-asr` | Qwen3-ASR-1.7B | Cloud Run L4 GPU (vLLM nightly) | Posts WAV + metadata ID token to `/v1/audio/transcriptions` (`language=ja`). |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | Cloud Run L4 GPU (vLLM) | Posts WAV to `/v1/chat/completions` with Japanese model-card prompt (vLLM transcription API drops `language`). |
 | `haas-ja` | Haas-ja-v1.0 (616M Parakeet-TDT) | Cloud Run L4 GPU (`haas-asr-server`) | NeMo/Triton server exposing `/health` and `/v1/audio/transcriptions` (same `HttpRecognizer`); single-threaded, splits segments > 30 s at quietest points, 1.2 GB weights baked into image. |
