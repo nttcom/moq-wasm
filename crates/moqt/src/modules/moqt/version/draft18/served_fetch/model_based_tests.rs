@@ -35,14 +35,13 @@ use crate::{
             },
         },
         test_support::{
-            accept_in_memory,
+            connect_in_memory,
             connection_wrapper::ConnectionWrapper,
             in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, var},
             next_event, settle, within,
         },
         transport::{
-            connect_target::ConnectTarget,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_send_stream::{TransportSendError, TransportSendStream},
         },
@@ -223,15 +222,12 @@ impl Driver {
             inner: server_transport,
             streams: streams.clone(),
         });
-        let target = ConnectTarget::parse("moqt://localhost").unwrap();
-        let (connected, server) = within(async {
-            tokio::join!(
-                version::connect(&transport, &[Version::Draft18], None, &target),
-                accept_in_memory(server_transport, Version::Draft18)
-            )
-        })
+        let (control, server) = within(connect_in_memory(
+            &transport,
+            server_transport,
+            Version::Draft18,
+        ))
         .await;
-        let control = connected.unwrap();
         let (mut request_sender, request_receiver) = transport.open_bi().await.unwrap();
         let fetch = messages::encode_fetch(&Fetch {
             request_id: control.0.take_request_id().await,

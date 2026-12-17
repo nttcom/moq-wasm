@@ -25,10 +25,10 @@ use crate::{
                 session_events::{self, SessionEventReceiver},
             },
             runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
-            version::{self, Version},
+            version::Version,
         },
         test_support::{
-            OpenSubgroup, SETTLED, accept_in_memory,
+            OpenSubgroup, SETTLED, connect_in_memory,
             connection_wrapper::ConnectionWrapper,
             in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, uint, var},
@@ -37,7 +37,6 @@ use crate::{
             within,
         },
         transport::{
-            connect_target::ConnectTarget,
             read_error::ReadError,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
@@ -48,8 +47,6 @@ use crate::{
     subscribe::{SubscribeHandler, SubscribeOption},
     wire::take_control_message,
 };
-
-const URL: &str = "moqt://localhost";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Peer {
@@ -314,15 +311,12 @@ impl Driver {
             inner: client_transport,
             gates: gates.clone(),
         });
-        let target = ConnectTarget::parse(URL).unwrap();
-        let (connected, server) = within(async {
-            tokio::join!(
-                version::connect(&client_transport, &[Version::Draft14], None, &target),
-                accept_in_memory(server_transport, Version::Draft14)
-            )
-        })
+        let ((control, control_receiver), server) = within(connect_in_memory(
+            &client_transport,
+            server_transport,
+            Version::Draft14,
+        ))
         .await;
-        let (control, control_receiver) = connected.unwrap();
         gates.control.lock().unwrap().holding = true;
         let (to_router, from_connection) = session_events::channel();
         let (event_sender, event_receiver) = session_events::channel();
