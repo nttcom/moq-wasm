@@ -7,7 +7,7 @@ use crate::{
     Session,
     modules::{
         executor::{self, AbortOnDrop, BoxFuture, MaybeSend, MaybeSync},
-        moqt::domains::token_claims::{TokenClaims, TokenClaimsReader, auth_token_reader},
+        moqt::domains::token_claims::{TokenClaims, TokenClaimsReader},
     },
 };
 
@@ -59,13 +59,8 @@ pub struct TokenKeeper {
 
 impl TokenKeeper {
     /// Fails, starting nothing, when `session` was connected without a token,
-    /// or when its token is not a JWT with an `appId` claim.
-    pub fn run(session: Arc<Session>, refresh: RefreshToken) -> anyhow::Result<Self> {
-        Self::run_with_claims(session, refresh, auth_token_reader())
-    }
-
-    /// As [`TokenKeeper::run`], reading token claims with `read_claims`.
-    pub fn run_with_claims(
+    /// or when `read_claims` cannot read its token's claims.
+    pub fn run(
         session: Arc<Session>,
         refresh: RefreshToken,
         read_claims: TokenClaimsReader,
@@ -174,7 +169,7 @@ fn retry_delay(left: Duration) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use auth_token::{sign_token, unix_now};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use serde_json::json;
     use tokio::sync::mpsc;
 
@@ -190,17 +185,42 @@ mod tests {
     };
 
     const REFUSED: &str = "refused";
+    const HEADER: &str = "eyJhbGciOiJIUzI1NiJ9";
+
+    fn unix_now() -> u64 {
+        executor::system_time().as_secs()
+    }
 
     fn token(app_id: &str, expires_in: Option<u64>, name: &str) -> String {
         let mut claims = json!({ "appId": app_id, "name": name });
         if let Some(expires_in) = expires_in {
             claims["exp"] = json!(unix_now() + expires_in);
         }
-        sign_token(&claims, "secret").unwrap()
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        format!("{HEADER}.{payload}.signature")
+    }
+
+    fn token_payload(token: &str) -> Option<serde_json::Value> {
+        let payload = token.split('.').nth(1)?;
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
+    }
+
+    fn read_claims(token: &str) -> Option<TokenClaims> {
+        let claims = token_payload(token)?;
+        let app_id = claims.get("appId")?.as_str()?.to_string();
+        let expires_at = match claims.get("exp") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(expires_at) => Some(Duration::from_secs(expires_at.as_u64()?)),
+        };
+        Some(TokenClaims { app_id, expires_at })
+    }
+
+    fn claims_reader() -> TokenClaimsReader {
+        TokenClaimsReader::new(read_claims)
     }
 
     fn name_of(token: &str) -> String {
-        auth_token::decode_unverified_payload(token)
+        token_payload(token)
             .and_then(|claims| claims.get("name")?.as_str().map(str::to_string))
             .unwrap_or_default()
     }
@@ -275,8 +295,7 @@ mod tests {
         });
 
         // Act
-        let refreshed =
-            within(session.refresh_token_with_claims("opaque".to_string(), reader)).await;
+        let refreshed = within(session.refresh_token("opaque".to_string(), reader)).await;
 
         // Assert
         refreshed.unwrap();
@@ -305,7 +324,7 @@ mod tests {
         let refresh = returning(vec!["app:renewed".to_string()]);
 
         // Act
-        let _keeper = TokenKeeper::run_with_claims(session, refresh, reader).unwrap();
+        let _keeper = TokenKeeper::run(session, refresh, reader).unwrap();
         let refreshed = within(refreshes.recv()).await;
 
         // Assert
@@ -323,7 +342,7 @@ mod tests {
         let renewed = token("app", None, "renewed");
 
         // Act
-        let refreshed = within(session.refresh_token(renewed.clone())).await;
+        let refreshed = within(session.refresh_token(renewed.clone(), claims_reader())).await;
 
         // Assert
         refreshed.unwrap();
@@ -342,7 +361,7 @@ mod tests {
         let refused = token("app", None, REFUSED);
 
         // Act
-        let refreshed = within(session.refresh_token(refused.clone())).await;
+        let refreshed = within(session.refresh_token(refused.clone(), claims_reader())).await;
 
         // Assert
         assert!(refreshed.is_err());
@@ -359,8 +378,10 @@ mod tests {
         let renewed = token("app", None, "renewed");
 
         // Act
-        let opaque = with_token.refresh_token("opaque".to_string()).await;
-        let tokenless = without_token.refresh_token(renewed).await;
+        let opaque = with_token
+            .refresh_token("opaque".to_string(), claims_reader())
+            .await;
+        let tokenless = without_token.refresh_token(renewed, claims_reader()).await;
 
         // Assert
         assert!(opaque.is_err() && tokenless.is_err());
@@ -383,7 +404,7 @@ mod tests {
         let renewed = token("app", None, "renewed");
 
         // Act
-        let refreshed = within(session.refresh_token(renewed.clone())).await;
+        let refreshed = within(session.refresh_token(renewed.clone(), claims_reader())).await;
 
         // Assert
         refreshed.unwrap();
@@ -413,7 +434,7 @@ mod tests {
         *provided.lock().unwrap() = refused.clone();
 
         // Act
-        let refreshed = within(session.refresh_token(refused)).await;
+        let refreshed = within(session.refresh_token(refused, claims_reader())).await;
 
         // Assert: an expiry reconnects with it, as it was never in force
         assert!(refreshed.is_err());
@@ -445,7 +466,7 @@ mod tests {
         });
 
         // Act
-        let keeper = TokenKeeper::run(session, refresh).unwrap();
+        let keeper = TokenKeeper::run(session, refresh, claims_reader()).unwrap();
         let refreshed = within(refreshes.recv()).await;
 
         // Assert
@@ -466,7 +487,7 @@ mod tests {
         let refresh = returning(vec![token("app", None, "renewed")]);
 
         // Act
-        let keeper = TokenKeeper::run(session.clone(), refresh).unwrap();
+        let keeper = TokenKeeper::run(session.clone(), refresh, claims_reader()).unwrap();
         let refreshed = within(refreshes.recv()).await;
 
         // Assert
@@ -499,7 +520,7 @@ mod tests {
         });
 
         // Act
-        let _keeper = TokenKeeper::run(session, refresh).unwrap();
+        let _keeper = TokenKeeper::run(session, refresh, claims_reader()).unwrap();
         let refused = within(refreshes.recv()).await;
         let renewed = within(refreshes.recv()).await;
 
@@ -517,7 +538,7 @@ mod tests {
         let refresh = RefreshToken::new(|_| async { anyhow::bail!("app server down") });
 
         // Act
-        let keeper = TokenKeeper::run(session, refresh).unwrap();
+        let keeper = TokenKeeper::run(session, refresh, claims_reader()).unwrap();
 
         // Assert
         within(keeper.expired()).await;
@@ -529,7 +550,7 @@ mod tests {
         let (session, _) = session_with("keeper-opaque", Some("opaque".to_string().into())).await;
 
         // Act
-        let keeper = TokenKeeper::run(session, returning(Vec::new()));
+        let keeper = TokenKeeper::run(session, returning(Vec::new()), claims_reader());
 
         // Assert
         assert!(keeper.is_err());

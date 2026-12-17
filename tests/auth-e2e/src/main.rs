@@ -21,7 +21,7 @@ use anyhow::{Context, bail};
 use bytes::Bytes;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, SessionEvent, Subscription, TrackName, TrackNamespace,
+    Session, SessionEvent, Subscription, TokenClaims, TokenClaimsReader, TrackName, TrackNamespace,
     object::{
         ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, Subgroup,
         SubgroupStart, TrackData,
@@ -326,23 +326,24 @@ async fn expect_refreshed_session_outlives_short_token(
 ) -> anyhow::Result<()> {
     let session = connect(&url, Some(&tokens.short)).await?;
     let connected_at = tokio::time::Instant::now();
+    let read_claims = TokenClaimsReader::new(read_token_claims);
 
     let error = session
-        .refresh_token(tokens.relay.clone())
+        .refresh_token(tokens.relay.clone(), read_claims.clone())
         .await
         .err()
         .context("TRACK_STATUS with a relay token unexpectedly refreshed the session")?;
     expect_unauthorized(error.downcast()?, "TRACK_STATUS with a relay token")?;
 
     let error = session
-        .refresh_token(tokens.other_app.clone())
+        .refresh_token(tokens.other_app.clone(), read_claims.clone())
         .await
         .err()
         .context("TRACK_STATUS with another app's token unexpectedly refreshed the session")?;
     expect_unauthorized(error.downcast()?, "TRACK_STATUS with another app's token")?;
 
     session
-        .refresh_token(tokens.app.clone())
+        .refresh_token(tokens.app.clone(), read_claims)
         .await
         .context("TRACK_STATUS with the long-lived app token was not answered with OK")?;
 
@@ -359,6 +360,13 @@ async fn expect_refreshed_session_outlives_short_token(
         "refreshed session outlived the short token"
     );
     Ok(())
+}
+
+fn read_token_claims(token: &str) -> Option<TokenClaims> {
+    auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
+        app_id: claims.app_id,
+        expires_at: claims.exp.map(Duration::from_secs),
+    })
 }
 
 fn expect_unauthorized(error: RequestFailure, label: &str) -> anyhow::Result<()> {

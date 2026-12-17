@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+auth-token = { path = "../../crates/auth-token", default-features = false }
 moqt = { path = "../../crates/moqt" }
 tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }

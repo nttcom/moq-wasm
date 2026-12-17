@@ -256,6 +256,7 @@ name = "auth-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "auth-token",
  "bytes",
  "moqt",
  "tokio",
@@ -2543,7 +2544,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "auth-token",
+ "base64 0.23.1",
  "bytes",
  "futures",
  "js-sys",
@@ -3280,6 +3281,7 @@ name = "python"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "auth-token",
  "broadcast",
  "bytes",
  "mediapack",
@@ -5119,6 +5121,7 @@ name = "wasm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "auth-token",
  "broadcast",
  "bytes",
  "console_error_panic_hook",

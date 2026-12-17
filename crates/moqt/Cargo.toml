@@ -8,7 +8,6 @@ license = "MIT"
 
 [dependencies]
 anyhow = { workspace = true, features = ["backtrace"] }
-auth-token = { path = "../auth-token", default-features = false }
 tracing = { workspace = true }
 bytes = { workspace = true }
 async-trait = { workspace = true }
@@ -65,7 +64,7 @@ self-signed-cert = ["dep:rcgen"]
 test-support = []
 
 [dev-dependencies]
-auth-token = { path = "../auth-token" }
+base64 = { workspace = true }
 mockall = "0.15.0"
 model-traces = { path = "../../tests/model-traces" }
 rcgen = { version = "0.14.8", default-features = false, features = ["pem", "aws_lc_rs"] }

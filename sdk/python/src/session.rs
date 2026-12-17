@@ -4,8 +4,8 @@ use std::{
 };
 
 use moqt::{
-    AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, TrackName,
-    TrackNamespace, Version,
+    AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, TokenClaims,
+    TokenClaimsReader, TrackName, TrackNamespace, Version,
     client::{self, FetchError, GroupStartOptions, PublishTrackOptions, SubscribeOptions},
     object::GroupOrder,
     publish::Retention,
@@ -66,6 +66,13 @@ pub fn connect(
             refreshes_token,
             scope,
         })
+    })
+}
+
+fn read_token_claims(token: &str) -> Option<TokenClaims> {
+    auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
+        app_id: claims.app_id,
+        expires_at: claims.exp.map(Duration::from_secs),
     })
 }
 
@@ -369,8 +376,9 @@ impl Session {
             ));
         }
         let session = self.session.clone();
+        let read_claims = TokenClaimsReader::new(read_token_claims);
         self.scope.future_into_py(py, async move {
-            session.refresh_token(token).await?;
+            session.refresh_token(token, read_claims).await?;
             Ok(())
         })
     }
