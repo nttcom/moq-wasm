@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,30 +15,28 @@ use tokio::{
 use tracing::Span;
 
 use super::{
-    ClientEndpoint, Connection, ControlReceiver, Follow, Lineage, LogicalId,
-    PREVIOUS_CONNECTION_QUIET, RECONNECT_LIMIT, SetupRejected,
+    Connection, ControlReceiver, Follow, Lineage, LogicalId, PREVIOUS_CONNECTION_QUIET,
+    RECONNECT_LIMIT, SetupRejected,
 };
 use crate::{
-    AuthorizationTokenSource, Redirect, Session, SessionEvent, Subscription, TerminationErrorCode,
+    Redirect, Session, SessionEvent, Subscription, TerminationErrorCode,
     modules::{
-        executor::BoxFuture,
         moqt::{
             control_plane::control_messages::messages::unsubscribe::Unsubscribe,
             domains::{
                 session_context::SessionContext,
                 session_events::{self, SessionEventReceiver, SessionEventSender},
             },
-            version::{self, Notification, Version},
+            version::{Notification, Version},
         },
         test_support::{
-            accept_in_memory, in_memory_transports,
+            in_memory_connection,
             model_traces::{Trace, action, boolean, map, nondet, set, tag, traces, uint, var},
-            next_event, within,
+            next_event,
+            scripted_endpoint::{Attempt, ScriptedEndpoint},
+            within,
         },
-        transport::{
-            connect_target::ConnectTarget,
-            qmux::{in_memory::InMemorySource, message_transport::MessageSource},
-        },
+        transport::qmux::{in_memory::InMemorySource, message_transport::MessageSource},
     },
     object::ContentExists,
     publish::PublishDoneCode,
@@ -124,69 +122,6 @@ impl ModelState {
     }
 }
 
-struct Attempt {
-    lineage: Lineage,
-    to_router: SessionEventSender,
-    answer: oneshot::Sender<anyhow::Result<(Connection, ControlReceiver)>>,
-}
-
-/// Leaves every connection attempt of the router unanswered for the driver.
-#[derive(Default)]
-struct ScriptedEndpoint {
-    attempt: Mutex<Option<Attempt>>,
-    attempted: Notify,
-}
-
-impl ScriptedEndpoint {
-    fn is_connecting(&self) -> bool {
-        self.attempt
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|attempt| !attempt.answer.is_closed())
-    }
-
-    async fn attempt(&self) -> Attempt {
-        within(self.attempted.notified()).await;
-        self.attempt.lock().unwrap().take().unwrap()
-    }
-
-    async fn fail(&self, error: impl Into<anyhow::Error>) {
-        let attempt = self.attempt().await;
-        assert!(attempt.answer.send(Err(error.into())).is_ok());
-    }
-}
-
-impl ClientEndpoint for ScriptedEndpoint {
-    fn authorization_token(&self) -> Option<&AuthorizationTokenSource> {
-        None
-    }
-
-    fn yields_new_token(self: Arc<Self>) -> BoxFuture<bool> {
-        Box::pin(async { false })
-    }
-
-    fn connect(
-        self: Arc<Self>,
-        _url: String,
-        lineage: Lineage,
-        event_sender: SessionEventSender,
-    ) -> BoxFuture<anyhow::Result<(Connection, ControlReceiver)>> {
-        let (answer, answered) = oneshot::channel();
-        *self.attempt.lock().unwrap() = Some(Attempt {
-            lineage,
-            to_router: event_sender,
-            answer,
-        });
-        self.attempted.notify_one();
-        Box::pin(async move { answered.await? })
-    }
-
-    fn wait_idle(self: Arc<Self>) -> BoxFuture<()> {
-        Box::pin(async {})
-    }
-}
-
 struct CuttableSource {
     inner: InMemorySource,
     cut: Arc<Notify>,
@@ -252,22 +187,17 @@ impl Peer {
             _ => Version::Draft18,
         };
         let cut = Arc::new(Notify::new());
-        let (client, server) = in_memory_transports(version, |inner| CuttableSource {
-            inner,
-            cut: cut.clone(),
-        })
-        .await;
-        let target = ConnectTarget::parse(URL).unwrap();
-        let versions = [version];
-        let (connected, server) = within(async {
-            tokio::join!(
-                version::connect(&client, &versions, None, &target),
-                accept_in_memory(server, version)
-            )
-        })
-        .await;
-        let (control, control_receiver) = connected.unwrap();
         let (event_sender, from_connection) = session_events::channel();
+        let (connection, control_receiver, server) = in_memory_connection(
+            version,
+            |inner| CuttableSource {
+                inner,
+                cut: cut.clone(),
+            },
+            lineage,
+            event_sender,
+        )
+        .await;
         let peer = Self {
             server,
             valve: Valve {
@@ -278,11 +208,7 @@ impl Peer {
             cut,
             serves: None,
         };
-        (
-            Connection::new(client, control, false, lineage, event_sender),
-            control_receiver,
-            peer,
-        )
+        (connection, control_receiver, peer)
     }
 
     async fn received<T>(&self, wanted: impl Fn(SessionEvent) -> Option<T>) -> T {

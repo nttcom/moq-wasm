@@ -32,8 +32,8 @@
 //   `handle_late_response`, or closes the session on an unknown Request ID.
 // - `accept` / `dropResponse`: `ReceivedResponse::accept` or its `Drop`
 //   (withdrawal of a success response).
-// - `streamEnd`: `fail_inflight_requests` (`InflightRequests::close`) when
-//   the control stream ends.
+// - `streamEnd`: `FailInflightRequests::drop` (`InflightRequests::close`)
+//   when the control message receive task ends, an abort included.
 // Request IDs step by 1 here (the implementation steps by 2 from 0 or 1).
 // MAX_ABANDONED scales MAX_ABANDONED_REQUESTS (100) down.
 //
@@ -406,7 +406,7 @@ module draft14_requests {
     },
   }
 
-  // `fail_inflight_requests`
+  // `FailInflightRequests::drop`
   action streamEnd = all {
     not(closed),
     not(s.streamClosed),

@@ -874,11 +874,11 @@ mod tests {
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
-                client_with_config, data_receiver, datagram_object, location,
+                client_with_config, data_receiver, datagram_object, in_memory_connection, location,
                 native_client_with_config, next_datagram, next_event, next_subgroup, open_subgroup,
-                self_signed_server_config, send_payload, sent_update, spawn_native_server,
-                spawn_native_server_handshake, spawn_server, subscribe_namespace_accepted,
-                subscribed_track_reader, within,
+                scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
+                sent_update, spawn_native_server, spawn_native_server_handshake, spawn_server,
+                subscribe_namespace_accepted, subscribed_track_reader, within,
             },
         },
         namespace::NamespaceInterest,
@@ -1948,6 +1948,80 @@ mod tests {
             };
             assert_eq!(done.track_namespace, TrackNamespace::from(["room"]));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_draft14_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced()
+     {
+        // Arrange: connection 0 leaves "room" unanswered, and GOAWAY moves it to connection 1, which accepts it
+        const URL: &str = "moqt://localhost";
+        let endpoint = Arc::new(ScriptedEndpoint::default());
+        let (to_router, connection_events) = session_events::channel();
+        let (connection, control_receiver, server_a) = in_memory_connection(
+            Version::Draft14,
+            |inner| inner,
+            Lineage::first(true),
+            to_router,
+        )
+        .await;
+        let (event_sender, event_receiver) = session_events::channel();
+        let client = Session::new(
+            control_receiver,
+            SessionContext::new(connection, event_sender, true),
+            event_receiver,
+            Some(Follow {
+                reconnect: endpoint.clone(),
+                url: URL.to_string(),
+                connection_events,
+            }),
+            None,
+            Span::current(),
+        );
+        let namespace = TrackNamespace::from(["room"]);
+        let pending = within(
+            client
+                .publisher()
+                .begin_publish_namespace(namespace.clone()),
+        )
+        .await
+        .unwrap();
+        let SessionEvent::PublishNamespace(_unanswered) = next_event(&server_a).await else {
+            panic!("expected PUBLISH_NAMESPACE on connection 0");
+        };
+        server_a.go_away(URL.to_string()).await.unwrap();
+        let attempt = endpoint.attempt().await;
+        let (connection, control_receiver, server_b) = in_memory_connection(
+            Version::Draft14,
+            |inner| inner,
+            attempt.lineage,
+            attempt.to_router,
+        )
+        .await;
+        assert!(
+            attempt
+                .answer
+                .send(Ok((connection, control_receiver)))
+                .is_ok()
+        );
+        let SessionEvent::PublishNamespace(announced) = next_event(&server_b).await else {
+            panic!("expected PUBLISH_NAMESPACE on connection 1");
+        };
+        within(announced.ok()).await.unwrap();
+        assert!(within(client.moved_past(0)).await);
+
+        // Act
+        let started = tokio::time::Instant::now();
+        let accepted = pending.accepted().await;
+        let waited = started.elapsed();
+        let withdrawn = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+
+        // Assert: the retired connection ends the request; connection 1 keeps the namespace
+        assert!(
+            matches!(accepted, Err(RequestFailure::SessionClosed(_))),
+            "{accepted:?} after {waited:?}"
+        );
+        assert!(client.publishes_namespace(&namespace));
+        assert!(withdrawn.is_err(), "connection 1 got {withdrawn:?}");
     }
 
     /// Keeps the old connection of `client` live by sending it a SUBSCRIBE
