@@ -6,8 +6,9 @@ use crate::modules::control_plane::upstream_publisher_resolver::UpstreamPublishe
 
 /// Where the model-based test of `docs/architecture/relay/models/track.qnt`
 /// stops a task of the relay: the code after a stop is the model action
-/// `TrackStep` names, up to the task's next stop or its end. Without a stop
-/// the steps of two tasks interleave only on different worker threads.
+/// `TrackStep` names, up to the task's next stop or its end. Without
+/// the stops, two tasks on the test's one thread interleave only where an
+/// await suspends.
 #[derive(Clone, Debug)]
 pub(crate) enum TrackStep {
     Resolve,

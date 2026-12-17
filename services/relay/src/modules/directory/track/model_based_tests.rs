@@ -96,7 +96,8 @@ struct UpstreamTask {
     /// Set once the publisher accepted the SUBSCRIBE. The SUBSCRIBE_OK stays
     /// in flight until `taskAdmit`.
     request_id: Option<u64>,
-    /// The publisher's PUBLISH was handled while the SUBSCRIBE was in flight.
+    /// The publisher's PUBLISH was handled while the task stood at
+    /// `TrackStep::TaskAnswer`, where the model's SUBSCRIBE is in flight.
     publish_crossed: bool,
 }
 
@@ -264,7 +265,7 @@ impl Driver {
             }
             "cleanUp" => {
                 let name = step.publisher();
-                // The relay's routes leave the registry with it.
+                // A remote relay's routes leave the registry with its session.
                 self.route_registry
                     .remove_namespace_publisher_relay(&ns(NAMESPACE), &relay_id(&name));
                 self.release(self.publishers[&name].cleanup.as_ref().unwrap().id())
@@ -340,10 +341,11 @@ impl Driver {
         settle().await;
     }
 
-    /// The model refuses an accepting SUBSCRIBE whose egress cannot start, as
-    /// its session left, or whose SUBSCRIBE_OK cannot be sent. Only the first
-    /// answers nothing to one whose consumer is gone, which the code would
-    /// otherwise look up again.
+    /// A registering SUBSCRIBE is refused for the track's properties. An
+    /// accepting one is refused as its session left, so its egress cannot
+    /// start, or as its SUBSCRIBE_OK cannot be sent; the Request ID picks
+    /// which. If its consumer is gone, only the first works: the code would
+    /// look the track up again instead of sending SUBSCRIBE_OK.
     async fn refuse(&mut self, name: &str) {
         let worker = self.worker(name);
         let subscriber = &self.subscribers[name];
@@ -684,7 +686,7 @@ impl Driver {
         }
     }
 
-    /// The subscriptions the relay was told of and has not unsubscribed.
+    /// The publisher's `accepted` subscriptions the relay has not unsubscribed.
     fn served_by(&self, name: &str) -> Vec<Upstream> {
         let publisher = &self.publishers[name];
         let sent = publisher.peer.scripted.sent();

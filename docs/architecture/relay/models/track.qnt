@@ -52,7 +52,6 @@
 // - Another task's step inside an action that is several operations in the
 //   code, such as `end_upstream_subscribe` and `pending_producer_ended` in
 //   `finish`, or the egress runner's readiness and SUBSCRIBE_OK in `accept`.
-// - What the model leaves out (above).
 module track {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]
@@ -286,8 +285,8 @@ module track {
     val t = state.track
     if (isLive(t, g)) releaseUnwanted({ ...state, track: reserve(t, x, -1) }) else state
 
-  // `track_or_begin_creation` for subscriber `x`, which starts a creator
-  // without an entry; a creator counts as one pending producer until it
+  // `track_or_begin_creation` for subscriber `x`: starts a creator if the
+  // track has no entry. A creator counts as one pending producer until it
   // dispatched.
   pure def lookup(state: State, x: str, attempts: int): State =
     val t = state.track
