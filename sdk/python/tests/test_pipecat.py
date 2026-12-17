@@ -31,7 +31,6 @@ from moq_wasm.codecs import (
     OpusEncoder,
     VideoDecoder,
     VideoEncoder,
-    audio_level_of_samples,
     decode_pictures,
     follow_pictures,
 )
@@ -263,9 +262,33 @@ def test_audio_level_of_samples_matches_the_browser_sdks_vectors():
     silence = np.zeros(480, np.float32)
 
     # Act / Assert
-    assert audio_level_of_samples(full_scale) == AudioLevel(0, True)
-    assert audio_level_of_samples(quiet) == AudioLevel(60, False)
-    assert audio_level_of_samples(silence) == AudioLevel(127, False)
+    assert codecs._audio_level_of_samples(full_scale) == AudioLevel(0, True)
+    assert codecs._audio_level_of_samples(quiet) == AudioLevel(60, False)
+    assert codecs._audio_level_of_samples(silence) == AudioLevel(127, False)
+
+
+def test_audio_level_of_samples_rounds_half_up():
+    # Arrange: a sample whose RMS is exactly 58.5 dBov, a half level
+    samples = np.array([10 ** (-58.5 / 20)], np.float64)
+
+    # Act / Assert: half-up gives 59, where banker's rounding would give 58
+    assert codecs._audio_level_of_samples(samples) == AudioLevel(59, False)
+
+
+def test_audio_level_of_samples_clamps_and_handles_empty_or_non_finite_samples():
+    # Arrange
+    empty = np.array([], np.float32)
+    louder_than_full_scale = np.full(480, 2.0, np.float32)
+    quieter_than_quietest = np.full(480, 10 ** (-130 / 20), np.float32)
+    infinite = np.array([np.inf], np.float64)
+    not_a_number = np.array([np.nan], np.float64)
+
+    # Act / Assert
+    assert codecs._audio_level_of_samples(empty) == AudioLevel(127, False)
+    assert codecs._audio_level_of_samples(louder_than_full_scale) == AudioLevel(0, True)
+    assert codecs._audio_level_of_samples(quieter_than_quietest) == AudioLevel(127, False)
+    assert codecs._audio_level_of_samples(infinite) == AudioLevel(0, True)
+    assert codecs._audio_level_of_samples(not_a_number) == AudioLevel(127, False)
 
 
 @pytest.mark.parametrize("level, voice_activity", [(50, True), (51, False)])
@@ -274,7 +297,7 @@ def test_audio_level_of_samples_has_voice_activity_up_to_level_50(level, voice_a
     samples = np.full(480, 10 ** (-level / 20), np.float32)
 
     # Act / Assert
-    assert audio_level_of_samples(samples) == AudioLevel(level, voice_activity)
+    assert codecs._audio_level_of_samples(samples) == AudioLevel(level, voice_activity)
 
 
 def test_opus_encode_with_level_pairs_each_packet_with_the_level_of_its_pcm():
@@ -3614,7 +3637,7 @@ async def test_every_audio_object_the_output_publishes_carries_its_audio_level()
     )
 
     # Act
-    await within(run_test(transport.output(), frames_to_send=[speech, TTSStoppedFrame(), SleepFrame(0.3)]))
+    await within(run_test(transport.output(), frames_to_send=[speech, TTSStoppedFrame()]))
 
     # Assert: every object carries a level; silence is 127 without voice activity, and the tone
     # has louder levels with voice activity
@@ -3674,7 +3697,8 @@ async def test_the_outputs_published_audio_carries_loc_audio_levels_through_a_re
     assert levels[0] == 127 and not voice_activity[0]
     assert all(active == (level <= 50) for level, active in zip(levels, voice_activity))
     speech_levels = [level for level, active in zip(levels, voice_activity) if active]
-    assert len(speech_levels) >= 10 and all(level <= 50 for level in speech_levels)
+    assert len(speech_levels) >= 10
+    assert 143 in values  # V bit and the tone's level 15
 
 
 def opus_packets() -> list[bytes]:

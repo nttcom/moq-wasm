@@ -196,20 +196,20 @@ class AudioLevel:
     voice_activity: bool
 
 
-def audio_level_of_samples(samples: np.ndarray) -> AudioLevel:
-    """The `AudioLevel` of normalized samples in [-1, 1], as the browser SDK computes it: RMS in
-    -dBov rounded to the nearest level, clamped to 0-127, with voice activity up to level 50."""
-    values: list[float] = samples.tolist()
-    sum_of_squares = 0.0
-    for sample in values:
-        sum_of_squares += sample * sample
-    rms = math.sqrt(sum_of_squares / len(values)) if values else 0.0
-    level = min(QUIETEST_LEVEL, math.floor(-20 * math.log10(rms) + 0.5)) if rms > 0 else QUIETEST_LEVEL
+def _audio_level_of_samples(samples: np.ndarray) -> AudioLevel:
+    """The `AudioLevel` of normalized samples in [-1, 1]: RMS in -dBov rounded to the nearest
+    level, clamped to 0-127, with voice activity up to level 50."""
+    flat = np.asarray(samples, dtype=np.float64).ravel()
+    rms = math.sqrt(float(np.dot(flat, flat)) / flat.size) if flat.size else 0.0
+    if rms > 0:
+        level = 0 if math.isinf(rms) else min(QUIETEST_LEVEL, math.floor(-20 * math.log10(rms) + 0.5))
+    else:
+        level = QUIETEST_LEVEL
     return AudioLevel(max(0, level), level <= VOICE_ACTIVITY_MAX_LEVEL)
 
 
 def _audio_level_of_pcm(samples: np.ndarray) -> AudioLevel:
-    return audio_level_of_samples(samples.reshape(-1).astype(np.float32) / np.float32(32768.0))
+    return _audio_level_of_samples(samples.astype(np.float32) / np.float32(32768.0))
 
 
 class OpusEncoder:
