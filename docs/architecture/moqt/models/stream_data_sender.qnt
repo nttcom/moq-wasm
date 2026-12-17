@@ -35,11 +35,13 @@
 // increasing Object ID. Stream failures are independent transport outcomes.
 //
 // Ghost observations (`sentIds`, `expectedPayload`, `sentPayload`,
-// `sentAtDrop`) are kept apart from the sender's fields: `sentIds` is what
-// each stream successfully accepted an object for, `expectedPayload`/
-// `sentPayload` are the payload length announced by the last object and the
-// bytes accepted for it, and `sentAtDrop` freezes `sentPayload` for a stream
-// when `settle` drops it.
+// `sentAtDrop`, `everDead`) are kept apart from the sender's fields:
+// `sentIds` is what each stream successfully accepted an object for,
+// `expectedPayload`/`sentPayload` are the payload length announced by the
+// last object and the bytes accepted for it, `sentAtDrop` freezes
+// `sentPayload` for a stream when `settle` drops it, and `everDead` records
+// every stream that has failed a transport send (`dead == everDead` asserts
+// failures are sticky).
 //
 // Switches:
 // - DROP_FAILED (guard): `settle` drops exactly the failed streams when at
@@ -55,7 +57,7 @@
 //   npx -y @informalsystems/quint@0.34.0 typecheck stream_data_sender.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_sender_current stream_data_sender.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_sender_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_sender.qnt
-//   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_data_sender_current --invariant=safety stream_data_sender.qnt
+//   ./check.sh stream_data_sender.qnt
 // models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_sender.rs
 module stream_data_sender {
   const MAX_OBJ: int
@@ -67,6 +69,7 @@ module stream_data_sender {
 
   var streams: Set[int]
   var dead: Set[int]
+  var everDead: Set[int]
   var prevId: int -> int
   var payloadRemaining: int
   var phase: str
@@ -80,6 +83,7 @@ module stream_data_sender {
   action init = all {
     streams' = initialStreams,
     dead' = Set(),
+    everDead' = Set(),
     prevId' = initialStreams.mapBy(_ => -1),
     payloadRemaining' = 0,
     phase' = "between",
@@ -117,8 +121,10 @@ module stream_data_sender {
       encFailed(prevId.get(s), bad, id) or fails(dead, mask, s))
     val okSet = present.filter(s =>
       not(encFailed(prevId.get(s), bad, id)) and not(fails(dead, mask, s)))
-    val deadNext = dead.union(present.filter(s =>
-      not(encFailed(prevId.get(s), bad, id)) and failed(mask, s)))
+    val newlyDead = present.filter(s =>
+      not(encFailed(prevId.get(s), bad, id)) and failed(mask, s))
+    val deadNext = dead.union(newlyDead)
+    val everDeadNext = everDead.union(newlyDead)
     val prevNext = present.fold(prevId, (m, s) =>
       if (encFailed(prevId.get(s), bad, id)) m else m.set(s, id))
     all {
@@ -128,6 +134,7 @@ module stream_data_sender {
       if (phase != "between") all {
         streams' = streams,
         dead' = dead,
+        everDead' = everDead,
         prevId' = prevId,
         phase' = phase,
         sentIds' = sentIds,
@@ -136,6 +143,7 @@ module stream_data_sender {
         prevId' = prevNext,
         phase' = phase,
         dead' = deadNext,
+        everDead' = everDeadNext,
         if (allErr) all {
           streams' = streams,
           sentIds' = sentIds,
@@ -158,14 +166,17 @@ module stream_data_sender {
       encFailed(prevId.get(s), bad, id) or fails(dead, mask, s))
     val okSet = present.filter(s =>
       not(encFailed(prevId.get(s), bad, id)) and not(fails(dead, mask, s)))
-    val deadNext = dead.union(present.filter(s =>
-      not(encFailed(prevId.get(s), bad, id)) and failed(mask, s)))
+    val newlyDead = present.filter(s =>
+      not(encFailed(prevId.get(s), bad, id)) and failed(mask, s))
+    val deadNext = dead.union(newlyDead)
+    val everDeadNext = everDead.union(newlyDead)
     val prevNext = present.fold(prevId, (m, s) =>
       if (encFailed(prevId.get(s), bad, id)) m else m.set(s, id))
     all {
       if (phase != "between" or len <= 0) all {
         streams' = streams,
         dead' = dead,
+        everDead' = everDead,
         prevId' = prevId,
         payloadRemaining' = payloadRemaining,
         phase' = phase,
@@ -176,6 +187,7 @@ module stream_data_sender {
       } else all {
         prevId' = prevNext,
         dead' = deadNext,
+        everDead' = everDeadNext,
         if (allErr) all {
           streams' = streams,
           payloadRemaining' = payloadRemaining,
@@ -204,16 +216,19 @@ module stream_data_sender {
     val present = streams
     val allErr = present.forall(s => fails(dead, mask, s))
     val okSet = present.filter(s => not(fails(dead, mask, s)))
-    val deadNext = dead.union(present.filter(s => failed(mask, s)))
+    val newlyDead = present.filter(s => failed(mask, s))
+    val deadNext = dead.union(newlyDead)
+    val everDeadNext = everDead.union(newlyDead)
     all {
       phase == "inPayload" or phase == "between",
       sentIds' = sentIds,
       prevId' = prevId,
       expectedPayload' = expectedPayload,
       if (n > payloadRemaining) all {
-        // `ensure!(data.len() <= payload_remaining)` fails before locking.
+        // `ensure!(data.len() <= payload_remaining)` fails without sending.
         streams' = streams,
         dead' = dead,
+        everDead' = everDead,
         payloadRemaining' = payloadRemaining,
         phase' = phase,
         sentPayload' = sentPayload,
@@ -221,6 +236,7 @@ module stream_data_sender {
       } else if (allErr) all {
         streams' = streams,
         dead' = deadNext,
+        everDead' = everDeadNext,
         payloadRemaining' = payloadRemaining,
         phase' = phase,
         sentPayload' = sentPayload,
@@ -230,6 +246,7 @@ module stream_data_sender {
         all {
           streams' = after,
           dead' = deadNext,
+          everDead' = everDeadNext,
           payloadRemaining' = payloadRemaining - n,
           phase' = if (payloadRemaining - n == 0) "between" else "inPayload",
           sentPayload' = okSet.fold(sentPayload, (m, s) => m.set(s, m.get(s) + n)),
@@ -243,7 +260,9 @@ module stream_data_sender {
     val present = streams
     val allErr = present.forall(s => fails(dead, mask, s))
     val okSet = present.filter(s => not(fails(dead, mask, s)))
-    val deadNext = dead.union(present.filter(s => failed(mask, s)))
+    val newlyDead = present.filter(s => failed(mask, s))
+    val deadNext = dead.union(newlyDead)
+    val everDeadNext = everDead.union(newlyDead)
     all {
       phase == "between" or phase == "inPayload",
       sentIds' = sentIds,
@@ -253,12 +272,14 @@ module stream_data_sender {
       if ((payloadRemaining != 0) and CLOSE_NEEDS_COMPLETE) all {
         streams' = streams,
         dead' = dead,
+        everDead' = everDead,
         payloadRemaining' = payloadRemaining,
         phase' = phase,
         sentAtDrop' = sentAtDrop,
       } else if (allErr) all {
         streams' = streams,
         dead' = deadNext,
+        everDead' = everDeadNext,
         payloadRemaining' = payloadRemaining,
         phase' = phase,
         sentAtDrop' = sentAtDrop,
@@ -267,6 +288,7 @@ module stream_data_sender {
         all {
           streams' = after,
           dead' = deadNext,
+          everDead' = everDeadNext,
           payloadRemaining' = payloadRemaining,
           phase' = "closedFin",
           sentAtDrop' = frozenSent(sentAtDrop, sentPayload, present, after),
@@ -279,7 +301,9 @@ module stream_data_sender {
     val present = streams
     val allErr = present.forall(s => fails(dead, mask, s))
     val okSet = present.filter(s => not(fails(dead, mask, s)))
-    val deadNext = dead.union(present.filter(s => failed(mask, s)))
+    val newlyDead = present.filter(s => failed(mask, s))
+    val deadNext = dead.union(newlyDead)
+    val everDeadNext = everDead.union(newlyDead)
     all {
       phase == "between" or phase == "inPayload",
       sentIds' = sentIds,
@@ -289,6 +313,7 @@ module stream_data_sender {
       if (allErr) all {
         streams' = streams,
         dead' = deadNext,
+        everDead' = everDeadNext,
         payloadRemaining' = payloadRemaining,
         phase' = phase,
         sentAtDrop' = sentAtDrop,
@@ -297,6 +322,7 @@ module stream_data_sender {
         all {
           streams' = after,
           dead' = deadNext,
+          everDead' = everDeadNext,
           payloadRemaining' = payloadRemaining,
           phase' = "closedReset",
           sentAtDrop' = frozenSent(sentAtDrop, sentPayload, present, after),
@@ -309,6 +335,7 @@ module stream_data_sender {
     Set("closedFin", "closedReset").contains(phase),
     streams' = streams,
     dead' = dead,
+    everDead' = everDead,
     prevId' = prevId,
     payloadRemaining' = payloadRemaining,
     phase' = phase,
@@ -366,7 +393,11 @@ module stream_data_sender {
       sentIds.get(s).indices().forall(i => sentIds.get(s)[i] <= prevId.get(s))),
   }
 
-  val safety: bool = payloadConsistent and objectHistory
+  // A stream reported as a transport failure stays dead: `everDead` is a
+  // ghost of every failure and `dead` must keep all of them.
+  val deadSticky: bool = dead == everDead
+
+  val safety: bool = payloadConsistent and objectHistory and deadSticky
 
   // Object with payload sent in pieces, an overrun, an incomplete close, and
   // a clean FIN.
