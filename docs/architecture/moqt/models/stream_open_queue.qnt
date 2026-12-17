@@ -15,7 +15,7 @@
 //   the future with the head's `open` closure when absent, consumes one
 //   credit and completes the waiter when the future returns Ready, then
 //   wakes the new first waiter. A non-head poll returns Pending even when
-//   credit is available. A sleeping waiter may be polled again spuriously.
+//   credit is available.
 // - `dropWaiter`: `Drop` removes a non-completed waiter. Dropping the first
 //   waiter wakes the new first; dropping the last waiter drops the shared
 //   in-flight future (for raw QUIC it consumes no credit and yields no
@@ -46,8 +46,8 @@
 // (`wt_connection.rs:119`) calls web-transport-quinn `open_uni_owned`, which
 // first takes a quinn stream credit via `open_uni`, then writes the session
 // header with `write_full`, which can wait on flow control; dropping the
-// future there loses the credit and no waiter gets a stream (the peer
-// tolerates a header-less stream end, `uni_stream_receive_task.rs:59-66`).
+// future there loses the credit and no waiter gets a stream (the peer's
+// WebTransport layer discards the stream with a truncated header).
 // Streams returned to completed waiters are unique and never lost.
 //
 // Switches:
@@ -593,7 +593,7 @@ module stream_open_queue_without_wake_next_on_drop {
 }
 
 // expect: violation
-module stream_open_queue_without_credit_wake {
+module stream_open_queue_without_credit_wakes {
   import stream_open_queue(
     ORDER_BY_RANK = true,
     WAKE_NEXT_ON_DROP = true,
