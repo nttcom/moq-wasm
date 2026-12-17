@@ -46,14 +46,17 @@
 // Bounds and abstractions: at most two watcher instances (one registration
 // each; no re-registration after Drop), three namespaces, and at most
 // `MAX_OUTPUTS` recorded `recv` results per watcher so TLC stays finite.
-// The mutex poisoning, the `handler.ok().await` before notifying, and the
-// client `NamespaceWatch`/`TrackWatch` UNSUBSCRIBE on drop are not modeled.
+// The mutex poisoning, the `handler.ok().await` before notifying, the
+// client `NamespaceWatch`/`TrackWatch` UNSUBSCRIBE on drop, two concurrent
+// `recv` calls on one receiver, and a cancelled `recv` future are not
+// modeled.
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck namespace_watchers.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=namespace_watchers_current namespace_watchers.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=namespace_watchers_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 namespace_watchers.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=namespace_watchers_current --invariant=safety namespace_watchers.qnt
+//   ./check.sh namespace_watchers.qnt
 // and likewise for the other instances at the end of the file.
 
 module namespace_watchers {
@@ -111,6 +114,10 @@ module namespace_watchers {
     // Ghost: latest `active` notified for each matching namespace while
     // this watcher was registered, keyed by key(w, namespace).
     latest: int -> bool,
+    // Ghost: expected pending namespaces in first-pending order.
+    pendingGhost: int -> List[int],
+    // Ghost: Got outputs expected so far, in delivery order.
+    deliveredGhost: int -> List[Output],
   }
 
   var s: State
@@ -124,6 +131,8 @@ module namespace_watchers {
     recv: WATCHERS.mapBy(_ => Idle),
     outputs: WATCHERS.mapBy(_ => List()),
     latest: Map(),
+    pendingGhost: WATCHERS.mapBy(_ => List()),
+    deliveredGhost: WATCHERS.mapBy(_ => List()),
   }
 
   pure def inList(xs: List[int], x: int): bool =
@@ -154,8 +163,29 @@ module namespace_watchers {
     outputs: st.outputs.set(w, st.outputs.get(w).append(Ended)),
   }
 
-  // One loop iteration after the capture decision: pop before checking
-  // `closed`, as `recv` does.
+  pure def recordOutput(before: State, w: int, after: State): State =
+    if (after.outputs.get(w).length() == before.outputs.get(w).length()) after
+    else {
+      val out = after.outputs.get(w)[after.outputs.get(w).length() - 1]
+      match out {
+      | Ended => after
+      | Got(_) =>
+          if (before.pendingGhost.get(w).length() == 0) after
+          else {
+            val ns = before.pendingGhost.get(w).head()
+            val k = key(w, ns)
+            val act = if (before.latest.keys().contains(k)) before.latest.get(k) else true
+            {
+              ...after,
+              pendingGhost: after.pendingGhost.set(w, before.pendingGhost.get(w).tail()),
+              deliveredGhost: after.deliveredGhost.set(
+                w,
+                after.deliveredGhost.get(w).append(Got({ ns: ns, active: act }))),
+            }
+          }
+      }
+    }
+
   pure def checkQueue(st: State, w: int, ifEmpty: Recv): State =
     if (st.order.get(w).length() > 0) popFront(st, w)
     else if (st.closed.get(w)) endRecv(st, w)
@@ -174,6 +204,8 @@ module namespace_watchers {
       recv: s.recv.set(w, Idle),
       outputs: s.outputs.set(w, List()),
       latest: removeWatcherKeys(s.latest, w),
+      pendingGhost: s.pendingGhost.set(w, List()),
+      deliveredGhost: s.deliveredGhost.set(w, List()),
     },
   }
 
@@ -188,11 +220,16 @@ module namespace_watchers {
           else st.order.get(w).append(n)
         val nextActive = if (st.closed.get(w)) st.active else st.active.put(k, flag)
         val nextLatest = if (st.closed.get(w)) st.latest else st.latest.put(k, flag)
+        val ghostOrd = st.pendingGhost.get(w)
+        val nextGhost = if (st.closed.get(w)) ghostOrd
+          else if (inList(ghostOrd, n)) ghostOrd
+          else ghostOrd.append(n)
         {
           ...st,
           order: st.order.set(w, nextOrd),
           active: nextActive,
           latest: nextLatest,
+          pendingGhost: st.pendingGhost.set(w, nextGhost),
           recv: st.recv.set(w,
             if (st.recv.get(w) == Waiting) Runnable else st.recv.get(w)),
         }
@@ -209,13 +246,10 @@ module namespace_watchers {
         if (st.recv.get(w) == Waiting) Runnable else st.recv.get(w)),
     } else st
 
-  // `NamespaceWatchers::close` (session end via `Routes::end`): keep pending
-  // events, mark closed and wake waiters.
   action sessionEnd = all {
     s' = WATCHERS.fold(s, (st, w) => endWatcher(st, w)),
   }
 
-  // `NamespaceEventReceiver::close`: drop pending events and end waiters.
   action closeReceiver(w: int): bool = all {
     WATCHERS.contains(w),
     s.receiver.get(w) == Live,
@@ -225,6 +259,7 @@ module namespace_watchers {
       closed: s.closed.set(w, true),
       order: s.order.set(w, List()),
       active: removeWatcherKeys(s.active, w),
+      pendingGhost: s.pendingGhost.set(w, List()),
       recv: s.recv.set(w,
         if (s.recv.get(w) == Waiting) Runnable else s.recv.get(w)),
     },
@@ -241,6 +276,7 @@ module namespace_watchers {
       order: s.order.set(w, List()),
       active: removeWatcherKeys(s.active, w),
       latest: removeWatcherKeys(s.latest, w),
+      pendingGhost: s.pendingGhost.set(w, List()),
     },
   }
 
@@ -249,14 +285,13 @@ module namespace_watchers {
     s.receiver.get(w) == Live,
     s.recv.get(w) == Idle,
     s.outputs.get(w).length() < MAX_OUTPUTS,
-    s' = if (CAPTURE_BEFORE_CHECK)
+    val afterRecv = if (CAPTURE_BEFORE_CHECK)
       checkQueue(s, w, Waiting)
     else
-      checkQueue(s, w, Uncaptured),
+      checkQueue(s, w, Uncaptured)
+    s' = recordOutput(s, w, afterRecv),
   }
 
-  // Only the CAPTURE_BEFORE_CHECK=false mutation creates `Uncaptured`: the
-  // future is created after the queue check.
   action recvCapture(w: int): bool = all {
     WATCHERS.contains(w),
     s.receiver.get(w) == Live,
@@ -269,10 +304,11 @@ module namespace_watchers {
     s.receiver.get(w) == Live,
     s.recv.get(w) == Runnable,
     s.outputs.get(w).length() < MAX_OUTPUTS,
-    s' = if (CAPTURE_BEFORE_CHECK)
+    val afterRecv = if (CAPTURE_BEFORE_CHECK)
       checkQueue(s, w, Waiting)
     else
-      checkQueue(s, w, Uncaptured),
+      checkQueue(s, w, Uncaptured)
+    s' = recordOutput(s, w, afterRecv),
   }
 
   action step = {
@@ -305,6 +341,25 @@ module namespace_watchers {
         act.get(key(w, ord[i])) == s.latest.get(key(w, ord[i]))),
     }
   }
+
+  def pendingOrderMatchesGhost(w: int): bool =
+    s.order.get(w) == s.pendingGhost.get(w)
+
+  def gotOutputs(w: int): List[Output] =
+    s.outputs.get(w).select(o => match o {
+    | Got(_) => true
+    | Ended => false
+    })
+
+  def fifoDeliveryMatchesGhost(w: int): bool =
+    gotOutputs(w) == s.deliveredGhost.get(w)
+
+  def endedOnlyWhenNothingPending(w: int): bool =
+    val ended = s.outputs.get(w).indices().exists(i => match s.outputs.get(w)[i] {
+    | Ended => true
+    | Got(_) => false
+    })
+    not(ended) or s.pendingGhost.get(w).length() == 0
 
   def outputMatchesPrefix(w: int): bool =
     s.outputs.get(w).indices().forall(i =>
@@ -364,6 +419,9 @@ module namespace_watchers {
 
   val safety: bool = and {
     WATCHERS.forall(w => pendingConsistent(w)),
+    WATCHERS.forall(w => pendingOrderMatchesGhost(w)),
+    WATCHERS.forall(w => fifoDeliveryMatchesGhost(w)),
+    WATCHERS.forall(w => endedOnlyWhenNothingPending(w)),
     WATCHERS.forall(w => prefixSafe(w)),
     WATCHERS.forall(w => outputsClosedOrder(w)),
     WATCHERS.forall(w => lifecycle(w)),
@@ -450,7 +508,7 @@ module namespace_watchers {
     .expect(s.outputs.get(0) == List(Got({ ns: 0, active: true })) and
             s.order.get(0) == List(1) and safety)
     .then(closeReceiver(0))
-    .expect(s.order.get(0) == List() and s.order.get(0).length() == 0 and safety)
+    .expect(s.order.get(0) == List() and safety)
     .then(recv(0))
     .expect(s.outputs.get(0) == List(Got({ ns: 0, active: true }), Ended) and safety)
 
@@ -472,8 +530,8 @@ module namespace_watchers {
     .then(recv(1))
     .expect(s.outputs.get(1) == List(Got({ ns: 2, active: true })) and safety)
 
-  // A notification while all watchers are unregistered queues nothing; one
-  // arriving while a waiting recv is waiting wakes it exactly once.
+  // A notification wakes a waiting recv once; coalescing after the wake
+  // keeps one pending entry with the latest state.
   run wakeOnceTest = init
     .then(watch(0))
     .then(recv(0))
