@@ -1,4 +1,4 @@
-import type { MoqSession } from '../../core/session'
+import type { MoqSession, PublishTrackOptions } from '../../core/session'
 
 const FAKED_GLOBALS = ['MediaStream', 'MediaStreamTrack', 'Worker', 'navigator', 'MediaStreamTrackProcessor'] as const
 
@@ -124,8 +124,10 @@ class FakeMediaBroadcast {
   async offerChat(): Promise<void> {}
 
   closes = 0
+  onClose?: () => void
 
   async close(): Promise<void> {
+    this.onClose?.()
     this.closes += 1
   }
 
@@ -150,12 +152,49 @@ class FakeMediaBroadcast {
   }
 }
 
+export type FakeTrackWrite = { payload: string; newGroup: boolean }
+
+export class FakeTrackWriter {
+  readonly writes: FakeTrackWrite[] = []
+
+  async write(payload: Uint8Array, newGroup: boolean, _locHeader: unknown): Promise<undefined> {
+    this.writes.push({ payload: new TextDecoder().decode(payload), newGroup })
+    return undefined
+  }
+}
+
+export type FakePublishedTrack = {
+  namespace: string[]
+  track: string
+  options: PublishTrackOptions
+  writer: FakeTrackWriter
+}
+
 export class FakeCaptureEnvironment {
   readonly workers: FakeWorker[] = []
   readonly capturedTracks: FakeTrack[] = []
   readonly broadcast = new FakeMediaBroadcast()
-  readonly session = { broadcast: () => this.broadcast } as unknown as MoqSession
+  readonly publishedTracks: FakePublishedTrack[] = []
+  publishTrackFailure: Error | undefined
+  readonly session = {
+    broadcast: () => this.broadcast,
+    publishTrack: (namespace: string[], track: string, options: PublishTrackOptions = {}) =>
+      this.publishTrack(namespace, track, options)
+  } as unknown as MoqSession
   private readonly originals = new Map<string, PropertyDescriptor | undefined>()
+
+  private async publishTrack(
+    namespace: string[],
+    track: string,
+    options: PublishTrackOptions
+  ): Promise<FakeTrackWriter> {
+    if (this.publishTrackFailure) {
+      throw this.publishTrackFailure
+    }
+    const writer = new FakeTrackWriter()
+    this.publishedTracks.push({ namespace: [...namespace], track, options, writer })
+    return writer
+  }
 
   static install(): FakeCaptureEnvironment {
     const environment = new FakeCaptureEnvironment()

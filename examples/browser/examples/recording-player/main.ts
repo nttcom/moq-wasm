@@ -1,5 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import { CATALOG_TRACK_NAME, LivePlayer, PlaybackGroup, extractCatalogTracks, parseCatalog } from 'moq-wasm/media'
+import { LivePlayer, PlaybackGroup, type RecordedEvent, readRecordedEvents } from 'moq-wasm/media'
 import { type Recording, openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
@@ -11,7 +11,6 @@ import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { urlFromQuery } from '../../utils/serviceUrl'
 import { setUpTabs } from '../../utils/tabs'
 import { t } from '../../utils/i18n'
-import { EVENT_KINDS, type TimelineEvent, captionAt, eventRecords, mergeEvents } from './timeline'
 
 /// One replay namespace, `<prefix>/<participant>/<content>/<session>`: a
 /// participant's camera or screen share for one of the times they joined.
@@ -38,7 +37,7 @@ type OpenedRecording = {
   tiles: Map<string, Tile>
   /// Keyed by namespace: a renewed answer announces the namespaces again.
   sources: Map<string, Source>
-  events: TimelineEvent[]
+  events: RecordedEvent[]
   /// Set by the first play or seek; until then the position waits at the
   /// start, so that every source has its range by the time it plays.
   started: boolean
@@ -146,60 +145,6 @@ function failureOf(current: OpenedRecording): (error: unknown) => void {
   }
 }
 
-/// The newest object of a catalog, through SUBSCRIBE with a joining FETCH
-/// (draft-ietf-moq-msf-02 §5).
-async function currentCatalog(session: MoqSession, namespace: string[]): Promise<unknown> {
-  const subscription = await session.subscribeCurrentGroup(namespace, CATALOG_TRACK_NAME)
-  try {
-    for await (const object of subscription) {
-      return parseCatalog(new TextDecoder().decode(object.objectPayload))
-    }
-    throw new Error(`${namespace.join('/')} has no catalog`)
-  } finally {
-    await subscription.close()
-  }
-}
-
-/// Every object of a track that is not live. The relay answers TRACK_STATUS
-/// only for a track it is subscribed to, so the SUBSCRIBE_OK of a SUBSCRIBE
-/// tells where the track ends.
-async function fetchTrack(session: MoqSession, namespace: string[], name: string): Promise<Uint8Array[]> {
-  const subscription = await session.subscribe(namespace, name)
-  const largest = subscription.largest
-  await subscription.close()
-  if (!largest) {
-    return []
-  }
-  const objects = await session.fetch(
-    namespace,
-    name,
-    { groupId: 0n, objectId: 0n },
-    { groupId: largest.groupId, objectId: largest.objectId + 1n }
-  )
-  const payloads: Uint8Array[] = []
-  for await (const object of objects) {
-    if (object.objectPayloadLength > 0) {
-      payloads.push(object.objectPayload)
-    }
-  }
-  return payloads
-}
-
-/// The chat and the transcript of one replay namespace: the event timelines
-/// (draft-ietf-moq-msf-02 §8) its catalog lists.
-async function readEvents(session: MoqSession, namespace: string[], participant: string): Promise<TimelineEvent[]> {
-  const events: TimelineEvent[] = []
-  for (const { name, packaging, eventType } of extractCatalogTracks(await currentCatalog(session, namespace))) {
-    const kind = packaging === 'eventtimeline' ? EVENT_KINDS[eventType ?? ''] : undefined
-    if (kind) {
-      for (const payload of await fetchTrack(session, namespace, name)) {
-        events.push(...eventRecords(payload, kind, participant))
-      }
-    }
-  }
-  return events
-}
-
 function tileFor(current: OpenedRecording, participant: string, content: string): Tile {
   const key = `${participant}/${content}`
   const existing = current.tiles.get(key)
@@ -261,14 +206,14 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   tile.sources.push(source)
   // Read the catalog for the events before the player starts, which follows the catalog from then
   // on, so that the session does not subscribe to it twice at once.
-  const events = await readEvents(current.session, namespace, participant).catch((error: unknown) => {
+  const events = await readRecordedEvents(current.session, namespace, participant).catch((error: unknown) => {
     failureOf(current)(error)
     return []
   })
   if (opened !== current) {
     return
   }
-  current.events = mergeEvents([...current.events, ...events])
+  current.events = [...current.events, ...events]
   current.group.add(player)
   await player.start(current.session, namespace)
 }
@@ -318,9 +263,10 @@ function render(): void {
     ).toLocaleString()
   }
   showPosition()
-  const shown = renderTiles(current, at, span, positionMicros !== undefined)
+  const shownEvents = current.group.shownEvents(current.events, at)
+  const shown = renderTiles(current, at, span, positionMicros !== undefined, shownEvents.captions)
   renderParticipants(current)
-  renderEvents(current, at ?? Number.NEGATIVE_INFINITY)
+  renderEvents(current, shownEvents.events)
   const loading = [...current.sources.values()].some(
     ({ player }) => !player.state.seek.seekable && player.state.catalogStatus.state !== 'error'
   )
@@ -373,7 +319,8 @@ function renderTiles(
   current: OpenedRecording,
   at: number | undefined,
   span: { endMicros: number } | undefined,
-  positioned: boolean
+  positioned: boolean,
+  captions: ReadonlyMap<string, RecordedEvent>
 ): Source[] {
   const shown: Source[] = []
   let visible = 0
@@ -399,8 +346,7 @@ function renderTiles(
       (source && formatPlayerStatus(source.player.state.playbackStatus)) ??
       (failed && formatPlayerStatus(failed.catalogStatus)) ??
       t('この時刻の録画はありません', 'Not recorded at this time')
-    const utterance =
-      tile.content === 'camera' && at !== undefined ? captionAt(current.events, tile.participant, at) : undefined
+    const utterance = tile.content === 'camera' ? captions.get(tile.participant) : undefined
     tile.caption.textContent = utterance?.text ?? ''
     tile.caption.classList.toggle('hidden', !utterance)
     tile.element.classList.toggle('ring-emerald-400', !!utterance)
@@ -427,28 +373,28 @@ function renderParticipants(current: OpenedRecording): void {
   )
 }
 
-function renderEvents(current: OpenedRecording, at: number): void {
+function renderEvents(current: OpenedRecording, events: readonly RecordedEvent[]): void {
   for (const kind of ['chat', 'transcript']) {
-    const visible = current.events.filter((event) => event.kind === kind && event.at <= at)
+    const visible = events.filter((event) => event.kind === kind)
     const list = element<HTMLOListElement>(kind)
-    const shown = visible.map((event) => `${event.at} ${event.text}`).join('\n')
+    const shown = visible.map((event) => `${event.atMicros} ${event.text}`).join('\n')
     if (list.dataset.shown === shown) continue
     list.dataset.shown = shown
     list.replaceChildren(
       ...visible.map((event) => {
         const item = document.createElement('li')
         item.className = 'event-item'
-        item.dataset.timeUs = String(event.at)
+        item.dataset.timeUs = String(event.atMicros)
         const heading = document.createElement('div')
         heading.className = 'event-item-head flex items-center justify-between'
         const speaker = document.createElement('span')
         speaker.textContent = event.speaker
         const time = document.createElement('span')
-        time.textContent = new Date(current.recording.startedAtMs + event.at / 1000).toLocaleTimeString()
+        time.textContent = new Date(current.recording.startedAtMs + event.atMicros / 1000).toLocaleTimeString()
         heading.append(speaker, time)
         const text = document.createElement('p')
         text.className = 'event-item-text'
-        text.textContent = event.text
+        text.textContent = event.text ?? ''
         item.append(heading, text)
         return item
       })

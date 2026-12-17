@@ -2,6 +2,7 @@ import { type GroupLink, type GroupMember, type PlayableRange, groupMemberOf } f
 import type { LivePlayer } from './livePlayer'
 import { callPage } from '../internal/callPage'
 import { ReviewClock } from './reviewClock'
+import { type RecordedEvent, type ShownRecordedEvents, shownRecordedEvents } from '../recordedEvents'
 
 const MICROS_PER_SECOND = 1_000_000
 const PLACE_INTERVAL_MS = 250
@@ -109,6 +110,15 @@ export class PlaybackGroup {
   /// Every player holds its picture, and a seek or skip keeps the pause.
   pause(): void {
     this.setPaused(true)
+  }
+
+  /// The recorded events shown at the group's current position
+  /// (`state.positionMicros`), or at `positionMicros` when given: every event
+  /// at or before it, in time order (for a chat or transcript list), and each
+  /// speaker's latest transcript utterance from the preceding 4 s (for
+  /// captions). Empty while the position is undefined.
+  shownEvents(events: readonly RecordedEvent[], positionMicros = this.state.positionMicros): ShownRecordedEvents {
+    return shownRecordedEvents(events, positionMicros)
   }
 
   /// A position at or past the live edge of every live player goes live. One

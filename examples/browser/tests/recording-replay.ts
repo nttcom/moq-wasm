@@ -1,4 +1,5 @@
 import { MoqSession } from 'moq-wasm'
+import { readRecordedEvents } from 'moq-wasm/media'
 
 /// The first object of each of `tracks` in `namespace`, parsed as JSON, in `tracks` order. Reads them as a
 /// player joins a live broadcast: SUBSCRIBE_NAMESPACE on `prefix` until it announces `namespace`, then
@@ -39,6 +40,16 @@ export async function readReplay(
       documents.push(await firstDocument(track))
     }
     return documents
+  } finally {
+    session.close()
+  }
+}
+
+/// The recorded events of `participant` in a replayed namespace, through the media SDK.
+export async function readEvents(relay: string, namespace: string[], participant: string): Promise<unknown[]> {
+  const session = await MoqSession.connect(relay)
+  try {
+    return await readRecordedEvents(session, namespace, participant)
   } finally {
     session.close()
   }

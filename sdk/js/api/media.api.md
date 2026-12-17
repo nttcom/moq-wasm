@@ -129,6 +129,12 @@ export type CatalogTrackRole = 'video' | 'audio' | 'mediatimeline';
 export type CatchUp = 'speed-up' | 'skip' | 'off';
 
 // @public (undocumented)
+export interface ChatTimeline extends EventTimeline {
+    // (undocumented)
+    send(text: string): Promise<void>;
+}
+
+// @public (undocumented)
 export function createBroadcast(session: MoqSession, namespace: string[], options?: LocalBroadcastOptions): Promise<LocalBroadcast>;
 
 // @public (undocumented)
@@ -175,6 +181,12 @@ export type EventRecord = {
     M?: number;
     data: unknown;
 };
+
+// @public (undocumented)
+export interface EventTimeline {
+    // (undocumented)
+    push(data: unknown): Promise<void>;
+}
 
 // @public (undocumented)
 export type EventTimelineOffer = {
@@ -367,6 +379,10 @@ export interface LocalBroadcast {
     addSource(name: string, input?: SourceInput): Promise<LocalSource>;
     // (undocumented)
     close(): Promise<void>;
+    // (undocumented)
+    eventTimeline(name: 'chat'): ChatTimeline;
+    // (undocumented)
+    eventTimeline(name: string): EventTimeline;
     // (undocumented)
     readonly namespace: string[];
     // (undocumented)
@@ -620,6 +636,8 @@ export class PlaybackGroup {
     // (undocumented)
     seek(captureMicros: number): void;
     // (undocumented)
+    shownEvents(events: readonly RecordedEvent[], positionMicros?: number | undefined): ShownRecordedEvents;
+    // (undocumented)
     skip(seconds: number): void;
     // (undocumented)
     get state(): PlaybackGroupState;
@@ -719,6 +737,23 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
+export function readRecordedEvents(session: MoqSession, namespace: string[], participant: string): Promise<RecordedEvent[]>;
+
+// @public (undocumented)
+export type RecordedEvent = {
+    readonly atMicros: number;
+    readonly eventType: string;
+    readonly participant: string;
+    readonly data: unknown;
+    readonly kind?: RecordedEventKind;
+    readonly speaker: string;
+    readonly text?: string;
+};
+
+// @public (undocumented)
+export type RecordedEventKind = 'chat' | 'transcript';
+
+// @public (undocumented)
 export class RemoteBroadcast {
     constructor(session: MoqSession, namespace: string[], options?: RemoteBroadcastOptions);
     // (undocumented)
@@ -788,6 +823,12 @@ export type SeekAxis = {
     broadcastStartSeconds: number | undefined;
     replayableSeconds: number;
     seekable: boolean;
+};
+
+// @public (undocumented)
+export type ShownRecordedEvents = {
+    readonly events: readonly RecordedEvent[];
+    readonly captions: ReadonlyMap<string, RecordedEvent>;
 };
 
 // @public (undocumented)
