@@ -278,7 +278,7 @@ test('records chat and another event timeline written through the SDK and replay
   await page.goto('/moq-wasm/')
   await page.evaluate(
     async ({ relay, namespace }) => {
-      const moduleUrl = '/moq-wasm/tests/recording-publisher.ts'
+      const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
       const publisher = await import(/* @vite-ignore */ moduleUrl)
       await publisher.publishEventTimelines(relay, namespace)
     },
@@ -305,7 +305,7 @@ test('records chat and another event timeline written through the SDK and replay
     const namespace = `${prefix}/alice/camera/0`
     const result = await page.evaluate(
       async ({ relay, prefix, namespace }) => {
-        const moduleUrl = '/moq-wasm/tests/recording-replay.ts'
+        const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'
         const { announcedNamespaces, readEventsWithPlayer, readReplay } = await import(/* @vite-ignore */ moduleUrl)
         const [catalog] = await readReplay(relay, prefix.split('/'), namespace.split('/'), ['catalog'])
         return {
