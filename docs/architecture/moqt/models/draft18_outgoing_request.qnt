@@ -76,6 +76,10 @@
 //   quint verify --backend tlc --main draft18_outgoing_request_current --invariant safety draft18_outgoing_request.qnt   # passes
 //   quint verify --backend tlc --main draft18_outgoing_request_take_split --invariant safety draft18_outgoing_request.qnt
 //   (likewise for the `draft18_outgoing_request_without_*` instances)
+//
+// models: crates/moqt/src/modules/moqt/version/draft18/namespace_subscriptions.rs
+// models: crates/moqt/src/modules/moqt/version/draft18/sent_requests.rs
+// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/outgoing.rs
 module draft18_outgoing_request {
   const NAMESPACES: Set[str]
   const CONSUME_LOCAL: bool

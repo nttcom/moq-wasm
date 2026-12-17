@@ -69,6 +69,10 @@
 //   quint verify --backend tlc --main draft18_request_update_unordered --invariant safety draft18_request_update.qnt
 //   quint verify --backend tlc --main draft18_request_update_racy_timeout --invariant safety draft18_request_update.qnt
 //   quint verify --backend tlc --main draft18_request_update_without_write_detached --invariant safety draft18_request_update.qnt
+//
+// models: crates/moqt/src/modules/moqt/version/draft18/request_updates.rs
+// models: crates/moqt/src/modules/moqt/version/update_answer.rs
+// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/updates.rs
 module draft18_request_update {
   // Number of REQUEST_UPDATEs each side sends on the stream.
   const N_OUT: int

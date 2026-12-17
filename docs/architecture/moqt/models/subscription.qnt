@@ -61,6 +61,11 @@
 //   quint typecheck subscription.qnt
 //   quint verify --backend tlc --main subscription_current --invariant safety subscription.qnt   # passes
 //   (likewise for the other instances at the end of the file)
+//
+// models: crates/moqt/src/modules/moqt/domains/subscriber/subscribe.rs
+// models: crates/moqt/src/modules/moqt/domains/session_events.rs
+// models: crates/moqt/src/modules/moqt/runtime/tasks/publish_done_expiry_task.rs
+// models: crates/moqt/src/modules/client/subscription.rs
 module subscription {
   const MAX_STREAMS: int
   const ACCEPT_BEFORE_NEXT: bool

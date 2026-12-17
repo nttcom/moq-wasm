@@ -14,6 +14,8 @@
 // Simulate: npx @informalsystems/quint run --main origin_current --invariant safety origin.qnt
 // Check every run up to 7 steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main origin_current --invariant safety --max-steps 7 origin.qnt
+//
+// models: crates/moqt/src/modules/moqt/domains/original_publisher.rs
 module origin {
   // Subscribers, each with at most one SUBSCRIBE in flight.
   const SUBSCRIBERS: Set[str]

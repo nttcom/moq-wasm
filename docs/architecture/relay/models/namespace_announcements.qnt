@@ -30,6 +30,12 @@
 // subscriber's disconnect and an update moqt answers TIMEOUT are left out.
 //
 // Simulate: npx @informalsystems/quint run --main relay_namespace_announcements --invariant safety namespace_announcements.qnt
+//
+// models: services/relay/src/modules/namespace_registry/namespace_state.rs
+// models: services/relay/src/modules/control_plane/sequences/subscribe_namespace.rs
+// models: services/relay/src/modules/control_plane/sequences/publish_namespace.rs
+// models: services/relay/src/modules/control_plane/sequences/publish_namespace_done.rs
+// models: services/relay/src/modules/control_plane/sequences/unsubscribe_namespace.rs
 module namespace_announcements {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]

@@ -20,6 +20,12 @@
 // Simulate: npx @informalsystems/quint run --main relay_namespace --invariant safety namespace.qnt
 // Check every run up to 8 steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main relay_namespace --invariant safety --max-steps 8 namespace.qnt
+//
+// models: services/relay/src/modules/cascading/namespace_routes.rs
+// models: services/relay/src/modules/control_plane/sequences/publish_namespace.rs
+// models: services/relay/src/modules/control_plane/sequences/publish_namespace_done.rs
+// models: services/relay/src/modules/control_plane/sequences/subscribe_namespace.rs
+// models: services/relay/src/modules/control_plane/sequences/unsubscribe_namespace.rs
 module namespace {
   const CLIENTS: Set[str]
 

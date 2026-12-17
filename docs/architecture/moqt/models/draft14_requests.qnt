@@ -47,6 +47,9 @@
 //   quint verify --backend tlc --main draft14_requests_current --invariant safety draft14_requests.qnt
 //   quint verify --backend tlc --main draft14_requests_release_before_write --invariant safety draft14_requests.qnt
 //   (likewise for the `draft14_requests_without_*` instances)
+//
+// models: crates/moqt/src/modules/moqt/version/draft14.rs
+// models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
 module draft14_requests {
   const CALLERS: Set[str]
   // Request IDs 0 .. MAX_ID - 1 may be used.

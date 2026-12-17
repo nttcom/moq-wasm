@@ -42,6 +42,15 @@
 // Simulate: npx @informalsystems/quint run --main relay_track --invariant safety track.qnt
 // Check every run up to N steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main relay_track --invariant safety --max-steps N track.qnt
+//
+// models: services/relay/src/modules/directory.rs
+// models: services/relay/src/modules/directory/track.rs
+// models: services/relay/src/modules/control_plane/upstream_publisher_resolver.rs
+// models: services/relay/src/modules/control_plane/sequences/subscribe.rs
+// models: services/relay/src/modules/control_plane/sequences/subscribe/pending_producer_task.rs
+// models: services/relay/src/modules/control_plane/sequences/publish.rs
+// models: services/relay/src/modules/control_plane/sequences/unsubscribe.rs
+// models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
 module track {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]

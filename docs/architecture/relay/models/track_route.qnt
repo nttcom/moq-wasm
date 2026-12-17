@@ -19,6 +19,12 @@
 // Simulate: npx @informalsystems/quint run --main relay_track_route --invariant safety track_route.qnt
 // Check every run up to N steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main relay_track_route --invariant safety --max-steps N track_route.qnt
+//
+// models: services/relay/src/modules/cascading/namespace_routes.rs
+// models: services/relay/src/modules/control_plane/sequences/publish.rs
+// models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
+// models: services/relay/src/modules/control_plane/sequences/malformed_track.rs
+// models: services/relay/src/modules/control_plane/sequences/drain_release.rs
 module track_route {
   const CLIENTS: Set[str]
 

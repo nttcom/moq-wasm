@@ -33,6 +33,9 @@
 //   quint typecheck track_follower.qnt
 //   quint verify --backend tlc --main track_follower_current --invariant safety track_follower.qnt
 // and likewise for the other instances at the end of the file.
+//
+// models: crates/moqt/src/modules/client/track_follower.rs
+// models: crates/moqt/src/modules/client/track_watch.rs
 module track_follower {
   const CLEAR_ON_WITHDRAWAL: bool
   const END_DROPS_HANDLERS: bool

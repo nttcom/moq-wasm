@@ -58,6 +58,8 @@
 //   quint typecheck publish_namespace.qnt
 //   quint verify --backend tlc --main publish_namespace_current --invariant safety publish_namespace.qnt
 // and likewise for the other instances at the end of the file.
+//
+// models: crates/moqt/src/modules/moqt/domains/pending_publish_namespace.rs
 module publish_namespace {
   const FORGET_ON_DROP: bool
   const FORGET_ON_CANCEL: bool

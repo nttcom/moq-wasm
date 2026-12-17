@@ -64,6 +64,9 @@
 //   quint verify --backend tlc --main draft18_fetch_fin_at_ok --invariant safety draft18_fetch.qnt
 //   quint verify --backend tlc --main draft18_fetch_close_may_fail --invariant safety draft18_fetch.qnt
 //   quint verify --backend tlc --main draft18_fetch_without_reset_response_on_error --invariant safety draft18_fetch.qnt
+//
+// models: crates/moqt/src/modules/moqt/version/draft18/served_fetch.rs
+// models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_sender.rs
 module draft18_fetch {
   const RESET_RESPONSE_ON_ERROR: bool
   const ATTACH_CHECKS_ENTRY: bool
