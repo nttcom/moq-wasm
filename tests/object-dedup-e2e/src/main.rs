@@ -13,36 +13,19 @@
 //!
 //! Run a relay on localhost:4433, then `cargo run -p object-dedup-e2e`.
 
-use std::env;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, TrackName, TrackNamespace,
+    RequestErrorCode, RequestFailure, TrackName, TrackNamespace,
     fetch::{Fetch, FetchDataReceiver, FetchOption},
-    object::{
-        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
-        StreamDataSenderFactory, SubgroupStart,
-    },
+    object::{Location, StreamDataSenderFactory},
     publish::PublishOption,
 };
 
-const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const NAMESPACE: &str = "anon/room/main";
-const PUBLISHER_PRIORITY: u8 = 128;
 const GROUP_ID: u64 = 0;
 const OBJECTS_PER_GROUP: u64 = 5;
-
-async fn new_session() -> anyhow::Result<Session> {
-    let relay_url =
-        env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string());
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        ..ClientConfig::default()
-    })?;
-    let connecting = endpoint.connect(&relay_url).await?;
-    connecting.await
-}
 
 /// A fresh track name per run so a relay's persistent cache (it never evicts)
 /// is not polluted by objects from earlier runs of this test.
@@ -58,42 +41,15 @@ fn object_payload(obj_id: u64) -> String {
     format!("alice:g{}:o{}", GROUP_ID, obj_id)
 }
 
-/// A Normal object of subgroup 0, the only subgroup this test publishes.
-fn payload_object(group_id: u64, object_id: u64, priority: u8, payload: String) -> Object {
-    Object {
-        location: Location {
-            group_id,
-            object_id,
-        },
-        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-        publisher_priority: priority,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload: payload.into(),
-        ends_group: false,
-    }
-}
-
-fn subgroup_zero(group_id: u64, priority: u8) -> SubgroupStart {
-    SubgroupStart {
-        group_id,
-        subgroup_id: 0,
-        publisher_priority: priority,
-        ends_group: false,
-    }
-}
-
 async fn send_group(
     factory: &StreamDataSenderFactory,
     attempt: &str,
     payload_of: impl Fn(u64) -> String,
 ) -> anyhow::Result<()> {
     let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender
-        .start(subgroup_zero(GROUP_ID, PUBLISHER_PRIORITY))
-        .await?;
+    let mut stream = sender.start(subgroup_zero(GROUP_ID)).await?;
     for obj_id in 0..OBJECTS_PER_GROUP {
-        let object = payload_object(GROUP_ID, obj_id, PUBLISHER_PRIORITY, payload_of(obj_id));
+        let object = payload_object(GROUP_ID, obj_id, payload_of(obj_id));
         stream.send_object(&object).await?;
         tracing::info!("[alice:{}] sent g{}:o{}", attempt, GROUP_ID, obj_id);
     }
@@ -108,7 +64,7 @@ async fn publish_once(
     attempt: &str,
     payload_of: impl Fn(u64) -> String,
 ) -> anyhow::Result<()> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let publisher = session.publisher();
     let subscription = publisher
         .publish(
@@ -131,7 +87,7 @@ async fn publish_once(
 /// Publishes one object whose Immutable Extensions hold another Immutable
 /// Extensions header (draft-14 §11.2, draft-18 §12.7), then disconnects.
 async fn publish_malformed_immutable_extensions(track_name: &str) -> anyhow::Result<()> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let publisher = session.publisher();
     let subscription = publisher
         .publish(
@@ -144,9 +100,9 @@ async fn publish_malformed_immutable_extensions(track_name: &str) -> anyhow::Res
     let mut stream = factory
         .next(moqt::object::StreamPriority::NEUTRAL)
         .await?
-        .start(subgroup_zero(GROUP_ID, PUBLISHER_PRIORITY))
+        .start(subgroup_zero(GROUP_ID))
         .await?;
-    let mut object = payload_object(GROUP_ID, 0, PUBLISHER_PRIORITY, object_payload(0));
+    let mut object = payload_object(GROUP_ID, 0, object_payload(0));
     // Type 0xB, length 0: Immutable Extensions inside Immutable Extensions.
     object
         .extension_headers
@@ -161,7 +117,7 @@ async fn publish_malformed_immutable_extensions(track_name: &str) -> anyhow::Res
 /// Fails unless a FETCH of the whole of group 0 is refused with
 /// MALFORMED_TRACK.
 async fn expect_malformed_fetch(track_name: &str) -> anyhow::Result<()> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let mut subscriber = session.subscriber();
     let whole_group = Location {
         group_id: GROUP_ID,
@@ -256,7 +212,7 @@ async fn main() -> anyhow::Result<()> {
 
     // 3. bob fetches the whole of group 0. End object_id 0 means "entire group",
     // so the range is not clamped and every cached object is returned.
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let mut subscriber = session.subscriber();
     let received = run_fetch(
         &mut subscriber,

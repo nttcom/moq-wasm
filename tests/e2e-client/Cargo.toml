@@ -1,0 +1,10 @@
+[package]
+name = "e2e-client"
+version = "0.1.0"
+edition = "2024"
+description = "The MoQT client calls and objects the relay E2E suites share"
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+moqt = { path = "../../crates/moqt" }

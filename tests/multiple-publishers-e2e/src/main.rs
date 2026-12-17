@@ -21,22 +21,18 @@ use std::collections::HashMap;
 use std::env;
 use std::time::Duration;
 
+use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace,
-    object::{
-        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
-        StreamDataSenderFactory, Subgroup, SubgroupStart, TrackData,
-    },
+    TrackName, TrackNamespace,
+    object::{StreamDataSenderFactory, Subgroup, TrackData},
     publish::PublishOption,
     subscribe::SubscribeOption,
 };
 use tokio::sync::oneshot;
 
-const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const DEFAULT_RELAY_B_URL: &str = "moqt://127.0.0.1:4434";
 const NAMESPACE: &str = "anon/room/main";
 const TRACK_NAME: &str = "data";
-const PUBLISHER_PRIORITY: u8 = 128;
 const ALICE_GROUPS: u64 = 8;
 const CAROL_GROUPS: u64 = 4;
 const OBJECTS_PER_GROUP: u64 = 5;
@@ -48,55 +44,16 @@ pub(crate) fn object_payload(group_id: u64, object_id: u64) -> String {
     format!("g{group_id}:o{object_id}")
 }
 
-/// A Normal object of subgroup 0, the only subgroup this test publishes.
-fn payload_object(group_id: u64, object_id: u64, priority: u8, payload: String) -> Object {
-    Object {
-        location: Location {
-            group_id,
-            object_id,
-        },
-        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-        publisher_priority: priority,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload: payload.into(),
-        ends_group: false,
-    }
-}
-
-fn subgroup_zero(group_id: u64, priority: u8) -> SubgroupStart {
-    SubgroupStart {
-        group_id,
-        subgroup_id: 0,
-        publisher_priority: priority,
-        ends_group: false,
-    }
-}
-
-fn relay_url() -> String {
-    env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string())
-}
-
-async fn connect(relay_url: &str) -> anyhow::Result<Session> {
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        ..ClientConfig::default()
-    })?;
-    endpoint.connect(relay_url).await?.await
-}
-
 async fn send_group(
     factory: &StreamDataSenderFactory,
     who: &str,
     group_id: u64,
 ) -> anyhow::Result<()> {
     let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender
-        .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
-        .await?;
+    let mut stream = sender.start(subgroup_zero(group_id)).await?;
     for obj_id in 0..OBJECTS_PER_GROUP {
         let payload = object_payload(group_id, obj_id);
-        let object = payload_object(group_id, obj_id, PUBLISHER_PRIORITY, payload);
+        let object = payload_object(group_id, obj_id, payload);
         stream.send_object(&object).await?;
         tracing::info!("[{}] sent g{}:o{}", who, group_id, obj_id);
     }

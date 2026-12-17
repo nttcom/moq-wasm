@@ -28,20 +28,16 @@ use std::env;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
+use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace,
+    Session, TrackName, TrackNamespace,
     fetch::{Fetch, FetchDataReceiver, FetchOption},
-    object::{
-        ContentExists, ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
-        StreamDataSenderFactory, Subgroup, SubgroupStart, TrackData,
-    },
+    object::{ContentExists, Location, StreamDataSenderFactory, Subgroup, TrackData},
     publish::PublishOption,
     subscribe::SubscribeOption,
 };
 
-const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const TRACK_NAME: &str = "data";
-const PUBLISHER_PRIORITY: u8 = 128;
 const GROUPS: u64 = 3;
 const OBJECTS_PER_GROUP: u64 = 5;
 
@@ -59,58 +55,16 @@ fn unique_namespace(label: &str) -> String {
     format!("anon/room/{}-{}-{}", label, std::process::id(), now_ms)
 }
 
-async fn new_session() -> anyhow::Result<Session> {
-    let relay_url =
-        env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string());
-    connect_to_relay(&relay_url).await
-}
-
-async fn connect_to_relay(relay_url: &str) -> anyhow::Result<Session> {
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        ..ClientConfig::default()
-    })?;
-    let connecting = endpoint.connect(relay_url).await?;
-    connecting.await
-}
-
-/// A Normal object of subgroup 0, the only subgroup this test publishes.
-fn payload_object(group_id: u64, object_id: u64, priority: u8, payload: String) -> Object {
-    Object {
-        location: Location {
-            group_id,
-            object_id,
-        },
-        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-        publisher_priority: priority,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload: payload.into(),
-        ends_group: false,
-    }
-}
-
-fn subgroup_zero(group_id: u64, priority: u8) -> SubgroupStart {
-    SubgroupStart {
-        group_id,
-        subgroup_id: 0,
-        publisher_priority: priority,
-        ends_group: false,
-    }
-}
-
 async fn send_group(
     factory: &StreamDataSenderFactory,
     label: &str,
     group_id: u64,
 ) -> anyhow::Result<()> {
     let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender
-        .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
-        .await?;
+    let mut stream = sender.start(subgroup_zero(group_id)).await?;
     for obj_id in 0..OBJECTS_PER_GROUP {
         let payload = format!("{}-g{}:o{}", label, group_id, obj_id);
-        let object = payload_object(group_id, obj_id, PUBLISHER_PRIORITY, payload);
+        let object = payload_object(group_id, obj_id, payload);
         stream.send_object(&object).await?;
     }
     stream.close().await?;
@@ -235,7 +189,7 @@ async fn carol(
     // Wait until Bob has finished his standalone fetches (cache is fully populated).
     let _ = ready_rx.await;
 
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let mut subscriber = session.subscriber();
     let subscription = subscriber
         .subscribe(
@@ -268,7 +222,7 @@ async fn carol(
 }
 
 async fn alice(namespace: String) -> anyhow::Result<()> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -309,7 +263,7 @@ async fn bob(
 ) -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
 
     let mut subscriber = session.subscriber();
     let subscription = subscriber
@@ -523,7 +477,7 @@ async fn run_cross_relay_standalone_fetch(
     let track_name = "data";
 
     // Dave connects to relay-A and registers the namespace.
-    let dave_session = connect_to_relay(relay_a_url).await?;
+    let dave_session = connect(relay_a_url).await?;
     dave_session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -538,7 +492,7 @@ async fn run_cross_relay_standalone_fetch(
     // A local subscriber on relay-A triggers the SUBSCRIBE→publish chain, populating
     // relay-A's cache. This subscriber is intentionally on relay-A, not relay-B, so
     // relay-B's cache remains empty for this track.
-    let local_sub_session = connect_to_relay(relay_a_url).await?;
+    let local_sub_session = connect(relay_a_url).await?;
     let mut local_sub = local_sub_session.subscriber();
     // Keep subscription alive until Dave finishes so the relay retains the cache.
     let local_subscription = local_sub
@@ -562,7 +516,7 @@ async fn run_cross_relay_standalone_fetch(
     // Eve connects to relay-B and FETCHes directly — no prior SUBSCRIBE via relay-B,
     // so relay-B has no cache for this track and must forward the FETCH upstream to relay-A.
     // Dave's session must remain alive so the namespace stays registered in Redis.
-    let eve_session = connect_to_relay(relay_b_url).await?;
+    let eve_session = connect(relay_b_url).await?;
     let mut eve_sub = eve_session.subscriber();
 
     let received = run_fetch_ns(
@@ -605,7 +559,7 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
 
     // Frank publishes through PUBLISH before Grace subscribes. A warm subscriber
     // on relay-B joins after g0, receives g1/g2, and populates relay-B's cache.
-    let frank_session = connect_to_relay(relay_a_url).await?;
+    let frank_session = connect(relay_a_url).await?;
     let frank_publisher = frank_session.publisher();
     frank_publisher
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -621,7 +575,7 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
     let frank_factory = frank_publisher.create_stream(&frank_publication);
     send_group(&frank_factory, "frank", 0).await?;
 
-    let warm_session = connect_to_relay(relay_b_url).await?;
+    let warm_session = connect(relay_b_url).await?;
     let mut warm_sub = warm_session.subscriber();
     let warm_subscription = warm_sub
         .subscribe(
@@ -636,7 +590,7 @@ async fn run_cross_relay_joining_fetch(relay_a_url: &str, relay_b_url: &str) -> 
     drain_until_group_complete(&mut warm_sub, &warm_subscription, GROUPS - 1, "warm").await?;
 
     // Grace connects to relay-B and subscribes (triggers cross-relay SUBSCRIBE → relay-A).
-    let grace_session = connect_to_relay(relay_b_url).await?;
+    let grace_session = connect(relay_b_url).await?;
     let mut grace_sub = grace_session.subscriber();
 
     let subscription = grace_sub
@@ -680,7 +634,7 @@ async fn run_cross_relay_leading_gap_fetch(
 
     let namespace = unique_namespace("leading-gap-fetch");
     let track_name = "data";
-    let publisher_session = connect_to_relay(relay_a_url).await?;
+    let publisher_session = connect(relay_a_url).await?;
     publisher_session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -688,7 +642,7 @@ async fn run_cross_relay_leading_gap_fetch(
     tokio::time::sleep(Duration::from_millis(500)).await;
     let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "heidi"));
 
-    let local_sub_session = connect_to_relay(relay_a_url).await?;
+    let local_sub_session = connect(relay_a_url).await?;
     let mut local_sub = local_sub_session.subscriber();
     let local_subscription = local_sub
         .subscribe(
@@ -701,7 +655,7 @@ async fn run_cross_relay_leading_gap_fetch(
         .await?;
     let publisher_session = publisher_handle.await??;
 
-    let relay_b_session = connect_to_relay(relay_b_url).await?;
+    let relay_b_session = connect(relay_b_url).await?;
     let mut relay_b_subscriber = relay_b_session.subscriber();
     let subscription = relay_b_subscriber
         .subscribe(
@@ -715,7 +669,7 @@ async fn run_cross_relay_leading_gap_fetch(
         subscription.request_id()
     );
 
-    let fetch_session = connect_to_relay(relay_b_url).await?;
+    let fetch_session = connect(relay_b_url).await?;
     let mut fetch_subscriber = fetch_session.subscriber();
     let requested_end = Location {
         group_id: GROUPS + 10,
@@ -792,7 +746,7 @@ async fn run_upstream_fetch_forwarding_data_not_found(
     // Publisher announces the namespace on relay-A. Its event loop drains
     // events, so a forwarded FETCH handler is dropped and auto-rejected, and
     // it serves one SUBSCRIBE afterwards for the liveness check.
-    let pub_session = connect_to_relay(relay_a_url).await?;
+    let pub_session = connect(relay_a_url).await?;
     pub_session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -802,7 +756,7 @@ async fn run_upstream_fetch_forwarding_data_not_found(
     // Give the namespace route time to propagate through Redis to relay-B.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-    let session_b = connect_to_relay(relay_b_url).await?;
+    let session_b = connect(relay_b_url).await?;
     let mut sub_b = session_b.subscriber();
 
     let started = std::time::Instant::now();
@@ -838,7 +792,7 @@ async fn run_upstream_fetch_forwarding_data_not_found(
     // Liveness: the failed FETCH must not have torn down the publisher session
     // or the inter-relay session. A fresh cross-relay subscription must still
     // reach the publisher and deliver all groups.
-    let live_session = connect_to_relay(relay_b_url).await?;
+    let live_session = connect(relay_b_url).await?;
     let mut live_sub = live_session.subscriber();
     let live_subscription = live_sub
         .subscribe(
@@ -872,7 +826,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
 
     // Publisher on relay-A; a local subscriber on relay-A drains every group so
     // relay-A's cache is deterministically populated while relay-B stays cold.
-    let publisher_session = connect_to_relay(relay_a_url).await?;
+    let publisher_session = connect(relay_a_url).await?;
     publisher_session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -880,7 +834,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     tokio::time::sleep(Duration::from_millis(500)).await;
     let publisher_handle = tokio::spawn(publisher_event_loop(publisher_session, "ivan"));
 
-    let local_sub_session = connect_to_relay(relay_a_url).await?;
+    let local_sub_session = connect(relay_a_url).await?;
     let mut local_sub = local_sub_session.subscriber();
     let local_subscription = local_sub
         .subscribe(
@@ -896,7 +850,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     // Cold subscriber on relay-B. Publishing is already finished, so the
     // upstream SUBSCRIBE brings no live objects: the published groups exist
     // only in relay-A's cache.
-    let cold_session = connect_to_relay(relay_b_url).await?;
+    let cold_session = connect(relay_b_url).await?;
     let mut cold_sub = cold_session.subscriber();
     let cold_subscription = cold_sub
         .subscribe(
@@ -921,7 +875,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
     );
 
     // Same joining fetch on a fresh session: served from relay-B's now-warm cache.
-    let warm_session = connect_to_relay(relay_b_url).await?;
+    let warm_session = connect(relay_b_url).await?;
     let mut warm_sub = warm_session.subscriber();
     let warm_subscription = warm_sub
         .subscribe(
@@ -979,7 +933,7 @@ async fn run_cross_relay_live_joining_fetch(
     let namespace = unique_namespace("live-join-fetch");
     let track_name = "data";
 
-    let publisher_session = connect_to_relay(relay_a_url).await?;
+    let publisher_session = connect(relay_a_url).await?;
     publisher_session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -994,7 +948,7 @@ async fn run_cross_relay_live_joining_fetch(
 
     // Local subscriber on relay-A drains groups 0..=2 so relay-A's cache is
     // deterministically populated while the publisher holds group 3.
-    let local_sub_session = connect_to_relay(relay_a_url).await?;
+    let local_sub_session = connect(relay_a_url).await?;
     let mut local_sub = local_sub_session.subscriber();
     let local_subscription = local_sub
         .subscribe(
@@ -1008,7 +962,7 @@ async fn run_cross_relay_live_joining_fetch(
 
     // Subscribe on relay-B while the publisher is parked: largest-at-subscribe
     // is deterministically g2.
-    let live_session = connect_to_relay(relay_b_url).await?;
+    let live_session = connect(relay_b_url).await?;
     let mut live_sub = live_session.subscriber();
     let live_subscription = live_sub
         .subscribe(
