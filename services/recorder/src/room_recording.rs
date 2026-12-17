@@ -25,7 +25,7 @@ use crate::{
     recording::RecordedFile,
     recording_clock::RecordingClock,
     relay::{RelayConnection, ServiceToken},
-    room_state::{MemberStatus, RecordingFormat, RoomState},
+    room_state::{MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::now_ms,
     upload_task::UploadTask,
 };
@@ -50,12 +50,6 @@ pub(crate) struct RoomConfig {
     pub(crate) presence: String,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct RoomStatus {
-    pub(crate) state: RoomState,
-    pub(crate) members: Vec<MemberStatus>,
-}
-
 struct ArchiveTarget {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
@@ -65,7 +59,7 @@ struct ArchiveTarget {
 pub(crate) async fn record(
     config: RoomConfig,
     stop: watch::Receiver<bool>,
-    status: &Arc<Mutex<RoomStatus>>,
+    record_state: &Arc<Mutex<RoomRecord>>,
 ) -> Result<()> {
     tokio::fs::create_dir_all(&config.output_dir)
         .await
@@ -95,7 +89,7 @@ pub(crate) async fn record(
         &options,
         archive_target,
         stop,
-        status,
+        record_state,
     )
     .await;
     connection.close().await;
@@ -103,7 +97,7 @@ pub(crate) async fn record(
     let failed_uploads = upload_task.finish().await;
     let members = result?;
     if config.format == RecordingFormat::Moq {
-        let errors: Vec<String> = lock(status)
+        let errors: Vec<String> = lock(record_state)
             .members
             .iter()
             .filter_map(|member| {
@@ -145,7 +139,7 @@ async fn follow_members(
     options: &Arc<BroadcastOptions>,
     archive_target: Option<Arc<ArchiveTarget>>,
     mut stop: watch::Receiver<bool>,
-    status: &Arc<Mutex<RoomStatus>>,
+    record_state: &Arc<Mutex<RoomRecord>>,
 ) -> Result<Vec<MemberFiles>> {
     let namespace_prefix = config.namespace_prefix.as_str();
     let output_dir = config.output_dir.as_path();
@@ -160,7 +154,7 @@ async fn follow_members(
         .publisher()
         .publish_namespace(parse_namespace_path(&config.presence))
         .await?;
-    joined(status);
+    joined(record_state);
     tracing::info!(
         track_namespace_prefix = namespace_prefix,
         "room recording started"
@@ -178,7 +172,7 @@ async fn follow_members(
             _ = stop.wait_for(|stop| *stop) => break,
             _ = tokio::time::sleep_until(deadline) => {
                 tracing::info!(track_namespace_prefix = namespace_prefix, stop_reason = reason, "stopping the room recording");
-                stopping(status);
+                stopping(record_state);
                 break;
             }
             close = session.closed() => {
@@ -227,7 +221,7 @@ async fn follow_members(
                             output_dir,
                             Arc::clone(target),
                             member_stop.clone(),
-                            Arc::clone(status),
+                            Arc::clone(record_state),
                         ));
                     }
                     continue;
@@ -244,7 +238,7 @@ async fn follow_members(
                             Arc::clone(options),
                             archive_target.clone(),
                             member_stop.clone(),
-                            Arc::clone(status),
+                            Arc::clone(record_state),
                         ));
                     }
                     continue;
@@ -263,7 +257,7 @@ async fn follow_members(
                     Arc::clone(options),
                     archive_target.clone(),
                     member_stop.clone(),
-                    Arc::clone(status),
+                    Arc::clone(record_state),
                 ));
                 auto_stop.members_changed(recorded.len(), Instant::now());
             }
@@ -388,29 +382,32 @@ impl AutoStop {
     }
 }
 
-fn joined(status: &Mutex<RoomStatus>) {
-    let mut status = lock(status);
-    if status.state == RoomState::Starting {
-        status.state = RoomState::Recording;
+fn joined(record_state: &Mutex<RoomRecord>) {
+    let mut record_state = lock(record_state);
+    if record_state.state == RoomState::Starting {
+        record_state.state = RoomState::Recording;
     }
 }
 
-pub(crate) fn stopping(status: &Mutex<RoomStatus>) {
-    let mut status = lock(status);
-    if matches!(status.state, RoomState::Starting | RoomState::Recording) {
-        status.state = RoomState::Stopping;
+pub(crate) fn stopping(record_state: &Mutex<RoomRecord>) {
+    let mut record_state = lock(record_state);
+    if matches!(
+        record_state.state,
+        RoomState::Starting | RoomState::Recording
+    ) {
+        record_state.state = RoomState::Stopping;
     }
 }
 
-fn add_member(status: &Mutex<RoomStatus>, namespace: &str, started_at_ms: u64) -> usize {
-    let mut status = lock(status);
-    status.members.push(MemberStatus {
+fn add_member(record_state: &Mutex<RoomRecord>, namespace: &str, started_at_ms: u64) -> usize {
+    let mut record_state = lock(record_state);
+    record_state.members.push(MemberStatus {
         namespace: namespace.to_string(),
         started_at_ms,
         finished: false,
         error: None,
     });
-    status.members.len() - 1
+    record_state.members.len() - 1
 }
 
 fn archived_files(
@@ -433,14 +430,14 @@ fn record_member(
     options: Arc<BroadcastOptions>,
     archive_target: Option<Arc<ArchiveTarget>>,
     stop: watch::Receiver<bool>,
-    status: Arc<Mutex<RoomStatus>>,
+    record_state: Arc<Mutex<RoomRecord>>,
 ) -> impl Future<Output = MemberFiles> + use<> {
     let now = SystemTime::now();
     let started_at_ms = now
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let index = add_member(&status, &namespace, started_at_ms);
+    let index = add_member(&record_state, &namespace, started_at_ms);
     let path = output_dir.join(default_output_path(&namespace, now));
     let share_path = output_dir.join(default_output_path(
         &format!("{namespace}/screenshare"),
@@ -463,8 +460,8 @@ fn record_member(
             Err(error) => {
                 let message = format!("{error:#}");
                 tracing::warn!(track_namespace = %namespace, error = %message, "participant recording failed");
-                let mut status = lock(&status);
-                let member = &mut status.members[index];
+                let mut record_state = lock(&record_state);
+                let member = &mut record_state.members[index];
                 member.finished = true;
                 member.error = Some(message);
                 return MemberFiles {
@@ -525,8 +522,8 @@ fn record_member(
                 ),
             )
         };
-        let mut status = lock(&status);
-        let member = &mut status.members[index];
+        let mut record_state = lock(&record_state);
+        let member = &mut record_state.members[index];
         member.finished = true;
         let files = camera.unwrap_or_else(|error| {
             tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "participant recording failed");
@@ -574,10 +571,10 @@ fn record_transcript(
     output_dir: &std::path::Path,
     target: Arc<ArchiveTarget>,
     mut stop: watch::Receiver<bool>,
-    status: Arc<Mutex<RoomStatus>>,
+    record_state: Arc<Mutex<RoomRecord>>,
 ) -> impl Future<Output = MemberFiles> + use<> {
     let now = now_ms();
-    let index = add_member(&status, &namespace, now);
+    let index = add_member(&record_state, &namespace, now);
     let path = output_dir.join(format!("transcript-{now}-{index}.jsonl"));
     let mut prefix = target.prefix.clone();
     prefix.extend(namespace.split('/'));
@@ -599,7 +596,7 @@ fn record_transcript(
             },
         )
         .await;
-        let mut member = lock(&status);
+        let mut member = lock(&record_state);
         member.members[index].finished = true;
         let files = match result {
             Ok(key) => archived_files(&path, key),
@@ -616,8 +613,8 @@ fn record_transcript(
     }
 }
 
-pub(crate) fn lock(status: &Mutex<RoomStatus>) -> std::sync::MutexGuard<'_, RoomStatus> {
-    status
+pub(crate) fn lock(record_state: &Mutex<RoomRecord>) -> std::sync::MutexGuard<'_, RoomRecord> {
+    record_state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -653,36 +650,33 @@ mod tests {
         assert!(!is_under(prefix, "app/room/alice", "recordings"));
     }
 
-    fn status(state: RoomState) -> Mutex<RoomStatus> {
-        Mutex::new(RoomStatus {
-            state,
-            members: Vec::new(),
-        })
+    fn record_state(state: RoomState) -> Mutex<RoomRecord> {
+        Mutex::new(crate::test_support::room_record(state))
     }
 
     #[test]
     fn joining_the_room_turns_a_starting_recording_into_recording() {
         // Arrange
-        let status = status(RoomState::Starting);
+        let record_state = record_state(RoomState::Starting);
 
         // Act
-        joined(&status);
+        joined(&record_state);
 
         // Assert
-        assert_eq!(lock(&status).state, RoomState::Recording);
+        assert_eq!(lock(&record_state).state, RoomState::Recording);
     }
 
     #[test]
     fn a_stop_during_the_join_survives_the_join() {
         // Arrange
-        let status = status(RoomState::Starting);
+        let record_state = record_state(RoomState::Starting);
 
         // Act
-        stopping(&status);
-        joined(&status);
+        stopping(&record_state);
+        joined(&record_state);
 
         // Assert
-        assert_eq!(lock(&status).state, RoomState::Stopping);
+        assert_eq!(lock(&record_state).state, RoomState::Stopping);
     }
 
     fn recorded(path: &std::path::Path, origin_ms: u64) -> RecordedFile {
@@ -783,10 +777,7 @@ mod tests {
         });
         let dir = crate::test_support::scratch_dir();
         let (stop_sender, stop) = watch::channel(false);
-        let status = Arc::new(Mutex::new(RoomStatus {
-            state: RoomState::Recording,
-            members: Vec::new(),
-        }));
+        let record_state = Arc::new(record_state(RoomState::Recording));
         let recording = tokio::spawn(record_member(
             Arc::clone(&connection.session),
             namespace.to_string(),
@@ -794,7 +785,7 @@ mod tests {
             Arc::new(camera_options()),
             target,
             stop,
-            status,
+            record_state,
         ));
 
         // Act: wait until both the camera and the screen share are subscribed
@@ -835,7 +826,7 @@ mod tests {
     async fn a_participant_is_listed_as_soon_as_its_recording_is_created() {
         // Arrange
         let sessions = crate::test_support::connected_sessions().await;
-        let status = Arc::new(status(RoomState::Recording));
+        let record_state = Arc::new(record_state(RoomState::Recording));
         let (_stop_sender, stop) = watch::channel(false);
         let before = now_ms();
 
@@ -847,11 +838,11 @@ mod tests {
             Arc::new(camera_options()),
             None,
             stop,
-            Arc::clone(&status),
+            Arc::clone(&record_state),
         );
 
         // Assert
-        let listed = lock(&status).members.clone();
+        let listed = lock(&record_state).members.clone();
         assert!((before..=now_ms()).contains(&listed[0].started_at_ms));
         assert_eq!(
             listed,
@@ -884,8 +875,8 @@ mod tests {
         let connection = RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
-        let status = Arc::new(status(RoomState::Recording));
-        lock(&status).members.push(MemberStatus {
+        let record_state = Arc::new(record_state(RoomState::Recording));
+        lock(&record_state).members.push(MemberStatus {
             namespace: "anon/room/alice".to_string(),
             started_at_ms: 1,
             finished: false,
@@ -902,7 +893,7 @@ mod tests {
                 clock: RecordingClock::started_at(0),
             }),
             stop,
-            Arc::clone(&status),
+            Arc::clone(&record_state),
         ));
         publisher.served.recv().await.unwrap();
 
@@ -911,7 +902,7 @@ mod tests {
         let recorded = recording.await.unwrap();
 
         // Assert
-        let members = lock(&status).members.clone();
+        let members = lock(&record_state).members.clone();
         let started_at_ms = members[1].started_at_ms;
         assert_eq!(
             recorded.files,

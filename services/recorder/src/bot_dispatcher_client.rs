@@ -50,7 +50,7 @@ impl BotDispatcherClient {
         )
     }
 
-    fn new(
+    pub(crate) fn new(
         url: String,
         bot_type: String,
         id: String,
