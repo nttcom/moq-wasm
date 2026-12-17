@@ -290,11 +290,8 @@ impl Bots {
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
         let record = self
-            .authenticated(bot_type, id, bearer, binding_key, now_ms)
+            .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
-        if !is_active(&record, now_ms) {
-            return Err(BotError::Ended);
-        }
         let Some(signer) = &self.signer else {
             return Ok(None);
         };
@@ -320,11 +317,8 @@ impl Bots {
         now_ms: u64,
     ) -> Result<bool, BotError> {
         let record = self
-            .authenticated(bot_type, id, bearer, binding_key, now_ms)
+            .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
-        if !is_active(&record, now_ms) {
-            return Err(BotError::Ended);
-        }
         let max_run_ms = self
             .types
             .get(&record.bot_type)
@@ -348,7 +342,7 @@ impl Bots {
         Ok(stop)
     }
 
-    async fn authenticated(
+    async fn authenticated_active(
         &self,
         bot_type: &str,
         id: &str,
@@ -365,10 +359,12 @@ impl Bots {
                     && self.verify_id_token(bearer, id, now_ms).await
             }
         };
-        if authentic {
-            Ok(record)
-        } else {
+        if !authentic {
             Err(BotError::Unauthorized)
+        } else if !is_active(&record, now_ms) {
+            Err(BotError::Ended)
+        } else {
+            Ok(record)
         }
     }
 
