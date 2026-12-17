@@ -23,7 +23,7 @@ pub(super) async fn wait_for_publisher(
 ) -> HoldEnd {
     let deadline = Instant::now() + timeout;
     if requester == SessionPeer::Client {
-        ctx.watched_namespace_routes
+        ctx.namespace_routes
             .watch(&track_key.track_namespace, &ctx.namespaces)
             .await;
     }
