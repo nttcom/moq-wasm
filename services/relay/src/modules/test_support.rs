@@ -12,6 +12,7 @@ pub(crate) mod relay_harness;
 pub(crate) mod running_session_workers;
 pub(crate) mod scripted_session;
 pub(crate) mod stub_route_registry;
+pub(crate) mod track_steps;
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 

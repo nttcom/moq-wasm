@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -138,6 +138,7 @@ struct PeerState {
     /// ones, as a server's and a client's do.
     next_relay_request_id: AtomicU64,
     namespace_subscriptions: Mutex<Vec<TrackNamespace>>,
+    takes_subscriptions: AtomicBool,
 }
 
 impl PeerState {
@@ -173,6 +174,7 @@ impl ScriptedPeer {
             pending_publishes: Mutex::default(),
             next_relay_request_id: AtomicU64::new(1),
             namespace_subscriptions: Mutex::default(),
+            takes_subscriptions: AtomicBool::new(true),
         });
         let new_session = NewSession {
             session_id,
@@ -218,6 +220,14 @@ impl ScriptedPeer {
         if let Some(answer_sender) = pending.remove(&request_id) {
             let _ = answer_sender.send(answer);
         }
+    }
+
+    /// With `false`, the peer understands no track's properties and a
+    /// SUBSCRIBE_OK to it cannot be sent.
+    pub(crate) fn take_subscriptions(&self, takes: bool) {
+        self.state
+            .takes_subscriptions
+            .store(takes, Ordering::Relaxed);
     }
 
     fn send(&self, event: MoqtSessionEvent) {
@@ -893,7 +903,7 @@ impl SubscribeHandler for ScriptedSubscribe {
     }
 
     fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        true
+        self.state.takes_subscriptions.load(Ordering::Relaxed)
     }
 
     async fn ok_with_track_alias(
@@ -903,6 +913,10 @@ impl SubscribeHandler for ScriptedSubscribe {
         _content_exists: ContentExists,
         _track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.state.takes_subscriptions.load(Ordering::Relaxed),
+            "the peer takes no subscription"
+        );
         self.state.log(Sent::SubscribeOk {
             request_id: self.request_id,
         });

@@ -21,6 +21,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 http-server = { path = "../../crates/http-server", features = ["testing"] }
+model-traces = { path = "../../crates/model-traces" }
 opentelemetry_sdk = { workspace = true, features = ["testing", "metrics"] }
 tracing-subscriber = { workspace = true, default-features = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }

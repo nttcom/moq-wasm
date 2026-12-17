@@ -75,6 +75,17 @@ impl InMemoryRouteRegistry {
             .push((track_namespace.clone(), relay_id.to_string()));
     }
 
+    pub(crate) fn remove_namespace_publisher_relay(
+        &self,
+        track_namespace: &TrackNamespace,
+        relay_id: &str,
+    ) {
+        self.namespace_publisher_relays
+            .lock()
+            .unwrap()
+            .retain(|(published, relay)| published != track_namespace || relay != relay_id);
+    }
+
     fn registration_fails(&self) -> bool {
         self.fail_next_registration.swap(false, Ordering::SeqCst)
     }

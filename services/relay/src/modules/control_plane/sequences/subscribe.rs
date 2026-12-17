@@ -4,6 +4,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::modules::directory::track::DownstreamSubscription;
+#[cfg(test)]
+use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
     data_plane::cache::store::TrackCacheStore,
@@ -436,6 +438,8 @@ impl Subscribe {
         request: &mut SubscribeRequest,
         access: UpstreamTrackAccess,
     ) -> Option<SubscribeStep> {
+        #[cfg(test)]
+        ctx.directory.steps.before(TrackStep::Register).await;
         if let Some((publisher_session_id, upstream)) = access
             .upstream_track
             .producers
@@ -555,6 +559,8 @@ impl Subscribe {
 
         let (ready_sender, ready_receiver) = tokio::sync::oneshot::channel();
         let (subscribe_ok_sender, subscribe_ok_receiver) = tokio::sync::oneshot::channel();
+        #[cfg(test)]
+        ctx.directory.steps.before(TrackStep::Accept).await;
         if !super::start_egress(
             ctx,
             super::EgressRequest {

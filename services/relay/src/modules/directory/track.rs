@@ -630,6 +630,9 @@ pub(crate) struct RemovedSessionSubscriptions {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use moqt::object::{KeyValuePair, VariantType};
 

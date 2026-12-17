@@ -4,6 +4,8 @@ use moqt::RequestErrorCode;
 use tokio::task::JoinHandle;
 use tracing::{Instrument, Span};
 
+#[cfg(test)]
+use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder,
@@ -134,6 +136,11 @@ impl PendingProducerTask {
         new_group_request: Option<u64>,
     ) -> Outcome {
         let track_key = &entry.track_key;
+        #[cfg(test)]
+        ctx.directory
+            .steps
+            .before(TrackStep::TaskBegin(publisher.clone()))
+            .await;
         let Some(publisher_session_id) =
             ctx.upstream_publisher_resolver.session_of(publisher).await
         else {
@@ -154,6 +161,8 @@ impl PendingProducerTask {
             );
             return Outcome::Ended(None);
         }
+        #[cfg(test)]
+        ctx.directory.steps.before(TrackStep::TaskAnswer).await;
         let outcome = Self::answer(
             ctx,
             entry,
@@ -268,6 +277,8 @@ impl PendingProducerTask {
                 .directory
                 .track_takes_publisher(entry, publisher_session_id, publisher_peer)
             {
+                #[cfg(test)]
+                ctx.directory.steps.before(TrackStep::TaskIngest).await;
                 let Some(ingest) = start_ingest(
                     &ctx.forwarder,
                     &ctx.cache_store,
@@ -305,6 +316,8 @@ impl PendingProducerTask {
                 return Outcome::Ended(Some(CreationFailure::publisher_not_found()));
             }
         }
+        #[cfg(test)]
+        ctx.directory.steps.before(TrackStep::TaskCheckGone).await;
         if end_if_publisher_gone(
             &ctx.directory,
             &ctx.forwarder,
