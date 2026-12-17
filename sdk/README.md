@@ -19,13 +19,8 @@ Client libraries and plugins under `sdk/`. All three SDKs connect to the same [r
 - **Publish from ffmpeg, OBS, or cameras**: use [`ingest-gateway`](../services/ingest-gateway/README.md) instead of an SDK. For GStreamer pipelines, use [gst-plugin-moqt](gstreamer/README.md).
 - **Use the protocol crates directly**: see [crates/README.md](../crates/README.md) for `moqt`, `broadcast`, `msf`, `mediapack`, and `robotics`.
 
-All three SDKs follow `GOAWAY`, reconnect automatically, and support JWT auth. For examples in each language, see [examples/README.md](../examples/README.md).
+For examples in each language, see [examples/README.md](../examples/README.md).
 
 ## Architecture and tests
 
-- Browser SDK: [docs/architecture/wasm/browser-sdk.md](../docs/architecture/wasm/browser-sdk.md) (Japanese)
-- Python SDK: [docs/architecture/python/sdk.md](../docs/architecture/python/sdk.md), [bindings architecture](../docs/architecture/python/architecture.md)
-- Rust SDK: [docs/architecture/moq-wasm/sdk.md](../docs/architecture/moq-wasm/sdk.md)
-- Shared Python/Rust client API: [docs/architecture/moqt/sdk.md](../docs/architecture/moqt/sdk.md) (Japanese)
-- GStreamer plugin: [docs/architecture/gst-plugin-moqt/architecture.md](../docs/architecture/gst-plugin-moqt/architecture.md)
-- Test suites and E2E runners: [tests/README.md](../tests/README.md)
+Each SDK's design doc is listed in [docs/architecture/README.md](../docs/architecture/README.md). Test suites and E2E runners are in [tests/README.md](../tests/README.md).
