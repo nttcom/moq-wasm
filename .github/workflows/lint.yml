@@ -187,6 +187,11 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Install Rust
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
       - name: Test the checker
         run: python3 -m unittest discover .github/scripts
       # HEAD is the pull request's merge commit, whose first parent is the base.

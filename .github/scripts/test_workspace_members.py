@@ -1,39 +1,40 @@
 """Run with: python3 -m unittest discover .github/scripts"""
 
-import tomllib
+import json
+import subprocess
 import unittest
+from functools import cache
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
 
+@cache
+def cargo_metadata():
+    result = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip())
+    return json.loads(result.stdout)
+
+
 def workspace_packages():
-    root = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
-    excludes = set(root.get("exclude", ()))
-    paths = []
-    for pattern in root["members"]:
-        for cargo_toml in sorted(REPO.glob(f"{pattern}/Cargo.toml")):
-            rel = cargo_toml.parent.relative_to(REPO).as_posix()
-            if rel not in excludes:
-                paths.append(rel)
+    metadata = cargo_metadata()
     packages = {}
-    for rel in paths:
-        data = tomllib.loads((REPO / rel / "Cargo.toml").read_text(encoding="utf-8"))
-        deps = set()
-        tables = [data.get("dependencies", {}), data.get("build-dependencies", {}), data.get("dev-dependencies", {})]
-        for target in data.get("target", {}).values():
-            tables.extend([target.get("dependencies", {}), target.get("build-dependencies", {}), target.get("dev-dependencies", {})])
-        for table in tables:
-            for key, spec in table.items():
-                deps.add(spec.get("package", key) if isinstance(spec, dict) else key)
-        packages[data["package"]["name"]] = (rel, deps)
-    return root, packages
+    for package in metadata["packages"]:
+        rel = Path(package["manifest_path"]).parent.relative_to(REPO).as_posix()
+        packages[package["name"]] = (rel, {dependency["name"] for dependency in package["dependencies"]})
+    return metadata, packages
 
 
 class DefaultMembers(unittest.TestCase):
     def test_default_members_are_gstreamer_free_non_test_packages(self):
         # Arrange
-        root, packages = workspace_packages()
+        metadata, packages = workspace_packages()
         gstreamer_packages = {
             name for name, (_, deps) in packages.items() if any(dep.startswith("gstreamer") for dep in deps)
         }
@@ -51,7 +52,11 @@ class DefaultMembers(unittest.TestCase):
             for name, (rel, _) in packages.items()
             if name not in gstreamer_packages and not rel.startswith("tests/")
         }
-        actual = set(root.get("default-members", ()))
+        packages_by_id = {package["id"]: package for package in metadata["packages"]}
+        actual = {
+            Path(packages_by_id[package_id]["manifest_path"]).parent.relative_to(REPO).as_posix()
+            for package_id in metadata["workspace_default_members"]
+        }
 
         # Assert
         self.assertEqual(actual, expected, "Cargo.toml default-members")
