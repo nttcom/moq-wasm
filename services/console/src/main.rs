@@ -14,7 +14,6 @@ async fn main() -> anyhow::Result<()> {
         service_name: "console",
         service_version: env!("CARGO_PKG_VERSION"),
         default_directives: &["console=info", "app_registry=info", "auth_token=info"],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
 

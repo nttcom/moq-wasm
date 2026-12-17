@@ -12,7 +12,6 @@ async fn main() -> anyhow::Result<()> {
         service_name: "vts",
         service_version: env!("CARGO_PKG_VERSION"),
         default_directives: &["vts=info"],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
 

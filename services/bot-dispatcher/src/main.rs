@@ -27,7 +27,6 @@ async fn main() -> anyhow::Result<()> {
         service_name: "bot-dispatcher",
         service_version: env!("CARGO_PKG_VERSION"),
         default_directives: &["bot_dispatcher=info", "job_launcher=info"],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
 

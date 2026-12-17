@@ -32,7 +32,6 @@ async fn main() -> anyhow::Result<()> {
         // rsipstack logs every SIP message whole at INFO, SRTP keys and
         // digest responses included.
         default_directives: &["sip_gateway=info", "broadcast=info", "rsipstack=warn"],
-        log_output: telemetry_otlp::LogOutput::Stdout,
         ..Default::default()
     })?;
     // rsipstack's TLS and reqwest both use rustls; the process picks its
