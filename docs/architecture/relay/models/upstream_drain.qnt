@@ -22,10 +22,23 @@
 //   npx -y @informalsystems/quint test --main relay_upstream_drain upstream_drain.qnt
 //   npx -y @informalsystems/quint run --main relay_upstream_drain --invariant safety upstream_drain.qnt
 //   npx -y @informalsystems/quint verify --main relay_upstream_drain --server-endpoint localhost:19101 --invariant safety --max-steps 8 upstream_drain.qnt
-// models: services/relay/src/modules/directory.rs
-// models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
-// models: services/relay/src/modules/data_plane/ingress/ingest_task.rs
-// models: services/relay/src/modules/data_plane/ingress/track_reader.rs
+//
+// Model-based test (data_plane/ingress/ingest_task/model_based_tests.rs):
+// replays traces on a real IngestTask, its producer in the directory and
+// UpstreamPublishDone.
+// - The test holds the end and the stop signal between the directory and the
+//   task (the race of a multi-threaded runtime) and hands them on in
+//   `takeEarlyEnd`/`observe` and `stop`. `read_track` stops before it checks
+//   for an end (`DrainStep::FinishRead`) until `finishRead`, and each reader
+//   stops as it ends (`DrainStep::JoinReader`) until `joinReader`: the stop
+//   signal also ends the readers, whose joins would otherwise race `stop`.
+// - `UpstreamPublishDone::handle` is split: `publishDone` runs
+//   `drain_upstream_subscription` and a Direct `cleanup` runs `finish`.
+// - A `cleanup` after `disconnect` drops the event, as the session worker
+//   has exited.
+// - The test sets `count` and `observed` itself; later steps compare their
+//   effects.
+// mbt: modules::data_plane::ingress::ingest_task::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module relay_upstream_drain {
   pure val LIMIT = 2
   pure val UNKNOWN = LIMIT + 1
@@ -115,12 +128,24 @@ module relay_upstream_drain {
       cleanup: if (s.entry == Absent) Discarded else Handled }
   }
 
-  action step = any {
+  action progress = any {
     { nondet n = 0.to(UNKNOWN).oneOf()
       publishDone(n) },
-    start, failStart, takeEarlyEnd, observe, accept, joinReader,
-    receiverEnded, expire, finishRead, replace, disconnect, stop, cleanup,
-    s' = s
+    start, takeEarlyEnd, observe, accept, joinReader, receiverEnded,
+    expire, finishRead, stop, cleanup,
+  }
+  // What ends the original task or its entry.
+  action interrupt = any { failStart, replace, disconnect }
+
+  action step = any { progress, interrupt, s' = s }
+
+  // `step` without stuttering, so a trace ends where nothing is enabled.
+  // Streams are likelier and interruptions rarer, or most random traces end
+  // before a stream arrives.
+  action traceStep = any {
+    progress, progress, progress, progress,
+    accept, accept, joinReader, joinReader,
+    interrupt,
   }
 
   val noPrematureDrain =

@@ -18,6 +18,8 @@ use moqt::{
     object::ForwardingPreference,
 };
 
+#[cfg(test)]
+use crate::modules::test_support::{drain_steps::DrainStep, steps::Steps};
 use crate::modules::{
     data_plane::cache::{
         cached_object::CachedObject,
@@ -76,6 +78,8 @@ pub(crate) struct TrackCache {
     /// The track properties the relay serves downstream; a FETCH served from
     /// the cache once no publisher is left answers with them (draft-18 §2.5).
     track_properties: std::sync::Mutex<ServedTrackProperties>,
+    #[cfg(test)]
+    pub(crate) steps: Steps<DrainStep>,
 }
 
 #[derive(Debug, Default)]
@@ -194,6 +198,8 @@ impl TrackCache {
             payload_bytes: AtomicU64::new(0),
             disk,
             track_properties: std::sync::Mutex::default(),
+            #[cfg(test)]
+            steps: Steps::default(),
         }
     }
 
