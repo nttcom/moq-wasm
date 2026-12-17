@@ -9,6 +9,8 @@ use tokio::sync::watch;
 use tracing::Span;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+#[cfg(test)]
+use crate::modules::test_support::namespace_steps::NamespaceStep;
 use crate::{
     RequestFailure, SessionEvent, TerminationErrorCode, TrackNamespace,
     modules::{
@@ -508,6 +510,11 @@ async fn migrate(
         .as_ref()
         .context("a session that follows GOAWAY carries its requests")?;
     let mut migrating = carried.write().await;
+    #[cfg(test)]
+    session
+        .namespace_steps
+        .before(NamespaceStep::MigrateFinish)
+        .await;
     let carried = migrating.get_mut().expect("carried requests poisoned");
     let moved_from = session.connection();
     let mut namespace_interests: BTreeMap<&TrackNamespace, NamespaceInterest> = BTreeMap::new();

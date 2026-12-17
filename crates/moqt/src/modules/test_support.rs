@@ -4,6 +4,7 @@ pub(crate) mod control_message_strategies;
 pub(crate) mod deferred_send;
 pub(crate) mod follow_steps;
 pub(crate) mod holding_close;
+pub(crate) mod namespace_steps;
 pub(crate) mod object_strategies;
 pub(crate) mod scripted_endpoint;
 pub(crate) mod subscription_steps;

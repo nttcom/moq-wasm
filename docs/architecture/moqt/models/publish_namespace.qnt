@@ -59,7 +59,20 @@
 //   quint verify --backend tlc --main publish_namespace_current --invariant safety publish_namespace.qnt
 // and likewise for the other instances at the end of the file.
 //
-// models: crates/moqt/src/modules/moqt/domains/pending_publish_namespace.rs
+// Model-based test (domains/pending_publish_namespace/model_based_tests.rs):
+// replays `publish_namespace_current` on a real session that follows GOAWAY
+// and its router, both connections on draft-14, and compares the state after
+// every step. `NamespaceStep` (crates/moqt/src/modules/test_support/
+// namespace_steps.rs) stops `announce` before `record`, each forget and
+// `publish_namespace_done` before the `carried` read lock, and `migrate`
+// holding the write lock, until the test takes the next action.
+// - The peer answers the application's PUBLISH_NAMESPACE when `takeAnswer`
+//   takes it, so that the answer is still in flight while the model says so.
+// - `retireOld` stops serving a SUBSCRIBE the model does not have, which kept
+//   the router from releasing the old connection.
+// - The code starts one forget for each of a refusal, a dropped handle and a
+//   cancel where the model starts one; the later ones find nothing to remove.
+// - `carried` is not compared while `migrate` holds the write lock.
 module publish_namespace {
   const FORGET_ON_DROP: bool
   const FORGET_ON_CANCEL: bool
@@ -269,16 +282,16 @@ module publish_namespace {
   }
 
   action step = any {
-    begin(true),
-    begin(false),
+    nondet accepts = Set(true, false).oneOf()
+    begin(accepts),
     record,
     takeAnswer,
     dropHandle,
     forgetCarried,
     done,
     doneFinish,
-    peerCancels(C1),
-    peerCancels(C2),
+    nondet c = CONNS.oneOf()
+    peerCancels(c),
     migrateLock,
     migrateFinish,
     retireOld,
@@ -320,6 +333,7 @@ module publish_namespace {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::pending_publish_namespace::model_based_tests::the_namespace_follows_every_trace_of_the_model
 module publish_namespace_current {
   import publish_namespace(
     FORGET_ON_DROP = true,

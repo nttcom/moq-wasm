@@ -74,3 +74,6 @@ impl PendingPublishNamespace {
         }
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
