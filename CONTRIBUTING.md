@@ -4,7 +4,7 @@ Thanks for contributing to moq-wasm. Read this page, [AGENTS.md](AGENTS.md), and
 
 ## Setup
 
-The `nix develop` shell provides the pinned Rust toolchain (1.100.0), Node.js 24, wasm-pack, ffmpeg, GStreamer, and `pkg-config`. Outside Nix, install those prerequisites yourself; Python work also needs `uv`.
+The `nix develop` shell provides the pinned Rust toolchain (`rust-toolchain`), Node.js, wasm-pack, ffmpeg, GStreamer, and `pkg-config`. Outside Nix, install those prerequisites yourself; Python work also needs `uv`.
 
 ```shell
 nix develop
@@ -15,21 +15,7 @@ npm ci
 
 ## Build, test, and lint
 
-Run the checks for every area you touch. The full command list lives in [AGENTS.md](AGENTS.md#5-commands).
-
-| Area | Command |
-| --- | --- |
-| Rust build | `cargo build` |
-| Rust tests | `cargo test` (or `cargo test -p <package>`) |
-| Rust lint | `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all -- --check` |
-| wasm32 lint | `cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings` |
-| Browser unit tests | `npm test --workspaces` |
-| JavaScript formatting | `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore` |
-| Wasm / JS SDK build | `npm run wasm -w moq-wasm && npm run build -w moq-wasm` |
-| Python checks | `cd sdk/python && uv run pyright && uv run pytest` |
-| Console web | `npm --prefix services/console/web run format:check && npm --prefix services/console/web run lint && npm --prefix services/console/web run build` |
-| Repo rules | `git fetch origin master && .github/scripts/check-repo-rules.py "$(git merge-base origin/master HEAD)"` |
-| Quint model sync | `.github/scripts/check-model-sync.py "$(git merge-base origin/master HEAD)"` |
+Run the checks for every area you touch: build, tests, Rust and wasm32 lint, JavaScript formatting, Python checks, repo rules, and Quint model sync. The commands are in [AGENTS.md §5](AGENTS.md#5-commands).
 
 - For `sdk/js` or `examples/browser` code changes, also run the SDK lint, promise lint, API check, and pack check listed in the [create-pull-request skill](.agents/skills/create-pull-request/SKILL.md).
 - Python packages under `examples/python/<project>` run `uv run pytest` in their own directory.
