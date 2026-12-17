@@ -4,6 +4,12 @@
 
 ```ts
 
+// @public (undocumented)
+export type CompositeState = 'waiting' | 'composing' | 'done' | 'skipped' | 'failed';
+
+// @public (undocumented)
+export function listRecordings(recorder: Recorder, namespacePrefix: string): Promise<RoomRecording[]>;
+
 // Warning: (ae-forgotten-export) The symbol "MoqSession" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
@@ -11,8 +17,16 @@ export function openRecording(session: MoqSession, recorderUrl: string, id: stri
 
 // @public (undocumented)
 export type OpenRecordingOptions = {
-    token?: string | (() => Promise<string>);
+    token?: RecordingToken;
 };
+
+// @public (undocumented)
+export interface Recorder {
+    // (undocumented)
+    token: RecordingToken;
+    // (undocumented)
+    url: string;
+}
 
 // @public (undocumented)
 export class RecorderError extends Error {
@@ -37,6 +51,46 @@ export class Recording {
     // (undocumented)
     readonly startedAtMs: number;
 }
+
+// @public (undocumented)
+export type RecordingFormat = 'mp4' | 'moq';
+
+// @public (undocumented)
+export type RecordingLayout = 'combined' | 'per-track';
+
+// @public (undocumented)
+export type RecordingToken = string | (() => string | undefined | Promise<string | undefined>);
+
+// @public (undocumented)
+export interface RoomRecording {
+    // (undocumented)
+    composite: {
+        state: CompositeState;
+        error: string | null;
+    } | null;
+    // (undocumented)
+    error: string | null;
+    // (undocumented)
+    format: RecordingFormat;
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    layout: RecordingLayout;
+    // (undocumented)
+    members: {
+        namespace: string;
+        started_at_ms: number;
+        finished: boolean;
+        error: string | null;
+    }[];
+    // (undocumented)
+    namespace_prefix: string;
+    // (undocumented)
+    state: RoomRecordingState;
+}
+
+// @public (undocumented)
+export type RoomRecordingState = 'starting' | 'recording' | 'stopping' | 'finished' | 'failed';
 
 // (No @packageDocumentation comment for this package)
 

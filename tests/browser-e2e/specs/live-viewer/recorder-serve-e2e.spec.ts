@@ -1,6 +1,6 @@
 import { type BrowserContext, type Page, expect } from '@playwright/test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { type RecordingLayout } from '../../../../examples/browser/examples/meeting/src/recording/recorderApi'
+import type { RecordingLayout } from 'moq-wasm/recording'
 import { liveViewerE2EConfig } from '../../live-viewer-e2e-arrange'
 import {
   type MeetingClientPageModel,

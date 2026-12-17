@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { bearerToken, temporaryAppToken } from '../../../../utils/access'
 import { getErrorMessage } from '../../../../utils/page'
-import { type RecordingLayout, type RecordingFormat, type Recorder, listRecordings } from '../recording/recorderApi'
+import { type RecordingLayout, type RecordingFormat, type Recorder, listRecordings } from 'moq-wasm/recording'
 import { latestBot, startBot, stopBot } from '../../../../utils/roomBots'
 import { type ActiveRecording, RECORDER_BOT_TYPE, activeRecording } from '../recording/recorderBot'
 import { t } from '../../../../utils/i18n'
