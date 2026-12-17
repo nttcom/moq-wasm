@@ -62,11 +62,16 @@ type InjectedSessionEvent = anyhow::Result<MoqtSessionEvent>;
 
 type StreamSource = mpsc::UnboundedReceiver<Box<dyn StreamReceiver>>;
 
+/// What `create_data_receiver` returns, decided in the poll that returns it.
+pub(crate) type ReceiverCreation =
+    Box<dyn FnOnce() -> anyhow::Result<Box<dyn DataReceiver>> + Send>;
+
 #[derive(Clone)]
 pub(crate) struct RecordedControlMessages {
     event_sender: mpsc::UnboundedSender<InjectedSessionEvent>,
     event_receiver: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<InjectedSessionEvent>>>,
     receiver_gate: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    receiver_script: Arc<Mutex<Option<oneshot::Receiver<ReceiverCreation>>>>,
     stream_source: Arc<Mutex<Option<StreamSource>>>,
     data_receivers: Arc<Mutex<Vec<u64>>>,
     ingests_stopped: Arc<Mutex<Vec<u64>>>,
@@ -94,6 +99,7 @@ impl Default for RecordedControlMessages {
             event_sender,
             event_receiver: Arc::new(tokio::sync::Mutex::new(event_receiver)),
             receiver_gate: Arc::default(),
+            receiver_script: Arc::default(),
             stream_source: Arc::default(),
             data_receivers: Arc::default(),
             ingests_stopped: Arc::default(),
@@ -120,6 +126,12 @@ impl RecordedControlMessages {
     pub(crate) fn pause_receiver_creation(&self) -> oneshot::Sender<()> {
         let (sender, receiver) = oneshot::channel();
         *self.receiver_gate.lock().unwrap() = Some(receiver);
+        sender
+    }
+
+    pub(crate) fn script_receiver_creation(&self) -> oneshot::Sender<ReceiverCreation> {
+        let (sender, receiver) = oneshot::channel();
+        *self.receiver_script.lock().unwrap() = Some(receiver);
         sender
     }
 
@@ -930,6 +942,10 @@ impl Subscriber for MockUpstreamSubscriber {
         &mut self,
         subscription: &UpstreamSubscription,
     ) -> anyhow::Result<Box<dyn DataReceiver>> {
+        let script = self.recorded.receiver_script.lock().unwrap().take();
+        if let Some(script) = script {
+            return script.await?();
+        }
         let gate = self.recorded.receiver_gate.lock().unwrap().take();
         if let Some(gate) = gate {
             gate.await?;
