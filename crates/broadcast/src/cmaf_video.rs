@@ -2,17 +2,45 @@ use anyhow::Result;
 use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, mp4::Fmp4TrackMuxer};
 use moqt::publish::{GroupBoundary, OutgoingObject};
 
+use crate::broadcast::{Broadcast, cmaf_track_name};
+
+/// The CMAF sibling of a LOC video track.
 pub(crate) struct CmafVideo {
+    track_name: String,
     muxer: Fmp4TrackMuxer,
     held_group: GroupBoundary,
 }
 
 impl CmafVideo {
-    pub(crate) fn new(config: VideoConfig) -> Self {
+    pub(crate) fn new(config: VideoConfig, video_track: &str) -> Self {
         Self {
+            track_name: cmaf_track_name(video_track),
             muxer: Fmp4TrackMuxer::video(config),
             held_group: GroupBoundary::Within,
         }
+    }
+
+    /// `push`, then sends the fragment of the frame it released.
+    pub(crate) async fn send(
+        &mut self,
+        broadcast: &Broadcast,
+        sample: &VideoSample,
+        group: GroupBoundary,
+        capture_origin: Timestamp,
+    ) -> Result<()> {
+        if let Some(fragment) = self.push(sample, group, capture_origin)? {
+            broadcast.send_object(&self.track_name, fragment).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends the fragment of the frame `push` still holds. Call it before the
+    /// track ends or a new `CmafVideo` replaces this one.
+    pub(crate) async fn send_held(&mut self, broadcast: &Broadcast) -> Result<()> {
+        if let Some(fragment) = self.finish()? {
+            broadcast.send_object(&self.track_name, fragment).await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn push(
@@ -31,8 +59,7 @@ impl CmafVideo {
         Ok(fragment.map(|fragment| OutgoingObject::plain(held_group, fragment)))
     }
 
-    /// Returns the fragment of the frame `push` still holds. Call it before the
-    /// track ends or a new `CmafVideo` replaces this one.
+    /// The fragment of the frame `push` still holds.
     pub(crate) fn finish(&mut self) -> Result<Option<OutgoingObject>> {
         let fragment = self.muxer.finish()?;
         let held_group = std::mem::replace(&mut self.held_group, GroupBoundary::Within);
@@ -51,10 +78,13 @@ mod tests {
     #[test]
     fn a_fragment_starts_the_group_its_sample_was_pushed_with_though_its_decode_time_repeats() {
         // Arrange
-        let mut cmaf = CmafVideo::new(VideoConfig::Vp8(Vp8Config {
-            width: 64,
-            height: 48,
-        }));
+        let mut cmaf = CmafVideo::new(
+            VideoConfig::Vp8(Vp8Config {
+                width: 64,
+                height: 48,
+            }),
+            "video",
+        );
         cmaf.push(
             &video_sample(0, false),
             GroupBoundary::Within,
@@ -109,7 +139,7 @@ mod tests {
             ) {
                 // Arrange
                 let origin = Timestamp::from_micros(origin_us);
-                let mut cmaf = CmafVideo::new(vp8_config());
+                let mut cmaf = CmafVideo::new(vp8_config(), "video");
                 let dts_us: Vec<u64> = gaps
                     .iter()
                     .scan(0, |dts, gap| {
