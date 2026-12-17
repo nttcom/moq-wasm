@@ -1,5 +1,6 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 pub(crate) mod answer_at_withdrawal;
+pub(crate) mod connection_wrapper;
 pub(crate) mod control_message_strategies;
 pub(crate) mod deferred_send;
 pub(crate) mod follow_steps;

@@ -36,20 +36,16 @@ use crate::{
             },
         },
         test_support::{
-            accept_in_memory, in_memory_transports,
+            accept_in_memory,
+            connection_wrapper::ConnectionWrapper,
+            in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, var},
             next_event, within,
         },
         transport::{
-            application_protocol::NegotiatedProtocol,
             connect_target::ConnectTarget,
-            transport_addresses::TransportAddresses,
-            transport_connection::{
-                BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery,
-                TransportClose, TransportConnection,
-            },
+            transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_send_stream::{TransportSendError, TransportSendStream},
-            transport_stats::TransportStats,
         },
     },
     object::GroupOrder,
@@ -179,21 +175,9 @@ struct RecordingTransport {
 }
 
 #[async_trait]
-impl TransportConnection for RecordingTransport {
-    async fn closed(&self) -> TransportClose {
-        self.inner.closed().await
-    }
-
-    fn close(&self, code: u32, reason: &str) {
-        self.inner.close(code, reason);
-    }
-
-    async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.open_bi().await
-    }
-
-    async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        self.inner.try_open_bi().await
+impl ConnectionWrapper for RecordingTransport {
+    fn inner(&self) -> &BoxedConnection {
+        &self.inner
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
@@ -207,30 +191,6 @@ impl TransportConnection for RecordingTransport {
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
         let send = self.inner.open_uni().await?;
         Ok(ServerStreams::record(&self.streams.opened_uni, send))
-    }
-
-    async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
-        self.inner.accept_uni().await
-    }
-
-    fn send_datagram(&self, bytes: BytesMut) -> anyhow::Result<DatagramDelivery> {
-        self.inner.send_datagram(bytes)
-    }
-
-    async fn receive_datagram(&self) -> anyhow::Result<BytesMut> {
-        self.inner.receive_datagram().await
-    }
-
-    fn stats(&self) -> TransportStats {
-        self.inner.stats()
-    }
-
-    fn addresses(&self) -> TransportAddresses {
-        self.inner.addresses()
-    }
-
-    fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        self.inner.negotiated_protocol()
     }
 }
 
