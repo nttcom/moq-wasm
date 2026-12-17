@@ -9,6 +9,8 @@ mod tests;
 
 use tracing::Instrument;
 
+#[cfg(test)]
+use crate::modules::test_support::{namespace_steps::NamespaceStep, steps::Steps};
 use crate::modules::{
     domain::session_id::SessionId,
     namespace_registry::{
@@ -31,6 +33,8 @@ pub(crate) struct NamespaceRegistry {
     /// a subscription it holds (draft-18 §10.18).
     subscribing: KeyedLocks<SessionId>,
     routes: KeyedLocks<NamespaceRoute>,
+    #[cfg(test)]
+    pub(crate) steps: Steps<NamespaceStep>,
 }
 
 impl NamespaceRegistry {

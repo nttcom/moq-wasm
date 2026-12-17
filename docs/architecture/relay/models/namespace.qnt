@@ -21,11 +21,12 @@
 // Check every run up to 8 steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main relay_namespace --invariant safety --max-steps 8 namespace.qnt
 //
-// models: services/relay/src/modules/cascading/namespace_routes.rs
-// models: services/relay/src/modules/control_plane/sequences/publish_namespace.rs
-// models: services/relay/src/modules/control_plane/sequences/publish_namespace_done.rs
-// models: services/relay/src/modules/control_plane/sequences/subscribe_namespace.rs
-// models: services/relay/src/modules/control_plane/sequences/unsubscribe_namespace.rs
+// Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
+// on the relay (cascading/namespace_routes/model_based_tests.rs), whose
+// sequences the test stops before each reconcile and before a failed
+// request leaves the directory (`NamespaceStep`). The test's clients
+// subscribe to a prefix that does not cover their namespace, so no
+// announcement is sent.
 module namespace {
   const CLIENTS: Set[str]
 
@@ -247,6 +248,7 @@ module namespace {
   }
 }
 
+// mbt: modules::cascading::namespace_routes::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 40
 module relay_namespace {
   import namespace(CLIENTS = Set("a", "b", "c")).*
 }

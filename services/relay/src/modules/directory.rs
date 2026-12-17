@@ -12,7 +12,7 @@ use dashmap::{DashMap, Entry, OccupiedEntry, mapref::one::RefMut};
 use moqt::{namespace::NamespaceInterest, object::Location};
 
 #[cfg(test)]
-use crate::modules::test_support::track_steps::TrackSteps;
+use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
 use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::track::{
@@ -159,7 +159,7 @@ pub(crate) struct InMemoryLocalPubSubDirectory {
     rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
     draining_since_ms: OnceLock<u64>,
     #[cfg(test)]
-    pub(crate) steps: TrackSteps,
+    pub(crate) steps: Steps<TrackStep>,
 }
 
 impl InMemoryLocalPubSubDirectory {
@@ -171,7 +171,7 @@ impl InMemoryLocalPubSubDirectory {
             rendezvous_waiters: DashMap::new(),
             draining_since_ms: OnceLock::new(),
             #[cfg(test)]
-            steps: TrackSteps::default(),
+            steps: Steps::default(),
         }
     }
 
