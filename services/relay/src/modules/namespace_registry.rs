@@ -1,5 +1,7 @@
 pub(crate) mod announcement;
 pub(crate) mod keyed_locks;
+#[cfg(test)]
+mod model_based_tests;
 pub(crate) mod namespace_state;
 mod publish_namespace_response_task;
 mod relay_subscriptions;
@@ -60,6 +62,10 @@ impl NamespaceRegistry {
         sessions: &tokio::sync::Mutex<SessionRepository>,
         announcement: Announcement,
     ) -> bool {
+        #[cfg(test)]
+        self.steps
+            .before(NamespaceStep::Deliver(announcement.clone()))
+            .await;
         let span = announcement.span();
         self.deliver_in_turn(sessions, announcement)
             .instrument(span)

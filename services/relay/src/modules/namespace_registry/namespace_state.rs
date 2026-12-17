@@ -192,6 +192,23 @@ impl NamespaceState {
         self.publications.contains_key(track_namespace)
     }
 
+    #[cfg(test)]
+    pub(crate) fn publications(&self) -> Vec<(TrackNamespace, SessionId, u64)> {
+        self.publications
+            .iter()
+            .flat_map(|(track_namespace, publishers)| {
+                publishers.keys().map(|&(session_id, request_id)| {
+                    (track_namespace.clone(), session_id, request_id)
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn announced(&self, session_id: SessionId) -> BTreeSet<TrackNamespace> {
+        self.announced.get(&session_id).cloned().unwrap_or_default()
+    }
+
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
         self.publications
             .get(track_namespace)
