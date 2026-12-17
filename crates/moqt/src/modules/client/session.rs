@@ -1449,6 +1449,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_the_session_ends_subscriber_namespace_and_demand_waits() {
+        // Arrange
+        let (client, server) = connected_client_sessions("client-drop-session").await;
+        let writer = client
+            .publish_track(&["ns"], "t", Default::default())
+            .await
+            .unwrap();
+        let on_demand = client
+            .publish_track(&["ns"], "demand", ON_DEMAND)
+            .await
+            .unwrap();
+        assert!(!within(on_demand.demand_change()).await.unwrap());
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+
+        // Act: abort the route loop, then let the peer disconnect
+        drop(client);
+        tokio::task::yield_now().await;
+        drop(server);
+        let (subscribed, demand, event) = within(async {
+            tokio::join!(
+                writer.next_subscriber(),
+                on_demand.demand_change(),
+                watch.next(),
+            )
+        })
+        .await;
+
+        // Assert
+        assert!(!subscribed);
+        assert!(demand.is_err(), "{demand:?}");
+        assert_eq!(event, None);
+    }
+
+    #[tokio::test]
     async fn unannounce_withdraws_a_namespace_announces_reported() {
         // Arrange
         let (client, server) = connected_client_sessions("client-unannounce").await;
