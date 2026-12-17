@@ -31,12 +31,12 @@ const specs =
   process.argv.length > 2
     ? process.argv.slice(2)
     : [
-        "tests/live-viewer-e2e.spec.ts",
-        "tests/live-viewer-mp4-e2e.spec.ts",
-        "tests/recorder-serve-e2e.spec.ts",
-        "tests/live-viewer-delivery-e2e.spec.ts",
-        "tests/embed-e2e.spec.ts",
-        "tests/onvif-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-mp4-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-delivery-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/embed-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/onvif-e2e.spec.ts",
       ];
 
 async function main() {
@@ -116,7 +116,15 @@ async function main() {
 
     await runCommand(
       resolveCommandName("npm"),
-      ["exec", "--", "playwright", "test", ...specs],
+      [
+        "exec",
+        "--",
+        "playwright",
+        "test",
+        "--config",
+        "../../tests/browser-e2e/playwright.config.ts",
+        ...specs,
+      ],
       {
         cwd: jsDir,
         env: {

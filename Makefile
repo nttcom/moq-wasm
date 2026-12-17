@@ -227,7 +227,7 @@ lint:
 
 format:
 	cargo fmt --all
-	npx --prefix examples/browser prettier --write "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" --ignore-path examples/browser/.prettierignore
+	npx --prefix examples/browser prettier --write "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path examples/browser/.prettierignore --ignore-path .gitignore
 
 browser-e2e-media:
 	node tests/browser-e2e/setup-media-e2e.mjs

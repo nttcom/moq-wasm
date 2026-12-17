@@ -22,5 +22,5 @@ Open `http://localhost:5173/moq-wasm/examples/recording-player/`, enter the **Re
 ## E2E
 
 ```shell
-LIVE_VIEWER_E2E_TRANSCODE=0 node tests/browser-e2e/run-live-viewer-e2e.mjs tests/recorder-archive-e2e.spec.ts
+LIVE_VIEWER_E2E_TRANSCODE=0 node tests/browser-e2e/run-live-viewer-e2e.mjs tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts
 ```
