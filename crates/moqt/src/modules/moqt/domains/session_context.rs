@@ -11,6 +11,8 @@ use tokio::sync::watch;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 #[cfg(test)]
+use crate::modules::test_support::namespace_steps::{NamespaceStep, NamespaceSteps};
+#[cfg(test)]
 use crate::modules::test_support::subscription_steps::SubscriptionSteps;
 use crate::{
     TrackName, TrackNamespace,
@@ -57,6 +59,8 @@ pub(crate) struct SessionContext {
     moves: watch::Sender<bool>,
     #[cfg(test)]
     pub(crate) subscription_steps: SubscriptionSteps,
+    #[cfg(test)]
+    pub(crate) namespace_steps: NamespaceSteps,
 }
 
 pub(crate) struct DataChannel {
@@ -240,6 +244,8 @@ impl SessionContext {
             moves: watch::channel(false).0,
             #[cfg(test)]
             subscription_steps: SubscriptionSteps::default(),
+            #[cfg(test)]
+            namespace_steps: NamespaceSteps::default(),
         }
     }
 
@@ -306,6 +312,8 @@ impl SessionContext {
     pub(crate) async fn withdraw_published_namespace(&self, namespace: &TrackNamespace) {
         lock_ignoring_poison(&self.published_namespaces)
             .retain(|_, published| published != namespace);
+        #[cfg(test)]
+        self.namespace_steps.before(NamespaceStep::DoneFinish).await;
         if let Some(carried) = self.read_carried().await {
             carried.update(|carried| {
                 carried
@@ -335,6 +343,10 @@ impl SessionContext {
         from: Option<u64>,
         mut forgotten: impl FnMut(&LogicalId, &TrackNamespace) -> bool,
     ) {
+        #[cfg(test)]
+        self.namespace_steps
+            .before(NamespaceStep::ForgetCarried(from))
+            .await;
         let Some(carried) = self.read_carried().await else {
             return;
         };

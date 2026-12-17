@@ -1,5 +1,7 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
+#[cfg(test)]
+use crate::modules::test_support::namespace_steps::NamespaceStep;
 use std::sync::Arc;
 
 use crate::modules::moqt::control_plane::error_codes::{PublishDoneCode, RequestErrorCode};
@@ -123,6 +125,11 @@ impl Publisher {
                 }
             }
         };
+        #[cfg(test)]
+        self.session
+            .namespace_steps
+            .before(NamespaceStep::Record)
+            .await;
         let request_id = connection.logical_request_id(pending.request_id);
         // Announced on a subscription of this connection, the namespace is
         // not resent as PUBLISH_NAMESPACE on the next one.
