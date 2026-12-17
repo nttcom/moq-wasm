@@ -9,20 +9,23 @@
 // - `object(g, o, bad)`: `reader.next()` yields a fetch object. A non-conflicting
 //   object advances `carry.delivered` (`remainder.start = location + 1`) and
 //   is returned. `bad` is a failed immutable-properties or ledger check
-//   (`malformedTrack`): the `?` in `receive` returns `MalformedTrack` without
-//   `response_ended()` and without clearing `ledger`. The remainder start is
-//   not advanced, and the object is not returned.
+//   (`malformedTrack`): the `?` in `receive` returns `MalformedTrack` early
+//   without `response_ended()`, without clearing `ledger`, and without
+//   advancing the remainder; the reader stays live and the next `receive`
+//   returns the next object. The malformed object itself is not returned.
 // - `unknownRange`: `Fetch::UnknownRange` changes neither the carry nor the
 //   ledger nor the request end.
 // - `endStream`: `Fetch::End` calls `response_ended()`, clears `ledger`, and
 //   returns End.
-// - `closedError(restFails)`: the reader fails with a `Closed` error. The
-//   receiver calls `response_ended()` first. With a carry, a connection
-//   generation different from `arrival_generation`, and a non-empty remainder
-//   (`rest_is_empty`), it tries `carry.rest(generation)`: the re-sent FETCH
-//   can fail (returning the original Closed error, clearing its ledger) or
-//   succeed (replacing the reader/request_end and continuing the same
-//   `receive` loop, keeping the ledger and the remainder start). Otherwise it
+// - `closedError(restFails, resumeHasRequestEnd)`: the reader fails with a
+//   `Closed` error. The receiver calls `response_ended()` first. With a carry,
+//   a connection generation different from `arrival_generation`, and a
+//   non-empty remainder (`rest_is_empty`), it tries `carry.rest(generation)`:
+//   the re-sent FETCH can fail (returning the original Closed error, clearing
+//   its ledger) or succeed (replacing the reader/request_end and continuing
+//   the same `receive` loop, keeping the ledger and the remainder start). A
+//   resumed receiver may carry a `FetchRequestEnd` or not depending on its
+//   session's draft, so `hasRequestEnd` can change on resume. Otherwise it
 //   returns the error and clears the ledger. A migrated-but-empty or
 //   same-generation Closed never sends another FETCH.
 // - `otherError`: a decode/protocol/non-Closed error ends the receive loop
@@ -38,10 +41,13 @@
 // `rest_is_empty`: `end.object_id == 0` is the "entire group" End Location,
 // so it is empty only when `start.group_id > end.group_id`; otherwise the
 // pair is compared lexicographically. `lastG/lastO` and `returnedCount` are
-// independent ghosts of the last returned object; `resumeLog` independently
-// records each re-sent FETCH's start, generation and outcome. Input objects
-// arrive in strictly increasing Location order (ascending fetch order), as
-// the carry is only installed for non-descending fetches.
+// independent ghosts of the last returned object; `inG/inO`/`inCount` track
+// the last object decoded from the reader, including a malformed one;
+// `resumeLog` independently records each re-sent FETCH's start, generation
+// and outcome. `resumableClosed` records a Closed error whose remainder was
+// non-empty under an independent emptiness oracle. Input objects arrive in
+// strictly increasing Location order (ascending fetch order), as the carry is
+// only installed for non-descending fetches.
 //
 // Switches:
 // - RESUME_ON_CLOSED (guard): on a Closed reader error, a carry resumes on
@@ -62,7 +68,6 @@
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=fetch_data_receiver_current --invariant=safety fetch_data_receiver.qnt
 // models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_receiver.rs
 // models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
-// models: crates/moqt/src/modules/moqt/domains/fetch_handle.rs
 module fetch_data_receiver {
   const MAX_GEN: int
   const MAX_GROUP: int
@@ -80,6 +85,7 @@ module fetch_data_receiver {
     lastG: int,
     lastO: int,
     returnedCount: int,
+    ledgerAfter: bool,
   }
 
   pure val scenarios = List(
@@ -109,8 +115,11 @@ module fetch_data_receiver {
   var lastG: int
   var lastO: int
   var returnedCount: int
+  var inG: int
+  var inO: int
+  var inCount: int
   var resumeLog: List[Resume]
-  var unresumed: bool
+  var resumableClosed: bool
 
   action init = all {
     phase' = "unconfigured",
@@ -124,12 +133,19 @@ module fetch_data_receiver {
     rangeG' = 0, rangeO' = 0, endG' = 0, endO' = 0,
     remG' = 0, remO' = 0,
     lastG' = -1, lastO' = -1, returnedCount' = 0,
+    inG' = -1, inO' = -1, inCount' = 0,
     resumeLog' = List(),
-    unresumed' = false,
+    resumableClosed' = false,
   }
 
   pure def restEmpty(sg: int, so: int, eg: int, eo: int): bool =
     if (eo == 0) sg > eg else (sg > eg or (sg == eg and so >= eo))
+
+  // Independent emptiness oracle, written with reversed comparisons so a
+  // mutation in `restEmpty` does not change it.
+  pure def oracleRestEmpty(sg: int, so: int, eg: int, eo: int): bool =
+    val past = eg < sg
+    if (eo == 0) past else (past or (eg == sg and eo <= so))
 
   pure def responseEnded(r: str): str =
     if (r == "pending") "finished" else r
@@ -155,8 +171,9 @@ module fetch_data_receiver {
     endG' = finishG, endO' = finishO,
     remG' = startG, remO' = startO,
     lastG' = -1, lastO' = -1, returnedCount' = 0,
+    inG' = -1, inO' = -1, inCount' = 0,
     resumeLog' = List(),
-    unresumed' = false,
+    resumableClosed' = false,
   }
 
   action migrate: bool = all {
@@ -169,19 +186,21 @@ module fetch_data_receiver {
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    inG' = inG, inO' = inO, inCount' = inCount,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
   action object(g: int, o: int, bad: bool): bool = all {
     phase == "reading", not(dropped),
     0 <= g and g <= MAX_GROUP, 0 <= o and o <= MAX_OBJECT,
-    (returnedCount == 0) or (g > lastG) or (g == lastG and o > lastO),
+    (inCount == 0) or (g > inG) or (g == inG and o > inO),
     sessionGen' = sessionGen, arrivalGen' = arrivalGen,
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     hasRequestEnd' = hasRequestEnd, dropped' = dropped,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
+    inG' = g, inO' = o, inCount' = inCount + 1,
     if (bad) all {
-      phase' = "malformed",
+      phase' = "reading",
       ledger' = ledger,
       requestEnd' = requestEnd,
       carry' = carry,
@@ -207,7 +226,8 @@ module fetch_data_receiver {
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    inG' = inG, inO' = inO, inCount' = inCount,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
   action endStream: bool = all {
@@ -221,45 +241,53 @@ module fetch_data_receiver {
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    inG' = inG, inO' = inO, inCount' = inCount,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
-  action closedError(restFails: bool): bool = {
+  action closedError(restFails: bool, resumeHasRequestEnd: bool): bool = {
     val resumable = carry and sessionGen != arrivalGen and
       not(restEmpty(remG, remO, endG, endO))
+    val oracleResumable = carry and sessionGen != arrivalGen and
+      not(oracleRestEmpty(remG, remO, endG, endO))
     all {
       phase == "reading", not(dropped),
-      carry' = carry, hasRequestEnd' = hasRequestEnd,
+      carry' = carry,
       sessionGen' = sessionGen, dropped' = dropped,
       rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
       remG' = remG, remO' = remO,
       lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
+      inG' = inG, inO' = inO, inCount' = inCount,
+      resumableClosed' = (resumableClosed or oracleResumable),
       if (RESUME_ON_CLOSED and resumable) all {
         resumeLog' = resumeLog.append({
           startG: remG, startO: remO,
           prevArrival: arrivalGen, gen: sessionGen,
           failed: restFails, lastG: lastG, lastO: lastO,
           returnedCount: returnedCount,
+          ledgerAfter: if (restFails) false
+            else (RETAIN_LEDGER_ON_RESUME and ledger),
         }),
-        unresumed' = unresumed,
         if (restFails) all {
           phase' = "failed",
           ledger' = false,
+          hasRequestEnd' = hasRequestEnd,
           requestEnd' = responseEnded(requestEnd),
           arrivalGen' = arrivalGen,
         } else all {
           phase' = "reading",
           ledger' = if (RETAIN_LEDGER_ON_RESUME) ledger else false,
-          requestEnd' = if (hasRequestEnd) "pending" else "none",
+          hasRequestEnd' = resumeHasRequestEnd,
+          requestEnd' = if (resumeHasRequestEnd) "pending" else "none",
           arrivalGen' = sessionGen,
         },
       } else all {
         phase' = "failed",
         ledger' = false,
+        hasRequestEnd' = hasRequestEnd,
         requestEnd' = responseEnded(requestEnd),
         arrivalGen' = arrivalGen,
         resumeLog' = resumeLog,
-        unresumed' = (unresumed or resumable),
       },
     }
   }
@@ -274,7 +302,8 @@ module fetch_data_receiver {
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    inG' = inG, inO' = inO, inCount' = inCount,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
   action dropReceiver: bool = all {
@@ -287,7 +316,8 @@ module fetch_data_receiver {
     ledger' = ledger, rangeG' = rangeG, rangeO' = rangeO,
     endG' = endG, endO' = endO, remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    inG' = inG, inO' = inO, inCount' = inCount,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
   action stutter: bool = all {
@@ -297,7 +327,8 @@ module fetch_data_receiver {
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    resumeLog' = resumeLog, unresumed' = unresumed,
+    inG' = inG, inO' = inO, inCount' = inCount,
+    resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
   action step = any {
@@ -316,7 +347,8 @@ module fetch_data_receiver {
     unknownRange(g, o),
     endStream,
     nondet restFails = Set(false, true).oneOf()
-    closedError(restFails),
+    nondet resumeHasRequestEnd = Set(false, true).oneOf()
+    closedError(restFails, resumeHasRequestEnd),
     otherError,
     dropReceiver,
     stutter,
@@ -345,36 +377,31 @@ module fetch_data_receiver {
       and {
         e.gen == sessionGen,
         e.gen != e.prevArrival,
-        not(restEmpty(e.startG, e.startO, endG, endO)),
+        not(oracleRestEmpty(e.startG, e.startO, endG, endO)),
         if (e.returnedCount == 0)
           (e.startG == rangeG and e.startO == rangeO)
         else (e.startG == e.lastG and e.startO == e.lastO + 1),
         if (e.failed)
           (phase == "failed" and not(ledger) and requestEnd != "pending")
-        else arrivalGen == e.gen,
+        else (arrivalGen == e.gen and e.ledgerAfter),
       }
     }),
-    not(unresumed),
+    resumableClosed implies resumeLog.length() == 1,
   }
 
   val requestEndConsistent: bool = and {
     phase == "reading" implies
-      (ledger and requestEnd != "cancelled" and not(dropped)),
+      (ledger and not(dropped) and
+       requestEnd == (if (hasRequestEnd) "pending" else "none")),
     phase == "ended" implies
       (not(ledger) and requestEnd != "pending" and requestEnd != "cancelled"),
     phase == "failed" implies
       (not(ledger) and requestEnd != "pending" and requestEnd != "cancelled"),
-    phase == "malformed" implies (ledger and
-      if (dropped)
-        requestEnd == (if (hasRequestEnd) "cancelled" else "none")
-      else
-        requestEnd == (if (hasRequestEnd) "pending" else "none")),
     phase == "dropped" implies (dropped and
       (requestEnd == "cancelled" or requestEnd == "none" or
        requestEnd == "finished")),
     phase == "unconfigured" implies
       (requestEnd == "none" and not(dropped) and not(ledger)),
-    dropped implies requestEnd != "pending",
   }
 
   val safety: bool = remainderConsistent and resumeLogConsistent and requestEndConsistent
@@ -391,11 +418,11 @@ module fetch_data_receiver {
     .expect(remG == 0 and remO == 1 and safety)
     .then(migrate)
     .expect(sessionGen == 1 and arrivalGen == 0 and safety)
-    .then(closedError(false))
+    .then(closedError(false, true))
     .expect(phase == "reading" and arrivalGen == 1 and ledger and
             requestEnd == "pending" and resumeLog.length() == 1 and
             resumeLog[0].startG == 0 and resumeLog[0].startO == 1 and
-            not(resumeLog[0].failed) and safety)
+            not(resumeLog[0].failed) and resumeLog[0].ledgerAfter and safety)
     .then(object(0, 1, false))
     .expect(remG == 0 and remO == 2 and returnedCount == 2 and safety)
     .then(endStream)
@@ -407,52 +434,65 @@ module fetch_data_receiver {
   run resumeEmptyTest = init
     .then(setup(true, 1, 2, 1, 2, false))
     .then(migrate)
-    .then(closedError(false))
+    .then(closedError(false, false))
     .expect(phase == "failed" and requestEnd == "none" and not(ledger) and
-            resumeLog == List() and not(unresumed) and safety)
+            resumeLog == List() and not(resumableClosed) and safety)
 
   // An entire-group End Location (object 0) is empty only past its group.
   run endObjectZeroTest = init
     .then(setup(true, 2, 0, 1, 0, false))
     .then(migrate)
-    .then(closedError(false))
+    .then(closedError(false, false))
     .expect(phase == "failed" and resumeLog == List() and safety)
   run endObjectZeroInGroupTest = init
     .then(setup(true, 1, 0, 1, 0, false))
     .then(migrate)
-    .then(closedError(false))
+    .then(closedError(false, false))
     .expect(phase == "reading" and arrivalGen == 1 and resumeLog.length() == 1 and
             resumeLog[0].startG == 1 and resumeLog[0].startO == 0 and safety)
+
+  // A resume may attach a new receiver with a different draft's request end.
+  run resumeChangesRequestEndTest = init
+    .then(setup(true, 0, 0, 1, 2, false))
+    .then(migrate)
+    .then(closedError(false, true))
+    .expect(phase == "reading" and hasRequestEnd and requestEnd == "pending" and
+            arrivalGen == 1 and ledger and resumeLog.length() == 1 and safety)
+    .then(dropReceiver)
+    .expect(phase == "dropped" and requestEnd == "cancelled" and safety)
 
   // Without migration the receiver does not re-fetch; a failed re-fetch
   // returns the original Closed error and clears the ledger.
   run sameGenerationTest = init
     .then(setup(true, 0, 0, 1, 2, false))
-    .then(closedError(false))
+    .then(closedError(false, false))
     .expect(phase == "failed" and resumeLog == List() and not(ledger) and safety)
   run resumeFailsTest = init
     .then(setup(true, 0, 0, 1, 2, true))
     .then(migrate)
-    .then(closedError(true))
+    .then(closedError(true, true))
     .expect(phase == "failed" and requestEnd == "finished" and not(ledger) and
             resumeLog.length() == 1 and resumeLog[0].failed and safety)
 
   // A conflicting/malformed fetch object returns early without signaling
-  // response_ended or clearing the ledger; dropping it cancels the pending
-  // request stream.
+  // response_ended, clearing the ledger, or ending the reader; the next
+  // receive returns the next object. Dropping cancels the pending request.
   run malformedTest = init
     .then(setup(true, 0, 0, 1, 2, true))
     .then(object(0, 0, true))
-    .expect(phase == "malformed" and ledger and requestEnd == "pending" and
+    .expect(phase == "reading" and ledger and requestEnd == "pending" and
             remG == 0 and remO == 0 and returnedCount == 0 and safety)
+    .then(object(0, 1, false))
+    .expect(phase == "reading" and lastG == 0 and lastO == 1 and
+            returnedCount == 1 and remG == 0 and remO == 2 and safety)
     .then(dropReceiver)
-    .expect(phase == "malformed" and dropped and requestEnd == "cancelled" and safety)
+    .expect(phase == "dropped" and dropped and requestEnd == "cancelled" and safety)
 
   // No carry means a Closed error never sends a new FETCH.
   run noCarryTest = init
     .then(setup(false, 0, 0, 1, 2, true))
     .then(migrate)
-    .then(closedError(false))
+    .then(closedError(false, false))
     .expect(phase == "failed" and resumeLog == List() and requestEnd == "finished" and safety)
 }
 
