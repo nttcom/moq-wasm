@@ -1,7 +1,6 @@
 use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -40,7 +39,7 @@ use crate::{
             connection_wrapper::ConnectionWrapper,
             in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, var},
-            next_event, within,
+            next_event, settle, within,
         },
         transport::{
             connect_target::ConnectTarget,
@@ -51,7 +50,6 @@ use crate::{
     object::GroupOrder,
 };
 
-const SETTLED: Duration = Duration::from_millis(1);
 const STOP_CODE: u64 = 0x1;
 
 /// The model's `State`, each sum type by its tag.
@@ -362,7 +360,7 @@ impl Driver {
             "noticeStop" => self.channel().fetch_steps.release(FetchStep::NoticeStop),
             other => panic!("unknown action {other}"),
         }
-        tokio::time::sleep(SETTLED).await;
+        settle().await;
         if let Some(answering) = self.answering.take_if(|answering| answering.is_finished()) {
             self.answer = match answering.await.unwrap() {
                 Ok(()) => "AOk",

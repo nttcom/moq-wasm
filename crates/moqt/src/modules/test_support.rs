@@ -655,6 +655,13 @@ impl TransportSendStream for StallingSendStream {
     }
 }
 
+/// Long enough, on the paused clock, for every task to run until it waits.
+pub(crate) const SETTLED: Duration = Duration::from_millis(1);
+
+pub(crate) async fn settle() {
+    tokio::time::sleep(SETTLED).await;
+}
+
 pub(crate) async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, future)
         .await

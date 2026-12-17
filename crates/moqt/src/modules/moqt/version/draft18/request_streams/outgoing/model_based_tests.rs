@@ -7,7 +7,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -46,7 +45,8 @@ use crate::{
             connection_wrapper::ConnectionWrapper,
             in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping,
             model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-            next_event, notify_datagram, subscribe_namespace_accepted, subscription, within,
+            next_event, notify_datagram, settle, subscribe_namespace_accepted, subscription,
+            within,
         },
         transport::{
             read_error::ReadError,
@@ -60,7 +60,6 @@ use crate::{
     subscribe::{FilterType, SubscribeHandler},
 };
 
-const SETTLED: Duration = Duration::from_millis(1);
 const COVERED: &str = "covered";
 const UNCOVERED: &str = "uncovered";
 const REFUSAL: RequestErrorCode = RequestErrorCode::Unauthorized;
@@ -606,10 +605,6 @@ impl TransportReceiveStream for HeldReceive {
     fn stop(&mut self, error_code: u64) {
         self.inner.stop(error_code);
     }
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 fn announce(value: &Value) -> Option<u64> {

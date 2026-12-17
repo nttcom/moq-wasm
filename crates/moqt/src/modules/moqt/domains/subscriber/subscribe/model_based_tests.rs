@@ -4,7 +4,6 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -29,11 +28,11 @@ use crate::{
             version::{self, Version},
         },
         test_support::{
-            OpenSubgroup, accept_in_memory,
+            OpenSubgroup, SETTLED, accept_in_memory,
             connection_wrapper::ConnectionWrapper,
             in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, uint, var},
-            next_event, open_subgroup, send_payload,
+            next_event, open_subgroup, send_payload, settle,
             subscription_steps::SubscriptionStep,
             within,
         },
@@ -51,7 +50,6 @@ use crate::{
 };
 
 const URL: &str = "moqt://localhost";
-const SETTLED: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Peer {
@@ -558,7 +556,7 @@ impl Driver {
     }
 
     async fn settle(&mut self) {
-        tokio::time::sleep(SETTLED).await;
+        settle().await;
         while let Some(Some(event)) = self.from_connection.recv().now_or_never() {
             match event {
                 SessionEvent::PublishDone(_) => {
