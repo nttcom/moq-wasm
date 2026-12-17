@@ -344,9 +344,8 @@ mod tests {
     use super::*;
     use crate::{
         h264::{
-            NalUnitType,
             annexb::{nal_units, with_start_codes},
-            nal::nal_unit_type,
+            nal::{SPS, nal_unit_type},
         },
         mpegts::parser::PACKET_SIZE,
         test_support::{
@@ -692,9 +691,11 @@ mod tests {
                 .iter()
                 .all(|sample| sample.data.starts_with(&[0, 0, 0, 1]))
         );
-        assert!(video.iter().filter(|s| s.is_keyframe).all(|sample| {
-            nal_units(&sample.data).any(|nal| nal_unit_type(nal) == Some(NalUnitType::Sps))
-        }));
+        assert!(
+            video.iter().filter(|s| s.is_keyframe).all(|sample| {
+                nal_units(&sample.data).any(|nal| nal_unit_type(nal) == Some(SPS))
+            })
+        );
     }
 
     mod properties {
