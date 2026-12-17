@@ -2,7 +2,6 @@ use std::{future::Future, sync::Arc};
 
 use tokio::sync::watch;
 
-use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
@@ -147,35 +146,23 @@ impl SubscriptionEnd {
 /// so a later update repeats its range instead of widening it back to the
 /// subscription's filter (draft-14 §9.10).
 ///
-/// `gate` is held from reading `recorded` through the send. Take it before
-/// the session's carried read lock: migration holds that lock for writing
-/// while it resubscribes and does not take `gate`.
-#[derive(Clone, Debug)]
-pub struct LastSubscribeUpdate {
-    recorded: Arc<std::sync::Mutex<Option<SubscribeUpdateOption>>>,
-    gate: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl Default for LastSubscribeUpdate {
-    fn default() -> Self {
-        Self {
-            recorded: Arc::new(std::sync::Mutex::new(None)),
-            gate: Arc::new(tokio::sync::Mutex::new(())),
-        }
-    }
-}
+/// Hold the mutex from reading the option through the send, and take it
+/// before the session's carried read lock: migration holds that lock for
+/// writing while it resubscribes and does not take this one.
+#[derive(Clone, Debug, Default)]
+pub struct LastSubscribeUpdate(Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>);
 
 impl LastSubscribeUpdate {
-    pub(crate) fn get(&self) -> Option<SubscribeUpdateOption> {
-        *lock_ignoring_poison(&self.recorded)
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>> {
+        self.0.lock().await
     }
 
-    pub(crate) fn set(&self, option: SubscribeUpdateOption) {
-        *lock_ignoring_poison(&self.recorded) = Some(option);
-    }
-
-    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.gate.lock().await
+    #[cfg(test)]
+    pub(crate) fn try_lock(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>, tokio::sync::TryLockError>
+    {
+        self.0.try_lock()
     }
 }
 

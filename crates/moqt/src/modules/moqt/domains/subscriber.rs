@@ -1415,76 +1415,92 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_updates_do_not_widen_the_end_group() {
-        // Arrange: each update stops after computing its option and before recording it
-        let (client, server) =
-            spawn_connected_native_sessions("subscriber-concurrent-update").await;
-        let (subscription, _handler) = subscribe_after_group_3(&client, &server).await;
-        client.context().update_steps.hold();
-        let narrow_subscription = subscription.clone();
-        let forward_subscription = subscription.clone();
-        let narrow_subscriber = client.subscriber();
-        let forward_subscriber = client.subscriber();
-        let narrow = tokio::spawn(async move {
-            narrow_subscriber
-                .end_before_group(&narrow_subscription, 5)
-                .await
-                .unwrap();
-        });
-        let forward = tokio::spawn(async move {
-            forward_subscriber
-                .update_forward(&forward_subscription, false)
-                .await
-                .unwrap();
-        });
+        for version in DRAFTS {
+            // Arrange: each update stops after computing its option and before recording it
+            let (client, server) =
+                connected_sessions("subscriber-concurrent-update", version).await;
+            let (subscription, _handler) = subscribe_after_group_3(&client, &server).await;
+            client.context().update_steps.hold();
+            let narrow_subscription = subscription.clone();
+            let forward_subscription = subscription.clone();
+            let narrow_subscriber = client.subscriber();
+            let forward_subscriber = client.subscriber();
+            let narrow = tokio::spawn(async move {
+                narrow_subscriber
+                    .end_before_group(&narrow_subscription, 5)
+                    .await
+                    .unwrap();
+            });
+            let forward = tokio::spawn(async move {
+                forward_subscriber
+                    .update_forward(&forward_subscription, false)
+                    .await
+                    .unwrap();
+            });
 
-        // Act: release the waiting updates, the narrower End Group first
-        let mut seen = Vec::new();
-        let mut pending = Vec::new();
-        while seen.len() < 2 {
-            if pending.is_empty() {
-                pending = recorded_updates(&client).await;
-                pending.sort_by_key(|(_, update)| update.end_group == 0);
+            // Act: release the waiting updates, the narrower End Group first
+            let mut seen = Vec::new();
+            let mut pending = Vec::new();
+            while seen.len() < 2 {
+                if pending.is_empty() {
+                    pending = recorded_updates(&client).await;
+                    pending.sort_by_key(|(_, update)| update.end_group == 0);
+                }
+                let (task, _) = pending.remove(0);
+                client.context().update_steps.release(task);
+                let update = receive_subscribe_update(&server).await;
+                // Draft-18 tasks wait for REQUEST_OK; draft-14 has no answer.
+                update.ok(None);
+                seen.push(update);
             }
-            let (task, _) = pending.remove(0);
-            client.context().update_steps.release(task);
-            seen.push(receive_subscribe_update(&server).await);
-        }
-        within(narrow).await.unwrap();
-        within(forward).await.unwrap();
+            within(narrow).await.unwrap();
+            within(forward).await.unwrap();
 
-        // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
-        let mut previous = None;
-        for update in &seen {
-            let end_group = exclusive_end(update.filter().expect("draft-14 states a range"));
-            if let Some(previous) = previous {
-                assert!(
-                    !end_group_widens(previous, end_group),
-                    "End Group increased from {previous} to {end_group}: {seen:?}"
-                );
+            // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
+            let mut previous = None;
+            for update in &seen {
+                let end_group = exclusive_end(update.filter().expect("the update states a range"));
+                if let Some(previous) = previous {
+                    assert!(
+                        !end_group_widens(previous, end_group),
+                        "End Group increased from {previous} to {end_group}: {seen:?} ({version:?})"
+                    );
+                }
+                previous = Some(end_group);
             }
-            previous = Some(end_group);
+            let recorded = subscription
+                .last_update()
+                .try_lock()
+                .expect("the update lock is free once both sends finished");
+            let recorded = recorded.expect("an update was recorded");
+            let last = seen.last().expect("both updates were sent");
+            assert_eq!(last.forward(), recorded.forward, "{version:?}");
+            assert_eq!(
+                last.subscriber_priority(),
+                recorded.subscriber_priority,
+                "{version:?}"
+            );
+            assert_eq!(
+                last.filter(),
+                Some(filter_of(recorded)),
+                "{recorded:?} ({version:?})"
+            );
         }
-        let recorded = subscription
-            .last_update()
-            .get()
-            .expect("an update was recorded");
-        let last = seen.last().expect("both updates were sent");
-        assert_eq!(last.forward(), recorded.forward);
-        assert_eq!(last.subscriber_priority(), recorded.subscriber_priority);
-        assert_eq!(last.filter(), Some(filter_of(recorded)), "{recorded:?}");
     }
 
     async fn recorded_updates(client: &Session) -> Vec<(tokio::task::Id, RecordedUpdate)> {
+        // A later update of this subscription waits on the update lock, so the
+        // count stops growing once whoever reached the step is held.
         within(async {
             let mut held = Vec::new();
-            for _ in 0..8 {
+            loop {
                 tokio::task::yield_now().await;
-                held = client.context().update_steps.held();
-                if held.len() == 2 {
+                let next = client.context().update_steps.held();
+                if !next.is_empty() && next.len() == held.len() {
                     break;
                 }
+                held = next;
             }
-            assert!(!held.is_empty(), "an update did not reach the record step");
             held
         })
         .await

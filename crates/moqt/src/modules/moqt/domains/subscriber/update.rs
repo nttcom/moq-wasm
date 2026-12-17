@@ -21,6 +21,7 @@ impl Subscriber {
         &self,
         subscription: &Subscription,
         option: SubscribeUpdateOption,
+        mut recorded: tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>,
         start_on: impl Fn(&Connection) -> Location,
     ) -> anyhow::Result<Vec<UpdateAnswer>> {
         #[cfg(test)]
@@ -31,7 +32,7 @@ impl Subscriber {
                 forward: option.forward,
             })
             .await;
-        subscription.last_update().set(option);
+        *recorded = Some(option);
         let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
@@ -129,7 +130,9 @@ impl Subscriber {
     /// `update_forward` without waiting for the peer's answer: returns once
     /// the update is written, for a caller that must not wait on the peer,
     /// such as a relay's session worker, which handles the peer's other
-    /// requests in turn.
+    /// requests in turn. It can still wait while another update of the same
+    /// subscription finishes sending; that wait ends with the send, not with
+    /// the peer's answer.
     pub async fn send_forward_update(
         &self,
         subscription: &Subscription,
@@ -185,10 +188,11 @@ impl Subscriber {
         subscription: &Subscription,
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<Vec<UpdateAnswer>> {
-        let _gate = subscription.last_update().lock().await;
-        let option = patch(repeated_update(subscription));
+        let last_update = subscription.last_update().clone();
+        let recorded = last_update.lock().await;
+        let option = patch(repeated_update(subscription, &recorded));
         let start = option.start_location;
-        self.write_update(subscription, option, |connection| {
+        self.write_update(subscription, option, recorded, |connection| {
             connection
                 .carried_start(LogicalId::new(subscription.request_id()))
                 .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
@@ -204,8 +208,11 @@ async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn repeated_update(subscription: &Subscription) -> SubscribeUpdateOption {
-    if let Some(last) = subscription.last_update().get() {
+fn repeated_update(
+    subscription: &Subscription,
+    recorded: &Option<SubscribeUpdateOption>,
+) -> SubscribeUpdateOption {
+    if let Some(last) = *recorded {
         return last;
     }
     let largest = subscription.content_exists().largest();
