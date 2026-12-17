@@ -2165,7 +2165,13 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_native_sessions("subscriber-unsubscribe-namespace").await;
-        subscribe_namespace_accepted(&client, &server, &["room", "a"]).await;
+        subscribe_namespace_accepted(
+            &client,
+            &server,
+            &["room", "a"],
+            NamespaceInterest::NamespacesAndTracks,
+        )
+        .await;
 
         // Act
         client

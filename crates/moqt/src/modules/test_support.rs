@@ -943,13 +943,11 @@ pub(crate) async fn subscribe_namespace_accepted(
     client: &Session,
     server: &Session,
     prefix: &[&str],
+    interest: NamespaceInterest,
 ) {
     let subscriber = client.subscriber();
     let (subscribed, ()) = tokio::join!(
-        subscriber.subscribe_namespace(
-            TrackNamespace::from(prefix),
-            NamespaceInterest::NamespacesAndTracks
-        ),
+        subscriber.subscribe_namespace(TrackNamespace::from(prefix), interest),
         async {
             let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
                 panic!("expected SUBSCRIBE_NAMESPACE");

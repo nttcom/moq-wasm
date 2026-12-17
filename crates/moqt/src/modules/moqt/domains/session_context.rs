@@ -254,6 +254,11 @@ impl SessionContext {
     }
 
     #[cfg(test)]
+    pub(crate) fn published_namespaces(&self) -> BTreeMap<LogicalId, TrackNamespace> {
+        lock_ignoring_poison(&self.published_namespaces).clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn carried_published_namespaces(&self) -> Vec<TrackNamespace> {
         let Some(carried) = &self.carried else {
             return Vec::new();

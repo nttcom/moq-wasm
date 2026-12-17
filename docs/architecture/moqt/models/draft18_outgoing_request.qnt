@@ -33,10 +33,12 @@
 //   `ObjectSinks` (a Buffer when no receiver is registered).
 // - `taskFirst`: `OutgoingRequestTask::read` up to its first message. Its
 //   `receive_unless_cancelled` races the response against `reader_stop`
-//   (notified by this side's cancel); tokio::select! may take either when
-//   both are ready (`FirstMessage::Cancelled` / `Received` / `Finished` /
-//   `Closed` / `Malformed`). A SUBSCRIBE_OK whose `response.send` fails
-//   (the caller dropped `PendingResponse`) runs `abandoned`
+//   (notified by this side's cancel; `FirstMessage::Cancelled` / `Received` /
+//   `Finished` / `Reset` / `Closed` / `Malformed`). It polls `reader_stop`
+//   first, so a cancel that landed before the read wins; the read wins only
+//   when the cancel lands on another thread while it completes
+//   (CANCEL_MID_READ). A SUBSCRIBE_OK whose `response.send` fails (the
+//   caller dropped `PendingResponse`) runs `abandoned`
 //   (`cancel_unclaimed_track_alias`).
 //   A reset removes the entry and FINs the stream (`end_unanswered`); with
 //   FIX_FIRST_MESSAGE it then answers the caller with a REQUEST_ERROR
@@ -62,7 +64,9 @@
 //   (`CallerState::Ended`).
 // - `appUnsubscribe` / `peerEnds`: `notify(Unsubscribe)` (take + reset, and
 //   the subscription's sink is cancelled) and `peer_ended` after
-//   SUBSCRIBE_OK (take + FIN): the other removers of the entry.
+//   SUBSCRIBE_OK (take + FIN): the other removers of the entry. The task
+//   reads past SUBSCRIBE_OK only once the caller accepted or dropped it
+//   (`released`).
 // With TAKE_ATOMIC off, a remover checks the entry under one lock hold and
 // removes it under another (`removerEnd`).
 //
@@ -71,21 +75,36 @@
 // `draft18_outgoing_request_take_split` turns TAKE_ATOMIC off and fails
 // `streamEndedOnce`.
 //
+// Model-based test (version/draft18/request_streams/outgoing/model_based_tests.rs):
+// replays `draft18_outgoing_request_replay` on two in-memory draft-18 session
+// pairs, Part A on one and Part B on the other, and compares the state after
+// every step. The peer is a real session whose answers the test writes; the
+// transport of this side records how the SUBSCRIBE's stream ends and holds
+// what arrives on it until `taskReads`. Not everything is replayed:
+// - The test runs on one thread, so CANCEL_MID_READ is off.
+// - `announceRecord` is the rest of `announce` after `send_publish_namespace`
+//   (`PublishedNamespaceRecord::insert`), called by the test.
+// - `local` picks the namespace: one under the peer's SUBSCRIBE_NAMESPACE
+//   prefix, or one outside it.
+// - `first` and `readerStopped` are locals of the task, compared only
+//   through what the task does; `slot` only as whether the oneshot holds a
+//   response. The task ends within the step where a dropped caller cancels
+//   it, so the test checks at `taskStopped` only that it ended.
+// - `peerObject` hands an object to `ObjectSinks` directly; the replay
+//   ends before a Buffer or a cancelled alias expires.
+//
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   quint typecheck draft18_outgoing_request.qnt
 //   quint verify --backend tlc --main draft18_outgoing_request_current --invariant safety draft18_outgoing_request.qnt   # passes
 //   quint verify --backend tlc --main draft18_outgoing_request_take_split --invariant safety draft18_outgoing_request.qnt
 //   (likewise for the `draft18_outgoing_request_without_*` instances)
-//
-// models: crates/moqt/src/modules/moqt/version/draft18/namespace_subscriptions.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/sent_requests.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/outgoing.rs
 module draft18_outgoing_request {
   const NAMESPACES: Set[str]
   const CONSUME_LOCAL: bool
   const CLEAN_ABANDONED_ALIAS: bool
   const FIX_FIRST_MESSAGE: bool
   const TAKE_ATOMIC: bool
+  const CANCEL_MID_READ: bool
 
   // ---- Part A ----
 
@@ -236,45 +255,43 @@ module draft18_outgoing_request {
   def unansweredEnd(st: State): State =
     if (FIX_FIRST_MESSAGE) st else removed(st, "first", HFin)
 
-  action taskFirst: bool = all {
+  action taskStopped: bool = all {
     s.first == Unread,
-    s.peer != PIdle or s.readerStopped,
-    any {
-      // `reader_stop` taken.
-      all {
-        s.readerStopped,
-        s' = { ...s, first: StoppedFirst,
-               slot: if (s.slot == SlotEmpty) SlotSenderGone else s.slot },
-      },
-      // The first message taken.
-      all {
-        s.peer != PIdle,
-        if (s.peer == POk)
-            if (callerAlive) s' = { ...s, first: ReadOk, slot: SlotOk }
-            // `abandoned`
-            else s' = { ...s, first: ReadOk, sink: unclaimedCancelled(s.sink) }
-        else if (s.peer == PError)
-            s' = { ...s, first: ReadError, slot: if (callerAlive) SlotError else s.slot }
-        else if (s.peer == PResetNoResponse)
-            if (FIX_FIRST_MESSAGE)
-              // The peer cancelled the request (§3.3.2): a rejection.
-              s' = { ...removed(s, "first", HFin), first: ReadReset,
-                     slot: if (callerAlive) SlotError else s.slot }
-            else
-              s' = { ...removed(s, "first", HFin), first: ReadReset,
-                     slot: if (callerAlive) SlotSenderGone else s.slot }
-        // With FIX_FIRST_MESSAGE the session close ends the stream.
-        else if (s.peer == PFinNoResponse)
-            s' = { ...unansweredEnd(s), first: ReadFin,
-                   slot: if (callerAlive) SlotSenderGone else s.slot,
-                   violationClose: s.violationClose or FIX_FIRST_MESSAGE }
-        else
-            s' = { ...unansweredEnd(s), first: ReadGarbage,
-                   slot: if (callerAlive) SlotSenderGone else s.slot,
-                   violationClose: s.violationClose or FIX_FIRST_MESSAGE },
-      },
-    },
+    s.readerStopped,
+    s' = { ...s, first: StoppedFirst,
+           slot: if (s.slot == SlotEmpty) SlotSenderGone else s.slot },
   }
+
+  action taskReads: bool = all {
+    s.first == Unread,
+    s.peer != PIdle,
+    not(s.readerStopped) or CANCEL_MID_READ,
+    if (s.peer == POk)
+        if (callerAlive) s' = { ...s, first: ReadOk, slot: SlotOk }
+        // `abandoned`
+        else s' = { ...s, first: ReadOk, sink: unclaimedCancelled(s.sink) }
+    else if (s.peer == PError)
+        s' = { ...s, first: ReadError, slot: if (callerAlive) SlotError else s.slot }
+    else if (s.peer == PResetNoResponse)
+        if (FIX_FIRST_MESSAGE)
+          // The peer cancelled the request (§3.3.2): a rejection.
+          s' = { ...removed(s, "first", HFin), first: ReadReset,
+                 slot: if (callerAlive) SlotError else s.slot }
+        else
+          s' = { ...removed(s, "first", HFin), first: ReadReset,
+                 slot: if (callerAlive) SlotSenderGone else s.slot }
+    // With FIX_FIRST_MESSAGE the session close ends the stream.
+    else if (s.peer == PFinNoResponse)
+        s' = { ...unansweredEnd(s), first: ReadFin,
+               slot: if (callerAlive) SlotSenderGone else s.slot,
+               violationClose: s.violationClose or FIX_FIRST_MESSAGE }
+    else
+        s' = { ...unansweredEnd(s), first: ReadGarbage,
+               slot: if (callerAlive) SlotSenderGone else s.slot,
+               violationClose: s.violationClose or FIX_FIRST_MESSAGE },
+  }
+
+  action taskFirst = any { taskStopped, taskReads }
 
   action callerReceive: bool = all {
     s.caller == CWaiting,
@@ -319,24 +336,37 @@ module draft18_outgoing_request {
 
   action peerEnds: bool = all {
     s.first == ReadOk,
+    not(Set(CWaiting, CGot, CInstalling).contains(s.caller)),
     s' = removed(s, "peerEnd", HFin),
   }
 
-  action step = any {
+  action announces = {
     nondet ns = oneOf(NAMESPACES)
     nondet local = oneOf(Set(true, false))
-    any { announceSend(ns, local), announceRecord(ns) },
+    any { announceSend(ns, local), announceRecord(ns) }
+  }
+
+  action proceeds = any {
     peerRespond,
     peerObject,
     taskFirst,
     callerReceive,
-    callerDrop,
     callerInstall,
     callerAccept,
     appUnsubscribe,
     peerEnds,
+  }
+
+  action removerEnds = {
     nondet who = oneOf(Set("first", "cancel", "unsub", "peerEnd"))
-    removerEnd(who),
+    removerEnd(who)
+  }
+
+  action step = any {
+    announces,
+    proceeds,
+    callerDrop,
+    removerEnds,
   }
 
   // §10.1 / the session's records: no two PUBLISH_NAMESPACEs this side made
@@ -401,9 +431,42 @@ module draft18_outgoing_request_current {
     CLEAN_ABANDONED_ALIAS = true,
     FIX_FIRST_MESSAGE = true,
     TAKE_ATOMIC = true,
+    CANCEL_MID_READ = true,
   ).*
 }
 
+
+// `draft18_outgoing_request_current` on one thread, for mbt.sh, with other
+// odds: the caller gives up rarely, so that more traces get as far as
+// accepting the SUBSCRIBE_OK.
+// expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::outgoing::model_based_tests::the_code_follows_every_trace_of_the_model
+module draft18_outgoing_request_replay {
+  import draft18_outgoing_request(
+    NAMESPACES = Set("a", "b"),
+    CONSUME_LOCAL = true,
+    CLEAN_ABANDONED_ALIAS = true,
+    FIX_FIRST_MESSAGE = true,
+    TAKE_ATOMIC = true,
+    CANCEL_MID_READ = false,
+  ) as model
+
+  action init = model::init
+
+  action step = any {
+    model::announces,
+    model::callerDrop,
+    model::removerEnds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+  }
+
+  val safety = model::safety
+}
 
 // expect: violation
 module draft18_outgoing_request_take_split {
@@ -413,6 +476,7 @@ module draft18_outgoing_request_take_split {
     CLEAN_ABANDONED_ALIAS = true,
     FIX_FIRST_MESSAGE = true,
     TAKE_ATOMIC = false,
+    CANCEL_MID_READ = true,
   ).*
 }
 
@@ -424,6 +488,7 @@ module draft18_outgoing_request_without_consume_local {
     CLEAN_ABANDONED_ALIAS = true,
     FIX_FIRST_MESSAGE = true,
     TAKE_ATOMIC = true,
+    CANCEL_MID_READ = true,
   ).*
 }
 
@@ -435,6 +500,7 @@ module draft18_outgoing_request_without_clean_abandoned_alias {
     CLEAN_ABANDONED_ALIAS = false,
     FIX_FIRST_MESSAGE = true,
     TAKE_ATOMIC = true,
+    CANCEL_MID_READ = true,
   ).*
 }
 
@@ -446,5 +512,6 @@ module draft18_outgoing_request_without_fix_first_message {
     CLEAN_ABANDONED_ALIAS = true,
     FIX_FIRST_MESSAGE = false,
     TAKE_ATOMIC = true,
+    CANCEL_MID_READ = true,
   ).*
 }

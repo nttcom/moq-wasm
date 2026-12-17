@@ -1859,8 +1859,20 @@ mod tests {
         let (port_b, accept_b) = spawn_native_server("session-migration-unsubscribed-b");
         let client = connect(port_a, Version::Draft14).await;
         let server_a = accept_a.await.unwrap();
-        subscribe_namespace_accepted(&client, &server_a, &["room"]).await;
-        subscribe_namespace_accepted(&client, &server_a, &["lobby"]).await;
+        subscribe_namespace_accepted(
+            &client,
+            &server_a,
+            &["room"],
+            NamespaceInterest::NamespacesAndTracks,
+        )
+        .await;
+        subscribe_namespace_accepted(
+            &client,
+            &server_a,
+            &["lobby"],
+            NamespaceInterest::NamespacesAndTracks,
+        )
+        .await;
         client
             .subscriber()
             .unsubscribe_namespace(TrackNamespace::from(["room"]))
