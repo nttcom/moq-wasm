@@ -126,23 +126,12 @@ impl InflightRequests {
 
 struct OutgoingRequestIds {
     next: RequestId,
-    blocked: RequestsBlockedSent,
-}
-
-#[derive(Debug, PartialEq)]
-enum RequestsBlockedSent {
-    None,
-    For { limit: RequestId },
+    blocked: Option<RequestId>,
 }
 
 impl OutgoingRequestIds {
     fn block_on(&mut self, limit: RequestId) -> bool {
-        let blocked = RequestsBlockedSent::For { limit };
-        if self.blocked == blocked {
-            return false;
-        }
-        self.blocked = blocked;
-        true
+        self.blocked.replace(limit) != Some(limit)
     }
 }
 
@@ -174,7 +163,7 @@ impl ControlChannel {
             send_stream,
             request_ids: tokio::sync::Mutex::new(OutgoingRequestIds {
                 next: first_request_id,
-                blocked: RequestsBlockedSent::None,
+                blocked: None,
             }),
             peer_request_id_limit: tokio::sync::watch::Sender::new(peer_request_id_limit),
             next_peer_request_id: AtomicU64::new(first_request_id ^ 1),
@@ -903,7 +892,7 @@ mod tests {
     use super::{
         ControlChannel, InflightRequests, LateResponseAction, MAX_ABANDONED_REQUESTS, Notification,
         OutgoingRequest, OutgoingResponse, REQUEST_ID_WINDOW, RequestIdReservation,
-        RequestsBlockedSent, handle_late_response,
+        handle_late_response,
     };
     use crate::{
         RequestFailure, Session, SessionEvent, TransportSendError,
@@ -1838,10 +1827,7 @@ mod tests {
         let reservation = within(reservation).await.unwrap();
         assert_eq!(reservation.request_id(), 0);
         drop(reservation);
-        assert_eq!(
-            client_channel.request_ids.lock().await.blocked,
-            RequestsBlockedSent::For { limit: 0 }
-        );
+        assert_eq!(client_channel.request_ids.lock().await.blocked, Some(0));
     }
 
     #[tokio::test]
@@ -1932,8 +1918,7 @@ mod tests {
         use proptest::{collection::vec, prelude::*};
 
         use super::super::{
-            Entry, InflightRequests, LateResponseAction, MAX_ABANDONED_REQUESTS,
-            OutgoingRequestIds, RequestsBlockedSent,
+            Entry, InflightRequests, LateResponseAction, MAX_ABANDONED_REQUESTS, OutgoingRequestIds,
         };
         use crate::modules::moqt::control_plane::enums::RequestId;
 
@@ -2056,7 +2041,7 @@ mod tests {
                 limits.sort_unstable();
                 let mut request_ids = OutgoingRequestIds {
                     next: 0,
-                    blocked: RequestsBlockedSent::None,
+                    blocked: None,
                 };
 
                 // Act

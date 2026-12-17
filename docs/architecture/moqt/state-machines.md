@@ -53,7 +53,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |
 | Outgoing request | `InflightRequests` (`Open(id → Entry)` / `Closed`) and `Entry` (`Waiting` / `Abandoned`) in `version/draft14.rs`, `RegisteredSender` / `ReceivedResponse` drop guards | `Unregistered`, `Waiting`, `Abandoned`, `Delivered`, `Accepted`, `Withdrawing`, `Failed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
-| Outbound Request ID credit | `OutgoingRequestIds{next, blocked: RequestsBlockedSent}` in `version/draft14.rs`, `peer_request_id_limit`, reservation guard | `Free`, `WaitingForCredit`, `BlockedNotified`, `Reserved`, `Consumed`, `Closed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
+| Outbound Request ID credit | `OutgoingRequestIds{next, blocked: Option<RequestId>}` in `version/draft14.rs`, `peer_request_id_limit`, reservation guard | `Free`, `WaitingForCredit`, `BlockedNotified`, `Reserved`, `Consumed`, `Closed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
 | Inbound Request ID window | `next_peer_request_id`, `request_id_limit` | `InWindow`, `NeedsRaise`, `Violation` | — |
 | GOAWAY received | `Connection.go_away_received` | `NotReceived`, `Received`, `Violation` | — |
 

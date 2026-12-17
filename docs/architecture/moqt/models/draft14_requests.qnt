@@ -86,7 +86,7 @@ module draft14_requests {
     holder: str,
     // The peer's Maximum Request ID (exclusive).
     peerLimit: int,
-    // `OutgoingRequestIds::blocked` (`RequestsBlockedSent`), -1 for None.
+    // `OutgoingRequestIds::blocked`, -1 for None.
     blockedOn: int,
     // Limits REQUESTS_BLOCKED was sent for, in order.
     blockedSent: List[int],
