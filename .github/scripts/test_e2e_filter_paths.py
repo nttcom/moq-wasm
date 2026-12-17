@@ -96,11 +96,11 @@ def workflow_commands():
     paths = set()
     index = 0
     while index < len(lines):
-        match = re.match(r"^\s*(?:run|specs):\s*(.*)$", lines[index])
+        match = re.match(r"^\s*(?:-\s+)?(run|specs):\s*(.*)$", lines[index])
         if not match:
             index += 1
             continue
-        rest = match.group(1).strip()
+        key, rest = match.group(1), match.group(2).strip()
         index += 1
         if rest in ("|", ">", "|-", ">-"):
             indent = len(lines[index - 1]) - len(lines[index - 1].lstrip())
@@ -108,7 +108,8 @@ def workflow_commands():
                 line = lines[index]
                 if line.strip() and len(line) - len(line.lstrip()) <= indent:
                     break
-                paths.update(NODE_PATH.findall(line))
+                pattern = PATH_ON_COMMAND if key == "specs" else NODE_PATH
+                paths.update(pattern.findall(line))
                 index += 1
             continue
         paths.update(PATH_ON_COMMAND.findall(rest))
@@ -190,7 +191,7 @@ def import_closure(entries):
 
 class BrowserE2EFilterPaths(unittest.TestCase):
     def test_browser_job_entries_exist(self):
-        # Arrange / Assert
+        # Act / Assert
         for job, entries in BROWSER_JOBS.items():
             for entry in entries:
                 with self.subTest(job=job, entry=entry):
@@ -206,6 +207,27 @@ class BrowserE2EFilterPaths(unittest.TestCase):
 
         # Act / Assert
         self.assertEqual(sorted(specs - listed - NOT_IN_CI.keys()), [])
+
+    def test_not_in_ci_entries_exist_and_are_not_run(self):
+        # Arrange
+        listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
+
+        # Act / Assert
+        for entry in NOT_IN_CI:
+            with self.subTest(entry=entry):
+                self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
+                self.assertNotIn(entry, listed)
+
+    def test_matrix_specs_in_table_are_run(self):
+        # Arrange: live-viewer specs run only through the live_viewer matrix `specs:` rows
+        matrix_specs = {
+            entry
+            for entry in BROWSER_JOBS["live_viewer"]
+            if entry.startswith("tests/browser-e2e/specs/live-viewer/")
+        }
+
+        # Act / Assert
+        self.assertEqual(sorted(matrix_specs - workflow_commands()), [])
 
     def test_workflow_commands_are_in_table(self):
         # Arrange
