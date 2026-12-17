@@ -3,6 +3,10 @@ use std::{future::pending, sync::Arc};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
+#[cfg(test)]
+use crate::modules::test_support::follow_steps::{
+    FollowSource, FollowStep, FollowSteps, FollowerKind,
+};
 use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
@@ -64,6 +68,8 @@ impl TrackFollower {
             announcements,
             publish_receiver,
             event_sender,
+            #[cfg(test)]
+            steps: routes.steps.clone(),
         });
         Self {
             routes,
@@ -127,6 +133,8 @@ struct Follow {
     announcements: NamespaceEventReceiver,
     publish_receiver: mpsc::UnboundedReceiver<PublishHandler>,
     event_sender: mpsc::UnboundedSender<FollowEvent>,
+    #[cfg(test)]
+    steps: Arc<FollowSteps>,
 }
 
 enum Step {
@@ -141,13 +149,31 @@ impl Follow {
     async fn run(mut self) {
         let mut follower = Follower::Idle;
         loop {
+            #[cfg(test)]
+            self.steps.turn(follower.kind());
             let step = tokio::select! {
-                announcement = self.announcements.recv() => {
+                announcement = async {
+                    #[cfg(test)]
+                    self.steps.before(FollowStep::Take(FollowSource::Announcements)).await;
+                    self.announcements.recv().await
+                } => {
                     announcement.map_or(Step::Ended, Step::Announced)
                 }
-                handler = self.publish_receiver.recv() => handler.map_or(Step::Ended, |handler| Step::Published(Box::new(handler))),
-                object = next_object(follower.followed()) => object.map_or(Step::Left, Step::Object),
-                () = left(follower.followed()) => Step::Left,
+                handler = async {
+                    #[cfg(test)]
+                    self.steps.before(FollowStep::Take(FollowSource::Publishes)).await;
+                    self.publish_receiver.recv().await
+                } => handler.map_or(Step::Ended, |handler| Step::Published(Box::new(handler))),
+                object = async {
+                    #[cfg(test)]
+                    self.steps.before(FollowStep::Take(FollowSource::Followed)).await;
+                    next_object(follower.followed()).await
+                } => object.map_or(Step::Left, Step::Object),
+                () = async {
+                    #[cfg(test)]
+                    self.steps.before(FollowStep::Take(FollowSource::Followed)).await;
+                    left(follower.followed()).await
+                } => Step::Left,
             };
             match step {
                 Step::Announced(announcement) => {
@@ -193,12 +219,14 @@ impl Follow {
             filter_type: FilterType::NextGroupStart,
             ..SubscribeOption::default()
         };
-        match self
+        let answer = self
             .session
             .subscriber()
             .subscribe(self.namespace.clone(), self.track.clone(), option)
-            .await
-        {
+            .await;
+        #[cfg(test)]
+        self.steps.before(FollowStep::Answered).await;
+        match answer {
             Ok(subscription) => Some(self.subscription(subscription)),
             Err(error) => {
                 tracing::warn!(
@@ -293,7 +321,19 @@ impl<S> Follower<S> {
     fn follow(&mut self, followed: Option<S>) {
         *self = followed.map_or(Self::Idle, Self::Following);
     }
+
+    #[cfg(test)]
+    fn kind(&self) -> FollowerKind {
+        match self {
+            Self::Idle => FollowerKind::Idle,
+            Self::Following(_) => FollowerKind::Following,
+            Self::FollowingWithHandover(_) => FollowerKind::FollowingWithHandover,
+        }
+    }
 }
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {

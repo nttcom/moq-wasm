@@ -181,6 +181,11 @@ impl Session {
         &self.session
     }
 
+    #[cfg(test)]
+    pub(super) fn routes(&self) -> &Arc<Routes> {
+        &self.routes
+    }
+
     /// Low-level subscriptions for readers that need wire options or raw
     /// objects. Keep this session alive to drive the connection and dispatch
     /// events. For automatic cleanup on drop, use [`Self::subscribe`].
