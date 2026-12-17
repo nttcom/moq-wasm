@@ -84,14 +84,24 @@ export class SeekTimeline {
     if (!this.live) {
       return this.vodAxis()
     }
-    const liveEdgeSeconds = (this.groups.latest?.captureMicros ?? 0) / MICROS_PER_SECOND
-    const replayableSeconds = this.groups.span
+    const liveEdgeMicros = this.groups.liveEdgeMicros
+    if (liveEdgeMicros === undefined) {
+      return {
+        liveEdgeSeconds: 0,
+        replayableStartSeconds: 0,
+        broadcastStartSeconds: undefined,
+        replayableSeconds: 0,
+        seekable: false
+      }
+    }
+    const replayableStartMicros = this.groups.oldest?.captureMicros ?? liveEdgeMicros
+    const replayableMicros = Math.max(0, liveEdgeMicros - replayableStartMicros)
     return {
-      liveEdgeSeconds,
-      replayableStartSeconds: liveEdgeSeconds - replayableSeconds,
+      liveEdgeSeconds: liveEdgeMicros / MICROS_PER_SECOND,
+      replayableStartSeconds: replayableStartMicros / MICROS_PER_SECOND,
       broadcastStartSeconds: undefined,
-      replayableSeconds,
-      seekable: this.groups.newestClosed !== undefined && replayableSeconds > 0
+      replayableSeconds: replayableMicros / MICROS_PER_SECOND,
+      seekable: this.groups.newestClosed !== undefined && replayableMicros > 0
     }
   }
 

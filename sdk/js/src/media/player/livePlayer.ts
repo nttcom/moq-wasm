@@ -865,8 +865,11 @@ export class LivePlayer {
   /// replayed from the closed keyframe group that holds it: the frames before it
   /// are decoded without pacing and only the ones from the position on are shown.
   /// Playback starts at the position once its frame is decoded. A paused player
-  /// stays paused on the frame at the position. A position before the first
-  /// group plays from the first group. In a `PlaybackGroup`, seeks the group.
+  /// stays paused on the frame at the position. In a live broadcast, a position
+  /// in the aged-out part before its replayable window is unavailable, while one
+  /// before the timeline's first known group plays from the oldest group; in a
+  /// broadcast that is not live, a position before its first group plays from
+  /// the first group. In a `PlaybackGroup`, seeks the group.
   seek(captureMicros: number): void {
     if (this.group) {
       this.group.seek(captureMicros)
