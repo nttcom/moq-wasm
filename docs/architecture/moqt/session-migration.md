@@ -70,7 +70,7 @@ Each connection numbers its own requests. The application keeps a logical ID acr
 `PUBLISH_NAMESPACE` and `PUBLISH` re-send on the new connection. `StreamDataSenderFactory` and `DatagramSender` fan out streams/datagrams to every connection whose peer still takes the track—the new one from the next group, and the previous one until `UNSUBSCRIBE` (draft-22 §7.6.1). Covers both `PUBLISH`- and `SUBSCRIBE`-initiated tracks, transparently below `OriginalPublisher`. A track ending with `publish_done` keeps its connections from closing until its `PUBLISH_DONE` is written there. A `PUBLISH` the peer unsubscribed from on every connection it was on is not carried; `OriginalPublisher::publish` sends it again once the session is on a later connection (`UnsubscribeHandler` carries the generation of the connection that was current at the `UNSUBSCRIBE`). A `PUBLISH` the new connection did not accept ends with the previous connection and is not sent again on the new one.
 
 ### Events
-- `receive_event` delivers events from all connections translated to logical IDs.
+- `receive_event` delivers events from all connections translated to logical IDs. Requests on the connection being migrated that the application answers are forwarded while the migration is still re-issuing its carried requests; other events from it wait until the move commits.
 - `GOAWAY` is consumed when `follow_go_away` is enabled.
 - `Disconnected` fires once when the current connection closes without replacement; previous connection `Disconnected` and `ProtocolViolation` events are dropped.
 - Re-announced `PUBLISH_NAMESPACE` from the new relay is delivered as-is so the app can re-acknowledge it.
