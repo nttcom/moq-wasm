@@ -57,12 +57,3 @@ impl TokenClaimsReader {
         (self.0)(token)
     }
 }
-
-pub(crate) fn auth_token_reader() -> TokenClaimsReader {
-    TokenClaimsReader::new(|token| {
-        auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
-            app_id: claims.app_id,
-            expires_at: claims.exp.map(Duration::from_secs),
-        })
-    })
-}

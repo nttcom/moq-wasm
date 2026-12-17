@@ -83,7 +83,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | Crate | ADR | Used by |
 | --- | --- | --- |
 | `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `temporary-apps`, `bot-dispatcher`, `google-cloud`, `recorder` |
-| `base64` | [base64.md](decisions/base64.md) | `mediapack`, `broadcast`, `auth-token`, `google-cloud` |
+| `base64` | [base64.md](decisions/base64.md) | `mediapack`, `broadcast`, `auth-token`, `google-cloud`, `moqt` |
 | `clap` | [clap.md](decisions/clap.md) | `auth-token` |
 | `futures` | [futures.md](decisions/futures.md) | `moqt` |
 | `gstreamer`, `gstreamer-app` | [gstreamer.md](decisions/gstreamer.md) | `transcode`, `gst-plugin-moqt`, `live-translate`, `ingest-gateway`, `sip-gateway` |

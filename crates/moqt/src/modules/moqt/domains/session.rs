@@ -14,9 +14,7 @@ use crate::modules::moqt::domains::endpoint::AuthorizationTokenSource;
 use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::domains::session_creator::ClientEndpoint;
 use crate::modules::moqt::domains::session_events::SessionEventReceiver;
-use crate::modules::moqt::domains::token_claims::{
-    TokenClaims, TokenClaimsReader, auth_token_reader,
-};
+use crate::modules::moqt::domains::token_claims::{TokenClaims, TokenClaimsReader};
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::runtime::tasks::connection_tasks::ConnectionTasks;
 use crate::modules::moqt::version::{ControlReceiver, Notification};
@@ -217,8 +215,9 @@ impl Session {
     /// Sends `token` to the relay as this session's new token
     /// (docs/architecture/relay/architecture.md "Token refresh"): a
     /// TRACK_STATUS for namespace `[appId]` carrying it as an AUTHORIZATION
-    /// TOKEN. Fails, sending nothing, when `token` is not a JWT with an
-    /// `appId` claim or the session was connected without a token.
+    /// TOKEN. `read_claims` reads the token's `appId` and expiry without
+    /// verifying it. Fails, sending nothing, when `read_claims` returns `None`
+    /// or the session was connected without a token.
     ///
     /// For a session whose token from `AuthorizationTokenSource` is shared,
     /// later connections present `token` too, even when the relay refuses it,
@@ -226,13 +225,7 @@ impl Session {
     /// whose token comes from `AuthorizationTokenSource::provider` still asks
     /// the provider before every CLIENT_SETUP, so `token` replaces only what
     /// the current connection presents.
-    pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
-        self.refresh_token_with_claims(token, auth_token_reader())
-            .await
-    }
-
-    /// As [`Session::refresh_token`], reading the token's claims with `read_claims`.
-    pub async fn refresh_token_with_claims(
+    pub async fn refresh_token(
         &self,
         token: String,
         read_claims: TokenClaimsReader,

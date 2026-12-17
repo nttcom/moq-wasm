@@ -509,36 +509,24 @@ impl Session {
             .await
     }
 
-    pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
-        self.session.refresh_token(token).await
-    }
-
-    /// As [`Session::refresh_token`](Self::refresh_token), reading the token's
-    /// claims with `read_claims`.
-    pub async fn refresh_token_with_claims(
+    /// Sends `token` to the relay as the session's new token; see
+    /// [`crate::Session::refresh_token`].
+    pub async fn refresh_token(
         &self,
         token: String,
         read_claims: TokenClaimsReader,
     ) -> anyhow::Result<()> {
-        self.session
-            .refresh_token_with_claims(token, read_claims)
-            .await
+        self.session.refresh_token(token, read_claims).await
     }
 
     /// Refreshes the session's token before it expires, until the returned
     /// keeper is dropped; see `TokenKeeper`.
-    pub fn keep_token_fresh(&self, refresh: RefreshToken) -> anyhow::Result<TokenKeeper> {
-        TokenKeeper::run(self.session.clone(), refresh)
-    }
-
-    /// As [`Session::keep_token_fresh`](Self::keep_token_fresh), reading token
-    /// claims with `read_claims`.
-    pub fn keep_token_fresh_with_claims(
+    pub fn keep_token_fresh(
         &self,
         refresh: RefreshToken,
         read_claims: TokenClaimsReader,
     ) -> anyhow::Result<TokenKeeper> {
-        TokenKeeper::run_with_claims(self.session.clone(), refresh, read_claims)
+        TokenKeeper::run(self.session.clone(), refresh, read_claims)
     }
 
     pub fn transferred_bytes(&self) -> TransferredBytes {
