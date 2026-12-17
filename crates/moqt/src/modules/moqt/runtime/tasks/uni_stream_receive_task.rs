@@ -53,16 +53,16 @@ impl UniStreamReceiveTask {
     }
 
     #[tracing::instrument(level = "debug", name = "on_stream_received", skip_all)]
-    async fn on_stream_received(connection: &Arc<Connection>, stream: BoxedReceiveStream) -> bool {
+    async fn on_stream_received(connection: &Arc<Connection>, stream: BoxedReceiveStream) {
         let incoming = match connection.control.version().accept_uni_stream(stream).await {
             Ok(Some(incoming)) => incoming,
             Ok(None) => {
                 tracing::debug!("Stream finished before its header");
-                return false;
+                return;
             }
             Err(error @ StreamReceiveError::Closed(_)) => {
                 tracing::debug!(%error, "Stream ended before its header");
-                return false;
+                return;
             }
             Err(
                 error @ (StreamReceiveError::Decode(_) | StreamReceiveError::ProtocolViolation(_)),
@@ -74,7 +74,7 @@ impl UniStreamReceiveTask {
                     TerminationErrorCode::ProtocolViolation,
                     "malformed stream header",
                 );
-                return false;
+                return;
             }
             Err(StreamReceiveError::MalformedTrack(_)) => {
                 unreachable!("only the objects after the header are checked for a malformed track")
@@ -98,7 +98,6 @@ impl UniStreamReceiveTask {
                 fetch_notifier::notify(connection, receiver.request_id, receiver).await;
             }
         }
-        true
     }
 }
 
