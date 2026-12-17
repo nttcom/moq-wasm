@@ -278,6 +278,31 @@ test('applying new audio processing recaptures a running microphone without drop
   }
 })
 
+test('applying capture settings leaves a camera that was turned off off', async ({ browser }) => {
+  // Arrange: bob turns his camera off while his microphone keeps running
+  const { alice, bob } = await arrangeRecaptureMeeting(browser, 'e2e-apply-camera-off', 'audio')
+
+  try {
+    await bob.page.toggleCameraButton.click()
+    await expect(bob.page.toggleCameraButton).toHaveAccessibleName('カメラをオン')
+
+    // Act
+    await bob.page.page.getByTestId('microphone-options-button').click()
+    await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
+    await bob.page.page.getByRole('checkbox', { name: 'エコーキャンセル', exact: true }).uncheck()
+    await bob.page.page.getByRole('button', { name: '適用' }).click()
+
+    // Assert: only the microphone is recaptured; the camera stays off
+    await expect
+      .poll(() => readCapturedTracks(bob.page.page), { timeout: 15_000 })
+      .toMatchObject([{ live: false }, { live: true, settings: { echoCancellation: false } }])
+    await expect(bob.page.toggleCameraButton).toHaveAccessibleName('カメラをオン')
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
+  }
+})
+
 test('switching the microphone device recaptures it without dropping its track', async ({ browser }) => {
   // Arrange: bob's page records every microphone it captures; alice watches bob's audio status
   const { alice, bob } = await arrangeRecaptureMeeting(browser, 'e2e-audio-device-switch', 'audio')
