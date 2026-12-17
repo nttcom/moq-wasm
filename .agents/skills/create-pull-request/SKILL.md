@@ -51,7 +51,7 @@ For comments, *Redundancy* means restating surrounding names, types, control flo
 
 Run checks for every touched area regardless of how files were edited (the PostToolUse hook in `.claude/settings.json` only formats Edit/Write changes). Fix failures properly; never loosen checks.
 
-- **Rust**: `Lint (Rust)` in `AGENTS.md`. If touching wasm-built crates (`sdk/js`, `crates/moqt`, `crates/broadcast`, `crates/telemetry`, `crates/telemetry-report`, `crates/mediapack`, `crates/msf`), also run `Lint (Rust, wasm32)`.
+- **Rust**: `Lint (Rust)` in `AGENTS.md`. If touching a crate that `Lint (Rust, wasm32)` names with `-p`, also run it.
 - **Browser SDK / examples** (`sdk/js/`, `examples/browser/`): run `npm ci` first (pins prettier), then `Lint (JavaScript)` in `AGENTS.md`. When touching code in `sdk/js/` or `examples/browser/`, also run `Wasm / JS SDK` in `AGENTS.md`, `npm run lint -w moq-wasm && npm run lint -w browser-examples`, `npm run lint:promises -w moq-wasm`, `npm run api:check -w moq-wasm`, and `npm run check:pack -w moq-wasm`.
 - **Console web** (`services/console/web/`): `Console web` in `AGENTS.md`.
 - **Python** (`sdk/python/`, `examples/python/`): `Test (Python)` in `AGENTS.md` for each affected directory.
