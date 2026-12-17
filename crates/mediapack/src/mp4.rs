@@ -10,4 +10,4 @@ pub mod track_muxer;
 pub use demuxer::Demuxer;
 pub use index::{IndexedSample, Mp4Index, SampleKind};
 pub use muxer::Fmp4Muxer;
-pub use track_muxer::{Fmp4TrackMuxer, Fragment};
+pub use track_muxer::Fmp4TrackMuxer;

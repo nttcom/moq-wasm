@@ -6,22 +6,15 @@ use crate::{
         held_video::HeldVideo,
         isobmff::{self, TrackInit},
     },
-    sample::{AudioConfig, MediaEvent, Timestamp, VideoConfig, VideoSample},
+    sample::{AudioConfig, MediaEvent, VideoConfig, VideoSample},
 };
 
 const TRACK_ID: u32 = 1;
 
-/// One sample of one track as a `moof` followed by its `mdat`, which is the
-/// unit draft-ietf-moq-cmsf-01 §3.3 requires a MoQT object to carry.
-pub struct Fragment {
-    pub data: Bytes,
-    pub is_keyframe: bool,
-    pub presentation_time: Timestamp,
-}
-
 /// Muxes a single track so the init segment and the fragments travel apart:
 /// draft-ietf-moq-cmsf-01 §3.1 places the init segment in the catalog and §3.3
-/// gives each fragment its own MoQT object.
+/// gives each fragment, one sample as a `moof` followed by its `mdat`, its own
+/// MoQT object.
 pub struct Fmp4TrackMuxer {
     track: Track,
     sequence_number: u32,
@@ -63,7 +56,7 @@ impl Fmp4TrackMuxer {
 
     /// A video sample is held back until the next one arrives, because its
     /// duration is the gap between the two decode times.
-    pub fn push(&mut self, event: &MediaEvent) -> Result<Option<Fragment>> {
+    pub fn push(&mut self, event: &MediaEvent) -> Result<Option<Bytes>> {
         match event {
             MediaEvent::Video(sample) => {
                 if !matches!(self.track, Track::Video(_)) {
@@ -79,11 +72,7 @@ impl Fmp4TrackMuxer {
                     bail!("audio sample pushed into a video track");
                 };
                 self.sequence_number += 1;
-                Ok(Some(Fragment {
-                    data: isobmff::audio_fragment(self.sequence_number, TRACK_ID, sample, config)?,
-                    is_keyframe: true,
-                    presentation_time: sample.pts,
-                }))
+                isobmff::audio_fragment(self.sequence_number, TRACK_ID, sample, config).map(Some)
             }
             MediaEvent::VideoConfig(update) => {
                 let Track::Video(config) = &self.track else {
@@ -109,29 +98,19 @@ impl Fmp4TrackMuxer {
         }
     }
 
-    pub fn finish(&mut self) -> Result<Option<Fragment>> {
+    pub fn finish(&mut self) -> Result<Option<Bytes>> {
         let Some((sample, duration)) = self.held_video.finish() else {
             return Ok(None);
         };
         self.video_fragment(&sample, duration).map(Some)
     }
 
-    fn video_fragment(&mut self, sample: &VideoSample, duration: u32) -> Result<Fragment> {
+    fn video_fragment(&mut self, sample: &VideoSample, duration: u32) -> Result<Bytes> {
         let Track::Video(config) = &self.track else {
             bail!("video sample pushed into an audio track");
         };
         self.sequence_number += 1;
-        Ok(Fragment {
-            data: isobmff::video_fragment(
-                self.sequence_number,
-                TRACK_ID,
-                sample,
-                duration,
-                config,
-            )?,
-            is_keyframe: sample.is_keyframe,
-            presentation_time: sample.pts,
-        })
+        isobmff::video_fragment(self.sequence_number, TRACK_ID, sample, duration, config)
     }
 }
 
@@ -139,7 +118,7 @@ impl Fmp4TrackMuxer {
 mod tests {
     use super::*;
     use crate::{
-        mp4::muxer::tests::boxes,
+        mp4::{Demuxer, muxer::tests::boxes},
         sample::Timestamp,
         test_support::{audio_event, fixture_record, mono_48k, video_event},
     };
@@ -148,12 +127,28 @@ mod tests {
         boxes(data).into_iter().map(|(kind, _)| kind).collect()
     }
 
+    fn traf_box<'a>(fragment: &'a [u8], kind: &str) -> &'a [u8] {
+        let find = |data: &'a [u8], kind: &str| {
+            let mut children = boxes(data).into_iter();
+            children.find(|(child, _)| child == kind).unwrap().1
+        };
+        find(find(find(fragment, "moof"), "traf"), kind)
+    }
+
     fn traf_track_id(fragment: &[u8]) -> u32 {
-        let top = boxes(fragment);
-        let moof = boxes(top.iter().find(|(kind, _)| kind == "moof").unwrap().1);
-        let traf = boxes(moof.iter().find(|(kind, _)| kind == "traf").unwrap().1);
-        let tfhd = traf.iter().find(|(kind, _)| kind == "tfhd").unwrap().1;
-        u32::from_be_bytes(tfhd[4..8].try_into().unwrap())
+        u32::from_be_bytes(traf_box(fragment, "tfhd")[4..8].try_into().unwrap())
+    }
+
+    fn video_samples(init: &[u8], fragments: &[&[u8]]) -> Vec<VideoSample> {
+        let mut demuxer = Demuxer::new();
+        std::iter::once(&init)
+            .chain(fragments)
+            .flat_map(|data| demuxer.push(data).unwrap())
+            .filter_map(|event| match event {
+                MediaEvent::Video(sample) => Some(sample),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -177,6 +172,8 @@ mod tests {
         // Arrange
         let mut muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
 
+        let init = muxer.init_segment().unwrap();
+
         // Act
         let first = muxer.push(&video_event(0, true)).unwrap();
         let second = muxer.push(&video_event(40, false)).unwrap().unwrap();
@@ -184,12 +181,14 @@ mod tests {
 
         // Assert
         assert!(first.is_none());
-        assert!(second.is_keyframe);
-        assert_eq!(second.presentation_time, Timestamp::from_millis(40));
-        assert_eq!(kinds(&second.data), ["moof", "mdat"]);
-        assert_eq!(traf_track_id(&second.data), TRACK_ID);
-        assert!(!flushed.is_keyframe);
-        assert_eq!(kinds(&flushed.data), ["moof", "mdat"]);
+        let samples = video_samples(&init, &[&second, &flushed]);
+        assert_eq!(samples.len(), 2);
+        assert!(samples[0].is_keyframe);
+        assert_eq!(samples[0].pts, Timestamp::from_millis(40));
+        assert_eq!(kinds(&second), ["moof", "mdat"]);
+        assert_eq!(traf_track_id(&second), TRACK_ID);
+        assert!(!samples[1].is_keyframe);
+        assert_eq!(kinds(&flushed), ["moof", "mdat"]);
     }
 
     #[test]
@@ -201,10 +200,11 @@ mod tests {
         let fragment = muxer.push(&audio_event(0)).unwrap().unwrap();
 
         // Assert
-        assert!(fragment.is_keyframe);
-        assert_eq!(kinds(&fragment.data), ["moof", "mdat"]);
-        assert_eq!(traf_track_id(&fragment.data), TRACK_ID);
-        assert_eq!(boxes(&fragment.data)[1].1, [0xDE, 0xAD]);
+        let sample_flags = &traf_box(&fragment, "trun")[20..24];
+        assert_eq!(sample_flags, isobmff::SYNC_SAMPLE_FLAGS.to_be_bytes());
+        assert_eq!(kinds(&fragment), ["moof", "mdat"]);
+        assert_eq!(traf_track_id(&fragment), TRACK_ID);
+        assert_eq!(boxes(&fragment)[1].1, [0xDE, 0xAD]);
         assert!(muxer.finish().unwrap().is_none());
     }
 
