@@ -7,7 +7,7 @@ dependencies = [
     "moq-bot-job",
     "moq-system-one-bot",
     "moq-wasm[pipecat]",
-    "pipecat-ai[google,silero]>=1.13",
+    "pipecat-ai[google,silero]>=1.18",
 ]
 
 [build-system]
