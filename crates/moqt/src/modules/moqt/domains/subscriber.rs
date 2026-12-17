@@ -210,7 +210,10 @@ mod tests {
             FetchHandler, FetchOption, FetchParams,
         },
         modules::{
-            moqt::domains::connection::{IncomingObjectNotification, LogicalId},
+            moqt::{
+                control_plane::options::SubscribeUpdateOption,
+                domains::connection::{IncomingObjectNotification, LogicalId},
+            },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
                 SUBSCRIBER_PRIORITY, capture_telemetry, connected_sessions, data_receiver,
@@ -220,8 +223,8 @@ mod tests {
                 send_subgroup_object, send_until_stopped, send_without_waiting, sent_update,
                 spawn_connected_draft18_sessions, spawn_connected_native_sessions,
                 spawn_connected_native_sessions_following_go_away, start_subscribe_group_start,
-                subscribe_namespace_accepted, subscribed_track, wait_for_control_delivery,
-                wait_for_draft14_response, within,
+                subscribe_namespace_accepted, subscribed_track, update_steps::RecordedUpdate,
+                wait_for_control_delivery, wait_for_draft14_response, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
@@ -1408,6 +1411,113 @@ mod tests {
                 end_group: 6,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_updates_do_not_widen_the_end_group() {
+        // Arrange: each update stops after computing its option and before recording it
+        let (client, server) =
+            spawn_connected_native_sessions("subscriber-concurrent-update").await;
+        let (subscription, _handler) = subscribe_after_group_3(&client, &server).await;
+        client.context().update_steps.hold();
+        let narrow_subscription = subscription.clone();
+        let forward_subscription = subscription.clone();
+        let narrow_subscriber = client.subscriber();
+        let forward_subscriber = client.subscriber();
+        let narrow = tokio::spawn(async move {
+            narrow_subscriber
+                .end_before_group(&narrow_subscription, 5)
+                .await
+                .unwrap();
+        });
+        let forward = tokio::spawn(async move {
+            forward_subscriber
+                .update_forward(&forward_subscription, false)
+                .await
+                .unwrap();
+        });
+
+        // Act: release the waiting updates, the narrower End Group first
+        let mut seen = Vec::new();
+        let mut pending = Vec::new();
+        while seen.len() < 2 {
+            if pending.is_empty() {
+                pending = recorded_updates(&client).await;
+                pending.sort_by_key(|(_, update)| update.end_group == 0);
+            }
+            let (task, _) = pending.remove(0);
+            client.context().update_steps.release(task);
+            seen.push(receive_subscribe_update(&server).await);
+        }
+        within(narrow).await.unwrap();
+        within(forward).await.unwrap();
+
+        // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
+        let mut previous = None;
+        for update in &seen {
+            let end_group = exclusive_end(update.filter().expect("draft-14 states a range"));
+            if let Some(previous) = previous {
+                assert!(
+                    !end_group_widens(previous, end_group),
+                    "End Group increased from {previous} to {end_group}: {seen:?}"
+                );
+            }
+            previous = Some(end_group);
+        }
+        let recorded = subscription
+            .last_update()
+            .get()
+            .expect("an update was recorded");
+        let last = seen.last().expect("both updates were sent");
+        assert_eq!(last.forward(), recorded.forward);
+        assert_eq!(last.subscriber_priority(), recorded.subscriber_priority);
+        assert_eq!(last.filter(), Some(filter_of(recorded)), "{recorded:?}");
+    }
+
+    async fn recorded_updates(client: &Session) -> Vec<(tokio::task::Id, RecordedUpdate)> {
+        within(async {
+            let mut held = Vec::new();
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+                held = client.context().update_steps.held();
+                if held.len() == 2 {
+                    break;
+                }
+            }
+            assert!(!held.is_empty(), "an update did not reach the record step");
+            held
+        })
+        .await
+    }
+
+    fn exclusive_end(filter: FilterType) -> u64 {
+        match filter {
+            FilterType::AbsoluteRange { end_group, .. } => end_group + 1,
+            FilterType::AbsoluteStart { .. } => 0,
+            FilterType::LargestObject | FilterType::NextGroupStart => {
+                panic!("a SUBSCRIBE_UPDATE states an absolute range")
+            }
+        }
+    }
+
+    fn end_group_widens(previous: u64, next: u64) -> bool {
+        match (previous, next) {
+            (0, _) => false,
+            (_, 0) => true,
+            (previous, next) => next > previous,
+        }
+    }
+
+    fn filter_of(option: SubscribeUpdateOption) -> FilterType {
+        match option.end_group.checked_sub(1) {
+            Some(end_group) => FilterType::AbsoluteRange {
+                location: option.start_location,
+                end_group,
+            },
+            None => FilterType::AbsoluteStart {
+                location: option.start_location,
+            },
+        }
     }
 
     #[tokio::test]

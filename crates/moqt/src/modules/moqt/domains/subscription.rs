@@ -146,16 +146,36 @@ impl SubscriptionEnd {
 /// The last SUBSCRIBE_UPDATE sent for a subscription, shared by its clones,
 /// so a later update repeats its range instead of widening it back to the
 /// subscription's filter (draft-14 §9.10).
-#[derive(Clone, Debug, Default)]
-pub struct LastSubscribeUpdate(Arc<std::sync::Mutex<Option<SubscribeUpdateOption>>>);
+///
+/// `gate` is held from reading `recorded` through the send. Take it before
+/// the session's carried read lock: migration holds that lock for writing
+/// while it resubscribes and does not take `gate`.
+#[derive(Clone, Debug)]
+pub struct LastSubscribeUpdate {
+    recorded: Arc<std::sync::Mutex<Option<SubscribeUpdateOption>>>,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Default for LastSubscribeUpdate {
+    fn default() -> Self {
+        Self {
+            recorded: Arc::new(std::sync::Mutex::new(None)),
+            gate: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+}
 
 impl LastSubscribeUpdate {
     pub(crate) fn get(&self) -> Option<SubscribeUpdateOption> {
-        *lock_ignoring_poison(&self.0)
+        *lock_ignoring_poison(&self.recorded)
     }
 
     pub(crate) fn set(&self, option: SubscribeUpdateOption) {
-        *lock_ignoring_poison(&self.0) = Some(option);
+        *lock_ignoring_poison(&self.recorded) = Some(option);
+    }
+
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.gate.lock().await
     }
 }
 

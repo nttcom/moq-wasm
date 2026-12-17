@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::modules::test_support::update_steps::RecordedUpdate;
 use crate::{
     Subscription,
     modules::moqt::{
@@ -21,6 +23,14 @@ impl Subscriber {
         option: SubscribeUpdateOption,
         start_on: impl Fn(&Connection) -> Location,
     ) -> anyhow::Result<Vec<UpdateAnswer>> {
+        #[cfg(test)]
+        self.session
+            .update_steps
+            .before(RecordedUpdate {
+                end_group: option.end_group,
+                forward: option.forward,
+            })
+            .await;
         subscription.last_update().set(option);
         let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
@@ -109,13 +119,10 @@ impl Subscriber {
         subscription: &Subscription,
         forward: bool,
     ) -> anyhow::Result<()> {
-        self.repeat(
-            subscription,
-            SubscribeUpdateOption {
-                forward,
-                ..repeated_update(subscription)
-            },
-        )
+        self.repeat(subscription, |current| SubscribeUpdateOption {
+            forward,
+            ..current
+        })
         .await
     }
 
@@ -128,11 +135,12 @@ impl Subscriber {
         subscription: &Subscription,
         forward: bool,
     ) -> anyhow::Result<()> {
-        let option = SubscribeUpdateOption {
+        self.write_repeat(subscription, |current| SubscribeUpdateOption {
             forward,
-            ..repeated_update(subscription)
-        };
-        self.write_repeat(subscription, option).await.map(drop)
+            ..current
+        })
+        .await
+        .map(drop)
     }
 
     pub(crate) async fn update_priority(
@@ -140,13 +148,10 @@ impl Subscriber {
         subscription: &Subscription,
         subscriber_priority: u8,
     ) -> anyhow::Result<()> {
-        self.repeat(
-            subscription,
-            SubscribeUpdateOption {
-                subscriber_priority,
-                ..repeated_update(subscription)
-            },
-        )
+        self.repeat(subscription, |current| SubscribeUpdateOption {
+            subscriber_priority,
+            ..current
+        })
         .await
     }
 
@@ -159,30 +164,29 @@ impl Subscriber {
         subscription: &Subscription,
         group_id: u64,
     ) -> anyhow::Result<()> {
-        self.repeat(
-            subscription,
-            SubscribeUpdateOption {
-                end_group: group_id,
-                ..repeated_update(subscription)
-            },
-        )
+        self.repeat(subscription, |current| SubscribeUpdateOption {
+            end_group: group_id,
+            ..current
+        })
         .await
     }
 
     async fn repeat(
         &self,
         subscription: &Subscription,
-        option: SubscribeUpdateOption,
+        patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<()> {
-        let answers = self.write_repeat(subscription, option).await?;
+        let answers = self.write_repeat(subscription, patch).await?;
         wait_for(answers).await
     }
 
     async fn write_repeat(
         &self,
         subscription: &Subscription,
-        option: SubscribeUpdateOption,
+        patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<Vec<UpdateAnswer>> {
+        let _gate = subscription.last_update().lock().await;
+        let option = patch(repeated_update(subscription));
         let start = option.start_location;
         self.write_update(subscription, option, |connection| {
             connection
