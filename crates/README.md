@@ -56,12 +56,6 @@ flowchart BT
 | [`http-server`](http-server/README.md) | Workspace-internal | native | Shared HTTP/1 accept loop, JSON body/response helpers, CORS, proxy IP extraction, and shutdown signal |
 | [`job-launcher`](job-launcher/README.md) | Workspace-internal | native | Fire-and-forget job launcher over local child processes, Google Cloud Run Jobs or Kubernetes Jobs |
 
-## Test support
-
-| Crate | Audience | Targets | Role |
-| --- | --- | --- | --- |
-| [`model-traces`](model-traces/src/lib.rs) | Workspace-internal (dev-dependency) | native | Reads the traces of the Quint models that the [model-based tests](../docs/architecture/moqt/models/README.md#model-based-tests) of `moqt` and `relay` replay |
-
 ## Telemetry
 
 `telemetry` defines the JSON schemas, `telemetry-otlp` bootstraps servers, and `telemetry-report` collects client logs and spans without an OpenTelemetry SDK.

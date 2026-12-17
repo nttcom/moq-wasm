@@ -274,7 +274,7 @@ jobs:
                   ;;
               esac
               case "$path" in
-                .github/workflows/e2e.yml|.github/actions/install-playwright-chromium/*|tests/browser-e2e/run-console-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|package.json|package-lock.json|examples/browser/package.json|examples/browser/playwright.console.config.ts|examples/browser/tests/console-e2e*|services/console/*|crates/app-registry/*|crates/auth-token/*|services/vts/*|Cargo.toml|rust-toolchain)
+                .github/workflows/e2e.yml|.github/actions/install-playwright-chromium/*|tests/browser-e2e/run-console-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|package.json|package-lock.json|examples/browser/package.json|tests/browser-e2e/playwright.console.config.ts|tests/browser-e2e/console-e2e*|services/console/*|crates/app-registry/*|crates/auth-token/*|services/vts/*|Cargo.toml|rust-toolchain)
                   console=true
                   ;;
               esac
@@ -685,7 +685,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: console-e2e-artifacts
-          path: examples/browser/test-results/console
+          path: tests/browser-e2e/test-results/console
           if-no-files-found: ignore
 
   chat_moderation_e2e:

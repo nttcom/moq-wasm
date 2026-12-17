@@ -28,7 +28,6 @@ default-members = [
     'crates/http-server',
     'crates/job-launcher',
     'crates/mediapack',
-    'crates/model-traces',
     'crates/moqt',
     'crates/msf',
     'crates/noise-suppressor',
