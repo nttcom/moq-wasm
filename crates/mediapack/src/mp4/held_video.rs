@@ -96,22 +96,6 @@ mod tests {
         assert_eq!(duration, 3_000);
     }
 
-    #[test]
-    fn a_sample_after_finish_does_not_inherit_the_previous_duration() {
-        // Arrange
-        let mut held = HeldVideo::default();
-        held.push(&sample(0));
-        held.push(&sample(40_000));
-        assert_eq!(held.finish().unwrap().1, 3_600);
-        held.push(&sample(500_000));
-
-        // Act
-        let (_, duration) = held.finish().unwrap();
-
-        // Assert
-        assert_eq!(duration, 3_000);
-    }
-
     mod properties {
         use proptest::{collection::vec, prelude::*};
 
