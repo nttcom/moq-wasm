@@ -12,6 +12,38 @@ members = [
     'tests/*',
 ]
 exclude = ['tests/browser-e2e']
+# Every member except the crates that need GStreamer and the crates under tests/.
+default-members = [
+    'services/bot-dispatcher',
+    'services/console',
+    'services/egress-gateway',
+    'services/observability',
+    'services/relay',
+    'services/temporary-apps',
+    'services/vts',
+    'crates/app-registry',
+    'crates/auth-token',
+    'crates/broadcast',
+    'crates/google-cloud',
+    'crates/http-server',
+    'crates/job-launcher',
+    'crates/mediapack',
+    'crates/model-traces',
+    'crates/moqt',
+    'crates/msf',
+    'crates/noise-suppressor',
+    'crates/robotics',
+    'crates/telemetry',
+    'crates/telemetry-otlp',
+    'crates/telemetry-report',
+    'sdk/js',
+    'sdk/python',
+    'sdk/rust',
+    'examples/rust/moq-broadcast',
+    'examples/rust/moq-cli',
+    'examples/rust/moq-robot-policy',
+    'examples/rust/moq-robot-sim',
+]
 
 [workspace.dependencies]
 anyhow = "1.0.102"
