@@ -42,13 +42,15 @@ pub fn nondet<'a>(state: &'a Value, name: &str) -> Option<&'a Value> {
     (tag(pick) == "Some").then(|| &pick["value"])
 }
 
+/// The model variable `name`, with or without the `<instance>::` prefix an
+/// instance module adds.
 pub fn var<'a>(state: &'a Value, name: &str) -> &'a Value {
     let suffix = format!("::{name}");
     state
         .as_object()
         .unwrap()
         .iter()
-        .find(|(key, _)| key.ends_with(&suffix))
+        .find(|(key, _)| *key == name || key.ends_with(&suffix))
         .map(|(_, value)| value)
         .unwrap_or_else(|| panic!("no variable {name}"))
 }

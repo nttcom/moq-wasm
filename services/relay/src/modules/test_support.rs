@@ -11,6 +11,7 @@ pub(crate) mod relay_clients;
 pub(crate) mod relay_context;
 pub(crate) mod relay_harness;
 pub(crate) mod running_session_workers;
+pub(crate) mod scheduler_steps;
 pub(crate) mod scripted_session;
 pub(crate) mod steps;
 pub(crate) mod stub_route_registry;

@@ -3,6 +3,8 @@ use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 use moqt::object::GroupOrder;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+#[cfg(test)]
+use crate::modules::test_support::scheduler_steps::SchedulerSteps;
 use crate::modules::{
     data_plane::{
         cache::subgroup_key::SubgroupKey,
@@ -130,6 +132,8 @@ pub(crate) struct EgressScheduler {
     sender: mpsc::Sender<GroupSendTask>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     upstream_end_receiver: watch::Receiver<bool>,
+    #[cfg(test)]
+    steps: Arc<SchedulerSteps>,
 }
 
 impl EgressScheduler {
@@ -146,7 +150,14 @@ impl EgressScheduler {
             sender,
             delivery_control_receiver,
             upstream_end_receiver,
+            #[cfg(test)]
+            steps: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_steps(self, steps: Arc<SchedulerSteps>) -> Self {
+        Self { steps, ..self }
     }
 
     pub(crate) async fn run(self, ready_sender: oneshot::Sender<()>) -> SchedulerExit {
@@ -176,6 +187,10 @@ impl EgressScheduler {
             if upstream_ended && receiver.is_empty() {
                 return SchedulerExit::UpstreamEnded;
             }
+            #[cfg(test)]
+            let (opened_may_wake, update_may_wake) = self.steps.before_wake().await;
+            #[cfg(not(test))]
+            let (opened_may_wake, update_may_wake) = (true, true);
             let wake = tokio::select! {
                 () = async {
                     if upstream_end_receiver.wait_for(|ended| *ended).await.is_err() {
@@ -185,7 +200,7 @@ impl EgressScheduler {
                     upstream_ended = true;
                     continue;
                 }
-                event = receiver.recv() => match event {
+                event = receiver.recv(), if opened_may_wake => match event {
                     Ok(run) => Wake::Opened(run),
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!(lagged_messages = n, "egress scheduler receiver lagged");
@@ -195,7 +210,7 @@ impl EgressScheduler {
                         return SchedulerExit::OpenEventsClosed;
                     }
                 },
-                changed = delivery_control_receiver.changed(), if delivery_control_open => {
+                changed = delivery_control_receiver.changed(), if delivery_control_open && update_may_wake => {
                     if changed.is_err() {
                         delivery_control_open = false;
                         continue;
@@ -300,6 +315,9 @@ impl EgressScheduler {
         Some(())
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
