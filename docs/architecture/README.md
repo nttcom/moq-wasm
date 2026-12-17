@@ -2,7 +2,7 @@
 
 This directory holds the design docs of the workspace packages, the Quint models of their state machines, and one decision record (ADR) per external dependency.
 
-The docs of a package live in `docs/architecture/<package>/`, where `<package>` is the Cargo `package.name`, not the repository path. For example, the browser SDK in `sdk/js` is the package `wasm`. Designs that span packages have a folder named after the topic. The tables below map each repository path to its package name and docs. Docs marked (Japanese) are written in Japanese.
+The docs of a package live in `docs/architecture/<package>/`, where `<package>` is the Cargo `package.name`, not the repository path. For example, the browser SDK in `sdk/js` is the package `wasm`. Designs that span packages have a folder named after the topic. The tables below map each documented package's repository path to its package name and docs. Docs marked (Japanese) are written in Japanese.
 
 ## Protocol and media crates
 
@@ -13,7 +13,7 @@ The docs of a package live in `docs/architecture/<package>/`, where `<package>` 
 | `crates/broadcast` | `broadcast` | [Architecture](broadcast/architecture.md) |
 | `crates/robotics` | `robotics` | [Architecture](robotics/architecture.md) |
 
-`crates/msf` has no architecture doc. [AGENTS.md](../../AGENTS.md#draft-governed-components) lists the drafts it implements.
+`crates/msf`, `crates/transcode`, and `crates/noise-suppressor` have no architecture doc; see [crates/README.md](../../crates/README.md) and [AGENTS.md](../../AGENTS.md#draft-governed-components).
 
 ## SDKs and plugins
 
@@ -24,7 +24,7 @@ The docs of a package live in `docs/architecture/<package>/`, where `<package>` 
 | `sdk/python` | `python` (PyPI package `moq-wasm`, module `moq_wasm`) | [Python SDK](python/sdk.md), [Python bindings](python/architecture.md) |
 | `sdk/gstreamer` | `gst-plugin-moqt` (element `moqtsink`) | [Architecture](gst-plugin-moqt/architecture.md) |
 
-The Rust and Python SDKs share the core API of `moqt::client`: [Python SDK と Rust SDK の設計](moqt/sdk.md) (Japanese).
+The Rust and Python SDKs share the core API of `moqt::client`: [Python and Rust SDK design](moqt/sdk.md) (Japanese).
 
 ## Relay and platform services
 
@@ -70,11 +70,11 @@ The Rust and Python SDKs share the core API of `moqt::client`: [Python SDK と R
 | `relay/models/` | `services/relay` | [relay architecture](relay/architecture.md) |
 | `robotics/models/` | `robotics::Arbiter` | [robotics architecture](robotics/architecture.md) |
 
-Keep models in `docs/architecture/<package>/models/`. `.github/scripts/check-model-sync.py` and `.github/workflows/models.yml` find them with the glob `docs/architecture/*/models/*.qnt`.
+Keep models in `docs/architecture/<package>/models/`. `.github/scripts/check-model-sync.py`, `.github/workflows/models.yml`, and `docs/architecture/moqt/models/mbt.sh` discover them at that depth.
 
 ## Dependency and tooling decisions
 
-[`decisions/`](decisions/) holds one ADR per external dependency or tool, shared by every package that records a use of it. An ADR that covers several packages lists them under `Usage`. A crate family shares the ADR of its main crate. The `Dependencies` section of [coding-style.md](../../.agents/rules/coding-style.md#dependencies) says when to add or update an ADR.
+[`decisions/`](decisions/) holds one ADR per external dependency or tool, shared by every package that records a use of it. An ADR that covers several packages lists them under `Usage`. The `Dependencies` section of [coding-style.md](../../.agents/rules/coding-style.md#dependencies) says when to add or update an ADR.
 
 The `Used by` column lists the packages whose use the ADR records. `cargo tree -i <crate>` lists every package that links a crate.
 
