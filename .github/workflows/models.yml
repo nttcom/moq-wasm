@@ -1,12 +1,15 @@
 name: Models
 
 # Replays random traces of the Quint models on the code (model-based tests,
-# docs/architecture/moqt/models/README.md).
+# docs/architecture/moqt/models/README.md), and warns when the code of a model
+# without such a test changes alone.
 on:
   pull_request:
     paths: &paths
       - "crates/moqt/src/**"
-      - "docs/architecture/moqt/models/**"
+      - "services/relay/src/**"
+      - "docs/architecture/*/models/**"
+      - ".github/scripts/check-model-sync.py"
       - ".github/workflows/models.yml"
   push:
     branches:
@@ -24,6 +27,17 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  model-sync:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # HEAD is the pull request's merge commit, whose first parent is the base.
+      - name: Warn when the code of a model changes without the model
+        run: .github/scripts/check-model-sync.py HEAD^1
   model-based-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 30

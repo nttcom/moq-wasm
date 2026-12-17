@@ -6,6 +6,7 @@ Quint models of the state machines listed in [`../state-machines.md`](../state-m
 - The first module of a file is the parameterized model; the modules after it are instances.
 - Switches (`const FIX_*`, `const *: bool`) stand for a code change. `<model>_current` models today's code with every fix switch on.
 - `<model>_without_<switch>` turns one fix off and must fail; other instances turn off one guard the code relies on and must fail too. They show the invariant is not vacuous and which switch it depends on.
+- The header of a model without a [model-based test](#model-based-tests) names the code it describes, one `// models: <path>` line per file. CI (`.github/scripts/check-model-sync.py`) warns on a PR that changes a named file outside its unit tests and comments but not the model, so leave out files shared by many machines.
 - Instances are small (2 actors, ids 0..3) so that TLC explores **every** reachable state.
 
 ## Running
@@ -23,7 +24,7 @@ Each instance module is preceded by `// expect: ok` or `// expect: violation`; `
 To see a counterexample, run `verify` without `--backend tlc` (Apalache, bounded by `--max-steps`) or `run` with the same `--main`; both print the trace.
 
 ## Model-based tests
-`mbt.sh` generates random traces of each instance preceded by `// mbt: <test>` with `quint run --mbt` and replays them on the code with `<test>`, the full path of an ignored `moqt` test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java) and runs in CI on changes to `crates/moqt` or the models.
+`mbt.sh` generates random traces of each instance preceded by `// mbt: <test>` with `quint run --mbt` and replays them on the code with `<test>`, the full path of an ignored `moqt` test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java) and runs in CI on changes to `crates/moqt`, the relay, or the models.
 
 ```sh
 docs/architecture/moqt/models/mbt.sh              # every marked instance, 500 traces each, random seed (printed)

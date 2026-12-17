@@ -62,6 +62,9 @@
 //   quint verify --backend tlc --main origin_sessions_current --invariant safety origin_sessions.qnt
 //   (likewise for origin_sessions_without_subscribe_refusal,
 //   origin_sessions_without_publish_refusal, origin_sessions_without_release_refresh)
+//
+// models: crates/moqt/src/modules/moqt/domains/original_publisher.rs
+// models: crates/moqt/src/modules/moqt/version/track_subscriptions.rs
 module origin_sessions {
   const SESSIONS: Set[str]
   const PEER_SUBSCRIBES_WHILE_PUBLISHED: bool

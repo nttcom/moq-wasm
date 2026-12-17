@@ -67,6 +67,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>`)
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
 - Repo rules (§9): `git fetch origin master && .github/scripts/check-repo-rules.py "$(git merge-base origin/master HEAD)"`
+- Quint model sync (§9): `.github/scripts/check-model-sync.py "$(git merge-base origin/master HEAD)"`
 - Console web: `npm --prefix services/console/web run format:check && npm --prefix services/console/web run lint && npm --prefix services/console/web run build`
 - Relay: `cargo run --bin relay`
 - Helm chart: `helm lint --strict deploy/helm/moq-wasm --set image.registry=registry.example/moq-wasm,image.tag=ci && helm lint --strict deploy/helm/moq-wasm --values deploy/helm/moq-wasm/ci/all-values.yaml`, then pipe `helm template` of each into `kubeconform -strict -` as the `helm` job in `.github/workflows/lint.yml` does
@@ -122,6 +123,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | --- | --- |
 | Python tests wait for events or run on `virtual_clock`, not for a fixed time | CI `repo-rules` (`.github/scripts/check-repo-rules.py`), new lines only |
 | `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages | CI `repo-rules`, new lines only |
+| A change to the states or transitions of code a Quint model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line |
 | Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
 | An unmatched glob reaches the command (`grep --include=*.rs`) | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
 
