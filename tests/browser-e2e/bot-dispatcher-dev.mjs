@@ -65,10 +65,11 @@ export async function startBotDispatcher(botTypes, childProcesses) {
   return temporaryAppsUrl;
 }
 
-/// A bot type the bot service starts as `python -m <module> <args>` from the bot's own environment.
-export function localPythonBot(botDir, module, args) {
+/// A bot type the bot service starts as `python -m <module> <args>` from the environment the bots
+/// share (`uv sync` in a bot's directory installs that bot into it).
+export function localPythonBot(module, args) {
   return {
-    launcher: { kind: "local", program: join(botDir, ".venv", "bin", "python") },
+    launcher: { kind: "local", program: resolve(repoRoot, "examples/python/.venv/bin/python") },
     args: ["-m", module, ...args],
     grace_seconds: 30,
     max_seconds: 3600,

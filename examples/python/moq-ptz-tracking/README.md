@@ -41,12 +41,12 @@ make onvif ONVIF_MOQT_URL=https://relay-1.moqt.research.skyway.io:443 \
   ONVIF_SUBSCRIBE_NAMESPACE=<appId>/moq-ptz-tracking/bots/ptz-tracking/command
 ```
 
-ローカルで bot も動かす場合は `uv sync` 後、`BOT_DISPATCHER_TYPES` に追加します（d1-2B 認証: [moq-camera-detection](../moq-camera-detection/README.md#d1-2b)、共通オプション: [moq-bot-job](../moq-bot-job/README.md)）:
+ローカルで bot も動かす場合は `uv sync --all-packages` 後、`BOT_DISPATCHER_TYPES` に追加します（d1-2B 認証: [moq-camera-detection](../moq-camera-detection/README.md#d1-2b)、共通オプション: [moq-bot-job](../moq-bot-job/README.md)）:
 
 ```json
 {
   "ptz-tracking": {
-    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/moq-ptz-tracking/.venv/bin/python" },
+    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/.venv/bin/python" },
     "args": ["-m", "moq_ptz_tracking.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure",
              "--system-one-url", "<System One の URL>/v1/systemone", "--gcloud-auth"],
     "grace_seconds": 30,

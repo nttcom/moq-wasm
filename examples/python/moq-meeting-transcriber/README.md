@@ -37,12 +37,12 @@ sequenceDiagram
 
 ## 起動
 
-`uv sync`（Rust ツールチェーン必須、初回はモデル取得）のうえ、[`bot-dispatcher`](../../../services/bot-dispatcher/README.md) の `BOT_DISPATCHER_TYPES` に追加します:
+`uv sync --all-packages`（Rust ツールチェーン必須、初回はモデル取得）のうえ、[`bot-dispatcher`](../../../services/bot-dispatcher/README.md) の `BOT_DISPATCHER_TYPES` に追加します:
 
 ```json
 {
   "transcriber": {
-    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/moq-meeting-transcriber/.venv/bin/python" },
+    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/.venv/bin/python" },
     "args": [
       "-m", "moq_meeting_transcriber.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure",
       "--asr", "haas-ja=<haas-asr-server の URL>"

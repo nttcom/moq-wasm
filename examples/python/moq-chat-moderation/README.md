@@ -22,12 +22,12 @@ d1-2B の認証・デプロイは [moq-camera-detection](../moq-camera-detection
 
 一時アプリで Join 後「bot を参加させる」を押すと、[`bot-dispatcher`](../../../services/bot-dispatcher/README.md) が `chat-moderation` として起動します（Public モード不可。参加者がいない状態が 30 秒続くか、最大 1 時間で終了）。
 
-ローカルでは `uv sync`（Rust ツールチェーン必須）後、`BOT_DISPATCHER_TYPES` に追加します（共通オプション: [moq-bot-job](../moq-bot-job/README.md)）。System One の URL は `gcloud run services describe moqt-system-one --region asia-southeast1 --format 'value(status.url)'` で取得できます:
+ローカルでは `uv sync --all-packages`（Rust ツールチェーン必須）後、`BOT_DISPATCHER_TYPES` に追加します（共通オプション: [moq-bot-job](../moq-bot-job/README.md)）。System One の URL は `gcloud run services describe moqt-system-one --region asia-southeast1 --format 'value(status.url)'` で取得できます:
 
 ```json
 {
   "chat-moderation": {
-    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/moq-chat-moderation/.venv/bin/python" },
+    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/.venv/bin/python" },
     "args": ["-m", "moq_chat_moderation.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure",
              "--system-one-url", "<System One の URL>/v1/systemone", "--gcloud-auth"],
     "grace_seconds": 30,
