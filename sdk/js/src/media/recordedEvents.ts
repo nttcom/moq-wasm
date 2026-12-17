@@ -1,8 +1,9 @@
 import { type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
-import { type EventKind, eventKindOf } from './chat'
-import { parseEventTimelineRecords } from './eventTimeline'
+import { type EventKind, dataText, eventKindOf } from './chat'
+import { type EventRecord, parseEventTimelineObject } from './eventTimeline'
+import { isObject } from './internal/json'
 import type { BroadcastCatalog } from './player/broadcastCatalog'
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn
@@ -57,7 +58,7 @@ export async function readRecordedEvents(catalog: BroadcastCatalog, participant:
     const eventType = track.eventType
     const kind = eventKindOf(eventType)
     for (const payload of await fetchTrackPayloads(session, trackNamespace, track.name)) {
-      for (const record of parseEventTimelineRecords(payload) ?? []) {
+      for (const record of parseEventTimelineObject(payload)) {
         const event = recordedEvent(record, eventType, kind, participant)
         if (event) {
           events.push(event)
@@ -93,7 +94,7 @@ export function shownRecordedEvents(
 }
 
 function recordedEvent(
-  record: { T?: number; L?: [number, number]; M?: number; data: unknown },
+  record: EventRecord,
   eventType: string,
   kind: EventKind | undefined,
   participant: string
@@ -102,7 +103,7 @@ function recordedEvent(
   if (typeof M !== 'number' || !Number.isSafeInteger(M) || !Number.isSafeInteger(M * 1000) || data === undefined) {
     return undefined
   }
-  const text = isObject(data) && typeof data.text === 'string' ? data.text : undefined
+  const text = dataText(data)
   if (kind && text === undefined) {
     return undefined
   }
@@ -179,8 +180,4 @@ async function fetchTrackPayloads(
 /// the whole group (draft-18 §10.12.1), as `Location::end_after`.
 function endAfter(largest: MoqLocation): bigint {
   return largest.objectId === MAX_U64 ? 0n : largest.objectId + 1n
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }
