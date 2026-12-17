@@ -419,8 +419,6 @@ jobs:
 
       - name: Build what the E2E jobs build
         if: ${{ steps.rust-cache.outputs.cache-hit != 'true' }}
-        env:
-          CI: "true"
         run: |
           node tests/browser-e2e/setup-media-e2e.mjs
           # The Python bots build sdk/python through maturin.
@@ -489,8 +487,8 @@ jobs:
         name: Install wasm-pack
         uses: ./.github/actions/setup-wasm-pack
 
-      - &prepare_media_e2e
-        name: Prepare media E2E environment
+      - &prepare_browser_e2e
+        name: Prepare browser E2E environment
         run: node tests/browser-e2e/setup-media-e2e.mjs
 
       - &install_playwright_chromium
@@ -498,21 +496,18 @@ jobs:
         uses: ./.github/actions/install-playwright-chromium
 
       - name: Run media E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-media-e2e.mjs
 
       - name: Run media E2E through a TCP-only proxy (WebSocket fallback)
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-media-e2e.mjs --through-tcp-proxy
 
-      - name: Upload Playwright artifacts
+      - &upload_playwright_artifacts
+        name: Upload Playwright artifacts
         if: failure()
         # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: media-e2e-artifacts
+          name: ${{ github.job }}-artifacts
           path: |
             examples/browser/test-results
             examples/browser/playwright-report
@@ -550,7 +545,7 @@ jobs:
         name: Install media build dependencies
         uses: ./.github/actions/install-ffmpeg-deps
 
-      - *prepare_media_e2e
+      - *prepare_browser_e2e
       - *install_playwright_chromium
 
       - name: Check that ffmpeg has the srt protocol
@@ -564,14 +559,11 @@ jobs:
       - name: Run live viewer E2E
         if: ${{ matrix.name != 'goaway' }}
         env:
-          CI: "true"
           LIVE_VIEWER_E2E_INGEST: ${{ matrix.ingest }}
         run: node tests/browser-e2e/run-live-viewer-e2e.mjs ${{ matrix.specs }}
 
       - name: Run GOAWAY E2E
         if: ${{ matrix.name == 'goaway' }}
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-goaway-e2e.mjs
 
       - name: Upload Playwright artifacts
@@ -599,24 +591,13 @@ jobs:
 
       # live-translate links GStreamer.
       - *install_media_deps
-      - *prepare_media_e2e
+      - *prepare_browser_e2e
       - *install_playwright_chromium
 
       - name: Run live translation E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-live-translate-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: live-translate-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   message_e2e:
     needs: changes
@@ -630,27 +611,13 @@ jobs:
       - *restore_rust_cache
       - *install_wasm_pack
 
-      - &prepare_browser_e2e
-        name: Prepare browser E2E environment
-        run: node tests/browser-e2e/setup-media-e2e.mjs
-
+      - *prepare_browser_e2e
       - *install_playwright_chromium
 
       - name: Run message E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-message-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: message-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   robot_teleop_e2e:
     needs: changes
@@ -670,20 +637,9 @@ jobs:
       - *install_playwright_chromium
 
       - name: Run robot teleop E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-robot-teleop-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: robot-teleop-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   console_e2e:
     needs: changes
@@ -719,8 +675,6 @@ jobs:
       - *install_playwright_chromium
 
       - name: Run console E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-console-e2e.mjs
 
       - name: Upload Playwright artifacts
@@ -769,20 +723,9 @@ jobs:
       - *install_playwright_chromium
 
       - name: Run chat moderation E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-chat-moderation-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: chat-moderation-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   meeting_transcription_e2e:
     needs: changes
@@ -808,20 +751,9 @@ jobs:
       - *install_playwright_chromium
 
       - name: Run meeting transcription E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-meeting-transcription-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: meeting-transcription-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   camera_detection_e2e:
     needs: changes
@@ -844,20 +776,9 @@ jobs:
       - *install_playwright_chromium
 
       - name: Run camera detection E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-camera-detection-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: camera-detection-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   ptz_tracking_e2e:
     needs: changes
@@ -880,20 +801,9 @@ jobs:
       - *install_playwright_chromium
 
       - name: Run PTZ tracking E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-ptz-tracking-e2e.mjs
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: ptz-tracking-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   meeting_e2e:
     needs: [changes, relay_image_local, relay_image]
@@ -951,8 +861,6 @@ jobs:
         run: docker logout ghcr.io
 
       - name: Run meeting E2E
-        env:
-          CI: "true"
         run: node tests/browser-e2e/run-meeting-e2e.mjs
 
       # run-meeting-e2e.mjs stops the relay containers without removing them, so their logs remain.
@@ -962,16 +870,7 @@ jobs:
           mkdir -p examples/browser/test-results
           docker compose logs --no-color --timestamps relay-a relay-b > examples/browser/test-results/relay-logs.txt
 
-      - name: Upload Playwright artifacts
-        if: failure()
-        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: meeting-e2e-artifacts
-          path: |
-            examples/browser/test-results
-            examples/browser/playwright-report
-          if-no-files-found: ignore
+      - *upload_playwright_artifacts
 
   compose_e2e:
     needs: [changes, relay_image_local, relay_image]
@@ -1000,8 +899,6 @@ jobs:
         uses: ./.github/actions/install-ffmpeg-deps
 
       - name: Run ${{ matrix.suite }} E2E
-        env:
-          CI: "true"
         run: ./tests/${{ matrix.suite }}-e2e/run.sh
 
   cross_version_e2e:
@@ -1017,6 +914,4 @@ jobs:
       - *restore_rust_cache
 
       - name: Run cross-version E2E
-        env:
-          CI: "true"
         run: ./tests/cross-version-e2e/run.sh
