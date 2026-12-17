@@ -259,7 +259,7 @@ test('applying new audio processing recaptures a running microphone without drop
     await bob.page.page.getByTestId('microphone-options-button').click()
     await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
     await bob.page.page.getByRole('checkbox', { name: 'エコーキャンセル', exact: true }).uncheck()
-    await bob.page.page.getByRole('button', { name: '適用して getUserMedia' }).click()
+    await bob.page.page.getByRole('button', { name: '適用' }).click()
 
     // Assert: the old microphone is released and alice never sees bob's audio leave subscribed
     await expect
@@ -317,7 +317,7 @@ test('applying new camera capture settings applies them to the running camera wi
     await bob.page.page.getByTestId('camera-options-button').click()
     await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
     await bob.page.page.getByLabel('解像度プリセット').selectOption('144p')
-    await bob.page.page.getByRole('button', { name: '適用して getUserMedia' }).click()
+    await bob.page.page.getByRole('button', { name: '適用' }).click()
 
     // Assert: the running camera keeps its track with the new resolution, and alice keeps decoding bob's video without it leaving subscribed
     await expect
