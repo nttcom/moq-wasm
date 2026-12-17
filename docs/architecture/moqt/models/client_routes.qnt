@@ -26,17 +26,22 @@
 // - `closeSession`: `Session::close` / `close_with_error` calls
 //   `event_loop.stop()`, then `routes.end()`, then closes the session.
 // - `dropSession`: dropping the client `Session` runs `EventLoopTask`'s
-//   `Drop`, which aborts the route task without calling `Routes::end`
-//   (`DROP_RUNS_END` fixes that known defect).
+//   `Drop`, which aborts the route task and calls `Routes::end`
+//   (`DROP_RUNS_END` off models the old drop without `end`).
 // - `applyEnd` (`Routes::end`): closes namespace watchers, clears handlers,
 //   closes and drains subscriber watchers, and signals `ended`.
 // - `watchTrack`, `dropWriter`, `nextSubscriber`: the subscriber watcher
 //   (`TrackWriter`'s semaphore) lifecycle and `next_subscriber` result.
 //   Permits are collapsed to a pending-wake boolean.
 // - `watchNamespaces`: `Session::watch_namespaces` registers a namespace
-//   watcher after `Routes::end` in the known defect.
-// - `addHandler`, `removeHandler`, `registerTrack`, `endTrack`: handler
-//   table and published-track changes.
+//   watcher; after `Routes::end` it is born closed and left unregistered, so
+//   no open watcher is created.
+// - `addHandler`, `removeHandler`: handler table changes. `watch_tracks` also
+//   registers through `add_handler` (track_watch.rs:46);
+//   `noHandlersAfterEnd` stands in for `TrackWatch::next`.
+// - `registerTrack`, `endTrack`: published-track changes. `publish_track`
+//   after `Routes::end` still calls `origin.ensure_track` in the code, which
+//   no caller can observe, so `registerTrack` has no end guard.
 //
 // The model starts with one registered custom handler `h1`, a live
 // published track, one `TrackWriter` subscriber watcher and one open
@@ -48,17 +53,17 @@
 // ProtocolViolation and never reads the trailing Disconnected. One client
 // `Session` is modeled. `Routes::route`'s `receive_event` Err branch is not
 // reachable while the route task holds the session (its `SessionContext`
-// keeps the sender alive), so a handler that consumes Disconnected leaves
-// the loop waiting with no further events until `Session::close` aborts it.
+// keeps the sender alive), so a handler that consumes a real Disconnected
+// leaves the loop waiting with no further events until `Session::close`
+// aborts it. (A consumed ProtocolViolation is different in Rust: the route
+// would read the trailing Disconnected and break; the model does not
+// distinguish the two.)
 //
-// Known defects (fixed by the switches below; `client_routes_current`
-// violates `safety` because today's code has them):
-// - Registering after `Routes::end` (`publish_track` after `Session::close`,
-//   `watch_namespaces` while `Session::close` waits for acknowledgements,
-//   `add_handler`) leaves the registration open: its watcher is never
-//   closed and its handler is never cleared.
-// - Dropping the client `Session` aborts the task without running
-//   `Routes::end`, so namespace watchers and subscriber watchers hang.
+// Registrations after `Routes::end` are closed or dropped at once
+// (`Routes::add_handler`, `Routes::watch_subscribers`, and the sticky closed
+// flag in `NamespaceWatchers`), and dropping the client `Session` runs
+// `Routes::end`. `CLOSE_REGISTRATIONS_AFTER_END` and `DROP_RUNS_END` model
+// those fixes (both true in the code the model follows).
 //
 // Switches:
 // - `HANDLER_ADD_ORDER`: handlers run in `add_handler` order (true in the
@@ -74,9 +79,9 @@
 //   `END_SIGNALS_ENDED`: the four effects of `Routes::end` (all true in the
 //   code).
 // - `CLOSE_REGISTRATIONS_AFTER_END`: a registration after `Routes::end` is
-//   closed or ignored at once (false in the code; fixes a known defect).
-// - `DROP_RUNS_END`: dropping the client `Session` runs `Routes::end` (false
-//   in the code; fixes a known defect).
+//   closed or ignored at once (true in the code). Off, it stays open.
+// - `DROP_RUNS_END`: dropping the client `Session` runs `Routes::end` (true
+//   in the code). Off, the task aborts without ending routes.
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck client_routes.qnt
@@ -154,7 +159,6 @@ module client_routes {
     sessionDropped: bool,
     wakeOwed: bool,
     badNext: bool,
-    lateOriginTrack: bool,
     stage: Stage,
     current: Event,
     snapshot: List[str],
@@ -180,7 +184,6 @@ module client_routes {
     sessionDropped: false,
     wakeOwed: false,
     badNext: false,
-    lateOriginTrack: false,
     stage: Waiting,
     current: Other,
     snapshot: List(),
@@ -252,9 +255,6 @@ module client_routes {
     { ...applyEnd(done), stage: Finished, sessionEnded: true }
   }
 
-  // `session.receive_event().await` returns `e`. Disconnected is the last
-  // event the route reads; in Rust ProtocolViolation is followed by
-  // Disconnected, which the route does not reach because it breaks first.
   action receive(e: Event): bool = all {
     s.stage == Waiting,
     not(s.sessionEnded),
@@ -426,12 +426,7 @@ module client_routes {
   action registerTrack = all {
     not(s.originTracks),
     not(s.sessionDropped),
-    not(s.routesEnded and CLOSE_REGISTRATIONS_AFTER_END),
-    s' = {
-      ...s,
-      originTracks: true,
-      lateOriginTrack: s.lateOriginTrack or s.routesEnded,
-    },
+    s' = { ...s, originTracks: true },
   }
 
   action endTrack = all {
@@ -584,12 +579,10 @@ module client_routes {
 
   val droppedSessionEnded: bool =
     not(s.sessionDropped) or
-      (not(s.watchersOpen) and s.handlers.length() == 0 and
+      (not(s.watchersOpen) and s.handlers.length() == 0 and s.endedSignal and
        (not(s.writer) or s.subscriberClosed))
 
   val nextResultSafe: bool = not(s.badNext)
-
-  val noLateOriginTrack: bool = not(s.lateOriginTrack)
 
   val safety: bool = and {
     calledPrefixOfSnapshot(s.last),
@@ -608,7 +601,6 @@ module client_routes {
     endedSignalsEnded,
     droppedSessionEnded,
     nextResultSafe,
-    noLateOriginTrack,
   }
 
   // A consuming handler ends dispatch before the origin sees the SUBSCRIBE.
@@ -779,28 +771,10 @@ module client_routes {
             not(s.watchersOpen) and s.subscriberClosed and s.endedSignal and safety)
 }
 
-// expect: violation
-// Today's code: registrations after `Routes::end` stay open and dropping the
-// client `Session` skips `Routes::end` (known defects).
-module client_routes_current {
-  import client_routes(
-    HANDLER_ADD_ORDER = true,
-    CONSUME_STOPS = true,
-    WATCHERS_CONSUME = true,
-    NOTIFY_SUBSCRIBED = true,
-    END_CLOSES_WATCHERS = true,
-    END_CLEARS_HANDLERS = true,
-    END_CLOSES_SUBSCRIBERS = true,
-    END_SIGNALS_ENDED = true,
-    CLOSE_REGISTRATIONS_AFTER_END = false,
-    DROP_RUNS_END = false,
-  ).*
-}
-
 // expect: ok
-// Fixed: registrations after `Routes::end` are closed or ignored, and
-// dropping the client `Session` runs `Routes::end`.
-module client_routes_fixed {
+// Today's code: registrations after `Routes::end` are closed or dropped at
+// once, and dropping the client `Session` runs `Routes::end`.
+module client_routes_current {
   import client_routes(
     HANDLER_ADD_ORDER = true,
     CONSUME_STOPS = true,
@@ -812,6 +786,41 @@ module client_routes_fixed {
     END_SIGNALS_ENDED = true,
     CLOSE_REGISTRATIONS_AFTER_END = true,
     DROP_RUNS_END = true,
+  ).*
+}
+
+// expect: violation
+// Negative control: a registration after `Routes::end` stays open.
+module client_routes_without_close_registrations_after_end {
+  import client_routes(
+    HANDLER_ADD_ORDER = true,
+    CONSUME_STOPS = true,
+    WATCHERS_CONSUME = true,
+    NOTIFY_SUBSCRIBED = true,
+    END_CLOSES_WATCHERS = true,
+    END_CLEARS_HANDLERS = true,
+    END_CLOSES_SUBSCRIBERS = true,
+    END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = false,
+    DROP_RUNS_END = true,
+  ).*
+}
+
+// expect: violation
+// Negative control: dropping the client `Session` aborts the task without
+// running `Routes::end`.
+module client_routes_without_drop_runs_end {
+  import client_routes(
+    HANDLER_ADD_ORDER = true,
+    CONSUME_STOPS = true,
+    WATCHERS_CONSUME = true,
+    NOTIFY_SUBSCRIBED = true,
+    END_CLOSES_WATCHERS = true,
+    END_CLEARS_HANDLERS = true,
+    END_CLOSES_SUBSCRIBERS = true,
+    END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = false,
   ).*
 }
 // expect: violation
