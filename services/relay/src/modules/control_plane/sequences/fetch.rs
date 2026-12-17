@@ -576,7 +576,7 @@ mod tests {
             relay_harness::fixtures::{
                 cached_object::{insert_closed_group, open_group},
                 location,
-                subscription::unknown_track_properties,
+                subscription::{unknown_track_properties, upstream_subscription_with},
             },
         },
     };
@@ -1140,9 +1140,11 @@ mod tests {
             track_key(),
             PUBLISHER_SESSION,
             producer_with(ProducerState {
-                content_exists: moqt::object::ContentExists::True {
-                    location: location(1, 3),
-                },
+                subscription: upstream_subscription_with(0, |subscription| {
+                    subscription.content_exists = moqt::object::ContentExists::True {
+                        location: location(1, 3),
+                    };
+                }),
                 ..active_upstream(SubscriptionInitiator::Subscriber)
             }),
         );

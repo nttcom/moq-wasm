@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use moqt::{CertificateVerification, namespace::NamespaceInterest, object::ContentExists};
+use moqt::{CertificateVerification, namespace::NamespaceInterest};
 
 use crate::modules::test_support::ns;
 use crate::modules::{
@@ -36,7 +36,7 @@ use crate::modules::{
             session_repository, session_repository_with_upstream_session, wait_until,
         },
         relay_harness::fixtures::subscription::{
-            upstream_subscription, upstream_subscription_with_track_properties,
+            upstream_subscription, upstream_subscription_with,
         },
     },
 };
@@ -107,8 +107,6 @@ pub(crate) fn register_downstream(
 pub(crate) fn active_upstream(initiator: SubscriptionInitiator) -> ProducerState {
     ProducerState {
         subscription: upstream_subscription(UPSTREAM_REQUEST_ID),
-        expires: None,
-        content_exists: ContentExists::False,
         initiator,
         peer: SessionPeer::Client,
         forward: true,
@@ -118,10 +116,9 @@ pub(crate) fn active_upstream(initiator: SubscriptionInitiator) -> ProducerState
 
 pub(crate) fn upstream_carrying(track_properties: moqt::TrackProperties) -> ProducerState {
     ProducerState {
-        subscription: upstream_subscription_with_track_properties(
-            UPSTREAM_REQUEST_ID,
-            track_properties,
-        ),
+        subscription: upstream_subscription_with(UPSTREAM_REQUEST_ID, |subscription| {
+            subscription.track_properties = track_properties;
+        }),
         ..active_upstream(SubscriptionInitiator::Subscriber)
     }
 }

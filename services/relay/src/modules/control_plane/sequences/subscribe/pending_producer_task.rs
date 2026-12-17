@@ -11,7 +11,7 @@ use crate::modules::{
         sequences::{
             IngestRequest,
             malformed_track::{MalformedTrackCleanup, refused_as_malformed},
-            session_peer, start_ingest,
+            release_upstream, session_peer, start_ingest,
         },
         upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
     },
@@ -60,8 +60,6 @@ pub(crate) fn subscribe_initiated(
 ) -> ProducerState {
     ProducerState {
         subscription: subscription.clone(),
-        expires: subscription.expires(),
-        content_exists: subscription.content_exists(),
         initiator: SubscriptionInitiator::Subscriber,
         peer: publisher_peer,
         forward: true,
@@ -295,13 +293,7 @@ impl PendingProducerTask {
         match join {
             ProducerJoin::Added => {}
             ProducerJoin::NotTaken => {
-                unsubscribe(
-                    &ctx.forwarder,
-                    publisher_session_id,
-                    &subscription,
-                    "a publisher the track does not take",
-                )
-                .await;
+                release_upstream(&ctx.forwarder, publisher_session_id, &subscription).await;
                 return Outcome::Ended(None);
             }
             ProducerJoin::Ended => {
@@ -349,26 +341,6 @@ fn gives_way_to_publish(error: &moqt::RequestFailure) -> bool {
                 ..
             }
     )
-}
-
-async fn unsubscribe(
-    forwarder: &ControlMessageForwarder,
-    publisher_session_id: SessionId,
-    subscription: &UpstreamSubscription,
-    what: &'static str,
-) {
-    if let Err(error) = forwarder
-        .unsubscribe(publisher_session_id, subscription)
-        .await
-    {
-        tracing::warn!(
-            ?error,
-            publisher_session_id = %publisher_session_id,
-            request_id = subscription.request_id(),
-            unsubscribe_reason = what,
-            "failed to unsubscribe"
-        );
-    }
 }
 
 async fn end_if_publisher_gone(

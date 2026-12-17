@@ -37,8 +37,6 @@ pub(crate) enum SubscriptionInitiator {
 #[derive(Clone, Debug)]
 pub(crate) struct ProducerState {
     pub(crate) subscription: UpstreamSubscription,
-    pub(crate) expires: Option<u64>,
-    pub(crate) content_exists: ContentExists,
     pub(crate) initiator: SubscriptionInitiator,
     pub(crate) peer: SessionPeer,
     pub(crate) forward: bool,
@@ -567,7 +565,7 @@ impl TrackState {
     pub(crate) fn largest_location(&self) -> Option<Location> {
         self.producers
             .values()
-            .filter_map(|producer| producer.content_exists.largest())
+            .filter_map(|producer| producer.subscription.content_exists().largest())
             .max()
     }
 
@@ -575,7 +573,7 @@ impl TrackState {
         self.producers
             .values()
             .next_back()
-            .and_then(|producer| producer.expires)
+            .and_then(|producer| producer.subscription.expires())
     }
 
     /// The upstream subscriptions of the publishers whose track has dynamic
@@ -638,7 +636,9 @@ mod tests {
     use super::*;
     use crate::modules::test_support::{
         directory_fixtures::{active_upstream, upstream_carrying},
-        relay_harness::fixtures::subscription::unknown_track_properties,
+        relay_harness::fixtures::subscription::{
+            unknown_track_properties, upstream_subscription_with,
+        },
     };
 
     #[test]
@@ -726,7 +726,9 @@ mod tests {
             upstream_track.producers.insert(
                 session_id,
                 ProducerState {
-                    expires: Some(expires),
+                    subscription: upstream_subscription_with(0, |subscription| {
+                        subscription.expires = expires;
+                    }),
                     ..active_upstream(SubscriptionInitiator::Subscriber)
                 },
             );

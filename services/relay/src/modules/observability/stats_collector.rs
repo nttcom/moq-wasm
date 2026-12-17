@@ -224,7 +224,6 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use bytes::Bytes;
-    use moqt::object::ContentExists;
     use telemetry::relay_stats::SessionPeer as SnapshotPeer;
 
     use super::{StatsCollector, StatsSources};
@@ -310,8 +309,6 @@ mod tests {
                 publisher_session_id,
                 producer_with(ProducerState {
                     subscription: upstream_subscription(0),
-                    expires: None,
-                    content_exists: ContentExists::False,
                     initiator: SubscriptionInitiator::Publisher,
                     peer: SessionPeer::Client,
                     forward: true,

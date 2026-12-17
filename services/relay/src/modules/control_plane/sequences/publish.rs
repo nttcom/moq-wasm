@@ -244,8 +244,6 @@ impl Publish {
         );
         let state = ProducerState {
             subscription: subscription.clone(),
-            expires: None,
-            content_exists: subscription.content_exists(),
             initiator: SubscriptionInitiator::Publisher,
             peer: publisher_peer,
             forward: true,

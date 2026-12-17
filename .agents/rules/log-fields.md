@@ -73,7 +73,6 @@ Use only field names from this table; add new names here before using them:
 | `capture_origin_us` | Capture origin timestamp in microseconds of a recorded file |
 | `subscription_expires` | `Expires` value from an upstream `SUBSCRIBE_OK` (`0` when absent) |
 | `malformed_track` | Whether the upstream refusal was `MALFORMED_TRACK` |
-| `unsubscribe_reason` | Why an upstream `UNSUBSCRIBE` was sent |
 | `subscription_request_id` | Request ID of the subscription a `SUBSCRIBE_UPDATE` or joining `FETCH` targets |
 | `upstream_request_id` | Request ID a publisher assigned to the relay's upstream `SUBSCRIBE` or `FETCH` |
 | `upstream_relay_id` | Relay ID of the upstream publisher of a forwarded request |
