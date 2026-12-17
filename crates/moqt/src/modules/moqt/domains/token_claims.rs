@@ -19,7 +19,7 @@ impl TokenClaims {
     pub(crate) fn read(reader: &TokenClaimsReader, token: &str) -> anyhow::Result<Self> {
         reader
             .read(token)
-            .context("the token is not a JWT with an appId claim")
+            .context("the token has no readable claims")
     }
 
     pub(crate) fn later(&self, next: Self) -> anyhow::Result<Self> {
@@ -55,5 +55,24 @@ impl TokenClaimsReader {
 
     pub(crate) fn read(&self, token: &str) -> Option<TokenClaims> {
         (self.0)(token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_token_reports_a_format_neutral_error_without_the_token() {
+        // Arrange
+        let token = "opaque-secret-token";
+        let reader = TokenClaimsReader::new(|_| None);
+
+        // Act
+        let error = TokenClaims::read(&reader, token).unwrap_err();
+
+        // Assert
+        assert_eq!(error.to_string(), "the token has no readable claims");
+        assert!(!format!("{error:#}").contains(token));
     }
 }
