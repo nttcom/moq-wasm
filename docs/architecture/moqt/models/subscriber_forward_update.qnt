@@ -230,7 +230,6 @@ module subscriber_forward_update {
     },
   }
 
-  // `subscription.last_update().set(option)`.
   action setLastUpdate(c) = all {
     match s.slots.get(c) {
       | SComputed(opt) =>
