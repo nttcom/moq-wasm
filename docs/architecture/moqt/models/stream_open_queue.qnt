@@ -21,28 +21,34 @@
 //   last registered on the shared in-flight future, if one exists. Only a
 //   used stream credit is consumed by a completed poll.
 //
-// Executor assumption: a waiter whose last poll returned Pending runs again
-// only when its registered real waker is woken; there are no spurious polls.
-// The initial `Waker::noop()` wake is lost, but the waiter is still runnable
-// for its mandatory first poll. A sleeping waiter has a real registered
-// waker. Dropping a waiter cancels its task, so waking a stale future waker
-// owned by a dropped waiter does nothing. `poll` uses the executor's real
-// waker; no-op only appears before the first poll.
+// Executor assumption: each waiter is a distinct task with a stable waker
+// identity. Waking a waiter's real waker schedules that waiter's task and no
+// other, even when another waiter has become the head. A waiter whose last
+// poll returned Pending runs again only when its own waker is woken; there
+// are no spurious polls. The initial `Waker::noop()` wake is lost, but the
+// waiter is still runnable for its mandatory first poll. A sleeping waiter
+// has a real registered waker. Dropping a waiter cancels its task, so waking
+// a stale future waker owned by a dropped waiter does nothing. `poll` uses
+// the executor's real waker; no-op only appears before the first poll.
 //
 // Transport assumption: wakeups are delivered only through the waker last
-// passed to the in-flight future's poll (the current or previous head).
-// Multiple credits may arrive (bounded here to two); opening consumes one
-// only when the poll observes Ready. Dropping the in-flight future before
-// Ready cancels the open without consuming credit or producing a stream.
-// Streams returned to completed waiters are unique and never lost.
+// passed to the in-flight future's poll (the current or previous head), and
+// that waker belongs to the task that passed it. Multiple credits may arrive
+// at once; at most two unused credits are available at once (a consumed
+// credit allows another to be granted later). Opening consumes one only when
+// the poll observes Ready. Dropping the in-flight future before Ready
+// cancels the open without consuming credit or producing a stream. Streams
+// returned to completed waiters are unique and never lost.
 //
 // Bounds: three waiters (ids 0..2), ranks -1, 0, 1, arrival numbers 0..2,
-// and at most two granted credits. Each waiter opens once. Poisoned mutex,
+// and at most two unused credits. Each waiter opens once. Poisoned mutex,
 // producer failures, actual payloads and reprioritisation are out of scope.
 //
 // Observations are ghost state: the enqueue log records `(rank, arrival)`
-// independently of the queue's key maps, and opened/credit/attempt counters
-// are compared against the queue state.
+// independently of the queue's key maps, and the safety oracle checks the
+// head and winner against that log using its own `forall` comparison rather
+// than the queue's ordering helper. Opened/credit/attempt counters are also
+// compared against the queue state.
 //
 // Check (from docs/architecture/moqt/models):
 //   npx -y @informalsystems/quint typecheck stream_open_queue.qnt
@@ -128,12 +134,26 @@ module stream_open_queue {
                       st.ranks.get(best), st.arrivals.get(best))) a
       else best)
 
-  pure def expectedHeadOf(st: State): int =
-    st.waiting.fold(-1, (best, a) =>
-      if (best == -1) a
-      else if (keyLess(st.logged.get(a).rank, st.logged.get(a).arrival,
-                      st.logged.get(best).rank, st.logged.get(best).arrival)) a
-      else best)
+  // Independent oracle over the ghost enqueue log. It compares recorded
+  // rank and arrival directly rather than reusing keyLess or headOf's fold.
+  pure def loggedPrecedes(a: int, b: int, st: State): bool = {
+    val ea = st.logged.get(a)
+    val eb = st.logged.get(b)
+    ea.rank > eb.rank or (ea.rank == eb.rank and ea.arrival < eb.arrival)
+  }
+
+  // The actual queue head is minimal in the logged order: no other waiting
+  // waiter has a higher logged rank, or an equal rank and earlier arrival.
+  pure def headRespectsLog(st: State): bool = {
+    val h = headOf(st)
+    if (h == -1) true
+    else st.waiting.forall(a => a == h or not(loggedPrecedes(a, h, st)))
+  }
+
+  // Winner `a` may complete only if no other waiting waiter precedes it in
+  // the logged order.
+  pure def winnerRespectsLog(a: int, st: State): bool =
+    st.waiting.forall(b => b == a or not(loggedPrecedes(b, a, st)))
 
   // Deliver a wake to a waiter's stored waker. Noop wakes are dropped; a
   // real wake makes a sleeping task runnable. Completed/dropped tasks ignore
@@ -164,7 +184,7 @@ module stream_open_queue {
       credit: st.credit - 1,
       flight: -1,
       opened: st.opened.append({ waiter: a, stream: st.nextStream }),
-      wrongOrder: st.wrongOrder or (a != expectedHeadOf(st)),
+      wrongOrder: st.wrongOrder or not(winnerRespectsLog(a, st)),
     }
     wakeFirst(after)
   }
@@ -243,6 +263,19 @@ module stream_open_queue {
     }
   }
 
+  // All waiters finished or cancelled with no unused credit left: the
+  // absorbing terminal state. Stutter so TLC does not call it a deadlock.
+  def terminal: bool = and {
+    WAITERS.forall(a =>
+      Set(Opened, Cancelled).contains(s.phases.get(a))),
+    s.credit == MAX_CREDIT,
+  }
+
+  action stutter = all {
+    terminal,
+    s' = s,
+  }
+
   action step = {
     nondet id = WAITERS.oneOf()
     nondet rank = RANKS.oneOf()
@@ -251,6 +284,7 @@ module stream_open_queue {
       pollWaiter(id),
       dropWaiter(id),
       grantCredit,
+      stutter,
     }
   }
 
@@ -265,11 +299,18 @@ module stream_open_queue {
       s.waiting.contains(a) ==
         (s.phases.get(a) == Runnable or s.phases.get(a) == Sleeping))
 
-  // Completed streams follow enqueue priority and arrival order, checked
-  // against the independent enqueue log.
+  // Queue keys remain the enqueue log's values, and the queue head and every
+  // completion follow logged priority and arrival order.
+  val loggedKeysMatch: bool =
+    WAITERS.forall(a =>
+      s.waiting.contains(a) implies
+        (s.ranks.get(a) == s.logged.get(a).rank and
+         s.arrivals.get(a) == s.logged.get(a).arrival))
+
   val priorityAndFifo: bool = and {
     not(s.wrongOrder),
-    s.waiting == Set() or headOf(s) == expectedHeadOf(s),
+    headRespectsLog(s),
+    loggedKeysMatch,
   }
 
   // Every granted credit is either unused or consumed by exactly one open.
@@ -460,4 +501,31 @@ module stream_open_queue {
     .then(grantCredit).then(pollWaiter(1))
     .expect(s.opened == List({ waiter: 0, stream: 1 }, { waiter: 1, stream: 2 }) and
             safety)
+
+  // A high-priority waiter enqueues before credit, so the original head is
+  // woken and re-polls while outranked. The new head drops before its first
+  // poll; Drop still wakes the original head (whose real waker was refreshed
+  // by its Pending poll), which then finishes with the credit.
+  run outrankedRepollDropTest = init
+    .then(enqueue(0, 0)).then(pollWaiter(0))
+    .expect(s.flight == 0 and s.openStarts == 1 and
+            s.phases.get(0) == Sleeping and safety)
+    .then(enqueue(1, 1))
+    .expect(s.phases.get(1) == Runnable and s.wakers.get(1) == Noop and
+            headOf(s) == 1 and safety)
+    .then(grantCredit)
+    .expect(s.credit == 1 and s.flight == 0 and
+            s.phases.get(0) == Runnable and s.phases.get(1) == Runnable and safety)
+    .then(pollWaiter(0))
+    .expect(s.phases.get(0) == Sleeping and s.wakers.get(0) == Real and
+            s.phases.get(1) == Runnable and s.flight == 0 and s.credit == 1 and
+            s.openStarts == 1 and safety)
+    .then(dropWaiter(1))
+    .expect(s.phases.get(1) == Cancelled and s.waiting == Set(0) and
+            s.phases.get(0) == Runnable and s.flight == 0 and s.credit == 1 and
+            s.openStarts == 1 and s.cancelledOpens == 0 and safety)
+    .then(pollWaiter(0))
+    .expect(s.opened == List({ waiter: 0, stream: 1 }) and
+            s.phases.get(0) == Opened and s.flight == -1 and s.credit == 0 and
+            s.openStarts == 1 and safety)
 }
