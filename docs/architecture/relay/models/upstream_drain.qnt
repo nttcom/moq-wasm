@@ -17,11 +17,11 @@
 // freeze at exit (detach_all). No datagrams, malformed data, retries, cache,
 // elapsed time or fairness. This checks safety, not eventual delivery.
 //
-// From this directory, with Q="npx -y @informalsystems/quint":
-//   $Q typecheck upstream_drain.qnt
-//   $Q test --main relay_upstream_drain upstream_drain.qnt
-//   $Q run --main relay_upstream_drain --invariant safety upstream_drain.qnt
-//   $Q verify --main relay_upstream_drain --server-endpoint localhost:19101 --invariant safety --max-steps 8 upstream_drain.qnt
+// From this directory:
+//   npx -y @informalsystems/quint typecheck upstream_drain.qnt
+//   npx -y @informalsystems/quint test --main relay_upstream_drain upstream_drain.qnt
+//   npx -y @informalsystems/quint run --main relay_upstream_drain --invariant safety upstream_drain.qnt
+//   npx -y @informalsystems/quint verify --main relay_upstream_drain --server-endpoint localhost:19101 --invariant safety --max-steps 8 upstream_drain.qnt
 // models: services/relay/src/modules/directory.rs
 // models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
 // models: services/relay/src/modules/data_plane/ingress/ingest_task.rs
@@ -62,7 +62,8 @@ module relay_upstream_drain {
     s' = { ...s, phase: Reading }
   }
 
-  // Both creation failure and normal EOF close and try_recv the oneshot.
+  // If the end is still unobserved, creation failure and normal EOF close
+  // the oneshot and check for a buffered end.
   action finishTask(exit: Phase): bool =
     s' = { ...s, phase: exit, cleanup: if (sent) Queued else Waiting }
 

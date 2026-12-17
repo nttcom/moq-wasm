@@ -6,8 +6,8 @@
 // Two stream keys, one per group. Runs 1,2 and 3,4 are successive
 // generations of each key. Each arrival caches one object and supersedes
 // the previous run for scans. Locations encode (group, object) as 4*g+o.
-// Object 2 is still in the same group after object 1. An Opened wake can
-// enqueue a cursor beyond the last cached object, unlike a cache scan.
+// An Opened wake can enqueue a cursor beyond the last cached object,
+// unlike a cache scan.
 // No eviction/pruning, datagram history, range end, overflow, channel
 // closure, failed sends or downstream delivery. Check task admission only.
 //
@@ -16,7 +16,8 @@
 // of the (restarts, resumes) pair. A scan snapshots all keys together
 // (Rust reads each group separately), then sends in arbitrary order with
 // arrivals and updates between sends. Its control is frozen at wake time.
-// Startup subscribes before the initial scan, with no prior Largest Object.
+// Startup subscribes before the initial scan. The initial control has no
+// Largest Object at restart. Pre-start control updates are out of scope.
 // Run 1 may arrive between subscription acceptance and receiver creation.
 //
 // From this directory (Apalache needs Java 21+):

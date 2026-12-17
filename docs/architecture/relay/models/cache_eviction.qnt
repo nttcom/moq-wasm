@@ -24,8 +24,7 @@ module relay_cache_eviction {
     phase: Phase, gen: int, boundary: int, nextId: int,
     cached: Set[int], expired: Set[int], evicted: Set[(int, int)],
     readers: int -> Reader,
-    // Ghost history records original writes, reads and explicit resets.
-    // Neither eviction nor advancing a cursor erases an unread object.
+    // Unread objects remain pending until read or covered by an explicit reset.
     atReopen: Set[int], unread: Set[(int, int)], leaked: bool
   }
   var st: State
@@ -118,7 +117,6 @@ module relay_cache_eviction {
 
   val generationsIsolated = not(st.leaked) and
     (st.gen == 1 implies st.readers.get(0).result != Finished)
-  // Keep unread obligations even when a cursor jumps past them.
   val noSilentFinish = st.unread.forall(pair => st.readers.get(pair._1).result != Finished)
   val safety = generationsIsolated and noSilentFinish
 
@@ -132,7 +130,6 @@ module relay_cache_eviction {
     .then(poll(0)).expect(st.readers.get(0).result == Aborted)
     .then(poll(1)).expect(st.readers.get(1).result == Object and safety)
 
-  // A refill must survive the reset for an earlier loss.
   run silentFinishTest = init.then(insert).then(insert)
     .then(expire(0)).then(removeObject(0)).then(expire(1)).then(removeObject(1))
     .then(refill(1)).then(close(Fin)).then(poll(0))
