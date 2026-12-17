@@ -1,5 +1,5 @@
 mod pending_subscribes;
-mod session_cleanup;
+pub(crate) mod session_cleanup;
 mod session_event_span;
 mod session_worker;
 

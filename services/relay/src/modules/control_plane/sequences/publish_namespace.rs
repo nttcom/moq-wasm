@@ -1,6 +1,8 @@
 use moqt::RequestErrorCode;
 
 use crate::modules::domain::track_key::TrackNamespace;
+#[cfg(test)]
+use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     cascading::namespace_routes::ReconciledRoute,
     control_plane::{
@@ -44,6 +46,8 @@ impl PublishNamespace {
             return;
         }
         ctx.directory.note_publisher_appeared(track_namespace, None);
+        #[cfg(test)]
+        ctx.directory.steps.before(TrackStep::Join).await;
         let _reconciled = if is_origin {
             let Some(reconciled) = self.register_route(ctx, session_id, handler).await else {
                 return;

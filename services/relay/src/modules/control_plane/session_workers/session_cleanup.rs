@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -24,13 +26,15 @@ pub(super) async fn abandon_session(session_id: SessionId, ctx: RelayContext) ->
     session_id
 }
 
-pub(super) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
+pub(crate) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
     let was_client = {
         let mut repository = ctx.forwarder.repository.lock().await;
         let was_client = repository.is_client_session(session_id);
         repository.remove(session_id);
         was_client
     };
+    #[cfg(test)]
+    ctx.directory.steps.before(TrackStep::CleanUp).await;
     let removed_namespaces = ctx.namespaces.state().remove_session(session_id);
     let removed = ctx.directory.remove_session(session_id);
     ctx.cache_store.forget_downstream_session(session_id);

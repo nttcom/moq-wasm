@@ -44,14 +44,15 @@
 // Check every run up to N steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main relay_track --invariant safety --max-steps N track.qnt
 //
-// models: services/relay/src/modules/directory.rs
-// models: services/relay/src/modules/directory/track.rs
-// models: services/relay/src/modules/control_plane/upstream_publisher_resolver.rs
-// models: services/relay/src/modules/control_plane/sequences/subscribe.rs
-// models: services/relay/src/modules/control_plane/sequences/subscribe/pending_producer_task.rs
-// models: services/relay/src/modules/control_plane/sequences/publish.rs
-// models: services/relay/src/modules/control_plane/sequences/unsubscribe.rs
-// models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
+// Model-based test: mbt.sh replays traces of the instances marked `// mbt:`
+// on the relay (directory/track/model_based_tests.rs), whose sequences the
+// test stops where each action begins (`TrackStep`). Not covered:
+// - `UpstreamSubscribe::TakenByPublish`: the test's publisher refuses with
+//   DUPLICATE_SUBSCRIPTION only once the relay handled its PUBLISH.
+// - Another task's step inside an action that is several operations in the
+//   code, such as `end_upstream_subscribe` and `pending_producer_ended` in
+//   `finish`, or the egress runner's readiness and SUBSCRIBE_OK in `accept`.
+// - What the model leaves out (above).
 module track {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]
@@ -649,11 +650,11 @@ module track {
     st' = endPublisherSubscription(removed, p),
   }
 
-  action step = any {
+  action build = any {
     nondet x = oneOf(SUBSCRIBERS)
-    any { subscribe(x), wait(x), cancel(x), resume(x), register(x), accept(x), unsubscribe(x), refuse(x) },
+    any { subscribe(x), wait(x), resume(x), register(x), accept(x) },
     nondet p = oneOf(PUBLISHERS)
-    any { announce(p), join(p), unannounce(p), publish(p), publishRegister(p), publishDone(p), disconnect(p), cleanUp(p) },
+    any { announce(p), join(p), publish(p), publishRegister(p), cleanUp(p) },
     all {
       st.creators != Set(),
       nondet c = oneOf(st.creators)
@@ -664,6 +665,27 @@ module track {
       nondet t = oneOf(st.tasks)
       any { taskBegin(t), taskAnswer(t), taskAdmit(t), taskIngest(t), taskCheckGone(t) },
     },
+  }
+
+  action undo =
+    nondet x = oneOf(SUBSCRIBERS)
+    nondet p = oneOf(PUBLISHERS)
+    any { unsubscribe(x), refuse(x), unannounce(p), publishDone(p) }
+
+  action giveUp = any {
+    nondet x = oneOf(SUBSCRIBERS) cancel(x),
+    nondet p = oneOf(PUBLISHERS) disconnect(p),
+  }
+
+  action step = any { build, undo, giveUp }
+
+  // `step` for the model-based test: what undoes the work of the other
+  // actions is rare, or most random traces lose their publishers before a
+  // subscriber is served.
+  action traceStep = any {
+    build, build, build, build, build, build,
+    undo,
+    any { build, build, giveUp },
   }
 
   // --- Properties --------------------------------------------------------
@@ -772,10 +794,23 @@ module track {
 
 // Two client publishers, two client subscribers and one remote relay that
 // both publishes the track to this relay and subscribes to it.
+// mbt: modules::directory::track::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 80
 module relay_track {
   import track(
     PUBLISHERS = Set("p1", "p2", "r1"),
     SUBSCRIBERS = Set("s1", "s2", "r1"),
+    RELAYS = Set("r1"),
+  ).*
+}
+
+// The remote relay and one client: more traces reach the orders of those two
+// that are rare among more sessions, such as the relay still waiting for a
+// track whose client gave up.
+// mbt: modules::directory::track::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 80
+module relay_track_one_client {
+  import track(
+    PUBLISHERS = Set("r1"),
+    SUBSCRIBERS = Set("s1", "r1"),
     RELAYS = Set("r1"),
   ).*
 }

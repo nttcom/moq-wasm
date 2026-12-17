@@ -3631,6 +3631,7 @@ dependencies = [
  "bytes",
  "dashmap",
  "http-server",
+ "model-traces",
  "moqt",
  "opentelemetry",
  "opentelemetry_sdk",

@@ -2,6 +2,8 @@ use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use super::pending_producer_task::subscribe_publishers;
+#[cfg(test)]
+use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     directory::{TrackEntry, track::CreationFailure},
@@ -67,10 +69,14 @@ impl TrackCreationTask {
                         .watch(&track_key.track_namespace, &ctx.namespaces)
                         .await;
                 }
+                #[cfg(test)]
+                ctx.directory.steps.before(TrackStep::Resolve).await;
                 let publishers = ctx
                     .upstream_publisher_resolver
                     .resolve(&ctx.directory, &ctx.namespaces, track_key, requester)
                     .await;
+                #[cfg(test)]
+                ctx.directory.steps.before(TrackStep::Dispatch).await;
                 creation.failure = publishers
                     .is_empty()
                     .then(CreationFailure::publisher_not_found);

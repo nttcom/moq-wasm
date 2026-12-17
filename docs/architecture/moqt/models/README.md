@@ -35,4 +35,4 @@ SEED=1 TRACES=100 docs/architecture/moqt/models/mbt.sh
 
 A test reads the traces with the dev-only crate `model-traces` and replays them with a driver of its own.
 
-A test drives the code at the granularity of the model's actions (for `new_group_requests.qnt`, `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time.
+A test drives the code at the granularity of the model's actions (for `new_group_requests.qnt`, `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time: the relay's sequences stop in tests at each `TrackStep` of `track.qnt` until the driver releases them.
