@@ -202,7 +202,7 @@ mod tests {
 
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
-        TerminationErrorCode, TrackReader, Version,
+        TerminationErrorCode, TrackEvent, TrackReader, Version,
         fetch::{
             Fetch, FetchCancelHandler, FetchDataReceiver, FetchDataSender, FetchHandle,
             FetchHandler, FetchOption, FetchParams,
@@ -211,18 +211,20 @@ mod tests {
             moqt::domains::connection::{IncomingObjectNotification, LogicalId},
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, capture_telemetry,
-                connected_sessions, data_receiver, first_subgroup_stream, location, next_event,
-                next_subgroup, notify_datagram, object_with_extensions, read_fetch_objects,
-                read_subgroup_objects, receive_disconnected, send_subgroup_object,
-                send_until_stopped, send_without_waiting, sent_update,
-                spawn_connected_draft18_sessions, spawn_connected_native_sessions,
-                spawn_connected_native_sessions_following_go_away, subscribe_namespace_accepted,
-                subscribed_track, wait_for_control_delivery, wait_for_draft14_response, within,
+                connected_sessions, data_receiver, first_subgroup_stream,
+                in_memory_draft18_sessions, location, next_event, next_subgroup, notify_datagram,
+                object_with_extensions, open_subgroup, read_fetch_objects, read_subgroup_objects,
+                receive_disconnected, send_subgroup_object, send_until_stopped,
+                send_without_waiting, sent_update, spawn_connected_draft18_sessions,
+                spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
+                subscribe_namespace_accepted, subscribed_track, wait_for_control_delivery,
+                wait_for_draft14_response, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
         object::{
-            ContentExists, ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
+            ContentExists, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
+            Object, ObjectStatus,
         },
         subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
     };
@@ -1812,6 +1814,52 @@ mod tests {
         assert_eq!(update.new_group_request(), Some(4));
         assert_eq!(update.filter(), None);
         assert_eq!(payloads, ["new"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn subscribe_group_start_replays_media_before_reset_after_failed_fetch() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut reader, served) =
+            start_subscribe_group_start(&client, &server, largest(3, NEW_GROUP_AFTER), true).await;
+        next_request_update(&server).await;
+        let mut stream = open_subgroup(&server.publisher().create_stream(&served), 3).await;
+        stream
+            .sender
+            .send_object(&fetch_object(location(3, 6), b"rest"))
+            .await
+            .unwrap();
+        // Let the paused runtime drain the media before QMux discards unread bytes on reset.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), reader.next_event())
+                .await
+                .is_err()
+        );
+        stream
+            .sender
+            .reset(DataStreamResetCode::Cancelled)
+            .await
+            .unwrap();
+
+        // Act: virtual time advances to the new-group deadline once live delivery is idle.
+        let SessionEvent::Fetch(fetch) = next_event(&server).await else {
+            panic!("expected the joining FETCH");
+        };
+        fetch
+            .error(RequestErrorCode::InternalError, "rejected".to_string())
+            .await
+            .unwrap();
+        let first = within(reader.next_event()).await.unwrap().unwrap();
+        let second = within(reader.next_event()).await.unwrap().unwrap();
+
+        // Assert
+        assert!(
+            matches!((&first, &second),
+                (TrackEvent::Object(object), TrackEvent::Reset { group_id: 3, code: DataStreamResetCode::Cancelled })
+                if object.group_id == 3 && object.object_id == 6 && object.payload == b"rest"[..]
+            ),
+            "{first:?}, {second:?}"
+        );
     }
 
     #[tokio::test]
