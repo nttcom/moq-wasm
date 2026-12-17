@@ -5,6 +5,7 @@ pub(crate) mod deferred_send;
 pub(crate) mod follow_steps;
 pub(crate) mod holding_close;
 pub(crate) mod object_strategies;
+pub(crate) mod scripted_endpoint;
 pub(crate) mod subscription_steps;
 
 pub(crate) use ::model_traces;
@@ -37,7 +38,7 @@ use tracing_subscriber::{
 
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TEST_TRACEPARENT;
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
-use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
+use crate::modules::moqt::domains::session_events::{MAX_UNREAD_EVENTS, SessionEventSender};
 use crate::modules::transport::{
     MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
@@ -80,7 +81,7 @@ use crate::{
             IncomingDatagram, IncomingObject, IncomingObjectReceiver,
         },
         version::{
-            self, DEFAULT_VERSIONS, Version, application_protocols,
+            self, ControlReceiver, DEFAULT_VERSIONS, Version, application_protocols,
             draft18::{
                 self,
                 message_stream::{MessageDecoder, MessageReceiver},
@@ -870,6 +871,29 @@ pub(crate) async fn accept_in_memory(
     .accept(&Span::current())
     .await
     .unwrap()
+}
+
+/// A connection of a client session over in-memory transports, and the
+/// server session at its other end.
+pub(crate) async fn in_memory_connection<S: MessageSource>(
+    version: Version,
+    wrap_client_source: impl FnOnce(InMemorySource) -> S,
+    lineage: Lineage,
+    event_sender: SessionEventSender,
+) -> (Connection, ControlReceiver, Session) {
+    let (client, server) = in_memory_transports(version, wrap_client_source).await;
+    let target = ConnectTarget::parse("moqt://localhost").unwrap();
+    let versions = [version];
+    let (connected, server) = within(async {
+        tokio::join!(
+            version::connect(&client, &versions, None, &target),
+            accept_in_memory(server, version)
+        )
+    })
+    .await;
+    let (control, control_receiver) = connected.unwrap();
+    let connection = Connection::new(client, control, false, lineage, event_sender);
+    (connection, control_receiver, server)
 }
 
 async fn connected_sessions_over(name: &str, version: Version, scheme: &str) -> (Session, Session) {
