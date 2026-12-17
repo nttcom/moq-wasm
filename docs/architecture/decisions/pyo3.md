@@ -10,7 +10,7 @@
 
 ## Context
 
-Python bots require joining FETCH, object extension headers, and late-joiner publishing—capabilities provided by `moqt` but absent from `moq-rs` (see [architecture.md](architecture.md)). Exposing Rust to Python requires either a CPython C-API extension or a C ABI loaded via `ctypes`/`cffi`.
+Python bots require joining FETCH, object extension headers, and late-joiner publishing—capabilities provided by `moqt` but absent from `moq-rs` (see [architecture.md](../python/architecture.md)). Exposing Rust to Python requires either a CPython C-API extension or a C ABI loaded via `ctypes`/`cffi`.
 
 ## Alternatives
 

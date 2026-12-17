@@ -8,7 +8,7 @@ Add `futures` as a dependency of `moqt`. `TrackReader` stores per-subgroup reade
 
 ## Context
 
-`TrackReader` previously used `tokio::task::JoinSet`, which requires a Tokio runtime and cannot run in browsers on `wasm-bindgen-futures` (see the executor seam in [architecture.md](architecture.md)). `TrackReader` needs concurrent stream polling without a multi-task runtime.
+`TrackReader` previously used `tokio::task::JoinSet`, which requires a Tokio runtime and cannot run in browsers on `wasm-bindgen-futures` (see the executor seam in [architecture.md](../moqt/architecture.md)). `TrackReader` needs concurrent stream polling without a multi-task runtime.
 
 ## Alternatives
 

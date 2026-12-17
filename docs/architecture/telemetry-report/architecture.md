@@ -28,4 +28,4 @@ Converts `tracing` events and closed spans into `telemetry::client_report` (`Cli
 - **Wire contract**: Timestamps are integer Unix milliseconds. JSON matches `telemetry::client_report` so client and server cannot drift.
 
 ## Dependencies
-`telemetry`, `serde_json`, `tracing`, `tracing-subscriber` (registry only; see [`wasm/tracing-subscriber.md`](../wasm/tracing-subscriber.md)).
+`telemetry`, `serde_json`, `tracing`, `tracing-subscriber` (registry only; see [`decisions/tracing-subscriber.md`](../decisions/tracing-subscriber.md)).

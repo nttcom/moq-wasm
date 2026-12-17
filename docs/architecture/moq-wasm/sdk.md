@@ -150,7 +150,7 @@ broadcast.close().await?;
 | `watch_broadcasts` | Spawns a Tokio task per matching broadcast under `prefix`, aborts on withdraw, restarts on re-announce, logs `Err`, optional `empty_timeout`. Skips self-published namespaces via `client::Session::announces`, and namespaces with a field outside UTF-8 (logged at `DEBUG`). |
 | `RemoteBroadcast` | `catalogs()` (joining FETCH, skips/logs unparseable), `follow(name, FollowOptions)` (plain `SUBSCRIBE` from largest object to avoid `SUBSCRIBE_NAMESPACE` overlap draft-14 §9.28; 2 s default `delivery_timeout`, 1 s resubscribe), `event_timeline(name, EventTimelineOptions)` (joining FETCH, no default timeout, deduplicates on resubscribe). Dropping unsubscribes. |
 | `loc_timestamp_micros` / `loc_timestamp_headers` | Read and write the LOC Timestamp property (draft-ietf-moq-loc-04 §2.3.1.1) as wall-clock µs since the Unix epoch, in the `ExtensionHeaders` of `follow` objects and `TrackWriter::write`; thin wrappers over `mediapack::loc`. A Timestamp in media time (with Timescale, §2.3.1.2) reads as `None`. |
-| `NoiseSuppressor` | Re-exported `noise_suppressor::NoiseSuppressor` (RNNoise, [ADR](../noise-suppressor/nnnoiseless.md)) for the app's 48 kHz PCM before its own encoder; denoising is not a codec, so the no-codec policy holds. |
+| `NoiseSuppressor` | Re-exported `noise_suppressor::NoiseSuppressor` (RNNoise, [ADR](../decisions/nnnoiseless.md)) for the app's 48 kHz PCM before its own encoder; denoising is not a codec, so the no-codec policy holds. |
 | `Catalog` | `msf` catalog parsed with `parse` or built with `new(tracks)` (no `generatedAt`) and written with `to_bytes()` (e.g. a catalog listing another broadcast's tracks by `namespace`, MSF §5.2.2); `select(&TrackQuery)` (`role`, `packaging`, `codec` prefix, `BitratePreference::{Lowest, Highest}`); tracks re-exported as `CatalogTrack`. |
 
 Deferred until requested: `BroadcastReader`, CMAF copies, server API, and codecs.
@@ -172,7 +172,7 @@ No build artifacts; users depend directly on the git tag:
 Versions are `0.x` independent of other SDKs; minor versions may break API. See [`moqt/sdk.md`](../moqt/sdk.md) for why crates.io is deferred.
 
 ### Platforms, Docs & Consequences
-- **Platforms & toolchain**: Linux x86_64, Linux aarch64 (Jetson / Raspberry Pi 64-bit), macOS arm64. Requires Rust ≥ 1.85 (edition 2024) and a C compiler/cross-toolchain for `aws-lc-sys` ([`moqt/aws-lc-rs.md`](../moqt/aws-lc-rs.md)).
+- **Platforms & toolchain**: Linux x86_64, Linux aarch64 (Jetson / Raspberry Pi 64-bit), macOS arm64. Requires Rust ≥ 1.85 (edition 2024) and a C compiler/cross-toolchain for `aws-lc-sys` ([`decisions/aws-lc-rs.md`](../decisions/aws-lc-rs.md)).
 - **Docs & example**: `sdk/rust/README.md` is `#![doc = include_str!(...)]`; `examples/browser` `npm run docs` publishes `cargo doc -p moq-wasm --no-deps` to `examples/browser/public/docs/rust`; `examples/rust/moq-broadcast` demonstrates `publish`/`watch` using only this crate.
 - **Consequences**: One dependency with full core/media/robotics helpers; trade-offs are maintaining `moqt::client` parity across Rust/Python, two `moq_wasm` targets in the workspace (`sdk/rust` lib vs `sdk/python` cdylib), and C toolchain requirement for `aws-lc-sys`.
 

@@ -27,4 +27,4 @@ See [`observability/architecture.md`](../observability/architecture.md) for fiel
 - **Units**: Durations in microseconds, sizes in bytes, timestamps in Unix milliseconds.
 
 ## Dependencies
-- `serde` / `serde_json`: [serde.md](serde.md)
+- `serde` / `serde_json`: [serde.md](../decisions/serde.md)

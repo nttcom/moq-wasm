@@ -61,5 +61,5 @@ OTLP exporters start **only** when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTE
 Tests capturing spans/events call `testing::set_default` instead of `tracing::subscriber::set_default`. With a single dispatcher, `tracing-core` caches callsite interest from whichever thread runs first, so concurrent non-capturing tests can cache `never`. `testing::set_default` keeps a second idle dispatcher alive so interest is combined across dispatchers. (`moqt` keeps a local copy in `test_support` to avoid compiling OpenTelemetry in `cargo test -p moqt`.)
 
 ## Dependencies
-- OpenTelemetry crates: [opentelemetry.md](opentelemetry.md)
-- `http` (`HeaderMap`): [http.md](http.md)
+- OpenTelemetry crates: [opentelemetry.md](../decisions/opentelemetry.md)
+- `http` (`HeaderMap`): [http.md](../decisions/http.md)

@@ -164,4 +164,4 @@ React + SVG dark full-width topology view with a resizable bottom chart drawer (
   - Drawer tabs persist across selections and fetch lazily (`GET /api/series`): `Network`/`Sessions` (relay/mesh), `Media`/`Transport`/`Streams` (client/uplink/downlink), `Media`/`Streams` (inter-relay). Shared crosshair across cards; clicking a chart scrubs the page to that instant. Namespace filters narrow media/track counters while QUIC transport metrics stay whole-session.
 
 ## Dependencies
-See [reqwest.md](reqwest.md) and [hyper.md](hyper.md).
+See [reqwest.md](../decisions/reqwest.md) and [hyper.md](../decisions/hyper.md).
