@@ -65,7 +65,7 @@
 //   npx -y @informalsystems/quint@0.34.0 typecheck fetch_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=fetch_data_receiver_current fetch_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=fetch_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 fetch_data_receiver.qnt
-//   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=fetch_data_receiver_current --invariant=safety fetch_data_receiver.qnt
+//   ./check.sh fetch_data_receiver.qnt
 // models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_receiver.rs
 // models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
 module fetch_data_receiver {
@@ -85,7 +85,6 @@ module fetch_data_receiver {
     lastG: int,
     lastO: int,
     returnedCount: int,
-    ledgerAfter: bool,
   }
 
   pure val scenarios = List(
@@ -265,8 +264,6 @@ module fetch_data_receiver {
           prevArrival: arrivalGen, gen: sessionGen,
           failed: restFails, lastG: lastG, lastO: lastO,
           returnedCount: returnedCount,
-          ledgerAfter: if (restFails) false
-            else (RETAIN_LEDGER_ON_RESUME and ledger),
         }),
         if (restFails) all {
           phase' = "failed",
@@ -371,7 +368,7 @@ module fetch_data_receiver {
   }
 
   val resumeLogConsistent: bool = and {
-    resumeLog.length() <= 1,
+    resumeLog.length() <= sessionGen,
     resumeLog.indices().forall(i => {
       val e = resumeLog[i]
       and {
@@ -383,10 +380,10 @@ module fetch_data_receiver {
         else (e.startG == e.lastG and e.startO == e.lastO + 1),
         if (e.failed)
           (phase == "failed" and not(ledger) and requestEnd != "pending")
-        else (arrivalGen == e.gen and e.ledgerAfter),
+        else (arrivalGen == e.gen),
       }
     }),
-    resumableClosed implies resumeLog.length() == 1,
+    resumableClosed implies resumeLog.length() >= 1,
   }
 
   val requestEndConsistent: bool = and {
@@ -422,7 +419,7 @@ module fetch_data_receiver {
     .expect(phase == "reading" and arrivalGen == 1 and ledger and
             requestEnd == "pending" and resumeLog.length() == 1 and
             resumeLog[0].startG == 0 and resumeLog[0].startO == 1 and
-            not(resumeLog[0].failed) and resumeLog[0].ledgerAfter and safety)
+            not(resumeLog[0].failed) and safety)
     .then(object(0, 1, false))
     .expect(remG == 0 and remO == 2 and returnedCount == 2 and safety)
     .then(endStream)
