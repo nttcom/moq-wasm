@@ -9,10 +9,12 @@ use crate::clickhouse::ClickHouse;
 pub const RETENTION_DAYS: u32 = 7;
 
 pub const SNAPSHOTS: &str = "snapshots";
-pub const PROCESS_STATS: &str = "process_stats";
 pub const SESSION_STATS: &str = "session_stats";
 pub const TRACK_STATS: &str = "track_stats";
 pub const SUBSCRIPTION_STATS: &str = "subscription_stats";
+
+/// Tables of older builds, dropped with their views at startup.
+const DROPPED_TABLES: &[&str] = &["process_stats"];
 
 const OTEL_LOGS: &str = "otel.otel_logs";
 const OTEL_LOGS_POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -21,7 +23,6 @@ const COUNTER: &str = "UInt64";
 
 enum Rows {
     Snapshot,
-    Object(&'static str),
     Array(&'static str),
 }
 
@@ -44,22 +45,6 @@ const TABLES: &[Table] = &[
         // With a few-KB payload, a granule under the default settings holds about 1500 rows,
         // so a `?at=` lookup of one row per relay decompresses thousands of payloads.
         settings: &["index_granularity = 64"],
-    },
-    Table {
-        name: PROCESS_STATS,
-        rows: Rows::Object("process"),
-        columns: &[
-            ("rss_bytes", "Nullable(UInt64)"),
-            ("cache_tracks", COUNTER),
-            ("cache_objects", COUNTER),
-            ("cache_payload_bytes", COUNTER),
-            ("disk_cache_bytes", COUNTER),
-            ("disk_cache_max_bytes", COUNTER),
-            ("client_sessions", COUNTER),
-            ("draining_since_ms", "Nullable(UInt64)"),
-        ],
-        order_by: &[],
-        settings: &[],
     },
     Table {
         name: SESSION_STATS,
@@ -196,8 +181,14 @@ pub fn statements(database: &str) -> Vec<String> {
         .chain(TABLES.iter().map(|table| {
             format!(
                 "DROP VIEW IF EXISTS {database}.{view}",
-                view = view_name(table)
+                view = view_name(table.name)
             )
+        }))
+        .chain(DROPPED_TABLES.iter().flat_map(|table| {
+            [
+                format!("DROP VIEW IF EXISTS {database}.{}", view_name(table)),
+                format!("DROP TABLE IF EXISTS {database}.{table}"),
+            ]
         }))
         .chain(
             TABLES
@@ -268,8 +259,8 @@ fn rebuild_statements(database: &str, table: &Table) -> Vec<String> {
     ]
 }
 
-fn view_name(table: &Table) -> String {
-    format!("{}_from_otel", table.name)
+fn view_name(table: &str) -> String {
+    format!("{table}_from_otel")
 }
 
 fn create_view(database: &str, table: &Table) -> String {
@@ -284,10 +275,6 @@ fn create_view(database: &str, table: &Table) -> String {
     };
     let (columns, array_join) = match table.rows {
         Rows::Snapshot => (vec!["snapshot AS payload".to_string()], String::new()),
-        Rows::Object(key) => (
-            extract(&format!("JSONExtractRaw(snapshot, '{key}')")),
-            String::new(),
-        ),
         Rows::Array(key) => (
             extract("item"),
             format!(" ARRAY JOIN JSONExtractArrayRaw(snapshot, '{key}') AS item"),
@@ -299,7 +286,7 @@ fn create_view(database: &str, table: &Table) -> String {
          JSONExtractUInt(snapshot, 'timestamp_ms') AS timestamp_ms, {columns} \
          FROM (SELECT LogAttributes['{EVENT_ATTRIBUTE}'] AS snapshot FROM {OTEL_LOGS} \
          WHERE EventName = '{EVENT_NAME}'){array_join}",
-        view = view_name(table),
+        view = view_name(table.name),
         name = table.name,
         columns = columns.join(", "),
     )
@@ -334,8 +321,8 @@ fn create_table(database: &str, table: &Table, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        PROCESS_STATS, SESSION_STATS, SNAPSHOTS, TABLES, Table, create_view, has_settings,
-        rebuild_statements, statements,
+        SESSION_STATS, SNAPSHOTS, TABLES, Table, create_view, has_settings, rebuild_statements,
+        statements,
     };
 
     fn table(name: &str) -> &'static Table {
@@ -373,7 +360,7 @@ mod tests {
         // Assert
         assert!(
             statements.contains(
-                &"ALTER TABLE obs.process_stats ADD COLUMN IF NOT EXISTS disk_cache_bytes UInt64"
+                &"ALTER TABLE obs.session_stats ADD COLUMN IF NOT EXISTS app_id LowCardinality(String)"
                     .to_string()
             )
         );
@@ -420,21 +407,17 @@ mod tests {
     #[test]
     fn a_rebuild_copies_named_columns_then_swaps_and_drops_the_old_table() {
         // Act
-        let statements = rebuild_statements("obs", table(PROCESS_STATS));
+        let statements = rebuild_statements("obs", table(SNAPSHOTS));
 
         // Assert
-        assert!(
-            statements[0].starts_with("CREATE TABLE IF NOT EXISTS obs.process_stats_rebuild (")
-        );
-        assert!(statements[1].starts_with(
-            "INSERT INTO obs.process_stats_rebuild (relay_id, timestamp_ms, ts, rss_bytes, "
-        ));
-        assert!(statements[1].ends_with(" FROM obs.process_stats"));
+        assert!(statements[0].starts_with("CREATE TABLE IF NOT EXISTS obs.snapshots_rebuild ("));
         assert_eq!(
-            &statements[2..],
+            &statements[1..],
             [
-                "EXCHANGE TABLES obs.process_stats AND obs.process_stats_rebuild",
-                "DROP TABLE obs.process_stats_rebuild SYNC",
+                "INSERT INTO obs.snapshots_rebuild (relay_id, timestamp_ms, ts, payload) \
+                 SELECT relay_id, timestamp_ms, ts, payload FROM obs.snapshots",
+                "EXCHANGE TABLES obs.snapshots AND obs.snapshots_rebuild",
+                "DROP TABLE obs.snapshots_rebuild SYNC",
             ]
         );
     }
@@ -471,16 +454,26 @@ mod tests {
     }
 
     #[test]
-    fn a_view_extracts_each_column_from_the_object_or_array_element_of_its_table() {
+    fn a_dropped_table_loses_its_view_before_the_table_itself() {
         // Act
-        let process = create_view("obs", table(PROCESS_STATS));
+        let statements = statements("obs");
+
+        // Assert
+        let position = |wanted: &str| statements.iter().position(|statement| statement == wanted);
+        let view = position("DROP VIEW IF EXISTS obs.process_stats_from_otel").unwrap();
+        let table = position("DROP TABLE IF EXISTS obs.process_stats").unwrap();
+        assert!(view < table);
+        assert!(!statements.iter().any(|statement| {
+            statement.starts_with("CREATE TABLE IF NOT EXISTS obs.process_stats ")
+        }));
+    }
+
+    #[test]
+    fn a_view_extracts_each_column_from_the_array_element_of_its_table() {
+        // Act
         let sessions = create_view("obs", table(SESSION_STATS));
 
         // Assert
-        assert!(process.contains(
-            "JSONExtract(JSONExtractRaw(snapshot, 'process'), 'rss_bytes', 'Nullable(UInt64)') AS rss_bytes"
-        ));
-        assert!(!process.contains("ARRAY JOIN"));
         assert!(sessions.contains("JSONExtract(item, 'peer', 'LowCardinality(String)') AS peer"));
         assert!(
             sessions.ends_with(" ARRAY JOIN JSONExtractArrayRaw(snapshot, 'sessions') AS item")

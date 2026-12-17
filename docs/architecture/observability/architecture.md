@@ -98,18 +98,17 @@ Ranges exceeding 7 days or `points > 300` return `400`.
 ## Storage (ClickHouse) & Relay Gauges
 
 ### Tables & Materialized Views (`schema.rs`)
-`otel.otel_logs` (7-day TTL) is ordered by time/service with 8,192-row granules, unsuitable for per-relay queries. `schema::apply` creates five MergeTree tables in `observability` (keyed by `relay_id, timestamp_ms` with `ts DateTime64(3, 'UTC')`, daily `PARTITION BY toYYYYMMDD(ts)`, 7-day `ttl_only_drop_parts = 1`) fed by materialized views `<table>_from_otel` (`EventName = 'relay.stats.snapshot'`):
+`otel.otel_logs` (7-day TTL) is ordered by time/service with 8,192-row granules, unsuitable for per-relay queries. `schema::apply` creates four MergeTree tables in `observability` (keyed by `relay_id, timestamp_ms` with `ts DateTime64(3, 'UTC')`, daily `PARTITION BY toYYYYMMDD(ts)`, 7-day `ttl_only_drop_parts = 1`) fed by materialized views `<table>_from_otel` (`EventName = 'relay.stats.snapshot'`):
 
 | Table | Rows / snapshot | Extra key | Notes |
 | --- | --- | --- | --- |
 | `snapshots` | 1 (raw JSON) | — | `index_granularity = 64` (keeps `?at=` seek lookups fast) |
-| `process_stats` | 1 | — | — |
 | `session_stats` | 1 per session | `session_id` | — |
 | `track_stats` | 1 per track | `publisher_session_id, namespace, name` | — |
 | `subscription_stats` | 1 per subscription | `subscriber_session_id, request_id` | — |
 
 - Views are generated from the table column list (missing fields default to `0`/`NULL`; unknown fields ignored). Collector inserts ≤ 1×/5 s.
-- Startup drops views, runs `CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ADD COLUMN IF NOT EXISTS`, rebuilds tables whose settings changed (via `<table>_rebuild` + `EXCHANGE TABLES`, requiring free space for a second copy), waits for `otel.otel_logs`, and recreates views (a few seconds of snapshots remain in `otel.otel_logs` only). Removed/retyped columns require manual `ALTER TABLE`.
+- Startup drops views, drops retired tables (`DROPPED_TABLES`: `process_stats`) after their views, runs `CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ADD COLUMN IF NOT EXISTS`, rebuilds tables whose settings changed (via `<table>_rebuild` + `EXCHANGE TABLES`, requiring free space for a second copy), waits for `otel.otel_logs`, and recreates views (a few seconds of snapshots remain in `otel.otel_logs` only). Removed/retyped columns require manual `ALTER TABLE`.
 - ClickStack + HyperDX (port 8080) run via `docker-compose.yml`; relays export only when `OTEL_SDK_DISABLED=false`.
 
 ### Relay Gauges (`relay::ProcessGauges`)
