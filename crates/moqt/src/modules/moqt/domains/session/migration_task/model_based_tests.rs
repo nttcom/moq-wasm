@@ -47,10 +47,10 @@ use crate::{
 
 const URL: &str = "moqt://localhost";
 const SETTLED: Duration = Duration::from_millis(1);
-/// The connections of the model's instance.
+/// The size of `CONNECTIONS` in `migration_replay`.
 const CONNECTIONS: u64 = 3;
-/// A SUBSCRIBE the model does not have, served on a previous connection that
-/// the model releases in a later step than the code would.
+/// A SUBSCRIBE the model does not have. Serving it keeps the code from
+/// releasing the previous connection before the model does.
 const HOLD: LogicalId = LogicalId::new(u64::MAX - 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,8 +116,7 @@ struct ModelState {
 }
 
 impl ModelState {
-    /// Whether the code has nothing left to keep the previous connection for
-    /// once the timers of `released` ran out.
+    /// Whether `unserved` resolves at once. Only connection 0 serves a SUBSCRIBE.
     fn previous_is_unserved(&self) -> bool {
         self.observed
             .previous
@@ -203,8 +202,8 @@ impl MessageSource for CuttableSource {
     }
 }
 
-/// Stands between a connection and the router: keeps the events whose reading
-/// is an action of the model until that action.
+/// Holds back the events whose reading by the router is an action of the
+/// model until that action.
 struct Valve {
     from_connection: SessionEventReceiver,
     to_router: SessionEventSender,
@@ -236,7 +235,7 @@ struct Peer {
     server: Session,
     valve: Valve,
     cut: Arc<Notify>,
-    /// The subscription of the session under test this server accepted.
+    /// The SUBSCRIBE this server accepted from the session under test.
     serves: Option<Subscription>,
 }
 
@@ -245,9 +244,9 @@ impl Peer {
         lineage: Lineage,
         to_router: SessionEventSender,
     ) -> (Connection, ControlReceiver, Self) {
-        // The SUBSCRIBE served on connection 0 follows draft-14 in the model.
-        // Later connections may refuse one, and `migrate` retries every
-        // refusal but draft-18's REDIRECT.
+        // The model serves the SUBSCRIBE on connection 0 as draft-14 does. Later
+        // connections need draft-18 to refuse one: `migrate` retries every
+        // refusal but REDIRECT.
         let version = match lineage.generation {
             0 => Version::Draft14,
             _ => Version::Draft18,
@@ -376,8 +375,8 @@ impl Driver {
         }
     }
 
-    /// Takes one step of the model. Returns whether the code is free to take
-    /// the next one, the release of the previous connection, along with it.
+    /// Takes one step of the model. Returns whether the code also took the next
+    /// one, the release of the previous connection.
     async fn step(&mut self, before: &ModelState, after: &ModelState, releases_next: bool) -> bool {
         let beyond_the_model =
             after.action == "routerReadsGoAway" && before.observed.current + 1 == CONNECTIONS;
@@ -637,25 +636,20 @@ impl Driver {
             return Subscribed::Ended;
         }
         let id = LogicalId::new(self.subscription.request_id());
-        let current = self.session.context().connection();
-        let carrier = self
-            .session
-            .context()
-            .live_connections()
-            .into_iter()
-            .find(|connection| connection.wire_request_id(id).is_some());
-        match carrier {
-            Some(carrier) if Arc::ptr_eq(&carrier, &current) => {
-                Subscribed::Active(carrier.generation)
-            }
-            Some(carrier) => Subscribed::Staying(carrier.generation),
+        let live = self.session.context().live_connections();
+        match live
+            .iter()
+            .position(|connection| connection.wire_request_id(id).is_some())
+        {
+            Some(0) => Subscribed::Active(live[0].generation),
+            Some(previous) => Subscribed::Staying(live[previous].generation),
             None => Subscribed::Cut,
         }
     }
 
     fn check(&self, model: &ModelState) {
         let mut observed = self.observed();
-        // The model keeps events queued on connections nobody reads any more.
+        // Only the connections the router still reads are compared.
         observed
             .unread
             .retain(|connection, _| model.observed.unread.contains_key(connection));

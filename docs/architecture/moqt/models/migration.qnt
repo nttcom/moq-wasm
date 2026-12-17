@@ -13,9 +13,9 @@
 // - `Router::{reconnects, retire, finish}` (same file).
 // - `migrate` (same file): `session.move_to` and the `released` future, which
 //   ends in `SessionContext::unserved` (domains/session_context.rs);
-//   `carry_subscription` and `Carried::Stays`. `reconnect` calls it until it
-//   succeeds: it gives up while the current connection is read only when the
-//   new server refuses the token twice, and after that at `Move::deadline`.
+//   `carry_subscription` and `Carried::Stays`. `reconnect` calls `migrate`
+//   until it succeeds, the new server refuses the token twice, or
+//   `Move::deadline` passes (unset while the current connection is read).
 // - `SessionContext::{move_to, forget_previous}`: the session's `connections`
 //   mirror `router.current`/`router.previous`, since `move_to` runs in the
 //   same poll that hands `Migrated` to the router.
@@ -36,8 +36,8 @@
 //   `notify_end` swallows `ConnectionLost` (version.rs);
 //   `Router::unsubscribed` calls `stop_serving`. This is draft-14, where the
 //   messages of a request share the control stream. On draft-18 UNSUBSCRIBE
-//   resets the request's stream: a SUBSCRIBE_OK or PUBLISH_DONE after it is
-//   not written and stops serving at once, before the router reads the
+//   resets the request's stream: a later SUBSCRIBE_OK or PUBLISH_DONE is not
+//   written, and trying to send it stops serving before the router reads the
 //   UNSUBSCRIBE.
 //
 // One action = one step of one task between awaits: the router handling one
@@ -554,9 +554,9 @@ module migration_current {
   ).*
 }
 
-// `migration_current` for mbt.sh: nothing happens after the session ended, so
-// closes are rare here, and so are the ends of the subscription, which a
-// migration then carries. Every transition of `step` stays possible.
+// `migration_current` for mbt.sh, with the same transitions but other odds:
+// closes are rare because the router does nothing after the session ended, and
+// ends of the subscription are rare so that migrations have one to carry.
 // mbt: modules::moqt::domains::session::migration_task::model_based_tests::the_router_follows_every_trace_of_the_model
 module migration_replay {
   import migration(
