@@ -68,7 +68,7 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
   2. **Context** — motivating problem or requirement.
   3. **Alternatives** — other crates/approaches and trade-offs.
   4. **Decision** — final choice and rationale.
-- Style reference: `docs/architecture/example/000_jwt_authentication.md`.
+- Style reference: `.agents/rules/adr-example.md`.
 
 ## Unsafe
 - Prohibited unless required by the compiler or FFI.
