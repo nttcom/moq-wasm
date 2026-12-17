@@ -1,5 +1,6 @@
 import type * as Moqt from '../../pkg/moqt'
 import type { MoqSession } from '../core/session'
+import type { EventTimelineOffer } from './localBroadcast'
 
 /// A writer for an event timeline the broadcast offers in its catalog
 /// (draft-ietf-moq-msf-02 §8).
@@ -14,21 +15,14 @@ export interface EventTimeline {
   push(data: unknown): Promise<void>
 }
 
-/// The `chat` event timeline, with a chat message helper.
 export interface ChatTimeline extends EventTimeline {
   /// Appends `text` as a chat record, `{ "T": milliseconds, "data": { "text": text } }`.
   send(text: string): Promise<void>
 }
 
-export type EventTimelineSettings = {
-  priority?: number
-  retentionMs?: number
-}
+export type EventTimelineSettings = Pick<EventTimelineOffer, 'priority' | 'retentionMs'>
 
-/// Writes one event timeline track: it registers the track with `publishTrack`
-/// using the broadcast's offered priority and retention, opens the timeline
-/// group, and serializes writes in call order.
-export class EventTimelineWriter implements EventTimeline, ChatTimeline {
+export class EventTimelineWriter implements ChatTimeline {
   private readonly opened: Promise<Moqt.TrackWriter>
   private queue: Promise<void> = Promise.resolve()
   private closed = false
@@ -48,9 +42,12 @@ export class EventTimelineWriter implements EventTimeline, ChatTimeline {
     if (this.closed) {
       return Promise.reject(new Error('the event timeline is closed'))
     }
+    if (data === undefined) {
+      return Promise.reject(new TypeError('event timeline record data must be a JSON value'))
+    }
     let payload: Uint8Array
     try {
-      payload = encodeRecord(Date.now(), data)
+      payload = encode([{ T: Date.now(), data }])
     } catch (error) {
       return Promise.reject(error)
     }
@@ -69,8 +66,6 @@ export class EventTimelineWriter implements EventTimeline, ChatTimeline {
     return this.push({ text })
   }
 
-  /// Rejects later pushes, waits for the opening and writes already queued,
-  /// and resolves once they have finished.
   async close(): Promise<void> {
     this.closed = true
     await Promise.allSettled([this.opened, this.queue])
@@ -84,13 +79,6 @@ export class EventTimelineWriter implements EventTimeline, ChatTimeline {
     await writer.write(encode([]), true, undefined)
     return writer
   }
-}
-
-function encodeRecord(timestamp: number, data: unknown): Uint8Array {
-  if (data === undefined || typeof data === 'function' || typeof data === 'symbol') {
-    throw new TypeError('event timeline record data must be a JSON value')
-  }
-  return encode([{ T: timestamp, data }])
 }
 
 /// Encodes with `JSON.stringify`'s omission of `undefined` properties, but

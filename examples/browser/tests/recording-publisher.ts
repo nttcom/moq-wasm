@@ -16,7 +16,6 @@ export async function publishTranscript(relay: string, namespace: string[]): Pro
   await session.announce(namespace)
 }
 
-// Publishes a participant with camera, chat and a custom event timeline through the media SDK.
 export async function publishEventTimelines(relay: string, namespace: string[]): Promise<void> {
   eventSession = await MoqSession.connect(relay)
   broadcast = await createBroadcast(eventSession, namespace, {

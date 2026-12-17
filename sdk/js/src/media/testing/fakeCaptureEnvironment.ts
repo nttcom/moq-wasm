@@ -178,23 +178,16 @@ export class FakeCaptureEnvironment {
   publishTrackFailure: Error | undefined
   readonly session = {
     broadcast: () => this.broadcast,
-    publishTrack: (namespace: string[], track: string, options: PublishTrackOptions = {}) =>
-      this.publishTrack(namespace, track, options)
+    publishTrack: async (namespace: string[], track: string, options: PublishTrackOptions = {}) => {
+      if (this.publishTrackFailure) {
+        throw this.publishTrackFailure
+      }
+      const writer = new FakeTrackWriter()
+      this.publishedTracks.push({ namespace: [...namespace], track, options, writer })
+      return writer
+    }
   } as unknown as MoqSession
   private readonly originals = new Map<string, PropertyDescriptor | undefined>()
-
-  private async publishTrack(
-    namespace: string[],
-    track: string,
-    options: PublishTrackOptions
-  ): Promise<FakeTrackWriter> {
-    if (this.publishTrackFailure) {
-      throw this.publishTrackFailure
-    }
-    const writer = new FakeTrackWriter()
-    this.publishedTracks.push({ namespace: [...namespace], track, options, writer })
-    return writer
-  }
 
   static install(): FakeCaptureEnvironment {
     const environment = new FakeCaptureEnvironment()

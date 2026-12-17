@@ -42,14 +42,6 @@ class FakeRecordingSession extends FakeTextTrackSession {
     this.finishSession = deferred.resolve
   }
 
-  setLargest(track: string, largest: MoqLocation): void {
-    this.largestByTrack.set(track, largest)
-  }
-
-  setFetch(track: string, result: FetchResult): void {
-    this.fetchResults.set(track, result)
-  }
-
   override async subscribeCurrentGroup(
     namespace: string[],
     track: string,
@@ -85,10 +77,6 @@ class FakeRecordingSession extends FakeTextTrackSession {
   }
 }
 
-function recordingSession(): FakeRecordingSession {
-  return new FakeRecordingSession()
-}
-
 const EVENT_CATALOG = json({
   version: 'draft-02',
   tracks: [
@@ -114,21 +102,21 @@ async function startedCatalog(fake: FakeRecordingSession, text = decode(EVENT_CA
 
 test('recorded events are read through a BroadcastCatalog and each timeline largest object', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setLargest('chat', { groupId: 4n, objectId: 2n })
-  fake.setLargest('transcript', { groupId: 1n, objectId: 0n })
-  fake.setLargest('reaction', { groupId: 2n, objectId: 0n })
-  fake.setFetch('chat', {
+  const fake = new FakeRecordingSession()
+  fake.largestByTrack.set('chat', { groupId: 4n, objectId: 2n })
+  fake.largestByTrack.set('transcript', { groupId: 1n, objectId: 0n })
+  fake.largestByTrack.set('reaction', { groupId: 2n, objectId: 0n })
+  fake.fetchResults.set('chat', {
     objects: [
       object(1n, 0n, new Uint8Array()),
       object(1n, 1n, json([{ M: 300, data: { text: 'two' } }])),
       object(4n, 0n, json([{ M: 100, data: { text: 'one' } }]))
     ]
   })
-  fake.setFetch('transcript', {
+  fake.fetchResults.set('transcript', {
     objects: [object(1n, 0n, json([{ M: 200, data: { speaker: 'bob', text: 'hi' } }]))]
   })
-  fake.setFetch('reaction', {
+  fake.fetchResults.set('reaction', {
     objects: [object(2n, 0n, json([{ M: 50, data: { emoji: '👍', count: 2 } }]))]
   })
   const catalog = await startedCatalog(fake)
@@ -205,8 +193,8 @@ test('recorded events are read through a BroadcastCatalog and each timeline larg
 
 test('a track whose largest object ID is the maximum is fetched through the whole group', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setLargest('chat', { groupId: 7n, objectId: 0xffff_ffff_ffff_ffffn })
+  const fake = new FakeRecordingSession()
+  fake.largestByTrack.set('chat', { groupId: 7n, objectId: 0xffff_ffff_ffff_ffffn })
   const catalog = await startedCatalog(
     fake,
     decode(
@@ -223,45 +211,17 @@ test('a track whose largest object ID is the maximum is fetched through the whol
   await catalog.close()
 })
 
-test('readRecordedEvents starts and waits for a fresh BroadcastCatalog, subscribing it and each event track once', async () => {
+test('readRecordedEvents starts a fresh BroadcastCatalog that a later listener reuses, subscribing each track once', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setFetch('chat', { objects: [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))] })
-  fake.setFetch('transcript', {
+  const fake = new FakeRecordingSession()
+  fake.fetchResults.set('chat', { objects: [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))] })
+  fake.fetchResults.set('transcript', {
     objects: [object(1n, 0n, json([{ M: 200, data: { speaker: 'bob', text: 'hi' } }]))]
   })
-  fake.setFetch('reaction', { objects: [object(1n, 0n, json([{ M: 50, data: { emoji: '👍' } }]))] })
+  fake.fetchResults.set('reaction', { objects: [object(1n, 0n, json([{ M: 50, data: { emoji: '👍' } }]))] })
   const catalog = new BroadcastCatalog(fake.session, NS)
 
   // Act: the catalog has not been started or delivered yet
-  const reading = readRecordedEvents(catalog, 'alice')
-  await settle()
-  fake.open('catalog')[0].deliver(1n, decode(EVENT_CATALOG))
-  const events = await reading
-
-  // Assert: the catalog was subscribed once and each timeline was subscribed once
-  expect(events.map(({ eventType, atMicros }) => [eventType, atMicros])).toEqual([
-    ['io.example.reaction.v1', 50_000],
-    ['io.skyway.research.moqt.chat.v1', 100_000],
-    ['io.skyway.research.moqt.transcript.v1', 200_000]
-  ])
-  expect(fake.subscriptions.filter(({ track }) => track === 'catalog')).toHaveLength(1)
-  for (const track of ['chat', 'transcript', 'reaction']) {
-    expect(
-      fake.subscriptions.filter((subscription) => subscription.track === track),
-      track
-    ).toHaveLength(1)
-  }
-  await catalog.close()
-})
-
-test('a BroadcastCatalog started by readRecordedEvents is reused by a later listener and start', async () => {
-  // Arrange
-  const fake = recordingSession()
-  fake.setFetch('chat', { objects: [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))] })
-  const catalog = new BroadcastCatalog(fake.session, NS)
-
-  // Act
   const reading = readRecordedEvents(catalog, 'alice')
   await settle()
   fake.open('catalog')[0].deliver(1n, decode(EVENT_CATALOG))
@@ -273,31 +233,25 @@ test('a BroadcastCatalog started by readRecordedEvents is reused by a later list
   })
   await catalog.start()
 
-  // Assert: the later reader gets the existing catalog and no second SUBSCRIBE is sent
-  expect(events.map(({ text }) => text)).toEqual(['hello'])
+  // Assert: the later listener gets the existing catalog without a second SUBSCRIBE
+  expect(events.map(({ eventType, atMicros }) => [eventType, atMicros])).toEqual([
+    ['io.example.reaction.v1', 50_000],
+    ['io.skyway.research.moqt.chat.v1', 100_000],
+    ['io.skyway.research.moqt.transcript.v1', 200_000]
+  ])
   expect(late).toHaveLength(1)
-  expect(fake.subscriptions.filter(({ track }) => track === 'catalog')).toHaveLength(1)
-  await catalog.close()
-})
-
-test('a BroadcastCatalog that already has its catalog is read without another catalog SUBSCRIBE', async () => {
-  // Arrange
-  const fake = recordingSession()
-  fake.setFetch('chat', { objects: [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))] })
-  const catalog = await startedCatalog(fake)
-
-  // Act
-  const events = await readRecordedEvents(catalog, 'alice')
-
-  // Assert
-  expect(events.map(({ text }) => text)).toEqual(['hello'])
-  expect(fake.subscriptions.filter(({ track }) => track === 'catalog')).toHaveLength(1)
+  for (const track of ['catalog', 'chat', 'transcript', 'reaction']) {
+    expect(
+      fake.subscriptions.filter((subscription) => subscription.track === track),
+      track
+    ).toHaveLength(1)
+  }
   await catalog.close()
 })
 
 test('a catalog that is not a valid catalog rejects', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   const catalog = await startedCatalog(fake, '{')
 
   // Act / Assert
@@ -307,7 +261,7 @@ test('a catalog that is not a valid catalog rejects', async () => {
 
 test('a BroadcastCatalog whose publisher is absent rejects without waiting for the publisher', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   fake.absent = true
   const catalog = new BroadcastCatalog(fake.session, NS)
 
@@ -318,7 +272,7 @@ test('a BroadcastCatalog whose publisher is absent rejects without waiting for t
 
 test('a BroadcastCatalog whose start rejects propagates that error', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   const failure = new Error('relay refused the catalog')
   fake.catalogError = failure
   const catalog = new BroadcastCatalog(fake.session, NS)
@@ -329,7 +283,7 @@ test('a BroadcastCatalog whose start rejects propagates that error', async () =>
 
 test('a BroadcastCatalog that ends before its first catalog rejects', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   const catalog = new BroadcastCatalog(fake.session, NS)
   await catalog.start()
 
@@ -345,7 +299,7 @@ test('a BroadcastCatalog that ends before its first catalog rejects', async () =
 
 test('closing the BroadcastCatalog while readRecordedEvents waits rejects it', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   const catalog = new BroadcastCatalog(fake.session, NS)
   await catalog.start()
   const reading = readRecordedEvents(catalog, 'alice')
@@ -360,7 +314,7 @@ test('closing the BroadcastCatalog while readRecordedEvents waits rejects it', a
 
 test('closing the session while readRecordedEvents waits rejects with SessionClosedError', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   const catalog = new BroadcastCatalog(fake.session, NS)
   await catalog.start()
   const reading = readRecordedEvents(catalog, 'alice')
@@ -376,7 +330,7 @@ test('closing the session while readRecordedEvents waits rejects with SessionClo
 
 test('a track subscription failure closes and propagates before fetching anything', async () => {
   // Arrange
-  const fake = recordingSession()
+  const fake = new FakeRecordingSession()
   fake.closeFailures.set('chat', new Error('unsubscribe failed'))
   const catalog = await startedCatalog(fake)
 
@@ -389,8 +343,8 @@ test('a track subscription failure closes and propagates before fetching anythin
 
 test('a rejected fetch propagates its error after the track subscription is closed', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setFetch('chat', { failure: new Error('fetch rejected') })
+  const fake = new FakeRecordingSession()
+  fake.fetchResults.set('chat', { failure: new Error('fetch rejected') })
   const catalog = await startedCatalog(fake)
 
   // Act / Assert
@@ -401,8 +355,8 @@ test('a rejected fetch propagates its error after the track subscription is clos
 
 test('a fetch stream that fails mid-way propagates its error', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setFetch('chat', { objects: [object(1n, 0n, new Uint8Array())], failure: new Error('stream reset') })
+  const fake = new FakeRecordingSession()
+  fake.fetchResults.set('chat', { objects: [object(1n, 0n, new Uint8Array())], failure: new Error('stream reset') })
   const catalog = await startedCatalog(fake)
 
   // Act / Assert
@@ -412,10 +366,10 @@ test('a fetch stream that fails mid-way propagates its error', async () => {
 
 test('legacy chat is recognized, repeated records merge and a later transcript correction replaces the earlier one', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setLargest('chat', { groupId: 2n, objectId: 1n })
-  fake.setLargest('transcript', { groupId: 1n, objectId: 0n })
-  fake.setFetch('chat', {
+  const fake = new FakeRecordingSession()
+  fake.largestByTrack.set('chat', { groupId: 2n, objectId: 1n })
+  fake.largestByTrack.set('transcript', { groupId: 1n, objectId: 0n })
+  fake.fetchResults.set('chat', {
     objects: [
       object(
         1n,
@@ -428,7 +382,7 @@ test('legacy chat is recognized, repeated records merge and a later transcript c
       object(2n, 0n, json([{ M: 100, data: { text: 'hello' } }]))
     ]
   })
-  fake.setFetch('transcript', {
+  fake.fetchResults.set('transcript', {
     objects: [
       object(
         1n,
@@ -491,10 +445,10 @@ test('legacy chat is recognized, repeated records merge and a later transcript c
 
 test('malformed objects and records, records without a safe integer M and records of known types without text are skipped', async () => {
   // Arrange
-  const fake = recordingSession()
-  fake.setLargest('chat', { groupId: 1n, objectId: 3n })
-  fake.setLargest('reaction', { groupId: 1n, objectId: 1n })
-  fake.setFetch('chat', {
+  const fake = new FakeRecordingSession()
+  fake.largestByTrack.set('chat', { groupId: 1n, objectId: 3n })
+  fake.largestByTrack.set('reaction', { groupId: 1n, objectId: 1n })
+  fake.fetchResults.set('chat', {
     objects: [
       object(1n, 0n, new TextEncoder().encode('{')),
       object(1n, 1n, json([{ data: { text: 'no clock' } }, { M: 1.5, data: { text: 'fraction' } }])),
@@ -509,7 +463,7 @@ test('malformed objects and records, records without a safe integer M and record
       object(1n, 3n, json([{ M: 200, data: { text: 'kept' } }]))
     ]
   })
-  fake.setFetch('reaction', {
+  fake.fetchResults.set('reaction', {
     objects: [object(1n, 0n, json([{ M: 100, data: null }, { M: 100 }, { M: 100, data: ['x'] }]))]
   })
   const document = json({

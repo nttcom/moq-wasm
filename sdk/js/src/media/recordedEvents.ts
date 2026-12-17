@@ -1,4 +1,4 @@
-import { type CloseInfo, type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
+import { type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
 import { parseEventTimelineRecords } from './eventTimeline'
@@ -75,15 +75,13 @@ export async function readRecordedEvents(catalog: BroadcastCatalog, participant:
   return mergeEvents(events)
 }
 
-/// The events a replay shows at `positionMicros`: every event at or before
-/// it, in time order, and each speaker's latest transcript utterance from
-/// the preceding 4 s. Empty while the position is undefined.
+/// What `PlaybackGroup.shownEvents` returns: `events` for a chat or
+/// transcript list, `captions` keyed by speaker.
 export type ShownRecordedEvents = {
   readonly events: readonly RecordedEvent[]
   readonly captions: ReadonlyMap<string, RecordedEvent>
 }
 
-/// The implementation of `PlaybackGroup.shownEvents`.
 export function shownRecordedEvents(
   events: readonly RecordedEvent[],
   positionMicros: number | undefined
@@ -111,22 +109,13 @@ function recordedEvent(
   if (typeof M !== 'number' || !Number.isSafeInteger(M) || !Number.isSafeInteger(M * 1000) || data === undefined) {
     return undefined
   }
-  const text = isObject(data) && typeof data.text === 'string' ? data.text : kind === undefined ? undefined : null
-  if (text === null) {
+  const text = isObject(data) && typeof data.text === 'string' ? data.text : undefined
+  if (kind && text === undefined) {
     return undefined
   }
   const speaker =
     kind === 'transcript' && isObject(data) && typeof data.speaker === 'string' ? data.speaker : participant
-  const atMicros = M * 1000
-  return {
-    atMicros,
-    eventType,
-    participant,
-    data,
-    ...(kind === undefined ? {} : { kind }),
-    speaker,
-    ...(text === undefined ? {} : { text })
-  }
+  return { atMicros: M * 1000, eventType, participant, data, kind, speaker, text }
 }
 
 /// Keeps one record of an event timeline whose group objects repeat the
@@ -148,57 +137,17 @@ function mergeEvents(events: RecordedEvent[]): RecordedEvent[] {
 /// The newest catalog text a `BroadcastCatalog` reports, starting its
 /// subscription if needed.
 async function catalogText(catalog: BroadcastCatalog): Promise<string> {
-  let latest: string | undefined
-  let absent = false
-  let closed = false
-  let sessionClosed: CloseInfo | undefined
-  let wake: (() => void) | undefined
-  const notify = () => {
-    const resume = wake
-    wake = undefined
-    resume?.()
-  }
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  const where = catalog.namespace.join('/')
   const unlisten = catalog.listen({
-    onCatalog: (text) => {
-      latest = text
-      notify()
-    },
-    onPublisherAbsent: () => {
-      if (latest === undefined) {
-        absent = true
-        notify()
-      }
-    },
-    onClosed: () => {
-      closed = true
-      notify()
-    }
+    onCatalog: resolve,
+    onPublisherAbsent: () => reject(new Error(`${where} has no catalog`)),
+    onClosed: () => reject(new Error(`${where} catalog closed`))
   })
-  void catalog.session.closed.then((info) => {
-    sessionClosed = info
-    notify()
-  })
+  void catalog.session.closed.then((info) => reject(new SessionClosedError(info)))
   try {
-    for (;;) {
-      if (latest !== undefined) {
-        return latest
-      }
-      if (sessionClosed !== undefined) {
-        throw new SessionClosedError(sessionClosed)
-      }
-      if (closed) {
-        throw new Error(`${catalog.namespace.join('/')} catalog closed`)
-      }
-      if (absent) {
-        throw new Error(`${catalog.namespace.join('/')} has no catalog`)
-      }
-      await catalog.start()
-      if (latest === undefined && sessionClosed === undefined && !closed && !absent) {
-        await new Promise<void>((resolve) => {
-          wake = resolve
-        })
-      }
-    }
+    const [, text] = await Promise.all([catalog.start(), promise])
+    return text
   } finally {
     unlisten()
   }
@@ -213,12 +162,8 @@ async function fetchTrackPayloads(
   name: string
 ): Promise<Uint8Array[]> {
   const subscription = await session.subscribe(namespace, name)
-  let largest: MoqLocation | undefined
-  try {
-    largest = subscription.largest
-  } finally {
-    await subscription.close()
-  }
+  const { largest } = subscription
+  await subscription.close()
   if (!largest) {
     return []
   }

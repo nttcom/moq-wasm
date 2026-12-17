@@ -311,7 +311,7 @@ test('records chat and another event timeline written through the SDK and replay
       { relay: liveViewerE2EConfig.moqtUrl, prefix, namespace }
     )
 
-    // Assert: the replay serves both timelines and the new reading API returns their events
+    // Assert: the replay serves both timelines and readRecordedEvents returns their events
     expect(result.namespaces).toContain(namespace)
     expect(result.catalog.tracks).toEqual(
       expect.arrayContaining([

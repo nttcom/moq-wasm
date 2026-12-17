@@ -391,7 +391,7 @@ test("shownEvents gives the events up to the position and each speaker's caption
   group.seek(T0 + 1 * SECOND)
   const atOne = group.shownEvents(events)
 
-  // Assert: every event up to the position in time order and the latest utterance per speaker
+  // Assert
   expect(atOne.events.map(({ atMicros, text, data }) => [atMicros - T0, text ?? data])).toEqual([
     [0, 'first'],
     [SECOND / 2, '👍'],
