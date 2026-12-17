@@ -63,7 +63,7 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 
 ## Dependencies
 - Minimize external crates; prefer existing dependencies.
-- Adding an external crate or tool that the repository does not use yet requires an ADR at `docs/architecture/decisions/<dependency>.md` (e.g. `docs/architecture/decisions/gstreamer.md`) covering:
+- Adding an external crate or tool that the repository does not use yet requires an ADR at `docs/architecture/decisions/<dependency>.md` (e.g. `docs/architecture/decisions/gstreamer.md`), listed in `docs/architecture/README.md`, covering:
   1. **What** — dependency and purpose.
   2. **Context** — motivating problem or requirement.
   3. **Alternatives** — other crates/approaches and trade-offs.
