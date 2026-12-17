@@ -1,5 +1,5 @@
-// models: crates/robotics/src/arbiter.rs
-// models: crates/robotics/src/record.rs
+// A model of `Arbiter` (crates/robotics/src/arbiter.rs) and
+// `Action::entry_time` (record.rs).
 //
 // From this directory, with Java 27 on PATH for verify:
 // npx -y @informalsystems/quint typecheck arbiter.qnt
@@ -13,6 +13,10 @@
 // Two-entry chunks, dt 1 or 2, age -1..4 and seq 0..2. No overflow.
 // Observe Apply count (surviving suffix), control reason and resulting driver,
 // and Hold reason. Payloads, output ordering and tick scheduling are abstracted.
+//
+// Model-based test: mbt.sh replays traces on an `Arbiter`
+// (crates/robotics/src/arbiter/model_based_tests.rs).
+// mbt: arbiter::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 30
 module arbiter {
   pure val operators = Set("alice", "bob")
   pure val candidates = operators.union(Set("policy"))
@@ -93,6 +97,22 @@ module arbiter {
     nondet age = (-1).to(4).oneOf()
     nondet dt = 1.to(2).oneOf()
     accept(call(k, w, n, age, dt, t))
+  }
+
+  // `step` for the model-based test: time passes slowly and goes past 14, and
+  // losses are rarer, or most random traces reach 14 within a few steps and
+  // the dead man rarely fires.
+  pure val traceKinds = [
+    "action", "action", "action", "tick", "tick", "tick", "left", "start", "start", "end", "loss",
+  ]
+  action traceStep = {
+    nondet t = event.now.to(event.now + 2).oneOf()
+    nondet w = senders.oneOf()
+    nondet i = 0.to(traceKinds.length() - 1).oneOf()
+    nondet n = 0.to(2).oneOf()
+    nondet age = (-1).to(4).oneOf()
+    nondet dt = 1.to(2).oneOf()
+    accept(call(traceKinds[i], w, n, age, dt, t))
   }
 
   val eligible = {

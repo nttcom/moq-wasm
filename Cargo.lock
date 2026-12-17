@@ -3744,6 +3744,7 @@ dependencies = [
  "anyhow",
  "broadcast",
  "bytes",
+ "model-traces",
  "moqt",
  "msf",
  "proptest",
