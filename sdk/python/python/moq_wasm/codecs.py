@@ -4,6 +4,7 @@ carries no codec of its own (docs/architecture/python/sdk.md "No codec in the wh
 import asyncio
 import functools
 import logging
+import math
 import operator
 import time
 from collections import deque
@@ -27,6 +28,8 @@ logger = logging.getLogger("moq_wasm")
 OPUS_SAMPLE_RATE = 48_000
 PCM_LAYOUTS = {1: "mono", 2: "stereo"}
 OPUS_BITRATE = 32_000
+VOICE_ACTIVITY_MAX_LEVEL = 50
+QUIETEST_LEVEL = 127
 
 END_OF_GROUP_STATUS = 3
 VIDEO_CONFIG_ID = 0x0D
@@ -184,6 +187,31 @@ def _pcm_layout(num_channels: int) -> str:
     return layout
 
 
+@dataclass(frozen=True)
+class AudioLevel:
+    """An RFC 6464 §3 audio level: `level` in -dBov, from 0 (loudest) to 127 (silence), and
+    `voice_activity`, the V bit."""
+
+    level: int
+    voice_activity: bool
+
+
+def audio_level_of_samples(samples: np.ndarray) -> AudioLevel:
+    """The `AudioLevel` of normalized samples in [-1, 1], as the browser SDK computes it: RMS in
+    -dBov rounded to the nearest level, clamped to 0-127, with voice activity up to level 50."""
+    values: list[float] = samples.tolist()
+    sum_of_squares = 0.0
+    for sample in values:
+        sum_of_squares += sample * sample
+    rms = math.sqrt(sum_of_squares / len(values)) if values else 0.0
+    level = min(QUIETEST_LEVEL, math.floor(-20 * math.log10(rms) + 0.5)) if rms > 0 else QUIETEST_LEVEL
+    return AudioLevel(max(0, level), level <= VOICE_ACTIVITY_MAX_LEVEL)
+
+
+def _audio_level_of_pcm(samples: np.ndarray) -> AudioLevel:
+    return audio_level_of_samples(samples.reshape(-1).astype(np.float32) / np.float32(32768.0))
+
+
 class OpusEncoder:
     """Turns 16-bit PCM at any rate into 20 ms Opus packets at 48 kHz of `channels` channels, mono
     or stereo, at `bitrate` bits a second. Raises ValueError for another channel count. With
@@ -204,6 +232,7 @@ class OpusEncoder:
         self._suppressor_held = 0
         self._fifo = av.AudioFifo()
         self.frame_samples = self._encoder.frame_size
+        self._last_chunk: np.ndarray | None = None
 
     def encode(self, pcm: bytes, sample_rate: int, num_channels: int = 1) -> list[bytes]:
         """Returns the packets `pcm`, 16-bit PCM at `sample_rate` with `num_channels` interleaved
@@ -211,6 +240,13 @@ class OpusEncoder:
         wait for the next call. The layout and rate may change from one call to the next. Raises
         ValueError, taking none of `pcm`, for more than two channels and for a `sample_rate` that is
         not a positive integer."""
+        return [packet for packet, _ in self.encode_with_level(pcm, sample_rate, num_channels)]
+
+    def encode_with_level(
+        self, pcm: bytes, sample_rate: int, num_channels: int = 1
+    ) -> list[tuple[bytes, AudioLevel]]:
+        """As `encode`, each packet paired with the LOC Audio Level (draft-ietf-moq-loc-04
+        §2.3.3.2) of the 20 ms of PCM it encodes."""
         self._write(self._resampler.resample(pcm, sample_rate, num_channels))
         return self._encode_fifo()
 
@@ -218,13 +254,19 @@ class OpusEncoder:
         """The packets of the samples the encoder still holds, at the end of a stream: at least the
         input's duration, the last packet padded with silence. The encoder takes no more PCM after
         it."""
+        return [packet for packet, _ in self.finish_with_level()]
+
+    def finish_with_level(self) -> list[tuple[bytes, AudioLevel]]:
+        """As `finish`, each packet paired with the LOC Audio Level (draft-ietf-moq-loc-04
+        §2.3.3.2) of the PCM it encodes."""
         self._write(self._resampler.flush())
         if self._suppressor is not None:
             self._write(bytes(NoiseSuppressor.LATENCY_SAMPLES * self._channels * 2))
         self._write(bytes(-self._fifo.samples % self.frame_samples * self._channels * 2))
         self._suppressor_held = 0
         packets = self._encode_fifo()
-        packets.extend(bytes(packet) for packet in self._encoder.encode(None))
+        for packet in self._encoder.encode(None):
+            packets.append((bytes(packet), self._flush_level(packet)))
         return packets
 
     @property
@@ -247,12 +289,24 @@ class OpusEncoder:
         frame.sample_rate = OPUS_SAMPLE_RATE
         self._fifo.write(frame)
 
-    def _encode_fifo(self) -> list[bytes]:
-        packets = []
+    def _encode_fifo(self) -> list[tuple[bytes, AudioLevel]]:
+        packets: list[tuple[bytes, AudioLevel]] = []
         while (chunk := self._fifo.read(self.frame_samples)) is not None:
             chunk.pts = None
-            packets.extend(bytes(packet) for packet in self._encoder.encode(chunk))
+            samples = chunk.to_ndarray().reshape(-1)
+            level = _audio_level_of_pcm(samples)
+            packets.extend((bytes(packet), level) for packet in self._encoder.encode(chunk))
+            self._last_chunk = samples.copy()
         return packets
+
+    def _flush_level(self, packet: av.Packet) -> AudioLevel:
+        # The encoder's delay holds the last samples of the last frame for the flush packet.
+        chunk = self._last_chunk
+        if chunk is None:
+            return AudioLevel(QUIETEST_LEVEL, False)
+        samples = (packet.duration or 0) * self._channels
+        tail = chunk[-samples:] if 0 < samples < len(chunk) else chunk
+        return _audio_level_of_pcm(tail)
 
 
 class VideoDecoder:
