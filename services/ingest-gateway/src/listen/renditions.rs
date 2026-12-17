@@ -113,4 +113,9 @@ async fn publish(
             tracing::warn!(track_namespace = %namespace_path, rendition = %rendition.name, error = ?err, "failed to publish rendition");
         }
     }
+    for (track, rendition) in tracks.iter_mut().zip(&renditions) {
+        if let Err(err) = track.finish().await {
+            tracing::warn!(track_namespace = %namespace_path, rendition = %rendition.name, error = ?err, "failed to publish rendition");
+        }
+    }
 }

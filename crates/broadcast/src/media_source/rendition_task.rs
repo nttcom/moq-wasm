@@ -54,11 +54,13 @@ impl RenditionTask {
                             }
                         }
                         RenditionCommand::Remove(done_sender) => {
-                            let _ = done_sender.send(broadcast.remove_track(&track_name).await);
+                            let _ = done_sender
+                                .send(remove(&mut track, &broadcast, &track_name).await);
                         }
                         RenditionCommand::End(done_sender) => {
                             command_receiver.close();
-                            let _ = done_sender.send(broadcast.remove_track(&track_name).await);
+                            let _ = done_sender
+                                .send(remove(&mut track, &broadcast, &track_name).await);
                             return;
                         }
                     }
@@ -150,6 +152,15 @@ impl RenditionTask {
     }
 }
 
+async fn remove(
+    track: &mut RenditionTrack,
+    broadcast: &Broadcast,
+    track_name: &str,
+) -> anyhow::Result<()> {
+    let finished = track.finish().await;
+    finished.and(broadcast.remove_track(track_name).await)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -161,7 +172,7 @@ mod tests {
     use crate::{
         broadcast::SourceTracks,
         rendition_track::{RenditionConfig, RenditionKeyframes},
-        test_support::{FakeRelay, TEST_TIMEOUT},
+        test_support::{FakeRelay, TEST_TIMEOUT, cmaf_video_frames, rendition_config},
         writer::BroadcastWriter,
     };
 
@@ -181,17 +192,8 @@ mod tests {
             let mut relay = FakeRelay::spawn_gated(name, Some(namespace_gate), None);
             let broadcast = relay.broadcast(&["live"]).await;
             let writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
-            let track = RenditionTrack::new(
-                &writer,
-                RenditionConfig {
-                    track: "video_low".to_string(),
-                    label: "Low".to_string(),
-                    bitrate: None,
-                    framerate: None,
-                    cmaf: false,
-                    keyframes: RenditionKeyframes::SameFrames,
-                },
-            );
+            let track =
+                RenditionTrack::new(&writer, rendition_config(RenditionKeyframes::SameFrames));
             let keyframe_requests = Arc::new(Notify::new());
             let mut task = RenditionTask::run(
                 track,
@@ -331,5 +333,59 @@ mod tests {
             .find(|track| track.name == "video_low")
             .expect("the rendition must be listed");
         assert_eq!((low.width, low.height), (Some(1280), Some(720)));
+    }
+
+    #[tokio::test]
+    async fn a_removed_cmaf_rendition_carries_its_last_frame() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("rendition-task-cmaf-removed");
+        let broadcast = relay.broadcast(&["live"]).await;
+        let writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
+        let mut track = RenditionTrack::new(
+            &writer,
+            RenditionConfig {
+                cmaf: true,
+                ..rendition_config(RenditionKeyframes::SameFrames)
+            },
+        );
+        track
+            .push(MediaEvent::VideoConfig(vp8_config(64, 48)))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_low_cmaf").await;
+        let mut task = RenditionTask::run(
+            track,
+            broadcast,
+            "video_low".to_string(),
+            Arc::new(Notify::new()),
+        );
+        for (pts_us, is_keyframe) in [(40_000, true), (80_000, false)] {
+            let pts = Timestamp::from_micros(pts_us);
+            task.push(MediaEvent::Video(VideoSample {
+                data: Bytes::from_static(b"frame"),
+                is_keyframe,
+                pts,
+                dts: pts,
+            }))
+            .unwrap();
+        }
+
+        // Act
+        let (done_sender, done_receiver) = oneshot::channel();
+        task.command_sender()
+            .send(RenditionCommand::Remove(done_sender))
+            .await
+            .unwrap();
+        done_receiver.await.unwrap().unwrap();
+
+        // Assert
+        let fragments = relay.subscribed_objects(&subscription, 2).await;
+        let timing = writer.shared_timing();
+        let group = timing.alignment.aligned(40_000).unwrap();
+        let origin = timing.seeded_capture_origin().unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, origin),
+            [(group, 40), (group, 80)]
+        );
     }
 }

@@ -92,13 +92,15 @@ impl TrackPublisher {
     }
 
     pub(crate) async fn remove_track(&mut self, track_name: &str) -> Result<()> {
+        let mut finished = Ok(());
         if track_name == self.tracks.video {
             self.video_published = false;
+            finished = self.finish_cmaf_video().await;
         }
         if self.tracks.audio.as_deref() == Some(track_name) {
             self.audio_only_group_start_us = None;
         }
-        self.broadcast.remove_track(track_name).await
+        finished.and(self.broadcast.remove_track(track_name).await)
     }
 
     pub(crate) fn shared_timing(&self) -> SharedTiming {
@@ -109,6 +111,7 @@ impl TrackPublisher {
         match event {
             MediaEvent::Streams(_) => Ok(()),
             MediaEvent::VideoConfig(config) => {
+                self.finish_cmaf_video().await?;
                 self.video_published = true;
                 self.video_codec = VideoCodec::from(config);
                 self.video_cmaf = self.tracks.cmaf.then(|| CmafVideo::new(config.clone()));
@@ -253,6 +256,19 @@ impl TrackPublisher {
         Ok(())
     }
 
+    pub(crate) async fn finish_cmaf_video(&mut self) -> Result<()> {
+        let Some(cmaf) = &mut self.video_cmaf else {
+            return Ok(());
+        };
+        let Some(object) = cmaf.finish()? else {
+            return Ok(());
+        };
+        self.broadcast
+            .send_object(&cmaf_track_name(&self.tracks.video), object)
+            .await?;
+        Ok(())
+    }
+
     async fn publish_timeline(&mut self, group_id: u64, captured_at: Timestamp) -> Result<()> {
         self.timeline
             .record(group_id, captured_at.micros(), captured_at.millis());
@@ -382,15 +398,15 @@ pub(crate) fn wall_clock() -> Timestamp {
 mod tests {
     use std::time::Duration;
 
-    use mediapack::aac::AudioSpecificConfig;
+    use mediapack::{VideoConfig, aac::AudioSpecificConfig, vp8::Vp8Config};
     use tokio::sync::{Notify, mpsc};
 
     use super::*;
     use crate::{
         broadcast::{VIDEO_TRACK_NAME, VideoTrackInfo},
         test_support::{
-            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, unwatched_broadcast,
-            video_sample, vp8_config,
+            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, cmaf_video_frames, decode_times, keyframe_at,
+            unwatched_broadcast, video_sample, vp8_config,
         },
     };
 
@@ -770,6 +786,12 @@ mod tests {
                     }
                 }
             }
+            if let Some(object) = video_cmaf.finish().unwrap() {
+                published.video_cmaf.push(object.group);
+            }
+            if let Some(object) = rendition_cmaf.finish().unwrap() {
+                published.rendition_cmaf.push(object.group);
+            }
             published
         }
 
@@ -796,15 +818,9 @@ mod tests {
                 }
                 // Assert: a rendition keyframe takes the id of the source keyframe it follows
                 prop_assert_eq!(&published.rendition_misses, &[]);
-                // Assert: each fragment starts the group its LOC object started (cmsf-01 §3.2)
-                prop_assert_eq!(
-                    &published.video_cmaf[..],
-                    &published.video[..published.video_cmaf.len()]
-                );
-                prop_assert_eq!(
-                    &published.rendition_cmaf[..],
-                    &published.rendition[..published.rendition_cmaf.len()]
-                );
+                // Assert: each LOC object has a fragment that starts the group it started (cmsf-01 §3.2)
+                prop_assert_eq!(&published.video_cmaf, &published.video);
+                prop_assert_eq!(&published.rendition_cmaf, &published.rendition);
             }
         }
     }
@@ -936,6 +952,66 @@ mod tests {
             .saturating_add(Timestamp::from_micros(40_000));
         assert_eq!(decoded.len(), 1);
         assert!(decoded[0].micros().abs_diff(captured.micros()) <= VIDEO_TICK_US);
+    }
+
+    #[tokio::test]
+    async fn the_cmaf_video_carries_the_last_frame_of_the_removed_video() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("publisher-cmaf-video-removed");
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
+        publisher
+            .push(&MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_cmaf").await;
+        publisher.push(&keyframe_at(40_000)).await.unwrap();
+        publisher.push(&video_at(80_000, false)).await.unwrap();
+
+        // Act
+        publisher.remove_track(VIDEO_TRACK_NAME).await.unwrap();
+
+        // Assert
+        let fragments = relay.subscribed_objects(&subscription, 2).await;
+        let group = publisher.timing.alignment.aligned(40_000).unwrap();
+        let origin = publisher.timing.seeded_capture_origin().unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, origin),
+            [(group, 40), (group, 80)]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_cmaf_video_carries_the_keyframe_it_held_at_a_configuration_change() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("publisher-cmaf-video-reconfigured");
+        let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
+        publisher
+            .push(&MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_cmaf").await;
+        publisher.push(&keyframe_at(0)).await.unwrap();
+        publisher.push(&keyframe_at(40_000)).await.unwrap();
+
+        // Act
+        publisher
+            .push(&MediaEvent::VideoConfig(VideoConfig::Vp8(Vp8Config {
+                width: 128,
+                height: 96,
+            })))
+            .await
+            .unwrap();
+        publisher.push(&keyframe_at(80_000)).await.unwrap();
+        publisher.push(&video_at(120_000, false)).await.unwrap();
+
+        // Assert: the keyframe at 40 ms starts its group on the CMAF track too
+        let fragments = relay.subscribed_objects(&subscription, 3).await;
+        let group = |pts_us| publisher.timing.alignment.aligned(pts_us).unwrap();
+        let origin = publisher.timing.seeded_capture_origin().unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, origin),
+            [(group(0), 0), (group(40_000), 40), (group(80_000), 80)]
+        );
     }
 
     #[tokio::test]

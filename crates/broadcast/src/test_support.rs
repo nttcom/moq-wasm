@@ -1,11 +1,15 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use mediapack::{MediaEvent, Timestamp, VideoConfig, VideoSample, mp4::Demuxer, vp8::Vp8Config};
+use mediapack::{
+    MediaEvent, Timestamp, VideoConfig, VideoSample,
+    mp4::{Demuxer, Fmp4TrackMuxer},
+    vp8::Vp8Config,
+};
 
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, SessionEvent, TrackName,
-    TrackNamespace,
+    TrackNamespace, TrackObject,
     publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
@@ -17,7 +21,10 @@ mod fake_relay;
 
 pub(crate) use fake_relay::FakeRelay;
 
-use crate::namespace_path::join_namespace;
+use crate::{
+    namespace_path::join_namespace,
+    rendition_track::{RenditionConfig, RenditionKeyframes},
+};
 
 pub(crate) fn utf8_path(namespace: &TrackNamespace) -> String {
     join_namespace(&namespace.utf8_fields().expect("test namespaces are UTF-8"))
@@ -73,6 +80,39 @@ pub(crate) fn decode_times(init_segment: &[u8], fragments: &[Bytes]) -> Vec<Time
             _ => None,
         })
         .collect()
+}
+
+/// Each fragment of a `vp8_config` CMAF video track as its group id and its
+/// decode time in whole milliseconds after `capture_origin`, in track order.
+pub(crate) fn cmaf_video_frames(
+    mut fragments: Vec<TrackObject>,
+    capture_origin: Timestamp,
+) -> Vec<(u64, u64)> {
+    fragments.sort_by_key(|fragment| (fragment.group_id, fragment.object_id));
+    let init = Fmp4TrackMuxer::video(vp8_config()).init_segment().unwrap();
+    let payloads: Vec<Bytes> = fragments
+        .iter()
+        .map(|fragment| fragment.payload.clone())
+        .collect();
+    fragments
+        .iter()
+        .zip(decode_times(&init, &payloads))
+        .map(|(fragment, decoded)| {
+            let after_origin_us = decoded.saturating_sub(capture_origin).micros();
+            (fragment.group_id, (after_origin_us + 500) / 1000)
+        })
+        .collect()
+}
+
+pub(crate) fn rendition_config(keyframes: RenditionKeyframes) -> RenditionConfig {
+    RenditionConfig {
+        track: "video_low".to_string(),
+        label: "Low".to_string(),
+        bitrate: None,
+        framerate: None,
+        cmaf: false,
+        keyframes,
+    }
 }
 
 pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {

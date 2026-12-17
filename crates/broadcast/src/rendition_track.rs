@@ -69,6 +69,7 @@ impl RenditionTrack {
     pub async fn push(&mut self, event: MediaEvent) -> Result<()> {
         match event {
             MediaEvent::VideoConfig(config) => {
+                self.finish().await?;
                 self.video_codec = VideoCodec::from(&config);
                 self.cmaf = self.config.cmaf.then(|| CmafVideo::new(config.clone()));
                 let info = VideoTrackInfo {
@@ -147,6 +148,22 @@ impl RenditionTrack {
         }
     }
 
+    /// Sends the CMAF fragment of the last frame, which waits for a next
+    /// frame to give its duration. Call it once no frame follows: before the
+    /// track is removed, or when the rendition ends.
+    pub async fn finish(&mut self) -> Result<()> {
+        let Some(cmaf) = &mut self.cmaf else {
+            return Ok(());
+        };
+        let Some(object) = cmaf.finish()? else {
+            return Ok(());
+        };
+        self.broadcast
+            .send_object(&cmaf_track_name(&self.config.track), object)
+            .await?;
+        Ok(())
+    }
+
     fn boundary(&mut self, is_keyframe: bool, presentation_us: u64) -> GroupBoundary {
         if !is_keyframe {
             return GroupBoundary::Within;
@@ -164,7 +181,7 @@ impl RenditionTrack {
 mod tests {
     use std::sync::Arc;
 
-    use mediapack::{Timestamp, mp4::Fmp4TrackMuxer};
+    use mediapack::{Timestamp, VideoConfig, mp4::Fmp4TrackMuxer, vp8::Vp8Config};
     use msf::Dependency;
     use tokio::sync::{Notify, mpsc};
 
@@ -172,21 +189,10 @@ mod tests {
     use crate::{
         broadcast::VIDEO_TRACK_NAME,
         test_support::{
-            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, decode_times, keyframe_at, unwatched_broadcast,
-            vp8_config,
+            FakeRelay, TEST_TIMEOUT, VIDEO_TICK_US, cmaf_video_frames, decode_times, keyframe_at,
+            rendition_config, unwatched_broadcast, vp8_config,
         },
     };
-
-    fn rendition_config(keyframes: RenditionKeyframes) -> RenditionConfig {
-        RenditionConfig {
-            track: "video_low".to_string(),
-            label: "Low".to_string(),
-            bitrate: None,
-            framerate: None,
-            cmaf: false,
-            keyframes,
-        }
-    }
 
     fn rendition(writer: &BroadcastWriter, keyframes: RenditionKeyframes) -> RenditionTrack {
         RenditionTrack::new(writer, rendition_config(keyframes))
@@ -447,5 +453,47 @@ mod tests {
             .saturating_add(Timestamp::from_micros(40_000));
         assert_eq!(decoded.len(), 1);
         assert!(decoded[0].micros().abs_diff(captured.micros()) <= VIDEO_TICK_US);
+    }
+
+    #[tokio::test]
+    async fn the_cmaf_rendition_carries_the_keyframe_it_held_at_a_configuration_change() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("rendition-cmaf-reconfigured");
+        let broadcast = relay.broadcast(&["live"]).await;
+        let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
+        let mut rendition = RenditionTrack::new(
+            &writer,
+            RenditionConfig {
+                cmaf: true,
+                ..rendition_config(RenditionKeyframes::SameFrames)
+            },
+        );
+        rendition
+            .push(MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "video_low_cmaf").await;
+        rendition.push(keyframe_at(0)).await.unwrap();
+        rendition.push(keyframe_at(40_000)).await.unwrap();
+
+        // Act
+        rendition
+            .push(MediaEvent::VideoConfig(VideoConfig::Vp8(Vp8Config {
+                width: 128,
+                height: 96,
+            })))
+            .await
+            .unwrap();
+        rendition.push(keyframe_at(80_000)).await.unwrap();
+        rendition.push(keyframe_at(120_000)).await.unwrap();
+
+        // Assert: the keyframe at 40 ms starts its group on the CMAF track too
+        let fragments = relay.subscribed_objects(&subscription, 3).await;
+        let timing = writer.shared_timing();
+        let group = |pts_us| timing.alignment.aligned(pts_us).unwrap();
+        assert_eq!(
+            cmaf_video_frames(fragments, timing.seeded_capture_origin().unwrap()),
+            [(group(0), 0), (group(40_000), 40), (group(80_000), 80)]
+        );
     }
 }
