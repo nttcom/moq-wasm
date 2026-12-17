@@ -497,7 +497,8 @@ impl Track {
     ) -> bool {
         let is_first_creation = self.is_creating() && self.last_producer_end.is_none();
         !self.producers.contains_key(&publisher_session_id)
-            && (is_first_creation || self.wants(publisher_peer))
+            && ((is_first_creation && publisher_peer == SessionPeer::Client)
+                || self.wants(publisher_peer))
     }
 
     /// The Forward State the upstream subscription of `producer` belongs

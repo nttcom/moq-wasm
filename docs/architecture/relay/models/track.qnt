@@ -202,7 +202,7 @@ module track {
   pure def takes(state: State, publisher: str): bool =
     val t = state.track
     val isFirstCreation = state.creations.get(t.gen) == Creating and not(t.lastProducerEnd)
-    not(feeders(t).contains(publisher)) and (isFirstCreation or wants(t, publisher))
+    not(feeders(t).contains(publisher)) and ((isFirstCreation and not(isRelay(publisher))) or wants(t, publisher))
 
   pure def markCreated(state: State): State =
     if (state.creations.get(state.track.gen) == Creating)
@@ -757,15 +757,13 @@ module track {
   // flight instead of ending.
   val noDoneWhileAwaitingProducer: bool = not(st.doneWhileAwaitingProducer)
 
-  // Split horizon: an answered relay subscriber is served from relay
-  // publishers alone only while a client wants the track, so two relays
-  // feeding each other never keep a track alive between them. An accepting
-  // one may be, until its reservation goes: the first creation takes a relay
-  // publisher even once its clients cancelled (`Track::takes`).
+  // Split horizon: a relay subscriber is served from relay publishers alone
+  // only while a client wants the track, so two relays feeding each other
+  // never keep a track alive between them.
   val splitHorizon: bool =
     val t = st.track
     val relayServedByRelays = and {
-      t.consumers.exists(x => isRelay(x) and st.subs.get(x).phase == Subscribed),
+      t.consumers.exists(x => isRelay(x)),
       t.producers != Set(),
       t.producers.forall(p => isRelay(p.pub)),
     }
