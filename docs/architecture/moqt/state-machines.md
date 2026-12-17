@@ -33,7 +33,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | NEW_GROUP_REQUEST throttle | explicit, the model's types field by field: `OriginTrack.new_group_requests: Option<NewGroupRequests>` (`None` = `Disabled`) in `moqt/domains/original_publisher.rs`; `NewGroupRequests{open_group: Option<OpenGroup>, outstanding: Option<Outstanding>}` in `moqt/domains/origin/new_group_requests.rs` (independent: a request before the first group is `PassedOn` with no open group; a late enable seeds the open group from the numbering); `DelayEnded` / `DelayDone` are `NewGroupDelayTask` progress | `Disabled`, `Enabled{NoGroup \| Open(g)} × {NotOutstanding \| PassedOn \| Delayed}` | [`new_group_requests.qnt`](models/new_group_requests.qnt) |
 | Cache expiry | `cache.entries`, `cache_expiry: Option<CacheExpiryTask>` | `Empty`, `Holding{Armed(at) \| Unarmed}` | — |
 | FETCH serve task | `OriginState.fetches[key]` presence | `Serving`, `Absent` | — |
-| `TrackReader` read task | task position, channel closed | `AwaitingReceiver`, `FetchingPrefix`, `Reading`, `Draining`, `Done`; `awaiting_new_group`: `Waiting{held}`, `FetchingFallback`, `Live` | — |
+| `TrackReader` read task | task position, channel closed | `AwaitingReceiver`, `FetchingPrefix`, `Reading`, `Draining`, `Done`; `awaiting_new_group`: `Waiting{held}`, `FetchingFallback`, `Live` | [`track_reader.qnt`](models/track_reader.qnt) (new-group wait and fallback only) |
 
 ## Subscriber side
 
