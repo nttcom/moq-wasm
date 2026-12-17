@@ -169,6 +169,16 @@ impl TrackCache {
         Self::with_disk(None)
     }
 
+    /// A cache whose subgroup-opened channel holds `capacity` runs, so that a
+    /// test can make its receivers lag.
+    #[cfg(test)]
+    pub(crate) fn with_subgroup_opened_capacity(capacity: usize) -> Self {
+        Self {
+            subgroup_opened_sender: broadcast::channel(capacity).0,
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn with_disk(disk: Option<DiskSink>) -> Self {
         Self {
             ledger: RwLock::new(Ledger::default()),
@@ -767,6 +777,9 @@ impl TrackCache {
         true
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {

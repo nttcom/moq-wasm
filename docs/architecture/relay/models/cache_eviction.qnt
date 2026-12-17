@@ -11,9 +11,19 @@
 // npx -y @informalsystems/quint run --main relay_cache_eviction --invariant safety --max-steps 24 --max-samples 100000 --seed=0x105f348a167fd9e7 cache_eviction.qnt
 // Check every run up to N steps (Apalache, Java 21+):
 // npx -y @informalsystems/quint verify --main relay_cache_eviction --server-endpoint localhost:19102 --invariant safety --max-steps N cache_eviction.qnt
-// models: services/relay/src/modules/data_plane/cache/track_cache.rs
-// models: services/relay/src/modules/data_plane/cache/track_cache/ledger.rs
-// models: services/relay/src/modules/data_plane/cache/track_cache/open_subgroup.rs
+//
+// Model-based test: mbt.sh replays `traceStep` traces on a TrackCache
+// (track_cache/model_based_tests.rs). Each action maps to:
+//   insert: OpenSubgroupGuard::insert
+//   refill: TrackCache::insert
+//   finish: OpenSubgroupGuard::finish
+//   reset: drop the guard unfinished
+//   reopen: TrackCache::open_subgroup
+//   poll: one poll of next_subgroup_object_or_wait
+//   expire: advance the paused clock to the Max Cache Duration deadline the
+//     test gives the object
+//   removeObject: TrackCache::evict's removal of that object alone
+// mbt: modules::data_plane::cache::track_cache::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 30
 module relay_cache_eviction {
   pure val ids = Set(0, 1, 2)
   pure def larger(a: int, b: int): int = if (a > b) a else b
@@ -108,11 +118,25 @@ module relay_cache_eviction {
           or (result == Evicted and not(st.unread.contains((g, lost)))) }
     }
   }
+  action finish = close(Fin)
+  action reset = close(Reset)
+  action stay = st' = st
   action step = {
     nondet i = ids.oneOf()
     nondet g = Set(0, 1).oneOf()
-    any { insert, refill(i), expire(i), removeObject(i), close(Fin), close(Reset),
-      reopen, poll(g), st' = st }
+    any { insert, refill(i), expire(i), removeObject(i), finish, reset, reopen, poll(g), stay }
+  }
+  // `step` for the model-based test, weighted by repeating actions: otherwise
+  // a subgroup closed before its objects arrive leaves most random traces
+  // stuttering.
+  action traceStep = {
+    nondet i = ids.oneOf()
+    nondet g = Set(0, 1).oneOf()
+    any {
+      insert, insert, insert, insert, refill(i), refill(i),
+      expire(i), expire(i), expire(i), removeObject(i), removeObject(i), removeObject(i),
+      finish, reset, reopen, reopen, poll(g), poll(g), poll(g), poll(g), stay,
+    }
   }
 
   val generationsIsolated = not(st.leaked) and

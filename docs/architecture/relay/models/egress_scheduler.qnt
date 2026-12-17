@@ -24,8 +24,16 @@
 // npx -y @informalsystems/quint test --main relay_egress_scheduler egress_scheduler.qnt
 // npx -y @informalsystems/quint run --main relay_egress_scheduler --invariant safety egress_scheduler.qnt
 // npx -y @informalsystems/quint verify --main relay_egress_scheduler --server-endpoint localhost:19103 --invariant safety --max-steps 6 egress_scheduler.qnt
-// models: services/relay/src/modules/data_plane/egress/scheduler.rs
-// models: services/relay/src/modules/domain/delivery_control.rs
+//
+// Model-based test: mbt.sh replays traces on an EgressScheduler task
+// (egress/scheduler/model_based_tests.rs) over a TrackCache whose
+// subgroup-opened channel holds one run. `arrive` opens the run's subgroup,
+// caches its object and resets the stream; `update` is
+// Consumer::update_delivery. The scheduler stops before each `select!` until
+// the test picks the source of the wake (`SchedulerSteps`); a scan sends every
+// task before the scheduler stops again, and `send` takes the task of its run
+// from the channel.
+// mbt: modules::data_plane::egress::scheduler::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 30
 module relay_egress_scheduler {
   pure val groups = Set(0, 1)
   pure def key(r: int): int = if (r <= 2) 0 else 1
@@ -64,9 +72,11 @@ module relay_egress_scheduler {
     }
   }
 
+  // Consumer::update_delivery notifies the scheduler only when the update
+  // changes the control.
   action update(f: bool, at: int): bool = {
     val reset = at < s.start or (f and not(s.forward))
-    s' = { ...s, forward: f, start: at, changed: true,
+    s' = { ...s, forward: f, start: at, changed: s.changed or f != s.forward or at != s.start,
       restart: reset or s.restart, floor: if (reset) s.largest else s.floor }
   }
 
@@ -108,13 +118,17 @@ module relay_egress_scheduler {
     }
   }
 
+  action wakeOpened = wake(Opened)
+  action wakeLagged = wake(Lagged)
+  action wakeUpdated = wake(Updated)
+
   action step = any {
     nondet k = groups.oneOf()
     arrive(k),
     nondet f = Set(false, true).oneOf()
     nondet at = Set(0, 1, 4).oneOf()
     update(f, at),
-    wake(Opened), wake(Lagged), wake(Updated),
+    wakeOpened, wakeLagged, wakeUpdated,
     nondet r = s.work.oneOf()
     send(r),
   }
