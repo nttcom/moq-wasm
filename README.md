@@ -55,6 +55,8 @@ flowchart LR
 
 ## Use cases
 
+More runnable demos are indexed [by goal and language in `examples/README.md`](examples/README.md).
+
 | Domain | Capabilities | Starting points |
 | --- | --- | --- |
 | **Messaging & collaboration** | Event timelines, `FETCH` catch-up | [Whiteboard](https://nttcom.github.io/moq-wasm/examples/whiteboard/), [Message](https://nttcom.github.io/moq-wasm/examples/message/) |
@@ -67,7 +69,7 @@ flowchart LR
 
 ## SDKs
 
-All three SDKs interoperate, follow `GOAWAY`, reconnect automatically, and support JWT auth.
+All three SDKs interoperate, follow `GOAWAY`, reconnect automatically, and support JWT auth. See [`sdk/README.md`](sdk/README.md) for a comparison and how to choose one.
 
 | SDK | Guide | API | Highlights |
 | --- | --- | --- | --- |
@@ -81,6 +83,8 @@ All three SDKs interoperate, follow `GOAWAY`, reconnect automatically, and suppo
 - Private namespaces: self-host [`relay`](services/relay/README.md) with [`vts`](services/vts/README.md).
 
 ## Server & gateway stack
+
+See [`services/README.md`](services/README.md) for every service's role and dependencies.
 
 ### Relay & platform
 
@@ -164,7 +168,7 @@ Press **接続** (Connect) to view three test-pattern cameras at location `demo`
 
 ## Development
 
-From `nix develop` (after `npm ci`), start each service in its own terminal:
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for build, test, lint, and PR workflow. From `nix develop` (after `npm ci`), start each service in its own terminal:
 
 ```shell
 make relay            # https://127.0.0.1:4433 + VTS
