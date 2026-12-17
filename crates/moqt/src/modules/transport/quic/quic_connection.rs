@@ -86,12 +86,7 @@ impl TransportConnection for QUICConnection {
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
         let (sender, receiver) = self.connection.accept_bi().await?;
-        Ok((
-            Box::new(QUICSendStream::new(sender)),
-            Box::new(QUICReceiveStream {
-                recv_stream: receiver,
-            }),
-        ))
+        Ok(boxed_bi(sender, receiver))
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {

@@ -112,11 +112,7 @@ impl TransportConnection for WtConnection {
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        let (send, recv) = self.session.accept_bi().await?;
-        Ok((
-            Box::new(WtSendStream::new(send)),
-            Box::new(WtReceiveStream { recv_stream: recv }),
-        ))
+        Ok(boxed_bi(self.session.accept_bi().await?))
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
