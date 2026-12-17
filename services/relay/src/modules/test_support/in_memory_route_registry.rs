@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use tokio::sync::Notify;
 
 use crate::modules::{
-    cascading::route_registry::{RelayInfo, RelayRouteRegistry},
+    cascading::route_registry::{MigrationCandidate, RelayInfo, RelayRouteRegistry},
     domain::track_key::{TrackKey, TrackNamespace},
 };
 
@@ -117,8 +117,8 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
         Ok(())
     }
 
-    async fn find_migration_target(&self) -> anyhow::Result<Option<String>> {
-        Ok(None)
+    async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
+        Ok(Vec::new())
     }
 
     async fn register_namespace_publisher(

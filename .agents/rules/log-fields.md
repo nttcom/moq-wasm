@@ -97,7 +97,7 @@ Use only field names from this table; add new names here before using them:
 | `token_verification` | Whether VTS token verification is configured |
 | `client_sessions` / `relay_sessions` | Client and relay-peer session counts (at drain start) |
 | `remaining_client_sessions` | Client sessions still connected when the drain timeout expired |
-| `migration_target` | Migration target host in a drain (`""` when none) |
+| `migration_targets` | Migration target hosts of a drain with the client sessions sent to each (`host=count,...`; `""` when none) |
 | `drain_timeout_secs` | Shutdown drain timeout in seconds |
 | `track_count` | Number of tracks a departing upstream relay fed |
 | `disk_cache_dir` / `disk_cache_max_bytes` | Disk cache directory and byte limit |

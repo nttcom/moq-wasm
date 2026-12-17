@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use redis::AsyncCommands;
 use tokio::sync::watch;
 
-use super::{RelayInfo, RelayRouteRegistry};
+use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry};
 use crate::modules::domain::track_key::{TrackKey, TrackNamespace};
 use crate::modules::observability::stats_export_task::unix_millis_now;
 
@@ -200,10 +200,10 @@ impl RedisRelayRouteRegistry {
         format!("{}{relay_id}", Self::RELAY_KEY_PREFIX)
     }
 
-    fn pick_migration_target(
+    fn migration_candidates(
         self_relay_id: &str,
         relays: &[(String, HashMap<String, String>)],
-    ) -> Option<String> {
+    ) -> Vec<MigrationCandidate> {
         relays
             .iter()
             .filter(|(relay_id, values)| {
@@ -211,15 +211,18 @@ impl RedisRelayRouteRegistry {
                     && values.get("status").map(String::as_str) == Some(Self::ACTIVE_STATUS)
             })
             .filter_map(|(relay_id, values)| {
-                let public_host = values.get("public_host")?;
+                let public_host = values.get("public_host").filter(|host| !host.is_empty())?;
                 let client_sessions = values
                     .get("client_sessions")
                     .and_then(|count| count.parse::<usize>().ok())
                     .unwrap_or(usize::MAX);
-                (!public_host.is_empty()).then(|| (client_sessions, relay_id, public_host.clone()))
+                Some(MigrationCandidate {
+                    relay_id: relay_id.clone(),
+                    public_host: public_host.clone(),
+                    client_sessions,
+                })
             })
-            .min_by(|(load_a, id_a, _), (load_b, id_b, _)| (load_a, id_a).cmp(&(load_b, id_b)))
-            .map(|(_, _, public_host)| public_host)
+            .collect()
     }
 
     fn publisher_namespace_key(track_namespace: &TrackNamespace) -> String {
@@ -259,7 +262,7 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         self.register_relay().await
     }
 
-    async fn find_migration_target(&self) -> anyhow::Result<Option<String>> {
+    async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
         let mut connection = self.connection.clone();
         let keys: Vec<String> = connection
             .keys(format!("{}*", Self::RELAY_KEY_PREFIX))
@@ -272,7 +275,7 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
             let values: HashMap<String, String> = connection.hgetall(&key).await?;
             relays.push((relay_id.to_string(), values));
         }
-        Ok(Self::pick_migration_target(&self.relay.relay_id, &relays))
+        Ok(Self::migration_candidates(&self.relay.relay_id, &relays))
     }
 
     async fn register_namespace_publisher(
@@ -421,7 +424,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::RedisRelayRouteRegistry;
-    use crate::modules::test_support::ns;
+    use crate::modules::{cascading::route_registry::MigrationCandidate, test_support::ns};
 
     fn relay(status: &str, public_host: &str) -> HashMap<String, String> {
         HashMap::from([
@@ -437,63 +440,42 @@ mod tests {
     }
 
     #[test]
-    fn migration_target_is_the_least_loaded_active_relay() {
-        // Arrange
-        let relays = [
-            ("relay-a".to_string(), loaded_relay("a.example:4433", 12)),
-            ("relay-b".to_string(), loaded_relay("b.example:4433", 3)),
-            ("relay-c".to_string(), relay("active", "c.example:4433")),
-        ];
-
-        // Act
-        let target = RedisRelayRouteRegistry::pick_migration_target("relay-self", &relays);
-
-        // Assert: relay-c reports no count and ranks last
-        assert_eq!(target.as_deref(), Some("b.example:4433"));
-    }
-
-    #[test]
-    fn migration_target_is_the_lowest_active_relay_other_than_self() {
-        // Arrange
-        let relays = [
-            ("relay-c".to_string(), relay("active", "c.example:4433")),
-            ("relay-a".to_string(), relay("active", "a.example:4433")),
-            ("relay-b".to_string(), relay("active", "b.example:4433")),
-        ];
-
-        // Act
-        let target = RedisRelayRouteRegistry::pick_migration_target("relay-a", &relays);
-
-        // Assert
-        assert_eq!(target.as_deref(), Some("b.example:4433"));
-    }
-
-    #[test]
-    fn draining_relays_and_relays_without_a_public_host_are_not_targets() {
+    fn migration_candidates_are_the_other_active_relays_with_a_public_host() {
         // Arrange
         let relays = [
             ("relay-a".to_string(), relay("draining", "a.example:4433")),
             ("relay-b".to_string(), relay("active", "")),
-            ("relay-c".to_string(), relay("active", "c.example:4433")),
+            ("relay-c".to_string(), loaded_relay("c.example:4433", 3)),
+            (
+                "relay-self".to_string(),
+                loaded_relay("self.example:4433", 0),
+            ),
         ];
 
         // Act
-        let target = RedisRelayRouteRegistry::pick_migration_target("relay-self", &relays);
+        let candidates = RedisRelayRouteRegistry::migration_candidates("relay-self", &relays);
 
         // Assert
-        assert_eq!(target.as_deref(), Some("c.example:4433"));
+        assert_eq!(
+            candidates,
+            vec![MigrationCandidate {
+                relay_id: "relay-c".to_string(),
+                public_host: "c.example:4433".to_string(),
+                client_sessions: 3,
+            }]
+        );
     }
 
     #[test]
-    fn no_target_when_this_relay_is_the_only_active_one() {
+    fn a_relay_without_a_client_session_count_counts_as_fully_loaded() {
         // Arrange
         let relays = [("relay-a".to_string(), relay("active", "a.example:4433"))];
 
         // Act
-        let target = RedisRelayRouteRegistry::pick_migration_target("relay-a", &relays);
+        let candidates = RedisRelayRouteRegistry::migration_candidates("relay-self", &relays);
 
         // Assert
-        assert_eq!(target, None);
+        assert_eq!(candidates[0].client_sessions, usize::MAX);
     }
 
     #[test]

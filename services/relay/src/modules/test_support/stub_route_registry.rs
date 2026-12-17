@@ -6,7 +6,7 @@ use std::sync::{
 use async_trait::async_trait;
 
 use crate::modules::{
-    cascading::route_registry::{RelayInfo, RelayRouteRegistry},
+    cascading::route_registry::{MigrationCandidate, RelayInfo, RelayRouteRegistry},
     domain::track_key::{TrackKey, TrackNamespace},
     test_support::{ns, ns_path},
 };
@@ -39,7 +39,7 @@ pub(crate) struct StubRouteRegistry {
     namespace_publisher_lookups: Mutex<Vec<String>>,
     namespace_subscriber_calls: Mutex<Vec<String>>,
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
-    migration_target: Option<String>,
+    migration_candidates: Vec<MigrationCandidate>,
     draining: AtomicBool,
     unreachable: bool,
     namespace_routes: Option<Vec<TrackNamespace>>,
@@ -54,7 +54,7 @@ impl StubRouteRegistry {
             namespace_publisher_lookups: Mutex::new(Vec::new()),
             namespace_subscriber_calls: Mutex::new(Vec::new()),
             unregistered_track_publishers: Mutex::new(Vec::new()),
-            migration_target: None,
+            migration_candidates: Vec::new(),
             draining: AtomicBool::new(false),
             unreachable: false,
             namespace_routes: None,
@@ -94,17 +94,24 @@ impl StubRouteRegistry {
         }
     }
 
-    pub(crate) fn with_migration_target(migration_target: Option<&str>) -> Self {
+    pub(crate) fn with_migration_candidates(public_hosts: &[&str]) -> Self {
         Self {
-            migration_target: migration_target.map(str::to_string),
+            migration_candidates: public_hosts
+                .iter()
+                .map(|public_host| MigrationCandidate {
+                    relay_id: public_host.to_string(),
+                    public_host: public_host.to_string(),
+                    client_sessions: 0,
+                })
+                .collect(),
             ..Self::new(PublisherLookup::MustNotBeCalled)
         }
     }
 
-    pub(crate) fn unreachable(migration_target: Option<&str>) -> Self {
+    pub(crate) fn unreachable(public_hosts: &[&str]) -> Self {
         Self {
             unreachable: true,
-            ..Self::with_migration_target(migration_target)
+            ..Self::with_migration_candidates(public_hosts)
         }
     }
 
@@ -208,11 +215,11 @@ impl RelayRouteRegistry for StubRouteRegistry {
         Ok(())
     }
 
-    async fn find_migration_target(&self) -> anyhow::Result<Option<String>> {
+    async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
         if self.unreachable {
             std::future::pending::<()>().await;
         }
-        Ok(self.migration_target.clone())
+        Ok(self.migration_candidates.clone())
     }
 
     async fn register_namespace_publisher(
