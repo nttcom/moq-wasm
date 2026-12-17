@@ -401,6 +401,7 @@ class Source implements LocalSource {
   readonly stream = new MediaStream()
   readonly name: string
   private readonly tracks = new Map<MediaKind, CapturedTrack>()
+  private readonly setRevisions = new Map<MediaKind, number>()
   private stopAudioTrackLog: (() => void) | undefined
   private readonly listeners = new Set<LocalSourceListener>()
   private readonly unregisterStats: () => void
@@ -496,17 +497,28 @@ class Source implements LocalSource {
     if (this.closed) {
       return
     }
+    const revision = (this.setRevisions.get(kind) ?? 0) + 1
+    this.setRevisions.set(kind, revision)
+    const current = () => !this.closed && this.setRevisions.get(kind) === revision
     if (input === false) {
       await this.encoding.removeTrack(kind)
       this.detach(kind)
       return
     }
     const [next] = await captureInputs({ [kind]: input })
+    if (!current()) {
+      release([next])
+      return
+    }
     try {
       await processAudio([next], this.audioProcessor)
     } catch (error) {
       release([next])
       throw error
+    }
+    if (!current()) {
+      release([next])
+      return
     }
     await this.encoding.replaceTrack(kind, encodedTrack(next))
     if (this.closed) {
