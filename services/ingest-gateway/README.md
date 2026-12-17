@@ -37,6 +37,19 @@ Publishers without a token can only use `anon/**`. A stream publishes under anot
 
 The token never appears in logs. Plaintext RTMP sends the stream key and its token unencrypted, so publish with a token over RTMPS or SRT.
 
+### Stream keys
+
+Encoders such as OBS and ffmpeg can publish with a stream key the console issues (`streamKeys` in the [app registry](../../docs/architecture/app-registry/architecture.md)) instead of a token. The gateway looks the key up in the registry named by `INGEST_GATEWAY_REGISTRY_FILE`, or by `INGEST_GATEWAY_REGISTRY_BUCKET` and `INGEST_GATEWAY_REGISTRY_OBJECT` (default `registry.json`) on Cloud Storage; without a registry it refuses every stream key.
+
+| Input | Encoder settings |
+| --- | --- |
+| RTMPS | Server `rtmps://host/live` (the app name is ignored), stream key `<keyId>.<secret>` |
+| SRT | `srt://host:9000?streamid=%23!::u=<keyId>,m=publish&passphrase=<secret>`, any `pbkeylen` |
+
+- **Where it publishes**: to `<appId>/<namespace>` of the key, with a 10-minute token the gateway signs with the app secret (`publish` limited to the key's namespace) and signs again from the registry 5 minutes before it expires.
+- **Secret on the wire**: only inside TLS over RTMPS; SRT encrypts with it as the passphrase and never sends it. Plaintext RTMP refuses stream keys.
+- **Refusals**: a wrong secret, an unknown or malformed key, or a missing registry refuses the publish (RTMP answers `NetStream.Publish.Denied` and closes the connection; SRT rejects the caller). The gateway reads the registry at most once every 5 seconds, so a new key works and a deleted one is refused within 5 seconds. A deleted key that is publishing stops within 10 minutes and 5 seconds, when the relay ends the session at its token's expiry and the gateway closes the RTMP connection or drops the SRT caller.
+
 | Variant | Effect |
 | --- | --- |
 | `INGEST_GATEWAY_MOQT_URL=https://relay.example.com:443 make ingest-gateway` | Target another relay |

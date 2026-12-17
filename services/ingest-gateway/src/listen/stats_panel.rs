@@ -234,7 +234,7 @@ fn truncate(label: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestRelay;
+    use crate::{relay_target::SessionToken, test_support::TestRelay};
 
     fn stats(lost_packets: u64, sent_stream_data_blocked: u64) -> TransportStats {
         TransportStats {
@@ -334,7 +334,7 @@ mod tests {
     async fn dropping_the_registration_removes_the_connection() {
         // Arrange
         let relay = TestRelay::spawn("stats-registration").target();
-        let session = relay.connect(None).await.unwrap();
+        let session = relay.connect(SessionToken::Default).await.unwrap();
         let broadcast = Broadcast::new(&session.session, vec!["live".to_string()]);
         let registry = ConnectionRegistry::default();
         let registration = registry.register("a".to_string(), &broadcast);

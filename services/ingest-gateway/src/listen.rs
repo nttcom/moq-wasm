@@ -1,3 +1,4 @@
+mod credential;
 mod ingest_publisher;
 mod namespace;
 mod renditions;
@@ -9,13 +10,25 @@ mod stats_panel;
 use std::path::PathBuf;
 
 use anyhow::Result;
+use app_registry::{Location, LocationVariables, RegistryStore};
 use clap::ArgGroup;
 
+pub(crate) use self::credential::StreamKeys;
 use self::{
     ingest_publisher::IngestOptions,
     stats_panel::{ConnectionRegistry, StatsPanel},
 };
 use crate::RelayArgs;
+
+#[cfg(test)]
+fn test_options(relay: Option<crate::relay_target::RelayTarget>) -> IngestOptions {
+    IngestOptions {
+        relay,
+        transcode: false,
+        stats: None,
+        stream_keys: StreamKeys::default(),
+    }
+}
 
 fn wall_clock() -> mediapack::Timestamp {
     mediapack::Timestamp::from_micros(moqt::executor::system_time().as_micros() as u64)
@@ -79,6 +92,7 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         relay: args.relay.relay_target(),
         transcode: args.transcode,
         stats: stats.as_ref().map(|(_, registry)| registry.clone()),
+        stream_keys: stream_keys()?,
     };
     let rtp_namespace = rtp::parse_namespace(&args.rtp_namespace)?;
     let rtmps = match (args.rtmps_addr, args.tls_cert, args.tls_key) {
@@ -117,4 +131,19 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     )?;
 
     Ok(())
+}
+
+fn stream_keys() -> Result<StreamKeys> {
+    let location = Location::from_env(&LocationVariables {
+        file: "INGEST_GATEWAY_REGISTRY_FILE",
+        bucket: "INGEST_GATEWAY_REGISTRY_BUCKET",
+        object: "INGEST_GATEWAY_REGISTRY_OBJECT",
+    })?;
+    match location {
+        Some(location) => {
+            tracing::info!("stream keys are checked against the app registry");
+            Ok(StreamKeys::new(RegistryStore::new(location)?))
+        }
+        None => Ok(StreamKeys::default()),
+    }
 }

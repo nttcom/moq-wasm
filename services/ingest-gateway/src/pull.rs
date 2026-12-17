@@ -3,7 +3,7 @@ mod onvif;
 mod rtsp_source;
 
 use self::arrival_clamp::ArrivalClamp;
-use crate::RelayArgs;
+use crate::{RelayArgs, relay_target::SessionToken};
 use anyhow::{Context, Result, anyhow, bail};
 use broadcast::{Broadcast, BroadcastWriter, SourceTracks};
 use clap::ArgGroup;
@@ -83,7 +83,7 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         (None, None) => unreachable!("clap requires --rtsp-url or --onvif-ip"),
     };
 
-    let relay = target.connect(None).await?;
+    let relay = target.connect(SessionToken::Default).await?;
     let session = &relay.session;
     let mut commands = match camera {
         Some(camera) => Some(onvif::follow_commands(session, &args.onvif, camera).await?),
@@ -277,7 +277,7 @@ mod tests {
     async fn a_subscribe_for_a_declared_profile_track_wakes_the_waiting_broadcast() {
         // Arrange
         let relay = TestRelay::spawn("declared-profile");
-        let session = relay.target().connect(None).await.unwrap();
+        let session = relay.target().connect(SessionToken::Default).await.unwrap();
         let broadcast = Broadcast::new(&session.session, vec!["cam".to_string()]);
         broadcast
             .declare_tracks(&["video/profile_1".to_string()])
