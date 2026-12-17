@@ -1,10 +1,9 @@
-import type { MoqSession } from 'moq-wasm'
 import {
   type AudioLevel,
   type LivePlayer,
   type LivePlayerStats,
   type MediaCatalogTrack,
-  RemoteBroadcast,
+  type RemoteBroadcast,
   type SourceView
 } from 'moq-wasm/media'
 import { DEFAULT_PLAYOUT_SETTINGS, type PlayoutSettings } from '../types/playout'
@@ -66,38 +65,21 @@ const EMPTY_SOURCE_VIEW: RemoteSourceView = {
   showsPicture: false
 }
 
-/// One `RemoteBroadcast` per member on the session. Its camera view also
+/// The `RemoteBroadcast` of each member on the session. Its camera view also
 /// plays the member's audio. A source's video is subscribed only while its
 /// tile is shown.
 export class RemotePlayers {
-  private session: MoqSession | undefined
   private handlers: RemotePlayersHandlers = {}
   private readonly members = new Map<string, MemberPlayers>()
   private readonly playoutSettings = new Map<string, PlayoutSettings>()
-
-  connect(session: MoqSession): void {
-    this.session = session
-  }
 
   setHandlers(handlers: RemotePlayersHandlers): void {
     this.handlers = handlers
   }
 
-  /// Plays the member published at `trackNamespace`. A member announced again
-  /// (a rejoin) starts over on the new publisher.
-  add(memberId: string, trackNamespace: string[]): void {
-    const session = this.session
-    if (!session) {
-      return
-    }
+  /// Plays the member's broadcast.
+  add(memberId: string, broadcast: RemoteBroadcast): void {
     this.remove(memberId)
-    const broadcast = new RemoteBroadcast(session, trackNamespace, {
-      onLog: (level, message) => {
-        if (level !== 'info') {
-          console[level](`[meeting][${memberId}] ${message}`)
-        }
-      }
-    })
     const member: MemberPlayers = {
       broadcast,
       catalogState: 'loading',
@@ -127,6 +109,7 @@ export class RemotePlayers {
     this.notify(member)
   }
 
+  /// Stops listening to the member's broadcast, which the room watch disposes.
   remove(memberId: string): void {
     const member = this.members.get(memberId)
     if (!member) {
@@ -135,9 +118,6 @@ export class RemotePlayers {
     this.members.delete(memberId)
     member.removed = true
     member.unlisten()
-    member.broadcast
-      .dispose()
-      .catch((error: unknown) => console.warn(`[meeting] failed to release the players of ${memberId}`, error))
     this.handlers.onChange?.()
   }
 
@@ -210,7 +190,6 @@ export class RemotePlayers {
     }
     this.playoutSettings.clear()
     this.handlers = {}
-    this.session = undefined
   }
 
   private sourceView(memberId: string, source: RemoteVideoSource): SourceView | undefined {
