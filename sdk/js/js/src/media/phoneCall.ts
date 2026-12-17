@@ -38,7 +38,6 @@ export class PhoneCall {
   private readonly listeners = new Set<PhoneCallListener>()
   private current: CallStateUpdate | undefined
   private readonly states: CallStates
-  private finished = false
   private finishing: Promise<void> | undefined
 
   private constructor(
@@ -91,7 +90,7 @@ export class PhoneCall {
     if (!DTMF_DIGITS.test(digits)) {
       throw new Error(`${JSON.stringify(digits)} is not a sequence of DTMF digits`)
     }
-    if (this.finished) {
+    if (this.finishing) {
       throw new Error('the call has ended')
     }
     for (const digit of digits) {
@@ -102,7 +101,7 @@ export class PhoneCall {
   /// Ends the call: the gateway hangs up the phone and the call ends with
   /// `hangup`. Resolves once the microphone and the phone's audio have stopped.
   async hangUp(): Promise<void> {
-    if (this.finished) {
+    if (this.finishing) {
       return
     }
     await this.send({ event: 'hangup' })
@@ -125,7 +124,6 @@ export class PhoneCall {
   }
 
   private finish(): Promise<void> {
-    this.finished = true
     this.finishing ??= Promise.all([
       this.control.end(),
       this.local.close(),
