@@ -1,79 +1,51 @@
 // A model of a subscriber's Forward / SUBSCRIBE_UPDATE state and the carried
-// option on one subscription (crates/moqt/src/modules/moqt/domains/
-// subscriber/update.rs `Subscriber::update_forward`, `send_forward_update`,
-// `update_priority`, `end_before_group`, `write_update`, `write_repeat`,
-// `repeated_update`; domains/subscription.rs `Subscription.forward`,
-// `LastSubscribeUpdate`; domains/session_context.rs `CarriedSubscription`
-// `option.forward`; domains/session/migration_task.rs `carry_subscription`).
+// option on one subscription.
 //
 // The subscription's effective update state is `Original(initial)` before any
-// update and `Updated(option)` from `last_update` after one. `repeated_update`
-// reads `last_update` under its mutex (or the Subscription's original fields)
-// and fills the fields the update does not change; `write_update` then:
-//  1. `last_update().set(option)` — a separate lock hold with no carried
-//     lock;
-//  2. `read_carried().await`: if a migration holds the carried write lock
-//     this blocks; otherwise it takes the read guard (held across all sends
-//     below, so migration's write lock waits for every send);
-//  3. updates the carried `option`: forward and subscriber priority always,
-//     and `filter_type` to an AbsoluteRange with `start_location` and
-//     `endGroup - 1` only when `end_group > 0` (an open end leaves the
-//     carried filter as it was);
-//  4. snapshots `on_open_subscription_connections` and, for each, sends the
-//     update with `start_on`: the subscription's start, raised to the
-//     connection's `carried_start` when one exists (the new connection after
-//     migration);
-//  5. drops the read guard; a waiting `update_forward` then awaits answers
-//     (answer waiters are modeled by draft18_request_update.qnt).
-//
-// Actions:
+// update and `Updated(option)` from `last_update` after one. One action is one
+// stretch of a task between two awaits, or one lock hold:
 // - `computeForward` / `computePriority` / `computeEndGroup`: `repeated_update`
-//   reads the effective state and computes the option; a caller slot holds
-//   the computed option before setting it. Splitting compute and set models
-//   concurrent callers (shared `&Subscriber`): one thread can read before
-//   another sets. With SERIALIZED_UPDATES on, compute is enabled only when
-//   every slot is idle, serializing whole update writes.
-// - `setLastUpdate`: step 1 (`last_update().set`); the writer needs the
-//   carried read guard next.
-// - `acquireCarried`: step 2/3; blocked while a migration holds or waits for
-//   the carried lock; updates carried and snapshots the open connections.
-// - `sendOne`: one connection's step 4 send and its stream write; the slot
-//   releases the read guard when its snapshot is empty.
-// - `migrateBegin` / `migrateAcquire` / `migrateResubscribe` /
-//   `migrateFinish`: `migrate()` takes the carried write lock, subscribes the
-//   new connection `b` from the carried option (with `carried_start = 1`),
-//   and releases the lock. A migration waits for readers (writers sending).
-// - `unsubscribe`: removes the carried record and marks the subscription
-//   ended so later updates send to no connection (modeled only when idle).
+//   reads the effective state into a caller slot, before `setLastUpdate`.
+//   With `FIX_SERIALIZED_UPDATES` on, compute requires every slot idle so whole
+//   updates are serialized.
+// - `setLastUpdate`: `last_update().set(option)`.
+// - `acquireCarried`: `read_carried().await` (waits while a migration holds or
+//   waits for the carried write lock), updates the carried option, and
+//   snapshots open connections.
+// - `sendOne`: one connection's SUBSCRIBE_UPDATE write; the read guard is held
+//   until the last connection is sent.
+// - `migrateBegin` / `migrateAcquire` / `migrateRead` / `migrateResubscribe` /
+//   `migrateFinish`: `migrate()` waits for the carried write lock, reads the
+//   carried subscriptions, subscribes the new connection `b` from that
+//   snapshot, and releases the lock. A migration waits for readers (writers
+//   sending).
+// - `unsubscribe`: removes the carried record on an idle subscription.
 //
-// `UPDATE_CARRIED_FILTER` is the code's `end_group > 0` guard on the carried
-// filter (negative control); `SERIALIZED_UPDATES` is not in the code: it is
-// the switch that turns the concurrent-update race off. The implementation
-// (`subscriber_forward_update_current`, SERIALIZED_UPDATES = false) violates
-// the quiescent consistency assertions below: two concurrent updates can
-// leave `last_update`, the carried option, and the last update written on
-// each connection disagreeing (for the same connection or across the
-// previous and new connections after migration), so a later update repeats
+// Known defect: today's code (`subscriber_forward_update_current`,
+// `FIX_SERIALIZED_UPDATES = false`) does not serialize concurrent updates, so
+// two updates can leave `last_update`, the carried option, and the last
+// update written on each connection disagreeing; a later update then repeats
 // fields the peer did not last receive. `subscriber_forward_update_serialized`
-// has the fix switch on and passes; turning off UPDATE_CARRIED_FILTER there
-// fails the carried filter assertion.
+// is the intended fix behavior and passes; turning off the carried-filter
+// guard (`end_group > 0`) there fails `carriedFilterConsistent`.
 //
+// Simplification: the original start location is the constant 0 in
+// `INITIAL_OPTION`, while Rust derives it from `content_exists().largest()`.
 // Limits: at most MAX_UPDATES computed options and two caller slots; one
 // migration creates connection `b`; answer waits, connection loss, failed
-// writes, NEW_GROUP_REQUEST, new_group_request and unsubscribe racing an
-// in-flight update are not modeled; updates after unsubscribing still run
-// the write path but send to no connection.
+// writes, NEW_GROUP_REQUEST and unsubscribe racing an in-flight update are not
+// modeled.
 //
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck subscriber_forward_update.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main subscriber_forward_update_tests subscriber_forward_update.qnt
-//   npx -y @informalsystems/quint@0.34.0 run --main subscriber_forward_update_serialized --invariant safety --max-samples 10000 subscriber_forward_update.qnt
-//   docs/architecture/moqt/models/check.sh subscriber_forward_update.qnt
+//   npx -y @informalsystems/quint@0.34.0 run --main subscriber_forward_update_serialized --invariant=safety --max-samples=10000 --seed=1 subscriber_forward_update.qnt
+//   ./check.sh subscriber_forward_update.qnt
 // models: crates/moqt/src/modules/moqt/domains/subscriber/update.rs
 // models: crates/moqt/src/modules/moqt/domains/subscription.rs
 module subscriber_forward_update {
-  const SERIALIZED_UPDATES: bool
-  const UPDATE_CARRIED_FILTER: bool
+  const FIX_SERIALIZED_UPDATES: bool
+  const CHECK_CARRIED_FILTER: bool
 
   pure val CALLERS = Set(0, 1)
   pure val MAX_UPDATES = 3
@@ -102,7 +74,7 @@ module subscriber_forward_update {
     | SComputed(Opt)
     | SWriter({ opt: Opt, stage: Stage })
 
-  type Migration = MIdle | MWaiting | MHolding
+  type Migration = MIdle | MWaiting | MHolding | MRead
 
   type Carried = {
     present: bool,
@@ -117,6 +89,7 @@ module subscriber_forward_update {
     slots: int -> Slot,
     updatesStarted: int,
     migration: Migration,
+    carriedSnapshot: Carried,
     conns: Set[str],
     connConfig: str -> Config,
     connCarriedStart: str -> int,
@@ -192,11 +165,11 @@ module subscriber_forward_update {
     forward: opt.forward,
     priority: opt.priority,
     filterEnd:
-      if ((UPDATE_CARRIED_FILTER) and opt.endGroup > 0)
+      if ((CHECK_CARRIED_FILTER) and opt.endGroup > 0)
         opt.endGroup
       else c.filterEnd,
     filterStart:
-      if ((UPDATE_CARRIED_FILTER) and opt.endGroup > 0)
+      if ((CHECK_CARRIED_FILTER) and opt.endGroup > 0)
         opt.start
       else c.filterStart,
   }
@@ -206,6 +179,7 @@ module subscriber_forward_update {
     slots: CALLERS.mapBy(_ => SIdle),
     updatesStarted: 0,
     migration: MIdle,
+    carriedSnapshot: INITIAL_CARRIED,
     conns: Set("a"),
     connConfig: Set("a", "b").mapBy(_ => configOf(INITIAL_OPTION)),
     connCarriedStart: Set("a", "b").mapBy(c => if (c == "b") 1 else 0),
@@ -217,7 +191,7 @@ module subscriber_forward_update {
   action computeForward(c, fwd) = all {
     s.slots.get(c) == SIdle,
     s.updatesStarted < MAX_UPDATES,
-    not(SERIALIZED_UPDATES) or allSlotsIdle(s),
+    not(FIX_SERIALIZED_UPDATES) or allSlotsIdle(s),
     s' = {
       ...s,
       slots: s.slots.set(c, SComputed({
@@ -231,7 +205,7 @@ module subscriber_forward_update {
   action computePriority(c, p) = all {
     s.slots.get(c) == SIdle,
     s.updatesStarted < MAX_UPDATES,
-    not(SERIALIZED_UPDATES) or allSlotsIdle(s),
+    not(FIX_SERIALIZED_UPDATES) or allSlotsIdle(s),
     s' = {
       ...s,
       slots: s.slots.set(c, SComputed({
@@ -245,7 +219,7 @@ module subscriber_forward_update {
   action computeEndGroup(c, g) = all {
     s.slots.get(c) == SIdle,
     s.updatesStarted < MAX_UPDATES,
-    not(SERIALIZED_UPDATES) or allSlotsIdle(s),
+    not(FIX_SERIALIZED_UPDATES) or allSlotsIdle(s),
     s' = {
       ...s,
       slots: s.slots.set(c, SComputed({
@@ -348,20 +322,27 @@ module subscriber_forward_update {
     s' = { ...s, migration: MHolding },
   }
 
-  // `carry_subscription` subscribes connection `b` with the carried option.
-  action migrateResubscribe = all {
+  // `migrate()` reads the carried subscriptions while holding the write lock.
+  action migrateRead = all {
     s.migration == MHolding,
     s.carried.present,
+    s' = { ...s, migration: MRead, carriedSnapshot: s.carried },
+  }
+
+  // `carry_subscription` subscribes connection `b` from the snapshot.
+  action migrateResubscribe = all {
+    s.migration == MRead,
+    s.carriedSnapshot.present,
     not(s.conns.contains("b")),
     s' = {
       ...s,
       conns: s.conns.union(Set("b")),
-      connConfig: s.connConfig.set("b", carriedConfig(s.carried)),
+      connConfig: s.connConfig.set("b", carriedConfig(s.carriedSnapshot)),
     },
   }
 
   action migrateFinish = all {
-    s.migration == MHolding,
+    s.migration == MRead,
     s.conns.contains("b"),
     s' = { ...s, migration: MIdle },
   }
@@ -398,6 +379,7 @@ module subscriber_forward_update {
     sendOne(c, conn),
     migrateBegin,
     migrateAcquire,
+    migrateRead,
     migrateResubscribe,
     migrateFinish,
     unsubscribe,
@@ -453,6 +435,11 @@ module subscriber_forward_update {
     }) and
     s.conns.forall(c => s.wireLog.get(c).length() <= s.updatesStarted)
 
+  // A migration holds the carried write lock only while no writer holds the
+  // read guard.
+  val migrationExcludesReaders: bool =
+    (s.migration != MHolding and s.migration != MRead) or noReader(s)
+
   val safety: bool = and {
     carriedMatchesEffective,
     connectionsMatchEffective,
@@ -460,25 +447,27 @@ module subscriber_forward_update {
     startsRaisedByCarriedStart,
     unsubscribeClearsCarried,
     updateBounds,
+    migrationExcludesReaders,
   }
 }
 
-// The implementation today: concurrent updates are not serialized, and the
-// quiescent consistency assertions have an honest counterexample.
+// The implementation today: concurrent updates are not serialized (the known
+// defect), and the quiescent consistency assertions have an honest
+// counterexample. `subscriber_forward_update_serialized` is the intended fix.
 // expect: violation
 module subscriber_forward_update_current {
   import subscriber_forward_update(
-    SERIALIZED_UPDATES = false,
-    UPDATE_CARRIED_FILTER = true,
+    FIX_SERIALIZED_UPDATES = false,
+    CHECK_CARRIED_FILTER = true,
   ).*
 }
 
-// The fix shape: updates serialized from compute through sends.
+// The intended fix behavior: updates serialized from compute through sends.
 // expect: ok
 module subscriber_forward_update_serialized {
   import subscriber_forward_update(
-    SERIALIZED_UPDATES = true,
-    UPDATE_CARRIED_FILTER = true,
+    FIX_SERIALIZED_UPDATES = true,
+    CHECK_CARRIED_FILTER = true,
   ).*
 }
 
@@ -486,18 +475,18 @@ module subscriber_forward_update_serialized {
 // filter on a narrowing update, the carried option stays open while the
 // effective option narrows.
 // expect: violation
-module subscriber_forward_update_serialized_without_carried_filter {
+module subscriber_forward_update_without_carried_filter {
   import subscriber_forward_update(
-    SERIALIZED_UPDATES = true,
-    UPDATE_CARRIED_FILTER = false,
+    FIX_SERIALIZED_UPDATES = true,
+    CHECK_CARRIED_FILTER = false,
   ).*
 }
 
 // Deterministic run tests on the serialized model.
 module subscriber_forward_update_tests {
   import subscriber_forward_update(
-    SERIALIZED_UPDATES = true,
-    UPDATE_CARRIED_FILTER = true,
+    FIX_SERIALIZED_UPDATES = true,
+    CHECK_CARRIED_FILTER = true,
   ).*
 
   action check(p) = all { assert(p), s' = s }
@@ -542,6 +531,7 @@ module subscriber_forward_update_tests {
   run migrationAndStartTest = init
     .then(migrateBegin)
     .then(migrateAcquire)
+    .then(migrateRead)
     .then(migrateResubscribe)
     .then(migrateFinish)
     .then(check(safety and quiescent and
@@ -567,6 +557,7 @@ module subscriber_forward_update_tests {
     .then(setLastUpdate(0))
     .then(check(safety and s.slots.get(0) == SWriter({
       opt: effectiveOpt(s), stage: NeedCarried }) and s.migration == MHolding))
+    .then(migrateRead)
     .then(migrateResubscribe)
     .then(migrateFinish)
     .then(acquireCarried(0))
