@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Write,
     mem,
-    time::Duration,
 };
 
 use model_traces::{Trace, traces};
@@ -42,6 +41,7 @@ use crate::modules::{
         mock_session::session_repository,
         ns,
         scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
+        steps::settle,
         track_steps::TrackStep,
         within,
     },
@@ -126,12 +126,6 @@ fn session_peer(name: &str) -> SessionPeer {
 /// at once instead of looking the host up.
 fn relay_id(name: &str) -> String {
     format!("<{name}>")
-}
-
-/// Runs every task up to its next stop: the paused clock advances only once
-/// nothing else can run.
-async fn settle() {
-    tokio::time::sleep(Duration::from_millis(1)).await;
 }
 
 fn creation_state(track: &Track) -> Creation {

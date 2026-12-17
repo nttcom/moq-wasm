@@ -2,7 +2,9 @@ use std::{collections::HashSet, sync::Arc};
 
 use crate::modules::domain::track_key::TrackNamespace;
 #[cfg(test)]
-use crate::modules::test_support::namespace_steps::NamespaceStep;
+use crate::modules::test_support::{
+    namespace_steps::NamespaceStep, steps::Steps, track_route_steps::TrackRouteStep,
+};
 use crate::modules::{
     cascading::route_registry::RelayRouteRegistry,
     directory::InMemoryLocalPubSubDirectory,
@@ -86,6 +88,8 @@ pub(crate) struct NamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
     held_tracks: std::sync::Mutex<HashSet<TrackKey>>,
     track_turns: KeyedLocks<TrackKey>,
+    #[cfg(test)]
+    pub(crate) steps: Steps<TrackRouteStep>,
 }
 
 impl NamespaceRoutes {
@@ -94,6 +98,8 @@ impl NamespaceRoutes {
             route_registry,
             held_tracks: std::sync::Mutex::default(),
             track_turns: KeyedLocks::default(),
+            #[cfg(test)]
+            steps: Steps::default(),
         }
     }
 
@@ -158,6 +164,8 @@ impl NamespaceRoutes {
         track_key: &TrackKey,
         table: &InMemoryLocalPubSubDirectory,
     ) -> anyhow::Result<bool> {
+        #[cfg(test)]
+        self.steps.before(TrackRouteStep::Reconcile).await;
         let _turn = self.track_turns.lock(track_key.clone()).await;
         let held = self.held_tracks().contains(track_key);
         let Some(change) = RouteChange::needed(table.has_client_published_track(track_key), held)
@@ -203,6 +211,8 @@ pub(crate) struct ReconciledRoute<'a> {
 
 #[cfg(test)]
 mod model_based_tests;
+#[cfg(test)]
+mod track_route_model_based_tests;
 
 #[cfg(test)]
 mod tests {

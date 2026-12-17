@@ -20,11 +20,12 @@
 // Check every run up to N steps (Apalache, Java 21+):
 //   npx @informalsystems/quint verify --main relay_track_route --invariant safety --max-steps N track_route.qnt
 //
-// models: services/relay/src/modules/cascading/namespace_routes.rs
-// models: services/relay/src/modules/control_plane/sequences/publish.rs
-// models: services/relay/src/modules/control_plane/sequences/upstream_publish_done.rs
-// models: services/relay/src/modules/control_plane/sequences/malformed_track.rs
-// models: services/relay/src/modules/control_plane/sequences/drain_release.rs
+// Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
+// on the relay (cascading/namespace_routes/track_route_model_based_tests.rs),
+// whose workers the test stops where each action begins (`TrackRouteStep`).
+// The relay drains from the start. The relay's SUBSCRIBE behind
+// `subscribedPublishDone` and the consumer behind `releaseAll` are added to
+// the track's entry in the same step.
 module track_route {
   const CLIENTS: Set[str]
 
@@ -71,15 +72,12 @@ module track_route {
 
   // --- PUBLISH -----------------------------------------------------------
 
-  // `register_upstream_subscription`. It fails, answering PUBLISH_ERROR, when
-  // `start_ingest` finds no publisher session; only the session's own
-  // cleanup removes it, so a client never takes this branch today.
+  // `register_upstream_subscription`. It would fail, answering PUBLISH_ERROR
+  // and changing nothing, if `start_ingest` found no publisher session; only
+  // the session's own cleanup removes it, so a client never takes that branch.
   action publish(c: str): bool = all {
     s.phase.get(c) == Idle,
-    nondet ingested = oneOf(Set(true, false))
-    s' =
-      if (ingested) { ...s, members: s.members.union(Set(c)), phase: setPhase(c, Joining) }
-      else s,
+    s' = { ...s, members: s.members.union(Set(c)), phase: setPhase(c, Joining) },
   }
 
   // Every reconcile of a client's worker: its PUBLISH's (`register_route`),
@@ -111,10 +109,13 @@ module track_route {
   // --- Ends of a PUBLISH ---------------------------------------------------
 
   // PUBLISH_DONE (`UpstreamPublishDone`): `end_upstream_subscription`, then
-  // the reconcile.
+  // the reconcile. The PUBLISH_DONE of a PUBLISH the relay already ended
+  // finds no subscription and reconciles nothing.
   action publishDone(c: str): bool = all {
     s.phase.get(c) == Member,
-    s' = { ...s, members: s.members.exclude(Set(c)), phase: setPhase(c, Leaving) },
+    s' =
+      if (s.members.contains(c)) { ...s, members: s.members.exclude(Set(c)), phase: setPhase(c, Leaving) }
+      else { ...s, phase: setPhase(c, Idle) },
   }
 
   // PUBLISH_DONE of a subscription the client serves for the relay's
@@ -164,21 +165,42 @@ module track_route {
     s' = { ...s, route: reconcile(s.members, s.route, registered).route, releaser: Idle },
   }
 
+  // A client's PUBLISH and every reconcile of its worker.
+  action publishing(c: str): bool = any {
+    publish(c),
+    reconcileClient(c),
+    rollBack(c),
+    publishOk(c),
+  }
+
+  action ending(c: str): bool = any {
+    publishDone(c),
+    disconnect(c),
+    drainRelease(c),
+    malformed(c),
+  }
+
   action step = any {
     nondet c = oneOf(CLIENTS)
-    any {
-      publish(c),
-      reconcileClient(c),
-      rollBack(c),
-      publishOk(c),
-      publishDone(c),
-      subscribedPublishDone(c),
-      disconnect(c),
-      drainRelease(c),
-      malformed(c),
-    },
+    any { publishing(c), ending(c), subscribedPublishDone(c) },
     releaseAll,
     releaserReconcile,
+  }
+
+  // `step` for the model-based test: `releaseAll` and `subscribedPublishDone`
+  // are rare, or most random traces lose the PUBLISHes before their clients
+  // end them.
+  action traceStep = any {
+    nondet c = oneOf(CLIENTS) publishing(c),
+    nondet c = oneOf(CLIENTS) publishing(c),
+    nondet c = oneOf(CLIENTS) publishing(c),
+    nondet c = oneOf(CLIENTS) ending(c),
+    nondet c = oneOf(CLIENTS) ending(c),
+    releaserReconcile,
+    any {
+      nondet c = oneOf(CLIENTS) any { publishing(c), subscribedPublishDone(c) },
+      releaseAll,
+    },
   }
 
   // --- Properties --------------------------------------------------------
@@ -205,6 +227,7 @@ module track_route {
   }
 }
 
+// mbt: modules::cascading::namespace_routes::track_route_model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 40
 module relay_track_route {
   import track_route(CLIENTS = Set("a", "b", "c")).*
 }

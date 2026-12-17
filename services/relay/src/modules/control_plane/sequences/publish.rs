@@ -15,6 +15,8 @@ use crate::modules::{
     session::{handler::publish::PublishHandler, subscription::UpstreamSubscription},
 };
 
+#[cfg(test)]
+use crate::modules::test_support::track_route_steps::TrackRouteStep;
 use moqt::subscribe::FilterType;
 
 pub(crate) struct Publish;
@@ -140,6 +142,11 @@ impl Publish {
             ..
         } = ctx;
         let Err(err) = namespace_routes.reconcile_track(track_key, table).await else {
+            #[cfg(test)]
+            namespace_routes
+                .steps
+                .before(TrackRouteStep::PublishOk)
+                .await;
             return true;
         };
         tracing::warn!(
@@ -148,6 +155,11 @@ impl Publish {
             track_name = %track_key.track_name,
             "failed to register track route"
         );
+        #[cfg(test)]
+        namespace_routes
+            .steps
+            .before(TrackRouteStep::RollBack)
+            .await;
         table.end_upstream_subscription(
             session_id,
             request_id,
