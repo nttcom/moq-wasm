@@ -38,6 +38,7 @@ export class MediaPublisher {
   private broadcast: LocalBroadcast | null = null
 
   private audioStream: MediaStream | null = null
+  private audioGeneration = 0
 
   private videoEncodingSettings: VideoEncodingSettings = INITIAL_CAMERA_ENCODING_SETTINGS
   private screenShareEncodingSettings: VideoEncodingSettings = DEFAULT_SCREEN_SHARE_ENCODING_SETTINGS
@@ -141,6 +142,7 @@ export class MediaPublisher {
 
   /// Replaces a running microphone in the same published track.
   async startAudio(deviceId?: string): Promise<void> {
+    this.audioGeneration += 1
     const camera = await this.cameraSource()
     await camera.setAudio(this.audioConstraints(deviceId))
     const stream = previewStream(camera, 'audio')
@@ -151,6 +153,7 @@ export class MediaPublisher {
   }
 
   async stopAudio(): Promise<void> {
+    this.audioGeneration += 1
     this.audioStream = null
     this.handlers.onLocalAudioStream?.(null)
     await this.broadcast?.source('camera')?.setAudio(false)
@@ -167,6 +170,7 @@ export class MediaPublisher {
   }
 
   async dispose(): Promise<void> {
+    this.audioGeneration += 1
     this.audioStream = null
     const broadcast = this.broadcast
     this.broadcast = null
@@ -225,19 +229,27 @@ export class MediaPublisher {
     if (!endedStream) {
       return
     }
+    const generation = this.audioGeneration
+    const isCancelled = () => this.audioGeneration !== generation || this.audioStream !== endedStream
     console.warn(`${AUDIO_PUBLISHER_LOG_PREFIX} microphone track ended; capturing the default device`)
     let stream: MediaStream | null
     try {
       stream = await captureWithRetry(
         async () => {
           const camera = await this.cameraSource()
+          if (isCancelled()) {
+            return new MediaStream()
+          }
           await camera.setAudio(this.audioConstraints())
+          if (isCancelled()) {
+            return new MediaStream()
+          }
           return new MediaStream(camera.stream.getAudioTracks())
         },
         {
           maxAttempts: MAX_MICROPHONE_RECAPTURE_ATTEMPTS,
           retryDelayMs: MICROPHONE_RECAPTURE_RETRY_DELAY_MS,
-          isCancelled: () => this.audioStream !== endedStream
+          isCancelled
         }
       )
     } catch (error) {
@@ -246,11 +258,7 @@ export class MediaPublisher {
       this.handlers.onMicrophoneLost?.()
       return
     }
-    if (!stream) {
-      const camera = this.broadcast?.source('camera')
-      if (camera?.stream.getAudioTracks()[0]?.readyState === 'ended') {
-        await camera.setAudio(false)
-      }
+    if (!stream || isCancelled()) {
       return
     }
     this.audioStream = stream
