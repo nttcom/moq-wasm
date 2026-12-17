@@ -7,33 +7,33 @@
 // Code mapping (original_publisher.rs):
 // - `OutletState` is the code's `OutletState`, whose `Serving` holds the
 //   Forward State; `Demand` is `OriginTrack::demand`.
-// - `publish` (:566-659) is two actions: `publish` checks that the session
-//   has no outlet (:584-590) under `state`, then `state` is unlocked while
-//   `publishing` stays held across the PUBLISH_OK await (:575, :605-608);
-//   `registerPublish` pushes the Published outlet and calls `outlets_changed`
-//   (:623-641).
-// - `accept_subscribe` (:807-866) is one action, `handleSubscribe`: it holds
-//   `state` from the check to the outlet push, but never takes `publishing`.
-// - `apply_update` (:777-802) through `lock_state_knowing` (:885-893): an
-//   update of a SUBSCRIBE is known at once; the model lets the peer update a
-//   PUBLISH only once `publish` registered it, which is where the lock wait
-//   puts it.
-// - `release` (:899-913) through `Outlet::release` (:406-422): a Subscribed
-//   outlet is removed, a Published one becomes Released; `outlets_changed`.
-// - `end_track` (:939-968): waits for `publishing`, takes every outlet
-//   (Released ones too), sets `demand` to None and `lifecycle` to Ended.
-// - `publish_on_demand` (:536-556): reports `wanted()` (:316-321) and keeps it.
-// - `outlets_changed` (:323-336): sends `wanted()` when it changed.
+// - `publish` is two actions: `publish` checks that the session has no
+//   outlet under `state`, then `state` is unlocked while `publishing` stays
+//   held across the PUBLISH_OK await; `registerPublish` pushes the Published
+//   outlet and calls `outlets_changed`.
+// - `accept_subscribe` is one action, `handleSubscribe`: it holds `state`
+//   from the check to the outlet push, but never takes `publishing`.
+// - `apply_update` through `lock_state_knowing`: an update of a SUBSCRIBE is
+//   known at once; the model lets the peer update a PUBLISH only once
+//   `publish` registered it, which is where the lock wait puts it.
+// - `release` through `Outlet::release`: a Subscribed outlet is removed, a
+//   Published one becomes Released; `outlets_changed`.
+// - `end_track`: waits for `publishing`, takes every outlet (Released ones
+//   too), sets `demand` to None and `lifecycle` to Ended. Its PUBLISH_DONE
+//   ends each subscription on its connection, even one the peer is
+//   unsubscribing from: that UNSUBSCRIBE finds no request.
+// - `publish_on_demand`: reports `wanted()` and keeps it.
+// - `outlets_changed`: sends `wanted()` when it changed.
 // Code mapping (version/track_subscriptions.rs, draft-18 §5.1): the
 // connection of each session records the SUBSCRIBEs it received and the
 // PUBLISHes this side sent there, both in this side's publisher role.
-// - `receiveSubscribe` is `TrackSubscriptions::received` (:96-127), run
-//   before the `Subscribe` event reaches `OriginalPublisher`: it refuses the
-//   SUBSCRIBE with DUPLICATE_SUBSCRIPTION while the session's PUBLISH of the
-//   track holds the role, awaiting PUBLISH_OK or answered.
-// - `publish` includes `TrackSubscriptions::sent` (:73-93): it fails the
-//   PUBLISH unsent while a SUBSCRIBE the connection received holds the role,
-//   and `publish` then returns (original_publisher.rs :609-612).
+// - `receiveSubscribe` is `TrackSubscriptions::received`, run before the
+//   `Subscribe` event reaches `OriginalPublisher`: it refuses the SUBSCRIBE
+//   with DUPLICATE_SUBSCRIPTION while the session's PUBLISH of the track
+//   holds the role, awaiting PUBLISH_OK or answered.
+// - `publish` includes `TrackSubscriptions::sent`: it fails the PUBLISH
+//   unsent while a SUBSCRIBE the connection received holds the role, and
+//   `publish` then returns.
 // The peer's own record of the track, which withdraws its unanswered
 // SUBSCRIBE for the PUBLISH, is not modeled: this side refuses that
 // SUBSCRIBE anyway, since the PUBLISH went out before it arrived.
@@ -42,8 +42,8 @@
 // Session disconnect is not modeled: the OriginalPublisher is never told of a closed
 // connection, but a client session's migration task turns every request of a
 // connection it retires into an UNSUBSCRIBE the OriginalPublisher releases
-// (session/migration_task.rs `retire`, :362-397), and the final Disconnected
-// ends the client session that owns the OriginalPublisher (client/routes.rs :193).
+// (session/migration_task.rs `Router::retire`), and the final Disconnected
+// ends the client session that owns the OriginalPublisher (client/routes.rs `route`).
 //
 // Switches:
 // - PEER_SUBSCRIBES_WHILE_PUBLISHED: the peer may SUBSCRIBE to a track it
@@ -63,8 +63,13 @@
 //   (likewise for origin_sessions_without_subscribe_refusal,
 //   origin_sessions_without_publish_refusal, origin_sessions_without_release_refresh)
 //
-// models: crates/moqt/src/modules/moqt/domains/original_publisher.rs
-// models: crates/moqt/src/modules/moqt/version/track_subscriptions.rs
+// Model-based test (original_publisher/model_based_tests/origin_sessions.rs):
+// each session of the model is a draft-18 session. A peer writes each
+// message in the action where it arrives: `sendSubscribe`, `sendUnsubscribe`
+// and `peerUnsubscribesPublish` only decide, and the SUBSCRIBE or
+// UNSUBSCRIBE goes out in `receiveSubscribe`, `releaseSubscribe` or
+// `releasePublish`. The peer forgets its own record of the track before each
+// SUBSCRIBE, since the model leaves it out.
 module origin_sessions {
   const SESSIONS: Set[str]
   const PEER_SUBSCRIBES_WHILE_PUBLISHED: bool
@@ -164,9 +169,11 @@ module origin_sessions {
       pubOutlets: SESSIONS.mapBy(_ => NoOutlet),
       demand: NoDemand,
       subscribes: SESSIONS.mapBy(x =>
-        if (s.subscribes.get(x) == SActive) SIdle else s.subscribes.get(x)),
+        if (Set(SActive, SUnsubscribing).contains(s.subscribes.get(x))) SIdle
+        else s.subscribes.get(x)),
       publishes: SESSIONS.mapBy(x =>
-        if (s.publishes.get(x) == PActive) PIdle else s.publishes.get(x)),
+        if (Set(PActive, PUnsubscribing).contains(s.publishes.get(x))) PIdle
+        else s.publishes.get(x)),
     },
   }
 
@@ -329,10 +336,7 @@ module origin_sessions {
     }),
   }
 
-  action step = any {
-    ensureTrack,
-    publishOnDemand,
-    endTrack,
+  action sessionStep = {
     nondet x = oneOf(SESSIONS)
     nondet forward = oneOf(Set(true, false))
     any {
@@ -349,7 +353,14 @@ module origin_sessions {
       updatePublish(x, forward),
       peerUnsubscribesPublish(x),
       releasePublish(x),
-    },
+    }
+  }
+
+  action step = any {
+    ensureTrack,
+    publishOnDemand,
+    endTrack,
+    sessionStep,
   }
 
   // A session is served the track by at most one outlet, so it is sent each
@@ -382,6 +393,35 @@ module origin_sessions_current {
     REFUSE_PUBLISH = true,
     REFRESH_ON_RELEASE = true,
   ).*
+}
+
+// `origin_sessions_current` with the track ended less often, so that
+// subscriptions and PUBLISHes take more steps between two ends.
+// mbt: modules::moqt::domains::original_publisher::model_based_tests::origin_sessions::the_code_follows_every_trace_of_the_model --max-steps 30
+module origin_sessions_replay {
+  import origin_sessions(
+    SESSIONS = Set("a", "b"),
+    PEER_SUBSCRIBES_WHILE_PUBLISHED = true,
+    REFUSE_SUBSCRIBE = true,
+    REFUSE_PUBLISH = true,
+    REFRESH_ON_RELEASE = true,
+  ) as model
+
+  action init = model::init
+
+  action step = any {
+    model::ensureTrack,
+    model::publishOnDemand,
+    model::endTrack,
+    model::sessionStep,
+    model::sessionStep,
+    model::sessionStep,
+    model::sessionStep,
+    model::sessionStep,
+    model::sessionStep,
+  }
+
+  val safety = model::safety
 }
 
 // A SUBSCRIBE crossing the PUBLISH is served alongside it.
