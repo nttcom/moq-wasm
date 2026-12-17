@@ -289,6 +289,69 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn startup_counted_stream_drains_only_after_reading() {
+        // Arrange
+        let recorded = RecordedControlMessages::default();
+        let resume = recorded.pause_receiver_creation();
+        let stream_sender = recorded.feed_streams();
+        let cache = Arc::new(TrackCache::new());
+        let (publisher_mailbox_sender, mut mailbox) = mpsc::unbounded_channel();
+        let (_stop_sender, stop_receiver) = watch::channel(false);
+        let (end_sender, end_receiver) = oneshot::channel();
+        let start = IngestStart {
+            track_key: TrackKey::new(ns("ns"), "track"),
+            subscriber_session_id: 3,
+            publisher_session_id: FIRST_PUBLISHER,
+            subscriber: MockUpstreamSession::new(recorded).as_subscriber(),
+            subscription: upstream_subscription(FIRST_PUBLISHER),
+            cache: cache.clone(),
+            publisher_mailbox_sender,
+            stamp: CacheStamp::default(),
+            publisher_session_span: Span::none(),
+        };
+        let ingest = IngestTask::ingest(start, stop_receiver, end_receiver);
+        tokio::pin!(ingest);
+
+        // Act
+        end_sender
+            .send(UpstreamEnd {
+                reason: PublishDoneReason::publisher_session_closed(),
+                stream_count: 1,
+            })
+            .unwrap();
+        tokio::select! {
+            biased;
+            () = &mut ingest => panic!("ingest ended while receiver creation was pending"),
+            () = std::future::ready(()) => {}
+        }
+
+        // Assert
+        assert!(mailbox.is_empty());
+        resume.send(()).unwrap();
+        let stream = UpstreamSubgroupStream::open(|receiver| {
+            stream_sender.send(receiver).unwrap();
+            tokio::spawn(async {})
+        });
+        stream.header(0);
+        stream.object(0);
+        tokio::select! {
+            () = &mut ingest => panic!("ingest ended before stream EOF"),
+            _ = wait_largest_location(&cache, location(0, 0)) => {}
+        }
+        assert!(mailbox.is_empty());
+        drop(stream);
+        ingest.await;
+        assert!(matches!(
+            mailbox.try_recv(),
+            Ok(SessionEvent::UpstreamSubscriptionDrained {
+                request_id: FIRST_PUBLISHER,
+                ..
+            })
+        ));
+        assert!(mailbox.is_empty());
+    }
+
     #[tokio::test]
     async fn the_request_span_closes_while_the_ingest_runs() {
         // Arrange

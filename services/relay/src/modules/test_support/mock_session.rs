@@ -66,6 +66,7 @@ type StreamSource = mpsc::UnboundedReceiver<Box<dyn StreamReceiver>>;
 pub(crate) struct RecordedControlMessages {
     event_sender: mpsc::UnboundedSender<InjectedSessionEvent>,
     event_receiver: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<InjectedSessionEvent>>>,
+    receiver_gate: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     stream_source: Arc<Mutex<Option<StreamSource>>>,
     data_receivers: Arc<Mutex<Vec<u64>>>,
     ingests_stopped: Arc<Mutex<Vec<u64>>>,
@@ -92,6 +93,7 @@ impl Default for RecordedControlMessages {
         Self {
             event_sender,
             event_receiver: Arc::new(tokio::sync::Mutex::new(event_receiver)),
+            receiver_gate: Arc::default(),
             stream_source: Arc::default(),
             data_receivers: Arc::default(),
             ingests_stopped: Arc::default(),
@@ -115,6 +117,12 @@ impl Default for RecordedControlMessages {
 }
 
 impl RecordedControlMessages {
+    pub(crate) fn pause_receiver_creation(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        *self.receiver_gate.lock().unwrap() = Some(receiver);
+        sender
+    }
+
     pub(crate) fn send_event(&self, event: MoqtSessionEvent) {
         self.event_sender
             .send(Ok(event))
@@ -922,6 +930,10 @@ impl Subscriber for MockUpstreamSubscriber {
         &mut self,
         subscription: &UpstreamSubscription,
     ) -> anyhow::Result<Box<dyn DataReceiver>> {
+        let gate = self.recorded.receiver_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.await?;
+        }
         let request_id = subscription.request_id();
         self.recorded
             .data_receivers
