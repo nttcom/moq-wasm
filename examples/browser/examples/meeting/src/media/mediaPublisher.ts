@@ -153,12 +153,13 @@ export class MediaPublisher {
     releaseStream(stream)
   }
 
+  /// Captures the microphone with the current constraints. A running
+  /// microphone is replaced in the same published track.
   async startAudio(deviceId?: string): Promise<void> {
-    if (this.audioStream) {
-      return
-    }
     this.started()
+    const previous = this.audioStream
     await this.attachAudioStream(await this.captureAudio(deviceId))
+    releaseStream(previous)
   }
 
   async stopAudio(): Promise<void> {

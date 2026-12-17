@@ -245,6 +245,68 @@ test('unmuting a member microphone keeps their picture on the viewer page', asyn
   }
 })
 
+test('applying new audio processing recaptures a running microphone without dropping its track', async ({
+  browser
+}) => {
+  // Arrange: bob's page records every microphone it captures; alice watches bob's audio status
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+
+  try {
+    await bob.context.addInitScript(() => {
+      const page = window as unknown as { microphones: MediaStreamTrack[] }
+      page.microphones = []
+      const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        const stream = await getUserMedia(constraints)
+        page.microphones.push(...stream.getAudioTracks())
+        return stream
+      }
+    })
+    await bob.page.page.reload()
+    const roomName = `e2e-audio-constraints-${Date.now()}`
+    await joinRoom(alice.page, roomName, 'alice', 'a')
+    await joinRoom(bob.page, roomName, 'bob', 'a')
+    await enableMedia(bob.page)
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed', 60_000)
+    await alice.page.page.getByTestId('member-chip-bob').evaluate((chip) => {
+      const statuses: (string | null)[] = []
+      ;(window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses = statuses
+      new MutationObserver(() => statuses.push(chip.getAttribute('data-audio-status'))).observe(chip, {
+        attributeFilter: ['data-audio-status']
+      })
+    })
+
+    // Act
+    await bob.page.page.getByTestId('microphone-options-button').click()
+    await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
+    await bob.page.page.getByRole('checkbox', { name: 'エコーキャンセル', exact: true }).uncheck()
+    await bob.page.page.getByRole('button', { name: '適用して getUserMedia' }).click()
+
+    // Assert: the live microphone has the new processing, the old one is released, the toggle stays on
+    const microphones = () =>
+      bob.page.page.evaluate(() =>
+        (window as unknown as { microphones: MediaStreamTrack[] }).microphones.map((track) => ({
+          live: track.readyState === 'live',
+          echoCancellation: track.getSettings().echoCancellation
+        }))
+      )
+    await expect.poll(microphones, { timeout: 15_000 }).toEqual([
+      { live: false, echoCancellation: true },
+      { live: true, echoCancellation: false }
+    ])
+    await expect(bob.page.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ')
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed')
+    const statuses = await alice.page.page.evaluate(
+      () => (window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses
+    )
+    expect(statuses.filter((status) => status !== 'subscribed')).toEqual([])
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
+  }
+})
+
 test('leave and rejoin with same memberName succeeds without stale-member failure', async ({ browser }) => {
   // Arrange
   const client1 = await arrangeMeetingClient(browser)
