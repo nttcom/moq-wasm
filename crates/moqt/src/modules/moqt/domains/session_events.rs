@@ -101,6 +101,11 @@ impl SubscriptionEnds {
         ends.open.clear();
     }
 
+    #[cfg(test)]
+    pub(crate) fn session_ended(&self) -> bool {
+        self.lock().session_ended
+    }
+
     fn lock(&self) -> MutexGuard<'_, Ends> {
         self.0.lock().expect("subscription ends poisoned")
     }

@@ -17,15 +17,15 @@
 //   request stream task (version/draft18/request_streams/outgoing.rs) orders a
 //   PUBLISH_DONE behind its SUBSCRIBE_OK the same way.
 // - The caller of `Subscriber::subscribe_joining`
-//   (moqt/domains/subscriber/subscribe.rs:71-159): `callerGotOk` takes the response
+//   (moqt/domains/subscriber/subscribe.rs): `callerGotOk` takes the response
 //   from the oneshot; `callerRegisters` is
-//   `SessionContext::register_data_receiver` (moqt/domains/session_context.rs:486-519:
+//   `SessionContext::register_data_receiver` (moqt/domains/session_context.rs:
 //   installs the sink and inserts `receiver_map` under the sinks lock);
-//   `callerReturns` inserts the carried record (subscriber/subscribe.rs:137) and calls
-//   `response.accept()`; `clientWraps` is `client::Subscription::new`
+//   `callerReturns` inserts the carried record, registers the `done` waiter
+//   and calls `response.accept()`; `clientWraps` is `client::Subscription::new`
 //   (client/subscription.rs), where the `done` waiter was registered
 //   without DONE_BEFORE_SUBSCRIBE.
-// - `PublishDoneExpiryTask` (moqt/runtime/tasks/publish_done_expiry_task.rs:41-82):
+// - `PublishDoneExpiryTask` (moqt/runtime/tasks/publish_done_expiry_task.rs):
 //   `expiryLooksUp` is `Countdown::look_up` in the select branch (`ELooked`
 //   with `watch` = `Countdown::Counting`),
 //   `expiryForgets` the first poll of the pushed future
@@ -38,10 +38,10 @@
 //   `SubscriptionEnd` registered for the request, or is dropped.
 //   `sessionEnds` is the session's Disconnected there.
 // - The application: `appClaims` is `Subscriber::accept_data_receiver`
-//   (subscriber.rs:178, called lazily by `TrackReader`, after the Joining
-//   FETCH for `subscribe_current_group`); `appUpdates` is
+//   (moqt/domains/subscriber.rs, called lazily by `TrackReader`, after the
+//   Joining FETCH for `subscribe_current_group`); `appUpdates` is
 //   `update_forward`/`end_before_group`/`request_new_group`; `appUnsubscribes`
-//   is `Subscriber::unsubscribe` (subscriber/subscribe.rs:197-211).
+//   is `Subscriber::unsubscribe` (subscriber/subscribe.rs).
 //
 // Switches (`subscription_current` turns on the ones the code implements):
 // - ACCEPT_BEFORE_NEXT: the control receive task reads the next message only
@@ -62,10 +62,10 @@
 //   quint verify --backend tlc --main subscription_current --invariant safety subscription.qnt   # passes
 //   (likewise for the other instances at the end of the file)
 //
-// models: crates/moqt/src/modules/moqt/domains/subscriber/subscribe.rs
-// models: crates/moqt/src/modules/moqt/domains/session_events.rs
-// models: crates/moqt/src/modules/moqt/runtime/tasks/publish_done_expiry_task.rs
-// models: crates/moqt/src/modules/client/subscription.rs
+// Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
+// on a draft-14 client session (subscriber/subscribe/model_based_tests.rs),
+// stopped at each action's start by `SubscriptionStep`. It exercises
+// `subscribe` and `update_forward` only.
 module subscription {
   const MAX_STREAMS: int
   const ACCEPT_BEFORE_NEXT: bool
@@ -347,14 +347,21 @@ module subscription {
     s' = { ...s, msgAfterEnd: s.ended },
   }
 
+  // `SubscriptionEnds::forget` closes the `done` waiter.
   action appUnsubscribes = all {
     returned,
     sends,
     not(s.msgAfterEnd),
-    s' = { ...cancelled(s, false), carriedRecord: false, ended: true, msgAfterEnd: s.ended },
+    s' = {
+      ...cancelled(s, false),
+      carriedRecord: false,
+      done: if (s.done == DWaiting) DClosed else s.done,
+      ended: true,
+      msgAfterEnd: s.ended,
+    },
   }
 
-  action step = any {
+  action progress = any {
     peerOk,
     peerSendsStream,
     peerDone,
@@ -368,10 +375,19 @@ module subscription {
     expiryForgets,
     expiryFires,
     eventLoopRoutes,
-    sessionEnds,
     appClaims,
     appUpdates,
     appUnsubscribes,
+  }
+
+  action step = any { progress, sessionEnds }
+
+  // `step` for the model-based test, with the session's end rare: it is
+  // enabled from the start, so most random traces would take it within their
+  // first steps and never route a PUBLISH_DONE to a waiting `done`.
+  action traceStep = any {
+    progress, progress, progress, progress, progress, progress, progress, progress,
+    sessionEnds,
   }
 
   def arrived: int = match s.sink { | SReceiver(k) => k | _ => -1 }
@@ -416,6 +432,7 @@ module subscription {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::subscriber::subscribe::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module subscription_current {
   import subscription(
     MAX_STREAMS = 2,

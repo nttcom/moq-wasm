@@ -317,6 +317,27 @@ impl ObjectSinks {
             self.pending_objects -= objects.len();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn sink_state(&self, track_alias: u64) -> SinkState {
+        match self.sinks.get(&track_alias) {
+            None => SinkState::Absent,
+            Some(ObjectSink::Buffer { objects, .. }) => SinkState::Buffer(objects.len() as u64),
+            Some(ObjectSink::Receiver(receiver)) => {
+                SinkState::Receiver(*receiver.arrived_streams.borrow())
+            }
+            Some(ObjectSink::Cancelled { .. }) => SinkState::Cancelled,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SinkState {
+    Absent,
+    Buffer(u64),
+    Receiver(u64),
+    Cancelled,
 }
 
 #[derive(Debug)]

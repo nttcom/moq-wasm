@@ -10,6 +10,8 @@ use std::{
 use tokio::sync::watch;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+#[cfg(test)]
+use crate::modules::test_support::subscription_steps::SubscriptionSteps;
 use crate::{
     TrackName, TrackNamespace,
     modules::{
@@ -53,6 +55,8 @@ pub(crate) struct SessionContext {
     publish_subscriptions: std::sync::Mutex<HashMap<LogicalId, PublishSubscription>>,
     served_changed: watch::Sender<()>,
     moves: watch::Sender<bool>,
+    #[cfg(test)]
+    pub(crate) subscription_steps: SubscriptionSteps,
 }
 
 pub(crate) struct DataChannel {
@@ -234,6 +238,8 @@ impl SessionContext {
             publish_subscriptions: std::sync::Mutex::default(),
             served_changed: watch::channel(()).0,
             moves: watch::channel(false).0,
+            #[cfg(test)]
+            subscription_steps: SubscriptionSteps::default(),
         }
     }
 

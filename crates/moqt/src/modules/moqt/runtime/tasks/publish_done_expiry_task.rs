@@ -8,6 +8,8 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use tokio::sync::{mpsc, watch};
 use tracing::{Instrument, Span};
 
+#[cfg(test)]
+use crate::modules::test_support::subscription_steps::SubscriptionStep;
 use crate::modules::{
     executor::{self, JoinHandle},
     moqt::{
@@ -43,14 +45,31 @@ impl PublishDoneExpiryTask {
                             if !waiting.insert(request_id) {
                                 continue;
                             }
+                            #[cfg(test)]
+                            if let Some(session) = session_context.upgrade() {
+                                let stream_count = publish_done.stream_count();
+                                session
+                                    .subscription_steps
+                                    .before(SubscriptionStep::LookUp { stream_count })
+                                    .await;
+                            }
                             let countdown = Countdown::look_up(
                                 connection.upgrade(),
                                 request_id,
                                 publish_done.stream_count(),
                             )
                             .await;
+                            #[cfg(test)]
+                            let forget = SubscriptionStep::Forget {
+                                stream_count: publish_done.stream_count(),
+                                counting: matches!(countdown, Countdown::Counting { .. }),
+                            };
                             let ended = (session_context.upgrade(), connection.upgrade());
                             expiries.push(async move {
+                                #[cfg(test)]
+                                if let Some(session) = &ended.0 {
+                                    session.subscription_steps.before(forget).await;
+                                }
                                 if let (Some(session), Some(connection)) = ended {
                                     session.forget_ended_subscription(&connection, request_id).await;
                                 }
@@ -66,6 +85,8 @@ impl PublishDoneExpiryTask {
                             else {
                                 break;
                             };
+                            #[cfg(test)]
+                            session.subscription_steps.before(SubscriptionStep::End).await;
                             tracing::debug!(request_id, "ending the subscription PUBLISH_DONE terminated");
                             session.end_subscription(&connection, request_id).await;
                         }

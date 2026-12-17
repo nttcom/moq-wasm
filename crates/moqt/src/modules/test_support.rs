@@ -4,6 +4,7 @@ pub(crate) mod control_message_strategies;
 pub(crate) mod deferred_send;
 pub(crate) mod holding_close;
 pub(crate) mod object_strategies;
+pub(crate) mod subscription_steps;
 
 pub(crate) use ::model_traces;
 use std::{
