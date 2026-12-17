@@ -61,7 +61,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 }
 ```
 
-- **`peer` & legacy stats sessions**: `client` or `relay` from the accepting endpoint. Legacy `stats_publisher`/`stats_subscriber` sessions and `observability/…` namespaces from older snapshots are hidden by the UI/API until they expire.
+- **`peer`**: `client` or `relay` from the accepting endpoint.
 - **Identifying relay peers (`dialed_relay_id` / `local_ip`)**: Dialed inter-relay sessions set `dialed_relay_id` (`local_ip` is empty on `0.0.0.0`-bound quinn client sockets). Accepted relay sessions match remote IP against each relay's non-loopback `local_ip`s and dialed addresses (requires distinct relay IPs, true on GCP/Docker Compose).
 - **Delivery metrics**: `datagrams_dropped` counts datagrams exceeding peer max size (draft-14 §10.3 / draft-18 §11.3, defaulted `0`); `max_arrival_gap_since_last_snapshot_us` surfaces uplink loss via stream retransmission gaps; `lag_behind_newest_received_us` uses relay receive times (group IDs can be wall-clock with gaps).
 - **Process metrics**: `rss_bytes` (`VmRSS` on Linux; cache counters separate live cache growth from glibc retention); `disk_cache_bytes` / `disk_cache_max_bytes` (`#[serde(default)]`, charted as `disk_cache_mb` / `disk_cache_max_mb`); `client_sessions` and `draining_since_ms` (drain progress, defaulted `0` / `null`).

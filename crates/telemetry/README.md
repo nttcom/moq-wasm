@@ -39,9 +39,9 @@ let _snapshot = RelaySnapshot::from_json(snapshot_bytes)?;
 ## Schema conventions & compatibility
 
 - **Batch cap**: `client_report::MAX_RECORDS` (`100`) applies independently per array (`logs`, `stats`, `publisher_stats`, `spans`).
-- **Event identifiers**: `relay_stats` exports `NAMESPACE_ROOT` (`"observability"`), `EVENT_NAME` (`"relay.stats.snapshot"`), and `EVENT_ATTRIBUTE` (`"snapshot"`).
+- **Event identifiers**: `relay_stats` exports `EVENT_NAME` (`"relay.stats.snapshot"`) and `EVENT_ATTRIBUTE` (`"snapshot"`).
 - **Units**: Timestamps are Unix milliseconds, durations in `RelaySnapshot` are microseconds (`*_us`), and sizes are bytes. Counters are cumulative (a decrease indicates a restart); `*_since_last_snapshot_*` and `lag_*` are gauges.
-- **Backward compatibility**: Newer `RelaySnapshot` fields use `#[serde(default)]`, legacy `SessionPeer` variants stay deserializable for stored history, and `PlayerStatValues::received_kbps` tolerates older scalar values from `moq-wasm <= 0.7.0`.
+- **Backward compatibility**: Newer `RelaySnapshot` fields use `#[serde(default)]`, and `PlayerStatValues::received_kbps` tolerates older scalar values from `moq-wasm <= 0.7.0`.
 
 ## Further reading
 
