@@ -62,11 +62,15 @@ pub struct NativeConnectionCreator {
     web_socket_sessions: Arc<LiveConnections>,
 }
 
-impl NativeConnectionCreator {
-    fn create_client(
-        crypto: rustls::ClientConfig,
+#[async_trait]
+impl TransportConnectionCreator for NativeConnectionCreator {
+    const WEB_SOCKET_HEAD_START: Option<Duration> = Some(Duration::from_millis(200));
+
+    fn client(
+        verification: &CertificateVerification,
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
+        let crypto = client_crypto(verification)?;
         let endpoint = client_endpoint()?;
         let quic_config = quic_client_config(crypto.clone(), protocols.quic_alpn_list())?;
         let web_transport_config = quic_client_config(
@@ -87,18 +91,6 @@ impl NativeConnectionCreator {
             refusing: Arc::new(AtomicBool::new(false)),
             web_socket_sessions: Arc::default(),
         })
-    }
-}
-
-#[async_trait]
-impl TransportConnectionCreator for NativeConnectionCreator {
-    const WEB_SOCKET_HEAD_START: Option<Duration> = Some(Duration::from_millis(200));
-
-    fn client(
-        verification: &CertificateVerification,
-        protocols: ApplicationProtocols,
-    ) -> anyhow::Result<Self> {
-        Self::create_client(client_crypto(verification)?, protocols)
     }
 
     fn server(

@@ -3,8 +3,6 @@ use crate::modules::transport::transport_connection::BoxedConnection;
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use quinn::rustls::{self};
-
 use crate::modules::transport::{
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
@@ -21,11 +19,13 @@ pub struct QUICConnectionCreator {
     refusing: AtomicBool,
 }
 
-impl QUICConnectionCreator {
-    fn create_client(
-        crypto: rustls::ClientConfig,
+#[async_trait]
+impl TransportConnectionCreator for QUICConnectionCreator {
+    fn client(
+        verification: &CertificateVerification,
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
+        let crypto = client_crypto(verification)?;
         let mut endpoint = client_endpoint()?;
         endpoint.set_default_client_config(quic_client_config(crypto, protocols.quic_alpn_list())?);
         tracing::debug!(local_addr = ?endpoint.local_addr()?, "QUIC client endpoint ready");
@@ -33,16 +33,6 @@ impl QUICConnectionCreator {
             endpoint,
             refusing: AtomicBool::new(false),
         })
-    }
-}
-
-#[async_trait]
-impl TransportConnectionCreator for QUICConnectionCreator {
-    fn client(
-        verification: &CertificateVerification,
-        protocols: ApplicationProtocols,
-    ) -> anyhow::Result<Self> {
-        Self::create_client(client_crypto(verification)?, protocols)
     }
 
     fn server(
