@@ -43,8 +43,9 @@
 // final chunk clears it before the ledger check, and a stream that terminates
 // inside a payload does not run `check`, so `arriving` can remain set in
 // `failed` (it is dropped when the receiver is dropped). `open` is the
-// `Option<OpenSubgroup>` counter guard; it is set while the receiver is live
-// and released on termination or drop.
+// `Option<OpenSubgroup>` counter guard (set by `count_in`); the model assumes
+// it is set while the receiver is live, and releases it on termination or
+// drop.
 //
 // Bounds: Object IDs 0..MAX_OBJ increase strictly, payload lengths 0..MAX_PAYLOAD
 // and chunks 1..MAX_PAYLOAD. `immBad` stands for a failed immutable
@@ -55,10 +56,11 @@
 // observed pass/fail result. The decoder's FIN inside a header/object head is
 // the same failure as FIN inside a payload.
 //
-// `badAccepted` is an independent oracle: it records any object delivered (or
-// started, for `ObjectStart`) while its immutable check failed or, with a
-// ledger attached, its ledger check conflicted, regardless of which guard
-// switched the rejection on.
+// Independent oracle: `immBadIds` and `conflictIds` record attempts whose
+// immutable-properties check failed (`immBad`) or whose ledger check
+// conflicted (`conflict`, only when a ledger is attached) at decode time.
+// `safety` asserts no delivered object shares an id with either set and no
+// delivered `ObjectStart` shares an id with `immBadIds`.
 //
 // Switches:
 // - CHECK_LEDGER (guard): `check` runs the attached ledger and reports a
@@ -70,7 +72,7 @@
 //   npx -y @informalsystems/quint@0.34.0 typecheck stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_receiver_current stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_receiver.qnt
-//   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_data_receiver_current --invariant=safety stream_data_receiver.qnt
+//   ./check.sh stream_data_receiver.qnt
 // models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs
 module stream_data_receiver {
   const MAX_OBJ: int
@@ -107,7 +109,8 @@ module stream_data_receiver {
   var objectsDelivered: List[int]
   var chunksDecodedTotal: int
   var payloadPartsDelivered: int
-  var badAccepted: bool
+  var immBadIds: Set[int]
+  var conflictIds: Set[int]
 
   action init = all {
     phase' = "new",
@@ -133,7 +136,8 @@ module stream_data_receiver {
     objectsDelivered' = List(),
     chunksDecodedTotal' = 0,
     payloadPartsDelivered' = 0,
-    badAccepted' = false,
+    immBadIds' = Set(),
+    conflictIds' = Set(),
   }
 
   pure def strictlyIncreasing(xs: List[int]): bool =
@@ -173,7 +177,8 @@ module stream_data_receiver {
     objectsDelivered' = List(),
     chunksDecodedTotal' = 0,
     payloadPartsDelivered' = 0,
-    badAccepted' = false,
+    immBadIds' = Set(),
+    conflictIds' = Set(),
   }
 
   action receiveHeader: bool = all {
@@ -191,7 +196,7 @@ module stream_data_receiver {
     startsDelivered' = startsDelivered, objectsDelivered' = objectsDelivered,
     chunksDecodedTotal' = chunksDecodedTotal,
     payloadPartsDelivered' = payloadPartsDelivered,
-    badAccepted' = badAccepted,
+    immBadIds' = immBadIds, conflictIds' = conflictIds,
   }
 
   action firstFrame(id: int, len: int, startFrame: bool, immBad: bool, conflict: bool): bool = all {
@@ -212,7 +217,8 @@ module stream_data_receiver {
     startsDelivered' = startsDelivered, objectsDelivered' = objectsDelivered,
     chunksDecodedTotal' = chunksDecodedTotal,
     payloadPartsDelivered' = payloadPartsDelivered,
-    badAccepted' = badAccepted,
+    immBadIds' = if (immBad) immBadIds.union(Set(id)) else immBadIds,
+    conflictIds' = if (hasLedger and conflict) conflictIds.union(Set(id)) else conflictIds,
   }
 
   action deliverPeek: bool = {
@@ -243,9 +249,7 @@ module stream_data_receiver {
         objectsDelivered.append(pendingId) else objectsDelivered,
       chunksDecodedTotal' = chunksDecodedTotal,
       payloadPartsDelivered' = payloadPartsDelivered,
-      badAccepted' = if (fails) badAccepted
-        else if (pendingKind == "object") (badAccepted or pendingImmBad or ledgerConflict)
-        else (badAccepted or pendingImmBad),
+      immBadIds' = immBadIds, conflictIds' = conflictIds,
     }
   }
 
@@ -272,7 +276,8 @@ module stream_data_receiver {
         objectsDelivered' = objectsDelivered,
         chunksDecodedTotal' = chunksDecodedTotal,
         payloadPartsDelivered' = payloadPartsDelivered,
-        badAccepted' = if (immFails) badAccepted else (badAccepted or immBad),
+        immBadIds' = if (immBad) immBadIds.union(Set(id)) else immBadIds,
+        conflictIds' = if (hasLedger and conflict) conflictIds.union(Set(id)) else conflictIds,
       } else all {
         phase' = if (inlineFails) "failed" else "between",
         fixed' = fixed, parts' = parts, hasLedger' = hasLedger, prevSeen' = id,
@@ -290,8 +295,8 @@ module stream_data_receiver {
           objectsDelivered else objectsDelivered.append(id),
         chunksDecodedTotal' = chunksDecodedTotal,
         payloadPartsDelivered' = payloadPartsDelivered,
-        badAccepted' = if (inlineFails) badAccepted
-          else (badAccepted or immBad or ledgerConflict),
+        immBadIds' = if (immBad) immBadIds.union(Set(id)) else immBadIds,
+        conflictIds' = if (hasLedger and conflict) conflictIds.union(Set(id)) else conflictIds,
       },
     }
   }
@@ -318,7 +323,7 @@ module stream_data_receiver {
           curConflict' = curConflict,
           objectsDelivered' = objectsDelivered,
           payloadPartsDelivered' = payloadPartsDelivered,
-          badAccepted' = badAccepted,
+          immBadIds' = immBadIds, conflictIds' = conflictIds,
         } else all {
           phase' = "between",
           open' = open,
@@ -326,7 +331,7 @@ module stream_data_receiver {
           objectsDelivered' = objectsDelivered.append(curId),
           payloadPartsDelivered' = if (parts)
             payloadPartsDelivered + 1 else payloadPartsDelivered,
-          badAccepted' = (badAccepted or ledgerConflict),
+          immBadIds' = immBadIds, conflictIds' = conflictIds,
         },
       } else all {
         phase' = "inPayload",
@@ -337,7 +342,7 @@ module stream_data_receiver {
         objectsDelivered' = objectsDelivered,
         payloadPartsDelivered' = if (parts)
           payloadPartsDelivered + 1 else payloadPartsDelivered,
-        badAccepted' = badAccepted,
+        immBadIds' = immBadIds, conflictIds' = conflictIds,
       },
     }
   }
@@ -360,7 +365,7 @@ module stream_data_receiver {
     startsDelivered' = startsDelivered, objectsDelivered' = objectsDelivered,
     chunksDecodedTotal' = chunksDecodedTotal,
     payloadPartsDelivered' = payloadPartsDelivered,
-    badAccepted' = badAccepted,
+    immBadIds' = immBadIds, conflictIds' = conflictIds,
   }
 
   action dropReceiver: bool = all {
@@ -377,7 +382,7 @@ module stream_data_receiver {
     startsDelivered' = startsDelivered, objectsDelivered' = objectsDelivered,
     chunksDecodedTotal' = chunksDecodedTotal,
     payloadPartsDelivered' = payloadPartsDelivered,
-    badAccepted' = badAccepted,
+    immBadIds' = immBadIds, conflictIds' = conflictIds,
   }
 
   action stutter: bool = all {
@@ -394,7 +399,7 @@ module stream_data_receiver {
     startsDelivered' = startsDelivered, objectsDelivered' = objectsDelivered,
     chunksDecodedTotal' = chunksDecodedTotal,
     payloadPartsDelivered' = payloadPartsDelivered,
-    badAccepted' = badAccepted,
+    immBadIds' = immBadIds, conflictIds' = conflictIds,
   }
 
   action step = any {
@@ -459,7 +464,15 @@ module stream_data_receiver {
     phase == "new" implies prevSeen == -1 and open == false and headersReturned == 0,
   }
 
-  val safety: bool = lifecycle and deliveryOrder and payloadState and not(badAccepted)
+  val noBadDelivery: bool = and {
+    objectsDelivered.indices().forall(i =>
+      not(immBadIds.contains(objectsDelivered[i])) and
+      not(conflictIds.contains(objectsDelivered[i]))),
+    startsDelivered.indices().forall(i =>
+      not(immBadIds.contains(startsDelivered[i]))),
+  }
+
+  val safety: bool = lifecycle and deliveryOrder and payloadState and noBadDelivery
 
   // Complete object inline (status or payload present with the head).
   run inlineObjectTest = init
@@ -547,7 +560,7 @@ module stream_data_receiver {
     .expect(phase == "inPayload" and not(arriving) and safety)
     .then(payloadChunk(1))
     .expect(phase == "between" and objectsDelivered == List(0) and
-            payloadPartsDelivered == 2 and not(badAccepted) and safety)
+            payloadPartsDelivered == 2 and safety)
 
   // Bad immutable properties fail at ObjectStart, before any payload part.
   run immutableStartTest = init
