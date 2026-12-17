@@ -52,6 +52,11 @@ spec:
     metadata:
       labels:
         {{- include "moq-wasm.selector" (dict "root" . "name" "clickhouse") | nindent 8 }}
+      {{- with .Values.observability.clickhouse.config }}
+      annotations:
+        # subPath mounts never see ConfigMap updates; a changed config restarts the Pod instead.
+        checksum/config: {{ toJson . | sha256sum }}
+      {{- end }}
     spec:
       # The image runs as uid 101, which must be able to write the volume.
       securityContext:
