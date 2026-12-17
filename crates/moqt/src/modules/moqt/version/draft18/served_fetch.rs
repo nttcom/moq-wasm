@@ -11,60 +11,58 @@ use crate::modules::{
     transport::transport_send_stream::TransportSendError,
 };
 
-#[derive(Debug, Clone, Default)]
-pub(super) enum ServedFetch<R = Arc<StreamSender>> {
-    #[default]
+#[derive(Debug, Clone)]
+pub(super) struct ServedFetch<R = Arc<StreamSender>> {
+    response: Option<R>,
+    pub(super) progress: FetchProgress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FetchProgress {
     Open,
-    ResponseAttached(R),
-    OkSent {
-        response: Option<R>,
-    },
-    ResponseEnded {
-        response: Option<R>,
-    },
+    OkSent,
+    ResponseEnded,
+}
+
+impl<R> Default for ServedFetch<R> {
+    fn default() -> Self {
+        Self {
+            response: None,
+            progress: FetchProgress::Open,
+        }
+    }
 }
 
 impl<R> ServedFetch<R> {
     pub(super) fn attach(self, response: R) -> Self {
-        match self {
-            Self::Open | Self::ResponseAttached(_) => Self::ResponseAttached(response),
-            Self::OkSent { .. } => Self::OkSent {
-                response: Some(response),
-            },
-            Self::ResponseEnded { .. } => Self::ResponseEnded {
-                response: Some(response),
-            },
+        Self {
+            response: Some(response),
+            ..self
         }
     }
 
     pub(super) fn ok_sent(self) -> Option<Self> {
-        match self {
-            Self::Open => Some(Self::OkSent { response: None }),
-            Self::ResponseAttached(response) => Some(Self::OkSent {
-                response: Some(response),
+        match self.progress {
+            FetchProgress::Open | FetchProgress::OkSent => Some(Self {
+                progress: FetchProgress::OkSent,
+                ..self
             }),
-            Self::OkSent { .. } => Some(self),
-            Self::ResponseEnded { .. } => None,
+            FetchProgress::ResponseEnded => None,
         }
     }
 
     pub(super) fn response_ended(self) -> Option<Self> {
-        match self {
-            Self::Open => Some(Self::ResponseEnded { response: None }),
-            Self::ResponseAttached(response) => Some(Self::ResponseEnded {
-                response: Some(response),
+        match self.progress {
+            FetchProgress::Open | FetchProgress::ResponseEnded => Some(Self {
+                progress: FetchProgress::ResponseEnded,
+                ..self
             }),
-            Self::ResponseEnded { .. } => Some(self),
-            Self::OkSent { .. } => None,
+            FetchProgress::OkSent => None,
         }
     }
 
     pub(super) fn response(&self) -> Option<&R> {
-        match self {
-            Self::Open => None,
-            Self::ResponseAttached(response) => Some(response),
-            Self::OkSent { response } | Self::ResponseEnded { response } => response.as_ref(),
-        }
+        self.response.as_ref()
     }
 }
 
@@ -165,7 +163,7 @@ mod tests {
         #[test]
         fn ends_once_both_ok_and_response_are_done(ops in ops()) {
             // Arrange
-            let mut fetch = Some(ServedFetch::<u8>::Open);
+            let mut fetch = Some(ServedFetch::<u8>::default());
             let (mut ok_sent, mut response_ended, mut response) = (false, false, None);
 
             for op in ops {

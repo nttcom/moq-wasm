@@ -101,24 +101,8 @@ impl SubgroupHeaderType {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubgroupObject {
-    Payload { length: usize, data: Bytes },
-    Status { length: usize, code: u64 },
-}
-
-impl SubgroupObject {
-    pub fn new_payload(payload: Bytes) -> Self {
-        Self::Payload {
-            length: payload.len(),
-            data: payload,
-        }
-    }
-
-    pub fn new_status(status: u64) -> Self {
-        Self::Status {
-            length: 0,
-            code: status,
-        }
-    }
+    Payload(Bytes),
+    Status(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +184,7 @@ impl SubgroupObjectField {
     #[cfg(test)]
     pub(crate) fn encode(&self, message_type: SubgroupHeaderType) -> BytesMut {
         let (head, payload) = match &self.subgroup_object {
-            SubgroupObject::Payload { data, .. } => (
+            SubgroupObject::Payload(data) => (
                 SubgroupObjectHead::payload(
                     self.object_id_delta,
                     self.extension_headers.clone(),
@@ -208,7 +192,7 @@ impl SubgroupObjectField {
                 ),
                 &data[..],
             ),
-            SubgroupObject::Status { code, .. } => (
+            SubgroupObject::Status(code) => (
                 SubgroupObjectHead::status(
                     self.object_id_delta,
                     self.extension_headers.clone(),
@@ -320,8 +304,8 @@ impl SubgroupObjectHead {
 
     pub(crate) fn with_payload(self, payload: Bytes) -> SubgroupObjectField {
         let subgroup_object = match self.body {
-            ObjectBody::Payload { .. } => SubgroupObject::new_payload(payload),
-            ObjectBody::Status { code } => SubgroupObject::new_status(code),
+            ObjectBody::Payload { .. } => SubgroupObject::Payload(payload),
+            ObjectBody::Status { code } => SubgroupObject::Status(code),
         };
         SubgroupObjectField {
             object_id_delta: self.object_id_delta,
@@ -421,7 +405,7 @@ mod tests {
             let object_field = SubgroupObjectField {
                 object_id_delta: 1,
                 extension_headers: ExtensionHeaders::default(),
-                subgroup_object: SubgroupObject::new_payload(payload.clone()),
+                subgroup_object: SubgroupObject::Payload(payload.clone()),
             };
 
             let buf = object_field.encode(message_type);
@@ -447,7 +431,7 @@ mod tests {
             let object_field = SubgroupObjectField {
                 object_id_delta: 5,
                 extension_headers,
-                subgroup_object: SubgroupObject::new_payload(payload.clone()),
+                subgroup_object: SubgroupObject::Payload(payload.clone()),
             };
 
             let buf = object_field.encode(message_type);
@@ -471,7 +455,7 @@ mod tests {
             let object_field = SubgroupObjectField {
                 object_id_delta: 10,
                 extension_headers: ExtensionHeaders::default(),
-                subgroup_object: SubgroupObject::new_status(3),
+                subgroup_object: SubgroupObject::Status(3),
             };
 
             let buf = object_field.encode(message_type);
@@ -506,7 +490,7 @@ mod tests {
             SubgroupObjectField {
                 object_id_delta: delta,
                 extension_headers: ExtensionHeaders::default(),
-                subgroup_object: SubgroupObject::new_payload(bytes::Bytes::new()),
+                subgroup_object: SubgroupObject::Payload(bytes::Bytes::new()),
             }
         }
 

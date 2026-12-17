@@ -246,7 +246,7 @@ mod tests {
     }
 
     fn payload(bytes: &'static [u8]) -> SubgroupObject {
-        SubgroupObject::new_payload(Bytes::from_static(bytes))
+        SubgroupObject::Payload(Bytes::from_static(bytes))
     }
 
     async fn receive(receiver: &mut super::StreamDataReceiver) -> Option<Subgroup> {
@@ -350,7 +350,7 @@ mod tests {
         send_raw(
             &mut sender,
             0,
-            SubgroupObject::new_status(ObjectStatus::EndOfGroup as u64),
+            SubgroupObject::Status(ObjectStatus::EndOfGroup as u64),
         )
         .await;
         let mut receiver = first_subgroup_stream(&track.server, &track.accepted).await;
@@ -373,7 +373,7 @@ mod tests {
         let track = published_track("receiver-unknown-status").await;
         let factory = track.client.publisher().create_stream(&track.published);
         let mut sender = open_raw_subgroup(&factory, 0, SubgroupId::None).await;
-        send_raw(&mut sender, 0, SubgroupObject::new_status(0x2)).await;
+        send_raw(&mut sender, 0, SubgroupObject::Status(0x2)).await;
         let mut receiver = first_subgroup_stream(&track.server, &track.accepted).await;
         receive(&mut receiver).await;
 

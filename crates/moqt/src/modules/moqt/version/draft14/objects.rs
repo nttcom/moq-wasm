@@ -284,8 +284,8 @@ impl SubgroupReader {
             } => {
                 let object_id = self.object_id(field.resolve_object_id(self.prev_object_id))?;
                 let (status, payload) = match field.subgroup_object {
-                    SubgroupObject::Payload { data, .. } => (ObjectStatus::Normal, data),
-                    SubgroupObject::Status { code, .. } => {
+                    SubgroupObject::Payload(data) => (ObjectStatus::Normal, data),
+                    SubgroupObject::Status(code) => {
                         (status_from_code(code, object_id)?, Bytes::new())
                     }
                 };

@@ -52,7 +52,6 @@ impl ConnectionTasks {
             .abort_on_drop(),
             _disconnect_watch_task: DisconnectWatchTask::run(
                 connection.clone(),
-                connection.event_sender.clone(),
                 session_span.clone(),
             )
             .abort_on_drop(),

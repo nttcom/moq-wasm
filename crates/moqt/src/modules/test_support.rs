@@ -1153,7 +1153,7 @@ pub(crate) async fn open_raw_subgroup(
 
 pub(crate) async fn send_raw_payload(sender: &mut SubgroupObjectSender, payload: &'static [u8]) {
     sender
-        .send_raw(0, SubgroupObject::new_payload(Bytes::from_static(payload)))
+        .send_raw(0, SubgroupObject::Payload(Bytes::from_static(payload)))
         .await
         .unwrap();
 }

@@ -464,7 +464,7 @@ mod tests {
         // Act
         let mut subgroup_1 = open_raw_subgroup(&factory, 5, SubgroupId::Value(1)).await;
         subgroup_1
-            .send_raw(2, SubgroupObject::new_payload(Bytes::from_static(b"s1-o2")))
+            .send_raw(2, SubgroupObject::Payload(Bytes::from_static(b"s1-o2")))
             .await
             .unwrap();
         send_raw_payload(&mut subgroup_0, b"s0-o1").await;
@@ -488,7 +488,7 @@ mod tests {
         let factory = track.client.publisher().create_stream(&track.published);
         let mut subgroup = open_raw_subgroup(&factory, 2, SubgroupId::FirstObjectIdDelta).await;
         subgroup
-            .send_raw(7, SubgroupObject::new_payload(Bytes::from_static(b"o7")))
+            .send_raw(7, SubgroupObject::Payload(Bytes::from_static(b"o7")))
             .await
             .unwrap();
         let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
@@ -520,7 +520,7 @@ mod tests {
         group_0
             .send_raw(
                 0,
-                SubgroupObject::new_status(crate::object::ObjectStatus::EndOfGroup as u64),
+                SubgroupObject::Status(crate::object::ObjectStatus::EndOfGroup as u64),
             )
             .await
             .unwrap();
@@ -544,10 +544,7 @@ mod tests {
 
         // Act
         group_0
-            .send_raw(
-                0,
-                SubgroupObject::new_status(ObjectStatus::EndOfGroup as u64),
-            )
+            .send_raw(0, SubgroupObject::Status(ObjectStatus::EndOfGroup as u64))
             .await
             .unwrap();
         let object = within(reader.next_event()).await.unwrap();

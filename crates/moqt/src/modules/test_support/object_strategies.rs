@@ -100,8 +100,8 @@ pub(crate) fn draft14_subgroup() -> impl Strategy<Value = (SubgroupHeader, Vec<S
                 };
                 let object = prop_oneof![
                     vec(any::<u8>(), 1..64)
-                        .prop_map(|payload| SubgroupObject::new_payload(Bytes::from(payload))),
-                    varint().prop_map(SubgroupObject::new_status),
+                        .prop_map(|payload| SubgroupObject::Payload(Bytes::from(payload))),
+                    varint().prop_map(SubgroupObject::Status),
                 ];
                 let field = (varint(), extension_headers, object).prop_map(
                     |(object_id_delta, extension_headers, subgroup_object)| SubgroupObjectField {
