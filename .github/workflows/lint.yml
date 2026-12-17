@@ -94,7 +94,7 @@ jobs:
 
             # The wasm and noise-suppressor crates and the crates they build from (cargo tree -p wasm -p noise-suppressor --target wasm32-unknown-unknown).
             case "$path" in
-              package.json|package-lock.json|examples/browser/*|tests/browser-e2e/playback-group/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
+              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
             esac
 
             case "$path" in

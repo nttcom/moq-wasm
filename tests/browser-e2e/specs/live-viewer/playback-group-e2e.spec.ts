@@ -2,10 +2,10 @@ import { expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { liveViewerE2EConfig } from '../../live-viewer-e2e-arrange'
-import type { PlaybackGroupSnapshot } from '../../playback-group/main'
+import type { PlaybackGroupSnapshot } from '../../../../examples/browser/test-pages/playback-group/main'
 import { test } from '../../recorder-e2e-arrange'
 
-const PAGE_PATH = '/moq-wasm/tests/playback-group/index.html'
+const PAGE_PATH = '/moq-wasm/test-pages/playback-group/index.html'
 const PEER_NAMESPACE = `${liveViewerE2EConfig.namespace}-peer`
 const RTMP_ADDRESS = process.env.LIVE_VIEWER_E2E_RTMP_ADDR ?? '127.0.0.1:1935'
 /// ingest-gateway announces a stream once it has detected its codecs.
