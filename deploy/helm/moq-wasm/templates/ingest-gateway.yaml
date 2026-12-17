@@ -1,6 +1,8 @@
 {{- if .Values.ingestGateway.enabled }}
 {{- $selector := dict "root" . "name" "ingest-gateway" }}
 {{- $name := printf "%s-ingest-gateway" .Release.Name }}
+{{- $rtmp := .Values.ingestGateway.rtmp.enabled }}
+{{- $rtmpsSecret := .Values.relay.tls.secretName }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,7 +28,14 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - listen
+            {{- if $rtmp }}
             - --rtmp-addr=0.0.0.0:1935
+            {{- end }}
+            {{- if $rtmpsSecret }}
+            - --rtmps-addr=0.0.0.0:1936
+            - --tls-cert=/etc/ingest-gateway/tls/cert.pem
+            - --tls-key=/etc/ingest-gateway/tls/key.pem
+            {{- end }}
             - --srt-addr=0.0.0.0:9000
             - --moqt-url={{ include "moq-wasm.relayUrl" . }}
             {{- if not .Values.relayUrl }}
@@ -40,17 +49,43 @@ spec:
             {{- . | nindent 12 }}
           {{- end }}
           ports:
+            {{- if $rtmp }}
             - name: rtmp
               containerPort: 1935
               protocol: TCP
+            {{- end }}
+            {{- if $rtmpsSecret }}
+            - name: rtmps
+              containerPort: 1936
+              protocol: TCP
+            {{- end }}
             - name: srt
               containerPort: 9000
               protocol: UDP
+          {{- if or $rtmp $rtmpsSecret }}
           readinessProbe:
             tcpSocket:
-              port: rtmp
+              port: {{ ternary "rtmp" "rtmps" $rtmp }}
+          {{- end }}
+          {{- if $rtmpsSecret }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/ingest-gateway/tls
+              readOnly: true
+          {{- end }}
           resources:
             {{- toYaml .Values.ingestGateway.resources | nindent 12 }}
+      {{- if $rtmpsSecret }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $rtmpsSecret }}
+            items:
+              - key: tls.crt
+                path: cert.pem
+              - key: tls.key
+                path: key.pem
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -70,10 +105,18 @@ spec:
   selector:
     {{- include "moq-wasm.selector" $selector | nindent 4 }}
   ports:
+    {{- if $rtmp }}
     - name: rtmp
       port: 1935
       targetPort: rtmp
       protocol: TCP
+    {{- end }}
+    {{- if $rtmpsSecret }}
+    - name: rtmps
+      port: 443
+      targetPort: rtmps
+      protocol: TCP
+    {{- end }}
     - name: srt
       port: 9000
       targetPort: srt
