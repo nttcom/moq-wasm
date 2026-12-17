@@ -29,7 +29,7 @@ on:
       - "services/ingest-gateway/**"
       - "services/recorder/**"
       - "sdk/gstreamer/**"
-      - ".github/actions/install-ffmpeg-deps/**"
+      - ".github/actions/install-media-deps/**"
       - ".github/actions/install-apt-packages/**"
       - "services/relay/**"
       - "crates/moqt/**"
@@ -186,7 +186,7 @@ jobs:
               esac
 
               case "$path" in
-                .github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-robot-teleop-e2e.mjs|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|examples/browser/tests/robot-teleop-e2e*|examples/browser/tests/recorder-e2e-arrange.ts|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|crates/transcode/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-robot-teleop-e2e.mjs|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|examples/browser/tests/robot-teleop-e2e*|examples/browser/tests/recorder-e2e-arrange.ts|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|crates/transcode/*)
                   robot_teleop=true
                   ;;
               esac
@@ -216,13 +216,13 @@ jobs:
               esac
 
               case "$path" in
-                .github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|examples/browser/tests/live-viewer-*|examples/browser/tests/recorder-*|examples/browser/tests/goaway-e2e*|examples/browser/tests/message-e2e-arrange.ts|examples/browser/tests/meeting-e2e-arrange.ts|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|examples/browser/tests/live-viewer-*|examples/browser/tests/recorder-*|examples/browser/tests/goaway-e2e*|examples/browser/tests/message-e2e-arrange.ts|examples/browser/tests/meeting-e2e-arrange.ts|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
                   live_viewer=true
                   ;;
               esac
 
               case "$path" in
-                .github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/relay-dev.mjs|examples/browser/examples/live-translate/*|examples/browser/tests/live-translate-e2e*|examples/rust/live-translate/*|services/temporary-apps/*|crates/google-cloud/*|crates/http-server/*|crates/telemetry-otlp/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/relay-dev.mjs|examples/browser/examples/live-translate/*|examples/browser/tests/live-translate-e2e*|examples/rust/live-translate/*|services/temporary-apps/*|crates/google-cloud/*|crates/http-server/*|crates/telemetry-otlp/*)
                   live_translate=true
                   ;;
               esac
@@ -249,13 +249,13 @@ jobs:
               done
 
               case "$path" in
-                .github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|sdk/gstreamer/*|tests/moqtsink-e2e/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|sdk/gstreamer/*|tests/moqtsink-e2e/*)
                   compose_suites+=(moqtsink)
                   ;;
               esac
 
               case "$path" in
-                .github/actions/install-ffmpeg-deps/*|.github/actions/install-apt-packages/*|crates/telemetry-report/*|examples/rust/live-translate/*|tests/live-translate-e2e/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|crates/telemetry-report/*|examples/rust/live-translate/*|tests/live-translate-e2e/*)
                   compose_suites+=(live-translate)
                   ;;
               esac
@@ -402,7 +402,7 @@ jobs:
 
       - name: Install GStreamer
         if: ${{ steps.rust-cache.outputs.cache-hit != 'true' }}
-        uses: ./.github/actions/install-ffmpeg-deps
+        uses: ./.github/actions/install-media-deps
 
       - name: Install wasm-pack
         if: ${{ steps.rust-cache.outputs.cache-hit != 'true' }}
@@ -543,7 +543,7 @@ jobs:
 
       - &install_media_deps
         name: Install media build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
+        uses: ./.github/actions/install-media-deps
 
       - *prepare_browser_e2e
       - *install_playwright_chromium
@@ -896,7 +896,7 @@ jobs:
 
       - name: Install GStreamer
         if: ${{ matrix.suite == 'moqtsink' || matrix.suite == 'live-translate' }}
-        uses: ./.github/actions/install-ffmpeg-deps
+        uses: ./.github/actions/install-media-deps
 
       - name: Run ${{ matrix.suite }} E2E
         run: ./tests/${{ matrix.suite }}-e2e/run.sh

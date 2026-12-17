@@ -77,7 +77,7 @@ jobs:
 
             # Cargo reads none of the second pattern's paths; every other path counts, so a new crate or fixture needs no entry.
             case "$path" in
-              crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-ffmpeg-deps/*) rust=true ;;
+              crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-media-deps/*) rust=true ;;
               *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*) ;;
               *) rust=true ;;
             esac
@@ -142,8 +142,8 @@ jobs:
           rustup component add clippy
           rustup component add rustfmt
           rustup target add wasm32-unknown-unknown
-      - name: Install FFmpeg build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
+      - name: Install media build dependencies
+        uses: ./.github/actions/install-media-deps
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The crates the wasm module is built from, with the features its build uses.
@@ -249,8 +249,8 @@ jobs:
         run: cargo install --locked cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
       - name: Install llvm-tools
         run: rustup component add llvm-tools-preview
-      - name: Install FFmpeg build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
+      - name: Install media build dependencies
+        uses: ./.github/actions/install-media-deps
       - name: Generate code coverage
         run: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
       - name: Upload to codecov.io
