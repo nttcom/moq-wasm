@@ -125,6 +125,11 @@ impl FetchDataSender {
         response_ended(&self.connection, self.request_id).await
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
     async fn stopped_by_peer(&self) {
         if let Some(connection) = self.connection.upgrade() {
             connection

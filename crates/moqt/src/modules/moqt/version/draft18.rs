@@ -51,6 +51,8 @@ use crate::{
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
 use sent_requests::{CallerState, PendingResponse, RequestCancel, SentRequest};
+#[cfg(test)]
+use served_fetch::fetch_steps::{FetchStep, FetchSteps};
 use served_fetch::{FetchProgress, ServedFetch};
 
 struct Binding {
@@ -176,6 +178,8 @@ pub(crate) struct ControlChannel {
     pub(super) peer_reads_trace_context: bool,
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
+    #[cfg(test)]
+    fetch_steps: FetchSteps,
 }
 
 fn cancelled() -> u64 {
@@ -223,6 +227,8 @@ impl ControlChannel {
             request_delivered: tokio::sync::Notify::new(),
             namespace_writes: tokio::sync::Mutex::new(()),
             binding: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            fetch_steps: FetchSteps::default(),
         }
     }
 
@@ -597,6 +603,8 @@ impl ControlChannel {
             OutgoingResponse::FetchOk(ok) => {
                 let message = messages::encode_fetch_ok(&ok);
                 self.send_on_incoming(ok.request_id, message, false).await?;
+                #[cfg(test)]
+                self.fetch_steps.before(FetchStep::OkAdvance).await;
                 self.advance_fetch(ok.request_id, ServedFetch::ok_sent)
                     .await
             }

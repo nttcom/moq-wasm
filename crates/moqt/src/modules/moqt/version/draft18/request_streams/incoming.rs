@@ -17,6 +17,8 @@ use super::{
     },
 };
 use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
+#[cfg(test)]
+use crate::modules::moqt::version::draft18::served_fetch::fetch_steps::FetchStep;
 use crate::{
     SessionEvent,
     modules::{
@@ -167,6 +169,12 @@ impl IncomingRequestTask {
                 Next::Stopped(stopped) => {
                     watching_stop = false;
                     if stopped.is_some() {
+                        #[cfg(test)]
+                        context
+                            .channel()
+                            .fetch_steps
+                            .before(FetchStep::NoticeStop)
+                            .await;
                         fetch_cancelled(&context, request_id).await;
                     }
                     if !reading {
