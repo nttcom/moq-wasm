@@ -708,6 +708,11 @@ impl NamespaceState {
         RouteChange::needed(wanted, self.held_routes.contains(route))
     }
 
+    #[cfg(test)]
+    pub(crate) fn holds_route(&self, route: &NamespaceRoute) -> bool {
+        self.held_routes.contains(route)
+    }
+
     pub(crate) fn route_changed(&mut self, route: &NamespaceRoute, change: RouteChange) {
         match change {
             RouteChange::Register => self.held_routes.insert(route.clone()),

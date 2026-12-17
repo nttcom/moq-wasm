@@ -1,6 +1,8 @@
 use std::{collections::HashSet, sync::Arc};
 
 use crate::modules::domain::track_key::TrackNamespace;
+#[cfg(test)]
+use crate::modules::test_support::namespace_steps::NamespaceStep;
 use crate::modules::{
     cascading::route_registry::RelayRouteRegistry,
     directory::InMemoryLocalPubSubDirectory,
@@ -132,6 +134,11 @@ impl NamespaceRoutes {
         route: NamespaceRoute,
         namespaces: &'a NamespaceRegistry,
     ) -> anyhow::Result<ReconciledRoute<'a>> {
+        #[cfg(test)]
+        namespaces
+            .steps
+            .before(NamespaceStep::Reconcile(route.clone()))
+            .await;
         let turn = namespaces.lock_route(route.clone()).await;
         let change = namespaces.state().route_change(&route);
         if let Some(change) = change {
@@ -193,6 +200,9 @@ pub(crate) struct ReconciledRoute<'a> {
     pub(crate) withdrawn: bool,
     _turn: KeyedGuard<'a, NamespaceRoute>,
 }
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {

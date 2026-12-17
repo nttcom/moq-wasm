@@ -2,7 +2,7 @@ use moqt::RequestErrorCode;
 
 use crate::modules::domain::track_key::TrackNamespace;
 #[cfg(test)]
-use crate::modules::test_support::track_steps::TrackStep;
+use crate::modules::test_support::{namespace_steps::NamespaceStep, track_steps::TrackStep};
 use crate::modules::{
     cascading::namespace_routes::ReconciledRoute,
     control_plane::{
@@ -188,6 +188,8 @@ impl PublishNamespace {
             Err(err) => err,
         };
         tracing::warn!(error = ?err, track_namespace = %track_namespace, "failed to register namespace route");
+        #[cfg(test)]
+        ctx.namespaces.steps.before(NamespaceStep::RollBack).await;
         ctx.namespaces
             .state()
             .unpublish(session_id, Some(handler.request_id()), track_namespace);

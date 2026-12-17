@@ -86,6 +86,10 @@ impl InMemoryRouteRegistry {
             .retain(|(published, relay)| published != track_namespace || relay != relay_id);
     }
 
+    pub(crate) fn forget_registration_failure(&self) {
+        self.fail_next_registration.store(false, Ordering::SeqCst);
+    }
+
     fn registration_fails(&self) -> bool {
         self.fail_next_registration.swap(false, Ordering::SeqCst)
     }

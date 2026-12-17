@@ -6,11 +6,13 @@ pub(crate) mod event_spans;
 pub(crate) mod in_memory_route_registry;
 pub(crate) mod location_strategies;
 pub(crate) mod mock_session;
+pub(crate) mod namespace_steps;
 pub(crate) mod relay_clients;
 pub(crate) mod relay_context;
 pub(crate) mod relay_harness;
 pub(crate) mod running_session_workers;
 pub(crate) mod scripted_session;
+pub(crate) mod steps;
 pub(crate) mod stub_route_registry;
 pub(crate) mod track_steps;
 

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::modules::test_support::namespace_steps::NamespaceStep;
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -241,6 +243,8 @@ impl SubscribeNameSpace {
             return true;
         };
         tracing::warn!(?error, %track_namespace_prefix, "failed to register namespace subscription route");
+        #[cfg(test)]
+        ctx.namespaces.steps.before(NamespaceStep::RollBack).await;
         ctx.namespaces.state().unsubscribe(
             session_id,
             track_namespace_prefix,
