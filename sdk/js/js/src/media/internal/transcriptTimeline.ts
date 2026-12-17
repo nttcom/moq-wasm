@@ -1,3 +1,5 @@
+import { parseEventTimelineRecords } from '../eventTimeline'
+
 /// `live` is false for a record that came with history, from the joining FETCH.
 export type TranscriptRecord = { startedAtMs: number; speaker: string; text: string; live: boolean }
 
@@ -40,19 +42,10 @@ export class TranscriptTimeline {
 }
 
 function parseRecords(payload: Uint8Array, live: boolean): TranscriptRecord[] | undefined {
-  let records: unknown
-  try {
-    records = JSON.parse(new TextDecoder().decode(payload))
-  } catch {
-    return undefined
-  }
-  if (!Array.isArray(records)) {
-    return undefined
-  }
-  return records.flatMap((record) => {
-    const { T, data } = record ?? {}
-    return typeof T === 'number' && typeof data?.speaker === 'string' && typeof data?.text === 'string'
-      ? [{ startedAtMs: T, speaker: data.speaker, text: data.text, live }]
+  return parseEventTimelineRecords(payload)?.flatMap(({ T, data }) => {
+    const { speaker, text } = (data ?? {}) as { speaker?: unknown; text?: unknown }
+    return typeof T === 'number' && typeof speaker === 'string' && typeof text === 'string'
+      ? [{ startedAtMs: T, speaker, text, live }]
       : []
   })
 }

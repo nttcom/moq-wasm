@@ -169,6 +169,14 @@ export type EncodedVideoStats = EncodedRateStats & {
 };
 
 // @public (undocumented)
+export type EventRecord = {
+    T?: number;
+    L?: [number, number];
+    M?: number;
+    data: unknown;
+};
+
+// @public (undocumented)
 export type EventTimelineOffer = {
     name: string;
     eventType: string;
@@ -561,6 +569,9 @@ export type Packaging = 'loc' | 'cmaf';
 
 // @public
 export function parseCatalog(json: string): unknown;
+
+// @public (undocumented)
+export function parseEventTimelineObject(payload: Uint8Array): EventRecord[];
 
 // @public (undocumented)
 export class PhoneCall {
