@@ -1,16 +1,25 @@
 use std::time::Duration;
 
 use anyhow::anyhow;
-use app_registry::{App, RegistryStore};
+use app_registry::{App, RegistryStore, STREAM_KEY_ID_PREFIX, StreamKey};
 use auth_token::{Claims, sign_token};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 
 pub(crate) const MAX_TOKEN_TTL_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) const MAX_APPS_PER_OWNER: usize = 20;
+pub(crate) const MAX_STREAM_KEYS_PER_APP: usize = 20;
 
-pub(crate) enum Creation {
-    Created(Box<App>),
+pub(crate) enum Creation<T> {
+    Created(T),
     LimitReached,
+}
+
+pub(crate) struct StreamKeyRequest {
+    pub(crate) namespace: String,
+    pub(crate) name: Option<String>,
 }
 
 pub(crate) struct TokenScope {
@@ -29,7 +38,7 @@ pub(crate) async fn create_app(
     sub: &str,
     name: String,
     now: u64,
-) -> anyhow::Result<Creation> {
+) -> anyhow::Result<Creation<Box<App>>> {
     let app = App {
         app_id: random_app_id()?,
         name: Some(name),
@@ -123,6 +132,60 @@ pub(crate) async fn delete_app(
         .await
 }
 
+pub(crate) async fn create_stream_key(
+    store: &RegistryStore,
+    sub: &str,
+    app_id: &str,
+    request: StreamKeyRequest,
+    now: u64,
+) -> anyhow::Result<Option<Creation<StreamKey>>> {
+    let key = StreamKey {
+        key_id: random_stream_key_id()?,
+        secret: random_stream_key_secret()?,
+        namespace: request.namespace,
+        name: request.name,
+        created_at: now,
+    };
+    store
+        .update(|apps| {
+            let Some(app) = apps
+                .iter_mut()
+                .find(|app| app.app_id == app_id && owned_by(app, sub))
+            else {
+                return Ok(None);
+            };
+            if app.stream_keys.len() >= MAX_STREAM_KEYS_PER_APP {
+                return Ok(Some(Creation::LimitReached));
+            }
+            app.stream_keys.push(key.clone());
+            Ok(Some(Creation::Created(key.clone())))
+        })
+        .await
+}
+
+/// Returns `None` for an app the caller does not own, and `Some(false)` when the app has no key
+/// `key_id`.
+pub(crate) async fn delete_stream_key(
+    store: &RegistryStore,
+    sub: &str,
+    app_id: &str,
+    key_id: &str,
+) -> anyhow::Result<Option<bool>> {
+    store
+        .update(|apps| {
+            let Some(app) = apps
+                .iter_mut()
+                .find(|app| app.app_id == app_id && owned_by(app, sub))
+            else {
+                return Ok(None);
+            };
+            let before = app.stream_keys.len();
+            app.stream_keys.retain(|key| key.key_id != key_id);
+            Ok(Some(app.stream_keys.len() < before))
+        })
+        .await
+}
+
 pub(crate) fn owned_by(app: &App, sub: &str) -> bool {
     !app.is_relay && app.sub.as_deref() == Some(sub)
 }
@@ -131,7 +194,7 @@ fn random_app_id() -> anyhow::Result<String> {
     let mut bytes = random_bytes::<16>()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = hex(&bytes);
     Ok(format!(
         "{}-{}-{}-{}-{}",
         &hex[0..8],
@@ -142,8 +205,23 @@ fn random_app_id() -> anyhow::Result<String> {
     ))
 }
 
+fn random_stream_key_id() -> anyhow::Result<String> {
+    Ok(format!(
+        "{STREAM_KEY_ID_PREFIX}{}",
+        hex(&random_bytes::<16>()?)
+    ))
+}
+
 fn random_secret() -> anyhow::Result<String> {
     Ok(STANDARD.encode(random_bytes::<32>()?))
+}
+
+fn random_stream_key_secret() -> anyhow::Result<String> {
+    Ok(URL_SAFE_NO_PAD.encode(random_bytes::<24>()?))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {
@@ -181,6 +259,35 @@ mod tests {
 
         // Assert
         assert_eq!(STANDARD.decode(&first).unwrap().len(), 32);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn stream_key_ids_are_sk_and_32_random_hex_digits() {
+        // Act
+        let first = random_stream_key_id().unwrap();
+        let second = random_stream_key_id().unwrap();
+
+        // Assert
+        assert_ne!(first, second);
+        let hex = first.strip_prefix("sk_").unwrap();
+        assert_eq!(hex.len(), 32);
+        assert!(
+            hex.bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn stream_key_secrets_are_24_random_bytes_in_32_characters_of_base64url() {
+        // Act
+        let first = random_stream_key_secret().unwrap();
+        let second = random_stream_key_secret().unwrap();
+
+        // Assert
+        assert_eq!(first.len(), 32);
+        assert_eq!(URL_SAFE_NO_PAD.decode(&first).unwrap().len(), 24);
         assert_ne!(first, second);
     }
 }

@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use app_registry::{App, RegistryStore};
+use app_registry::{App, RegistryStore, StreamKey};
 use auth_token::unix_now;
 use google_cloud::IapCaller;
 use http_body_util::Full;
@@ -25,7 +25,7 @@ use tracing::Instrument;
 use crate::{
     apps::{self, Creation, TokenScope},
     identity::Identity,
-    input::{CreateAppRequest, InvalidInput, IssueTokenRequest},
+    input::{CreateAppRequest, CreateStreamKeyRequest, InvalidInput, IssueTokenRequest},
     recordings::RecorderClient,
     static_files::StaticFiles,
     usage::{ObservabilityClient, UsageAnswer},
@@ -40,6 +40,7 @@ pub struct ConsoleState {
     store: RegistryStore,
     static_files: Option<StaticFiles>,
     relay_url: Option<String>,
+    ingest_host: Option<String>,
     observability: Option<ObservabilityClient>,
     recorder: Option<RecorderClient>,
 }
@@ -56,9 +57,15 @@ impl ConsoleState {
             store,
             static_files: static_dir.map(StaticFiles::new),
             relay_url,
+            ingest_host: None,
             observability: None,
             recorder: None,
         }
+    }
+
+    pub fn with_ingest_host(mut self, host: String) -> Self {
+        self.ingest_host = Some(host);
+        self
     }
 
     pub fn with_observability(mut self, base_url: &str) -> anyhow::Result<Self> {
@@ -151,6 +158,13 @@ async fn route(
             (Method::GET, ["recordings", id, "file"]) => {
                 recording_file(headers, query, app_id, id, state).await
             }
+            (Method::GET, ["stream-keys"]) => list_stream_keys(headers, app_id, state).await,
+            (Method::POST, ["stream-keys"]) => {
+                create_stream_key(headers, body, app_id, state).await
+            }
+            (Method::DELETE, ["stream-keys", key_id]) => {
+                delete_stream_key(headers, app_id, key_id, state).await
+            }
             (Method::DELETE, []) => delete_app(headers, app_id, state).await,
             _ => Err(Refusal(StatusCode::NOT_FOUND, "not_found")),
         }
@@ -196,7 +210,11 @@ async fn me(headers: &HeaderMap, state: &ConsoleState) -> Result<JsonResponse, R
     let caller = authenticate(headers, state).await?;
     Ok(json_response(
         StatusCode::OK,
-        &json!({ "email": caller.email, "relayUrl": state.relay_url }),
+        &json!({
+            "email": caller.email,
+            "relayUrl": state.relay_url,
+            "ingestHost": state.ingest_host,
+        }),
     ))
 }
 
@@ -288,6 +306,68 @@ async fn delete_app(
     )
 }
 
+async fn list_stream_keys(
+    headers: &HeaderMap,
+    app_id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let apps = state.store.load().await.map_err(registry_unavailable)?;
+    let app = apps
+        .get(app_id)
+        .filter(|app| apps::owned_by(app, &caller.sub))
+        .ok_or(NO_APP)?;
+    let stream_keys: Vec<Value> = app.stream_keys.iter().map(stream_key_json).collect();
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "streamKeys": stream_keys }),
+    ))
+}
+
+async fn create_stream_key(
+    headers: &HeaderMap,
+    body: Incoming,
+    app_id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let request: CreateStreamKeyRequest = read_json(body).await?;
+    let stream_key = request.stream_key().map_err(invalid_input)?;
+    let created =
+        apps::create_stream_key(&state.store, &caller.sub, app_id, stream_key, unix_now())
+            .await
+            .map_err(registry_unavailable)?
+            .ok_or(NO_APP)?;
+    match created {
+        Creation::Created(key) => {
+            tracing::info!(app_id, stream_key_id = %key.key_id, "stream key created");
+            Ok(json_response(
+                StatusCode::CREATED,
+                &json!({ "streamKey": stream_key_json(&key), "secret": key.secret }),
+            ))
+        }
+        Creation::LimitReached => Err(Refusal(StatusCode::BAD_REQUEST, "too_many_stream_keys")),
+    }
+}
+
+async fn delete_stream_key(
+    headers: &HeaderMap,
+    app_id: &str,
+    key_id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let removed = apps::delete_stream_key(&state.store, &caller.sub, app_id, key_id)
+        .await
+        .map_err(registry_unavailable)?
+        .ok_or(NO_APP)?;
+    if !removed {
+        return Err(Refusal(StatusCode::NOT_FOUND, "no_stream_key"));
+    }
+    tracing::info!(app_id, stream_key_id = key_id, "stream key deleted");
+    Ok(empty_response(StatusCode::NO_CONTENT))
+}
+
 async fn app_usage(
     headers: &HeaderMap,
     query: Option<&str>,
@@ -365,6 +445,7 @@ async fn recording_file(
 
 const RECORDER_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
+const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
 
 async fn app_read_token(
     caller: &IapCaller,
@@ -379,7 +460,7 @@ async fn app_read_token(
     let issued = apps::issue_token(&state.store, &caller.sub, app_id, scope, unix_now())
         .await
         .map_err(registry_unavailable)?
-        .ok_or(Refusal(StatusCode::NOT_FOUND, "no_app"))?;
+        .ok_or(NO_APP)?;
     Ok(issued.token)
 }
 
@@ -432,7 +513,7 @@ fn respond<T>(
 ) -> Result<JsonResponse, Refusal> {
     match result.map_err(registry_unavailable)? {
         Some(value) => Ok(done(value)),
-        None => Err(Refusal(StatusCode::NOT_FOUND, "no_app")),
+        None => Err(NO_APP),
     }
 }
 
@@ -446,6 +527,15 @@ fn app_json(app: &App) -> Value {
         "name": app.name,
         "createdAt": app.created_at,
         "rotatedAt": app.rotated_at,
+    })
+}
+
+fn stream_key_json(key: &StreamKey) -> Value {
+    json!({
+        "keyId": key.key_id,
+        "name": key.name,
+        "namespace": key.namespace,
+        "createdAt": key.created_at,
     })
 }
 
@@ -474,6 +564,8 @@ mod tests {
     const AUDIENCE: &str = "/projects/123/locations/region/services/console";
 
     const RELAY_URL: &str = "https://relay.example.com";
+
+    const INGEST_HOST: &str = "ingest.example.com";
 
     struct TestConsole {
         base_url: String,
@@ -513,7 +605,8 @@ mod tests {
             registry_file.store(),
             static_dir,
             Some(RELAY_URL.into()),
-        );
+        )
+        .with_ingest_host(INGEST_HOST.into());
         if let Some(url) = observability_url {
             state = state.with_observability(url).unwrap();
         }
@@ -809,6 +902,219 @@ mod tests {
         assert!(row(&console.registry_file.body(), "app-2").is_some());
     }
 
+    fn put_stream_keys(console: &TestConsole, app_id: &str, keys: Value) {
+        let mut registry = console.registry_file.body();
+        let row = registry
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["appId"] == app_id)
+            .unwrap();
+        row["streamKeys"] = keys;
+        console.registry_file.put(&registry);
+    }
+
+    fn key_id(index: usize) -> String {
+        format!("sk_{index:032x}")
+    }
+
+    fn stream_key_row(key_id: &str) -> Value {
+        json!({ "keyId": key_id, "secret": "0123456789abcdef", "namespace": "live/obs",
+                "name": "studio", "createdAt": 1760900000 })
+    }
+
+    #[tokio::test]
+    async fn create_stream_key_stores_a_key_for_the_namespace_and_returns_its_secret_once() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/stream-keys",
+            Some(json!({ "namespace": "live/obs", "name": " studio " })),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = response.json::<Value>().await.unwrap();
+        let key = &created["streamKey"];
+        let key_id = key["keyId"].as_str().unwrap();
+        assert!(key_id.starts_with("sk_"), "{key_id}");
+        assert_eq!(key["name"], "studio");
+        assert_eq!(key["namespace"], "live/obs");
+        assert!(key["createdAt"].as_u64().is_some());
+        assert!(key.get("secret").is_none());
+        assert_eq!(created["secret"].as_str().unwrap().len(), 32);
+        let registry = console.registry_file.body();
+        let stored = &row(&registry, "app-1").unwrap()["streamKeys"][0];
+        assert_eq!(stored["keyId"], key_id);
+        assert_eq!(stored["secret"], created["secret"]);
+    }
+
+    #[tokio::test]
+    async fn create_stream_key_refuses_a_key_beyond_the_limit_per_app() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+        let keys: Vec<Value> = (0..apps::MAX_STREAM_KEYS_PER_APP)
+            .map(|index| stream_key_row(&key_id(index)))
+            .collect();
+        put_stream_keys(&console, "app-1", Value::Array(keys));
+        let before = console.registry_file.body();
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/stream-keys",
+            Some(json!({ "namespace": "live" })),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "too_many_stream_keys"
+        );
+        assert_eq!(console.registry_file.body(), before);
+    }
+
+    #[tokio::test]
+    async fn create_stream_key_rejects_a_request_with_an_unknown_field() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/stream-keys",
+            Some(json!({ "namespace": "live", "secret": "chosen-by-caller" })),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(row(&console.registry_file.body(), "app-1").unwrap()["streamKeys"].is_null());
+    }
+
+    #[tokio::test]
+    async fn list_stream_keys_returns_the_apps_keys_without_their_secrets() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+        put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/stream-keys",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({ "streamKeys": [{ "keyId": key_id(1), "name": "studio", "namespace": "live/obs",
+                                     "createdAt": 1760900000 }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_stream_key_revokes_only_the_named_key() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+        put_stream_keys(
+            &console,
+            "app-1",
+            json!([stream_key_row(&key_id(1)), stream_key_row(&key_id(2))]),
+        );
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::DELETE,
+            &format!("/api/apps/app-1/stream-keys/{}", key_id(1)),
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let registry = console.registry_file.body();
+        assert_eq!(
+            row(&registry, "app-1").unwrap()["streamKeys"],
+            json!([stream_key_row(&key_id(2))])
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_stream_key_answers_404_for_a_key_the_app_does_not_have() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+        put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::DELETE,
+            &format!("/api/apps/app-1/stream-keys/{}", key_id(2)),
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "no_stream_key"
+        );
+        assert!(row(&console.registry_file.body(), "app-2").unwrap()["streamKeys"].is_array());
+    }
+
+    #[tokio::test]
+    async fn another_employees_app_has_no_stream_keys_to_list_create_or_delete() {
+        // Arrange
+        let console = start_console(development("accounts.google.com:1")).await;
+        put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
+        let before = console.registry_file.body();
+
+        // Act
+        let listed = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-2/stream-keys",
+            None,
+        )
+        .await;
+        let created = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-2/stream-keys",
+            Some(json!({ "namespace": "live" })),
+        )
+        .await;
+        let deleted = send(
+            &console,
+            reqwest::Method::DELETE,
+            &format!("/api/apps/app-2/stream-keys/{}", key_id(2)),
+            None,
+        )
+        .await;
+
+        // Assert
+        for response in [listed, created, deleted] {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        }
+        assert_eq!(console.registry_file.body(), before);
+    }
+
     #[tokio::test]
     async fn a_write_without_the_console_header_is_forbidden() {
         // Arrange
@@ -1016,7 +1322,7 @@ mod tests {
         // Assert
         assert_eq!(
             response.json::<Value>().await.unwrap(),
-            json!({ "email": null, "relayUrl": RELAY_URL })
+            json!({ "email": null, "relayUrl": RELAY_URL, "ingestHost": INGEST_HOST })
         );
     }
 

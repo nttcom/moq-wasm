@@ -15,7 +15,7 @@ An employee's account is solely their IAP `sub`; the console stores no user prof
 | `identity.rs` | `Identity` (`Iap`, `Development`) | Extracts caller `sub`. `Iap` verifies `x-goog-iap-jwt-assertion` via `google_cloud::IapVerifier` (ES256, issuer `https://cloud.google.com/iap`, configured `aud`, 30 s skew, 60 s JWKS cache). `Development` returns a fixed `sub` locally; `Identity::new` rejects `Development` on Cloud Run and rejects both or neither. |
 | `server.rs` | `ConsoleServer` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. |
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
-| `apps.rs` | — | Runs owner-scoped CRUD via `RegistryStore::update` (create, token issue, secret rotate, delete); returns `None` for apps not owned by caller. |
+| `apps.rs` | — | Runs owner-scoped CRUD via `RegistryStore::update` (create, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps not owned by caller. |
 | `usage.rs` | `ObservabilityClient` | Proxies `GET /api/usage` (`from`, `to`, `points` only) to `services/observability` ([`observability/architecture.md`](../observability/architecture.md)). |
 | `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings` and `GET /apps/{appId}/recordings/{id}/file` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
@@ -26,9 +26,11 @@ An employee's account is solely their IAP `sub`; the console stores no user prof
 
 **API input & limits**
 - **App name** (`input.rs`): 1–64 chars after trimming, no control characters.
-- **Namespace paths**: `""` or `/`-separated non-empty elements, max 255 chars.
+- **Namespace paths**: `""` or `/`-separated non-empty elements, max 255 chars. A stream key `namespace` must not be `""`.
+- **Stream key name**: optional; when present, the app name rules.
 - **Tokens**: 1 s to 24 h TTL; must specify `publish`, `subscribe`, or both.
 - **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, max **20 apps per owner** (VTS reads the whole registry on each verify).
+- **Stream key creation** (`apps.rs`): `sk_` + 16 random bytes (hex) `keyId`, 24 random bytes (base64url, no padding, 32 chars) `secret`, max **20 stream keys per app** (same reason). Registry apps only; temporary apps live outside the registry and get none.
 
 **Static assets & UI**
 - **Static files** (`static_files.rs`): Every path segment must be a plain filename (non-empty, no leading dot, `[A-Za-z0-9._-]`); `/` maps to `index.html`. Allowed types: HTML, JS, CSS, SVG, PNG, ICO, WOFF2, WASM. `assets/` files carry content hashes (`immutable`, 1 year); other static files are `no-cache`.
@@ -60,12 +62,15 @@ sequenceDiagram
 
 | Route | Response & errors |
 | --- | --- |
-| `GET /api/me` | `200 {email, relayUrl}` |
+| `GET /api/me` | `200 {email, relayUrl, ingestHost}` |
 | `GET /api/apps` | `200 {apps: [{appId, name, createdAt, rotatedAt}]}` (caller's apps only) |
 | `POST /api/apps` `{name}` | `201 {app, secret}`; `400 too_many_apps` at 20 apps |
 | `POST /api/apps/{appId}/tokens` `{publish?, subscribe?, ttlSeconds}` | `200 {token, expiresAt}`; `404 no_app` |
 | `POST /api/apps/{appId}/secret` | `200 {app, secret}` (records `rotatedAt`); `404 no_app` |
 | `DELETE /api/apps/{appId}` | `204`; `404 no_app` |
+| `GET /api/apps/{appId}/stream-keys` | `200 {streamKeys: [{keyId, name, namespace, createdAt}]}`; `404 no_app` |
+| `POST /api/apps/{appId}/stream-keys` `{namespace, name?}` | `201 {streamKey, secret}`; `400 too_many_stream_keys` at 20 keys; `404 no_app` |
+| `DELETE /api/apps/{appId}/stream-keys/{keyId}` | `204` (revokes the key); `404 no_app`/`no_stream_key` |
 | `GET /api/apps/{appId}/recordings` | `200` MP4 list; `404 no_app`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=` | `302` to 15-min signed GCS URL; `400 no_name`; `404 no_app`/`no_file`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/usage?from=&to=[&points=]` | `200` usage data; `400 invalid_range`; `404 no_app`; `503 observability_unavailable` |
@@ -88,6 +93,7 @@ sequenceDiagram
 | `CONSOLE_RECORDER_URL` | Recorder base URL (recordings routes return `503` if unset) |
 | `CONSOLE_OBSERVABILITY_URL` | Observability base URL (usage route returns `503` if unset) |
 | `CONSOLE_RELAY_URL` | Relay URL shown in UI (`relayUrl` is `null` if unset) |
+| `CONSOLE_INGEST_HOST` | `ingest-gateway` host the stream key modal builds encoder settings from (`ingestHost` is `null` if unset) |
 | `PORT` | Listen port (default `8080`) |
 
 ## Container Image
@@ -96,7 +102,7 @@ sequenceDiagram
 ## Invariants
 
 **Access & secrets**
-- **Secret exposure**: Only `POST /api/apps` and `POST /api/apps/{appId}/secret` return `secret`. No other response or log line carries secrets or tokens; internally signed tokens go only to `observability` or `recorder`.
+- **Secret exposure**: Only `POST /api/apps`, `POST /api/apps/{appId}/secret`, and `POST /api/apps/{appId}/stream-keys` return `secret`. No other response or log line carries secrets or tokens; internally signed tokens go only to `observability` or `recorder`.
 - **Strict ownership**: Apps are accessible only when `row.sub == caller.sub`; other owners' apps return `404 no_app`, and the relay app (no `sub`) is unreachable.
 - **Identity source**: `sub` comes only from a verified IAP assertion or (off Cloud Run) `CONSOLE_DEV_SUB`. Only `sub` is persisted; `email` is returned by `/api/me` and never stored; all other IAP claims are discarded.
 
