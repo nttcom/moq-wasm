@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Write,
-    time::Duration,
 };
 
 use model_traces::{Trace, traces};
@@ -31,6 +30,7 @@ use crate::modules::{
         namespace_steps::NamespaceStep,
         ns,
         scripted_session::{ScriptedPeer, Sent},
+        steps::settle,
         within,
     },
 };
@@ -104,12 +104,6 @@ struct Driver {
     _session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
     next_session_id: SessionId,
     clients: BTreeMap<String, Client>,
-}
-
-/// Runs every task up to its next stop: the paused clock advances only once
-/// nothing else can run.
-async fn settle() {
-    tokio::time::sleep(Duration::from_millis(1)).await;
 }
 
 impl Driver {

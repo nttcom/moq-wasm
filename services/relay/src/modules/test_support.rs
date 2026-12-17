@@ -15,6 +15,7 @@ pub(crate) mod scheduler_steps;
 pub(crate) mod scripted_session;
 pub(crate) mod steps;
 pub(crate) mod stub_route_registry;
+pub(crate) mod track_route_steps;
 pub(crate) mod track_steps;
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);

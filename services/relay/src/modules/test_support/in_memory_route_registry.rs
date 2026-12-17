@@ -27,6 +27,7 @@ pub(crate) struct InMemoryRouteRegistry {
     held_call: Mutex<Option<Arc<Notify>>>,
     held_subscriber_lookup: Mutex<Option<Arc<Notify>>>,
     fail_next_registration: AtomicBool,
+    fail_track_registrations: AtomicBool,
     namespace_subscriber_relay: Option<RelayInfo>,
     namespace_publisher_relays: Mutex<Vec<(TrackNamespace, String)>>,
 }
@@ -61,6 +62,10 @@ impl InMemoryRouteRegistry {
 
     pub(crate) fn fail_next_namespace_registration(&self) {
         self.fail_next_registration.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail_track_registrations(&self, fail: bool) {
+        self.fail_track_registrations.store(fail, Ordering::SeqCst);
     }
 
     /// A remote relay `relay_id` publishes `track_namespace`.
@@ -164,6 +169,9 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
 
     async fn register_track_publisher(&self, track_key: &TrackKey) -> anyhow::Result<()> {
         self.pass_held_call().await;
+        if self.fail_track_registrations.load(Ordering::SeqCst) {
+            anyhow::bail!("route registry down");
+        }
         self.lock().track_publishers.insert(track_key.clone());
         Ok(())
     }
