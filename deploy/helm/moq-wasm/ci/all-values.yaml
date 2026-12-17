@@ -31,12 +31,20 @@ bots:
       graceSeconds: 30
       maxSeconds: 3600
       maxRunning: 4
+      resources:
+        requests:
+          cpu: "1"
+          memory: 1Gi
       env:
         LOG_LEVEL: info
       envFromSecret: voice-agent-keys
       serviceAccount:
         annotations:
           iam.gke.io/gcp-service-account: voice-agent@project.iam.gserviceaccount.com
+jobs:
+  quota:
+    requests.cpu: "12"
+    requests.memory: 24Gi
 temporaryApps:
   enabled: true
   botTypes: ["recorder", "voice-agent"]

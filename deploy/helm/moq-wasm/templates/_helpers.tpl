@@ -163,6 +163,8 @@ spec:
         # Moving the Pod to another node would end the bot.
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
+      # The job quota counts only Pods that have a deadline.
+      activeDeadlineSeconds: {{ add .maxSeconds 900 }}
       restartPolicy: Never
       serviceAccountName: {{ .serviceAccountName }}
       # On SIGTERM a bot leaves its room and uploads what it holds.
