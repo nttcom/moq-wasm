@@ -287,17 +287,20 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
 
   const selectAudioDevice = useCallback(
     async (deviceId: string) => {
-      setSelectedAudioDeviceId(deviceId)
       if (!session || !microphoneEnabled) {
+        setSelectedAudioDeviceId(deviceId)
+        return
+      }
+      if (microphoneBusy) {
         return
       }
       const { publisher } = session
       await withBusy(setMicrophoneBusy, 'Failed to switch audio device', async () => {
-        await publisher.stopAudio()
         await publisher.startAudio(deviceId)
+        setSelectedAudioDeviceId(deviceId)
       })
     },
-    [microphoneEnabled, session]
+    [microphoneBusy, microphoneEnabled, session]
   )
 
   const selectVideoEncoding = useCallback(
