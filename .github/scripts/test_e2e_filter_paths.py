@@ -1,0 +1,164 @@
+"""Run with: python3 -m unittest discover .github/scripts"""
+
+import fnmatch
+import re
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+WORKFLOW = REPO / ".github/workflows/e2e.yml"
+BROWSER_ROOTS = ("tests/browser-e2e/", "examples/browser/test-pages/")
+IMPORT = re.compile(r"""(?:from\s+|import\s*\(\s*|import\s+)["']([^"']+)["']""")
+EXTENSIONS = ("", ".ts", ".tsx", ".mjs", ".js")
+INDEX_FILES = ("index.ts", "index.tsx", "index.js", "index.mjs")
+
+# Runners and specs each browser E2E job runs, from e2e.yml jobs, matrix rows,
+# and examples/browser/package.json e2e scripts.
+BROWSER_JOBS = {
+    "media": (
+        "tests/browser-e2e/run-media-e2e.mjs",
+        "tests/browser-e2e/specs/media/media-e2e.spec.ts",
+        "tests/browser-e2e/specs/media/media-cmaf-e2e.spec.ts",
+        "tests/browser-e2e/specs/media/remote-broadcast-e2e.spec.ts",
+    ),
+    "message": (
+        "tests/browser-e2e/run-message-e2e.mjs",
+        "tests/browser-e2e/specs/messaging/message-e2e.spec.ts",
+    ),
+    "robot_teleop": (
+        "tests/browser-e2e/run-robot-teleop-e2e.mjs",
+        "tests/browser-e2e/specs/robot-teleop/robot-teleop-e2e.spec.ts",
+    ),
+    "chat_moderation": (
+        "tests/browser-e2e/run-chat-moderation-e2e.mjs",
+        "tests/browser-e2e/specs/bots/chat-moderation-e2e.spec.ts",
+    ),
+    "meeting_transcription": (
+        "tests/browser-e2e/run-meeting-transcription-e2e.mjs",
+        "tests/browser-e2e/specs/meeting/meeting-transcription-e2e.spec.ts",
+    ),
+    "camera_detection": (
+        "tests/browser-e2e/run-camera-detection-e2e.mjs",
+        "tests/browser-e2e/specs/bots/camera-detection-e2e.spec.ts",
+    ),
+    "ptz_tracking": (
+        "tests/browser-e2e/run-ptz-tracking-e2e.mjs",
+        "tests/browser-e2e/specs/bots/ptz-tracking-e2e.spec.ts",
+    ),
+    "live_viewer": (
+        "tests/browser-e2e/run-live-viewer-e2e.mjs",
+        "tests/browser-e2e/run-goaway-e2e.mjs",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-delivery-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-mp4-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts",
+        "tests/browser-e2e/specs/goaway/goaway-e2e.spec.ts",
+        "tests/browser-e2e/specs/goaway/recorder-goaway-e2e.spec.ts",
+        "tests/browser-e2e/specs/goaway/meeting-goaway-e2e.spec.ts",
+    ),
+    "live_translate": (
+        "tests/browser-e2e/run-live-translate-e2e.mjs",
+        "tests/browser-e2e/specs/live-translate/live-translate-e2e.spec.ts",
+    ),
+    "meeting": (
+        "tests/browser-e2e/run-meeting-e2e.mjs",
+        "tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts",
+    ),
+    "console": (
+        "tests/browser-e2e/run-console-e2e.mjs",
+        "tests/browser-e2e/specs/console/console-e2e.spec.ts",
+    ),
+}
+
+
+def case_patterns():
+    """Maps each changes-job output variable to the path patterns that set it."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    patterns = {}
+    index = 0
+    while index < len(lines):
+        if lines[index].strip() != 'case "$path" in':
+            index += 1
+            continue
+        pattern_line = lines[index + 1].strip()
+        if not pattern_line.endswith(")"):
+            index += 2
+            continue
+        block_patterns = pattern_line[:-1].split("|")
+        index += 2
+        while index < len(lines) and lines[index].strip() != "esac":
+            match = re.fullmatch(r"([a-z_]+)=true", lines[index].strip())
+            if match:
+                patterns.setdefault(match.group(1), []).extend(block_patterns)
+            index += 1
+        index += 1
+    return patterns
+
+
+def resolve_import(source, specifier):
+    if not specifier.startswith("."):
+        return None
+    base = (source.parent / specifier.split("?")[0].split("#")[0]).resolve()
+    try:
+        relative = base.relative_to(REPO).as_posix()
+    except ValueError:
+        return None
+    for suffix in EXTENSIONS:
+        candidate = REPO / (relative + suffix)
+        if candidate.is_file():
+            return candidate.relative_to(REPO).as_posix()
+    for name in INDEX_FILES:
+        candidate = base / name
+        if candidate.is_file():
+            return candidate.relative_to(REPO).as_posix()
+    return None
+
+
+def in_browser_roots(path):
+    return path.startswith(BROWSER_ROOTS)
+
+
+def import_closure(entries):
+    seen = set()
+    queue = [entry for entry in entries if in_browser_roots(entry)]
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        file = REPO / path
+        if not file.is_file():
+            continue
+        seen.add(path)
+        if file.suffix not in (".ts", ".tsx", ".mjs", ".js"):
+            continue
+        for specifier in IMPORT.findall(file.read_text(encoding="utf-8")):
+            target = resolve_import(file, specifier)
+            if target and in_browser_roots(target) and target not in seen:
+                queue.append(target)
+    return seen
+
+
+class BrowserE2EFilterPaths(unittest.TestCase):
+    def test_import_closures_are_selected_by_changes_job(self):
+        # Arrange
+        patterns = case_patterns()
+
+        # Act / Assert
+        for job, entries in BROWSER_JOBS.items():
+            with self.subTest(job=job):
+                job_patterns = patterns.get(job, [])
+                unmatched = sorted(
+                    path
+                    for path in import_closure(entries)
+                    if not any(fnmatch.fnmatchcase(path, pattern) for pattern in job_patterns)
+                )
+                self.assertEqual(
+                    unmatched,
+                    [],
+                    f"e2e.yml changes case for {job} does not select imported files",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
