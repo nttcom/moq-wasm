@@ -1,0 +1,24 @@
+# The MoQ bots and the libraries they share, locked together because one image
+# (examples/python/Dockerfile) runs them all from /app/.venv. haas-asr-server and
+# system-one-server are not members: each builds its own CUDA image from its own directory,
+# and haas-asr-server's torch and NeMo overrides would bind every bot.
+[tool.uv.workspace]
+members = ["moq-*"]
+
+[tool.uv]
+# pipecat-ai caps Pillow below 13, and only Pillow 13 fixes CVE-2026-112403. Drop this once
+# pipecat-ai allows Pillow 13.
+override-dependencies = ["pillow>=13"]
+
+[tool.uv.sources]
+moq-bot-job = { workspace = true }
+moq-system-one-bot = { workspace = true }
+moq-wasm = { path = "../../sdk/python" }
+# PyPI's Linux torch carries the CUDA libraries, several GB that a bot on the CPU never loads.
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+torchaudio = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

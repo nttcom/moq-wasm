@@ -30,12 +30,12 @@ flowchart LR
 
 一時アプリで Join 後「bot を参加させる」を押すと、[`bot-dispatcher`](../../../services/bot-dispatcher/README.md) が `voice-agent` として起動します（Public モード不可。参加者がいない状態が 30 秒続くか、最大 1 時間で終了）。
 
-ローカルでは [Google AI Studio](https://aistudio.google.com/apikey) で Gemini API キーを取得し、`uv sync`（Rust ツールチェーン必須）のうえ `GOOGLE_API_KEY=<key>` 付きで `bot-dispatcher` を起動して `BOT_DISPATCHER_TYPES` に追加します:
+ローカルでは [Google AI Studio](https://aistudio.google.com/apikey) で Gemini API キーを取得し、`uv sync --all-packages`（Rust ツールチェーン必須）のうえ `GOOGLE_API_KEY=<key>` 付きで `bot-dispatcher` を起動して `BOT_DISPATCHER_TYPES` に追加します:
 
 ```json
 {
   "voice-agent": {
-    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/moq-ai-voice-agent/.venv/bin/python" },
+    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/.venv/bin/python" },
     "args": ["-m", "moq_ai_voice_agent.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure"],
     "grace_seconds": 30,
     "max_seconds": 3600,

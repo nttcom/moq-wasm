@@ -125,7 +125,7 @@ services:
       BOT_DISPATCHER_REGISTRY_FILE: /etc/vts/apps.json
       BOT_DISPATCHER_TEMPORARY_APP_SECRET: *temporary-app-secret
       BOT_DISPATCHER_TYPES: >-
-        {"voice-agent": {"launcher": {"kind": "local", "program": "/app/moq-ai-voice-agent/.venv/bin/python"},
+        {"voice-agent": {"launcher": {"kind": "local", "program": "/app/.venv/bin/python"},
         "args": ["-m", "moq_ai_voice_agent.bot", "--relay-url", "https://relay:4433", "--insecure", "--no-telemetry"],
         "grace_seconds": 30, "max_seconds": 3600, "max_running": 4}}
       # Inherited by the bots it launches.
