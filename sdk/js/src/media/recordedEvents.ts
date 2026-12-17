@@ -1,6 +1,7 @@
 import type { MoqLocation, MoqSession } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { CATALOG_TRACK_NAME, extractCatalogTracks } from './catalog'
+import { eventKindOf, eventRecords, mergeEvents, type TimelineEvent } from './chat'
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn
 
@@ -37,6 +38,28 @@ export async function readRecordedEventTimelines(
     })
   }
   return timelines
+}
+
+/// The chat and transcript events of a recorded broadcast's namespace: every
+/// event timeline the catalog lists with a known `eventType`, merged and
+/// sorted by media time. `participant` is the participant segment of the
+/// replay namespace; it is the speaker of chat records, which name none.
+/// Rejects when the catalog or an event payload cannot be read or parsed.
+export async function readRecordedEvents(
+  session: MoqSession,
+  namespace: string[],
+  participant: string
+): Promise<TimelineEvent[]> {
+  const events: TimelineEvent[] = []
+  for (const { eventType, payloads } of await readRecordedEventTimelines(session, namespace)) {
+    const kind = eventKindOf(eventType)
+    if (kind) {
+      for (const payload of payloads) {
+        events.push(...eventRecords(payload, kind, participant))
+      }
+    }
+  }
+  return mergeEvents(events)
 }
 
 /// The newest object of a catalog, through SUBSCRIBE with a joining FETCH

@@ -1,5 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import { LivePlayer, PlaybackGroup, readRecordedEventTimelines } from 'moq-wasm/media'
+import { LivePlayer, PlaybackGroup, type TimelineEvent, mergeEvents, readRecordedEvents } from 'moq-wasm/media'
 import { type Recording, openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
@@ -11,7 +11,7 @@ import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { urlFromQuery } from '../../utils/serviceUrl'
 import { setUpTabs } from '../../utils/tabs'
 import { t } from '../../utils/i18n'
-import { EVENT_KINDS, type TimelineEvent, captionAt, eventRecords, mergeEvents } from './timeline'
+import { captionAt } from './timeline'
 
 /// One replay namespace, `<prefix>/<participant>/<content>/<session>`: a
 /// participant's camera or screen share for one of the times they joined.
@@ -146,21 +146,6 @@ function failureOf(current: OpenedRecording): (error: unknown) => void {
   }
 }
 
-/// The chat and the transcript of one replay namespace: the event timelines
-/// (draft-ietf-moq-msf-02 §8) its catalog lists.
-async function readEvents(session: MoqSession, namespace: string[], participant: string): Promise<TimelineEvent[]> {
-  const events: TimelineEvent[] = []
-  for (const { eventType, payloads } of await readRecordedEventTimelines(session, namespace)) {
-    const kind = EVENT_KINDS[eventType ?? '']
-    if (kind) {
-      for (const payload of payloads) {
-        events.push(...eventRecords(payload, kind, participant))
-      }
-    }
-  }
-  return events
-}
-
 function tileFor(current: OpenedRecording, participant: string, content: string): Tile {
   const key = `${participant}/${content}`
   const existing = current.tiles.get(key)
@@ -222,7 +207,7 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   tile.sources.push(source)
   // Read the catalog for the events before the player starts, which follows the catalog from then
   // on, so that the session does not subscribe to it twice at once.
-  const events = await readEvents(current.session, namespace, participant).catch((error: unknown) => {
+  const events = await readRecordedEvents(current.session, namespace, participant).catch((error: unknown) => {
     failureOf(current)(error)
     return []
   })

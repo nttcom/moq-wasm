@@ -129,7 +129,16 @@ export type CatalogTrackRole = 'video' | 'audio' | 'mediatimeline';
 export type CatchUp = 'speed-up' | 'skip' | 'off';
 
 // @public (undocumented)
+export type ChatPayload = {
+    text: string;
+    timestamp: number;
+};
+
+// @public (undocumented)
 export function createBroadcast(session: MoqSession, namespace: string[], options?: LocalBroadcastOptions): Promise<LocalBroadcast>;
+
+// @public (undocumented)
+export function decodeChatPayload(payload: string, now?: number): ChatPayload;
 
 // @public (undocumented)
 export type DeliveryKind = 'subscribe' | 'fetch';
@@ -155,6 +164,9 @@ export interface DeliveryObserver {
 }
 
 // @public (undocumented)
+export function encodeChatPayload(message: string, timestamp?: number): string;
+
+// @public (undocumented)
 export type EncodedRateStats = {
     encodedKbps: number;
     encodedFramesPerSecond: number;
@@ -167,6 +179,12 @@ export type EncodedVideoStats = EncodedRateStats & {
         height: number;
     } | undefined;
 };
+
+// @public (undocumented)
+export type EventKind = 'chat' | 'transcript';
+
+// @public (undocumented)
+export function eventKindOf(eventType: string | undefined): EventKind | undefined;
 
 // @public (undocumented)
 export type EventRecord = {
@@ -451,6 +469,9 @@ export type MediaCatalogTrack = {
 export type MediaKind = 'video' | 'audio';
 
 // @public (undocumented)
+export function mergeEvents(events: TimelineEvent[]): TimelineEvent[];
+
+// @public (undocumented)
 export function monotonicUnixMicros(): number;
 
 // @public (undocumented)
@@ -701,14 +722,7 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
-export function readRecordedEventTimelines(session: MoqSession, namespace: string[]): Promise<RecordedEventTimeline[]>;
-
-// @public (undocumented)
-export type RecordedEventTimeline = {
-    name: string;
-    eventType?: string;
-    payloads: Uint8Array[];
-};
+export function readRecordedEvents(session: MoqSession, namespace: string[], participant: string): Promise<TimelineEvent[]>;
 
 // @public (undocumented)
 export class RemoteBroadcast {
@@ -851,6 +865,14 @@ export type StatusState = 'idle' | 'ok' | 'review' | 'error';
 
 // @public (undocumented)
 export function subscribeTranscript(session: MoqSession, room: string[], onRecords: (records: TranscriptRecord[]) => void): Promise<TranscriptSubscription>;
+
+// @public (undocumented)
+export type TimelineEvent = {
+    at: number;
+    kind: EventKind;
+    speaker: string;
+    text: string;
+};
 
 // @public (undocumented)
 export type TrackInput = true | MediaTrackConstraints | MediaStreamTrack;
