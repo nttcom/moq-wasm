@@ -3,10 +3,14 @@ use crate::{
     sample::{Timestamp, VideoSample},
 };
 
+/// A nominal 30 fps frame in `VIDEO_TIMESCALE` ticks, used for a sample that
+/// has no next sample to define its duration.
+const NOMINAL_FRAME_DURATION: u32 = VIDEO_TIMESCALE / 30;
+
 #[derive(Default)]
 pub(super) struct HeldVideo {
     pending: Option<VideoSample>,
-    last_duration: u32,
+    last_duration: Option<u32>,
 }
 
 impl HeldVideo {
@@ -29,13 +33,19 @@ impl HeldVideo {
         }
         let next_ticks = sample.dts.ticks(VIDEO_TIMESCALE);
         let previous = self.pending.replace(sample)?;
-        self.last_duration = (next_ticks - previous.dts.ticks(VIDEO_TIMESCALE)) as u32;
-        Some((previous, self.last_duration))
+        let duration = (next_ticks - previous.dts.ticks(VIDEO_TIMESCALE)) as u32;
+        self.last_duration = Some(duration);
+        Some((previous, duration))
     }
 
+    /// Ends the sequence. A sample with no previous interval lasts a nominal
+    /// 30 fps frame; the next sequence starts without its duration.
     pub(super) fn finish(&mut self) -> Option<(VideoSample, u32)> {
         let sample = self.pending.take()?;
-        Some((sample, self.last_duration))
+        Some((
+            sample,
+            self.last_duration.take().unwrap_or(NOMINAL_FRAME_DURATION),
+        ))
     }
 }
 
