@@ -5,7 +5,7 @@ import pytest
 
 from moq_meeting_transcriber.asr import GRANITE_SPEECH, GraniteSpeechRecognizer, HttpRecognizer
 from moq_meeting_transcriber.bot import recognizer_named
-from moq_meeting_transcriber.granite import SharedGranite
+from moq_meeting_transcriber.cpu_model import SharedCpuModel
 
 ARGS = argparse.Namespace(
     asr=[f"{GRANITE_SPEECH}=https://granite.example", "qwen3-asr=https://qwen.example"],
@@ -17,7 +17,9 @@ ARGS = argparse.Namespace(
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        ("granite-speech-5-470m", SharedGranite),
+        ("granite-speech-5-470m", SharedCpuModel),
+        ("cohere-transcribe-2.0-nano", SharedCpuModel),
+        ("haas-ja-ternary", SharedCpuModel),
         (GRANITE_SPEECH, GraniteSpeechRecognizer),
         ("qwen3-asr", HttpRecognizer),
     ],

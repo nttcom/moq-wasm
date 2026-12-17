@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+from collections.abc import Callable
 from functools import partial
 
 import aiohttp
@@ -10,12 +11,23 @@ from moq_bot_job.bot_job import BotDispatcher, BotJob, add_bot_job_arguments, se
 from moq_bot_job.identity_token import add_identity_token_arguments, identity_token_from_arguments
 
 from moq_meeting_transcriber.asr import GRANITE_SPEECH, GraniteSpeechRecognizer, HttpRecognizer
-from moq_meeting_transcriber.granite import SharedGranite
+from moq_meeting_transcriber.cohere import NAME as COHERE
+from moq_meeting_transcriber.cohere import load_cohere
+from moq_meeting_transcriber.cpu_model import SharedCpuModel, Transcribe
+from moq_meeting_transcriber.granite import NAME as GRANITE
+from moq_meeting_transcriber.granite import load_granite
+from moq_meeting_transcriber.haas_ternary import NAME as HAAS_TERNARY
+from moq_meeting_transcriber.haas_ternary import load_haas_ternary
 from moq_meeting_transcriber.room import Room
 from moq_meeting_transcriber.stt import Recognizer, SharedWhisper
 
 DEFAULT_MODEL = "small"
 DEFAULT_ASR = "whisper"
+CPU_MODELS: dict[str, Callable[[], Transcribe]] = {
+    GRANITE: load_granite,
+    COHERE: load_cohere,
+    HAAS_TERNARY: load_haas_ternary,
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -53,13 +65,12 @@ def recognizer_named(args: argparse.Namespace, http: aiohttp.ClientSession, name
     with."""
     if name == DEFAULT_ASR:
         return SharedWhisper(asyncio.ensure_future(load_whisper(args.model)))
-    granite = SharedGranite()
-    if name == granite.name:
-        return granite
+    if name in CPU_MODELS:
+        return SharedCpuModel(name, CPU_MODELS[name])
     services = http_services(args)
     url = services.get(name)
     if url is None:
-        offered = sorted({DEFAULT_ASR, granite.name, *services})
+        offered = sorted({DEFAULT_ASR, *CPU_MODELS, *services})
         raise ValueError(f"unknown asr {name!r}; this transcriber offers {offered}")
     token = identity_token_from_arguments(args, http, url)
     recognizer = GraniteSpeechRecognizer if name == GRANITE_SPEECH else HttpRecognizer
