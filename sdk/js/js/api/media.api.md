@@ -333,6 +333,7 @@ export type LiveStats = {
         width: number;
         height: number;
     } | undefined;
+    videoFramesPerSecond: number | undefined;
     viewerDelayMs: number | undefined;
     bufferMs: number | undefined;
     targetBufferMs: number;
