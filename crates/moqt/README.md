@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 - **Native**: Requires a C compiler for `aws-lc-sys` (via `rustls`).
 - **Optional feature**: `self-signed-cert` (native only) enables `moqt::server::{CertificateFiles, write_self_signed_cert}`.
+- **Optional feature**: `test-support` enables `moqt::test_support::in_memory_draft18_sessions` for the tests of crates built on moqt; enable it only in `[dev-dependencies]`.
 - **`wasm32-unknown-unknown`**: Build with `RUSTFLAGS="--cfg web_sys_unstable_apis"`. Only `CertificateVerification::NativeRoots` is supported.
 
 ## Quickstart: Publish and subscribe to a track
