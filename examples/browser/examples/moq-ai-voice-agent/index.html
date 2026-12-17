@@ -167,6 +167,71 @@
             <h2 data-en="Conversation">会話</h2>
             <ol id="transcript" class="voice-agent-transcript" data-testid="voice-agent-transcript"></ol>
             <p id="transcript-empty" class="hint" data-en="No conversation yet">まだ会話はありません</p>
+            <div id="rewind" class="voice-agent-rewind" data-testid="voice-agent-rewind" hidden>
+              <div class="voice-agent-rewind-head">
+                <span
+                  id="rewind-state"
+                  class="status-dot"
+                  data-state="ok"
+                  data-testid="voice-agent-rewind-state"
+                  data-en="Live"
+                  >ライブ</span
+                >
+                <span
+                  id="rewind-offset"
+                  class="voice-agent-rewind-offset"
+                  data-testid="voice-agent-rewind-offset"
+                  aria-label="ライブからの遅れ"
+                  data-en-aria-label="Behind live"
+                  >0.0 s</span
+                >
+              </div>
+              <input
+                type="range"
+                id="rewind-scrubber"
+                class="voice-agent-rewind-scrubber"
+                data-testid="voice-agent-rewind-scrubber"
+                aria-label="巻き戻し位置"
+                data-en-aria-label="Rewind position"
+                min="0"
+                max="0"
+                step="any"
+                value="0"
+                disabled
+              />
+              <div class="button-row">
+                <button
+                  type="button"
+                  id="rewind-back"
+                  class="secondary compact-button"
+                  data-testid="voice-agent-rewind-back"
+                  data-en="−10 s"
+                  disabled
+                >
+                  −10 秒
+                </button>
+                <button
+                  type="button"
+                  id="rewind-play"
+                  class="secondary compact-button"
+                  data-testid="voice-agent-rewind-play"
+                  data-en="Pause"
+                  disabled
+                >
+                  一時停止
+                </button>
+                <button
+                  type="button"
+                  id="rewind-live"
+                  class="secondary compact-button"
+                  data-testid="voice-agent-rewind-live"
+                  data-en="Live"
+                  disabled
+                >
+                  ライブ
+                </button>
+              </div>
+            </div>
             <div id="bot-player" hidden></div>
           </section>
         </div>

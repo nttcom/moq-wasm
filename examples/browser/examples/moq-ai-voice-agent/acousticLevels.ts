@@ -55,3 +55,36 @@ export function nextSpectrumBar(previous: number, level: number, dtSeconds: numb
   }
   return Math.max(level, previous - SPECTRUM_FALL_PER_SECOND * Math.max(0, dtSeconds))
 }
+
+export type LevelSample = { atSeconds: number; db: number; voiceActivity: boolean; silent: boolean }
+
+/// The LOC level sample nearest to `atSeconds`, within `toleranceSeconds`. Samples are in
+/// ascending time order.
+export function levelSampleAt(
+  samples: readonly LevelSample[],
+  atSeconds: number,
+  toleranceSeconds: number
+): LevelSample | undefined {
+  let low = 0
+  let high = samples.length - 1
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    const sample = samples[middle]!
+    if (sample.atSeconds === atSeconds) {
+      return sample
+    }
+    if (sample.atSeconds < atSeconds) {
+      low = middle + 1
+    } else {
+      high = middle - 1
+    }
+  }
+  const before = high >= 0 ? samples[high] : undefined
+  const after = low < samples.length ? samples[low] : undefined
+  const nearest =
+    before && after ? (atSeconds - before.atSeconds <= after.atSeconds - atSeconds ? before : after) : (before ?? after)
+  if (!nearest || Math.abs(nearest.atSeconds - atSeconds) > toleranceSeconds) {
+    return undefined
+  }
+  return nearest
+}
