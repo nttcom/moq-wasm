@@ -140,7 +140,6 @@ class TrackWriter:
         self._writer: _native.TrackWriter | None = None
         self._registered = asyncio.Event()
         self._ended = Ended()
-        self._closed = False
         self._ending: Once[None] = Once()
         self._subscriber: asyncio.Future[bool] | None = None
         self._awaiting_subscriber = False
@@ -257,7 +256,6 @@ class TrackWriter:
         await self._close(RuntimeError(f"track {self.name} of {self.namespace} was closed"))
 
     def _close(self, error: BaseException) -> asyncio.Future[None]:
-        self._closed = True
         self._end_with(error)
         return self._ending.start(self._end)
 
@@ -279,7 +277,7 @@ class TrackWriter:
 
     async def _bind(self, writer: _native.TrackWriter) -> None:
         self._writer = writer
-        if self._closed:
+        if self._ending.started:
             return
         self._registered.set()
         if self._on_bound is not None:
@@ -634,7 +632,7 @@ class Session:
             task.add_done_callback(released)
 
     async def _register(self, writer: TrackWriter) -> None:
-        if writer._closed:
+        if writer._ending.started:
             return
         writer._not_registering.clear()
         namespace = list(writer.namespace)
