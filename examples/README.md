@@ -16,7 +16,7 @@ Each link opens the example's README with run instructions.
 | Robotics | [robot-teleop](browser/examples/robot-teleop/README.md) | — | [moq-robot-sim](rust/moq-robot-sim/README.md), [moq-robot-policy](rust/moq-robot-policy/README.md) |
 | Observability | [observability](browser/examples/observability/README.md) | — | — |
 
-Python bots share [moq-bot-job](python/moq-bot-job/README.md) and [moq-system-one-bot](python/moq-system-one-bot/README.md); their model backends are [system-one-server](python/system-one-server/README.md) and [haas-asr-server](python/haas-asr-server/README.md) (deployment guides: [System One on Cloud Run](python/system-one-on-cloud-run.md), [ASR on Cloud Run](python/asr-on-cloud-run.md)).
+Python bots share [moq-bot-job](python/moq-bot-job/README.md) and [moq-system-one-bot](python/moq-system-one-bot/README.md); their model backends are [system-one-server](python/system-one-server/README.md), [haas-asr-server](python/haas-asr-server/README.md), and [cohere-asr-server](python/cohere-asr-server/README.md) (deployment guides: [System One on Cloud Run](python/system-one-on-cloud-run.md), [ASR on Cloud Run](python/asr-on-cloud-run.md)).
 
 ## By language
 
