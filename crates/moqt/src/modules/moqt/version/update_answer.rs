@@ -36,6 +36,14 @@ impl UpdateWaiters {
         self.lock().pop_back();
     }
 
+    #[cfg(test)]
+    pub(crate) fn receivers_held(&self) -> Vec<bool> {
+        self.lock()
+            .iter()
+            .map(|waiter| !waiter.is_closed())
+            .collect()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<oneshot::Sender<UpdateOutcome>>> {
         self.0.lock().expect("draft-18 update waiters poisoned")
     }

@@ -28,8 +28,10 @@
 //   reaches the peer whole; without it, the reservation is released
 //   unconsumed and bytes already written stay on the stream (a torn
 //   message).
-// - `outTimeout`: `UpdateAnswer::wait` gives up after the control message
-//   timeout and drops its receiver; the waiter stays queued.
+// - `outTimeout`: the caller stops waiting and drops the receiver:
+//   `UpdateAnswer::wait` gives up after the control message timeout, or a
+//   caller that does not wait drops the `UpdateAnswer`
+//   (`send_new_group_request`). The waiter stays queued.
 // - `peerAnswer`: the peer answers its oldest unanswered update.
 // - `outReceiveAnswer`: the request stream's reader runs `answer_update`
 //   (`UpdateWaiters::answer_front`: `pop_front` under the waiters lock) for
@@ -70,9 +72,25 @@
 //   quint verify --backend tlc --main draft18_request_update_racy_timeout --invariant safety draft18_request_update.qnt
 //   quint verify --backend tlc --main draft18_request_update_without_write_detached --invariant safety draft18_request_update.qnt
 //
-// models: crates/moqt/src/modules/moqt/version/draft18/request_updates.rs
-// models: crates/moqt/src/modules/moqt/version/update_answer.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/updates.rs
+// Model-based test (version/draft18/request_updates/model_based_tests.rs):
+// replays `draft18_request_update_replay` on a real draft-18 session whose
+// peer is scripted, and compares the state after every step. The two
+// directions share no state, so each trace is replayed twice: its outbound
+// actions on a PUBLISH stream the peer opened, then its inbound ones on a
+// SUBSCRIBE stream the peer opened.
+// - `outStart` .. `outCancel` write through a send stream the test steps;
+//   `outCancel` lets the detached write finish in the same step.
+// - `outTimeout` drops the `UpdateAnswer` rather than waiting out the
+//   timeout: on the paused clock the in-memory transport sends no keepalive
+//   and closes after 30 s, sooner than three timeouts.
+// - `peerAnswer` decides the answer; `outReceiveAnswer` writes it, so the
+//   session's reader handles it in that step.
+// - `inWrite` changes nothing in the code: its select loop writes an answer
+//   as soon as the answers before it are written.
+// - `inTimeout` advances the paused clock to the update's timeout, which the
+//   code runs from the update's arrival for every update alike: a later
+//   update cannot time out before an earlier one that still waits, so the
+//   replay instance leaves such traces out.
 module draft18_request_update {
   // Number of REQUEST_UPDATEs each side sends on the stream.
   const N_OUT: int
@@ -302,7 +320,7 @@ module draft18_request_update {
     },
   }
 
-  action step = any {
+  action outbound = any {
     nondet k = oneOf(1.to(N_OUT))
     any {
       outStart(k),
@@ -315,6 +333,13 @@ module draft18_request_update {
     },
     peerAnswer,
     outReceiveAnswer,
+  }
+
+  def earlierAnswered(j: int): bool =
+    1.to(N_IN).forall(i => i < j implies s.slots.get(i) != SWaiting)
+
+  action step = any {
+    outbound,
     nondet j = oneOf(1.to(N_IN))
     any {
       inArrive(j),
@@ -374,6 +399,31 @@ module draft18_request_update_current {
   ).*
 }
 
+// expect: ok
+// mbt: modules::moqt::version::draft18::request_updates::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 30
+module draft18_request_update_replay {
+  import draft18_request_update(
+    N_OUT = 3, N_IN = 3,
+    PUSH_BEFORE_WRITE = true, WRITE_DETACHED = true,
+    ORDERED_ANSWERS = true, ATOMIC_TIMEOUT = true,
+  ) as model
+
+  action init = model::init
+
+  action step = any {
+    model::outbound,
+    nondet j = oneOf(1.to(model::N_IN))
+    any {
+      model::inArrive(j),
+      model::inAppAnswer(j),
+      model::inAppDrop(j),
+      all { model::earlierAnswered(j), model::inTimeout(j) },
+    },
+    model::inWrite,
+  }
+
+  val safety = model::safety
+}
 
 // expect: violation
 module draft18_request_update_push_after_write {

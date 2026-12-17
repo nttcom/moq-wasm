@@ -103,6 +103,11 @@ impl SubscribeUpdateHandler {
         self.request_id
     }
 
+    #[cfg(test)]
+    pub(crate) fn answer_slot(&self) -> Option<&UpdateAnswerSlot<Option<Location>>> {
+        self.answer_slot.as_ref()
+    }
+
     pub(crate) fn with_subscription_request_id(self, subscription_request_id: u64) -> Self {
         Self {
             subscription_request_id,

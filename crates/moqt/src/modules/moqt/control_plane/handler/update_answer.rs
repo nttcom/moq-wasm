@@ -65,6 +65,23 @@ impl<T> UpdateAnswerSlot<T> {
             Err(_) => SlotOutcome::Undelivered,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> SlotState {
+        match *lock_ignoring_poison(&self.0) {
+            AnswerSlot::Waiting(_) => SlotState::Waiting,
+            AnswerSlot::Answered => SlotState::Answered,
+            AnswerSlot::TimedOut => SlotState::TimedOut,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotState {
+    Waiting,
+    Answered,
+    TimedOut,
 }
 
 #[derive(Debug)]

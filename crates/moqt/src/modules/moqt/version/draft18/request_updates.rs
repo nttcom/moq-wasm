@@ -80,3 +80,6 @@ impl ControlChannel {
         }
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
