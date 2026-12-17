@@ -1,9 +1,9 @@
 name: Models
 
 # Checks every instance of the Quint models against its expected outcome,
-# replays random traces of the models on the code (model-based tests,
-# docs/architecture/moqt/models/README.md), and warns when the code of a model
-# without such a test changes alone.
+# runs their deterministic tests, replays random traces of the models on the
+# code (model-based tests, docs/architecture/moqt/models/README.md), and warns
+# when the code of a model without such a test changes alone.
 on:
   pull_request:
     paths: &paths
@@ -68,6 +68,20 @@ jobs:
       # Prints the seed; rerun a failure locally with SEED=<seed>.
       - name: Run the model-based tests
         run: docs/architecture/moqt/models/mbt.sh
+  model-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.4
+      - name: Run the model tests
+        run: docs/architecture/moqt/models/test.sh
   model-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30

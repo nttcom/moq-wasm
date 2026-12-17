@@ -15,6 +15,7 @@ Needs Node and Java 21+ (`quint verify` downloads Apalache, which translates the
 ```sh
 docs/architecture/moqt/models/check.sh                    # every instance of every package, TLC, compared with the expectation
 docs/architecture/moqt/models/check.sh migration.qnt      # one file, relative to this directory
+docs/architecture/moqt/models/test.sh                     # every module with `run ...Test` definitions
 npx @informalsystems/quint@0.34.0 verify --backend tlc --main migration_current --invariant safety migration.qnt
 npx @informalsystems/quint@0.34.0 run --main migration_current --invariant safety migration.qnt   # random simulation, prints a trace
 ```
