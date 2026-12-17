@@ -9,10 +9,10 @@ struct HeldStep<S> {
 }
 
 /// Where a model-based test stops the relay's tasks (`TrackStep`,
-/// `NamespaceStep`, `TrackRouteStep`): the code after a stop is the model
-/// action the step names, up to the task's next stop or its end. Without the
-/// stops, two tasks on the test's one thread interleave only where an await
-/// suspends. Lets every task pass until `hold`.
+/// `NamespaceStep`, `TrackRouteStep`, `DrainStep`): the code after a stop is
+/// the model action the step names, up to the task's next stop or its end.
+/// Without the stops, two tasks on the test's one thread interleave only where
+/// an await suspends. Lets every task pass until `hold`.
 pub(crate) struct Steps<S> {
     held: Mutex<Option<Vec<HeldStep<S>>>>,
 }

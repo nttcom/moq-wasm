@@ -3,7 +3,7 @@
 // Run `npm run wasm` and `vite build` first.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { bundledCrates, renderNotices } from '../../../sdk/js/js/scripts/third-party-notices.mjs'
+import { bundledCrates, renderNotices } from '../../../sdk/js/scripts/third-party-notices.mjs'
 
 const examplesDir = resolve(import.meta.dirname, '..')
 const output = process.argv[2] ? resolve(process.argv[2]) : join(examplesDir, 'dist', 'THIRD_PARTY_NOTICES.md')

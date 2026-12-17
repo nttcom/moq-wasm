@@ -16,6 +16,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 moqt = { path = "../moqt", features = ["self-signed-cert"] }
+model-traces = { path = "../../tests/model-traces" }
 # The round trip properties compare f64 values exactly; the default parser can
 # read one ULP off.
 serde_json = { version = "1", features = ["float_roundtrip"] }

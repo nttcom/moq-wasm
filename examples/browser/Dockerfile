@@ -18,14 +18,14 @@ RUN case "$TARGETARCH" in \
     && rustup target add wasm32-unknown-unknown
 WORKDIR /workspace
 COPY . .
-RUN wasm-pack build sdk/js --target web --out-name moqt --out-dir=js/pkg \
+RUN wasm-pack build sdk/js --target web --out-name moqt --out-dir=pkg \
     && node examples/browser/scripts/third-party-notices.mjs /tmp/THIRD_PARTY_NOTICES.md
 
 FROM node:22.23.4-trixie-slim@sha256:be1e2a3dc2c4fd68cdfadad2a696a280e0d2749098bee509230174d72fb768c6 AS web
 WORKDIR /workspace
 COPY . .
 RUN npm ci
-COPY --from=wasm /workspace/sdk/js/js/pkg sdk/js/js/pkg
+COPY --from=wasm /workspace/sdk/js/pkg sdk/js/pkg
 COPY --from=wasm /tmp/THIRD_PARTY_NOTICES.md examples/browser/public/THIRD_PARTY_NOTICES.md
 RUN cd examples/browser && npx vite build
 

@@ -10,7 +10,7 @@ Collaborating crates:
 - `crates/broadcast`: `BroadcastReader` (shared with `egress-gateway`).
 - `crates/auth-token`: `calls` claim.
 - `crates/app-registry`: per-app phone numbers (`numbers`, `callWebhook`, `allowedDestinations`).
-- `sdk/js/js`: `PhoneCall` API.
+- `sdk/js`: `PhoneCall` API.
 
 Each call links one phone to one MoQT peer. Out of scope: video, multi-peer mixing, call transfer, fax, emergency calling, and number provisioning.
 

@@ -7,6 +7,8 @@ make test               # Rust unit tests
 make browser-e2e-media  # Browser publish/subscribe
 ```
 
+`tests/model-traces` is a dev-only crate that reads the traces of the Quint models replayed by the [model-based tests](../docs/architecture/moqt/models/README.md#model-based-tests) of `moqt` and `relay`.
+
 ## Relay E2E
 
 For local two-relay testing, build the shared relay image and generate certificates once, then start the stack (relays on ports 4433 and 4434 sharing a VTS and Redis route registry):
@@ -32,7 +34,7 @@ Each suite directory contains a client crate and a `run.sh` that starts the stac
 
 ## Browser E2E
 
-Playwright specs live in `examples/browser/tests`; runners in `tests/browser-e2e/` launch relay, VTS, and Vite automatically (`make browser-e2e-*` or `node tests/browser-e2e/run-*-e2e.mjs`).
+Playwright specs live in `examples/browser/tests`, except the console E2E specs in `tests/browser-e2e/`; runners in `tests/browser-e2e/` launch relay, VTS, and Vite automatically (`make browser-e2e-*` or `node tests/browser-e2e/run-*-e2e.mjs`).
 
 | Runner                                                                  | Extra services                                                             | Checks                                                                                |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -52,12 +54,12 @@ Override default ports with `RELAY_PORT`, `VTS_PORT`, or `MEDIA_E2E_WEB_PORT`.
 
 ## JS SDK coverage
 
-Line coverage of `sdk/js/js/src` from the unit tests and any browser E2E runner, Web Workers included:
+Line coverage of `sdk/js/src` from the unit tests and any browser E2E runner, Web Workers included:
 
 ```shell
 NODE_V8_COVERAGE=/tmp/cov/unit npm test -w moq-wasm
 MOQ_COVERAGE_DIR=/tmp/cov/media node tests/browser-e2e/run-media-e2e.mjs
-node sdk/js/js/scripts/coverage.mjs /tmp/cov/unit /tmp/cov/media
+node sdk/js/scripts/coverage.mjs /tmp/cov/unit /tmp/cov/media
 ```
 
 The last command prints each file's covered share and uncovered lines. Coverage slows the pages, so a timing-sensitive spec can time out under it.

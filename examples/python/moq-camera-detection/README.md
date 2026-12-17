@@ -26,12 +26,12 @@ IAM 認証（`roles/run.invoker`）が必須のため、ローカルでは `--gc
 
 一時アプリで Join 後「bot を参加させる」を押すと、[`bot-dispatcher`](../../../services/bot-dispatcher/README.md) が `camera-detection` として起動します（Public モード不可。参加者がいない状態が 30 秒続くか、最大 1 時間で終了）。
 
-ローカルでは `uv sync`（Rust ツールチェーン必須）後、`BOT_DISPATCHER_TYPES` に追加します（System One は並列 1 件のため `max_running: 1`）。共通オプションは [moq-bot-job](../moq-bot-job/README.md) を参照してください:
+ローカルでは `uv sync --all-packages`（Rust ツールチェーン必須）後、`BOT_DISPATCHER_TYPES` に追加します（System One は並列 1 件のため `max_running: 1`）。共通オプションは [moq-bot-job](../moq-bot-job/README.md) を参照してください:
 
 ```json
 {
   "camera-detection": {
-    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/moq-camera-detection/.venv/bin/python" },
+    "launcher": { "kind": "local", "program": "<リポジトリ>/examples/python/.venv/bin/python" },
     "args": ["-m", "moq_camera_detection.bot", "--relay-url", "https://127.0.0.1:4433", "--insecure",
              "--system-one-url", "<System One の URL>/v1/systemone", "--gcloud-auth"],
     "grace_seconds": 30,

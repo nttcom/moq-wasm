@@ -81,12 +81,17 @@ export class MediaPublisher {
     await this.broadcast?.source('camera')?.setAudioProcessor(this.audioProcessor())
   }
 
+  /// Applies new capture constraints to the running camera, or replaces it in
+  /// the same published track when another device is picked.
   async startCamera(deviceId?: string): Promise<void> {
     const camera = await this.cameraSource()
+    const current = camera.stream.getVideoTracks()[0]
+    if (current && (!deviceId || current.getSettings().deviceId === deviceId)) {
+      await current.applyConstraints(this.videoConstraints())
+      return
+    }
     await camera.setVideo({
-      width: this.videoCaptureConstraints.width ?? this.videoEncodingSettings.width,
-      height: this.videoCaptureConstraints.height ?? this.videoEncodingSettings.height,
-      frameRate: this.videoCaptureConstraints.frameRate,
+      ...this.videoConstraints(),
       ...(deviceId ? { deviceId: { exact: deviceId } } : {})
     })
     const stream = previewStream(camera, 'video')
@@ -197,6 +202,14 @@ export class MediaPublisher {
       }
     })
     return camera
+  }
+
+  private videoConstraints(): MediaTrackConstraints {
+    return {
+      width: this.videoCaptureConstraints.width ?? this.videoEncodingSettings.width,
+      height: this.videoCaptureConstraints.height ?? this.videoEncodingSettings.height,
+      frameRate: this.videoCaptureConstraints.frameRate
+    }
   }
 
   private audioConstraints(deviceId?: string): MediaTrackConstraints {

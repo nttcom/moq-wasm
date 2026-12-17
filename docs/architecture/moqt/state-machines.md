@@ -90,6 +90,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |
+| `StreamOpenQueue` | `waiting` ordered by rank and arrival, one shared `in_flight` future, per-waiter wakers | `Unborn`, `Runnable`, `Sleeping`, `Opened`, `Cancelled` | [`stream_open_queue.qnt`](models/stream_open_queue.qnt) |
 | `StreamDataSender<HeaderSent>` | `payload_remaining`, per-connection `streams` | `BetweenObjects`, `InPayload`, `Closed` | — |
 | `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Ended` | — |
 | `FetchDataReceiver` | `carry`, `request_end`, `ledger` | `Reading`, `Resumed`, `Ended`, `Failed` | — |

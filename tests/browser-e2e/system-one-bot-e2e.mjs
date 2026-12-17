@@ -109,7 +109,7 @@ async function run({
     const temporaryAppsUrl = await startBotDispatcher(
       {
         [name]: {
-          ...localPythonBot(botDir, `moq_${name.replaceAll("-", "_")}.bot`, [
+          ...localPythonBot(`moq_${name.replaceAll("-", "_")}.bot`, [
             "--relay-url",
             moqtUrl,
             "--insecure",

@@ -62,7 +62,7 @@ Non-media tracks are MSF event timelines (draft-ietf-moq-msf-02 §8) indexed by 
 Only the robot's clock judges freshness: `age = now - basis` measures full observation-to-arrival loop latency on the robot's own clock. Camera LOC Timestamps and `state` share the robot's clock, so subscribers align them without NTP/PTP.
 
 ### Arbitration & Dead-Man Safety
-`robotics::Arbiter` is a pure, synchronous, I/O-free state machine driven by `robotics::Robot`. Defaults (starting points): `max_action_age = 300 ms`, `hold_timeout = 500 ms`. The [Quint model](models/arbiter.qnt) checks driver precedence, action freshness, hold timeouts and session loss at these defaults.
+`robotics::Arbiter` is a pure, synchronous, I/O-free state machine driven by `robotics::Robot`. Defaults (starting points): `max_action_age = 300 ms`, `hold_timeout = 500 ms`. The [Quint model](models/arbiter.qnt) checks driver precedence, action freshness, hold timeouts and session loss at these defaults. `docs/architecture/moqt/models/mbt.sh` replays its traces on `Arbiter`.
 
 ```mermaid
 stateDiagram-v2

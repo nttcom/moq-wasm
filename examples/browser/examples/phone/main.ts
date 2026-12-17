@@ -1,7 +1,7 @@
 import { MoqSession } from 'moq-wasm'
 import { PhoneCall, type PhoneCallState } from 'moq-wasm/media'
 import { offeredVersions } from '../../utils/moqtVersion'
-import { element, getErrorMessage } from '../../utils/page'
+import { element, getErrorMessage, setStatusText } from '../../utils/page'
 import { pageRoomId } from '../../utils/roomId'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { randomName } from '../../utils/randomName'
@@ -60,10 +60,6 @@ for (const key of document.querySelectorAll<HTMLButtonElement>('[data-digit]')) 
   key.addEventListener('click', () => void call?.sendDtmf(key.dataset.digit!))
 }
 
-function setStatus(text: string): void {
-  element('status').textContent = text
-}
-
 async function appServer<T>(path: string, body?: object): Promise<T | undefined> {
   const response = await fetch(`${appServerUrl}${path}`, {
     method: body ? 'POST' : 'GET',
@@ -90,16 +86,19 @@ function resumeAudio(): AudioContext {
 async function join(): Promise<void> {
   resumeAudio()
   joinButton.disabled = true
-  setStatus(t('接続しています', 'Connecting'))
+  setStatusText('status', t('接続しています', 'Connecting'))
   try {
     const { token, namespace } = (await appServer<{ token: string; namespace: string[] }>('/token', { room: ROOM }))!
     const session = await MoqSession.connect(urlInput.value.trim(), { token, versions: offeredVersions() })
     joined = { session, namespace }
-    setStatus(t('接続中', 'Connected'))
+    setStatusText('status', t('接続中', 'Connected'))
     callButton.disabled = false
     void waitForCalls()
   } catch (error) {
-    setStatus(t(`接続できません: ${getErrorMessage(error)}`, `Could not connect: ${getErrorMessage(error)}`))
+    setStatusText(
+      'status',
+      t(`接続できません: ${getErrorMessage(error)}`, `Could not connect: ${getErrorMessage(error)}`)
+    )
     joinButton.disabled = false
   }
 }
@@ -140,7 +139,10 @@ async function waitForCalls(): Promise<void> {
         incomingBox.hidden = false
       }
     } catch (error) {
-      setStatus(t(`着信を待てません: ${getErrorMessage(error)}`, `Could not wait for calls: ${getErrorMessage(error)}`))
+      setStatusText(
+        'status',
+        t(`着信を待てません: ${getErrorMessage(error)}`, `Could not wait for calls: ${getErrorMessage(error)}`)
+      )
       await new Promise((resolve) => setTimeout(resolve, 2_000))
     }
   }

@@ -12,7 +12,7 @@ Web 開発者が npm パッケージ1つで、MoQ のメディア PubSub（接�
 | 再生 | `moq-wasm/media` の `new LivePlayer({ container, callbacks? })` / `start(session, namespace)` |
 | 配信 | `moq-wasm/media` の `createBroadcast(session, namespace)` / `addSource(name, input)` |
 | track 単位 PubSub | `MoqSession` の `subscribe` / `fetch` / `publishTrack`（handle と async iteration） |
-| パッケージ | `sdk/js/js` の `moq-wasm`（examples は `source` condition で TS を直接参照。`npm run build` が `dist`/`types` を生成し、CI が新規 Vite プロジェクトで `npm pack` tarball を検証） |
+| パッケージ | `sdk/js` の `moq-wasm`（examples は `source` condition で TS を直接参照。`npm run build` が `dist`/`types` を生成し、CI が新規 Vite プロジェクトで `npm pack` tarball を検証） |
 
 **目次:** [利用コード](#利用コード) · [パッケージ構成](#パッケージ構成) · [配信 (`crates/broadcast`)](#配信を-cratesbroadcast-に寄せる) · [会議再生 (`LivePlayer`)](#会議の再生を-liveplayer-に載せる) · [source 単位の送受信](#相手ごとに再生しsource-を名前で扱う) · [`PhoneCall`](#電話をつなぐ-phonecall) · [録画再生](#録画を-liveplayer-で再生する) · [`<moq-player>`](#moq-player) · [core API](#core-api) · [bundler/決定事項](#bundler-互換バージョニング決定事項) · [配布](#配布)
 
@@ -62,7 +62,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 
 ## パッケージ構成
 
-1つの npm パッケージに subpath exports を置く（Rust: `sdk/js`、TS: `sdk/js/js/`、ビルド: `wasm-pack --target web` + `tsc` + Vite app build）。
+1つの npm パッケージに subpath exports を置く（Rust: `sdk/js/wasm/`、TS: `sdk/js/src/`、ビルド: `wasm-pack --target web` + `tsc` + Vite app build）。
 
 | Subpath | 公開内容 |
 | --- | --- |
@@ -172,7 +172,7 @@ const remotes = await watchBroadcasts(session, ['room'], {
 - **`createBroadcast(session, ns, { offerChat?, eventTimelines?, onError? })`**: 即座に namespace を公開。`eventTimelines` の各 track は `retentionMs`（`publishTrack` と同じく既定 60 s、`0` で最新 object のみ）で登録するため、書き込む `publishTrack` にも同じ値を渡す。`close()` は全 source の `PUBLISH_DONE` の後に `Broadcast::close` で catalog の `PUBLISH_DONE` と `PUBLISH_NAMESPACE_DONE` を送り（MSF §11.4）、session は閉じない。
 - **`LocalSource`**: `setVideo`/`setAudio`（`false` で解放）、`setMuted`/`isMuted`（デバイス保持のまま送信停止。相手からは OFF と同一で catalog から抜ける）、`stream`（プレビュー用 `MediaStream`）、`stats()`（映像/rendition の kbps・fps・frameSize・drop/error、音声の直近1秒 `AudioData` 数・sampleRate・ch・RFC 6464 dBov 最小/平均）、`listen({ onTrackEnded, onEnded })`。音声 track の `mute`/`unmute`/`ended` は `readyState` 付きで `INFO` ログ出力。
 - **入力 (`input`)**: `video`/`audio` は `true`/`MediaTrackConstraints`（両方指定時は1回の `getUserMedia`）、`MediaStreamTrack`（`stream` は糖衣）、`display`（`getDisplayMedia`）。SDK が取得した track のみ SDK が stop する。
-- **音声処理 (`audioProcessor`)**: `AudioProcessor = (track) => Promise<{ track, close }>` を `addSource` に渡すと、encoder は処理後の track を読む（`stream` は処理前の track のまま）。`setAudio` で替えた音声にも同じ処理をかけ、`setAudioProcessor(processor | undefined)` で再取得せずに切り替える。旧処理は encoder が新 track へ移った後に `close`。追い越された呼び出しの結果は即 `close`。組み込みは `rnnoise`（`crates/noise-suppressor` が `nnnoiseless` を bindings なしの wasm にし、48 kHz の AudioWorklet が channel ごとに instance を作る。入出力は 1 フレーム 10 ms 遅れ。初回呼び出し時に動的 import と wasm 取得。採用理由は `docs/architecture/noise-suppressor/nnnoiseless.md`）。他のライブラリはページが同じ型で包む。VoxLock（話者抽出）はブラウザの WASM 単一スレッドで実時間に追いつかず（M1 Pro で処理時間/実時間 ≈ 2）、同梱しない。
+- **音声処理 (`audioProcessor`)**: `AudioProcessor = (track) => Promise<{ track, close }>` を `addSource` に渡すと、encoder は処理後の track を読む（`stream` は処理前の track のまま）。`setAudio` で替えた音声にも同じ処理をかけ、`setAudioProcessor(processor | undefined)` で再取得せずに切り替える。旧処理は encoder が新 track へ移った後に `close`。追い越された呼び出しの結果は即 `close`。組み込みは `rnnoise`（`crates/noise-suppressor` が `nnnoiseless` を bindings なしの wasm にし、48 kHz の AudioWorklet が channel ごとに instance を作る。入出力は 1 フレーム 10 ms 遅れ。初回呼び出し時に動的 import と wasm 取得。採用理由は `docs/architecture/decisions/nnnoiseless.md`）。他のライブラリはページが同じ型で包む。VoxLock（話者抽出）はブラウザの WASM 単一スレッドで実時間に追いつかず（M1 Pro で処理時間/実時間 ≈ 2）、同梱しない。
 - **encode 設定**: `encoding`（全 track: `codec`, `keyframeIntervalSeconds`, `hardwareAcceleration`, `latencyMode` 既定 `'realtime'`、`scalabilityMode: 'L1T1'` 固定）、`main`（`width`, `height`, `bitrate`, `framerate`）、`renditions`（`width`/`height` または `scaleResolutionDownBy`、`bitrate` 必須、`framerate`, `codec`）。`framerate` 指定時は `frameRateLimit.ts` が keyframe 以外を間引き catalog `framerate` を記載。`setVideoEncoding` で再構築。
 
 ### 受ける側: `watchBroadcasts` / `RemoteBroadcast`
@@ -180,7 +180,7 @@ const remotes = await watchBroadcasts(session, ['room'], {
 - **`onBotChange(botType, present)`**: `botTypeOf(prefix, ns)` に一致する bot namespace の公開/撤回を通知（重複 `SUBSCRIBE_NAMESPACE` による `NAMESPACE_PREFIX_OVERLAP` を避けるため同一 watch から送出）。再生要否は `filter` と独立（自 session の bot は通知のみで再生しない）。
 - **`RemoteBroadcast` / view**: `listen`（登録時に既存 source を再送）、`sources`、`catalog`、`dispose`。view は `name`, `label`, `element`, `state` (`{ video, audio, videoSize? }`), `setVolume`, `stats`, `setVideoEnabled`, `player`。`onSourceRemove` は source が `sources` から外れ element がページから外れた時点で同期的に呼び（player の破棄は裏で続く）、同名 source が戻る場合も `onSourceAdd` より先に届く。
 - **`view.element`**: `--moq-object-fit`（既定 `contain`）、`data-source`/`data-video`/`data-audio` 属性。`IntersectionObserver` で画面外の映像購読を自動停止（opt-out 可、手動 `setVideoEnabled(false)` は上書きしない）。同一タスク内の DOM 移動では再生停止しない。
-- **音声出力・後始末**: ページが user gesture で resume した単一 `AudioContext` を `audioContext` option で渡す（`setSinkId` や close もページ管理）。`pagehide` 自動 close は不要（Chrome が WebTransport を自動で閉じる）。meeting は `createBroadcast` + `session.watchNamespaces` + `new RemoteBroadcast` に加え、`botTypeOf` と `subscribeTranscript` を使用する。
+- **音声出力・後始末**: ページが user gesture で resume した単一 `AudioContext` を `audioContext` option で渡す（`setSinkId` や close もページ管理）。`pagehide` 自動 close は不要（Chrome が WebTransport を自動で閉じる）。meeting は `createBroadcast` + `watchBroadcasts`（`filter` と `onBotChange`）に加え、`subscribeTranscript` を使用する。
 
 ### room の bot と文字起こし
 
@@ -234,7 +234,7 @@ await call.hangUp()
 
 ## core API
 
-`moqt::Session` を handle 型（`MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`）で包み、request id・track alias・subgroup id を公開しない。wasm 側 (`sdk/js/src/session.rs`) は `moqt::client`（[`moqt/architecture.md`](../moqt/architecture.md)「`client` — the client session」）の薄い `wasm_bindgen` ラッパ。
+`moqt::Session` を handle 型（`MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`）で包み、request id・track alias・subgroup id を公開しない。wasm 側 (`sdk/js/wasm/session.rs`) は `moqt::client`（[`moqt/architecture.md`](../moqt/architecture.md)「`client` — the client session」）の薄い `wasm_bindgen` ラッパ。
 
 - **エラーとデータ**: 失敗リクエストは draft-14 コード付き `RequestError`。受信は `AsyncIterable<ReceivedObject>` / `groups(): AsyncIterable<MoqGroup>` で背圧管理。境界型は `Uint8Array` と `bigint`。`close()` は `"closed by the application"` で即座に返る。
 - **終了とセッション消失**: `MoqSubscription` の反復・`events()`・`groups()` と `MoqNamespaceWatch` の反復は、`PUBLISH_DONE`、呼び出し側の `close()`、`session.close()` で正常終了する。それ以外でセッションが終了したとき（切断・relay の終了・トークン期限切れ）は受信済みの object/group/event を返した後に `SessionClosedError`（`closeInfo: CloseInfo` を持ち、`session.closed` の解決値と同じ）を投げる。再接続や GOAWAY 移行でセッションが存続する場合は終了しない。`subscription.done` は従来どおりセッション終了時に `undefined` を解決する。
@@ -253,7 +253,7 @@ await call.hangUp()
 ### bundler 互換
 - ビルド済み JS を配布（実行時依存ゼロ、React は examples のみ）。
 - **wasm / worker**: `new URL('...', import.meta.url)` で解決（Vite app build で出力。CDN 等は `init({ wasmUrl })`）。Safari AudioWorklet と RNNoise の worklet は文字列取り込み + Blob URL。`noise_suppressor.wasm` は `npm run wasm` が `pkg/` に置き、`new URL` で参照する。
-- **同梱するサードパーティ**: `npm run build` が、2 つの wasm に入る crate（`cargo tree -e normal`）と `dist`（worker を含む）に入る npm パッケージのライセンス文を `sdk/js/js/THIRD_PARTY_NOTICES.md` に生成する（git 管理外、tarball に同梱）。`check:pack` は 1 つでも欠けると失敗する。
+- **同梱するサードパーティ**: `npm run build` が、2 つの wasm に入る crate（`cargo tree -e normal`）と `dist`（worker を含む）に入る npm パッケージのライセンス文を `sdk/js/THIRD_PARTY_NOTICES.md` に生成する（git 管理外、tarball に同梱）。`check:pack` は 1 つでも欠けると失敗する。
 - **wasm サイズ**: 初回読み込みを短くするため、`npm run wasm` はサイズ優先でビルドする（LTO・`codegen-units = 1`・`opt-level = "s"`・`wasm-opt -Os`）。ワークスペースの `[profile.release]` はサービスと共有なので変えず、`--config` で上書きする。
 - **CSS**: JS からは import せず利用側が `player.css` / `controls.css` を読む。
 

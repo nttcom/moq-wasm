@@ -4,7 +4,7 @@ import { pageRoomId } from '../../utils/roomId'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { randomName } from '../../utils/randomName'
 import { canvasContext } from '../../utils/canvas'
-import { element, getErrorMessage } from '../../utils/page'
+import { element, getErrorMessage, setStatusText } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import { Board, type BoardOp, type Stroke, decodeOp, encodeOp, strokeId } from './board'
@@ -77,10 +77,6 @@ setInterval(flushPoints, POINTS_FLUSH_MS)
 setEnabled(false)
 renderParticipants()
 
-function setStatus(text: string): void {
-  element('status').textContent = text
-}
-
 function setEnabled(enabled: boolean): void {
   joinButton.disabled = enabled
   leaveButton.disabled = !enabled
@@ -97,7 +93,7 @@ function selectTool(selected: Tool): void {
 
 async function join(): Promise<void> {
   joinButton.disabled = true
-  setStatus(t('接続中…', 'Connecting…'))
+  setStatusText('status', t('接続中…', 'Connecting…'))
   let session: MoqSession | undefined
   try {
     session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
@@ -129,11 +125,14 @@ async function join(): Promise<void> {
     })
     setEnabled(true)
     renderParticipants()
-    setStatus(t(`参加中: ${me}`, `Joined: ${me}`))
+    setStatusText('status', t(`参加中: ${me}`, `Joined: ${me}`))
   } catch (error) {
     session?.close()
     joinButton.disabled = false
-    setStatus(t(`参加できませんでした: ${getErrorMessage(error)}`, `Could not join: ${getErrorMessage(error)}`))
+    setStatusText(
+      'status',
+      t(`参加できませんでした: ${getErrorMessage(error)}`, `Could not join: ${getErrorMessage(error)}`)
+    )
   }
 }
 
@@ -142,7 +141,7 @@ async function leave(status: string): Promise<void> {
   joined = undefined
   drawing = undefined
   setEnabled(false)
-  setStatus(status)
+  setStatusText('status', status)
   renderParticipants()
   if (!left) {
     return

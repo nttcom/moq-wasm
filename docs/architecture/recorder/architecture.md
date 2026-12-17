@@ -51,14 +51,14 @@ Broadcasts can hold multiple sources (e.g., camera + screen share), grouped by `
 - **Crash-safe & non-destructive**: fMP4 is valid at every flush (at most the last video sample is lost on kill). Files open with `create_new` (never overwrite). `RelayConnection::close` awaits `Session::close` so `CONNECTION_CLOSE` reaches the relay.
 
 ### Upload (`--upload <URL>`)
-Builds an `ObjectStore` via `object_store::parse_url_opts` + env credentials ([object_store.md](object_store.md)). Writes locally first and only uploads closed files (avoiding unreadable partial multiparts and network backpressure on recording):
+Builds an `ObjectStore` via `object_store::parse_url_opts` + env credentials ([object_store.md](../decisions/object_store.md)). Writes locally first and only uploads closed files (avoiding unreadable partial multiparts and network backpressure on recording):
 - `UploadTask` streams closed files sequentially via `object_store::buffered::BufWriter`, deletes local copies on success, keeps failed files on disk with an `ERROR` log, and drains on exit.
 - Key format: `<url path>/<namespace>[/screenshare]/[<track>/]<start_unix_ms>-<segment_index>.mp4` (`<track>` omitted for combined).
 - No object attributes (keeps `file://` and `gs://` identical); `capture_origin_us` goes into room `manifest.json` (logged for single recordings).
 
 ## Recording API
 
-`bot-dispatcher` starts/stops room recordings (`recorder bot`), which in turn launch composites (`recorder composite`); `recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](hyper.md)) is a stateless HTTP read/replay API sharing state through `--store` (`gs://` or `file://`).
+`bot-dispatcher` starts/stops room recordings (`recorder bot`), which in turn launch composites (`recorder composite`); `recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is a stateless HTTP read/replay API sharing state through `--store` (`gs://` or `file://`).
 
 ```mermaid
 flowchart LR

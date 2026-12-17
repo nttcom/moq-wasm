@@ -9,9 +9,9 @@ on:
       # rustdoc runs the code blocks in the moqt and Rust SDK READMEs as doctests
       - "crates/moqt/README.md"
       - "sdk/rust/README.md"
-      # prettier checks the Markdown under examples/browser and sdk/js/js
+      # prettier checks the Markdown under examples/browser and sdk/js
       - "examples/browser/**.md"
-      - "sdk/js/js/**.md"
+      - "sdk/js/**.md"
   push:
     branches:
       - master
@@ -77,8 +77,8 @@ jobs:
 
             # Cargo reads none of the second pattern's paths; every other path counts, so a new crate or fixture needs no entry.
             case "$path" in
-              crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-ffmpeg-deps/*) rust=true ;;
-              *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*) ;;
+              crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-media-deps/*|sdk/js/Cargo.toml|sdk/js/wasm/*) rust=true ;;
+              *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*) ;;
               *) rust=true ;;
             esac
 
@@ -87,13 +87,14 @@ jobs:
             esac
 
             case "$path" in
+              sdk/js/Cargo.toml|sdk/js/wasm/*) ;;
               # prettier reads .gitignore as an ignore file.
-              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/js/*) js=true ;;
+              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*) js=true ;;
             esac
 
             # The wasm and noise-suppressor crates and the crates they build from (cargo tree -p wasm -p noise-suppressor --target wasm32-unknown-unknown).
             case "$path" in
-              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/noise-suppressor/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
+              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
             esac
 
             case "$path" in
@@ -142,8 +143,8 @@ jobs:
           rustup component add clippy
           rustup component add rustfmt
           rustup target add wasm32-unknown-unknown
-      - name: Install FFmpeg build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
+      - name: Install media build dependencies
+        uses: ./.github/actions/install-media-deps
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The crates the wasm module is built from, with the features its build uses.
@@ -152,7 +153,7 @@ jobs:
       - name: Check code formatting
         run: cargo fmt --all -- --check
       - name: Run Unit Tests
-        run: cargo test
+        run: cargo test --workspace
   moqt-version-boundary:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -249,8 +250,8 @@ jobs:
         run: cargo install --locked cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
       - name: Install llvm-tools
         run: rustup component add llvm-tools-preview
-      - name: Install FFmpeg build dependencies
-        uses: ./.github/actions/install-ffmpeg-deps
+      - name: Install media build dependencies
+        uses: ./.github/actions/install-media-deps
       - name: Generate code coverage
         run: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
       - name: Upload to codecov.io
@@ -273,7 +274,7 @@ jobs:
         run: npm ci
         working-directory: examples/browser
       - name: Check code formatting
-        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/js/.prettierignore
+        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
   browser-unit-test:
     needs: changes
     if: needs.changes.outputs.js == 'true'
@@ -326,7 +327,7 @@ jobs:
         run: npm run lint -w moq-wasm && npm run lint -w browser-examples
       - name: Check the SDK for unawaited promises
         run: npm run lint:promises -w moq-wasm
-      # On a failure, run `npm run build -w moq-wasm && npm run api:update -w moq-wasm` and commit sdk/js/js/api.
+      # On a failure, run `npm run build -w moq-wasm && npm run api:update -w moq-wasm` and commit sdk/js/api.
       - name: Check the SDK API report
         run: npm run api:check -w moq-wasm
       - name: Build a Vite project from the packed tarball

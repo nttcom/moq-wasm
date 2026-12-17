@@ -87,5 +87,5 @@ compositor.finished().await?; // dropping `compositor` cancels the job
 
 ## Further reading
 
-- GStreamer usage note: [docs/architecture/transcode/gstreamer.md](../../docs/architecture/transcode/gstreamer.md)
+- GStreamer usage note: [docs/architecture/decisions/gstreamer.md](../../docs/architecture/decisions/gstreamer.md#transcode)
 - Callers: [services/ingest-gateway/README.md](../../services/ingest-gateway/README.md) · [services/recorder/README.md](../../services/recorder/README.md)

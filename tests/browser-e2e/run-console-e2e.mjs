@@ -15,7 +15,7 @@ import {
   repoRoot,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
-import { findFreePort, jsDir, waitForHttpOk } from "./helpers.mjs";
+import { findFreePort, waitForHttpOk } from "./helpers.mjs";
 import { startVts, vtsAppsFile, vtsVerifyUrl } from "./vts-dev.mjs";
 
 const consoleWebDir = resolve(repoRoot, "services", "console", "web");
@@ -58,14 +58,23 @@ async function main() {
     );
     await waitForHttpOk(`${consoleUrl}/`, 300_000);
 
-    await runCommand(npm, ["run", "e2e:console"], {
-      cwd: jsDir,
-      env: {
-        ...process.env,
-        CONSOLE_E2E_BASE_URL: consoleUrl,
-        CONSOLE_E2E_VERIFY_URL: vtsVerifyUrl,
+    await runCommand(
+      resolveCommandName("npx"),
+      [
+        "playwright",
+        "test",
+        "--config",
+        "tests/browser-e2e/playwright.console.config.ts",
+      ],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          CONSOLE_E2E_BASE_URL: consoleUrl,
+          CONSOLE_E2E_VERIFY_URL: vtsVerifyUrl,
+        },
       },
-    });
+    );
   } finally {
     await cleanup();
   }

@@ -11,7 +11,7 @@ This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-
 - `services/` — standalone deployed processes (servers and bridges: `relay`, `vts`, `ingest-gateway`).
 - `crates/` — libraries linked by other crates and SDKs (`moqt`, `broadcast`), including libraries with an optional CLI (`auth-token`).
 - `sdk/` — SDKs and plugins released to external users:
-  - `sdk/js`: crate `wasm`, npm package under `js/`.
+  - `sdk/js`: crate `wasm` (Rust in `wasm/`) and npm package `moq-wasm` (TypeScript in `src/`).
   - `sdk/python`: crate `python` and Python package.
   - `sdk/rust`: crate `moq-wasm` (matches the other SDKs' install name for git dependencies).
   - `sdk/gstreamer`: crate `gst-plugin-moqt` (GStreamer `moqtsink` plugin).
@@ -37,10 +37,11 @@ This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-
 | `crates/broadcast` | MSF broadcast writer/reader (`mediapack` ↔ catalog, LOC/CMAF tracks, media timeline, publish policy, track selection) for gateways, `recorder`, `robotics`, and SDKs; extends `msf` and `moqt` with original-publisher logic | `docs/spec/draft-ietf-moq-msf-02.txt` (§5 Catalog, §7 Media timeline, §11 Workflow), `docs/spec/draft-ietf-moq-cmsf-01.txt` (§3.2 switching sets) |
 | `crates/robotics` | Robot teleoperation, cloud policies, and data collection (`state`, `control`, `episode`, `action` tracks; `Robot`/`Arbiter` dead-man arbitration; `Driver` writer); extends `broadcast` and `moqt` | `docs/spec/draft-ietf-moq-msf-02.txt` (§8 Event Timeline) |
 
-All other crates under `services/`, `crates/`, `sdk/`, and `examples/` are application/integration components (see each crate's `Cargo.toml` `description` and `docs/architecture/<package_name>/`); draft lookup is normally not required.
+All other crates under `services/`, `crates/`, `sdk/`, and `examples/` are application/integration components (see each crate's `Cargo.toml` `description` and `docs/architecture/README.md`); draft lookup is normally not required.
 
 ### Architecture Documents
-- Located at `docs/architecture/<package_name>/` (`<package_name>` = `Cargo.toml` `name`). Main file: `architecture.md` (`sdk.md` for SDKs, `browser-sdk.md` for `wasm`). ADR-only directories have no main doc.
+- Located at `docs/architecture/<package_name>/` (`<package_name>` = `Cargo.toml` `name`, not the repository path). Main file: `architecture.md` (`sdk.md` for SDKs, `browser-sdk.md` for `wasm`). `docs/architecture/README.md` maps repository paths to package names and docs; add a new doc there.
+- External dependency ADRs live in `docs/architecture/decisions/`, one per dependency (`.agents/rules/coding-style.md` "Dependencies").
 - Read the architecture doc before structural changes (module layout, layering, task/channel topology).
 - Update it in the same change when altering design intent, module boundaries, runtime flow, or key invariants.
 
@@ -62,7 +63,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Test: `cargo test` (run `cargo test -p <package_name>` after changes to verify no regressions)
 - Lint (Rust): `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all -- --check`
 - Lint (Rust, wasm32): `cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings`
-- Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/js/.prettierignore`
+- Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore`
 - Test (browser unit): `npm test --workspaces`
 - Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>`)
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`

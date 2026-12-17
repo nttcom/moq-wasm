@@ -12,10 +12,6 @@ dependencies = [
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
 
-[tool.uv.sources]
-moq-bot-job = { path = "../moq-bot-job", editable = true }
-moq-wasm = { path = "../../../sdk/python" }
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

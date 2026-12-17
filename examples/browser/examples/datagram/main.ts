@@ -2,7 +2,7 @@ import { type Announcement, MoqSession, type MoqSubscription, type TrackWriter }
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { canvasContext } from '../../utils/canvas'
-import { element, getErrorMessage } from '../../utils/page'
+import { element, getErrorMessage, setStatusText } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import {
@@ -69,13 +69,9 @@ function newReceived(): Record<Lane, Received> {
   }
 }
 
-function setStatus(text: string): void {
-  element('status').textContent = text
-}
-
 async function start(): Promise<void> {
   startButton.disabled = true
-  setStatus(t('接続中…', 'Connecting…'))
+  setStatusText('status', t('接続中…', 'Connecting…'))
   let session: MoqSession | undefined
   try {
     session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
@@ -98,11 +94,14 @@ async function start(): Promise<void> {
       }
     })
     stopButton.disabled = false
-    setStatus(t(`送受信中: ${namespace.join('/')}`, `Sending and receiving: ${namespace.join('/')}`))
+    setStatusText('status', t(`送受信中: ${namespace.join('/')}`, `Sending and receiving: ${namespace.join('/')}`))
   } catch (error) {
     session?.close()
     startButton.disabled = false
-    setStatus(t(`開始できませんでした: ${getErrorMessage(error)}`, `Could not start: ${getErrorMessage(error)}`))
+    setStatusText(
+      'status',
+      t(`開始できませんでした: ${getErrorMessage(error)}`, `Could not start: ${getErrorMessage(error)}`)
+    )
   }
 }
 
@@ -111,7 +110,7 @@ async function stop(status: string): Promise<void> {
   running = undefined
   stopButton.disabled = true
   startButton.disabled = false
-  setStatus(status)
+  setStatusText('status', status)
   if (!stopped) {
     return
   }

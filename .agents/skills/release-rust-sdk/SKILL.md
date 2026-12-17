@@ -22,7 +22,7 @@ Reference: `docs/architecture/moq-wasm/sdk.md` ("Release").
    - Add `## <version>` under `# Changelog` in `sdk/rust/CHANGELOG.md` following `## Writing the Section` in `.agents/skills/release-sdk/SKILL.md` ("page" → "application"); fold in and remove `## Unreleased`.
    - Set `[package].version` in `sdk/rust/Cargo.toml`, run `cargo check -p moq-wasm` to update `Cargo.lock`, and verify the lock diff only changes `moq-wasm`.
    - Update install snippets in `sdk/rust/README.md` and `docs/architecture/moq-wasm/sdk.md` to `rust-sdk-v<version>`.
-   - Verify `node sdk/js/js/scripts/release-notes.mjs sdk/rust/CHANGELOG.md <version>` prints the section.
+   - Verify `node sdk/js/scripts/release-notes.mjs sdk/rust/CHANGELOG.md <version>` prints the section.
    - Commit: `chore(moq-wasm): release moq-wasm (Rust) <version>`.
 7. Open the release PR via `create-pull-request`:
    - Title: `chore(moq-wasm): moq-wasm (Rust) <version> をリリースする`

@@ -1,5 +1,5 @@
 import { access } from '../../../../utils/access'
-import { botNamespace, botTypeOf } from 'moq-wasm/media'
+import { botNamespace } from 'moq-wasm/media'
 
 const MEETING_NAMESPACE_ROOT = access.namespaceRoot
 export const TRANSCRIBER_BOT_TYPE = 'transcriber'
@@ -28,10 +28,6 @@ export function parseTrackNamespace(trackNamespace: string[]): ParsedTrackNamesp
 /// four elements, so it never reads as a member.
 export function buildTranscriberNamespace(roomName: string): string[] {
   return botNamespace(buildNamespacePrefix(roomName), TRANSCRIBER_BOT_TYPE)
-}
-
-export function isTranscriberNamespace(trackNamespace: string[], roomName: string): boolean {
-  return botTypeOf(buildNamespacePrefix(roomName), trackNamespace) === TRANSCRIBER_BOT_TYPE
 }
 
 /// Only a temporary app's page can start the transcriber: it goes through the temporary-apps service

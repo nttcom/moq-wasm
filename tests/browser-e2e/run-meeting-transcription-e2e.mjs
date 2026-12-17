@@ -73,7 +73,7 @@ async function main() {
     const asrPort = await findFreePort();
     const temporaryAppsUrl = await startBotDispatcher(
       {
-        transcriber: localPythonBot(botDir, "moq_meeting_transcriber.bot", [
+        transcriber: localPythonBot("moq_meeting_transcriber.bot", [
           "--relay-url",
           moqtUrl,
           "--insecure",

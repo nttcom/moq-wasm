@@ -5,6 +5,8 @@ use tokio::{
 };
 use tracing::{Instrument, Span};
 
+#[cfg(test)]
+use crate::modules::test_support::drain_steps::DrainStep;
 use crate::modules::{
     data_plane::{
         PUBLISH_DONE_GRACE_PERIOD,
@@ -86,13 +88,18 @@ pub(crate) async fn read_track(
                         subgroup_id = tracing::field::Empty,
                         end_reason = tracing::field::Empty,
                     );
+                    let read = read_stream(ingest.clone(), stream, span.clone());
+                    #[cfg(test)]
+                    let read = {
+                        let cache = cache.clone();
+                        async move {
+                            read.await;
+                            cache.steps.before(DrainStep::JoinReader).await;
+                        }
+                    };
                     // Also instrument with the track span, so the task stays inside it
                     // when the debug stream span is disabled.
-                    readers.spawn(
-                        read_stream(ingest.clone(), stream, span.clone())
-                            .instrument(span)
-                            .instrument(track_span.clone()),
-                    );
+                    readers.spawn(read.instrument(span).instrument(track_span.clone()));
                 }
                 Ok(Some(UpstreamData::Datagram(object))) => {
                     let object = ingest.stamp.apply(CachedObject::from_object(object));
@@ -134,6 +141,8 @@ pub(crate) async fn read_track(
     if stopped {
         return TrackReadExit::Stopped;
     }
+    #[cfg(test)]
+    cache.steps.before(DrainStep::FinishRead).await;
     TrackReadExit::Finished(match ending {
         Some((end, _)) => Some(end),
         None if end_open => {

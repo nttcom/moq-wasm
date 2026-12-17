@@ -2,7 +2,7 @@
 
 Reusable Rust libraries under `crates/`.
 
-- **Building an app, bot, or robot?** Start with an SDK: [JavaScript](../sdk/js/js/README.md) · [Python](../sdk/python/README.md) · [Rust (`moq-wasm`)](../sdk/rust/README.md). `sdk/rust` wraps `moqt`, `broadcast`, and `robotics` with automatic reconnects and JWT refresh.
+- **Building an app, bot, or robot?** Start with an SDK: [JavaScript](../sdk/js/README.md) · [Python](../sdk/python/README.md) · [Rust (`moq-wasm`)](../sdk/rust/README.md). `sdk/rust` wraps `moqt`, `broadcast`, and `robotics` with automatic reconnects and JWT refresh.
 - **Publishing from GStreamer?** Use the [`gst-plugin-moqt`](../sdk/gstreamer/README.md) plugin.
 - **Self-hosting a relay or gateway?** See [`services/`](../README.md#server--gateway-stack).
 - **Embedding a crate directly or exploring the codebase?** Pick a crate below.
@@ -55,12 +55,6 @@ flowchart BT
 | [`google-cloud`](google-cloud/README.md) | Workspace-internal | native | Minimal GCP HTTP client: metadata tokens, conditional Cloud Storage, and IAP/ID token JWKS verification |
 | [`http-server`](http-server/README.md) | Workspace-internal | native | Shared HTTP/1 accept loop, JSON body/response helpers, CORS, proxy IP extraction, and shutdown signal |
 | [`job-launcher`](job-launcher/README.md) | Workspace-internal | native | Fire-and-forget job launcher over local child processes, Google Cloud Run Jobs or Kubernetes Jobs |
-
-## Test support
-
-| Crate | Audience | Targets | Role |
-| --- | --- | --- | --- |
-| [`model-traces`](model-traces/src/lib.rs) | Workspace-internal (dev-dependency) | native | Reads the traces of the Quint models that the [model-based tests](../docs/architecture/moqt/models/README.md#model-based-tests) of `moqt` and `relay` replay |
 
 ## Telemetry
 

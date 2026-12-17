@@ -7,7 +7,7 @@
 Self-hostable **Media over QUIC Transport (MoQT)** stack for low-latency video, audio, and data: JavaScript, Python, and Rust SDKs, a cascading relay, and media/telephony gateways, built in Rust on one protocol core.
 
 - **Try in browser**: [MoQT Playground](https://nttcom.github.io/moq-wasm/) — meetings, live streaming, AI voice agents, camera monitoring, and more (no install)
-- **Build**: [JavaScript SDK](sdk/js/js/README.md) · [Python SDK](sdk/python/README.md) · [Rust SDK](sdk/rust/README.md)
+- **Build**: [JavaScript SDK](sdk/js/README.md) · [Python SDK](sdk/python/README.md) · [Rust SDK](sdk/rust/README.md)
 - **Self-host**: [Local demos](#try-it-locally) · [Relay setup](services/relay/README.md) · [Kubernetes (Helm chart)](deploy/helm/moq-wasm/README.md)
 
 ## Highlights
@@ -71,7 +71,7 @@ All three SDKs interoperate, follow `GOAWAY`, reconnect automatically, and suppo
 
 | SDK | Guide | API | Highlights |
 | --- | --- | --- | --- |
-| **JavaScript (Browser)** | [`sdk/js/js`](sdk/js/js/README.md) | [TypeDoc](https://nttcom.github.io/moq-wasm/docs/js/) | WebTransport → WebSocket fallback, WebCodecs, `LivePlayer`, `<moq-player>` |
+| **JavaScript (Browser)** | [`sdk/js`](sdk/js/README.md) | [TypeDoc](https://nttcom.github.io/moq-wasm/docs/js/) | WebTransport → WebSocket fallback, WebCodecs, `LivePlayer`, `<moq-player>` |
 | **Python** | [`sdk/python`](sdk/python/README.md) | [pdoc](https://nttcom.github.io/moq-wasm/docs/python/moq_wasm.html) | Async QUIC/WebTransport client, PyAV codecs, Pipecat transport |
 | **Rust** | [`sdk/rust`](sdk/rust/README.md) | [rustdoc](https://nttcom.github.io/moq-wasm/docs/rust/moq_wasm/index.html) | Async QUIC/WebTransport client, event timelines, robotics teleoperation |
 

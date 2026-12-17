@@ -1,6 +1,6 @@
 # gst-plugin-moqt Architecture
 
-`moqtsink` is a GStreamer element with `video` and `audio` request pads that publishes through `broadcast::BroadcastWriter`. Why it subclasses `gst::Element`: [gstreamer.md](gstreamer.md). Element behavior: [README](../../../sdk/gstreamer/README.md).
+`moqtsink` is a GStreamer element with `video` and `audio` request pads that publishes through `broadcast::BroadcastWriter`. Why it subclasses `gst::Element`: [gstreamer.md](../decisions/gstreamer.md#gst-plugin-moqt). Element behavior: [README](../../../sdk/gstreamer/README.md).
 
 ## Release
 A release is a GitHub Release with one archive per platform, each holding the plugin library and `LICENSE`.

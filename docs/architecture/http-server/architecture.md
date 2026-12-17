@@ -57,5 +57,5 @@ sequenceDiagram
 - **Header read timeout**: hyper's `TokioTimer` is installed and `header_read_timeout` is fixed at 620 s, above the load balancer's 600 s keep-alive. The timer runs only while waiting for a request head, from when a connection becomes idle, so a stalled header is closed in bounded time while an idle keep-alive connection survives past the load balancer's idle limit. Request bodies and responses, including long streamed responses, are not timed.
 
 ## Dependencies
-- `hyper`, `hyper-util`, `http-body-util`: [hyper.md](hyper.md)
-- `url` (for `query_params`): [url.md](url.md)
+- `hyper`, `hyper-util`, `http-body-util`: [hyper.md](../decisions/hyper.md)
+- `url` (for `query_params`): [url.md](../decisions/url.md)

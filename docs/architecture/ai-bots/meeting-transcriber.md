@@ -70,7 +70,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 (`T` = utterance start in bot wall-clock ms = VAD close time − segment length.)
 
 - **Meeting UI**:
-  - Shows `CC` badge (with recognizer name/state) while bot namespace is announced (detected via `botTypeOf` or `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
+  - Shows `CC` badge (with recognizer name/state) while bot namespace is announced (detected via `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
   - Reads `transcript` via `subscribeTranscript` (`moq-wasm/media`), which subscribes with `LargestObject` + joining FETCH of current group; first object replaces state, later objects append in any order, and malformed objects/records are skipped.
   - Speaker tiles display live records from the last 5 s (joined, truncated to last 60 chars); history from joining FETCH (`live: false`) goes only to the sidebar Transcript tab. The captions button toggles tile captions locally.
 

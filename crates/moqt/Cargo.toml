@@ -61,11 +61,13 @@ features = [
 
 [features]
 self-signed-cert = ["dep:rcgen"]
+# `moqt::test_support`: helpers for the tests of crates built on moqt.
+test-support = []
 
 [dev-dependencies]
 auth-token = { path = "../auth-token" }
 mockall = "0.15.0"
-model-traces = { path = "../model-traces" }
+model-traces = { path = "../../tests/model-traces" }
 rcgen = { version = "0.14.8", default-features = false, features = ["pem", "aws_lc_rs"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter"] }

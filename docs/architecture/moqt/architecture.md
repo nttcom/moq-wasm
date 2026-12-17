@@ -36,6 +36,7 @@ flowchart TB
 | `moqt::executor` | `spawn`/`JoinHandle` (`abort_on_drop()` → `AbortOnDrop`), `sleep`, monotonic `now`, wall `system_time` (for wasm32-compatible callers) |
 | `moqt::client` | High-level client `Session`, `Subscription`, `Group`, `Fetch`, `NamespaceWatch`, `Announcement`, `TrackWriter`, `EventHandler`, `RequestError` |
 | `moqt::wire` | Draft-14 numeric request error codes (`RequestKind`, `request_error_code_to_wire`) for the SDK bindings, plus `TrackStatusOk`/`SubscribeOk`. Control framing is crate-private. |
+| `moqt::test_support` | `test-support` feature, for the tests of crates built on moqt: `in_memory_draft18_sessions` (a session pair over in-memory QMux, usable on tokio's paused clock) |
 
 Implementation files under `modules/` are organized by layer; top-level modules only re-export. Everything builds on `wasm32` (`QUIC`/`NATIVE` are `#[cfg(not(target_arch = "wasm32"))]`; `BROWSER` is wasm32-only).
 
@@ -111,8 +112,8 @@ flowchart LR
 
 All 5 tasks abort when `ConnectionTasks` drops (`ControlReceiver` and `PublishDoneExpiryTask` hold `Weak` refs so they never leak the session). `Session` exposes lightweight `Publisher`/`Subscriber` facades, `Session::closed() -> TransportClose`, `Session::url_scheme()`, `Publisher::begin_publish_namespace` (non-blocking ordered write + `PendingPublishNamespace`), and `Publisher::begin_publish_subscribed_namespace` (announces strictly on a covering `SUBSCRIBE_NAMESPACE` stream, failing with `RequestFailure::NoNamespaceSubscription` on draft-18 when none covers the namespace). A second `GOAWAY` or server-received `GOAWAY` with URI closes with `PROTOCOL_VIOLATION` (§9.4). Client sessions with `follow_go_away: true` route through `MigrationTask` ([`session-migration.md`](session-migration.md)).
 
-### Subgroup stream opens
-`StreamDataSenderFactory::next(priority)` opens through its `Connection`'s `StreamOpenQueue`. One transport `open_uni` is in flight per connection. The stream it yields goes to the waiter with the highest `StreamPriority::transport_priority`, earliest first among equals. quinn wakes every waiting open when the peer returns stream credit, and they race; the queue stops a track that queues many groups from taking that credit ahead of a higher-priority one. The in-flight open outlives the waiter that started it, so no opened stream is lost when that waiter is outranked or dropped. FETCH streams open directly.
+### Data stream opens
+`StreamDataSenderFactory::next(priority)` opens through its `Connection`'s `StreamOpenQueue`. One transport `open_uni` is in flight per connection. The stream it yields goes to the waiter with the highest `StreamPriority::transport_priority`, earliest first among equals. quinn wakes every waiting open when the peer returns stream credit, and they race; the queue stops a track that queues many groups from taking that credit ahead of a higher-priority one. The in-flight open outlives the waiter that started it, so no opened stream is lost when that waiter is outranked or dropped. FETCH response streams open through the same queue at rank 0 (`FETCH_TRANSPORT_PRIORITY`), above every subgroup stream and matching the transport default their send stream keeps.
 
 ### `TrackWriter` / `TrackReader`
 - **`TrackWriter`**: Wraps `StreamDataSenderFactory` (1 payload/object, 1 subgroup/group, `SubgroupId::None`, default priority 128). `start_group()` sends `EndOfGroup` + FIN; `start_group_at(id)` aligns switching sets and emits Prior Group ID Gap for the ids it skips. An OriginalPublisher outlet's writer instead carries the gap its `Placement` got from the numbering (a `GroupBoundary::At` past the next id), so groups it passed in Forward State 0 or failed to open are never announced as nonexistent.
@@ -231,4 +232,4 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 2. **Non-blocking stream close** (`TransportSendStream::close`): `finish()` / `writer.close()` returns without awaiting peer FIN ACK; only `Session::close` awaits ACKs in batch.
 
 ## Testing Conventions
-Colocated `#[cfg(test)] mod tests` (Arrange/Act/Assert), `proptest` codec properties in sibling `properties` modules using `test_support/*_strategies.rs` ([proptest.md](proptest.md)), and cross-crate E2E suites under `tests/`.
+Colocated `#[cfg(test)] mod tests` (Arrange/Act/Assert), `proptest` codec properties in sibling `properties` modules using `test_support/*_strategies.rs` ([proptest.md](../decisions/proptest.md#moqt)), and cross-crate E2E suites under `tests/`.

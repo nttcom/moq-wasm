@@ -4,7 +4,8 @@
 //! the `Frames` field of one QMux record, with no `Size` prefix.
 
 pub(crate) mod frame;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod in_memory;
 pub(crate) mod message_transport;
 pub(crate) mod qmux_connection;

@@ -9,7 +9,7 @@ const moqtUrl = process.env.ROBOT_TELEOP_E2E_MOQT_URL ?? 'https://127.0.0.1:4433
 const room = process.env.ROBOT_TELEOP_E2E_ROOM ?? 'anon/robot-teleop'
 const policyRoom = process.env.ROBOT_TELEOP_E2E_POLICY_ROOM ?? 'anon/robot-teleop-policy'
 const recordedRoom = process.env.ROBOT_TELEOP_E2E_RECORDED_ROOM ?? 'anon/robot-teleop-recorded'
-const REPO_ROOT = resolve(__dirname, '..', '..', '..')
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const TASK = 'go to the corner'
 
 async function robotX(page: Page): Promise<number> {
