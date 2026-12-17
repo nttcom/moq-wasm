@@ -42,11 +42,11 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Track-alias sink | explicit: `ObjectSink` (`Buffer` / `Receiver` / `Cancelled`) in `moqt/domains/connection.rs`; absent `ObjectSinks.sinks[alias]` = `Unknown`, closed `SinkReceiver.sender` = `ReceivingOrphaned`; `pending_objects` and `expiries` are private to `ObjectSinks` | `Unknown`, `Buffering(age, n)`, `Receiving`, `ReceivingOrphaned`, `Cancelled(age)` | [`object_sinks.qnt`](models/object_sinks.qnt) |
 | Subscription | version-layer request entry, sink, `receiver_map`, carried record, `PublishDoneExpiryTask.waiting` | `Reserving`, `AwaitingOk`, `OkUnregistered`, `ActiveUnclaimed`, `ActiveClaimed`, `DoneDraining`, `Cancelled`, `Rejected`, `Abandoned` | [`subscription.qnt`](models/subscription.qnt) |
 | PUBLISH_DONE countdown | `Countdown` (`Counting{arrived, needed}` / `GraceOnly`) in `moqt/runtime/tasks/publish_done_expiry_task.rs`, owned by its future in `expiries`; `waiting` membership = counting down | `Idle`, `Counting(n)`, `GraceOnly`, `Expired` | [`subscription.qnt`](models/subscription.qnt) |
-| Subscriber Forward / update | `Subscription.forward`, `last_update` (per-subscription `tokio::sync::Mutex` held from the repeated option through the send, before the carried read lock), carried `option` | `Original(forward)`, `Updated(option)` | — |
+| Subscriber Forward / update | `Subscription.forward`, `last_update` (per-subscription `tokio::sync::Mutex` held from the repeated option through the send, before the carried read lock), carried `option` | `Original(forward)`, `Updated(option)` | [`subscriber_forward_update.qnt`](models/subscriber_forward_update.qnt) |
 | Pending FETCH | `fetch_notification_map`, `fetch_receiver_map`, `PendingFetch.kept` | `Registered`, `StreamDelivered`, `Kept`, `Accepted`, `Removed`, `ConnectionClosed` | [`pending_fetch.qnt`](models/pending_fetch.qnt) |
 | PUBLISH_NAMESPACE record | `NamespaceRecord` (`Unrecorded` / `Recorded` / `Answered`) as `PendingPublishNamespace.record` in `moqt/domains/pending_publish_namespace.rs`; `published_namespaces` and carried `published_namespaces` changed only together by `PublishedNamespaceRecord` (`insert` / `keep` / `forget`, and its `Drop`) and `SessionContext::withdraw_published_namespace` / `forget_cancelled_namespace` in `moqt/domains/session_context.rs` | `Pending`, `Accepted`, `Rejected`, `Withdrawn`, `Cancelled` | [`publish_namespace.qnt`](models/publish_namespace.qnt) |
 | SUBSCRIBE_NAMESPACE (carried) | carried `namespaces[id]` | `InFlight`, `Carried`, `Removed` | — |
-| `NamespaceWatchers` entry | `Vec<Arc<Watcher>>` with a `CoalescingQueue` (`closed`) per watcher; removed by `NamespaceEventReceiver::close` / `Drop` | `Active`, `Ended` (session end: drains pending), `Closed` (pending dropped) | — |
+| `NamespaceWatchers` entry | `Vec<Arc<Watcher>>` with a `CoalescingQueue` (`closed`) per watcher; removed by `NamespaceEventReceiver::close` / `Drop` | `Active`, `Ended` (session end: drains pending), `Closed` (pending dropped) | [`namespace_watchers.qnt`](models/namespace_watchers.qnt) |
 
 ## Version layer — draft-14
 
@@ -54,15 +54,15 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | Outgoing request | `InflightRequests` (`Open(id → Entry)` / `Closed`) and `Entry` (`Waiting` / `Abandoned`) in `version/draft14.rs`, `RegisteredSender` / `ReceivedResponse` / `FailInflightRequests` drop guards | `Unregistered`, `Waiting`, `Abandoned`, `Delivered`, `Accepted`, `Withdrawing`, `Failed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
 | Outbound Request ID credit | `OutgoingRequestIds{next, blocked: Option<RequestId>}` in `version/draft14.rs`, `peer_request_id_limit`, reservation guard | `Free`, `WaitingForCredit`, `BlockedNotified`, `Reserved`, `Consumed`, `Closed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
-| Inbound Request ID window | `next_peer_request_id`, `request_id_limit` | `InWindow`, `NeedsRaise`, `Violation` | — |
-| GOAWAY received | `Connection.go_away_received` | `NotReceived`, `Received`, `Violation` | — |
+| Inbound Request ID window | `next_peer_request_id`, `request_id_limit` | `InWindow`, `NeedsRaise`, `Violation` | [`draft14_inbound_request_id.qnt`](models/draft14_inbound_request_id.qnt) |
+| GOAWAY received | `Connection.go_away_received` | `NotReceived`, `Received`, `Violation` | [`draft14_goaway_received.qnt`](models/draft14_goaway_received.qnt) |
 
 ## Version layer — draft-18
 
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |
 | Outgoing request stream | `requests.outgoing[id]`; caller side `RequestCancel(CallerState)` (`AwaitingResponse` / `Delivered` / `Ended`) in `version/draft18/sent_requests.rs`; task side `FirstMessage` in `version/draft18/request_streams/outgoing.rs` | `Opening`, `AwaitingResponse`, `Established`, `Rejected`, `Ended` | [`draft18_outgoing_request.qnt`](models/draft18_outgoing_request.qnt) |
-| Incoming request stream | task locals `reading`, `watching_stop`, `go_away_received`, `kind`/`updated_kind`; `requests.incoming[id]`; `accept_request` waiting for a same-kind role in `wait_for_subscription` | `Accepting`, `WaitingForRole`, `Open`, `AnsweredReading`, `HalfClosed`, `Ended` | — |
+| Incoming request stream | task locals `reading`, `watching_stop`, `go_away_received`, `kind`/`updated_kind`; `requests.incoming[id]`; `accept_request` waiting for a same-kind role in `wait_for_subscription` | `Accepting`, `WaitingForRole`, `Open`, `AnsweredReading`, `HalfClosed`, `Ended` | [`draft18_incoming_request.qnt`](models/draft18_incoming_request.qnt) |
 | Serving FETCH | `ServedFetch{response, progress: FetchProgress}` in `version/draft18/served_fetch.rs`, entry presence | `Open`, `ResponseAttached`, `OkSent`, `ResponseEnded`, `Done`, `Cancelled`, `Rejected` | [`draft18_fetch.qnt`](models/draft18_fetch.qnt) |
 | REQUEST_UPDATE | outbound `UpdateWaiters` queue (`enqueue` / `withdraw_unwritten` / `answer_front`) and per-update typestate `QueuedUpdate` → `UpdateAnswer` in `version/update_answer.rs`; inbound `FuturesOrdered` + `AnswerSlot` | per update: `Queued`, `Written`, `Answered`, `TimedOut` | [`draft18_request_update.qnt`](models/draft18_request_update.qnt) |
 | Namespace subscription / advertisement | `held_namespaces`, `accepted`, `advertised`, `blocked_tracks` | `Unanswered{held}`, `Accepted`, `Removed`; per track `Blocked` | — |
@@ -81,8 +81,8 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Migration router | `Router::route` locals `previous: Option<Previous>` and `moving: Option<Move>` (`Move{migrated, deadline}`; `deadline` is unset while the current connection is read) in `moqt/domains/session/migration_task.rs` | `Steady`, `Draining`, `Migrating`, `MigratingCurrentLost`, `Reconnecting`, `Ended` | [`migration.qnt`](models/migration.qnt) |
 | Connection | `go_away_received`, `closed_locally`, `served`, membership in `connections` | `Live`, `GoAwayReceived`, `ClosedLocally`, `ClosedByPeer`, `Retired` | [`migration.qnt`](models/migration.qnt) |
 | Group cutover | `GroupCutover{current_start, newest, cutover: Option<u64>}` (`None` is `Waiting`, `Some(c)` is `At(c)`; `changes()` wakes when `newest` or the cutover changes) in `moqt/domains/group_cutover.rs` | `newest` × `Waiting`, `At(c)` | [`group_cutover.qnt`](models/group_cutover.qnt) |
-| Session close | `UnacknowledgedStreams`, no session flag | `Open`, `Closing`, `Closed` | — |
-| Client event loop (`Routes`) | `EventLoopTask` handle, route tables | `Running`, `Ended`, `Closed` | — |
+| Session close | `UnacknowledgedStreams`, no session flag | `Open`, `Closing`, `Closed` | [`unacknowledged_streams.qnt`](models/unacknowledged_streams.qnt) |
+| Client event loop (`Routes`) | `EventLoopTask` handle, route tables | `Running`, `Ended`, `Closed` | [`client_routes.qnt`](models/client_routes.qnt) |
 | `TrackFollower` | `Follow::run` local `follower: Follower` (`Idle` / `Following(Subscription)` / `FollowingWithHandover(Subscription)`) in `client/track_follower.rs` | `Idle`, `Following`, `FollowingWithHandover` | [`track_follower.qnt`](models/track_follower.qnt) |
 | `TrackWriter` subscriber notifications (client) | `subscribers: Arc<Semaphore>` | `Open`, `Closed`, `Unregistered` | — |
 
@@ -91,11 +91,11 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |
 | `StreamOpenQueue` | `waiting` ordered by rank and arrival, one shared `in_flight` future, per-waiter wakers | `Unborn`, `Runnable`, `Sleeping`, `Opened`, `Cancelled` | [`stream_open_queue.qnt`](models/stream_open_queue.qnt) |
-| `StreamDataSender<HeaderSent>` | `payload_remaining`, per-connection `streams` | `BetweenObjects`, `InPayload`, `Closed` | — |
-| `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Ended` | — |
-| `FetchDataReceiver` | `carry`, `request_end`, `ledger` | `Reading`, `Resumed`, `Ended`, `Failed` | — |
-| `ObjectLedger` entry | map per `Location` | `Absent`, `Recorded` | — |
-| QMux session / streams | `closed` watch, `ended`, `SendQuota`, receive counters | session `Handshaking`, `Open`, `Closed`; send `Open`, `Finished`, `Reset`, `Stopped`, `Lost`; receive derived from `final_size`/`reset_code` | — |
+| `StreamDataSender<HeaderSent>` | `payload_remaining`, per-connection `streams` | `BetweenObjects`, `InPayload`, `Closed` | [`stream_data_sender.qnt`](models/stream_data_sender.qnt) |
+| `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Ended` | [`stream_data_receiver.qnt`](models/stream_data_receiver.qnt) |
+| `FetchDataReceiver` | `carry`, `request_end`, `ledger` | `Reading`, `Resumed`, `Ended`, `Failed` | [`fetch_data_receiver.qnt`](models/fetch_data_receiver.qnt) |
+| `ObjectLedger` entry | map per `Location` | `Absent`, `Recorded` | [`object_ledger.qnt`](models/object_ledger.qnt) |
+| QMux session / streams | `closed` watch, `ended`, `SendQuota`, receive counters | session `Handshaking`, `Open`, `Closed`; send `Open`, `Finished`, `Reset`, `Stopped`, `Lost`; receive derived from `final_size`/`reset_code` | [`qmux_session.qnt`](models/qmux_session.qnt), [`qmux_send_stream.qnt`](models/qmux_send_stream.qnt), [`qmux_receive_stream.qnt`](models/qmux_receive_stream.qnt) |
 
 ## Verification results
 
