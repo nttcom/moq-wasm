@@ -92,7 +92,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | `StreamOpenQueue` | `waiting` ordered by rank and arrival, one shared `in_flight` future, per-waiter wakers | `Unborn`, `Runnable`, `Sleeping`, `Opened`, `Cancelled` | [`stream_open_queue.qnt`](models/stream_open_queue.qnt) |
 | `StreamDataSender<HeaderSent>` | `payload_remaining`, per-connection `streams` | `BetweenObjects`, `InPayload`, `Closed` | — |
-| `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Ended` | — |
+| `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving`, `failed` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Failed`, `Ended` | — |
 | `FetchDataReceiver` | `carry`, `request_end`, `ledger` | `Reading`, `Resumed`, `Ended`, `Failed` | — |
 | `ObjectLedger` entry | map per `Location` | `Absent`, `Recorded` | — |
 | QMux session / streams | `closed` watch, `ended`, `SendQuota`, receive counters | session `Handshaking`, `Open`, `Closed`; send `Open`, `Finished`, `Reset`, `Stopped`, `Lost`; receive derived from `final_size`/`reset_code` | — |
