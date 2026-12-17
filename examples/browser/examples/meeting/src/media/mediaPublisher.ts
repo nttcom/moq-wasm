@@ -157,7 +157,15 @@ export class MediaPublisher {
   async startAudio(deviceId?: string): Promise<void> {
     this.started()
     const previous = this.audioStream
-    await this.attachAudioStream(await this.captureAudio(deviceId))
+    const stream = await this.captureAudio(deviceId)
+    try {
+      await this.attachAudioStream(stream)
+    } catch (error) {
+      this.audioStream = previous
+      this.handlers.onLocalAudioStream?.(previous)
+      releaseStream(stream)
+      throw error
+    }
     releaseStream(previous)
   }
 
