@@ -60,10 +60,10 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=fetch_data_receiver_current fetch_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=fetch_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 fetch_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=fetch_data_receiver_current --invariant=safety fetch_data_receiver.qnt
+// models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_receiver.rs
+// models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
+// models: crates/moqt/src/modules/moqt/domains/fetch_handle.rs
 module fetch_data_receiver {
-  // models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_receiver.rs
-  // models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
-  // models: crates/moqt/src/modules/moqt/domains/fetch_handle.rs
   const MAX_GEN: int
   const MAX_GROUP: int
   const MAX_OBJECT: int

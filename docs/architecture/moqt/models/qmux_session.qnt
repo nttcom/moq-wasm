@@ -63,10 +63,10 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_session_current qmux_session.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_session_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_session.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=qmux_session_current --invariant=safety qmux_session.qnt
+// models: crates/moqt/src/modules/transport/qmux/session_state.rs
+// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
+// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_send_task.rs
 module qmux_session {
-  // models: crates/moqt/src/modules/transport/qmux/session_state.rs
-  // models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
-  // models: crates/moqt/src/modules/transport/qmux/tasks/qmux_send_task.rs
   const LOCAL_MAX_UNI: int
   const MAX_PEER_INDEX: int
   const MAX_STREAMS_CREDIT: int

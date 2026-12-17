@@ -63,10 +63,10 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_receive_stream_current qmux_receive_stream.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_receive_stream_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_receive_stream.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=qmux_receive_stream_current --invariant=safety qmux_receive_stream.qnt
+// models: crates/moqt/src/modules/transport/qmux/qmux_receive_stream.rs
+// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
+// models: crates/moqt/src/modules/transport/qmux/session_state.rs
 module qmux_receive_stream {
-  // models: crates/moqt/src/modules/transport/qmux/qmux_receive_stream.rs
-  // models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
-  // models: crates/moqt/src/modules/transport/qmux/session_state.rs
   const STREAM_WINDOW: int
   const CONN_WINDOW: int
   const MAX_TOTAL: int

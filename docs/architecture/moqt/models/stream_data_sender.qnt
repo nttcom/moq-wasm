@@ -52,8 +52,8 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_sender_current stream_data_sender.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_sender_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_sender.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_data_sender_current --invariant=safety stream_data_sender.qnt
+// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_sender.rs
 module stream_data_sender {
-  // models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_sender.rs
   const MAX_OBJ: int
   const MAX_PAYLOAD: int
   const DROP_FAILED: bool

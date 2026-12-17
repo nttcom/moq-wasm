@@ -60,10 +60,10 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_receiver_current stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_data_receiver_current --invariant=safety stream_data_receiver.qnt
+// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs
+// models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
+// models: crates/moqt/src/modules/moqt/data_plane/immutable_properties.rs
 module stream_data_receiver {
-  // models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs
-  // models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
-  // models: crates/moqt/src/modules/moqt/data_plane/immutable_properties.rs
   const MAX_OBJ: int
   const MAX_PAYLOAD: int
   const CHECK_LEDGER: bool

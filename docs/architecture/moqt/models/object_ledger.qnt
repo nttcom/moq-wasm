@@ -43,8 +43,8 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=object_ledger_current object_ledger.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=object_ledger_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 object_ledger.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=object_ledger_current --invariant=safety object_ledger.qnt
+// models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
 module object_ledger {
-  // models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
   const MAX_CHECKS: int
   const KEEP_INFERRED_FORWARDING: bool
   const SKIP_CONFLICT: bool
