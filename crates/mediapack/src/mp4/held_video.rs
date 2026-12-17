@@ -38,8 +38,8 @@ impl HeldVideo {
         Some((previous, duration))
     }
 
-    /// Ends the sequence. A sample with no previous interval lasts a nominal
-    /// 30 fps frame; the next sequence starts without its duration.
+    /// The held sample, lasting as long as the previous interval, or a
+    /// nominal frame when it is the only sample.
     pub(super) fn finish(&mut self) -> Option<(VideoSample, u32)> {
         let sample = self.pending.take()?;
         Some((
