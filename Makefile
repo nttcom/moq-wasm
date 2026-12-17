@@ -57,7 +57,7 @@ relay:
 	cargo build -p auth-token --features cli; \
 	VTS_APPS_FILE="$(VTS_APPS_FILE)" ./target/debug/vts & VTS_PID=$$!; \
 	trap 'kill $$VTS_PID' EXIT; \
-	export AUTH_RELAY_TOKEN="$${AUTH_RELAY_TOKEN:-$$(AUTH_TOKEN_SECRET="$$(python3 -c 'import json, sys; print(next(app["secret"] for app in json.load(open(sys.argv[1])) if app["appId"] == sys.argv[2]))' "$(VTS_APPS_FILE)" $(DEV_RELAY_APP_ID))" ./target/debug/auth-token --app-id $(DEV_RELAY_APP_ID) --publish "" --subscribe "" --ttl 8760h)}"; \
+	export AUTH_RELAY_TOKEN="$${AUTH_RELAY_TOKEN:-$$(AUTH_TOKEN_SECRET="$$(node -e 'const fs = require("fs"); const app = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).find((app) => app.appId === process.argv[2]); process.stdout.write(app.secret);' "$(VTS_APPS_FILE)" $(DEV_RELAY_APP_ID))" ./target/debug/auth-token --app-id $(DEV_RELAY_APP_ID) --publish "" --subscribe "" --ttl 8760h)}"; \
 	cargo run -p relay
 
 browser:

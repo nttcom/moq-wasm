@@ -4,7 +4,7 @@ Thanks for contributing to moq-wasm. Read this page, [AGENTS.md](AGENTS.md), and
 
 ## Setup
 
-The `nix develop` shell provides the pinned Rust toolchain (`rust-toolchain`), Node.js, wasm-pack, ffmpeg, GStreamer, and `pkg-config`. Outside Nix, install those prerequisites yourself; Python work also needs `uv`.
+The `nix develop` shell provides the pinned Rust toolchain (`rust-toolchain`), Node.js, wasm-pack, ffmpeg, GStreamer, `pkg-config`, and `uv`. Outside Nix, install those prerequisites yourself.
 
 ```shell
 nix develop

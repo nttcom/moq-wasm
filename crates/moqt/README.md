@@ -31,7 +31,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 ## Quickstart: Publish and subscribe to a track
 
-1. Start a local relay from the repository root with `make relay` (runs VTS + relay using `python3` and generates the self-signed certificate at `services/relay/keys/cert.pem`).
+1. Start a local relay from the repository root with `make relay` (runs VTS + relay and generates the self-signed certificate at `services/relay/keys/cert.pem`).
 2. Run the program below with `cargo run -- /path/to/moq-wasm/services/relay/keys/cert.pem`:
 
 ```rust,no_run
