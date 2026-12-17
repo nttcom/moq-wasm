@@ -710,3 +710,28 @@ fn a_reopened_run_does_not_reset_after_reading_its_first_object() {
         panic!("{error:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn refilling_the_last_eviction_preserves_earlier_loss() {
+    // Arrange
+    let cache = TrackCache::new();
+    let _token = cache.hold_group_runs(0);
+    let subgroup = key(0, 0);
+    let guard = cache.open_subgroup(subgroup);
+    for id in [0, 1] {
+        guard.insert(stream_object_in_subgroup(0, 0, id)).unwrap();
+    }
+    tokio::time::advance(TTL + Duration::from_secs(1)).await;
+    cache.evict(TTL);
+    assert_eq!(cache.largest_location(), None);
+
+    // Act
+    cache.insert(stream_object_in_subgroup(0, 0, 1)).unwrap();
+    guard.finish();
+
+    // Assert
+    let next = |id| poll_next(&cache, subgroup, 0, ObjectCursor::At(id));
+    assert_eq!(next(0), Next::Evicted(ObjectCursor::At(1)));
+    assert_eq!(next(1), Next::Object(1));
+    assert_eq!(next(2), Next::Finished);
+}
