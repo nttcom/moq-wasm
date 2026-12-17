@@ -2455,6 +2455,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-traces"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "moq-broadcast"
 version = "0.1.0"
 dependencies = [
@@ -2541,6 +2548,7 @@ dependencies = [
  "futures",
  "js-sys",
  "mockall",
+ "model-traces",
  "proptest",
  "quinn",
  "rcgen",

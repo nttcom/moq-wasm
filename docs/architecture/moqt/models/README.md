@@ -24,14 +24,15 @@ Each instance module is preceded by `// expect: ok` or `// expect: violation`; `
 To see a counterexample, run `verify` without `--backend tlc` (Apalache, bounded by `--max-steps`) or `run` with the same `--main`; both print the trace.
 
 ## Model-based tests
-`mbt.sh` generates random traces of each instance preceded by `// mbt: <test>` with `quint run --mbt` and replays them on the code with `<test>`, the full path of an ignored `moqt` test, which checks after every step that the code is in the model's state. It needs Node and Rust (no Java) and runs in CI on changes to `crates/moqt`, the relay, or the models.
+`mbt.sh` generates random traces of each instance preceded by `// mbt: <test> [quint run option ...]` with `quint run --mbt` and replays them on the code with `<test>`, which checks after every step that the code is in the model's state. `<test>` is the full path of an ignored test of the package the model is documented under (`docs/architecture/<package>/models`): today `moqt` and `relay`. The options (such as `--step` for an action that reaches the deep states more often) go to `quint run`. The script needs Node and Rust (no Java) and runs in CI on changes to the sources of these packages or the models.
 
 ```sh
-docs/architecture/moqt/models/mbt.sh              # every marked instance, 500 traces each, random seed (printed)
-docs/architecture/moqt/models/mbt.sh group_cutover.qnt   # one file
+docs/architecture/moqt/models/mbt.sh              # every marked instance of every package, 500 traces each, random seed (printed)
+docs/architecture/moqt/models/mbt.sh group_cutover.qnt   # one file, relative to this directory
+docs/architecture/moqt/models/mbt.sh ../../relay/models/track.qnt
 SEED=1 TRACES=100 docs/architecture/moqt/models/mbt.sh
 ```
 
-A test reads the traces with `test_support::model_traces` and replays them with a driver of its own.
+A test reads the traces with the dev-only crate `model-traces` and replays them with a driver of its own.
 
 A test drives the code at the granularity of the model's actions (for `new_group_requests.qnt`, `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time.

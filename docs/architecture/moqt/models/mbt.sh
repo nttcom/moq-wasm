@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Model-based tests: for every instance module preceded by
-# `// mbt: <test>`, generates random traces with `quint run --mbt` and
-# replays them with the ignored moqt test <test> (see README.md).
+# `// mbt: <test> [quint run option ...]`, generates random traces with
+# `quint run --mbt` and replays them with the ignored test <test> of the
+# cargo package <package> in docs/architecture/<package>/models (see README.md).
 #
 # Usage (Node and cargo on PATH):  docs/architecture/moqt/models/mbt.sh [file.qnt ...]
+# A file is relative to this directory (../../relay/models/track.qnt); the default is every model of every package.
 # TRACES (default 500) sets the number of traces per instance; SEED (default random) makes them reproducible.
 # QUINT overrides the quint command (default: npx @informalsystems/quint@0.34.0).
 set -euo pipefail
@@ -15,15 +17,19 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
 files=("$@")
-[ ${#files[@]} -eq 0 ] && files=(*.qnt)
+[ ${#files[@]} -eq 0 ] && files=(../../*/models/*.qnt)
 echo "seed $SEED"
 for file in "${files[@]}"; do
-  while read -r main test; do
-    echo "== $main → $test"
+  package=$(basename "$(cd "$(dirname "$file")/.." && pwd)")
+  while read -r main test options; do
+    echo "== $main → $package $test"
     mkdir "$out/$main"
+    [[ $options == *--max-steps* ]] || options+=" --max-steps 20"
+    # shellcheck disable=SC2086 # the marker's options are separate words
     $QUINT run --main "$main" --invariant safety --mbt --seed "$SEED" \
-      --n-traces "$TRACES" --max-samples "$TRACES" --max-steps 20 \
+      --n-traces "$TRACES" --max-samples "$TRACES" $options \
       --out-itf "$out/$main/trace_{seq}.itf.json" "$file" >/dev/null
-    MODEL_TRACES="$out/$main" cargo test -p moqt --lib "$test" -- --ignored --exact
-  done < <(awk '/^\/\/ mbt: / { test = $3 } /^module / && test { print $2, test; test = "" }' "$file")
+    MODEL_TRACES="$out/$main" cargo test -p "$package" --lib "$test" -- --ignored --exact | tee "$out/$main.log"
+    grep -q '^test result: ok. 1 passed' "$out/$main.log" || { echo "no test $test in $package" >&2; exit 1; }
+  done < <(awk '/^\/\/ mbt: / { test = substr($0, 9) } /^module / && test { print $2, test; test = "" }' "$file")
 done
