@@ -283,7 +283,7 @@ test('switching the microphone device recaptures it without dropping its track',
   const { alice, bob } = await arrangeAudioRecaptureMeeting(browser, 'e2e-audio-device-switch')
 
   try {
-    // Act: pick another microphone device
+    // Act
     await bob.page.page.getByTestId('microphone-options-button').click()
     const otherDevice = bob.page.page.getByRole('menuitemradio', { checked: false }).first()
     await expect(otherDevice).toBeVisible()

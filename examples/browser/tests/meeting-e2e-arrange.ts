@@ -194,8 +194,7 @@ function recordCapturedMicrophones(): void {
   }
 }
 
-// Arrange: join alice and bob, with bob's page recording every microphone it
-// captures and alice watching bob's audio status changes.
+// Join alice and bob with bob's microphone on; statuses are recorded only after alice has subscribed bob's audio.
 export async function arrangeAudioRecaptureMeeting(browser: Browser, roomPrefix: string) {
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
