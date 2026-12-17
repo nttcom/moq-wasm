@@ -73,6 +73,35 @@ mod tests {
         assert_eq!((times(&repeated), repeated_duration), ((11, 40_011), 4_499));
     }
 
+    #[test]
+    fn a_track_of_one_sample_ends_at_a_nominal_frame_duration() {
+        // Arrange
+        let mut held = HeldVideo::default();
+        held.push(&sample(0));
+
+        // Act
+        let (_, duration) = held.finish().unwrap();
+
+        // Assert
+        assert_eq!(duration, 3_000);
+    }
+
+    #[test]
+    fn a_sample_after_finish_does_not_inherit_the_previous_duration() {
+        // Arrange
+        let mut held = HeldVideo::default();
+        held.push(&sample(0));
+        held.push(&sample(40_000));
+        assert_eq!(held.finish().unwrap().1, 3_600);
+        held.push(&sample(500_000));
+
+        // Act
+        let (_, duration) = held.finish().unwrap();
+
+        // Assert
+        assert_eq!(duration, 3_000);
+    }
+
     mod properties {
         use proptest::{collection::vec, prelude::*};
 
@@ -90,15 +119,20 @@ mod tests {
         }
 
         fn decode_times() -> impl Strategy<Value = Vec<u64>> {
-            (0..1u64 << 40, vec(step(), 0..32)).prop_map(|(start, steps)| {
-                let mut dts = start;
-                std::iter::once(start)
-                    .chain(steps.into_iter().map(|step| {
-                        dts = dts.saturating_add_signed(step);
-                        dts
-                    }))
-                    .collect()
-            })
+            (
+                0..1u64 << 40,
+                prop_oneof![Just(0usize), Just(1usize), 2..32usize],
+            )
+                .prop_flat_map(|(start, len)| (Just(start), vec(step(), len)))
+                .prop_map(|(start, steps)| {
+                    let mut dts = start;
+                    std::iter::once(start)
+                        .chain(steps.into_iter().map(|step| {
+                            dts = dts.saturating_add_signed(step);
+                            dts
+                        }))
+                        .collect()
+                })
         }
 
         fn ticks(sample: &VideoSample) -> u64 {
@@ -118,8 +152,9 @@ mod tests {
                     .collect();
                 out.extend(held.finish());
 
-                // Assert
+                // Assert: every sample has a non-zero duration
                 prop_assert_eq!(out.len(), decode_times.len());
+                prop_assert!(out.iter().all(|(_, duration)| *duration > 0));
                 for pair in out.windows(2) {
                     let [(previous, duration), (next, _)] = pair else { unreachable!() };
                     prop_assert!(ticks(previous) < ticks(next));
