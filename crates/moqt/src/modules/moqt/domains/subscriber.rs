@@ -212,13 +212,14 @@ mod tests {
         modules::{
             moqt::domains::connection::{IncomingObjectNotification, LogicalId},
             test_support::{
-                DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, capture_telemetry,
-                connected_sessions, data_receiver, first_subgroup_stream,
-                in_memory_draft18_sessions, location, next_event, next_subgroup, notify_datagram,
-                object_with_extensions, open_subgroup, read_fetch_objects, read_subgroup_objects,
-                receive_disconnected, send_subgroup_object, send_until_stopped,
-                send_without_waiting, sent_update, spawn_connected_draft18_sessions,
-                spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
+                DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
+                SUBSCRIBER_PRIORITY, capture_telemetry, connected_sessions, data_receiver,
+                first_subgroup_stream, in_memory_draft18_sessions, largest, location, next_event,
+                next_subgroup, notify_datagram, object_with_extensions, open_subgroup,
+                read_fetch_objects, read_subgroup_objects, receive_disconnected,
+                send_subgroup_object, send_until_stopped, send_without_waiting, sent_update,
+                spawn_connected_draft18_sessions, spawn_connected_native_sessions,
+                spawn_connected_native_sessions_following_go_away, start_subscribe_group_start,
                 subscribe_namespace_accepted, subscribed_track, wait_for_control_delivery,
                 wait_for_draft14_response, within,
             },
@@ -1571,44 +1572,6 @@ mod tests {
 
             // Assert
             assert!(subscribed.unwrap().unwrap().is_err());
-        }
-    }
-
-    const NEW_GROUP_AFTER: u64 = 5;
-    const SUBSCRIBER_PRIORITY: u8 = 7;
-
-    async fn start_subscribe_group_start(
-        client: &Session,
-        server: &Session,
-        content_exists: ContentExists,
-        dynamic_groups: bool,
-    ) -> (TrackReader, Subscription) {
-        let mut subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_group_start(
-                    TrackNamespace::from(["ns"]),
-                    TrackName::from(TRACK),
-                    NEW_GROUP_AFTER,
-                    SubscribeOption {
-                        subscriber_priority: SUBSCRIBER_PRIORITY,
-                        ..SubscribeOption::default()
-                    },
-                )
-                .await
-        });
-        let SessionEvent::Subscribe(mut handler) = next_event(server).await else {
-            panic!("expected SUBSCRIBE from the client");
-        };
-        handler.track_properties.set_dynamic_groups(dynamic_groups);
-        let alias = handler.ok(0, content_exists).await.unwrap();
-        let (_, reader) = request.await.unwrap().unwrap();
-        (reader, handler.into_subscription(alias))
-    }
-
-    fn largest(group_id: u64, object_id: u64) -> ContentExists {
-        ContentExists::True {
-            location: location(group_id, object_id),
         }
     }
 
