@@ -13,7 +13,7 @@ pub const SESSION_STATS: &str = "session_stats";
 pub const TRACK_STATS: &str = "track_stats";
 pub const SUBSCRIPTION_STATS: &str = "subscription_stats";
 
-/// Tables of older builds, dropped with their views at startup.
+/// Tables that older builds created and this one no longer uses.
 const DROPPED_TABLES: &[&str] = &["process_stats"];
 
 const OTEL_LOGS: &str = "otel.otel_logs";
