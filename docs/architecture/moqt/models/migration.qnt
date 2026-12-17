@@ -85,9 +85,6 @@
 //   quint verify --backend tlc --main migration_current --invariant safety migration.qnt
 //   (likewise for the `migration_without_fix_*` instances)
 // (`--invariant <name>` for one property).
-//
-// models: crates/moqt/src/modules/moqt/domains/session/migration_task.rs
-// models: crates/moqt/src/modules/moqt/runtime/tasks/disconnect_watch_task.rs
 module migration {
   // Connection ids; the session starts on 0 and each migration opens the next.
   const CONNECTIONS: Set[int]
