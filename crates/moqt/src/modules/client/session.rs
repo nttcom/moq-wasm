@@ -1521,6 +1521,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_track_watch_opened_after_the_routes_end_ends() {
+        // Arrange
+        let (client, _server) = connected_client_sessions("client-track-watch-during-close").await;
+
+        // Act: `close` ends the routes, then waits for acknowledgements before the transport closes
+        client.event_loop.stop();
+        client.routes.end();
+        let watch = within(client.watch_tracks(&["room"])).await.unwrap();
+
+        // Assert
+        assert!(within(watch.next()).await.is_none());
+    }
+
+    #[tokio::test]
     async fn unannounce_withdraws_a_namespace_announces_reported() {
         // Arrange
         let (client, server) = connected_client_sessions("client-unannounce").await;

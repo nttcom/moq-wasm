@@ -55,7 +55,15 @@ pub(super) struct Routes {
 impl Routes {
     pub(super) fn add_handler(&self, handler: Arc<dyn EventHandler>) -> HandlerId {
         let id = HandlerId(self.next_handler_id.fetch_add(1, Ordering::Relaxed));
-        lock_ignoring_poison(&self.handlers).push((id, handler));
+        let mut handlers = lock_ignoring_poison(&self.handlers);
+        // `end` sets `ended` while holding this lock, so a registration either
+        // joins that clear or is dropped, which ends its watch.
+        if *self.ended_sender.borrow() {
+            drop(handlers);
+            drop(handler);
+            return id;
+        }
+        handlers.push((id, handler));
         id
     }
 
@@ -155,7 +163,11 @@ impl Routes {
 
     pub(super) fn end(&self) {
         self.watchers.close();
-        lock_ignoring_poison(&self.handlers).clear();
+        {
+            let mut handlers = lock_ignoring_poison(&self.handlers);
+            self.ended_sender.send_replace(true);
+            handlers.clear();
+        }
         let mut subscribers = lock_ignoring_poison(&self.subscriber_watchers);
         self.ended_sender.send_replace(true);
         for (_, subscribers) in subscribers.drain() {
