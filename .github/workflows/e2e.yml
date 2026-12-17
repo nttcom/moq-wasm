@@ -68,7 +68,6 @@ on:
     branches:
       - master
       - draft-*
-      - example-e2e-ci
     paths: *paths
   workflow_dispatch:
 
