@@ -20,8 +20,8 @@ flowchart LR
 | 役割 | Pipecat サービス | モデル |
 | --- | --- | --- |
 | 音声認識 | `GeminiSTTService` | `gemini-3.5-transcribe-live` |
-| 応答 | `GoogleLLMService`（Vertex AI は `GoogleVertexLLMService`） | `gemini-3.6-flash` |
-| 音声合成 | `GeminiTTSService` | `gemini-3.1-flash-tts-preview`（声: `Kore`） |
+| 応答 | `GoogleLLMService`（Vertex AI は `GoogleVertexLLMService`） | `gemini-4-hydrogen` |
+| 音声合成 | `GeminiTTSService` | `gemini-3.8-flash-lite-tts`（声: `Kore`） |
 
 - Gemini API（`GOOGLE_API_KEY`）または Vertex AI（`--vertex-project` + ADC）を使用します（Vertex AI 時は STT/TTS のクライアントを差し替えます）。
 - 話者分離のため最も早く入室した 1 人の音声のみ処理し、退出時に次の参加者へ切り替えます。最初の入室時には bot から挨拶します。
