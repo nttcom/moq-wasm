@@ -12,7 +12,7 @@ members = [
     'tests/*',
 ]
 exclude = ['tests/browser-e2e']
-# GStreamer-dependent crates and E2E test suites build when requested with -p or --workspace.
+# Every member except the crates that need GStreamer and the crates under tests/.
 default-members = [
     'services/bot-dispatcher',
     'services/console',
