@@ -73,7 +73,9 @@ export class CameraPlayers {
         const camId = broadcast.namespace[prefix.length]
         const show = (view: SourceView) => {
           this.views.set(camId, view)
-          this.host(camId).replaceChildren(view.element)
+          const host = this.host(camId)
+          host.replaceChildren(view.element)
+          this.badges.add(host, view)
           this.prioritize(camId)
           view.listen({ onPlayerChange: () => this.onStateChange(camId) })
           log('watching', { camId })
@@ -107,7 +109,6 @@ export class CameraPlayers {
       host = document.createElement('div')
       host.className = 'cam-host'
       this.hosts.set(camId, host)
-      this.badges.add(host)
     }
     return host
   }
