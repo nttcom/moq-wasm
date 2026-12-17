@@ -307,6 +307,70 @@ test('applying new audio processing recaptures a running microphone without drop
   }
 })
 
+test('switching the microphone device recaptures it without dropping its track', async ({ browser }) => {
+  // Arrange: bob's page records every microphone it captures; alice watches bob's audio status
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+
+  try {
+    await bob.context.addInitScript(() => {
+      const page = window as unknown as { microphones: MediaStreamTrack[] }
+      page.microphones = []
+      const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        const stream = await getUserMedia(constraints)
+        page.microphones.push(...stream.getAudioTracks())
+        return stream
+      }
+    })
+    await bob.page.page.reload()
+    const roomName = `e2e-audio-device-switch-${Date.now()}`
+    await joinRoom(alice.page, roomName, 'alice', 'a')
+    await joinRoom(bob.page, roomName, 'bob', 'a')
+    await enableMedia(bob.page)
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed', 60_000)
+    await alice.page.page.getByTestId('member-chip-bob').evaluate((chip) => {
+      const statuses: (string | null)[] = []
+      ;(window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses = statuses
+      new MutationObserver(() => statuses.push(chip.getAttribute('data-audio-status'))).observe(chip, {
+        attributeFilter: ['data-audio-status']
+      })
+    })
+
+    // Act: pick another microphone device if one is listed, else re-pick the current one
+    await bob.page.page.getByTestId('microphone-options-button').click()
+    const devices = bob.page.page.getByRole('menuitemradio')
+    await expect(devices.first()).toBeVisible()
+    const deviceCount = await devices.count()
+    let targetIndex = 0
+    for (let index = 0; index < deviceCount; index++) {
+      if ((await devices.nth(index).getAttribute('aria-checked')) !== 'true') {
+        targetIndex = index
+        break
+      }
+    }
+    await devices.nth(targetIndex).click()
+
+    // Assert: the old microphone is released and alice never sees bob's audio leave subscribed
+    const microphones = () =>
+      bob.page.page.evaluate(() =>
+        (window as unknown as { microphones: MediaStreamTrack[] }).microphones.map((track) => ({
+          live: track.readyState === 'live'
+        }))
+      )
+    await expect.poll(microphones, { timeout: 15_000 }).toEqual([{ live: false }, { live: true }])
+    await expect(bob.page.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ')
+    await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed')
+    const statuses = await alice.page.page.evaluate(
+      () => (window as unknown as { bobAudioStatuses: (string | null)[] }).bobAudioStatuses
+    )
+    expect(statuses.filter((status) => status !== 'subscribed')).toEqual([])
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
+  }
+})
+
 test('leave and rejoin with same memberName succeeds without stale-member failure', async ({ browser }) => {
   // Arrange
   const client1 = await arrangeMeetingClient(browser)

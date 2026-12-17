@@ -293,7 +293,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       }
       const { publisher } = session
       await withBusy(setMicrophoneBusy, 'Failed to switch audio device', async () => {
-        await publisher.stopAudio()
         await publisher.startAudio(deviceId)
       })
     },
