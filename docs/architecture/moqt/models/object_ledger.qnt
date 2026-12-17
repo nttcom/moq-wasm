@@ -29,10 +29,10 @@
 //   forwarding instead of overwriting it. Off, the fetched inferred copy
 //   overwrites a missing live datagram's preference, so a later subgroup copy
 //   with the same properties is accepted instead of conflicting.
-// - SKIP_CONFLICT (guard): `check_hashed` rejects conflicting entries. Off,
+// - CHECK_CONFLICT (guard): `check_hashed` rejects conflicting entries. Off,
 //   every copy is accepted and appended to the ghost log.
 //
-// Bounds: one location, seven copies in the checked alphabet, at most
+// Bounds: one location, nine copies in the checked alphabet, at most
 // MAX_CHECKS = 3 checks. Deterministic run tests call named copies outside the
 // step alphabet for extension headers and status comparisons. Other
 // locations are separate map keys with the same independent rule and are not
@@ -47,7 +47,7 @@
 module object_ledger {
   const MAX_CHECKS: int
   const KEEP_INFERRED_FORWARDING: bool
-  const SKIP_CONFLICT: bool
+  const CHECK_CONFLICT: bool
 
   type Copy = {
     source: str,
@@ -99,10 +99,11 @@ module object_ledger {
   pure val eogCopy = makeCopy("sub", "subgroup", 0, 7, "eog", 0, 0)
   pure val eotCopy = makeCopy("sub", "subgroup", 0, 7, "eot", 0, 0)
 
-  // Seven-copy alphabet for the bounded TLC search.
+  // Nine-copy alphabet for the bounded TLC search: subgroup and datagram
+  // missing copies, a non-normal status copy, and the other variants.
   pure val alphabet = List(
     base, payloadOther, priorityOther, subgroupOther,
-    datagramCopy, missingDatagram, fetchedInferred,
+    datagramCopy, missingDatagram, missingSubgroup, eogCopy, fetchedInferred,
   )
 
   var version: str
@@ -134,7 +135,7 @@ module object_ledger {
 
   pure def actualConflicts(v: str, old: RecordedEntry, copy: Copy): bool = {
     val received = newRecorded(copy)
-    if (SKIP_CONFLICT) false
+    if (not(CHECK_CONFLICT)) false
     else if (forwardingConflict(old, received) or old.priority != received.priority) true
     else if (old.status == "missing" or received.status == "missing") false
     else ((v == "d14") and old.status != received.status) or old.payload != received.payload
@@ -209,7 +210,7 @@ module object_ledger {
   action step = any {
     nondet v = Set("d14", "d18").oneOf()
     setUp(v),
-    nondet i = 0.to(6).oneOf()
+    nondet i = 0.to(8).oneOf()
     check(alphabet[i]),
     stutter,
   }
@@ -256,6 +257,13 @@ module object_ledger {
     .then(setUp("d18"))
     .then(check(base))
     .then(check(payloadOther))
+    .expect(log.length() == 2 and log[0].accepted and not(log[1].accepted) and safety)
+
+  // A conflicting priority is rejected and does not replace the entry.
+  run priorityConflictTest = init
+    .then(setUp("d18"))
+    .then(check(base))
+    .then(check(priorityOther))
     .expect(log.length() == 2 and log[0].accepted and not(log[1].accepted) and safety)
 
   // Draft-14 compares a duplicate status; draft-18 ignores it, and the old
@@ -313,7 +321,7 @@ module object_ledger_current {
   import object_ledger(
     MAX_CHECKS = 3,
     KEEP_INFERRED_FORWARDING = true,
-    SKIP_CONFLICT = false,
+    CHECK_CONFLICT = true,
   ).*
 }
 
@@ -322,15 +330,15 @@ module object_ledger_without_keep_inferred_forwarding {
   import object_ledger(
     MAX_CHECKS = 3,
     KEEP_INFERRED_FORWARDING = false,
-    SKIP_CONFLICT = false,
+    CHECK_CONFLICT = true,
   ).*
 }
 
 // expect: violation
-module object_ledger_without_conflict {
+module object_ledger_without_check_conflict {
   import object_ledger(
     MAX_CHECKS = 3,
     KEEP_INFERRED_FORWARDING = true,
-    SKIP_CONFLICT = true,
+    CHECK_CONFLICT = false,
   ).*
 }
