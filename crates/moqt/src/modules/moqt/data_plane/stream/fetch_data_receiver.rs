@@ -116,6 +116,11 @@ impl FetchDataReceiver {
         self.arrival_generation = generation;
     }
 
+    #[cfg(test)]
+    pub(crate) fn arrival_generation(&self) -> u64 {
+        self.arrival_generation
+    }
+
     pub(crate) fn carry_with(
         &mut self,
         session: Arc<SessionContext>,

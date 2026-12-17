@@ -1,0 +1,67 @@
+use std::{fmt::Debug, sync::Mutex};
+
+use tokio::{sync::oneshot, task};
+
+struct HeldStep<S> {
+    task: task::Id,
+    step: S,
+    release_sender: oneshot::Sender<()>,
+}
+
+/// Where a model-based test stops tasks: the code after a stop is the model
+/// action the step `S` names, up to the task's next stop or its end. Without
+/// the stops, two tasks on the test's one thread interleave only where an
+/// await suspends. Lets every task pass until `hold`.
+pub(crate) struct TaskSteps<S> {
+    held: Mutex<Option<Vec<HeldStep<S>>>>,
+}
+
+impl<S> Default for TaskSteps<S> {
+    fn default() -> Self {
+        Self {
+            held: Mutex::new(None),
+        }
+    }
+}
+
+impl<S: Copy + Debug> TaskSteps<S> {
+    pub(crate) fn hold(&self) {
+        *self.held.lock().unwrap() = Some(Vec::new());
+    }
+
+    pub(crate) async fn before(&self, step: S) {
+        let released_receiver = {
+            let mut held = self.held.lock().unwrap();
+            let Some(held) = held.as_mut() else {
+                return;
+            };
+            let (release_sender, released_receiver) = oneshot::channel();
+            held.push(HeldStep {
+                task: task::id(),
+                step,
+                release_sender,
+            });
+            released_receiver
+        };
+        let _ = released_receiver.await;
+    }
+
+    /// The held tasks, in the order they reached their step.
+    pub(crate) fn held(&self) -> Vec<(task::Id, S)> {
+        let held = self.held.lock().unwrap();
+        held.iter()
+            .flatten()
+            .map(|held| (held.task, held.step))
+            .collect()
+    }
+
+    pub(crate) fn release(&self, task: task::Id) {
+        let mut held = self.held.lock().unwrap();
+        let held = held.as_mut().expect("the test holds the steps");
+        let index = held
+            .iter()
+            .position(|held| held.task == task)
+            .expect("the task waits at a step");
+        let _ = held.remove(index).release_sender.send(());
+    }
+}

@@ -13,6 +13,8 @@ use crate::modules::extensions::mutex::lock_ignoring_poison;
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::{NamespaceStep, NamespaceSteps};
 #[cfg(test)]
+use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
+#[cfg(test)]
 use crate::modules::test_support::subscription_steps::SubscriptionSteps;
 #[cfg(test)]
 use crate::modules::test_support::track_reader_steps::TrackReaderSteps;
@@ -65,6 +67,8 @@ pub(crate) struct SessionContext {
     pub(crate) namespace_steps: NamespaceSteps,
     #[cfg(test)]
     pub(crate) track_reader_steps: TrackReaderSteps,
+    #[cfg(test)]
+    pub(crate) pending_fetch_steps: PendingFetchSteps,
 }
 
 pub(crate) struct DataChannel {
@@ -252,6 +256,8 @@ impl SessionContext {
             namespace_steps: NamespaceSteps::default(),
             #[cfg(test)]
             track_reader_steps: TrackReaderSteps::default(),
+            #[cfg(test)]
+            pending_fetch_steps: PendingFetchSteps::default(),
         }
     }
 
