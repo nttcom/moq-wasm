@@ -1,18 +1,19 @@
 // A model of one track's entry in the relay's directory
 // (services/relay/src/modules/directory/track.rs and directory.rs) and the
-// sequences that change it: control_plane/sequences/subscribe.rs and
-// subscribe/pending_producer_task.rs, publish.rs, publish_namespace.rs
-// (`join_tracks_wanting_publishers` and
+// sequences that change it: control_plane/sequences/subscribe.rs,
+// subscribe/track_creation_task.rs and subscribe/pending_producer_task.rs,
+// publish.rs, publish_namespace.rs (`join_tracks_wanting_publishers` and
 // `join_tracks_wanting_publisher_relays`), unsubscribe.rs,
 // upstream_publish_done.rs, session_workers/session_cleanup.rs and
 // control_plane/upstream_publisher_resolver.rs.
 //
 // Publishers announce the track's namespace, PUBLISH the track and answer
 // the relay's upstream SUBSCRIBEs; subscribers SUBSCRIBE and UNSUBSCRIBE.
-// Each session handles its requests one at a time, and every upstream
-// SUBSCRIBE runs in its own `PendingProducerTask`. Each action is one step
-// between two awaits: one directory operation, which holds the DashMap entry
-// of the track, or a message exchange with a peer.
+// Each session handles its requests one at a time, every creation of the
+// track runs in its own `TrackCreationTask` and every upstream SUBSCRIBE in
+// its own `PendingProducerTask`. Each action is one step between two awaits:
+// one directory operation, which holds the DashMap entry of the track, or a
+// message exchange with a peer.
 //
 // A session in RELAYS is a remote relay (`SessionPeer::Relay`); the others
 // are clients. The model is this relay's view: a remote relay is a session
@@ -84,19 +85,25 @@ module track {
     reservations: Reservations,
   }
 
-  // A SUBSCRIBE's progress through `Subscribe::handle`. Every phase but
-  // Idle and Subscribed holds a `TrackReservation` on the entry `gen`.
+  // A SUBSCRIBE's progress through `Subscribe`. Every phase but Idle and
+  // Subscribed holds a `TrackReservation` on the entry `gen`.
   type SubPhase =
     | Idle
-    | Resolving    // `TrackLookup::Started`: resolves the publishers next
-    | Dispatching  // resolved `found`; sends the upstream SUBSCRIBEs next
     | Waiting      // waits for the creation of the entry
     | WaitEnded    // the creation wait ended; the worker resumes next
     | Registering  // found the track fed; registers its consumer next
     | Accepting    // consumer registered; starts the egress and answers OK next
     | Subscribed   // answered SUBSCRIBE_OK, not told PUBLISH_DONE
 
-  type Sub = { phase: SubPhase, gen: int, found: Set[str], attempts: int }
+  type Sub = { phase: SubPhase, gen: int, attempts: int }
+
+  // A `TrackCreationTask`'s progress. It outlives the SUBSCRIBE that started
+  // it, which waits like any other.
+  type CreatorPhase =
+    | Resolving    // resolves the publishers next
+    | Dispatching  // resolved `found`; sends the upstream SUBSCRIBEs next
+
+  type Creator = { gen: int, requester: str, phase: CreatorPhase, found: Set[str] }
 
   // A `PendingProducerTask`'s progress.
   type TaskPhase =
@@ -114,6 +121,7 @@ module track {
     nextGen: int,
     nextId: int,
     subs: str -> Sub,
+    creators: Set[Creator],
     tasks: Set[Task],
     // Publisher sessions in the session repository.
     connected: Set[str],
@@ -138,7 +146,7 @@ module track {
     subscribing: Set(), lastProducerEnd: false, reservations: { client: 0, relay: 0 },
   }
 
-  pure val idleSub: Sub = { phase: Idle, gen: -1, found: Set(), attempts: 0 }
+  pure val idleSub: Sub = { phase: Idle, gen: -1, attempts: 0 }
 
   action init = st' = {
     track: noTrack,
@@ -146,6 +154,7 @@ module track {
     nextGen: 0,
     nextId: 0,
     subs: SUBSCRIBERS.mapBy(_ => idleSub),
+    creators: Set(),
     tasks: Set(),
     connected: PUBLISHERS,
     cleaningUp: Set(),
@@ -276,8 +285,9 @@ module track {
     val t = state.track
     if (isLive(t, g)) releaseUnwanted({ ...state, track: reserve(t, x, -1) }) else state
 
-  // `track_or_begin_creation` for subscriber `x`; a creator counts as one
-  // pending producer until it dispatched.
+  // `track_or_begin_creation` for subscriber `x`, which starts a creator
+  // without an entry; a creator counts as one pending producer until it
+  // dispatched.
   pure def lookup(state: State, x: str, attempts: int): State =
     val t = state.track
     if (t.live)
@@ -285,7 +295,7 @@ module track {
       {
         ...state,
         track: reserve(t, x, 1),
-        subs: state.subs.set(x, { phase: phase, gen: t.gen, found: Set(), attempts: attempts }),
+        subs: state.subs.set(x, { phase: phase, gen: t.gen, attempts: attempts }),
       }
     else
       val g = state.nextGen
@@ -294,7 +304,8 @@ module track {
         track: reserve({ ...noTrack, live: true, gen: g, pending: 1 }, x, 1),
         creations: state.creations.put(g, Creating),
         nextGen: g + 1,
-        subs: state.subs.set(x, { phase: Resolving, gen: g, found: Set(), attempts: attempts }),
+        subs: state.subs.set(x, { phase: Waiting, gen: g, attempts: attempts }),
+        creators: state.creators.union(Set({ gen: g, requester: x, phase: Resolving, found: Set() })),
       }
 
   // `Acceptance::UpstreamGone`: the reservation goes, and the SUBSCRIBE
@@ -330,30 +341,6 @@ module track {
     st' = lookup(st, x, 0),
   }
 
-  // `UpstreamPublisherResolver::resolve`: the namespace's client publishers
-  // and the track's client PUBLISHers (`client_publishers_of` and
-  // `client_track_publishers`), and for
-  // a client the relays the route registry lists too.
-  action resolve(x: str): bool = all {
-    st.subs.get(x).phase == Resolving,
-    val local = st.announced.filter(p => not(isRelay(p))).union(
-      if (st.track.live)
-        st.track.producers.filter(p => p.initiator == ByPublisher and not(isRelay(p.pub))).map(p => p.pub)
-      else Set())
-    val found = if (isRelay(x)) local else local.union(st.announced.filter(p => isRelay(p)))
-    st' = { ...st, subs: st.subs.set(x, { ...st.subs.get(x), phase: Dispatching, found: found }) },
-  }
-
-  action dispatch(x: str): bool = all {
-    val sub = st.subs.get(x)
-    all {
-      sub.phase == Dispatching,
-      val waiting = { ...st, subs: st.subs.set(x, { ...sub, phase: Waiting, found: Set() }) }
-      val spawned = if (sub.found == Set()) waiting else spawnTasks(waiting, sub.gen, sub.found)
-      st' = pendingProducerEnded(spawned, sub.gen),
-    },
-  }
-
   // `receiver.wait_for(..)`: a failed creation answers SUBSCRIBE_ERROR; any
   // other end hands the wait back to `resume`.
   action wait(x: str): bool = all {
@@ -366,6 +353,17 @@ module track {
       st' =
         if (creation == Failed) { ...st, subs: st.subs.set(x, idleSub) }
         else { ...st, subs: st.subs.set(x, { ...sub, phase: WaitEnded }) },
+    },
+  }
+
+  // UNSUBSCRIBE, or the end of the session, before the wait resumed
+  // (`PendingSubscribe::cancel`).
+  action cancel(x: str): bool = all {
+    val sub = st.subs.get(x)
+    all {
+      Set(Waiting, WaitEnded).contains(sub.phase),
+      val released = releaseReservation(st, sub.gen, x)
+      st' = { ...released, subs: released.subs.set(x, idleSub) },
     },
   }
 
@@ -412,7 +410,7 @@ module track {
         else if (isLive(released.track, sub.gen) and released.track.consumers.contains(x))
           {
             ...released,
-            subs: released.subs.set(x, { ...sub, phase: Subscribed, found: Set() }),
+            subs: released.subs.set(x, { ...sub, phase: Subscribed }),
           }
         else { ...released, subs: released.subs.set(x, idleSub) },
     },
@@ -439,6 +437,29 @@ module track {
         else releaseReservation(removeConsumer(st, x), sub.gen, x)
       st' = { ...released, subs: released.subs.set(x, idleSub) },
     },
+  }
+
+  // --- Creation (`TrackCreationTask`) -------------------------------------
+
+  // `UpstreamPublisherResolver::resolve`: the namespace's client publishers
+  // and the track's client PUBLISHers (`client_publishers_of` and
+  // `client_track_publishers`), and for a client the relays the route
+  // registry lists too.
+  action resolve(c: Creator): bool = all {
+    c.phase == Resolving,
+    val local = st.announced.filter(p => not(isRelay(p))).union(
+      if (st.track.live)
+        st.track.producers.filter(p => p.initiator == ByPublisher and not(isRelay(p.pub))).map(p => p.pub)
+      else Set())
+    val found = if (isRelay(c.requester)) local else local.union(st.announced.filter(p => isRelay(p)))
+    st' = { ...st, creators: st.creators.exclude(Set(c)).union(Set({ ...c, phase: Dispatching, found: found })) },
+  }
+
+  action dispatch(c: Creator): bool = all {
+    c.phase == Dispatching,
+    val done = { ...st, creators: st.creators.exclude(Set(c)) }
+    val spawned = if (c.found == Set()) done else spawnTasks(done, c.gen, c.found)
+    st' = pendingProducerEnded(spawned, c.gen),
   }
 
   // --- Upstream SUBSCRIBE (`PendingProducerTask`) ------------------------
@@ -630,9 +651,14 @@ module track {
 
   action step = any {
     nondet x = oneOf(SUBSCRIBERS)
-    any { subscribe(x), resolve(x), dispatch(x), wait(x), resume(x), register(x), accept(x), unsubscribe(x), refuse(x) },
+    any { subscribe(x), wait(x), cancel(x), resume(x), register(x), accept(x), unsubscribe(x), refuse(x) },
     nondet p = oneOf(PUBLISHERS)
     any { announce(p), join(p), unannounce(p), publish(p), publishRegister(p), publishDone(p), disconnect(p), cleanUp(p) },
+    all {
+      st.creators != Set(),
+      nondet c = oneOf(st.creators)
+      any { resolve(c), dispatch(c) },
+    },
     all {
       st.tasks != Set(),
       nondet t = oneOf(st.tasks)
@@ -642,11 +668,12 @@ module track {
 
   // --- Properties --------------------------------------------------------
 
-  pure val reserving = Set(Resolving, Dispatching, Waiting, WaitEnded, Registering, Accepting)
+  pure val reserving = Set(Waiting, WaitEnded, Registering, Accepting)
 
   // Nothing is in flight: every SUBSCRIBE is answered and every task and
   // publisher request is done.
   val quiescent: bool = and {
+    st.creators == Set(),
     st.tasks == Set(),
     st.joining == Set(),
     st.publishing == Set(),
@@ -673,9 +700,7 @@ module track {
   val noStuckCreation: bool =
     (st.track.live and st.creations.get(st.track.gen) == Creating) implies or {
       st.tasks.exists(t => t.gen == st.track.gen),
-      SUBSCRIBERS.exists(x =>
-        val sub = st.subs.get(x)
-        Set(Resolving, Dispatching).contains(sub.phase) and sub.gen == st.track.gen),
+      st.creators.exists(c => c.gen == st.track.gen),
     }
 
   // Every producer reads a subscription its publisher still serves, or one
@@ -711,13 +736,15 @@ module track {
   // flight instead of ending.
   val noDoneWhileAwaitingProducer: bool = not(st.doneWhileAwaitingProducer)
 
-  // Split horizon: a relay subscriber is served from relay publishers alone
-  // only while a client wants the track, so two relays feeding each other
-  // never keep a track alive between them.
+  // Split horizon: an answered relay subscriber is served from relay
+  // publishers alone only while a client wants the track, so two relays
+  // feeding each other never keep a track alive between them. An accepting
+  // one may be, until its reservation goes: the first creation takes a relay
+  // publisher even once its clients cancelled (`Track::takes`).
   val splitHorizon: bool =
     val t = st.track
     val relayServedByRelays = and {
-      t.consumers.exists(x => isRelay(x)),
+      t.consumers.exists(x => isRelay(x) and st.subs.get(x).phase == Subscribed),
       t.producers != Set(),
       t.producers.forall(p => isRelay(p.pub)),
     }
