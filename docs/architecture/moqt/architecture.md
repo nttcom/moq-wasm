@@ -36,6 +36,7 @@ flowchart TB
 | `moqt::executor` | `spawn`/`JoinHandle` (`abort_on_drop()` → `AbortOnDrop`), `sleep`, monotonic `now`, wall `system_time` (for wasm32-compatible callers) |
 | `moqt::client` | High-level client `Session`, `Subscription`, `Group`, `Fetch`, `NamespaceWatch`, `Announcement`, `TrackWriter`, `EventHandler`, `RequestError` |
 | `moqt::wire` | Draft-14 numeric request error codes (`RequestKind`, `request_error_code_to_wire`) for the SDK bindings, plus `TrackStatusOk`/`SubscribeOk`. Control framing is crate-private. |
+| `moqt::test_support` | `test-support` feature, for the tests of crates built on moqt: `in_memory_draft18_sessions` (a session pair over in-memory QMux, usable on tokio's paused clock) |
 
 Implementation files under `modules/` are organized by layer; top-level modules only re-export. Everything builds on `wasm32` (`QUIC`/`NATIVE` are `#[cfg(not(target_arch = "wasm32"))]`; `BROWSER` is wasm32-only).
 

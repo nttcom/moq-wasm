@@ -61,6 +61,8 @@ features = [
 
 [features]
 self-signed-cert = ["dep:rcgen"]
+# `moqt::test_support`: helpers for the tests of crates built on moqt.
+test-support = []
 
 [dev-dependencies]
 auth-token = { path = "../auth-token" }

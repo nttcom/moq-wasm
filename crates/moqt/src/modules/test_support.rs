@@ -26,7 +26,7 @@ use futures::FutureExt;
 use tokio::sync::Notify;
 use tokio_util::codec::Decoder;
 use tracing::{
-    Event, Span,
+    Event,
     field::{Field, Visit},
     span::{Attributes, Id, Record},
     subscriber::DefaultGuard,
@@ -47,13 +47,7 @@ use crate::modules::transport::{
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
     native::native_connection_creator::NativeConnectionCreator,
-    qmux::{
-        in_memory::{self, InMemorySource},
-        message_transport::MessageSource,
-        qmux_connection::QmuxConnection,
-        stream_id::Role,
-    },
-    transport_addresses::TransportAddresses,
+    qmux::{in_memory::InMemorySource, message_transport::MessageSource},
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
     transport_send_stream::{TransportSendError, TransportSendStream},
@@ -77,7 +71,6 @@ use crate::{
         domains::{
             connection::{Connection, IncomingObjectNotification, Lineage, LogicalId},
             session_context::SessionContext,
-            session_events,
         },
         runtime::dispatch::incoming_object::{
             IncomingDatagram, IncomingObject, IncomingObjectReceiver,
@@ -794,9 +787,9 @@ pub(crate) async fn spawn_connected_draft18_sessions(
     connected_sessions_over(name, Version::Draft18, scheme).await
 }
 
-/// Over a socket, tokio's paused-clock auto-advance jumps to quinn's idle
-/// timeout while a packet is in flight; in-memory channels deliver before
-/// the runtime idles.
+use crate::modules::in_memory_sessions;
+pub(crate) use crate::modules::in_memory_sessions::{accept_in_memory, in_memory_transports};
+
 pub(crate) async fn in_memory_draft18_sessions() -> (Session, Session) {
     in_memory_draft18_sessions_wrapping(|transport| transport).await
 }
@@ -805,74 +798,10 @@ pub(crate) async fn in_memory_draft18_sessions_wrapping(
     wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
 ) -> (Session, Session) {
     init_test_tracing();
-    let (client_transport, server_transport) =
-        in_memory_transports(Version::Draft18, |source| source).await;
-    let client_transport = wrap(client_transport);
-    let target = ConnectTarget::parse("moqt://localhost").unwrap();
-    let client = async {
-        let (control, control_receiver) =
-            version::connect(&client_transport, &[Version::Draft18], None, &target).await?;
-        let (event_sender, event_receiver) = session_events::channel();
-        let connection = Connection::new(
-            client_transport,
-            control,
-            false,
-            Lineage::first(false),
-            event_sender.clone(),
-        );
-        anyhow::Ok(Session::new(
-            control_receiver,
-            SessionContext::new(connection, event_sender, false),
-            event_receiver,
-            None,
-            None,
-            Span::current(),
-        ))
-    };
-    let server = accept_in_memory(server_transport, Version::Draft18);
-    let (client, server) = within(async { tokio::join!(client, server) }).await;
-    (client.unwrap(), server)
-}
-
-pub(crate) async fn in_memory_transports<S: MessageSource>(
-    version: Version,
-    wrap_client_source: impl FnOnce(InMemorySource) -> S,
-) -> (BoxedConnection, BoxedConnection) {
-    let alpn = application_protocols(&[version]).unwrap().quic_alpns[0];
-    let ((client_sink, client_source), (server_sink, server_source)) = in_memory::link();
-    let (client, server) = tokio::join!(
-        QmuxConnection::establish(
-            client_sink,
-            wrap_client_source(client_source),
-            Role::Client,
-            Some(alpn.into()),
-            TransportAddresses::default(),
-        ),
-        QmuxConnection::establish(
-            server_sink,
-            server_source,
-            Role::Server,
-            Some(alpn.into()),
-            TransportAddresses::default(),
-        ),
-    );
-    (Box::new(client.unwrap()), Box::new(server.unwrap()))
-}
-
-pub(crate) async fn accept_in_memory(
-    transport_connection: BoxedConnection,
-    version: Version,
-) -> Session {
-    let setup = version::accept(&transport_connection, &[version])
-        .await
-        .unwrap();
-    Handshake {
-        transport_connection,
-        setup,
-    }
-    .accept(&Span::current())
+    within(in_memory_sessions::in_memory_draft18_sessions_wrapping(
+        wrap,
+    ))
     .await
-    .unwrap()
 }
 
 /// A connection of a client session over in-memory transports, and the

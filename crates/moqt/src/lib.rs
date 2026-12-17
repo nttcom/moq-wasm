@@ -10,6 +10,8 @@ pub mod object;
 pub mod publish;
 pub mod server;
 pub mod subscribe;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod wire;
 
 pub use crate::modules::moqt::control_plane::constants::TerminationErrorCode;
