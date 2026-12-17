@@ -283,7 +283,7 @@ test('applying new audio processing recaptures a running microphone without drop
     await bob.page.page.getByRole('checkbox', { name: 'エコーキャンセル', exact: true }).uncheck()
     await bob.page.page.getByRole('button', { name: '適用して getUserMedia' }).click()
 
-    // Assert: the live microphone has the new processing, the old one is released, the toggle stays on
+    // Assert: the old microphone is released and alice never sees bob's audio leave subscribed
     const microphones = () =>
       bob.page.page.evaluate(() =>
         (window as unknown as { microphones: MediaStreamTrack[] }).microphones.map((track) => ({
