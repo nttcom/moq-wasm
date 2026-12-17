@@ -372,6 +372,86 @@ test('setAudio runs the new microphone through the processor and closes the old 
   expect(processor.closed).toEqual([processor.made[0]])
 })
 
+test('a failed microphone selection during removal leaves the source off', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const source = await broadcast.addSource('microphone', { audio: true })
+  const [initial] = environment.capturedTracks
+  const finishRemoval = holdRemoval()
+  const removing = source.setAudio(false)
+  await settle()
+  navigator.mediaDevices.getUserMedia = async () => {
+    throw new Error('unavailable')
+  }
+
+  // Act
+  await expect(source.setAudio(true)).rejects.toThrow('unavailable')
+  finishRemoval()
+  await removing
+
+  // Assert
+  expect(initial.stopped).toBe(true)
+  expect(source.stream.getAudioTracks()).toEqual([])
+})
+
+test('a slower setAudio does not replace a microphone set after it and stops the stale capture', async () => {
+  // Arrange
+  const source = await microphoneSource(new FakeTrack('audio'))
+  const releaseSlowCapture = Promise.withResolvers<void>()
+  let capture = 0
+  const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+  navigator.mediaDevices.getUserMedia = async (constraints) => {
+    capture += 1
+    if (capture === 1) {
+      await releaseSlowCapture.promise
+    }
+    return getUserMedia(constraints)
+  }
+  const slow = source.setAudio(true)
+  await settle()
+  const fast = source.setAudio({ deviceId: { exact: 'manual' } })
+
+  // Act
+  await fast
+  const [manual] = environment.capturedTracks
+  releaseSlowCapture.resolve()
+  await slow
+  await settle()
+
+  // Assert: the later microphone stays live and encoded, and the stale SDK capture is stopped
+  const stale = environment.capturedTracks[1]
+  expect(source.stream.getAudioTracks()).toEqual([manual])
+  expect([manual.stopped, stale.stopped]).toEqual([false, true])
+  expect(environment.encoders(manual as FakeTrack)).toHaveLength(1)
+  expect(environment.encoders(stale as FakeTrack)).toHaveLength(0)
+})
+
+test('a setAudio that finishes after setAudio(false) does not turn the audio back on', async () => {
+  // Arrange
+  const source = await microphoneSource(new FakeTrack('audio'))
+  const releaseCapture = Promise.withResolvers<void>()
+  const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+  navigator.mediaDevices.getUserMedia = async (constraints) => {
+    await releaseCapture.promise
+    return getUserMedia(constraints)
+  }
+  const setting = source.setAudio(true)
+  await settle()
+  const resetting = source.setAudio(false)
+
+  // Act
+  await resetting
+  releaseCapture.resolve()
+  await setting
+  await settle()
+
+  // Assert: the stale capture is stopped and its audio is not attached
+  const [stale] = environment.capturedTracks
+  expect(source.stream.getAudioTracks()).toEqual([])
+  expect(stale.stopped).toBe(true)
+  expect(environment.encoders(stale as FakeTrack)).toHaveLength(0)
+})
+
 test('removeSource closes the processing', async () => {
   // Arrange
   const processor = new FakeAudioProcessor()

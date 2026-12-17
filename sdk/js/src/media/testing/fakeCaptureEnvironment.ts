@@ -12,6 +12,10 @@ export class FakeTrack {
     readonly settings: MediaTrackSettings = {}
   ) {}
 
+  get readyState(): MediaStreamTrackState {
+    return this.ended || this.stopped ? 'ended' : 'live'
+  }
+
   getSettings(): MediaTrackSettings {
     return this.settings
   }
@@ -21,6 +25,7 @@ export class FakeTrack {
   }
 
   private readonly endedListeners: (() => void)[] = []
+  private ended = false
 
   addEventListener(type: string, listener: () => void): void {
     if (type === 'ended') {
@@ -29,6 +34,7 @@ export class FakeTrack {
   }
 
   end(): void {
+    this.ended = true
     for (const listener of this.endedListeners.splice(0)) {
       listener()
     }
@@ -48,6 +54,10 @@ class FakeMediaStream {
 
   getAudioTracks(): FakeTrack[] {
     return this.tracks.filter(({ kind }) => kind === 'audio')
+  }
+
+  getTracks(): FakeTrack[] {
+    return [...this.tracks]
   }
 
   addTrack(track: FakeTrack): void {
@@ -94,6 +104,8 @@ class FakeWorker {
 class FakeMediaSource {
   removal: Promise<void> = Promise.resolve()
 
+  addRendition(): void {}
+
   removeTrack(): Promise<void> {
     return this.removal
   }
@@ -108,6 +120,8 @@ class FakeMediaBroadcast {
   readonly eventTimelines: [string, string, number | undefined, number | undefined][] = []
 
   async announce(): Promise<void> {}
+
+  async offerChat(): Promise<void> {}
 
   closes = 0
 
