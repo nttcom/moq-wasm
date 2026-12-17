@@ -311,11 +311,11 @@ def test_opus_encode_with_level_pairs_each_packet_with_the_level_of_its_pcm():
     loud = encoder.encode_with_level(square_wave, 48_000)
     tail = encoder.finish_with_level()
 
-    # Assert: one packet per 20 ms frame, and the flush packet measures the last 312 samples of
-    # the square wave
+    # Assert: the first packet starts with the lookahead silence, so the square wave's packet
+    # measures its first 648 samples and the flush packet its last 312 samples padded with silence
     assert len(silent) == 1 and [level for _, level in silent] == [AudioLevel(127, False)]
-    assert len(loud) == 1 and [level for _, level in loud] == [AudioLevel(0, True)]
-    assert tail and all(level == AudioLevel(0, True) for _, level in tail)
+    assert len(loud) == 1 and [level for _, level in loud] == [AudioLevel(2, True)]
+    assert len(tail) == 1 and [level for _, level in tail] == [AudioLevel(5, True)]
 
 
 def test_the_encoders_flush_packet_measures_the_last_samples_of_the_last_frame():
@@ -329,9 +329,51 @@ def test_the_encoders_flush_packet_measures_the_last_samples_of_the_last_frame()
     encoded = encoder.encode_with_level(mixed, 48_000)
     tail = encoder.finish_with_level()
 
-    # Assert: the packet measures the whole frame, the flush packet its silent last 312 samples
+    # Assert: the packet decodes to 312 leading silent samples and the frame's 648 loud samples;
+    # the flush packet decodes to the frame's 312 silent tail and trailing silence
     assert [level for _, level in encoded] == [AudioLevel(2, True)]
     assert [level for _, level in tail] == [AudioLevel(127, False)]
+
+
+def burst_silence_pcm(channels: int, sample_rate: int, seed: int, frames: int = 12) -> bytes:
+    """Seeded random 440 Hz tone bursts and silences whose transitions fall off the 20 ms frame
+    grid."""
+    rng = np.random.default_rng(seed)
+    frame = int(sample_rate * 0.02)
+    samples = np.zeros((frame * frames, channels), np.float64)
+    position = 0
+    while position < len(samples):
+        end = min(len(samples), position + int(rng.integers(frame // 2, 3 * frame)))
+        if rng.random() < 0.5:
+            times = np.arange(position, end) / sample_rate
+            burst = 8000 / 32768 * np.sin(2 * np.pi * 440 * times + rng.uniform(0, 2 * np.pi))
+            for channel in range(channels):
+                samples[position:end, channel] = burst * (rng.uniform(0.5, 1.0) if channels > 1 else 1.0)
+        position = end
+    return np.clip(samples * 32767, -32768, 32767).astype(np.int16).tobytes()
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+@pytest.mark.parametrize("noise_suppression", [False, True])
+@pytest.mark.parametrize("sample_rate", [48_000, 16_000])
+def test_each_opus_packets_audio_level_matches_its_decoded_audio(channels, noise_suppression, sample_rate):
+    # Arrange: random 440 Hz bursts and silences, including transitions off the 20 ms frame grid
+    for seed in range(3):
+        encoder = OpusEncoder(channels=channels, noise_suppression=noise_suppression)
+        decoder = OpusDecoder(48_000, channels)
+        pcm = burst_silence_pcm(channels, sample_rate, seed)
+
+        # Act
+        packets = encoder.encode_with_level(pcm, sample_rate, channels)
+        packets += encoder.finish_with_level()
+
+        # Assert: each packet's reported level matches the level of its decoded 20 ms; packets
+        # around the quiet threshold are left out because Opus's lossy tail rings after a burst
+        assert len(packets) >= 13
+        for packet, level in packets:
+            decoded = codecs._audio_level_of_pcm(np.frombuffer(decoder.decode(packet), np.int16))
+            if min(level.level, decoded.level) <= 35:
+                assert abs(level.level - decoded.level) <= 3
 
 
 @pytest.mark.parametrize("codec", ["H264", "VP8"])

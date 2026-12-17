@@ -232,7 +232,7 @@ class OpusEncoder:
         self._suppressor_held = 0
         self._fifo = av.AudioFifo()
         self.frame_samples = self._encoder.frame_size
-        self._last_chunk: np.ndarray | None = None
+        self._lookahead = np.zeros((self._encoder.initial_padding or 0) * channels, np.int16)
 
     def encode(self, pcm: bytes, sample_rate: int, num_channels: int = 1) -> list[bytes]:
         """Returns the packets `pcm`, 16-bit PCM at `sample_rate` with `num_channels` interleaved
@@ -246,7 +246,9 @@ class OpusEncoder:
         self, pcm: bytes, sample_rate: int, num_channels: int = 1
     ) -> list[tuple[bytes, AudioLevel]]:
         """As `encode`, each packet paired with the LOC Audio Level (draft-ietf-moq-loc-04
-        §2.3.3.2) of the 20 ms of PCM it encodes."""
+        §2.3.3.2) of the 20 ms of PCM it decodes to: the encoder's lookahead leads the first
+        packet with silence, each later packet starts with the previous frame's last lookahead
+        samples, and the flush packet ends with silence."""
         self._write(self._resampler.resample(pcm, sample_rate, num_channels))
         return self._encode_fifo()
 
@@ -258,7 +260,8 @@ class OpusEncoder:
 
     def finish_with_level(self) -> list[tuple[bytes, AudioLevel]]:
         """As `finish`, each packet paired with the LOC Audio Level (draft-ietf-moq-loc-04
-        §2.3.3.2) of the PCM it encodes."""
+        §2.3.3.2) of the 20 ms of PCM it decodes to: the last frame's lookahead samples followed
+        by silence."""
         self._write(self._resampler.flush())
         if self._suppressor is not None:
             self._write(bytes(NoiseSuppressor.LATENCY_SAMPLES * self._channels * 2))
@@ -266,7 +269,7 @@ class OpusEncoder:
         self._suppressor_held = 0
         packets = self._encode_fifo()
         for packet in self._encoder.encode(None):
-            packets.append((bytes(packet), self._flush_level(packet)))
+            packets.append((bytes(packet), self._flush_level()))
         return packets
 
     @property
@@ -294,19 +297,21 @@ class OpusEncoder:
         while (chunk := self._fifo.read(self.frame_samples)) is not None:
             chunk.pts = None
             samples = chunk.to_ndarray().reshape(-1)
-            level = _audio_level_of_pcm(samples)
+            level = self._encoded_frame_level(samples)
             packets.extend((bytes(packet), level) for packet in self._encoder.encode(chunk))
-            self._last_chunk = samples.copy()
         return packets
 
-    def _flush_level(self, packet: av.Packet) -> AudioLevel:
-        # The encoder's delay holds the last samples of the last frame for the flush packet.
-        chunk = self._last_chunk
-        if chunk is None:
-            return AudioLevel(QUIETEST_LEVEL, False)
-        samples = (packet.duration or 0) * self._channels
-        tail = chunk[-samples:] if 0 < samples < len(chunk) else chunk
-        return _audio_level_of_pcm(tail)
+    def _encoded_frame_level(self, samples: np.ndarray) -> AudioLevel:
+        head = len(samples) - len(self._lookahead)
+        level = _audio_level_of_pcm(np.concatenate((self._lookahead, samples[:head])))
+        self._lookahead = samples[head:]
+        return level
+
+    def _flush_level(self) -> AudioLevel:
+        tail = np.zeros(self.frame_samples * self._channels - len(self._lookahead), np.int16)
+        level = _audio_level_of_pcm(np.concatenate((self._lookahead, tail)))
+        self._lookahead = np.zeros_like(self._lookahead)
+        return level
 
 
 class VideoDecoder:
