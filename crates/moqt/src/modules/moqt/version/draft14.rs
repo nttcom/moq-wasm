@@ -877,6 +877,9 @@ fn close_on_mismatched_late_response(
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use std::{
@@ -1284,7 +1287,7 @@ mod tests {
         assert!(published.is_ok(), "{published:?}");
     }
 
-    fn track_status(request_id: u64) -> Subscribe {
+    pub(super) fn track_status(request_id: u64) -> Subscribe {
         Subscribe {
             request_id,
             track_namespace: TrackNamespace::from(["ns"]),

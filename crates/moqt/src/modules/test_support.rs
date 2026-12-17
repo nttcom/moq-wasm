@@ -31,6 +31,7 @@ use tracing::{
 };
 use tracing_subscriber::{
     EnvFilter, Layer,
+    filter::LevelFilter,
     layer::{Context, SubscriberExt},
     registry::LookupSpan,
 };
@@ -1536,6 +1537,15 @@ pub(crate) fn set_default_subscriber(
 pub(crate) fn capture_telemetry() -> (CapturedTelemetry, DefaultGuard) {
     let telemetry = CapturedTelemetry::default();
     let subscriber = tracing_subscriber::registry().with(telemetry.clone());
+    (telemetry, set_default_subscriber(subscriber))
+}
+
+/// `capture_telemetry` of WARN and above, for a test that runs too many
+/// sessions to keep their DEBUG events.
+pub(crate) fn capture_warnings() -> (CapturedTelemetry, DefaultGuard) {
+    let telemetry = CapturedTelemetry::default();
+    let layer = telemetry.clone().with_filter(LevelFilter::WARN);
+    let subscriber = tracing_subscriber::registry().with(layer);
     (telemetry, set_default_subscriber(subscriber))
 }
 

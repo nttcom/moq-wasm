@@ -11,9 +11,10 @@
 //   the peer's limit, `send_request` registers the request in
 //   `inflight_requests` (`InflightRequests::register`) before writing it.
 // - `writeSome` / `writeDone` / `writeFail` / `cancelWrite`: the
-//   `queue_with_request_id` write. quinn's `write_all` may write part of the
+//   `write_with_request_id` write. quinn's `write_all` may write part of the
 //   message and then wait for flow control. `BiStreamSender::queue` takes
-//   the control stream and advances `OutgoingRequestIds::next`;
+//   the control stream, then `write_with_request_id` advances
+//   `OutgoingRequestIds::next`, so a failed write has used its Request ID;
 //   `QueuedMessage::write` runs in its own task holding the stream, so a
 //   cancelled caller neither tears the message nor lets the next request
 //   write before it (one `cancelWrite` step stands for that completion).
@@ -48,8 +49,24 @@
 //   quint verify --backend tlc --main draft14_requests_release_before_write --invariant safety draft14_requests.qnt
 //   (likewise for the `draft14_requests_without_*` instances)
 //
-// models: crates/moqt/src/modules/moqt/version/draft14.rs
-// models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
+// Model-based test (version/draft14/model_based_tests.rs): replays
+// `draft14_requests_current` (`traceStep`) on a draft-14 session whose control
+// stream the test scripts, and compares the state after every step:
+// - The callers send TRACK_STATUS, whose late success `handle_late_response`
+//   discards; the test counts that as the withdrawal. The other requests'
+//   withdrawals write to the control stream, where the receive task would
+//   wait behind a stalled request.
+// - `CWriting` is a request waiting in `BiStreamSender::queue` for the
+//   control stream, which the test holds; `writeSome` writes part of it.
+// - Before the trace the test abandons MAX_ABANDONED_REQUESTS - MAX_ABANDONED
+//   (99) requests, so that the session closes on the same abandoned request
+//   as in the model; the model's Request ID i is the wire's 2 * (99 + i).
+// - `nextId` and `blockedOn` are compared while no caller holds
+//   `request_ids`; the holder's request stands for them otherwise.
+// - `dropReceiver` / `dropRegistration` drop the fields of `PendingResponse`
+//   one at a time.
+// - The test's control stream ends only at `streamEnd`, not when the session
+//   closes.
 module draft14_requests {
   const CALLERS: Set[str]
   // Request IDs 0 .. MAX_ID - 1 may be used.
@@ -273,12 +290,13 @@ module draft14_requests {
     else abandoned(released, id)
   }
 
+  // The write started (`write_with_request_id` advanced the ID) and failed.
   action writeFail(c: str): bool = all {
     not(closed),
     val st = s.callers.get(c)
     all {
       isWriting(st),
-      s' = unsent({ ...s, sendBroken: true }, c, idOf(st)),
+      s' = unsent({ ...s, sendBroken: true, nextId: if (HOLD_RESERVATION) s.nextId + 1 else s.nextId }, c, idOf(st)),
     },
   }
 
@@ -395,16 +413,14 @@ module draft14_requests {
     s' = { ...s, streamClosed: true, inflight: Map(), toUs: List(), peerLimit: MAX_ID },
   }
 
-  action step = any {
+  // The requests and their responses go on.
+  action proceeds = any {
     nondet c = oneOf(CALLERS)
     any {
       reserve(c),
       unblock(c),
-      reserveTimeout(c),
       writeSome(c),
       writeDone(c),
-      writeFail(c),
-      cancelWrite(c),
       dropReceiver(c),
       dropRegistration(c),
       senderGone(c),
@@ -414,9 +430,32 @@ module draft14_requests {
     nondet id = oneOf(IDS)
     nondet ok = oneOf(Set(true, false))
     peerRespond(id, ok),
-    peerRaiseLimit,
     receive,
+  }
+
+  // `native`: the native `executor::timeout` polls `wait_for_request_id`
+  // before its timer, so a raised limit wins over the timeout; the browser
+  // one's `select!` may pick either.
+  action disrupts(native: bool): bool = any {
+    nondet c = oneOf(CALLERS)
+    any {
+      all { not(native) or s.nextId >= s.peerLimit, reserveTimeout(c) },
+      writeFail(c),
+      cancelWrite(c),
+    },
     streamEnd,
+  }
+
+  action step = any { proceeds, peerRaiseLimit, disrupts(false) }
+
+  // `step` on native for the model-based test: uniform random traces end the
+  // control stream or break the send side within a few steps and raise the
+  // limit before a second request, so they rarely reach the receive task, a
+  // blocked request or the abandoned limit.
+  action traceStep = any {
+    proceeds, proceeds, proceeds, proceeds, proceeds, proceeds, proceeds, proceeds,
+    peerRaiseLimit,
+    disrupts(true),
   }
 
   // §9.1: this side's requests reach the peer with Request IDs increasing by
@@ -473,6 +512,7 @@ module draft14_requests {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft14::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 30
 module draft14_requests_current {
   import draft14_requests(
     CALLERS = Set("c1", "c2"),
