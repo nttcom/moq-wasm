@@ -4,6 +4,8 @@ use crate::modules::moqt::{
     data_plane::stream::fetch_data_receiver::FetchDataReceiver, domains::connection::Connection,
     version::ControlChannel,
 };
+#[cfg(test)]
+use crate::modules::test_support::pending_fetch_steps::PendingFetchStep;
 
 #[tracing::instrument(
     level = "debug",
@@ -22,6 +24,11 @@ pub(crate) async fn notify(
         .expect("fetch_notification_map poisoned")
         .remove(&request_id);
     if let Some(sender) = sender {
+        #[cfg(test)]
+        connection
+            .pending_fetch_steps
+            .before(PendingFetchStep::Notify)
+            .await;
         fetch_data_receiver.arrived_on(
             connection.generation,
             ControlChannel::fetch_request_end(connection, request_id),

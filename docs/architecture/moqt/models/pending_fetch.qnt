@@ -1,12 +1,22 @@
-// models: crates/moqt/src/modules/moqt/domains/session_context.rs
-// models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
-// models: crates/moqt/src/modules/moqt/domains/subscriber.rs
-// models: crates/moqt/src/modules/moqt/domains/fetch_handle.rs
-// models: crates/moqt/src/modules/moqt/domains/connection.rs
-// models: crates/moqt/src/modules/moqt/domains/session/migration_task.rs
-// models: crates/moqt/src/modules/moqt/runtime/tasks/uni_stream_receive_task.rs
-// models: crates/moqt/src/modules/moqt/runtime/dispatch/fetch_notifier.rs
-// models: crates/moqt/src/modules/moqt/runtime/tasks/disconnect_watch_task.rs
+// A model of the FETCHes this side sends and of the routing of their
+// response streams (crates/moqt/src/modules/moqt/):
+// - domains/subscriber/fetch.rs: `send_fetch_request` reserves the Request
+//   ID (`reserved`), runs `register_pending_fetch` (`registerSender`: the
+//   connection's `fetch_notification_map`; `registerReceiver`: the session's
+//   `fetch_receiver_map`) and writes FETCH with `send_request` (`write`).
+//   `fetch_answered` takes the answer the control receive task left in the
+//   oneshot (`reply`) and keeps the `PendingFetch` on FETCH_OK (`keep`); a
+//   `PendingFetch` dropped before runs `remove_pending_fetch` (`dropGuard`:
+//   the connection's map; `finishRemoval`: the session's). `fetch_cancel`
+//   (`cancel`) runs `remove_pending_fetch` while the connection is live and
+//   only `take_fetch_receiver` after it. `accept_fetch_receiver` runs
+//   `take_fetch_receiver` (`take`), then `recv` (`receive`; `abandon` when
+//   its future is dropped or `recv` returns None).
+// - runtime/dispatch/fetch_notifier.rs: `notify` takes the sender of the
+//   stream's Request ID (`route`), then sends the stream to it (`notify`).
+// - runtime/tasks/disconnect_watch_task.rs: `end_pending_fetches` (`close`).
+// - domains/session_context.rs: `forget_previous` retires the older
+//   connection (`forget`).
 //
 // From this directory with Java 27 on PATH (including zsh):
 //   Q() { npx -y @informalsystems/quint "$@"; }
@@ -32,7 +42,19 @@
 // A removed receiver's buffered payload is ignored (queued is history
 // after removal); no recv can read it unless take already won the race.
 //
+// Model-based test (domains/subscriber/fetch/model_based_tests.rs): mbt.sh
+// replays `traceStep` on a draft-14 client session that moved from its first
+// in-memory connection to a second one, each with a server session as the
+// peer. The requester, the notifier and the taker wait at each
+// `PendingFetchStep` (test_support/pending_fetch_steps.rs) until the test
+// releases them. `forget` calls `forget_previous`. The test runs on one
+// thread, so it compares the state after the second lock hold of
+// `register_pending_fetch` and `remove_pending_fetch`, not between them.
+// `queued` is whether the channel holds a stream while the session or a
+// taker holds its receiver, and the last such value after.
+//
 // expect: ok
+// mbt: modules::moqt::domains::subscriber::fetch::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module pending_fetch {
   pure val ids = Set(0, 1)
   pure def logical(c) = 1 - c
@@ -162,6 +184,32 @@ module pending_fetch {
       reply(c, false), keep(c), dropGuard(c), cancel(c), finishRemoval(c),
       close(c), forget, route(c), notify(c), take(c), receive(c), abandon(c),
       change(c, slots.get(c)),
+    }
+  }
+
+  // `step` for the model-based test, which runs on one thread: synchronous
+  // code runs to its end, so the second lock hold of `register_pending_fetch`
+  // and `remove_pending_fetch` comes right after the first. The FETCH
+  // proceeds more often than it is dropped, cancelled or closed, or most
+  // random traces end it before its stream arrives.
+  action traceStep = {
+    val midway = ids.filter(c => Set("registering", "removing").contains(slots.get(c).phase))
+    if (midway != Set()) {
+      nondet c = midway.oneOf()
+      any { registerReceiver(c), finishRemoval(c) }
+    } else {
+      nondet c = ids.oneOf()
+      any {
+        registerSender(c), registerSender(c), registerSender(c), registerSender(c),
+        write(c), write(c), write(c), write(c),
+        reply(c, true), reply(c, true), reply(c, true), reply(c, false),
+        keep(c), keep(c), keep(c), keep(c),
+        route(c), route(c),
+        notify(c), notify(c), notify(c), notify(c),
+        take(c), take(c), take(c), take(c),
+        receive(c), receive(c), receive(c), receive(c),
+        dropGuard(c), cancel(c), close(c), forget, abandon(c),
+      }
     }
   }
 

@@ -1,5 +1,7 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
+#[cfg(test)]
+use crate::modules::test_support::pending_fetch_steps::PendingFetchStep;
 use std::sync::Arc;
 
 use crate::{
@@ -178,6 +180,11 @@ impl Subscriber {
     ) -> Result<SentFetch, RequestFailure> {
         let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
+        #[cfg(test)]
+        self.session
+            .pending_fetch_steps
+            .before(PendingFetchStep::Register)
+            .await;
         let pending_fetch = self.session.register_pending_fetch(
             &connection,
             request_id,
@@ -195,6 +202,11 @@ impl Subscriber {
                 .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
             trace_context: current_trace_context(&connection.control),
         };
+        #[cfg(test)]
+        self.session
+            .pending_fetch_steps
+            .before(PendingFetchStep::Write)
+            .await;
         let response = connection
             .send_request(reservation, OutgoingRequest::Fetch(fetch))
             .await?;
@@ -225,6 +237,11 @@ impl Subscriber {
             ..
         } = sent;
         let sent_at = response.sent_at();
+        #[cfg(test)]
+        self.session
+            .pending_fetch_steps
+            .before(PendingFetchStep::Answer)
+            .await;
         let response = response.response().await?.accept();
         match response {
             ResponseMessage::FetchOk(fetch_ok) => {
@@ -283,11 +300,16 @@ impl Subscriber {
                     request_id
                 )
             })?;
-        let mut receiver = channel
-            .receiver
-            .recv()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("Failed to receive fetch stream"))?;
+        let received = channel.receiver.recv().await;
+        #[cfg(test)]
+        self.session
+            .pending_fetch_steps
+            .before(PendingFetchStep::Received {
+                stream: received.is_some(),
+            })
+            .await;
+        let mut receiver =
+            received.ok_or_else(|| anyhow::anyhow!("Failed to receive fetch stream"))?;
         receiver.set_group_order(fetch_handle.group_order);
         receiver.check_with(
             self.session
@@ -325,3 +347,6 @@ pub(crate) fn joining_remainder(
         ContentExists::False => None,
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;

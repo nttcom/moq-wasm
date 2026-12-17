@@ -11,6 +11,8 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+#[cfg(test)]
+use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 use crate::{
     RequestFailure, SessionEvent, TrackNamespace,
     modules::{
@@ -75,6 +77,9 @@ pub(crate) struct Connection {
     pub(crate) object_sinks: tokio::sync::Mutex<ObjectSinks>,
     pub(crate) fetch_notification_map:
         std::sync::Mutex<HashMap<RequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
+    /// `fetch_notifier::notify` reaches no session, so its stop is here.
+    #[cfg(test)]
+    pub(crate) pending_fetch_steps: PendingFetchSteps,
     pub(crate) unacknowledged_streams: UnacknowledgedStreams,
     stream_opens: StreamOpenQueue<anyhow::Result<BoxedSendStream>>,
 }
@@ -402,6 +407,8 @@ impl Connection {
             announced_namespaces: std::sync::Mutex::default(),
             object_sinks: tokio::sync::Mutex::default(),
             fetch_notification_map: std::sync::Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            pending_fetch_steps: PendingFetchSteps::default(),
             unacknowledged_streams: UnacknowledgedStreams::default(),
             stream_opens: StreamOpenQueue::default(),
         }
