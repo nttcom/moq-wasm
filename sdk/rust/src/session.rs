@@ -5,12 +5,11 @@ use std::{
     future::Future,
     ops::Deref,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use moqt::{
     AuthorizationTokenSource, CertificateVerification, ClientConfig, DEFAULT_VERSIONS,
-    RefreshToken, TokenClaims, TokenClaimsReader, TransportClose, Version, client,
+    RefreshToken, TransportClose, Version, client,
 };
 use tokio::sync::watch;
 
@@ -66,9 +65,9 @@ pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Sessi
         .scoped(async move {
             let client = Arc::new(client::Session::connect(url, &config).await?);
             let (end_sender, _) = watch::channel(None);
-            let token_refresh = match refresh.map(|refresh| {
-                client.keep_token_fresh(refresh, TokenClaimsReader::new(read_token_claims))
-            }) {
+            let token_refresh = match refresh
+                .map(|refresh| client.keep_token_fresh(refresh, auth_token::token_claims_reader()))
+            {
                 Some(Ok(keeper)) => Some(TokenRefreshTask::run(
                     keeper,
                     client.clone(),
@@ -140,13 +139,6 @@ impl Deref for Session {
     fn deref(&self) -> &client::Session {
         &self.client
     }
-}
-
-fn read_token_claims(token: &str) -> Option<TokenClaims> {
-    auth_token::decode_unverified_claims(token).map(|claims| TokenClaims {
-        app_id: claims.app_id,
-        expires_at: claims.exp.map(Duration::from_secs),
-    })
 }
 
 fn end(end_sender: &watch::Sender<Option<SessionEnd>>, session_end: SessionEnd) {

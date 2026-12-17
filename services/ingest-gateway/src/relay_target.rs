@@ -1,11 +1,8 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use auth_token::{decode_unverified_claims, renew_temporary_app_token, temporary_app_id, unix_now};
-use moqt::{
-    CertificateVerification, ClientConfig, RefreshToken, TokenClaims, TokenClaimsReader,
-    TokenKeeper, client::Session,
-};
+use auth_token::{renew_temporary_app_token, temporary_app_id, unix_now};
+use moqt::{CertificateVerification, ClientConfig, RefreshToken, TokenKeeper, client::Session};
 
 #[derive(Clone, Debug)]
 pub(crate) struct RelayTarget {
@@ -36,9 +33,7 @@ impl RelayTarget {
         let token_keeper = token
             .as_deref()
             .and_then(|token| self.refresh_for(token))
-            .map(|refresh| {
-                session.keep_token_fresh(refresh, TokenClaimsReader::new(read_token_claims))
-            })
+            .map(|refresh| session.keep_token_fresh(refresh, auth_token::token_claims_reader()))
             .transpose()?;
         Ok(RelaySession {
             session: Arc::new(session),
@@ -58,13 +53,6 @@ impl RelayTarget {
         temporary_app_id(token, unix_now()).ok()?;
         self.temporary_apps_url.as_deref()
     }
-}
-
-fn read_token_claims(token: &str) -> Option<TokenClaims> {
-    decode_unverified_claims(token).map(|claims| TokenClaims {
-        app_id: claims.app_id,
-        expires_at: claims.exp.map(Duration::from_secs),
-    })
 }
 
 #[cfg(test)]

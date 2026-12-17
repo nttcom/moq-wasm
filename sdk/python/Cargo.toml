@@ -14,7 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow = "1.0.102"
-auth-token = { path = "../../crates/auth-token", default-features = false }
+auth-token = { path = "../../crates/auth-token", default-features = false, features = ["moqt"] }
 broadcast = { path = "../../crates/broadcast" }
 bytes = "1.11.1"
 telemetry-report = { path = "../../crates/telemetry-report" }
