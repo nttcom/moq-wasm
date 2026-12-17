@@ -20,7 +20,6 @@ use tokio::{
     sync::{mpsc, watch},
     time::{Instant, sleep_until},
 };
-use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::{
@@ -33,7 +32,6 @@ use crate::{
 use peer_audio::{PeerAudio, PeerWatchTask, PlayoutTask};
 use peer_control::Command;
 use phone_audio::PhoneAudioTask;
-use state_track::StateTrack;
 pub(crate) use state_track::{CallState, EndReason};
 
 pub(crate) const RINGING_TIMEOUT: Duration = Duration::from_secs(60);
@@ -89,7 +87,6 @@ pub(crate) async fn run(context: Arc<CallContext>, plan: CallPlan) {
         direction,
     );
     let call_id = plan.slot.call_id.clone();
-    let hang_up = plan.slot.hang_up.clone();
     let app_id = plan.app_id.clone();
     let unanswered = match &plan.direction {
         Direction::Inbound(answering) => Some(answering.invite.dialog.clone()),
@@ -97,7 +94,7 @@ pub(crate) async fn run(context: Arc<CallContext>, plan: CallPlan) {
     };
     let reason = async {
         match Call::start(&context, plan).await {
-            Ok(call) => call.run(&context, hang_up).await,
+            Ok(call) => call.run(&context).await,
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), call_id, app_id, "call not started");
                 if let Some(dialog) = unanswered {
@@ -119,11 +116,9 @@ pub(crate) async fn run(context: Arc<CallContext>, plan: CallPlan) {
 }
 
 struct Call {
-    call_id: String,
     slot: CallSlot,
     session: Arc<client::Session>,
     broadcast: Broadcast,
-    state_track: StateTrack,
     leg: Arc<RtpLeg>,
     dialog: InviteDialog,
     states: DialogStateReceiver,
@@ -161,15 +156,15 @@ impl Call {
             .context("connect to the relay")?,
         );
         let broadcast = Broadcast::new(&session, plan.namespace.clone());
-        let state_track = StateTrack::open(broadcast.clone()).await?;
+        state_track::declare(&broadcast).await?;
         let (peer_watch, peer_audio, peer_commands) =
             PeerWatchTask::run(session.clone(), plan.peer.clone());
-        let call_id = plan.slot.call_id.clone();
+        let call_id = &plan.slot.call_id;
         let (leg, dialog, states, setup, local_sdp, timer) = match plan.direction {
             Direction::Outbound { from, to } => {
-                state_track.publish(&CallState::Dialing).await?;
+                state_track::publish(&broadcast, &CallState::Dialing).await?;
                 let (leg, offer) = RtpLeg::offer(context.media_address).await?;
-                let invite = context.trunk.invite(&call_id, &from, &to, offer.clone())?;
+                let invite = context.trunk.invite(call_id, &from, &to, offer.clone())?;
                 tracing::info!(
                     call_id,
                     sip_call_id = invite.dialog.id().call_id,
@@ -181,7 +176,7 @@ impl Call {
                 (leg, invite.dialog, invite.states, setup, offer, None)
             }
             Direction::Inbound(answering) => {
-                state_track.publish(&CallState::Ringing).await?;
+                state_track::publish(&broadcast, &CallState::Ringing).await?;
                 let dialog = answering.invite.dialog;
                 let timer = answering.invite.timer;
                 let mut headers = sdp_content_type();
@@ -214,11 +209,9 @@ impl Call {
             }
         };
         Ok(Self {
-            call_id,
             slot: plan.slot,
             session,
             broadcast,
-            state_track,
             leg: Arc::new(leg),
             dialog,
             states,
@@ -231,19 +224,16 @@ impl Call {
         })
     }
 
-    async fn run(mut self, context: &CallContext, hang_up: CancellationToken) -> EndReason {
-        let reason = match self.until_answered(&hang_up).await {
-            Ok(negotiated) => self.bridge(context, &hang_up, negotiated).await,
+    async fn run(mut self, context: &CallContext) -> EndReason {
+        let reason = match self.until_answered().await {
+            Ok(negotiated) => self.bridge(context, negotiated).await,
             Err(reason) => reason,
         };
         self.end(context, &reason).await;
         reason
     }
 
-    async fn until_answered(
-        &mut self,
-        hang_up: &CancellationToken,
-    ) -> Result<Negotiated, EndReason> {
+    async fn until_answered(&mut self) -> Result<Negotiated, EndReason> {
         let deadline = Instant::now() + RINGING_TIMEOUT;
         loop {
             tokio::select! {
@@ -253,7 +243,7 @@ impl Call {
                     };
                     match progress(&state) {
                         Progress::Ringing(sip_status) if matches!(self.setup, Setup::Outbound { .. }) => {
-                            tracing::info!(call_id = %self.call_id, sip_status, "INVITE provisional response received");
+                            tracing::info!(call_id = %self.slot.call_id, sip_status, "INVITE provisional response received");
                             self.publish(&CallState::Ringing).await;
                         }
                         Progress::Answered { answer, timer } => return self.answered(&answer, timer).await,
@@ -265,12 +255,12 @@ impl Call {
                     hang_up_dialog(&self.dialog).await;
                     return Err(EndReason::Timeout);
                 }
-                () = hang_up.cancelled() => {
+                () = self.slot.hang_up.cancelled() => {
                     hang_up_dialog(&self.dialog).await;
                     return Err(EndReason::Gateway);
                 }
                 Some(Command::Hangup) = self.peer_commands.recv() => {
-                    tracing::info!(call_id = %self.call_id, "the peer hung up");
+                    tracing::info!(call_id = %self.slot.call_id, "the peer hung up");
                     hang_up_dialog(&self.dialog).await;
                     return Err(EndReason::Hangup);
                 }
@@ -285,16 +275,16 @@ impl Call {
     ) -> Result<Negotiated, EndReason> {
         match &self.setup {
             Setup::Inbound { negotiated } => {
-                tracing::info!(call_id = %self.call_id, "ACK received");
+                tracing::info!(call_id = %self.slot.call_id, "ACK received");
                 Ok(*negotiated)
             }
             Setup::Outbound { .. } => {
-                tracing::info!(call_id = %self.call_id, sip_status = 200, "INVITE final response received");
+                tracing::info!(call_id = %self.slot.call_id, sip_status = 200, "INVITE final response received");
                 self.timer = timer;
                 match self.leg.answer(answer).await {
                     Ok(negotiated) => Ok(negotiated),
                     Err(error) => {
-                        tracing::warn!(%error, call_id = %self.call_id, "SDP answer refused");
+                        tracing::warn!(%error, call_id = %self.slot.call_id, "SDP answer refused");
                         hang_up_dialog(&self.dialog).await;
                         Err(EndReason::Status(488))
                     }
@@ -303,12 +293,7 @@ impl Call {
         }
     }
 
-    async fn bridge(
-        &mut self,
-        context: &CallContext,
-        hang_up: &CancellationToken,
-        negotiated: Negotiated,
-    ) -> EndReason {
+    async fn bridge(&mut self, context: &CallContext, negotiated: Negotiated) -> EndReason {
         self.publish(&CallState::Answered).await;
         let writer = BroadcastWriter::run(
             self.broadcast.clone(),
@@ -328,7 +313,7 @@ impl Call {
         let peer_audio = self.peer_audio.take().expect("a call is bridged once");
         let (digit_sender, digits) = mpsc::unbounded_channel();
         let _playout = PlayoutTask::run(
-            self.call_id.clone(),
+            self.slot.call_id.clone(),
             negotiated,
             self.leg.sender(negotiated.codec),
             peer_audio,
@@ -347,7 +332,7 @@ impl Call {
                         refresh_at = next_refresh(self.timer);
                     }
                     state => if matches!(state.as_ref().map(progress), Some(Progress::Ended) | None) {
-                        tracing::info!(call_id = %self.call_id, "BYE received");
+                        tracing::info!(call_id = %self.slot.call_id, "BYE received");
                         return EndReason::Hangup;
                     },
                 },
@@ -368,13 +353,13 @@ impl Call {
                     hang_up_dialog(&self.dialog).await;
                     return EndReason::Limit;
                 }
-                () = hang_up.cancelled() => {
+                () = self.slot.hang_up.cancelled() => {
                     hang_up_dialog(&self.dialog).await;
                     return EndReason::Gateway;
                 }
                 Some(command) = self.peer_commands.recv() => match command {
                     Command::Hangup => {
-                        tracing::info!(call_id = %self.call_id, "the peer hung up");
+                        tracing::info!(call_id = %self.slot.call_id, "the peer hung up");
                         hang_up_dialog(&self.dialog).await;
                         return EndReason::Hangup;
                     }
@@ -390,7 +375,7 @@ impl Call {
     /// Answers the trunk's re-INVITE or UPDATE, which refreshes the session
     /// (RFC 4028): with the gateway's SDP again when it carries an offer.
     async fn answer_refresh(&self, request: &Request, handle: TransactionHandle) {
-        tracing::info!(call_id = %self.call_id, "session refresh received");
+        tracing::info!(call_id = %self.slot.call_id, "session refresh received");
         let mut headers = Vec::new();
         let mut body = None;
         if !request.body.is_empty() {
@@ -404,7 +389,7 @@ impl Call {
             ]);
         }
         if let Err(error) = handle.respond(StatusCode::OK, Some(headers), body).await {
-            tracing::warn!(%error, call_id = %self.call_id, "session refresh not answered");
+            tracing::warn!(%error, call_id = %self.slot.call_id, "session refresh not answered");
         }
     }
 
@@ -413,7 +398,7 @@ impl Call {
             .timer
             .filter(|timer| timer.refresher == Refresher::Gateway)
         else {
-            tracing::warn!(call_id = %self.call_id, "session expired without a refresh");
+            tracing::warn!(call_id = %self.slot.call_id, "session expired without a refresh");
             return false;
         };
         let mut headers = sdp_content_type();
@@ -428,16 +413,16 @@ impl Call {
             .await;
         match refreshed {
             Ok(Some(response)) if response.status_code.kind() == StatusCodeKind::Successful => {
-                tracing::info!(call_id = %self.call_id, "session refreshed");
+                tracing::info!(call_id = %self.slot.call_id, "session refreshed");
                 true
             }
             Ok(response) => {
                 let sip_status = response.map(|response| response.status_code.code());
-                tracing::warn!(call_id = %self.call_id, ?sip_status, "session refresh refused");
+                tracing::warn!(call_id = %self.slot.call_id, ?sip_status, "session refresh refused");
                 false
             }
             Err(error) => {
-                tracing::warn!(%error, call_id = %self.call_id, "session refresh failed");
+                tracing::warn!(%error, call_id = %self.slot.call_id, "session refresh failed");
                 false
             }
         }
@@ -445,17 +430,17 @@ impl Call {
 
     async fn ended_unanswered(&mut self) -> EndReason {
         let Setup::Outbound { result } = &mut self.setup else {
-            tracing::info!(call_id = %self.call_id, "CANCEL received");
+            tracing::info!(call_id = %self.slot.call_id, "CANCEL received");
             return EndReason::Hangup;
         };
         match result.await {
             Ok(Ok((_, Some(response)))) => {
                 let sip_status = response.status_code.code();
-                tracing::info!(call_id = %self.call_id, sip_status, "INVITE final response received");
+                tracing::info!(call_id = %self.slot.call_id, sip_status, "INVITE final response received");
                 EndReason::Status(sip_status)
             }
             Ok(Err(error)) => {
-                tracing::warn!(%error, call_id = %self.call_id, "INVITE failed");
+                tracing::warn!(%error, call_id = %self.slot.call_id, "INVITE failed");
                 EndReason::Gateway
             }
             _ => EndReason::Gateway,
@@ -477,8 +462,8 @@ impl Call {
     }
 
     async fn publish(&self, state: &CallState) {
-        if let Err(error) = self.state_track.publish(state).await {
-            tracing::warn!(%error, call_id = %self.call_id, "call state not published");
+        if let Err(error) = state_track::publish(&self.broadcast, state).await {
+            tracing::warn!(%error, call_id = %self.slot.call_id, "call state not published");
         }
     }
 }

@@ -53,24 +53,18 @@ impl EndReason {
     }
 }
 
-pub(crate) struct StateTrack {
-    broadcast: Broadcast,
+pub(super) async fn declare(broadcast: &Broadcast) -> Result<()> {
+    broadcast
+        .declare_tracks(&[STATE_TRACK_NAME.to_string()])
+        .await?;
+    Ok(())
 }
 
-impl StateTrack {
-    pub(crate) async fn open(broadcast: Broadcast) -> Result<Self> {
-        broadcast
-            .declare_tracks(&[STATE_TRACK_NAME.to_string()])
-            .await?;
-        Ok(Self { broadcast })
-    }
-
-    pub(crate) async fn publish(&self, state: &CallState) -> Result<()> {
-        self.broadcast
-            .send_group(STATE_TRACK_NAME, Bytes::from(state.to_json()))
-            .await?;
-        Ok(())
-    }
+pub(super) async fn publish(broadcast: &Broadcast, state: &CallState) -> Result<()> {
+    broadcast
+        .send_group(STATE_TRACK_NAME, Bytes::from(state.to_json()))
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
