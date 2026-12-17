@@ -23,7 +23,7 @@ export type RecordedEvent = {
   /// `chat` or `transcript` for the event types the SDK understands;
   /// `undefined` for another `eventType`.
   readonly kind?: EventKind
-  /// The transcript record's speaker, or the participant for another event.
+  /// The transcript record's string `data.speaker`, otherwise the participant.
   readonly speaker: string
   /// The record's `data.text` when `data` has a string `text`, otherwise `undefined`.
   readonly text?: string

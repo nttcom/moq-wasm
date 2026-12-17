@@ -500,7 +500,7 @@ test('the chat event timeline opens one group and sends each message as an objec
   // Act
   await withNow(1_700_000_000_000, () => broadcast.eventTimeline('chat').send('hello'))
 
-  // Assert: the offered track is registered with the defaults
+  // Assert: the offered track is registered with the defaults, then an empty opening group and the record
   expect(environment.publishedTracks.map(({ namespace, track, options }) => ({ namespace, track, options }))).toEqual([
     { namespace: ['room'], track: 'chat', options: { priority: undefined, retentionMs: undefined } }
   ])
@@ -607,7 +607,7 @@ test('closing the broadcast waits for a queued push and rejects later pushes', a
     await Promise.all([sending, broadcast.close()])
   })
 
-  // Assert: the queued record was written before the native broadcast closed
+  // Assert
   expect(writesAtNativeClose).toBe(2)
   expect(environment.publishedTracks[0].writer.writes).toEqual([
     { payload: '[]', newGroup: true },
