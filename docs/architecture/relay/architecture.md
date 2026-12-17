@@ -65,8 +65,8 @@ flowchart TB
 ## Shutdown (Drain & GOAWAY)
 Implements draft-14 §3.5 (`relay_server/drain.rs`). On first `SIGINT`/`SIGTERM` (second signal exits immediately):
 1. Stop the client accept loop (`SessionHandler::stop_accepting`, keeping inner transport open) and mark the relay `draining` in Redis so peers stop routing new subscriptions or migrations here. Each drain Redis call gives up after 1 s (an unreachable Redis otherwise holds a call for ~9 s of reconnect backoff); a failed mark is still published by the next heartbeat, since the `draining` flag is set before the write.
-2. Pick migration target: `public_host` of the `active` peer relay with fewest `client_sessions` (lowest ID tie-break), or empty URI if none.
-3. Send `GOAWAY` to all `SessionPeer::Client` sessions with target URI in the client's `Session::url_scheme` (`moqt://`, `https://`, `wss://`), and empty-URI `GOAWAY` to relay-peer sessions (not waited on; peers switch to alternate publishers).
+2. Give each client session a migration target: the `active` peer relay with a `public_host` that has the fewest `client_sessions`, counting the sessions already assigned (lowest ID tie-break). Relays that drain together (a blue/green switch) read the same counts, so each spreads its sessions over the new relays, with the leftover sessions going to the lowest IDs. Empty URI if there is no such relay.
+3. Send `GOAWAY` to all `SessionPeer::Client` sessions with their target URI in the client's `Session::url_scheme` (`moqt://`, `https://`, `wss://`), and empty-URI `GOAWAY` to relay-peer sessions (not waited on; peers switch to alternate publishers).
 4. Release `PUBLISH`-initiated upstream subscriptions like `SUBSCRIBE`-initiated ones (draft-22 §6.6.1): unwatched publishes unsubscribe immediately (`ReleaseUnwatchedPublishes`), rest unsubscribe as the last downstream subscriber leaves.
 5. Wait on `SessionRepository::client_session_count == 0` up to `RELAY_DRAIN_TIMEOUT_SECS`, then close remaining clients with `GOAWAY_TIMEOUT` (§3.5) and wait ≤ 3 s (`wait_idle`) to flush `CONNECTION_CLOSE`.
 

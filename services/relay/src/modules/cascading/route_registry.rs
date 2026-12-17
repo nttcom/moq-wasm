@@ -15,10 +15,19 @@ pub(crate) struct RelayInfo {
     pub(crate) port: u16,
 }
 
+/// An active relay other than this one that clients can reconnect to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MigrationCandidate {
+    pub(crate) relay_id: String,
+    pub(crate) public_host: String,
+    /// `usize::MAX` when the relay reported no parseable count.
+    pub(crate) client_sessions: usize,
+}
+
 #[async_trait]
 pub(crate) trait RelayRouteRegistry: Send + Sync {
     async fn mark_draining(&self) -> anyhow::Result<()>;
-    async fn find_migration_target(&self) -> anyhow::Result<Option<String>>;
+    async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>>;
     async fn register_namespace_publisher(
         &self,
         track_namespace: &TrackNamespace,

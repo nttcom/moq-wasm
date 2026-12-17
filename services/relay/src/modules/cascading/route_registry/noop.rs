@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use super::{RelayInfo, RelayRouteRegistry};
+use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry};
 use crate::modules::domain::track_key::{TrackKey, TrackNamespace};
 
 #[derive(Debug)]
@@ -12,8 +12,8 @@ impl RelayRouteRegistry for NoopRelayRouteRegistry {
         Ok(())
     }
 
-    async fn find_migration_target(&self) -> anyhow::Result<Option<String>> {
-        Ok(None)
+    async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
+        Ok(Vec::new())
     }
 
     async fn register_namespace_publisher(
