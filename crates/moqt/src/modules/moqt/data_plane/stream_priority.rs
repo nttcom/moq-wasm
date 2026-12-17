@@ -6,6 +6,9 @@ const GROUP_POSITION_SHIFT: u32 = SUBGROUP_BITS;
 const PUBLISHER_PRIORITY_SHIFT: u32 = GROUP_POSITION_SHIFT + GROUP_POSITION_BITS;
 const SUBSCRIBER_PRIORITY_SHIFT: u32 = PUBLISHER_PRIORITY_SHIFT + 8;
 
+/// Sits above every subgroup stream and matches the transport default the FETCH stream keeps.
+pub(crate) const FETCH_TRANSPORT_PRIORITY: i32 = 0;
+
 /// draft-14 §7.2 scheduling inputs of one subgroup stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamPriority {
@@ -134,5 +137,20 @@ mod tests {
         // Act / Assert
         assert_eq!(highest, -1);
         assert_eq!(lowest, i32::MIN);
+    }
+
+    #[test]
+    fn fetch_priority_outranks_every_subgroup_stream() {
+        // Arrange: 0 is the best priority every subgroup field can take.
+        let best_subgroup = StreamPriority {
+            subscriber_priority: 0,
+            publisher_priority: 0,
+            group_position: 0,
+            subgroup_id: 0,
+        };
+        // Act
+        let best_subgroup_transport_priority = best_subgroup.transport_priority();
+        // Assert: the FETCH rank sits above the best possible subgroup rank.
+        assert!(FETCH_TRANSPORT_PRIORITY > best_subgroup_transport_priority);
     }
 }

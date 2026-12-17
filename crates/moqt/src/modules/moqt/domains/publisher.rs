@@ -17,8 +17,12 @@ use crate::{
             enums::ResponseMessage,
             options::PublishOption,
         },
-        data_plane::stream::{
-            fetch_data_sender::FetchDataSender, stream_data_sender_factory::StreamDataSenderFactory,
+        data_plane::{
+            stream::{
+                fetch_data_sender::FetchDataSender,
+                stream_data_sender_factory::StreamDataSenderFactory,
+            },
+            stream_priority::FETCH_TRANSPORT_PRIORITY,
         },
         domains::{
             connection::{Connection, LogicalId},
@@ -324,7 +328,7 @@ impl Publisher {
             .session
             .connection_of(LogicalId::new(request_id))
             .ok_or_else(|| anyhow::anyhow!("the connection of FETCH {request_id} is gone"))?;
-        let send_stream = connection.transport.open_uni().await?;
+        let send_stream = connection.open_uni(FETCH_TRANSPORT_PRIORITY).await?;
         FetchDataSender::new(&connection, send_stream, wire_request_id).await
     }
 
