@@ -11,8 +11,6 @@ export interface AudioCaptureConstraints {
 }
 
 export interface CaptureSettingsState {
-  videoEnabled: boolean
-  audioEnabled: boolean
   width: number
   height: number
   frameRate: number
