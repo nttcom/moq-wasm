@@ -153,12 +153,12 @@ export class MediaPublisher {
     releaseStream(stream)
   }
 
+  /// Replaces a running microphone in the same published track.
   async startAudio(deviceId?: string): Promise<void> {
-    if (this.audioStream) {
-      return
-    }
     this.started()
+    const previous = this.audioStream
     await this.attachAudioStream(await this.captureAudio(deviceId))
+    releaseStream(previous)
   }
 
   async stopAudio(): Promise<void> {
