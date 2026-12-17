@@ -1465,7 +1465,6 @@ mod tests {
 
         // Act: abort the route loop, then let the peer disconnect
         drop(client);
-        tokio::task::yield_now().await;
         drop(server);
         let (subscribed, demand, event) = within(async {
             tokio::join!(
@@ -1507,7 +1506,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_namespace_watch_opened_after_close_ends_the_routes_ends() {
+    async fn a_namespace_watch_opened_after_the_routes_end_ends() {
         // Arrange
         let (client, _server) = connected_client_sessions("client-watch-during-close").await;
 
