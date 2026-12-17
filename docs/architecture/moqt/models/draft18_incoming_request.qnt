@@ -2,28 +2,20 @@
 // (docs/spec/draft-ietf-moq-transport-18.txt §3.3, §3.3.2, §5.1, §5.2,
 // §10.1, §10.4).
 //
-// Actions follow the stream task and the shared registries it touches:
-// - `peerFirst`, `peerFirstInvalid`, `peerFirstEnd`: the first message and
-//   `accept_request`: Request ID parity and uniqueness, refused malformed or
-//   mandatory PUBLISH properties, and `TrackSubscriptions::received` (a free
-//   role is held; the same kind waits for the role; an opposite Held standing
-//   is a duplicate refusal; a PUBLISH replaces an outgoing SUBSCRIBE that is
-//   only awaiting OK, §5.1).
-// - `wait*`: while waiting for the same-kind role, external releases/claims
-//   race with re-check, prefetch messages, stream end, timeout refusal or
-//   garbage close.
-// - `prefetchNext`, `peerUpdate`, `peerGoAway`: follow-up reads;
-//   REQUEST_UPDATE answers are queued (`UpdateAnswers`, ordering and timeouts
-//   are modeled by `draft18_request_update.qnt`), TRACK_STATUS rejects
-//   updates, and per-request GOAWAY follows the same duplicate and server-URI
-//   rules.
-// - `peerFin`, `peerReset`, `peerPublishDone`, `peerStop`: withdrawal or
-//   termination from the peer. A clean FETCH FIN half-closes and keeps
-//   watching STOP_SENDING; a FETCH reset or STOP_SENDING cancels once.
-// - `appOk`, `appOkWritten`, `appError`, `appCancel`: the handler's one
-//   answer and cancellation. `accepted` becomes true only after the OK write
-//   completes; a cancel before then resets.
-// - `answerUpdate`: one queued REQUEST_UPDATE answer is written.
+// Actions follow the stream task and the shared registries it touches. Notes
+// not obvious from the action names:
+// - `peerFirst*` register the Request ID before refusing a duplicate or a
+//   malformed/mandatory PUBLISH property. A PUBLISH replaces an outgoing
+//   SUBSCRIBE that is only awaiting OK (§5.1); a SUBSCRIBE waits for the
+//   same-kind role and is refused by an opposite Held standing.
+// - `accepted` becomes true only after the OK write completes; a cancel
+//   before then resets.
+// - `peerFin` on a FETCH half-closes and keeps watching STOP_SENDING; a FETCH
+//   reset or STOP_SENDING cancels once.
+// - `answerUpdate` writes a queued REQUEST_UPDATE answer (`UpdateAnswers`,
+//   ordering and timeouts are modeled by `draft18_request_update.qnt`);
+//   TRACK_STATUS rejects updates; per-request GOAWAY follows the same
+//   duplicate and server-URI rules.
 //
 // Session close is modeled as `Connection::close_with_error`: the session
 // closes and the task stops, but the incoming entry and its subscription role
@@ -39,9 +31,15 @@
 // MAX_PREFETCH messages while waiting and MAX_GOAWAY GOAWAY attempts.
 //
 // `draft18_incoming_request_*_current` are the implementation with every
-// guard on. Negative controls turn off one guard: `CHECK_PARITY`,
-// `CHECK_UNIQUE`, `CHECK_SECOND_GOAWAY`, `CHECK_GOAWAY_URI`,
-// `TAKE_ON_PEER_FIN`, `RELEASE_ROLE`, `FETCH_HALF_CLOSE`.
+// guard on. Each `*_without_*` module turns one guard off as a negative
+// control.
+//
+// Test modules: `draft18_incoming_request_subscribe_tests`,
+// `draft18_incoming_request_publish_tests`,
+// `draft18_incoming_request_fetch_tests`,
+// `draft18_incoming_request_namespace_tests`,
+// `draft18_incoming_request_track_status_tests`,
+// `draft18_incoming_request_client_tests`.
 //
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck draft18_incoming_request.qnt
@@ -369,21 +367,10 @@ module draft18_incoming_request {
             reading: false,
             watchingStop: false,
           }
-          | ROppAwaiting(opp) =>
-            if (KIND == K_PUB)
-              {
-                ...admitted(b, true, RSameHeld(id)),
-                replacedIds: b.replacedIds.union(Set(opp)),
-              }
-            else
-              {
-                ...b,
-                phase: Ended,
-                duplicateRefused: true,
-                senderEnd: SFin,
-                reading: false,
-                watchingStop: false,
-              }
+          | ROppAwaiting(opp) => {
+            ...admitted(b, true, RSameHeld(id)),
+            replacedIds: b.replacedIds.union(Set(opp)),
+          }
         }
       } else {
         ...admitted(b, false, b.role),
@@ -523,21 +510,10 @@ module draft18_incoming_request {
       reading: false,
       watchingStop: false,
     }
-    | ROppAwaiting(opp) =>
-      if (KIND == K_PUB)
-        {
-          ...admitted(st, true, RSameHeld(st.requestId)),
-          replacedIds: st.replacedIds.union(Set(opp)),
-        }
-      else
-        {
-          ...st,
-          phase: Ended,
-          duplicateRefused: true,
-          senderEnd: SFin,
-          reading: false,
-          watchingStop: false,
-        }
+    | ROppAwaiting(opp) => {
+      ...admitted(st, true, RSameHeld(st.requestId)),
+      replacedIds: st.replacedIds.union(Set(opp)),
+    }
     | RSameHeld(_) => st
   }
 
