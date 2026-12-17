@@ -20,6 +20,7 @@ use crate::{
     Args,
     archive_chunks::ChunkWriter,
     archive_receiver::{ArchiveTrack, CatalogFeed, CurrentGroup, Event},
+    file_writer::suffixed_path,
     recorder::{BroadcastOptions, Content, choice, default_output_path},
     recording_clock::RecordingClock,
 };
@@ -83,12 +84,7 @@ fn part_path(path: &Path, index: usize) -> PathBuf {
     if index == 0 {
         return path.to_path_buf();
     }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = match path.extension() {
-        Some(extension) => format!("{stem}-{index}.{}", extension.to_string_lossy()),
-        None => format!("{stem}-{index}"),
-    };
-    path.with_file_name(name)
+    suffixed_path(path, &index.to_string())
 }
 
 #[derive(Clone, Copy)]
