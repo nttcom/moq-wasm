@@ -10,31 +10,35 @@
 //   started after the current connection closed is `Reconnecting`);
 //   `router.currentRead` is whether `Move::deadline` is set (`None` reads
 //   the current connection).
-// - `Router::reconnects` (migration_task.rs:326-341), `Router::retire`
-//   (:364-385), `Router::finish` (:388-393).
-// - `migrate` (migration_task.rs:487-633): `session.move_to` (:597) and the
-//   `released` future (:606-630), which ends in `SessionContext::unserved`
-//   (domains/session_context.rs:368-375); `carry_subscription` (:680-788)
-//   and `Carried::Stays` (:664-678).
-// - `SessionContext::{move_to, forget_previous}` (session_context.rs:395, 461):
-//   the session's `connections` mirror `router.current`/`router.previous`,
-//   since `move_to` runs in the same poll that hands `Migrated` to the router.
-// - `Session::close` (domains/session.rs:137-150) closes only
+// - `Router::{reconnects, retire, finish}` (same file).
+// - `migrate` (same file): `session.move_to` and the `released` future, which
+//   ends in `SessionContext::unserved` (domains/session_context.rs);
+//   `carry_subscription` and `Carried::Stays`. `reconnect` calls `migrate`
+//   until it succeeds, the new server refuses the token twice, or
+//   `Move::deadline` passes (unset while the current connection is read).
+// - `SessionContext::{move_to, forget_previous}`: the session's `connections`
+//   mirror `router.current`/`router.previous`, since `move_to` runs in the
+//   same poll that hands `Migrated` to the router.
+// - `Session::close` (domains/session.rs) closes only
 //   `SessionContext::connection()`, the current one; `Connection::close`
 //   sets `closed_locally` even on a connection the peer already closed
-//   (domains/connection.rs:608-616).
+//   (domains/connection.rs).
 // - `DisconnectWatchTask` (runtime/tasks/disconnect_watch_task.rs) queues
 //   one `Disconnected` per closed connection. `Connection` holds the event
-//   sender (connection.rs:74), so a connection's events never end with
-//   `None` while the router keeps it.
+//   sender, so a connection's events never end with `None` while the router
+//   keeps it.
 // - The served SUBSCRIBE: `SubscribeHandler::new` calls `serve()` when the
 //   control receive task reads the SUBSCRIBE; a refusal or a handler dropped
 //   unanswered undoes it (control_plane/handler/subscribe_handler.rs);
 //   `Publisher::publish_done` writes PUBLISH_DONE, then calls `stop_serving`
 //   + `note_served_changed` (domains/publisher.rs; `remove_publish_subscription`
 //   counts a PUBLISH subscription as served until then), and
-//   `notify_end` swallows `ConnectionLost` (version.rs:1055-1063);
-//   `Router::unsubscribed` calls `stop_serving` (migration_task.rs:296-303).
+//   `notify_end` swallows `ConnectionLost` (version.rs);
+//   `Router::unsubscribed` calls `stop_serving`. This is draft-14, where the
+//   messages of a request share the control stream. On draft-18 UNSUBSCRIBE
+//   resets the request's stream: a later SUBSCRIBE_OK or PUBLISH_DONE is not
+//   written, and trying to send it stops serving before the router reads the
+//   UNSUBSCRIBE.
 //
 // One action = one step of one task between awaits: the router handling one
 // `select!` arm (the `Ok` arm of a migration includes `move_to`, which runs
@@ -48,16 +52,39 @@
 // publish_done, UNSUBSCRIBE), the router. Connections 0..2: one GOAWAY
 // migration or reconnect per connection.
 //
-// Instances: `migration_current` (today's code, every FIX_* switch on) and
-// `migration_without_fix_*` (one FIX_* switch off). Check (from docs/architecture/moqt/models):
+// Model-based test (domains/session/migration_task/model_based_tests.rs):
+// replays `migration_replay` on a real session and its router, connection 0 on
+// draft-14, later ones on draft-18, and compares the state after every step.
+// Every action is replayed, but not everything the code can do within one:
+// - `routerMigrated`: nothing happens between the connect and `move_to`, while
+//   `migrate` waits for the new server's answers. `stays` is a REDIRECT, which
+//   `migrate` does not retry.
+// - `appStartsPublishDone` stops `publish_done` at its only await, the write
+//   of PUBLISH_DONE, which reaches the peer in `appFinishesPublishDone`.
+// - `graceElapsed` is the quiet period of a track without objects; the cutover
+//   and CUTOVER_LIMIT are not replayed.
+// - When the model takes other steps before `routerReleasesPrevious`, another
+//   SUBSCRIBE served on the previous connection keeps the code from releasing
+//   it. When it takes none, the code releases by itself, and the step before
+//   is compared together with the release.
+// - The router gets the events of a connection in the model's order, not in
+//   the order they arrived.
+// - `currentRead` and the kind of `migration` are locals of the router,
+//   compared only through what the router does next.
+// - A GOAWAY on the last connection starts a migration the model has no
+//   connection for; the test fails it in the same step.
+// - A peer close reconnects after a lost connection or NO_ERROR after GOAWAY;
+//   GOAWAY_TIMEOUT and an expired token are not replayed.
+//
+// Instances: `migration_current` (today's code, every FIX_* switch on),
+// `migration_replay` (the same, for the model-based test) and
+// `migration_without_fix_*` (one FIX_* switch off). Check (from
+// docs/architecture/moqt/models):
 //   quint typecheck migration.qnt
 //   quint run --main migration_current --invariant safety --max-samples 5000 --max-steps 30 migration.qnt
 //   quint verify --backend tlc --main migration_current --invariant safety migration.qnt
 //   (likewise for the `migration_without_fix_*` instances)
 // (`--invariant <name>` for one property).
-//
-// models: crates/moqt/src/modules/moqt/domains/session/migration_task.rs
-// models: crates/moqt/src/modules/moqt/runtime/tasks/disconnect_watch_task.rs
 module migration {
   // Connection ids; the session starts on 0 and each migration opens the next.
   const CONNECTIONS: Set[int]
@@ -277,9 +304,9 @@ module migration {
   }
 
   // `publish_done`, second half; a lost connection swallows the write.
-  action appFinishesPublishDone: bool = any {
-    all { s.srv == SrvDoneUnsent, s' = { ...s, srv: SrvDone } },
-    all { s.srv == SrvDoneWritten, s' = { ...s, srv: SrvDone, served: false } },
+  action appFinishesPublishDone: bool = all {
+    Set(SrvDoneUnsent, SrvDoneWritten).contains(s.srv),
+    s' = { ...s, srv: SrvDone, served: false },
   }
 
   action appUnsubscribes: bool = all {
@@ -435,19 +462,25 @@ module migration {
     stayingCut: false,
   }
 
-  action step = any {
-    peerSendsGoAway,
+  action closes = any {
     nondet c = CONNECTIONS.oneOf()
     peerCloses(c),
+    appClosesSession,
+  }
+
+  action endsSubscription = any {
+    peerEndsSubscription,
+    appUnsubscribes,
+  }
+
+  action proceeds = any {
+    peerSendsGoAway,
     peerSubscribes,
     peerUnsubscribes,
-    peerEndsSubscription,
-    appClosesSession,
     appSendsSubscribeOk,
     appServes,
     appStartsPublishDone,
     appFinishesPublishDone,
-    appUnsubscribes,
     routerReadsGoAway,
     routerReadsUnsubscribe,
     nondet reconnectable = Set(true, false).oneOf()
@@ -458,6 +491,12 @@ module migration {
     nondet stays = Set(true, false).oneOf()
     routerMigrated(stays),
     routerMigrationFailed,
+  }
+
+  action step = any {
+    closes,
+    endsSubscription,
+    proceeds,
   }
 
   // B1: a closed previous connection still has its Disconnected queued, so
@@ -513,6 +552,38 @@ module migration_current {
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = true,
   ).*
+}
+
+// `migration_current` for mbt.sh, with the same transitions but other odds:
+// closes are rare because the router does nothing after the session ended, and
+// ends of the subscription are rare so that migrations have one to carry.
+// mbt: modules::moqt::domains::session::migration_task::model_based_tests::the_router_follows_every_trace_of_the_model
+module migration_replay {
+  import migration(
+    CONNECTIONS = 0.to(2),
+    FIX_CLOSED_DURING_MIGRATION = true,
+    FIX_FINISH_CLOSES_PREVIOUS = true,
+    FIX_REPORT_STAYING_END = true,
+    FIX_DONE_BEFORE_STOP = true,
+    FIX_SERVE_ON_RECEIPT = true,
+  ) as model
+
+  action init = model::init
+
+  action step = any {
+    model::closes,
+    model::endsSubscription,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+    model::proceeds,
+  }
+
+  val safety = model::safety
 }
 
 // expect: violation

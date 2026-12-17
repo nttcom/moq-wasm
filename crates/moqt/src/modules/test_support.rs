@@ -42,7 +42,12 @@ use crate::modules::transport::{
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
     native::native_connection_creator::NativeConnectionCreator,
-    qmux::{in_memory, qmux_connection::QmuxConnection, stream_id::Role},
+    qmux::{
+        in_memory::{self, InMemorySource},
+        message_transport::MessageSource,
+        qmux_connection::QmuxConnection,
+        stream_id::Role,
+    },
     transport_addresses::TransportAddresses,
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
@@ -795,31 +800,13 @@ pub(crate) async fn in_memory_draft18_sessions_wrapping(
     wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
 ) -> (Session, Session) {
     init_test_tracing();
-    let versions = [Version::Draft18];
-    let alpn = application_protocols(&versions).unwrap().quic_alpns[0];
-    let ((client_sink, client_source), (server_sink, server_source)) = in_memory::link();
-    let (client_transport, server_transport) = tokio::join!(
-        QmuxConnection::establish(
-            client_sink,
-            client_source,
-            Role::Client,
-            Some(alpn.into()),
-            TransportAddresses::default(),
-        ),
-        QmuxConnection::establish(
-            server_sink,
-            server_source,
-            Role::Server,
-            Some(alpn.into()),
-            TransportAddresses::default(),
-        ),
-    );
-    let client_transport = wrap(Box::new(client_transport.unwrap()));
-    let server_transport: BoxedConnection = Box::new(server_transport.unwrap());
+    let (client_transport, server_transport) =
+        in_memory_transports(Version::Draft18, |source| source).await;
+    let client_transport = wrap(client_transport);
     let target = ConnectTarget::parse("moqt://localhost").unwrap();
     let client = async {
         let (control, control_receiver) =
-            version::connect(&client_transport, &versions, None, &target).await?;
+            version::connect(&client_transport, &[Version::Draft18], None, &target).await?;
         let (event_sender, event_receiver) = session_events::channel();
         let connection = Connection::new(
             client_transport,
@@ -837,17 +824,50 @@ pub(crate) async fn in_memory_draft18_sessions_wrapping(
             Span::current(),
         ))
     };
-    let server = async {
-        let setup = version::accept(&server_transport, &versions).await?;
-        Handshake {
-            transport_connection: server_transport,
-            setup,
-        }
-        .accept(&Span::current())
-        .await
-    };
+    let server = accept_in_memory(server_transport, Version::Draft18);
     let (client, server) = within(async { tokio::join!(client, server) }).await;
-    (client.unwrap(), server.unwrap())
+    (client.unwrap(), server)
+}
+
+pub(crate) async fn in_memory_transports<S: MessageSource>(
+    version: Version,
+    wrap_client_source: impl FnOnce(InMemorySource) -> S,
+) -> (BoxedConnection, BoxedConnection) {
+    let alpn = application_protocols(&[version]).unwrap().quic_alpns[0];
+    let ((client_sink, client_source), (server_sink, server_source)) = in_memory::link();
+    let (client, server) = tokio::join!(
+        QmuxConnection::establish(
+            client_sink,
+            wrap_client_source(client_source),
+            Role::Client,
+            Some(alpn.into()),
+            TransportAddresses::default(),
+        ),
+        QmuxConnection::establish(
+            server_sink,
+            server_source,
+            Role::Server,
+            Some(alpn.into()),
+            TransportAddresses::default(),
+        ),
+    );
+    (Box::new(client.unwrap()), Box::new(server.unwrap()))
+}
+
+pub(crate) async fn accept_in_memory(
+    transport_connection: BoxedConnection,
+    version: Version,
+) -> Session {
+    let setup = version::accept(&transport_connection, &[version])
+        .await
+        .unwrap();
+    Handshake {
+        transport_connection,
+        setup,
+    }
+    .accept(&Span::current())
+    .await
+    .unwrap()
 }
 
 async fn connected_sessions_over(name: &str, version: Version, scheme: &str) -> (Session, Session) {

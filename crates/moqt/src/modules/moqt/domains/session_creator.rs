@@ -47,7 +47,7 @@ const fn setup_timeout(production: Duration) -> Duration {
 #[error("peer closed the connection before SERVER_SETUP (code {code}: {reason})")]
 pub(crate) struct SetupRejected {
     pub(crate) code: u32,
-    reason: String,
+    pub(crate) reason: String,
 }
 
 fn connect_span(url: &str) -> Span {

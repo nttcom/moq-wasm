@@ -456,6 +456,11 @@ impl Connection {
         !lock_ignoring_poison(&self.served).is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn serves(&self, request_id: LogicalId) -> bool {
+        lock_ignoring_poison(&self.served).contains(&request_id)
+    }
+
     pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {
         match event {
             SessionEvent::PublishNamespace(handler) => {
