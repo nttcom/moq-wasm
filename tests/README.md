@@ -34,7 +34,7 @@ Each suite directory contains a client crate and a `run.sh` that starts the stac
 
 ## Browser E2E
 
-Playwright E2E specs, helpers, and config live in `tests/browser-e2e/`, with specs grouped by use under `tests/browser-e2e/specs/`. The console suite keeps its own setup in `tests/browser-e2e/specs/console/`, `playwright.console.config.ts`, and `run-console-e2e.mjs`; unit tests stay next to the examples in `examples/browser/`. Runners in `tests/browser-e2e/` launch relay, VTS, and Vite automatically (`make browser-e2e-*` or `node tests/browser-e2e/run-*-e2e.mjs`).
+Playwright E2E specs, helpers, and config live in `tests/browser-e2e/`, with specs grouped by use under `tests/browser-e2e/specs/`. The console suite keeps its own setup in `tests/browser-e2e/specs/console/`, `playwright.console.config.ts`, and `run-console-e2e.mjs`; unit tests stay next to the examples in `examples/browser/`. Pages the specs load in the browser live in `examples/browser/test-pages/` and Vite serves them at `/moq-wasm/test-pages/...`. Runners in `tests/browser-e2e/` launch relay, VTS, and Vite automatically (`make browser-e2e-*` or `node tests/browser-e2e/run-*-e2e.mjs`).
 
 | Runner                                                                  | Extra services                                                             | Checks                                                                                |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |

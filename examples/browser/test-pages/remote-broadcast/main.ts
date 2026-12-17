@@ -11,8 +11,8 @@ import {
   watchBroadcasts
 } from 'moq-wasm/media'
 import 'moq-wasm/media/player.css'
-import { connectOptions } from '../../../examples/browser/utils/access'
-import { getErrorMessage } from '../../../examples/browser/utils/page'
+import { connectOptions } from '../../utils/access'
+import { getErrorMessage } from '../../utils/page'
 
 export type ViewSnapshot = {
   name: string

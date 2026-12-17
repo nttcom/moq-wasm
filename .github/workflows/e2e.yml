@@ -176,7 +176,7 @@ jobs:
               esac
 
               case "$path" in
-                tests/browser-e2e/run-media-e2e.mjs|tests/browser-e2e/specs/media/*|tests/browser-e2e/media-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/pausable-tcp-proxy.ts|tests/browser-e2e/remote-broadcast/*|scripts/chrome_linux.sh|examples/browser/examples/media/*|crates/transcode/*)
+                tests/browser-e2e/run-media-e2e.mjs|tests/browser-e2e/specs/media/*|tests/browser-e2e/media-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/pausable-tcp-proxy.ts|examples/browser/test-pages/remote-broadcast/*|scripts/chrome_linux.sh|examples/browser/examples/media/*|crates/transcode/*)
                   media=true
                   ;;
               esac
@@ -218,7 +218,7 @@ jobs:
               esac
 
               case "$path" in
-                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|tests/browser-e2e/specs/live-viewer/*|tests/browser-e2e/specs/goaway/*|tests/browser-e2e/live-viewer-e2e-arrange.ts|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/goaway-e2e-arrange.ts|tests/browser-e2e/message-e2e-arrange.ts|tests/browser-e2e/meeting-e2e-arrange.ts|tests/browser-e2e/playback-group/*|tests/browser-e2e/recording-publisher.ts|tests/browser-e2e/recording-replay.ts|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|tests/browser-e2e/specs/live-viewer/*|tests/browser-e2e/specs/goaway/*|tests/browser-e2e/live-viewer-e2e-arrange.ts|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/goaway-e2e-arrange.ts|tests/browser-e2e/message-e2e-arrange.ts|tests/browser-e2e/meeting-e2e-arrange.ts|examples/browser/test-pages/playback-group/*|examples/browser/test-pages/recording-publisher.ts|examples/browser/test-pages/recording-replay.ts|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
                   live_viewer=true
                   ;;
               esac

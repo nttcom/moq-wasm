@@ -65,7 +65,7 @@ test('records a room and plays its VOD replay through the relay to the end', asy
     const prefix = `anon/live/recordings/${recording.id}`
     const [catalog, timeline] = await page.evaluate(
       async ({ relay, prefix, namespace }) => {
-        const moduleUrl = '/moq-wasm/tests/recording-replay.ts'
+        const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'
         const { readReplay } = await import(/* @vite-ignore */ moduleUrl)
         return readReplay(relay, prefix.split('/'), namespace.split('/'), ['catalog', 'video_timeline'])
       },
@@ -152,7 +152,7 @@ test('records participants, screen share, chat and transcript and replays them i
     await sendChatMessage(alice.page, 'archive chat message')
     await alice.page.page.evaluate(
       async ({ roomName }) => {
-        const moduleUrl = '/moq-wasm/tests/recording-publisher.ts'
+        const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
         const publisher = await import(/* @vite-ignore */ moduleUrl)
         await publisher.publishTranscript('https://127.0.0.1:4433', ['anon', roomName, 'bots', 'transcriber'])
       },
@@ -167,7 +167,7 @@ test('records participants, screen share, chat and transcript and replays them i
     const { aliceCatalog, aliceTranscript, namespaces } = await alice.page.page
       .evaluate(
         async ({ relay, prefix, alice }) => {
-          const moduleUrl = '/moq-wasm/tests/recording-replay.ts'
+          const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'
           const { readReplay, announcedNamespaces } = await import(/* @vite-ignore */ moduleUrl)
           const [aliceCatalog, aliceTranscript] = await readReplay(relay, prefix.split('/'), alice.split('/'), [
             'catalog',

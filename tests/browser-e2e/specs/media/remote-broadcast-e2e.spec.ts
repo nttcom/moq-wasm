@@ -1,9 +1,9 @@
 import { type Browser, type Page, expect, test } from '@playwright/test'
 import { startPausableTcpProxy } from '../../pausable-tcp-proxy'
 import { arrangeMediaE2ESession, mediaE2EConfig, type PublisherPageModel } from '../../media-e2e-arrange'
-import type { ViewSnapshot } from '../../remote-broadcast/main'
+import type { ViewSnapshot } from '../../../../examples/browser/test-pages/remote-broadcast/main'
 
-const PAGE_PATH = '/moq-wasm/tests/remote-broadcast/index.html'
+const PAGE_PATH = '/moq-wasm/test-pages/remote-broadcast/index.html'
 /// Long enough for a 15 fps camera to deliver several video objects.
 const DELIVERY_WAIT_MS = 1_500
 /// Twice the 3 s a player waits before a repeated still picture counts as stalled.
