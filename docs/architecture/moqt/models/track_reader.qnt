@@ -1,6 +1,18 @@
-// models: crates/moqt/src/modules/moqt/domains/track_reader.rs
-// models: crates/moqt/src/modules/moqt/domains/subscriber/subscribe.rs
-// models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
+// A model of `TrackReader::awaiting_new_group` (domains/track_reader.rs), the
+// reader `Subscriber::subscribe_group_start` (domains/subscriber/subscribe.rs)
+// returns after its NEW_GROUP_REQUEST:
+// - `phase`: the task's `select!` with `waiting` set ("wait") or cleared
+//   ("live"); its `wait` arm fetching the current group
+//   (`Subscriber::fetch_relative_joining`, `send_fetched_group`; "fetch") and
+//   then forwarding the events it held ("drain"); the task returned ("done").
+// - `held`: the task's `held`; while draining, the ones not forwarded yet.
+// - `output`: what `TrackReader::next_event` returns.
+// - `live(e)` / `finish(e)`: the `select!` takes `e`, or the end or
+//   `MalformedTrackError`, from the inner `TrackReader::of` reader.
+//   `timeout`: the `wait` arm (`NEW_GROUP_WAIT`) up to sending the joining
+//   FETCH. `fetch(e)`: `send_fetched_group` forwards one fetched event, or
+//   returns. `replay`: forwarding one held event, or with none left, going
+//   back to the `select!`.
 //
 // subscribe_group_start uses Largest Object and Forward. Start after SUBSCRIBE_OK
 // for dynamic groups with content and largest.object_id >= new_group_after.
@@ -19,6 +31,12 @@
 // EndOfGroup before another subgroup's media. Repeated symbols may overlap
 // across inputs. The wrapper neither deduplicates nor globally sorts them.
 //
+// Model-based test (track_reader/model_based_tests.rs): a draft-18 client
+// session against a scripted publisher: a subgroup stream per live event, the
+// joining FETCH completed or failed, PUBLISH_DONE for eof, and a datagram with
+// malformed Immutable Properties. `TrackReaderSteps` stops the task at each
+// replay.
+//
 // From this directory with Java 27 on PATH:
 // npx -y @informalsystems/quint typecheck track_reader.qnt
 // npx -y @informalsystems/quint test track_reader.qnt
@@ -27,6 +45,7 @@
 // npx -y @informalsystems/quint verify track_reader.qnt --invariant=safety --max-steps=6 --server-endpoint=localhost:19112
 
 // expect: ok
+// mbt: modules::moqt::domains::track_reader::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module track_reader {
   pure val old = 1
   pure val oldEnd = 2
@@ -109,6 +128,11 @@ module track_reader {
     held' = held, fetched' = fetched, timers' = timers, unchangedLive,
   }
 
+  action ended = all {
+    phase == "done", phase' = phase, output' = output, held' = held,
+    fetched' = fetched, timers' = timers, unchangedLive, terminal' = terminal,
+  }
+
   action step = any {
     nondet e = 1.to(6).oneOf()
     live(e),
@@ -117,10 +141,27 @@ module track_reader {
     fetch(e),
     replay,
     finish(eof), finish(malformed),
-    all {
-      phase == "done", phase' = phase, output' = output, held' = held,
-      fetched' = fetched, timers' = timers, unchangedLive, terminal' = terminal,
-    },
+    ended,
+  }
+
+  // `step` for the model-based test: live events more often than the end of
+  // the track, or most random traces end before the FETCH. Only draft-18
+  // reaches this reader (DYNAMIC_GROUPS), and its FETCH carries no Object
+  // Status (§11.2.1.1), so no fetched oldEnd.
+  action traceStep = any {
+    nondet e = 1.to(6).oneOf()
+    live(e),
+    nondet e = 1.to(6).oneOf()
+    live(e),
+    nondet e = 1.to(6).oneOf()
+    live(e),
+    timeout,
+    nondet e = 0.to(1).oneOf()
+    fetch(e),
+    replay,
+    nondet e = Set(eof, malformed).oneOf()
+    finish(e),
+    ended,
   }
 
   val prefix = bypass.concat(fetched)

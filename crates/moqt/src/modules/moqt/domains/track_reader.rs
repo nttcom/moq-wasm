@@ -4,6 +4,8 @@ use bytes::Bytes;
 use futures::{StreamExt, stream::FuturesUnordered};
 use tokio::sync::mpsc;
 
+#[cfg(test)]
+use crate::modules::test_support::track_reader_steps::TrackReaderStep;
 use crate::{
     RequestFailure, Subscriber, Subscription,
     fetch::{Fetch, FetchHandle, FetchOption},
@@ -179,6 +181,11 @@ impl TrackReader {
             let wait = executor::sleep(NEW_GROUP_WAIT);
             tokio::pin!(wait);
             loop {
+                #[cfg(test)]
+                subscriber
+                    .session
+                    .track_reader_steps
+                    .reached(TrackReaderStep::Select { waiting }, &held);
                 let object = tokio::select! {
                     object = live.next_event() => match object {
                         Ok(Some(event)) if waiting && event.group_id() <= largest_group => {
@@ -195,16 +202,25 @@ impl TrackReader {
                     },
                     () = &mut wait, if waiting => {
                         waiting = false;
+                        #[cfg(test)]
+                        subscriber
+                            .session
+                            .track_reader_steps
+                            .reached(TrackReaderStep::Fetch, &held);
                         tracing::debug!(largest_group, "no new group arrived; fetching the current group");
                         let fetch = subscriber
                             .fetch_relative_joining(&subscription, 0, FetchOption::default())
                             .await;
                         send_fetched_group(&mut subscriber, fetch, object_sender.clone()).await;
                         for object in std::mem::take(&mut held) {
+                            #[cfg(test)]
+                            subscriber.session.track_reader_steps.before_replay().await;
                             if object_sender.send(Ok(object)).await.is_err() {
                                 return;
                             }
                         }
+                        #[cfg(test)]
+                        subscriber.session.track_reader_steps.before_replay().await;
                         continue;
                     }
                 };
@@ -361,6 +377,9 @@ async fn read_subgroup_objects(
         }
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
