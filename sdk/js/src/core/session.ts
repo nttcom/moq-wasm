@@ -357,6 +357,7 @@ export class MoqSession {
   }
 
   /// Throws when `index` has no H.264 video.
+  /** @internal */
   mp4Broadcast(namespace: string[], index: Moqt.Mp4Index): Moqt.Mp4Broadcast {
     return this.inner.mp4Broadcast(namespace, index)
   }

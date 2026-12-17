@@ -454,18 +454,11 @@ export type MediaKind = 'video' | 'audio';
 export function monotonicUnixMicros(): number;
 
 // @public (undocumented)
-export class Mp4AudioTrack {
-    // (undocumented)
-    [Symbol.dispose](): void;
-    // (undocumented)
-    channels: number;
-    // (undocumented)
+export type Mp4AudioInfo = {
     codec: string;
-    // (undocumented)
-    free(): void;
-    // (undocumented)
     sampleRate: number;
-}
+    channels: number;
+};
 
 // @public
 export class Mp4Broadcast {
@@ -480,60 +473,46 @@ export class Mp4Broadcast {
     streams(): PublishedStream[];
 }
 
-// @public
-export class Mp4Index {
-    // (undocumented)
-    [Symbol.dispose](): void;
-    constructor(moov: Uint8Array, file_size: number);
-    // (undocumented)
-    annexBVideoSample(avcc: Uint8Array, sync: boolean): Uint8Array;
-    // (undocumented)
-    audio(): Mp4AudioTrack | undefined;
-    // (undocumented)
-    durationMicros(): number;
-    // (undocumented)
-    free(): void;
-    // (undocumented)
-    reorderDelayMicros(): number;
-    // (undocumented)
-    samples(): Mp4SampleTable;
-    // (undocumented)
-    video(): Mp4VideoTrack | undefined;
-}
-
-// @public
-export class Mp4SampleTable {
+// @public (undocumented)
+export class Mp4File {
     // (undocumented)
     [Symbol.dispose](): void;
     // (undocumented)
-    dtsMicros: Float64Array;
+    readonly audio: Mp4AudioInfo | undefined;
+    // (undocumented)
+    readonly durationMicros: number;
+    // (undocumented)
+    readonly firstDecodeMicros: number;
+    // (undocumented)
+    readonly firstPresentationMicros: number;
     // (undocumented)
     free(): void;
     // (undocumented)
-    kind: Uint8Array;
+    isAudioSample(index: number): boolean;
     // (undocumented)
-    offset: Float64Array;
+    isSyncSample(index: number): boolean;
     // (undocumented)
-    ptsMicros: Float64Array;
+    mp4Broadcast(session: MoqSession, namespace: string[]): Mp4Broadcast;
     // (undocumented)
-    size: Uint32Array;
+    readSamplePayload(index: number): Promise<Uint8Array>;
     // (undocumented)
-    sync: Uint8Array;
+    readonly reorderDelayMicros: number;
+    // (undocumented)
+    get sampleCount(): number;
+    // (undocumented)
+    sampleDtsMicros(index: number): number;
+    // (undocumented)
+    samplePtsMicros(index: number): number;
+    // (undocumented)
+    readonly video: Mp4VideoInfo;
 }
 
 // @public (undocumented)
-export class Mp4VideoTrack {
-    // (undocumented)
-    [Symbol.dispose](): void;
-    // (undocumented)
+export type Mp4VideoInfo = {
     codec: string;
-    // (undocumented)
-    free(): void;
-    // (undocumented)
-    height: number;
-    // (undocumented)
     width: number;
-}
+    height: number;
+};
 
 // @public (undocumented)
 export type MsfInitData = {
@@ -564,6 +543,9 @@ export type MsfTrack = {
     channelConfig?: string;
     initRef?: string;
 };
+
+// @public (undocumented)
+export function openMp4(file: Blob): Promise<Mp4File>;
 
 // @public (undocumented)
 export type Packaging = 'loc' | 'cmaf';
