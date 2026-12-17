@@ -121,7 +121,7 @@ All 5 tasks abort when `ConnectionTasks` drops (`ControlReceiver` and `PublishDo
 
 **Late-join helpers**
 - `subscribe_current_group`: Pipelines `SUBSCRIBE(LargestObject)` + Relative Joining `FETCH(offset=0)` in 1 RTT; drains fetched objects before live streams (refused FETCH falls back to live).
-- `subscribe_group_start(ns, name, new_group_after)` (draft-18 §5.1.3.1): Joins via FETCH if non-dynamic or `Largest Object ID < new_group_after`; otherwise sends `request_new_group` and waits up to 1 s (`NEW_GROUP_WAIT`) before falling back to Joining FETCH.
+- `subscribe_group_start(ns, name, new_group_after)` (draft-18 §5.1.3.1): Joins via FETCH if non-dynamic or `Largest Object ID < new_group_after`; otherwise sends `request_new_group` and waits up to 1 s (`NEW_GROUP_WAIT`) before falling back to Joining FETCH. During the wait, the reader buffers objects, resets and End of Group events up to the subscription’s largest group. It replays them in arrival order after the fallback FETCH, even if the FETCH fails. If a new group’s first object arrives before the timeout, the reader skips the buffered events.
 - `request_new_group(&sub, largest_group)`: Sends `REQUEST_UPDATE(NEW_GROUP_REQUEST)` on dynamic draft-18 tracks (`false` otherwise).
 
 ### `OriginalPublisher` (`domains/original_publisher.rs`)
