@@ -11,8 +11,6 @@ dependencies = [
     "pipecat-ai[silero]>=1.12",
     "torch>=2.11",
     "torchaudio>=2.11",
-    "sentencepiece>=0.2",
-    "soundfile>=0.13",
     "transformers>=5.27",
 ]
 

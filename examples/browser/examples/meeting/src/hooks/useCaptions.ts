@@ -13,7 +13,6 @@ const STARTING_POLL_INTERVAL_MS = 5_000
 /// The recognizers the deployed transcriber offers (docs/architecture/ai-bots/meeting-transcriber.md).
 export const ASR_CHOICES = [
   { asr: 'haas-ja', label: 'Haas-ja (GPU)' },
-  { asr: 'haas-ja-ternary', label: 'Haas-ja Ternary (CPU)' },
   { asr: 'cohere-transcribe-2.0-nano', label: 'Cohere Transcribe 2.0 Nano (CPU)' }
 ] as const
 

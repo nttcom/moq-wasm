@@ -16,8 +16,6 @@ from moq_meeting_transcriber.cohere import load_cohere
 from moq_meeting_transcriber.cpu_model import SharedCpuModel, Transcribe
 from moq_meeting_transcriber.granite import NAME as GRANITE
 from moq_meeting_transcriber.granite import load_granite
-from moq_meeting_transcriber.haas_ternary import NAME as HAAS_TERNARY
-from moq_meeting_transcriber.haas_ternary import load_haas_ternary
 from moq_meeting_transcriber.room import Room
 from moq_meeting_transcriber.stt import Recognizer, SharedWhisper
 
@@ -26,7 +24,6 @@ DEFAULT_ASR = "whisper"
 CPU_MODELS: dict[str, Callable[[], Transcribe]] = {
     GRANITE: load_granite,
     COHERE: load_cohere,
-    HAAS_TERNARY: load_haas_ternary,
 }
 
 
