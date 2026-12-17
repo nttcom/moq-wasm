@@ -20,7 +20,7 @@ An employee's account is solely their IAP `sub`; the console stores no user prof
 | `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings` and `GET /apps/{appId}/recordings/{id}/file` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
 | `main.rs` | — | Loads config, performs an initial registry read to fail fast, binds `0.0.0.0:$PORT`. |
-| `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `usage.tsx`, `recordings.tsx`, `modals.tsx`). Sends `X-Console-Request` on every API call; renders names as React text (never raw HTML). |
+| `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `usage.tsx`, `recordings.tsx`, `streamKeys.tsx`, `modals.tsx`). Sends `X-Console-Request` on every API call; renders names as React text (never raw HTML). |
 
 ### Input & Resource Rules
 
@@ -34,7 +34,7 @@ An employee's account is solely their IAP `sub`; the console stores no user prof
 
 **Static assets & UI**
 - **Static files** (`static_files.rs`): Every path segment must be a plain filename (non-empty, no leading dot, `[A-Za-z0-9._-]`); `/` maps to `index.html`. Allowed types: HTML, JS, CSS, SVG, PNG, ICO, WOFF2, WASM. `assets/` files carry content hashes (`immutable`, 1 year); other static files are `no-cache`.
-- **UI modals** (`web/modals.tsx`): Secrets and tokens are shown once; a secret modal stays open until the employee confirms saving it.
+- **UI modals** (`web/modals.tsx`): Secrets and tokens are shown once; a secret modal stays open until the employee confirms saving it. The stream key modal builds the OBS (RTMPS server `rtmps://{ingestHost}/live`, stream key `<keyId>.<secret>`) and SRT (`srt://{ingestHost}:9000?streamid=%23!::u=<keyId>,m=publish&passphrase=<secret>`) settings from `ingestHost`, or shows only `keyId` and `secret` when `ingestHost` is `null`.
 
 ## Request Flow
 

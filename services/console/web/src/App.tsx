@@ -1,10 +1,28 @@
 import { useEffect, useState } from 'react'
 
-import { api, describeError, type AppWithSecret, type ConsoleApp, type IssuedToken, type Me } from './api'
-import { CreateAppModal, DeleteAppModal, RotateSecretModal, SecretModal, TokenModal } from './modals'
+import {
+  api,
+  describeError,
+  type AppWithSecret,
+  type ConsoleApp,
+  type IssuedToken,
+  type Me,
+  type StreamKey,
+  type StreamKeyWithSecret
+} from './api'
+import {
+  CreateAppModal,
+  DeleteAppModal,
+  DeleteStreamKeyModal,
+  RotateSecretModal,
+  SecretModal,
+  StreamKeySecretModal,
+  TokenModal
+} from './modals'
 import { isAppPage, pageTitles, type Page, type SoonPage } from './navigation'
 import { AppsPage, AuthPage, EmptyState, OverviewPage, SoonPageView, TokensPage, type TokenSummary } from './pages'
 import { RecordingsPage } from './recordings'
+import { StreamKeysPage } from './streamKeys'
 import { UsagePage } from './usage'
 import { displayName, Sidebar } from './Sidebar'
 
@@ -19,6 +37,8 @@ type Dialog =
   | { kind: 'rotate'; app: ConsoleApp }
   | { kind: 'delete'; app: ConsoleApp }
   | { kind: 'token'; issued: IssuedToken; summary: TokenSummary }
+  | { kind: 'streamKeySecret'; app: ConsoleApp; created: StreamKeyWithSecret }
+  | { kind: 'deleteStreamKey'; app: ConsoleApp; streamKey: StreamKey; onDeleted: () => void }
 
 export function App() {
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
@@ -141,6 +161,25 @@ export function App() {
       {dialog?.kind === 'token' && (
         <TokenModal issued={dialog.issued} summary={dialog.summary} onClose={() => setDialog(null)} />
       )}
+      {dialog?.kind === 'streamKeySecret' && (
+        <StreamKeySecretModal
+          app={dialog.app}
+          created={dialog.created}
+          ingestHost={me.ingestHost}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'deleteStreamKey' && (
+        <DeleteStreamKeyModal
+          app={dialog.app}
+          streamKey={dialog.streamKey}
+          onDeleted={() => {
+            dialog.onDeleted()
+            setDialog(null)
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </>
   )
 }
@@ -175,6 +214,14 @@ function PageBody({ page, apps, current, relayUrl, onNavigate, onOpenApp, onCrea
       return <RecordingsPage app={current} />
     case 'tokens':
       return <TokensPage app={current} onIssued={(issued, summary) => onDialog({ kind: 'token', issued, summary })} />
+    case 'streamKeys':
+      return (
+        <StreamKeysPage
+          app={current}
+          onCreated={(created) => onDialog({ kind: 'streamKeySecret', app: current, created })}
+          onDelete={(streamKey, onDeleted) => onDialog({ kind: 'deleteStreamKey', app: current, streamKey, onDeleted })}
+        />
+      )
     default:
       return (
         <OverviewPage
