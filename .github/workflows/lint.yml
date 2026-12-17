@@ -9,9 +9,9 @@ on:
       # rustdoc runs the code blocks in the moqt and Rust SDK READMEs as doctests
       - "crates/moqt/README.md"
       - "sdk/rust/README.md"
-      # prettier checks the Markdown under examples/browser and sdk/js/js
+      # prettier checks the Markdown under examples/browser and sdk/js
       - "examples/browser/**.md"
-      - "sdk/js/js/**.md"
+      - "sdk/js/**.md"
   push:
     branches:
       - master
@@ -77,8 +77,8 @@ jobs:
 
             # Cargo reads none of the second pattern's paths; every other path counts, so a new crate or fixture needs no entry.
             case "$path" in
-              crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-media-deps/*) rust=true ;;
-              *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*) ;;
+              crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-media-deps/*|sdk/js/Cargo.toml|sdk/js/wasm/*) rust=true ;;
+              *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*) ;;
               *) rust=true ;;
             esac
 
@@ -87,8 +87,9 @@ jobs:
             esac
 
             case "$path" in
+              sdk/js/Cargo.toml|sdk/js/wasm/*) ;;
               # prettier reads .gitignore as an ignore file.
-              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/js/*) js=true ;;
+              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*) js=true ;;
             esac
 
             # The wasm and noise-suppressor crates and the crates they build from (cargo tree -p wasm -p noise-suppressor --target wasm32-unknown-unknown).
@@ -273,7 +274,7 @@ jobs:
         run: npm ci
         working-directory: examples/browser
       - name: Check code formatting
-        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/js/.prettierignore
+        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
   browser-unit-test:
     needs: changes
     if: needs.changes.outputs.js == 'true'
@@ -326,7 +327,7 @@ jobs:
         run: npm run lint -w moq-wasm && npm run lint -w browser-examples
       - name: Check the SDK for unawaited promises
         run: npm run lint:promises -w moq-wasm
-      # On a failure, run `npm run build -w moq-wasm && npm run api:update -w moq-wasm` and commit sdk/js/js/api.
+      # On a failure, run `npm run build -w moq-wasm && npm run api:update -w moq-wasm` and commit sdk/js/api.
       - name: Check the SDK API report
         run: npm run api:check -w moq-wasm
       - name: Build a Vite project from the packed tarball

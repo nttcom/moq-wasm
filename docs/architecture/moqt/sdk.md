@@ -7,7 +7,7 @@
 - **Python SDK**: core の上の再接続・media・pipecat transport。詳細は [`python/sdk.md`](../python/sdk.md)。
 
 ## 目標
-ブラウザ SDK（[`wasm/browser-sdk.md`](../wasm/browser-sdk.md)）と同じ操作（relay 接続、track の購読・配信、namespace 監視）を Python と Rust でも同じ形で書けるようにする。JS の `MoqSession`（`sdk/js/js/src/core/session.ts`）を基準に、3言語でメソッド名と引数の意味をそろえる。対象は **core API** のみ。
+ブラウザ SDK（[`wasm/browser-sdk.md`](../wasm/browser-sdk.md)）と同じ操作（relay 接続、track の購読・配信、namespace 監視）を Python と Rust でも同じ形で書けるようにする。JS の `MoqSession`（`sdk/js/src/core/session.ts`）を基準に、3言語でメソッド名と引数の意味をそろえる。対象は **core API** のみ。
 
 ```mermaid
 flowchart TB

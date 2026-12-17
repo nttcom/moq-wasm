@@ -59,7 +59,7 @@ The Rust and Python SDKs share the core API of `moqt::client`: [Python and Rust 
 | Folder | Docs | Code it describes |
 | --- | --- | --- |
 | `ai-bots/` | [Meeting transcriber](ai-bots/meeting-transcriber.md), [AI demo bots per room](ai-bots/on-demand-rooms.md) | Bots in `examples/python/`, their pages in `examples/browser/examples/`, launched by `bot-dispatcher` |
-| `browser-examples/` | [LivePlayer](browser-examples/live-player.md) | `sdk/js/js/src/media/player`, used by `examples/browser` |
+| `browser-examples/` | [LivePlayer](browser-examples/live-player.md) | `sdk/js/src/media/player`, used by `examples/browser` |
 | `live-translate/` | [Architecture](live-translate/architecture.md) | `examples/rust/live-translate` (package `live-translate`) |
 
 ## Quint models

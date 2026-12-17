@@ -196,4 +196,4 @@ const session = await MoqSession.connect('https://relay.example.com:443', {
 
 - **API docs**: [MoqSession](https://nttcom.github.io/moq-wasm/docs/js/classes/core.MoqSession.html), [LivePlayer](https://nttcom.github.io/moq-wasm/docs/js/classes/media.LivePlayer.html), [LivePlayerOptions](https://nttcom.github.io/moq-wasm/docs/js/types/media.LivePlayerOptions.html), [recording](https://nttcom.github.io/moq-wasm/docs/js/modules/recording.html)
 - **Multi-party meeting**: [Meeting example](https://github.com/nttcom/moq-wasm/tree/master/examples/browser/examples/meeting) (`watchBroadcasts()`)
-- **Changelog**: [CHANGELOG.md](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/js/CHANGELOG.md)
+- **Changelog**: [CHANGELOG.md](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/CHANGELOG.md)

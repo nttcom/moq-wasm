@@ -1,6 +1,6 @@
 # moq-wasm for Python
 
-Async Python SDK for Media over QUIC Transport (MoQT). Connect to a relay over QUIC or WebTransport to exchange raw data tracks, publish or decode media broadcasts, and build Pipecat AI bots interoperable with the [JavaScript](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/js/README.md) and [Rust](https://github.com/nttcom/moq-wasm/blob/master/sdk/rust/README.md) SDKs.
+Async Python SDK for Media over QUIC Transport (MoQT). Connect to a relay over QUIC or WebTransport to exchange raw data tracks, publish or decode media broadcasts, and build Pipecat AI bots interoperable with the [JavaScript](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/README.md) and [Rust](https://github.com/nttcom/moq-wasm/blob/master/sdk/rust/README.md) SDKs.
 
 ## Choose what to install
 
