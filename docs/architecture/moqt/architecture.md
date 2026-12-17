@@ -111,7 +111,7 @@ flowchart LR
 
 All 5 tasks abort when `ConnectionTasks` drops (`ControlReceiver` and `PublishDoneExpiryTask` hold `Weak` refs so they never leak the session). `Session` exposes lightweight `Publisher`/`Subscriber` facades, `Session::closed() -> TransportClose`, `Session::url_scheme()`, `Publisher::begin_publish_namespace` (non-blocking ordered write + `PendingPublishNamespace`), and `Publisher::begin_publish_subscribed_namespace` (announces strictly on a covering `SUBSCRIBE_NAMESPACE` stream, failing with `RequestFailure::NoNamespaceSubscription` on draft-18 when none covers the namespace). A second `GOAWAY` or server-received `GOAWAY` with URI closes with `PROTOCOL_VIOLATION` (§9.4). Client sessions with `follow_go_away: true` route through `MigrationTask` ([`session-migration.md`](session-migration.md)).
 
-### Subgroup stream opens
+### Data stream opens
 `StreamDataSenderFactory::next(priority)` opens through its `Connection`'s `StreamOpenQueue`. One transport `open_uni` is in flight per connection. The stream it yields goes to the waiter with the highest `StreamPriority::transport_priority`, earliest first among equals. quinn wakes every waiting open when the peer returns stream credit, and they race; the queue stops a track that queues many groups from taking that credit ahead of a higher-priority one. The in-flight open outlives the waiter that started it, so no opened stream is lost when that waiter is outranked or dropped. FETCH response streams open through the same queue at rank 0 (`FETCH_TRANSPORT_PRIORITY`), above every subgroup stream and matching the transport default their send stream keeps.
 
 ### `TrackWriter` / `TrackReader`

@@ -6,7 +6,9 @@ const GROUP_POSITION_SHIFT: u32 = SUBGROUP_BITS;
 const PUBLISHER_PRIORITY_SHIFT: u32 = GROUP_POSITION_SHIFT + GROUP_POSITION_BITS;
 const SUBSCRIBER_PRIORITY_SHIFT: u32 = PUBLISHER_PRIORITY_SHIFT + 8;
 
-/// Sits above every subgroup stream and matches the transport default the FETCH stream keeps.
+/// Queue rank of a FETCH response stream. FetchDataSender never sets a
+/// transport priority, so the stream is sent at the transport default 0,
+/// above every StreamPriority::transport_priority (at most -1).
 pub(crate) const FETCH_TRANSPORT_PRIORITY: i32 = 0;
 
 /// draft-14 §7.2 scheduling inputs of one subgroup stream.
