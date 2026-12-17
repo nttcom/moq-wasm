@@ -22,8 +22,6 @@
 //   $Q test --main relay_upstream_drain upstream_drain.qnt
 //   $Q run --main relay_upstream_drain --invariant safety upstream_drain.qnt
 //   $Q verify --main relay_upstream_drain --server-endpoint localhost:19101 --invariant safety --max-steps 8 upstream_drain.qnt
-// Expected violation (send 1, select end before receiver creation):
-//   $Q run --main relay_upstream_drain --invariant noPrematureDrain upstream_drain.qnt
 module relay_upstream_drain {
   pure val LIMIT = 2
   pure val UNKNOWN = LIMIT + 1
@@ -65,7 +63,11 @@ module relay_upstream_drain {
     s' = { ...s, phase: exit, cleanup: if (sent) Queued else Waiting }
 
   action failStart = all { s.phase == Starting, finishTask(Failed) }
-  action takeEarlyEnd = all { s.phase == Starting, sent, finishTask(StartupEnd) }
+  action takeEarlyEnd = all {
+    s.phase == Starting, sent, not(s.observed),
+    if (s.count == 0) finishTask(StartupEnd)
+    else s' = { ...s, observed: true }
+  }
 
   action observe = all {
     selecting, sent, not(s.observed),
@@ -83,7 +85,7 @@ module relay_upstream_drain {
     selecting, not(s.eof),
     s' = { ...s, eof: true }
   }
-  action expire = all { selecting, s.observed, finishTask(Timeout) }
+  action expire = all { s.phase == Starting or selecting, s.observed, finishTask(Timeout) }
   action finishRead = all { s.phase == Reading, complete, finishTask(ReadEnd) }
 
   // A new PUBLISH or session cleanup drops the old IngestTask. The stop
@@ -116,7 +118,12 @@ module relay_upstream_drain {
     s' = s
   }
 
+  val noPrematureDrain =
+    (s.entry == Original and s.cleanup == Queued and s.phase != Failed)
+      implies (s.phase == Timeout or s.eof or s.joined >= s.count)
+
   val safety = and {
+    noPrematureDrain,
     0 <= s.joined and s.joined <= s.accepted and s.accepted <= LIMIT,
     s.observed implies sent,
     s.phase == ReadEnd implies (s.joined == s.accepted and
@@ -131,15 +138,16 @@ module relay_upstream_drain {
     Set(Handled, Discarded).contains(s.cleanup) implies s.entry != Original,
   }
 
-  // Even with successful receiver creation available and no cancellation,
-  // the startup select can report a drain with a counted stream outstanding.
-  val noPrematureDrain =
-    (s.entry == Original and s.cleanup == Queued and s.phase != Failed)
-      implies (s.phase == Timeout or s.eof or s.joined >= s.count)
-
   run startupRaceTest = init.then(publishDone(1)).then(takeEarlyEnd)
-    .then(all { assert(not(noPrematureDrain)), cleanup })
-    .then(all { assert(s.entry == Absent and s.joined == 0), s' = s })
+    .then(all { assert(s.cleanup == Waiting and s.observed), start })
+    .then(accept).then(joinReader).then(finishRead).then(cleanup)
+    .then(all { assert(s.entry == Absent and s.joined == 1), s' = s })
+
+  run startupGraceTest = init.then(publishDone(UNKNOWN)).then(takeEarlyEnd)
+    .then(expire).then(all { assert(s.cleanup == Queued), s' = s })
+
+  run startupZeroTest = init.then(publishDone(0)).then(takeEarlyEnd)
+    .then(all { assert(s.cleanup == Queued), s' = s })
 
   run lateStreamsTest = init.then(publishDone(2)).then(start).then(observe)
     .then(accept).then(joinReader).then(accept)

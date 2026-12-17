@@ -34,6 +34,7 @@ pub(crate) async fn read_track(
     mut receiver: Box<dyn DataReceiver>,
     track_span: Span,
     mut end_receiver: oneshot::Receiver<UpstreamEnd>,
+    mut ending: Option<(UpstreamEnd, Instant)>,
 ) -> TrackReadExit {
     ingest.stamp.status_may_change = !receiver.compares_duplicate_status();
     let cache = ingest.cache.clone();
@@ -42,8 +43,7 @@ pub(crate) async fn read_track(
     let mut live = false;
     let mut receiving = true;
     let mut accepted_streams: u64 = 0;
-    let mut end_open = true;
-    let mut ending: Option<(UpstreamEnd, Instant)> = None;
+    let mut end_open = ending.is_none();
     let stopped = loop {
         let counted_streams_read = readers.is_empty()
             && (!receiving
