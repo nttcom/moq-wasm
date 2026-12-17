@@ -1,7 +1,8 @@
-import type { MoqLocation, MoqSession } from '../core/session'
+import { type CloseInfo, type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { CATALOG_TRACK_NAME, catalogTrackNamespace, extractCatalogTracks } from './catalog'
 import { parseEventTimelineRecords } from './eventTimeline'
+import type { BroadcastCatalog } from './player/broadcastCatalog'
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn
 const CAPTION_US = 4_000_000
@@ -41,14 +42,27 @@ const EVENT_KINDS: Readonly<Record<string, RecordedEventKind>> = {
 /// participant named by that namespace in the replay. Malformed timeline
 /// objects and records, and records without a valid `M`, are skipped; a
 /// rejected subscription or FETCH propagates.
+///
+/// Pass the `BroadcastCatalog` a `LivePlayer` is given (`LivePlayer.start`'s
+/// third argument) to share its one catalog subscription; `session` and
+/// `namespace` are then the catalog's. The catalog stays open for the caller
+/// to close, and either this call or `LivePlayer.start` may begin first.
+/// Event timeline tracks are not shared: this call subscribes each once. A
+/// shared catalog whose publisher is absent rejects without waiting for the
+/// publisher, and closing the catalog or the session rejects the wait.
 export async function readRecordedEvents(
   session: MoqSession,
   namespace: string[],
-  participant: string
+  participant: string,
+  catalog?: BroadcastCatalog
 ): Promise<RecordedEvent[]> {
-  const catalog = await currentCatalog(session, namespace)
+  if (catalog) {
+    session = catalog.session
+    namespace = catalog.namespace
+  }
+  const document = await currentCatalog(session, namespace, catalog)
   const events: RecordedEvent[] = []
-  for (const track of extractCatalogTracks(catalog)) {
+  for (const track of extractCatalogTracks(document)) {
     if (track.packaging !== 'eventtimeline' || !track.eventType) {
       continue
     }
@@ -138,11 +152,15 @@ function mergeEvents(events: RecordedEvent[]): RecordedEvent[] {
 }
 
 /// The newest object of a catalog, through SUBSCRIBE with a joining FETCH
-/// (draft-ietf-moq-msf-02 §5).
+/// (draft-ietf-moq-msf-02 §5), or from a shared `BroadcastCatalog`.
 async function currentCatalog(
   session: Pick<MoqSession, 'subscribeCurrentGroup'>,
-  namespace: string[]
+  namespace: string[],
+  shared?: BroadcastCatalog
 ): Promise<unknown> {
+  if (shared) {
+    return parseCatalog(await sharedCatalogText(shared))
+  }
   const subscription = await session.subscribeCurrentGroup(namespace, CATALOG_TRACK_NAME)
   try {
     for await (const object of subscription) {
@@ -151,6 +169,65 @@ async function currentCatalog(
     throw new Error(`${namespace.join('/')} has no catalog`)
   } finally {
     await subscription.close()
+  }
+}
+
+/// The newest catalog text a shared `BroadcastCatalog` reports, starting its
+/// subscription if needed.
+async function sharedCatalogText(catalog: BroadcastCatalog): Promise<string> {
+  let latest: string | undefined
+  let absent = false
+  let closed = false
+  let sessionClosed: CloseInfo | undefined
+  let wake: (() => void) | undefined
+  const notify = () => {
+    const resume = wake
+    wake = undefined
+    resume?.()
+  }
+  const unlisten = catalog.listen({
+    onCatalog: (text) => {
+      latest = text
+      notify()
+    },
+    onPublisherAbsent: () => {
+      if (latest === undefined) {
+        absent = true
+        notify()
+      }
+    },
+    onClosed: () => {
+      closed = true
+      notify()
+    }
+  })
+  void catalog.session.closed.then((info) => {
+    sessionClosed = info
+    notify()
+  })
+  try {
+    for (;;) {
+      if (latest !== undefined) {
+        return latest
+      }
+      if (sessionClosed !== undefined) {
+        throw new SessionClosedError(sessionClosed)
+      }
+      if (closed) {
+        throw new Error(`${catalog.namespace.join('/')} catalog closed`)
+      }
+      if (absent) {
+        throw new Error(`${catalog.namespace.join('/')} has no catalog`)
+      }
+      await catalog.start()
+      if (latest === undefined && sessionClosed === undefined && !closed && !absent) {
+        await new Promise<void>((resolve) => {
+          wake = resolve
+        })
+      }
+    }
+  } finally {
+    unlisten()
   }
 }
 

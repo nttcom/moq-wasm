@@ -1,5 +1,10 @@
 import { expect, test } from '@playwright/test'
-import type { MoqLocation, MoqSession, MoqSubscription, ReceivedObject } from '../core/session'
+import type { CloseInfo, MoqFetch, MoqLocation, MoqSession, MoqSubscription, ReceivedObject } from '../core/session'
+import { SessionClosedError } from '../core/session'
+import { RequestError, RequestErrorCode } from '../core/requestError'
+import { settle } from '../testing/settle'
+import { BroadcastCatalog } from './player/broadcastCatalog'
+import { FakeTextTrackSession } from './player/testing/fakeTextTrackSession'
 import { readRecordedEvents } from './recordedEvents'
 
 type CatalogSubscription = { objects: ReceivedObject[]; failure?: Error; closed: number }
@@ -22,8 +27,10 @@ function json(value: unknown): Uint8Array {
 }
 
 class FakeRecordedEventsSession {
-  readonly catalogSubscriptions: CatalogSubscription[] = []
   readonly trackSubscriptions = new Map<string, TrackSubscription>()
+  readonly subscribedTracks: string[] = []
+  readonly closed = new Promise<CloseInfo>(() => {})
+  catalogSubscribes = 0
   readonly fetches: { namespace: string[]; track: string; start: MoqLocation; end: MoqLocation }[] = []
   private readonly fetchResults = new Map<string, { objects?: ReceivedObject[]; failure?: Error }>()
 
@@ -36,14 +43,20 @@ class FakeRecordedEventsSession {
     this.fetchResults.set(track, result)
   }
 
+  get isOpen(): boolean {
+    return true
+  }
+
   asSession(): MoqSession {
     return this as unknown as MoqSession
   }
 
   async subscribeCurrentGroup(namespace: string[], track: string): Promise<MoqSubscription> {
     expect([namespace, track]).toEqual([['room', 'alice'], 'catalog'])
+    this.catalogSubscribes += 1
     const catalog = this.catalog
     return {
+      done: new Promise(() => {}),
       async *[Symbol.asyncIterator]() {
         yield* catalog.objects
         if (catalog.failure) {
@@ -58,6 +71,7 @@ class FakeRecordedEventsSession {
 
   async subscribe(namespace: string[], track: string): Promise<MoqSubscription> {
     expect(namespace).toEqual(['room', 'alice'])
+    this.subscribedTracks.push(track)
     const subscription = this.tracks[track] ?? { largest: undefined, closed: 0 }
     this.trackSubscriptions.set(track, subscription)
     if (subscription.closeFailure) {
@@ -461,4 +475,198 @@ test('malformed objects and records, records without a safe integer M and record
       text: 'kept'
     }
   ])
+})
+
+test('readRecordedEvents starts and waits for a fresh shared BroadcastCatalog, subscribing it and each event track once', async () => {
+  // Arrange
+  const catalog: CatalogSubscription = { objects: [object(0n, 0n, EVENT_CATALOG)], closed: 0 }
+  const tracks = {
+    chat: { largest: { groupId: 1n, objectId: 0n }, closed: 0 },
+    transcript: { largest: { groupId: 1n, objectId: 0n }, closed: 0 },
+    reaction: { largest: { groupId: 1n, objectId: 0n }, closed: 0 }
+  }
+  const session = new FakeRecordedEventsSession(catalog, tracks)
+  session.setFetch('chat', { objects: [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))] })
+  session.setFetch('transcript', {
+    objects: [object(1n, 0n, json([{ M: 200, data: { speaker: 'bob', text: 'hi' } }]))]
+  })
+  session.setFetch('reaction', {
+    objects: [object(1n, 0n, json([{ M: 50, data: { emoji: '👍' } }]))]
+  })
+  const shared = new BroadcastCatalog(session.asSession(), ['room', 'alice'])
+
+  // Act: the shared catalog has not been started yet
+  const events = await readRecordedEvents(session.asSession(), ['room', 'alice'], 'alice', shared)
+
+  // Assert: the catalog was not subscribed again and each timeline was subscribed once
+  expect(events.map(({ eventType, atMicros }) => [eventType, atMicros])).toEqual([
+    ['io.example.reaction.v1', 50_000],
+    ['io.skyway.research.moqt.chat.v1', 100_000],
+    ['io.skyway.research.moqt.transcript.v1', 200_000]
+  ])
+  expect(session.catalogSubscribes).toBe(1)
+  expect(session.subscribedTracks).toEqual(['chat', 'transcript', 'reaction'])
+  expect(tracks.chat.closed).toBe(1)
+  expect(tracks.transcript.closed).toBe(1)
+  expect(tracks.reaction.closed).toBe(1)
+  await shared.close()
+  expect(catalog.closed).toBe(1)
+})
+
+class SharedCatalogSession extends FakeTextTrackSession {
+  readonly fetches: { track: string; start: MoqLocation; end: MoqLocation }[] = []
+  readonly fetchObjects = new Map<string, ReceivedObject[]>()
+  catalogError: Error | undefined
+  readonly closed: Promise<CloseInfo>
+  readonly finishSession: (info: CloseInfo) => void
+
+  constructor() {
+    super()
+    const deferred = Promise.withResolvers<CloseInfo>()
+    this.closed = deferred.promise
+    this.finishSession = deferred.resolve
+  }
+
+  override async subscribeCurrentGroup(
+    namespace: string[],
+    track: string,
+    options: Parameters<FakeTextTrackSession['subscribeCurrentGroup']>[2] = {}
+  ): Promise<MoqSubscription> {
+    if (track === 'catalog' && this.catalogError) {
+      throw this.catalogError
+    }
+    return super.subscribeCurrentGroup(namespace, track, options)
+  }
+
+  async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+    this.fetches.push({ track, start, end })
+    const objects = this.fetchObjects.get(track) ?? []
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield* objects
+      }
+    } as unknown as MoqFetch
+  }
+}
+
+function sharedCatalogSession(): SharedCatalogSession {
+  const fake = new SharedCatalogSession()
+  fake.largest = { groupId: 1n, objectId: 0n }
+  fake.fetchObjects.set('chat', [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))])
+  return fake
+}
+
+test('a shared BroadcastCatalog that already has its catalog is read without another catalog SUBSCRIBE', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await shared.start()
+  fake.open('catalog')[0].deliver(1n, new TextDecoder().decode(EVENT_CATALOG))
+  await settle()
+
+  // Act
+  const events = await readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)
+
+  // Assert: the existing catalog was used, and each timeline was subscribed once
+  expect(events.map(({ text }) => text)).toEqual(['hello'])
+  expect(fake.subscriptions.filter(({ track }) => track === 'catalog')).toHaveLength(1)
+  expect(fake.subscriptions.filter(({ track }) => track === 'chat')).toHaveLength(1)
+  expect(fake.subscriptions.filter(({ track }) => track === 'transcript')).toHaveLength(1)
+  expect(fake.subscriptions.filter(({ track }) => track === 'reaction')).toHaveLength(1)
+  await shared.close()
+})
+
+test('a shared BroadcastCatalog started by readRecordedEvents is reused by a later listener and start', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+
+  // Act
+  const reading = readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)
+  await settle()
+  fake.open('catalog')[0].deliver(1n, new TextDecoder().decode(EVENT_CATALOG))
+  const events = await reading
+  const late: string[] = []
+  shared.listen({
+    onCatalog: (text) => late.push(text),
+    onPublisherAbsent: () => {}
+  })
+  await shared.start()
+
+  // Assert: the later reader gets the existing catalog and no second SUBSCRIBE is sent
+  expect(events.map(({ text }) => text)).toEqual(['hello'])
+  expect(late).toHaveLength(1)
+  expect(fake.subscriptions.filter(({ track }) => track === 'catalog')).toHaveLength(1)
+  await shared.close()
+})
+
+test('a shared BroadcastCatalog whose publisher is absent rejects without waiting for the publisher', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  fake.absent = true
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+
+  // Act / Assert
+  await expect(readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)).rejects.toThrow(
+    'room/alice has no catalog'
+  )
+  await shared.close()
+})
+
+test('a shared BroadcastCatalog whose start rejects propagates that error', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  const failure = new Error('relay refused the catalog')
+  fake.catalogError = failure
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+
+  // Act / Assert
+  await expect(readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)).rejects.toBe(failure)
+})
+
+test('a shared BroadcastCatalog that ends before its first catalog rejects', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await shared.start()
+
+  // Act
+  const reading = readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)
+  await settle()
+  fake.open('catalog')[0].end({ code: 'TRACK_ENDED', reason: 'left' })
+
+  // Assert
+  await expect(reading).rejects.toThrow('room/alice has no catalog')
+  await shared.close()
+})
+
+test('closing a shared BroadcastCatalog while readRecordedEvents waits rejects it', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await shared.start()
+  const reading = readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)
+  await settle()
+
+  // Act
+  await shared.close()
+
+  // Assert
+  await expect(reading).rejects.toThrow('room/alice catalog closed')
+})
+
+test('closing the session while readRecordedEvents waits rejects with SessionClosedError', async () => {
+  // Arrange
+  const fake = sharedCatalogSession()
+  const shared = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await shared.start()
+  const reading = readRecordedEvents(fake.session, ['room', 'alice'], 'alice', shared)
+  await settle()
+
+  // Act
+  fake.finishSession({ code: 16, reason: 'lost' })
+
+  // Assert
+  await expect(reading).rejects.toBeInstanceOf(SessionClosedError)
+  await shared.close()
 })

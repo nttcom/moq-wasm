@@ -96,6 +96,7 @@ export class BroadcastCatalog {
 export type BroadcastCatalogListener = {
     onCatalog(text: string): void;
     onPublisherAbsent(done: PublishDone | undefined): void;
+    onClosed?(): void;
 };
 
 // @public (undocumented)
@@ -737,7 +738,7 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
-export function readRecordedEvents(session: MoqSession, namespace: string[], participant: string): Promise<RecordedEvent[]>;
+export function readRecordedEvents(session: MoqSession, namespace: string[], participant: string, catalog?: BroadcastCatalog): Promise<RecordedEvent[]>;
 
 // @public (undocumented)
 export type RecordedEvent = {

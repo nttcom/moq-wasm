@@ -1,5 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import { readRecordedEvents } from 'moq-wasm/media'
+import { BroadcastCatalog, LivePlayer, readRecordedEvents } from 'moq-wasm/media'
 
 /// The first object of each of `tracks` in `namespace`, parsed as JSON, in `tracks` order. Reads them as a
 /// player joins a live broadcast: SUBSCRIBE_NAMESPACE on `prefix` until it announces `namespace`, then
@@ -74,5 +74,28 @@ export async function announcedNamespaces(relay: string, prefix: string[], waitM
     return namespaces
   } finally {
     session.close()
+  }
+}
+
+/// Starts a LivePlayer on a replay namespace and then reads its events on the same session,
+/// sharing one BroadcastCatalog between them.
+export async function readEventsWithPlayer(
+  relay: string,
+  namespace: string[],
+  participant: string
+): Promise<unknown[]> {
+  const session = await MoqSession.connect(relay)
+  const catalog = new BroadcastCatalog(session, namespace)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const player = new LivePlayer({ container })
+  try {
+    await player.start(session, namespace, catalog)
+    return await readRecordedEvents(session, namespace, participant, catalog)
+  } finally {
+    await player.dispose()
+    await catalog.close()
+    session.close()
+    container.remove()
   }
 }

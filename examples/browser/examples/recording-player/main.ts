@@ -1,5 +1,5 @@
 import { MoqSession } from 'moq-wasm'
-import { LivePlayer, PlaybackGroup, type RecordedEvent, readRecordedEvents } from 'moq-wasm/media'
+import { BroadcastCatalog, LivePlayer, PlaybackGroup, type RecordedEvent, readRecordedEvents } from 'moq-wasm/media'
 import { type Recording, openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
@@ -16,6 +16,7 @@ import { t } from '../../utils/i18n'
 /// participant's camera or screen share for one of the times they joined.
 type Source = {
   player: LivePlayer
+  catalog: BroadcastCatalog
   container: HTMLElement
 }
 
@@ -190,23 +191,25 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   container.hidden = true
   container.dataset.namespace = key
   tile.caption.before(container)
+  const log = (level: 'info' | 'warn' | 'error', message: string) => {
+    if (level === 'error' || level === 'warn') {
+      console[level](`[${key}] ${message}`)
+    }
+  }
+  const catalog = new BroadcastCatalog(current.session, namespace, { onLog: log })
   const player = new LivePlayer({
     container,
     callbacks: {
       onStateChange: requestRender,
-      onLog: (level, message) => {
-        if (level === 'error' || level === 'warn') {
-          console[level](`[${key}] ${message}`)
-        }
-      }
+      onLog: log
     }
   })
-  const source: Source = { player, container }
+  const source: Source = { player, catalog, container }
   current.sources.set(key, source)
   tile.sources.push(source)
-  // Read the catalog for the events before the player starts, which follows the catalog from then
-  // on, so that the session does not subscribe to it twice at once.
-  const events = await readRecordedEvents(current.session, namespace, participant).catch((error: unknown) => {
+  current.group.add(player)
+  await player.start(current.session, namespace, catalog)
+  const events = await readRecordedEvents(current.session, namespace, participant, catalog).catch((error: unknown) => {
     failureOf(current)(error)
     return []
   })
@@ -214,8 +217,6 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
     return
   }
   current.events = [...current.events, ...events]
-  current.group.add(player)
-  await player.start(current.session, namespace)
 }
 
 /// From the earliest start to the latest end of the sources' ranges; undefined
@@ -420,6 +421,7 @@ async function closeRecording(): Promise<void> {
   current.group.pause()
   current.recording.close()
   await Promise.allSettled([...current.sources.values()].map(({ player }) => player.stop()))
+  await Promise.allSettled([...current.sources.values()].map(({ catalog }) => catalog.close()))
   current.session.close()
 }
 
