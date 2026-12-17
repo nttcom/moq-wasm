@@ -2,6 +2,7 @@ import type { MoqSession } from 'moq-wasm'
 import {
   type LocalBroadcast,
   type LocalSource,
+  type MediaKind,
   type VideoEncodingOptions,
   createBroadcast,
   rnnoise
@@ -35,11 +36,7 @@ const MICROPHONE_RECAPTURE_RETRY_DELAY_MS = 1000
 export class MediaPublisher {
   private handlers: MediaPublisherHandlers = {}
   private broadcast: LocalBroadcast | null = null
-  private camera: LocalSource | null = null
-  private screenShare: LocalSource | null = null
 
-  private cameraStream: MediaStream | null = null
-  private screenShareStream: MediaStream | null = null
   private audioStream: MediaStream | null = null
 
   private videoEncodingSettings: VideoEncodingSettings = INITIAL_CAMERA_ENCODING_SETTINGS
@@ -62,12 +59,7 @@ export class MediaPublisher {
       offerChat: true,
       onError: (error) => this.handlers.onPublishError?.(getErrorMessage(error))
     })
-    this.camera = await this.broadcast.addSource('camera', {
-      label: 'Camera',
-      ...sourceVideoEncoding(this.videoEncodingSettings),
-      renditions: CAMERA_RENDITIONS,
-      audioProcessor: this.audioProcessor()
-    })
+    await this.cameraSource()
   }
 
   setHandlers(handlers: MediaPublisherHandlers): void {
@@ -86,142 +78,130 @@ export class MediaPublisher {
   /// from now on without capturing it again.
   async setNoiseSuppression(enabled: boolean): Promise<void> {
     this.noiseSuppression = enabled
-    await this.camera?.setAudioProcessor(this.audioProcessor())
+    await this.broadcast?.source('camera')?.setAudioProcessor(this.audioProcessor())
   }
 
   /// Applies new capture constraints to the running camera, or replaces it in
   /// the same published track when another device is picked.
   async startCamera(deviceId?: string): Promise<void> {
-    const camera = this.started()
-    const current = this.cameraStream?.getVideoTracks()[0]
+    const camera = await this.cameraSource()
+    const current = camera.stream.getVideoTracks()[0]
     if (current && (!deviceId || current.getSettings().deviceId === deviceId)) {
       await current.applyConstraints(this.videoConstraints())
       return
     }
-    const previous = this.cameraStream
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        ...this.videoConstraints(),
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {})
-      },
-      audio: false
+    await camera.setVideo({
+      ...this.videoConstraints(),
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {})
     })
-    try {
-      this.cameraStream = stream
+    const stream = previewStream(camera, 'video')
+    if (stream) {
       this.handlers.onLocalCameraStream?.(stream)
-      const [track] = stream.getVideoTracks()
-      track.onended = () => {
-        if (this.cameraStream === stream) {
-          this.stopCamera().catch((error) => console.warn('Failed to stop camera on track end', error))
-        }
-      }
-      await camera.setVideo(track)
-    } catch (error) {
-      this.cameraStream = previous
-      this.handlers.onLocalCameraStream?.(previous)
-      releaseStream(stream)
-      throw error
     }
-    releaseStream(previous)
   }
 
   async stopCamera(): Promise<void> {
-    const stream = this.cameraStream
-    this.cameraStream = null
     this.handlers.onLocalCameraStream?.(null)
-    await this.camera?.setVideo(false)
-    releaseStream(stream)
+    await this.broadcast?.source('camera')?.setVideo(false)
   }
 
   async startScreenShare(): Promise<void> {
-    if (this.screenShareStream) {
+    if (this.broadcast?.source(SCREEN_SHARE_SOURCE)) {
       return
     }
-    this.started()
     const broadcast = this.broadcast
     if (!broadcast) {
-      return
+      throw new Error('the media publisher has not started')
     }
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false })
-    this.screenShareStream = stream
-    this.handlers.onLocalScreenShareStream?.(stream)
-    const [track] = stream.getVideoTracks()
-    track.onended = () => {
-      this.stopScreenShare().catch((error) => console.warn('Failed to stop screen share on track end', error))
-    }
-    this.screenShare = await broadcast.addSource(SCREEN_SHARE_SOURCE, {
+    const source = await broadcast.addSource(SCREEN_SHARE_SOURCE, {
       label: 'Screen',
-      stream,
+      display: { video: { frameRate: 30 }, audio: false },
       ...sourceVideoEncoding(this.screenShareEncodingSettings),
       renditions: SCREEN_SHARE_RENDITIONS
     })
+    const stream = previewStream(source, 'video')
+    if (!stream) {
+      await broadcast.removeSource(SCREEN_SHARE_SOURCE)
+      return
+    }
+    source.listen({
+      onEnded: () => {
+        if (!this.broadcast?.source(SCREEN_SHARE_SOURCE)) {
+          this.handlers.onLocalScreenShareStream?.(null)
+        }
+      }
+    })
+    this.handlers.onLocalScreenShareStream?.(stream)
   }
 
   async stopScreenShare(): Promise<void> {
-    const stream = this.screenShareStream
-    this.screenShareStream = null
-    this.screenShare = null
     this.handlers.onLocalScreenShareStream?.(null)
     await this.broadcast?.removeSource(SCREEN_SHARE_SOURCE)
-    releaseStream(stream)
   }
 
   /// Replaces a running microphone in the same published track.
   async startAudio(deviceId?: string): Promise<void> {
-    this.started()
-    const previous = this.audioStream
-    const stream = await this.captureAudio(deviceId)
-    try {
-      await this.attachAudioStream(stream)
-    } catch (error) {
-      this.audioStream = previous
-      this.handlers.onLocalAudioStream?.(previous)
-      releaseStream(stream)
-      throw error
+    const camera = await this.cameraSource()
+    await camera.setAudio(this.audioConstraints(deviceId))
+    const stream = previewStream(camera, 'audio')
+    if (stream) {
+      this.audioStream = stream
+      this.handlers.onLocalAudioStream?.(stream)
     }
-    releaseStream(previous)
   }
 
   async stopAudio(): Promise<void> {
-    const stream = this.audioStream
     this.audioStream = null
     this.handlers.onLocalAudioStream?.(null)
-    await this.camera?.setAudio(false)
-    releaseStream(stream)
+    await this.broadcast?.source('camera')?.setAudio(false)
   }
 
   setVideoEncodingSettings(settings: VideoEncodingSettings): void {
     this.videoEncodingSettings = settings
-    this.camera?.setVideoEncoding(sourceVideoEncoding(settings))
+    this.broadcast?.source('camera')?.setVideoEncoding(sourceVideoEncoding(settings))
   }
 
   setScreenShareEncodingSettings(settings: VideoEncodingSettings): void {
     this.screenShareEncodingSettings = settings
-    this.screenShare?.setVideoEncoding(sourceVideoEncoding(settings))
+    this.broadcast?.source(SCREEN_SHARE_SOURCE)?.setVideoEncoding(sourceVideoEncoding(settings))
   }
 
   async dispose(): Promise<void> {
-    for (const stream of [this.cameraStream, this.screenShareStream, this.audioStream]) {
-      releaseStream(stream)
-    }
-    this.cameraStream = null
-    this.screenShareStream = null
     this.audioStream = null
-    await this.broadcast?.close()
+    const broadcast = this.broadcast
     this.broadcast = null
-    this.camera = null
-    this.screenShare = null
+    await broadcast?.close()
   }
 
   private audioProcessor() {
     return this.noiseSuppression ? rnnoise : undefined
   }
 
-  private started(): LocalSource {
-    if (!this.camera) {
+  private async cameraSource(): Promise<LocalSource> {
+    const broadcast = this.broadcast
+    if (!broadcast) {
       throw new Error('the media publisher has not started')
     }
-    return this.camera
+    const existing = broadcast.source('camera')
+    if (existing) {
+      return existing
+    }
+    const camera = await broadcast.addSource('camera', {
+      label: 'Camera',
+      ...sourceVideoEncoding(this.videoEncodingSettings),
+      renditions: CAMERA_RENDITIONS,
+      audioProcessor: this.audioProcessor()
+    })
+    camera.listen({
+      onTrackEnded: (kind) => {
+        if (kind === 'video') {
+          this.stopCamera().catch((error) => console.warn('Failed to stop camera on track end', error))
+        } else {
+          void this.recaptureEndedAudio()
+        }
+      }
+    })
+    return camera
   }
 
   private videoConstraints(): MediaTrackConstraints {
@@ -232,34 +212,34 @@ export class MediaPublisher {
     }
   }
 
-  private captureAudio(deviceId?: string): Promise<MediaStream> {
-    return navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...this.audioCaptureConstraints,
-        channelCount: { ideal: 1 },
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {})
-      },
-      video: false
-    })
+  private audioConstraints(deviceId?: string): MediaTrackConstraints {
+    return {
+      ...this.audioCaptureConstraints,
+      channelCount: { ideal: 1 },
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {})
+    }
   }
 
-  private async attachAudioStream(stream: MediaStream): Promise<void> {
-    this.audioStream = stream
-    this.handlers.onLocalAudioStream?.(stream)
-    const [track] = stream.getAudioTracks()
-    track.onended = () => void this.recaptureEndedAudio(stream)
-    await this.started().setAudio(track)
-  }
-
-  private async recaptureEndedAudio(endedStream: MediaStream): Promise<void> {
+  private async recaptureEndedAudio(): Promise<void> {
+    const endedStream = this.audioStream
+    if (!endedStream) {
+      return
+    }
     console.warn(`${AUDIO_PUBLISHER_LOG_PREFIX} microphone track ended; capturing the default device`)
     let stream: MediaStream | null
     try {
-      stream = await captureWithRetry(() => this.captureAudio(), {
-        maxAttempts: MAX_MICROPHONE_RECAPTURE_ATTEMPTS,
-        retryDelayMs: MICROPHONE_RECAPTURE_RETRY_DELAY_MS,
-        isCancelled: () => this.audioStream !== endedStream
-      })
+      stream = await captureWithRetry(
+        async () => {
+          const camera = await this.cameraSource()
+          await camera.setAudio(this.audioConstraints())
+          return new MediaStream(camera.stream.getAudioTracks())
+        },
+        {
+          maxAttempts: MAX_MICROPHONE_RECAPTURE_ATTEMPTS,
+          retryDelayMs: MICROPHONE_RECAPTURE_RETRY_DELAY_MS,
+          isCancelled: () => this.audioStream !== endedStream
+        }
+      )
     } catch (error) {
       console.warn(`${AUDIO_PUBLISHER_LOG_PREFIX} no microphone to replace the ended one`, error)
       await this.stopAudio()
@@ -267,19 +247,21 @@ export class MediaPublisher {
       return
     }
     if (!stream) {
+      const camera = this.broadcast?.source('camera')
+      if (camera?.stream.getAudioTracks()[0]?.readyState === 'ended') {
+        await camera.setAudio(false)
+      }
       return
     }
-    releaseStream(this.audioStream)
-    await this.attachAudioStream(stream)
+    this.audioStream = stream
+    this.handlers.onLocalAudioStream?.(stream)
     this.handlers.onMicrophoneSwitched?.(stream.getAudioTracks()[0])
   }
 }
 
-function releaseStream(stream: MediaStream | null): void {
-  stream?.getTracks().forEach((track) => {
-    track.onended = null
-    track.stop()
-  })
+function previewStream(source: LocalSource, kind: MediaKind): MediaStream | null {
+  const tracks = kind === 'video' ? source.stream.getVideoTracks() : source.stream.getAudioTracks()
+  return tracks.length > 0 ? new MediaStream(tracks) : null
 }
 
 function sourceVideoEncoding({
