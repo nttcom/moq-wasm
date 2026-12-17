@@ -66,7 +66,7 @@ impl TokenKeeper {
         read_claims: TokenClaimsReader,
     ) -> anyhow::Result<Self> {
         let token = session.current_token()?;
-        let claims = TokenClaims::read(&read_claims, &token)?;
+        let claims = read_claims.read(&token)?;
         let (expired_sender, expired) = watch::channel(false);
         let task = executor::spawn("moqt-token-keeper", async move {
             if keep_fresh(&session, &refresh, &read_claims, token, claims)
@@ -128,7 +128,7 @@ async fn renew(
         }
         let attempt = async {
             let next = (refresh.0)(token.to_string()).await?;
-            let next_claims = claims.later(TokenClaims::read(read_claims, &next)?)?;
+            let next_claims = claims.later(read_claims.read(&next)?)?;
             session
                 .refresh_token_for(next.clone(), next_claims.app_id.clone())
                 .await?;
