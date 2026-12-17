@@ -21,13 +21,13 @@
 //   sending).
 // - `unsubscribe`: removes the carried record on an idle subscription.
 //
-// Known defect: today's code (`subscriber_forward_update_current`,
-// `FIX_SERIALIZED_UPDATES = false`) does not serialize concurrent updates, so
-// two updates can leave `last_update`, the carried option, and the last
-// update written on each connection disagreeing; a later update then repeats
-// fields the peer did not last receive. `subscriber_forward_update_serialized`
-// is the intended fix behavior and passes; turning off the carried-filter
-// guard (`end_group > 0`) there fails `carriedFilterConsistent`.
+// `subscriber_forward_update_current` serializes whole updates
+// (`FIX_SERIALIZED_UPDATES`, the per-subscription `last_update` mutex).
+// Without it (`subscriber_forward_update_without_serialized_updates`), two
+// updates can leave `last_update`, the carried option, and the last update
+// written on each connection disagreeing; a later update then repeats fields
+// the peer did not last receive. Turning off the carried-filter guard
+// (`end_group > 0`) fails `carriedFilterConsistent`.
 //
 // Simplification: the original start location is the constant 0 in
 // `INITIAL_OPTION`, while Rust derives it from `content_exists().largest()`.
@@ -39,7 +39,7 @@
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck subscriber_forward_update.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main subscriber_forward_update_tests subscriber_forward_update.qnt
-//   npx -y @informalsystems/quint@0.34.0 run --main subscriber_forward_update_serialized --invariant=safety --max-samples=10000 --seed=1 subscriber_forward_update.qnt
+//   npx -y @informalsystems/quint@0.34.0 run --main subscriber_forward_update_current --invariant=safety --max-samples=10000 --seed=1 subscriber_forward_update.qnt
 //   ./check.sh subscriber_forward_update.qnt
 // models: crates/moqt/src/modules/moqt/domains/subscriber/update.rs
 // models: crates/moqt/src/modules/moqt/domains/subscription.rs
@@ -450,27 +450,24 @@ module subscriber_forward_update {
   }
 }
 
-// The implementation today: concurrent updates are not serialized (the known
-// defect), and the quiescent consistency assertions have an honest
-// counterexample. `subscriber_forward_update_serialized` is the intended fix.
-// expect: violation
-module subscriber_forward_update_current {
-  import subscriber_forward_update(
-    FIX_SERIALIZED_UPDATES = false,
-    CHECK_CARRIED_FILTER = true,
-  ).*
-}
-
-// The intended fix behavior: updates serialized from compute through sends.
 // expect: ok
-module subscriber_forward_update_serialized {
+module subscriber_forward_update_current {
   import subscriber_forward_update(
     FIX_SERIALIZED_UPDATES = true,
     CHECK_CARRIED_FILTER = true,
   ).*
 }
 
-// Negative control on the serialized model: without updating the carried
+// Negative control: concurrent updates not serialized.
+// expect: violation
+module subscriber_forward_update_without_serialized_updates {
+  import subscriber_forward_update(
+    FIX_SERIALIZED_UPDATES = false,
+    CHECK_CARRIED_FILTER = true,
+  ).*
+}
+
+// Negative control: without updating the carried
 // filter on a narrowing update, the carried option stays open while the
 // effective option narrows.
 // expect: violation
@@ -481,7 +478,7 @@ module subscriber_forward_update_without_carried_filter {
   ).*
 }
 
-// Deterministic run tests on the serialized model.
+// Deterministic run tests on the current model.
 module subscriber_forward_update_tests {
   import subscriber_forward_update(
     FIX_SERIALIZED_UPDATES = true,
