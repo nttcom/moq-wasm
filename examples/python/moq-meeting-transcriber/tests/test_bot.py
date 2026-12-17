@@ -18,6 +18,8 @@ ARGS = argparse.Namespace(
     ("name", "expected"),
     [
         ("granite-speech-5-470m", SharedCpuModel),
+        ("cohere-transcribe-2.0-nano", SharedCpuModel),
+        ("haas-ja-ternary", SharedCpuModel),
         (GRANITE_SPEECH, GraniteSpeechRecognizer),
         ("qwen3-asr", HttpRecognizer),
     ],
