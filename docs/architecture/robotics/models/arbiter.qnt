@@ -95,7 +95,6 @@ module arbiter {
     accept(call(k, w, n, age, dt, t))
   }
 
-  // Check the observed transition against the contract from the pre-call state.
   val eligible = {
     val w = event.who
     val age = event.now - event.basis
