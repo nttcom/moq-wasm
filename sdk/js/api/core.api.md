@@ -132,7 +132,7 @@ export class MoqSession {
     fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch>;
     // (undocumented)
     get isOpen(): boolean;
-    // (undocumented)
+    // @internal (undocumented)
     mp4Broadcast(namespace: string[], index: Moqt.Mp4Index): Moqt.Mp4Broadcast;
     // (undocumented)
     publishTrack(namespace: string[], track: string, options?: PublishTrackOptions): Promise<Moqt.TrackWriter>;

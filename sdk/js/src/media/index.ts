@@ -87,4 +87,5 @@ export {
   buildMsfCatalogJson,
   extractCatalogTracks
 } from './catalog'
-export { Mp4AudioTrack, Mp4Broadcast, Mp4Index, Mp4SampleTable, Mp4VideoTrack, parseCatalog } from '../../pkg/moqt'
+export { Mp4Broadcast, parseCatalog } from '../../pkg/moqt'
+export { type Mp4AudioInfo, type Mp4VideoInfo, Mp4File, openMp4 } from './mp4File'

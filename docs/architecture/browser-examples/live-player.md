@@ -198,7 +198,7 @@ stateDiagram-v2
 ### Controls, Seek Bar & MP4 Publisher
 - **Controls**: Auto-hide overlay (and cursor in fullscreen); 500 ms stall spinner; play/pause (pausing review freezes; resuming live re-anchors/jumps to edge); volume slider; `LIVE` status/return button; fullscreen.
 - **Seek bar & elapsed time**: Spans replayable 60 s window (`Home` oldest, `End` live/VOD end). Thumb stays at seek anchor while fill/readouts step 1 s at a time to avoid burst jitter. Live broadcasts have no elapsed-from-start (`elapsedMsAt` = `undefined`); VOD shows `position / broadcast` from MSF media timeline.
-- **MP4 publisher (`Mp4Broadcast`)**: Streams local H.264 + AAC/MP3 files via `mediapack::mp4::Mp4Index` (`moov` + file size, then `File.slice`) on its own session, pacing in decode order + reorder delay, with WebCodecs local preview (`viewer delay`), `Publish Streams` ledger, and 60 s FETCH cache.
+- **MP4 publisher (`Mp4Broadcast`)**: Streams local H.264 + AAC/MP3 files opened with `moq-wasm/media`'s `openMp4` (`mp4::parse_atom_header` through wasm interprets ordinary, 64-bit and end-of-file atom sizes with bounds checks; `Mp4File` owns the `mediapack::mp4::Mp4Index` and reads samples through `Blob.slice`) on its own session, pacing in decode order + reorder delay, with WebCodecs local preview (`viewer delay`), `Publish Streams` ledger, and 60 s FETCH cache.
 
 ## Consumers & Test IDs
 Test IDs: `live-viewer-*` (page), `live-player-*` (player & controls).

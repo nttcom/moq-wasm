@@ -7,6 +7,7 @@ pub mod muxer;
 mod track;
 pub mod track_muxer;
 
+pub use atom::{AtomHeader, parse_atom_header};
 pub use demuxer::Demuxer;
 pub use index::{IndexedSample, Mp4Index, SampleKind};
 pub use muxer::Fmp4Muxer;

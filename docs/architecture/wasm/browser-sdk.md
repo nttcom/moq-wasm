@@ -67,7 +67,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 | Subpath | 公開内容 |
 | --- | --- |
 | `moq-wasm` | core: `init`, `MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`, `RequestError`, `SessionClosedError`, 型 |
-| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `readRecordedEventTimelines` |
+| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEventTimelines` |
 | `moq-wasm/media/{player,controls}.css` | プレイヤー / コントロール用スタイル |
 | `moq-wasm/recording` | `openRecording`, `Recording`, `RecorderError`, `listRecordings`, `Recorder`, `RoomRecording`（recorder HTTP API のみ。wasm/media 非依存） |
 | `moq-wasm/element` | `<moq-player>`（import 時に `customElements.define` を実行） |
@@ -97,6 +97,7 @@ JS にはブラウザ固有処理（capture・encoder 設定・keyframe 要求�
 - **Audio Level**: JS が capture サンプルから計算し `pushAudio` に渡す → `broadcast` が LOC Audio Level property (draft-ietf-moq-loc-04) に書く。
 - **多コーデック**: 映像 H.264/H.265/VP8/VP9/AV1、音声 AAC (`decoderConfig.description` → `AudioConfig::Aac`)/Opus/A-law/MP3 に対応。VP9 level は画面サイズに収まる最小値で catalog と `vpcC` を一致させる。
 - **CMAF opt-in**: ブラウザ配信は既定で CMAF 兄弟 track を作らない。`addSource` の `cmaf: true` で映像と rendition のみ生成（Opus 音声不可）。LOC と encoder を共有。
+- **MP4 配信 (`openMp4` / `Mp4File`)**: 進行 MP4 から `moov` までを疎な Blob 読み出し（atoms は `crates/mediapack` の `parse_atom_header` + wasm `parseMp4AtomHeader` で通常・64-bit・ファイル末尾までのサイズと境界を検査）で索引し、`Mp4File` が wasm index とサンプル列を所有する。`readSamplePayload` はサンプル単位で Blob を読み、映像を Annex B に変換する。ページは `mp4Broadcast(session, namespace)` で `Mp4Broadcast` を作り、decode 順の pacing と preview のみを持つ。`free()`（`Symbol.dispose`）が index を解放する。
 
 ### 映像 encoder ウォームアップ (`EncoderWarmUp`)
 macOS Chrome (Chrome 156 確認) では最初の `VideoEncoder` 起動に数秒かかり、滞留した古いフレームがまとめて live 配信され受信ジッターバッファーを膨らませる。映像 worker (`media/internal/encoders/videoEncoder.ts`) は encoder 生成ごとに先頭1フレームを keyframe として encode し `flush()` 完了まで出力を破棄（間の入力は `frameDropped` 計上）、破棄出力の `decoderConfig` を最初の live 出力へ引き継ぐ。
