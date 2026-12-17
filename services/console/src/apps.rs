@@ -39,6 +39,7 @@ pub(crate) async fn create_app(
         created_at: Some(now),
         rotated_at: None,
         phone: None,
+        stream_keys: Vec::new(),
     };
     store
         .update(|apps| {

@@ -20,7 +20,7 @@ Loads and atomically updates the JSON registry of apps whose secrets sign client
 ]
 ```
 
-Every entry requires non-empty `appId` and `secret` plus `isRelay`. An optional `phone` block (`numbers`, `callWebhook`, `allowedDestinations`) configures SIP gateway routing. Seed a new file or GCS object with `[]` before calling `load()` or `update()`.
+Every entry requires non-empty `appId` and `secret` plus `isRelay`. An optional `phone` block (`numbers`, `callWebhook`, `allowedDestinations`) configures SIP gateway routing, and an optional `streamKeys` array (`keyId`, `secret`, `namespace`, `name`, `createdAt`) holds the app's ingest stream keys. Seed a new file or GCS object with `[]` before calling `load()` or `update()`.
 
 ## Usage
 
@@ -57,7 +57,7 @@ store
 | --- | --- |
 | `RegistryStore` | Async `load()` → `Apps` and optimistic-concurrency `update(\|&mut Vec<App>\| ...)` |
 | `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`) |
-| `Apps`, `App`, `Phone`, `is_e164` | Validated app collection and SIP phone configuration |
+| `Apps`, `App`, `Phone`, `StreamKey`, `is_e164`, `is_stream_key_id` | Validated app collection, SIP phone configuration, and ingest stream keys (`Apps::stream_key` looks one up by `keyId`) |
 | `testing` feature | Exposes `testing::TemporaryRegistryFile` for tests (`[dev-dependencies]` only) |
 
 ## Backends & caveats
@@ -69,7 +69,7 @@ store
 
 - **Environment resolution**: `Location::from_env` returns `Ok(None)` when neither env var is set, fails if both are set, defaults `object` to `"registry.json"`. Cloud Storage uses `object_store`'s Application Default Credentials (service-account files, ADC, or the GCE metadata server).
 - **Optimistic retries**: `update()` skips writing when unchanged, validates via `Apps::new`, and retries up to 5 attempts on conflict.
-- **Validation**: `Apps::new` rejects empty `appId`/`secret`, duplicate `appId`, invalid E.164 numbers/prefixes, phone numbers without `callWebhook`, and phone numbers shared across two apps. Unknown JSON fields are dropped on write.
+- **Validation**: `Apps::new` rejects empty `appId`/`secret`, duplicate `appId`, invalid E.164 numbers/prefixes, phone numbers without `callWebhook`, phone numbers shared across two apps, and stream keys with a `keyId` other than `sk_` + 32 lowercase hex (`is_stream_key_id`) or shared across apps, a `secret` outside 10 to 79 characters, or a `namespace` with an empty `/`-separated element. Unknown JSON fields are dropped on write.
 
 ## Further reading
 

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::RangeInclusive};
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,57 @@ pub struct App {
     pub rotated_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<Phone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stream_keys: Vec<StreamKey>,
+}
+
+/// A long-lived key an encoder (OBS, ffmpeg) uses to publish to the app over
+/// RTMPS or SRT through the ingest gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamKey {
+    /// Public `sk_` ID, unique across all apps; sent in plaintext in the SRT stream ID.
+    pub key_id: String,
+    /// 10–79 characters; the SRT passphrase and the part after `.` in the RTMP key `<keyId>.<secret>`.
+    pub secret: String,
+    /// Path under the app; the key publishes to `<appId>/<namespace>`.
+    pub namespace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub created_at: u64,
+}
+
+pub const STREAM_KEY_ID_PREFIX: &str = "sk_";
+const STREAM_KEY_SECRET_LENGTHS: RangeInclusive<usize> = 10..=79;
+
+/// `sk_` and 32 lowercase hex digits.
+pub fn is_stream_key_id(text: &str) -> bool {
+    text.strip_prefix(STREAM_KEY_ID_PREFIX).is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+impl StreamKey {
+    fn validate(&self, index: usize, key_index: usize) -> anyhow::Result<()> {
+        let field = format!("apps[{index}].streamKeys[{key_index}]");
+        if !is_stream_key_id(&self.key_id) {
+            bail!("{field}.keyId must be {STREAM_KEY_ID_PREFIX:?} and 32 lowercase hex digits");
+        }
+        if !STREAM_KEY_SECRET_LENGTHS.contains(&self.secret.len()) {
+            bail!(
+                "{field}.secret must be {} to {} characters",
+                STREAM_KEY_SECRET_LENGTHS.start(),
+                STREAM_KEY_SECRET_LENGTHS.end()
+            );
+        }
+        if self.namespace.split('/').any(str::is_empty) {
+            bail!("{field}.namespace must be `/`-separated non-empty elements");
+        }
+        Ok(())
+    }
 }
 
 /// The app's phone settings on the SIP gateway
@@ -76,6 +127,7 @@ impl Apps {
     pub fn new(apps: Vec<App>) -> anyhow::Result<Self> {
         let mut app_ids = HashSet::new();
         let mut numbers = HashSet::new();
+        let mut key_ids = HashSet::new();
         for (index, app) in apps.iter().enumerate() {
             if app.app_id.is_empty() {
                 bail!("apps[{index}].appId must be a non-empty string");
@@ -94,6 +146,15 @@ impl Apps {
                     }
                 }
             }
+            for (key_index, key) in app.stream_keys.iter().enumerate() {
+                key.validate(index, key_index)?;
+                if !key_ids.insert(key.key_id.as_str()) {
+                    bail!(
+                        "apps[{index}].streamKeys[{key_index}].keyId {:?} is duplicated",
+                        key.key_id
+                    );
+                }
+            }
         }
         Ok(Self(apps))
     }
@@ -110,6 +171,15 @@ impl Apps {
 
     pub fn get(&self, app_id: &str) -> Option<&App> {
         self.0.iter().find(|app| app.app_id == app_id)
+    }
+
+    pub fn stream_key(&self, key_id: &str) -> Option<(&App, &StreamKey)> {
+        self.0.iter().find_map(|app| {
+            app.stream_keys
+                .iter()
+                .find(|key| key.key_id == key_id)
+                .map(|key| (app, key))
+        })
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &App> {
@@ -159,6 +229,7 @@ mod tests {
                 created_at: None,
                 rotated_at: None,
                 phone: None,
+                stream_keys: Vec::new(),
             })
         );
     }
@@ -180,6 +251,13 @@ mod tests {
                     call_webhook: Some("https://app.example/calls".into()),
                     allowed_destinations: vec!["+81".into()],
                 }),
+                stream_keys: vec![StreamKey {
+                    key_id: "sk_0123456789abcdef0123456789abcdef".into(),
+                    secret: "abcdefghijklmnopqrstuvwxyz012345".into(),
+                    namespace: "live/obs".into(),
+                    name: Some("studio".into()),
+                    created_at: 3,
+                }],
             },
             App {
                 app_id: "r".into(),
@@ -190,6 +268,7 @@ mod tests {
                 created_at: None,
                 rotated_at: None,
                 phone: None,
+                stream_keys: Vec::new(),
             },
         ])
         .unwrap();
@@ -205,7 +284,11 @@ mod tests {
                   "sub": "accounts.google.com:1", "createdAt": 1, "rotatedAt": 2,
                   "phone": { "numbers": ["+815012345678"],
                              "callWebhook": "https://app.example/calls",
-                             "allowedDestinations": ["+81"] } },
+                             "allowedDestinations": ["+81"] },
+                  "streamKeys": [{ "keyId": "sk_0123456789abcdef0123456789abcdef",
+                                   "secret": "abcdefghijklmnopqrstuvwxyz012345",
+                                   "namespace": "live/obs", "name": "studio",
+                                   "createdAt": 3 }] },
                 { "appId": "r", "secret": "s2", "isRelay": true },
             ])
         );
@@ -336,6 +419,114 @@ mod tests {
         assert!(phone.allows_destination("+12025550123"));
         assert!(!phone.allows_destination("+819012345678"));
         assert!(!phone.allows_destination("+8150abc"));
+    }
+
+    fn with_stream_keys(keys: &[(&str, serde_json::Value)]) -> String {
+        let rows: Vec<serde_json::Value> = keys
+            .iter()
+            .map(|(app_id, key)| {
+                json!({ "appId": app_id, "secret": "s", "isRelay": false, "streamKeys": [key] })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    const KEY_1: &str = "sk_0123456789abcdef0123456789abcdef";
+    const KEY_2: &str = "sk_fedcba9876543210fedcba9876543210";
+
+    fn stream_key_json(key_id: &str, secret: &str, namespace: &str) -> serde_json::Value {
+        json!({ "keyId": key_id, "secret": secret, "namespace": namespace, "createdAt": 1 })
+    }
+
+    #[test]
+    fn finds_a_stream_key_and_the_app_it_belongs_to() {
+        // Arrange
+        let apps = Apps::parse(&with_stream_keys(&[
+            ("a", stream_key_json(KEY_1, "0123456789", "live")),
+            ("b", stream_key_json(KEY_2, "0123456789", "cam/1")),
+        ]))
+        .unwrap();
+
+        // Act
+        let found = apps.stream_key(KEY_2);
+        let missing = apps.stream_key("sk_00000000000000000000000000000000");
+
+        // Assert
+        let (app, key) = found.unwrap();
+        assert_eq!(app.app_id, "b");
+        assert_eq!(key.namespace, "cam/1");
+        assert!(missing.is_none());
+    }
+
+    #[test]
+    fn rejects_a_stream_key_id_two_apps_share() {
+        // Arrange
+        let text = with_stream_keys(&[
+            ("a", stream_key_json(KEY_1, "0123456789", "live")),
+            ("b", stream_key_json(KEY_1, "9876543210", "live")),
+        ]);
+
+        // Act
+        let error = Apps::parse(&text).unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("duplicated"), "{error}");
+    }
+
+    #[test]
+    fn a_stream_key_id_is_sk_and_32_lowercase_hex_digits() {
+        // Arrange
+        let with_key_id = |key_id: &str| {
+            with_stream_keys(&[("a", stream_key_json(key_id, "0123456789", "live"))])
+        };
+        let malformed = [
+            "key_0123456789abcdef0123456789abcdef",
+            "sk_0123456789ABCDEF0123456789abcdef",
+            "sk_0123456789abcdef0123456789abcde",
+            "sk_0123456789abcdef0123456789abcdef0",
+            "sk_0123456789abcdef0123456789abcdeg",
+            "sk_0123456789abcdef0123456789abcdef.secret",
+            "sk_",
+        ];
+
+        // Act / Assert
+        assert!(Apps::parse(&with_key_id(KEY_1)).is_ok());
+        for key_id in malformed {
+            let error = Apps::parse(&with_key_id(key_id)).unwrap_err();
+            assert!(error.to_string().contains("keyId"), "{key_id}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_stream_key_secret_is_10_to_79_characters_as_srt_passphrases_are() {
+        // Arrange
+        let with_secret = |length: usize| {
+            with_stream_keys(&[("a", stream_key_json(KEY_1, &"x".repeat(length), "live"))])
+        };
+
+        // Act / Assert
+        assert!(Apps::parse(&with_secret(9)).is_err());
+        assert!(Apps::parse(&with_secret(10)).is_ok());
+        assert!(Apps::parse(&with_secret(79)).is_ok());
+        assert!(Apps::parse(&with_secret(80)).is_err());
+    }
+
+    #[test]
+    fn a_stream_key_namespace_has_no_empty_element() {
+        // Arrange
+        let with_namespace = |namespace: &str| {
+            with_stream_keys(&[("a", stream_key_json(KEY_1, "0123456789", namespace))])
+        };
+
+        // Act / Assert
+        assert!(Apps::parse(&with_namespace("live/obs")).is_ok());
+        for namespace in ["", "/", "live/", "/live", "live//obs"] {
+            let error = Apps::parse(&with_namespace(namespace)).unwrap_err();
+            assert!(
+                error.to_string().contains("namespace"),
+                "{namespace:?}: {error}"
+            );
+        }
     }
 
     #[test]

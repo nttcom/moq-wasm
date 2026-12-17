@@ -58,5 +58,6 @@ pub(crate) fn app(app_id: &str, sub: Option<&str>) -> App {
         created_at: None,
         rotated_at: None,
         phone: None,
+        stream_keys: Vec::new(),
     }
 }
