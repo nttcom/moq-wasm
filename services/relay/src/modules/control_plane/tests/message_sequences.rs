@@ -1662,7 +1662,7 @@ fn a_relay_subscriber_left_alone_does_not_keep_a_relay_publishers_upstream_alive
         settle().await.unwrap();
 
         // Assert: the relay publisher is unsubscribed and the relay
-        // subscriber hears the track end with no track left
+        // subscriber is refused with no track left
         assert!(
             relay_publisher.sent().contains(&Sent::Unsubscribe {
                 request_id: upstream_subscribe
@@ -1672,14 +1672,10 @@ fn a_relay_subscriber_left_alone_does_not_keep_a_relay_publishers_upstream_alive
         );
         assert_eq!(
             relay_subscriber.sent(),
-            vec![
-                Sent::SubscribeOk {
-                    request_id: relay_request_id,
-                },
-                Sent::PublishDone {
-                    request_id: relay_request_id,
-                },
-            ]
+            vec![Sent::SubscribeError {
+                request_id: relay_request_id,
+                code: RequestErrorCode::TrackDoesNotExist,
+            }]
         );
         assert!(!relay.workers.local_pub_sub_directory.has_track(&track_key));
     });
