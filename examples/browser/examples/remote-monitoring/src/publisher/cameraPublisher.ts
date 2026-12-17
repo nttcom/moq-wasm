@@ -1,5 +1,5 @@
 import type { MoqSession } from 'moq-wasm'
-import { type LocalBroadcast, createBroadcast } from 'moq-wasm/media'
+import { type LocalBroadcast, type TrackInput, createBroadcast } from 'moq-wasm/media'
 import { type CameraId, type VideoSource } from '../types/monitoring'
 import { t } from '../../../../utils/i18n'
 
@@ -38,27 +38,33 @@ export class CameraPublisher {
 
   async start(session: MoqSession, namespace: string[]): Promise<MediaStream> {
     let encoding: typeof VIDEO_ENCODING | typeof this.SYNTHETIC_ENCODING = VIDEO_ENCODING
+    let video: TrackInput
 
     if (this.source.type === 'synthetic') {
-      this.stream = this.startSyntheticCamera()
       encoding = this.SYNTHETIC_ENCODING
+      video = this.startSyntheticCamera().getVideoTracks()[0]
     } else if (this.source.type === 'camera') {
-      this.stream = await this.startRealCamera()
+      video = { width: MAIN_VIDEO.width, height: MAIN_VIDEO.height, frameRate: MAIN_VIDEO.framerate }
     } else {
       const url = this.source.fileUrl ?? ''
-      this.stream = await this.startVideoFileCamera(url)
+      video = (await this.startVideoFileCamera(url)).getVideoTracks()[0]
     }
 
     // A video file's captured stream carries its sound too; the monitor shows video only.
     this.broadcast = await createBroadcast(session, namespace, {
       onError: (err) => console.error('[pub][camera] publish error', { camId: this.camId, err })
     })
-    await this.broadcast.addSource('camera', {
+    const source = await this.broadcast.addSource('camera', {
       label: this.camId,
-      video: this.stream.getVideoTracks()[0],
+      video,
       encoding,
       main: MAIN_VIDEO
     })
+    this.stream = source.stream
+    if (this.source.type === 'camera') {
+      const settings = this.stream.getVideoTracks()[0].getSettings()
+      log('camera ready', { camId: this.camId, width: settings.width, height: settings.height })
+    }
     log('publishing', { camId: this.camId, source: this.source.type, namespace })
     return this.stream
   }
@@ -110,16 +116,6 @@ export class CameraPublisher {
     this.rafId = setInterval(draw, 1000 / MAIN_VIDEO.framerate) as unknown as number
 
     return canvas.captureStream(MAIN_VIDEO.framerate)
-  }
-
-  private async startRealCamera(): Promise<MediaStream> {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: MAIN_VIDEO.width, height: MAIN_VIDEO.height, frameRate: MAIN_VIDEO.framerate },
-      audio: false
-    })
-    const settings = stream.getVideoTracks()[0].getSettings()
-    log('camera ready', { camId: this.camId, width: settings.width, height: settings.height })
-    return stream
   }
 
   private startVideoFileCamera(url: string): Promise<MediaStream> {

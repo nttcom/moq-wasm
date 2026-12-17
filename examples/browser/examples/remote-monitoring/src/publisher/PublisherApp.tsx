@@ -1,16 +1,20 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Camera, FileVideo, Loader2, Radio, Sparkles, Webcam } from 'lucide-react'
+import { MoqSession } from 'moq-wasm'
 import type { CameraId, VideoSource, VideoSourceType } from '../types/monitoring'
 import { NAME_PATTERN } from '../types/monitoring'
 import { Tip } from '../../../../lib/ui/tip'
-import { PublisherSession } from './publisherSession'
 import { CameraPublisher } from './cameraPublisher'
 import { RelayUrlField } from '../components/RelayUrlField'
 import { Button } from '../../../../lib/ui/button'
 import { Input } from '../../../../lib/ui/input'
 import { Label } from '../../../../lib/ui/label'
+import { connectOptions, withNamespaceRoot } from '../../../../utils/access'
 import { pageHref, useUrlSync } from '../hooks/useUrlSync'
+import { reportRelay } from '../telemetry'
 import { t } from '../../../../utils/i18n'
+
+const logSession = (...args: unknown[]) => console.log('[pub][session]', ...args)
 
 type Status = 'idle' | 'connecting' | 'starting' | 'live' | 'error'
 
@@ -42,7 +46,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
   const defaultFileUrl = (id: CameraId) => (id ? `/moq-wasm/videos/${id}.mp4` : '')
   const [fileUrl, setFileUrl] = useState(() => defaultFileUrl(defaultCamId))
   const videoRef = useRef<HTMLVideoElement>(null)
-  const sessionRef = useRef<PublisherSession | null>(null)
+  const sessionRef = useRef<MoqSession | null>(null)
   const publisherRef = useRef<CameraPublisher | null>(null)
 
   const isIdle = status === 'idle' || status === 'error'
@@ -57,7 +61,7 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
   useEffect(() => {
     return () => {
       publisherRef.current?.stop()
-      sessionRef.current?.disconnect()
+      sessionRef.current?.close()
     }
   }, [])
 
@@ -65,21 +69,28 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
   const handleStart = async () => {
     setStatus('connecting')
     setError(null)
-    const session = new PublisherSession(location, camId)
+    const namespace = withNamespaceRoot(['anon', location, camId])
+    logSession('created', { namespace })
+    let session: MoqSession | undefined
     try {
-      const moqSession = await session.connect(relayUrl)
+      reportRelay(relayUrl)
+      session = await MoqSession.connect(relayUrl, connectOptions())
       sessionRef.current = session
+      logSession('connected', { relayUrl })
+      void session.closed.then(() => logSession('connection closed'))
       setStatus('starting')
       const source: VideoSource = sourceType === 'file' ? { type: 'file', fileUrl } : { type: sourceType }
       const publisher = new CameraPublisher(camId, source)
-      const stream = await publisher.start(moqSession, session.namespace)
+      const stream = await publisher.start(session, namespace)
       publisherRef.current = publisher
       if (videoRef.current) videoRef.current.srcObject = stream
       setStatus('live')
     } catch (e) {
       setError(e instanceof Error ? e.message : t('配信を開始できませんでした', 'Start failed'))
-      session.disconnect()
+      logSession('disconnecting...')
+      session?.close()
       sessionRef.current = null
+      logSession('disconnected')
       setStatus('error')
     }
   }
