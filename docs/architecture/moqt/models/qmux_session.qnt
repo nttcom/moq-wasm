@@ -66,7 +66,7 @@
 //   npx -y @informalsystems/quint@0.34.0 typecheck qmux_session.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_session_current qmux_session.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_session_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_session.qnt
-//   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=qmux_session_current --invariant=safety qmux_session.qnt
+//   ./check.sh qmux_session.qnt
 // models: crates/moqt/src/modules/transport/qmux/session_state.rs
 // models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
 // models: crates/moqt/src/modules/transport/qmux/tasks/qmux_send_task.rs
@@ -102,6 +102,8 @@ module qmux_session {
     lastAllocResult: str,
     lastAllocId: int,
     maxStreamsSent: List[int],
+    // Ghost: data arrived on a peer stream that already ended.
+    endedDataSeen: bool,
   }
 
   var s: State
@@ -151,6 +153,7 @@ module qmux_session {
       lastAllocResult: "unset",
       lastAllocId: -1,
       maxStreamsSent: List(),
+      endedDataSeen: false,
     },
   }
 
@@ -216,23 +219,25 @@ module qmux_session {
 
   action peerStream(index: int): bool = {
     val creditLimit = LOCAL_MAX_UNI + s.released.size()
+    val endedData = s.peerParams and not(s.live.contains(index)) and
+      index < s.peerOpened
     all {
       s.closedSource == "none",
       0 <= index and index <= MAX_PEER_INDEX,
-      if (not(s.peerParams)) all {
-        s' = closedWith(s, "violation", -1, "first_frame_not_parameters")
-      } else if (s.live.contains(index)) all {
-        s' = s
-      } else if (index < s.peerOpened) all {
-        s' = closedWith(s, "violation", -1, "stream_after_ended")
-      } else if (ENFORCE_STREAM_LIMIT and index >= creditLimit) all {
-        s' = closedWith(s, "violation", -1, "stream_limit")
-      } else all {
-        s' = {
+      s' = {
+        ...(if (not(s.peerParams))
+          closedWith(s, "violation", -1, "first_frame_not_parameters")
+        else if (s.live.contains(index)) s
+        else if (index < s.peerOpened)
+          closedWith(s, "violation", -1, "stream_after_ended")
+        else if (ENFORCE_STREAM_LIMIT and index >= creditLimit)
+          closedWith(s, "violation", -1, "stream_limit")
+        else {
           ...s,
           peerOpened: index + 1,
           live: s.live.union(s.peerOpened.to(index)),
-        }
+        }),
+        endedDataSeen: s.endedDataSeen or endedData,
       },
     }
   }
@@ -422,7 +427,14 @@ module qmux_session {
     else s.maxStreamsSent[s.maxStreamsSent.length() - 1] == LOCAL_MAX_UNI + s.granted,
   }
 
-  val safety: bool = phaseInvariants and streamCreditInvariants and peerSlotInvariants
+  // Data on an already-ended peer stream closes the session with
+  // `stream_after_ended` instead of being ignored.
+  val endedDataClosesSession: bool =
+    not(s.endedDataSeen) or
+      (s.closedSource == "violation" and s.closeDetail == "stream_after_ended")
+
+  val safety: bool = phaseInvariants and streamCreditInvariants and
+    peerSlotInvariants and endedDataClosesSession
 
   // Handshake, stream id allocation across the peer's MAX_STREAMS limits.
   run handshakeAndAllocationTest = init
