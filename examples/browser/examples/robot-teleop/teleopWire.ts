@@ -1,3 +1,5 @@
+import { parseEventTimelineObject } from 'moq-wasm/media'
+
 /// The records of a robot room (docs/architecture/robotics/architecture.md): each
 /// object of an event timeline track is a JSON array of `{"T": ms, "data": ...}`.
 
@@ -51,16 +53,8 @@ export function encodeAction(chunk: ActionChunk, nowMs: number): Uint8Array {
 }
 
 function lastRecord(payload: Uint8Array): { T: number; data: unknown } | undefined {
-  try {
-    const records: unknown = JSON.parse(new TextDecoder().decode(payload))
-    if (!Array.isArray(records) || records.length === 0) {
-      return undefined
-    }
-    const record = records[records.length - 1] as { T?: unknown; data?: unknown }
-    return typeof record.T === 'number' ? { T: record.T, data: record.data } : undefined
-  } catch {
-    return undefined
-  }
+  const record = parseEventTimelineObject(payload).at(-1)
+  return record !== undefined && typeof record.T === 'number' ? { T: record.T, data: record.data } : undefined
 }
 
 export function decodeState(payload: Uint8Array): RobotState | undefined {

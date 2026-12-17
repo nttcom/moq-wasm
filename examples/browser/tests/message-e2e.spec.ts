@@ -8,7 +8,7 @@ import { arrangeMessageE2ESession, messageE2EConfig, type MessagePageModel } fro
 
 const TRACK_NAME = 'e2e_track'
 const PAYLOAD = 'e2e-hello'
-const REPO_ROOT = resolve(__dirname, '..', '..', '..')
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 const REFRESH_APP_ID = process.env.MESSAGE_E2E_REFRESH_APP_ID!
 // Each token outlives the one before it, and the keeper asks for them in turn.
 const TOKEN_TTLS_SECONDS = [8, 16, 24, 40, 60, 90, 120, 180]

@@ -1,3 +1,5 @@
+import { parseEventTimelineObject } from 'moq-wasm/media'
+
 export type Location = { groupId: bigint; objectId: bigint }
 
 export type Label = { name: string; description: string }
@@ -19,13 +21,9 @@ export function encodeChatMessage(text: string, labels: Label[]): Uint8Array {
 /// draft-ietf-moq-msf-02 §8.2: an event timeline object is a JSON array of records indexed by
 /// `L`, the [group id, object id] of the chat object they judge.
 export function parseModerationVerdicts(payload: Uint8Array): ModerationVerdict[] {
-  const records: unknown = JSON.parse(new TextDecoder().decode(payload))
-  if (!Array.isArray(records)) {
-    return []
-  }
-  return records.flatMap((record) => {
-    const location = record?.L
-    const labels = record?.data?.labels
+  return parseEventTimelineObject(payload).flatMap((record) => {
+    const location = record.L
+    const labels = (record.data as { labels?: unknown } | undefined)?.labels
     if (
       !Array.isArray(location) ||
       location.length !== 2 ||

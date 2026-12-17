@@ -15,7 +15,7 @@ import {
 } from '../examples/meeting/src/recording/recorderApi'
 import { liveViewerE2EConfig } from './live-viewer-e2e-arrange'
 
-const REPO_ROOT = resolve(__dirname, '..', '..', '..')
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..')
 /// Built by the runner that starts the relay.
 const RECORDER_BINARY = join(REPO_ROOT, 'target', 'debug', 'recorder')
 const BOT_DISPATCHER_BINARY = join(REPO_ROOT, 'target', 'debug', 'bot-dispatcher')
