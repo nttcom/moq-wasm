@@ -52,8 +52,6 @@ Playwright E2E specs, helpers, and config live in `tests/browser-e2e/`, with spe
 
 `specs/phone/phone-e2e.spec.ts` is not run in CI. It runs only in `tests/sip-gateway-e2e/run.sh`, which starts the local Asterisk SIP trunk container (`tests/sip-gateway-e2e/compose.yaml`), `sip-gateway`, and the app server; CI does not run that suite.
 
-`specs/live-viewer/live-viewer-vod-e2e.spec.ts` is not run in CI because it fails on `master`: it expects the playback status text `Ended`, but the page shows `最後まで再生しました` under the `ja-JP` locale Playwright configures.
-
 Override default ports with `RELAY_PORT`, `VTS_PORT`, or `MEDIA_E2E_WEB_PORT`.
 
 ## JS SDK coverage

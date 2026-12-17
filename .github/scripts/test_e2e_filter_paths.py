@@ -63,6 +63,7 @@ BROWSER_JOBS = {
         "tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts",
         "tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts",
         "tests/browser-e2e/specs/live-viewer/playback-group-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-vod-e2e.spec.ts",
         "tests/browser-e2e/specs/goaway/goaway-e2e.spec.ts",
         "tests/browser-e2e/specs/goaway/recorder-goaway-e2e.spec.ts",
         "tests/browser-e2e/specs/goaway/meeting-goaway-e2e.spec.ts",
@@ -83,7 +84,6 @@ BROWSER_JOBS = {
 
 NOT_IN_CI = {
     "tests/browser-e2e/specs/phone/phone-e2e.spec.ts": "runs only in tests/sip-gateway-e2e/run.sh",
-    "tests/browser-e2e/specs/live-viewer/live-viewer-vod-e2e.spec.ts": "fails on master",
 }
 
 # Shared setup step, not a browser E2E job runner.

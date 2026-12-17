@@ -47,7 +47,7 @@ test('live viewer plays a recorder replay as VOD, through FETCH alone, to its en
       .toBeGreaterThan(startedAt + 9)
 
     // Assert: it stops at the end, paused
-    await expect(viewer.playbackStatus).toHaveText('Ended', { timeout: (RECORDED_SECONDS + 30) * 1_000 })
+    await expectPlayerStatus(viewer.playbackStatus, 'ended', {}, { timeout: (RECORDED_SECONDS + 30) * 1_000 })
     await expect(viewer.playPauseButton).toHaveAttribute('aria-pressed', 'true')
     expect(elapsedAtPosition(await viewer.seekElapsed.innerText())).toBeGreaterThanOrEqual(end - 3)
 
