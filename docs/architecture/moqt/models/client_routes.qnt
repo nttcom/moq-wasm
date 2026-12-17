@@ -21,28 +21,44 @@
 //   an unknown SUBSCRIBE with TRACK_DOES_NOT_EXIST and PUBLISH with
 //   UNINTERESTED, logs other events, and returns false on Disconnected /
 //   ProtocolViolation, ending the loop.
-// - `abortTask`: `EventLoopTask::stop` / its `Drop` aborts the route task
-//   without running `Routes::end` (`Session::close` then calls `end`; the
-//   client `Session` Drop path does not).
+// - `abortTask`: `EventLoopTask::stop` aborts the route task without running
+//   `Routes::end` (`Session::close` then calls `end`).
 // - `closeSession`: `Session::close` / `close_with_error` calls
 //   `event_loop.stop()`, then `routes.end()`, then closes the session.
+// - `dropSession`: dropping the client `Session` runs `EventLoopTask`'s
+//   `Drop`, which aborts the route task without calling `Routes::end`
+//   (`DROP_RUNS_END` fixes that known defect).
 // - `applyEnd` (`Routes::end`): closes namespace watchers, clears handlers,
 //   closes and drains subscriber watchers, and signals `ended`.
 // - `watchTrack`, `dropWriter`, `nextSubscriber`: the subscriber watcher
 //   (`TrackWriter`'s semaphore) lifecycle and `next_subscriber` result.
 //   Permits are collapsed to a pending-wake boolean.
+// - `watchNamespaces`: `Session::watch_namespaces` registers a namespace
+//   watcher after `Routes::end` in the known defect.
 // - `addHandler`, `removeHandler`, `registerTrack`, `endTrack`: handler
 //   table and published-track changes.
 //
 // The model starts with one registered custom handler `h1`, a live
 // published track, one `TrackWriter` subscriber watcher and one open
-// namespace watcher. Handler/table operations after the loop ended and
-// multiple namespace watchers are not modeled; Disconnected stands for
-// Disconnected and ProtocolViolation. One client `Session` is modeled.
-// `Routes::route`'s `receive_event` Err branch is not reachable while the
-// route task holds the session (its `SessionContext` keeps the sender
-// alive), so a handler that consumes Disconnected leaves the loop waiting
-// with no further events until `Session::close` aborts it.
+// namespace watcher. Multiple namespace watchers are not modeled;
+// Disconnected stands for Disconnected and ProtocolViolation. In Rust
+// `Connection::close_with_error(ProtocolViolation)` sends ProtocolViolation
+// and the transport close watcher then sends Disconnected
+// (disconnect_watch_task.rs, migration_task.rs::finish); `Routes` stops at
+// ProtocolViolation and never reads the trailing Disconnected. One client
+// `Session` is modeled. `Routes::route`'s `receive_event` Err branch is not
+// reachable while the route task holds the session (its `SessionContext`
+// keeps the sender alive), so a handler that consumes Disconnected leaves
+// the loop waiting with no further events until `Session::close` aborts it.
+//
+// Known defects (fixed by the switches below; `client_routes_current`
+// violates `safety` because today's code has them):
+// - Registering after `Routes::end` (`publish_track` after `Session::close`,
+//   `watch_namespaces` while `Session::close` waits for acknowledgements,
+//   `add_handler`) leaves the registration open: its watcher is never
+//   closed and its handler is never cleared.
+// - Dropping the client `Session` aborts the task without running
+//   `Routes::end`, so namespace watchers and subscriber watchers hang.
 //
 // Switches:
 // - `HANDLER_ADD_ORDER`: handlers run in `add_handler` order (true in the
@@ -57,12 +73,16 @@
 // - `END_CLOSES_WATCHERS`, `END_CLEARS_HANDLERS`, `END_CLOSES_SUBSCRIBERS`,
 //   `END_SIGNALS_ENDED`: the four effects of `Routes::end` (all true in the
 //   code).
+// - `CLOSE_REGISTRATIONS_AFTER_END`: a registration after `Routes::end` is
+//   closed or ignored at once (false in the code; fixes a known defect).
+// - `DROP_RUNS_END`: dropping the client `Session` runs `Routes::end` (false
+//   in the code; fixes a known defect).
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck client_routes.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=client_routes_current client_routes.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=client_routes_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 client_routes.qnt
-//   PATH=/opt/homebrew/opt/openjdk@27/bin:$PATH docs/architecture/moqt/models/check.sh client_routes.qnt
+//   ./check.sh client_routes.qnt
 //
 // models: crates/moqt/src/modules/client/routes.rs
 // models: crates/moqt/src/modules/client/event_loop_task.rs
@@ -75,6 +95,8 @@ module client_routes {
   const END_CLEARS_HANDLERS: bool
   const END_CLOSES_SUBSCRIBERS: bool
   const END_SIGNALS_ENDED: bool
+  const CLOSE_REGISTRATIONS_AFTER_END: bool
+  const DROP_RUNS_END: bool
 
   pure val HANDLERS = Set("h1", "h2")
 
@@ -99,7 +121,7 @@ module client_routes {
 
   type Outcome =
     | ConsumedBy(str)
-    | ServedSubscribe({ writer: bool, woke: bool })
+    | ServedSubscribe({ writer: bool })
     | WatchNotified(bool)
     | Answered(Answer)
     | Ignored
@@ -129,6 +151,10 @@ module client_routes {
     endedSignal: bool,
     routesEnded: bool,
     sessionEnded: bool,
+    sessionDropped: bool,
+    wakeOwed: bool,
+    badNext: bool,
+    lateOriginTrack: bool,
     stage: Stage,
     current: Event,
     snapshot: List[str],
@@ -151,6 +177,10 @@ module client_routes {
     endedSignal: false,
     routesEnded: false,
     sessionEnded: false,
+    sessionDropped: false,
+    wakeOwed: false,
+    badNext: false,
+    lateOriginTrack: false,
     stage: Waiting,
     current: Other,
     snapshot: List(),
@@ -177,13 +207,6 @@ module client_routes {
   pure def isDisconnected(e: Event): bool = match e {
     | Disconnected => true
     | _ => false
-  }
-
-  pure def answerOutcome(e: Event): Outcome = match e {
-    | SubscribeNamespace => Answered(AckSubscribeNamespace)
-    | Subscribe => Answered(RejectTrackDoesNotExist)
-    | Publish => Answered(RejectUninterested)
-    | _ => Ignored
   }
 
   pure def clearDispatch(st: State): State = {
@@ -220,6 +243,7 @@ module client_routes {
     watchersOpen: if (END_CLOSES_WATCHERS) false else st.watchersOpen,
     subscriberClosed: if (END_CLOSES_SUBSCRIBERS and st.writer) true else st.subscriberClosed,
     wakePending: if (END_CLOSES_SUBSCRIBERS) false else st.wakePending,
+    wakeOwed: if (END_CLOSES_SUBSCRIBERS) false else st.wakeOwed,
     endedSignal: if (END_SIGNALS_ENDED) true else st.endedSignal,
   }
 
@@ -228,8 +252,9 @@ module client_routes {
     { ...applyEnd(done), stage: Finished, sessionEnded: true }
   }
 
-  // `session.receive_event().await` returns `e`. Disconnected and
-  // ProtocolViolation are the last events the session delivers.
+  // `session.receive_event().await` returns `e`. Disconnected is the last
+  // event the route reads; in Rust ProtocolViolation is followed by
+  // Disconnected, which the route does not reach because it breaks first.
   action receive(e: Event): bool = all {
     s.stage == Waiting,
     not(s.sessionEnded),
@@ -278,8 +303,9 @@ module client_routes {
       s.stage == AtOrigin,
       if (serves)
         s' = {
-          ...completed(s, ServedSubscribe({ writer: s.writer, woke: woke })),
+          ...completed(s, ServedSubscribe({ writer: s.writer })),
           wakePending: s.wakePending or woke,
+          wakeOwed: s.wakeOwed or (s.writer and not(s.subscriberClosed)),
         }
       else
         s' = { ...s, stage: AtWatchers },
@@ -301,7 +327,12 @@ module client_routes {
     if (isDisconnected(s.current))
       s' = routeEnds(s, Broke)
     else
-      s' = completed(s, answerOutcome(s.current)),
+      s' = match s.current {
+      | SubscribeNamespace => completed(s, Answered(AckSubscribeNamespace))
+      | Subscribe => completed(s, Answered(RejectTrackDoesNotExist))
+      | Publish => completed(s, Answered(RejectUninterested))
+      | _ => completed(s, Ignored)
+      }
   }
 
   // `EventLoopTask::stop` or `Drop` aborts the route future.
@@ -313,6 +344,7 @@ module client_routes {
 
   // `Session::close` / `close_with_error`: stop, then `routes.end()`.
   action closeSession = all {
+    not(s.sessionDropped),
     s' = {
       ...applyEnd(clearDispatch(s)),
       stage: if (s.stage == Finished) Finished else Aborted,
@@ -320,19 +352,58 @@ module client_routes {
     },
   }
 
+  // Dropping the client `Session`: `EventLoopTask`'s `Drop` aborts the route
+  // task and `Routes::end` is not called unless `DROP_RUNS_END`.
+  action dropSession = all {
+    not(s.sessionDropped),
+    s.stage != Finished,
+    if (DROP_RUNS_END)
+      s' = {
+        ...applyEnd(clearDispatch(s)),
+        stage: Aborted,
+        sessionEnded: true,
+        sessionDropped: true,
+      }
+    else
+      s' = {
+        ...clearDispatch(s),
+        stage: Aborted,
+        sessionEnded: true,
+        sessionDropped: true,
+      },
+  }
+
+  // `Session::watch_namespaces` registers a namespace watcher.
+  action watchNamespaces = all {
+    not(s.watchersOpen),
+    not(s.sessionDropped),
+    not(s.routesEnded and CLOSE_REGISTRATIONS_AFTER_END),
+    s' = { ...s, watchersOpen: true },
+  }
+
   // A `TrackWriter` registers its subscriber semaphore.
   action watchTrack = all {
     not(s.writer),
-    not(s.routesEnded),
-    s.stage != Finished,
-    s.stage != Aborted,
-    s' = { ...s, writer: true, subscriberClosed: false, wakePending: false },
+    not(s.sessionDropped),
+    s' = {
+      ...s,
+      writer: true,
+      subscriberClosed: s.routesEnded and CLOSE_REGISTRATIONS_AFTER_END,
+      wakePending: false,
+      wakeOwed: false,
+    },
   }
 
   // `TrackWriter::drop` unwatches its semaphore.
   action dropWriter = all {
     s.writer,
-    s' = { ...s, writer: false, subscriberClosed: false, wakePending: false },
+    s' = {
+      ...s,
+      writer: false,
+      subscriberClosed: false,
+      wakePending: false,
+      wakeOwed: false,
+    },
   }
 
   // `TrackWriter::next_subscriber`: returns false once closed, true on a
@@ -340,18 +411,27 @@ module client_routes {
   action nextSubscriber = all {
     s.writer,
     s.subscriberClosed or s.wakePending,
-    if (s.subscriberClosed)
-      s' = { ...s, nextResult: NextFalse, wakePending: false }
-    else
-      s' = { ...s, nextResult: NextTrue, wakePending: false },
+    val result = if (s.subscriberClosed) NextFalse else NextTrue
+    s' = {
+      ...s,
+      nextResult: result,
+      wakePending: false,
+      wakeOwed: false,
+      badNext: s.badNext or
+        (result == NextTrue and (s.routesEnded or s.subscriberClosed)) or
+        (s.wakeOwed and not(s.subscriberClosed) and result != NextTrue),
+    },
   }
 
   action registerTrack = all {
     not(s.originTracks),
-    not(s.routesEnded),
-    s.stage != Finished,
-    s.stage != Aborted,
-    s' = { ...s, originTracks: true },
+    not(s.sessionDropped),
+    not(s.routesEnded and CLOSE_REGISTRATIONS_AFTER_END),
+    s' = {
+      ...s,
+      originTracks: true,
+      lateOriginTrack: s.lateOriginTrack or s.routesEnded,
+    },
   }
 
   action endTrack = all {
@@ -365,9 +445,8 @@ module client_routes {
   action addHandler(h: str): bool = all {
     HANDLERS.contains(h),
     not(inList(s.handlers, h)),
-    not(s.routesEnded),
-    s.stage != Finished,
-    s.stage != Aborted,
+    not(s.sessionDropped),
+    not(s.routesEnded and CLOSE_REGISTRATIONS_AFTER_END),
     s' = { ...s, handlers: s.handlers.append(h) },
   }
 
@@ -394,6 +473,8 @@ module client_routes {
       answerStep,
       abortTask,
       closeSession,
+      dropSession,
+      watchNamespaces,
       watchTrack,
       dropWriter,
       nextSubscriber,
@@ -436,14 +517,6 @@ module client_routes {
       }
   }
 
-  pure def servedSubscribeWakes(l: Last): bool = match l {
-    | NoEvent => true
-    | Done(d) => match d.outcome {
-      | ServedSubscribe(o) => o.woke == o.writer
-      | _ => true
-      }
-  }
-
   pure def namespaceAnnounceHandled(l: Last): bool = match l {
     | NoEvent => true
     | Done(d) => match d.event {
@@ -483,7 +556,11 @@ module client_routes {
       }
   }
 
-  // Terminal cleanup assertions.
+  // A served SUBSCRIBE with a writer owes next_subscriber a true result.
+  val servedSubscribeOwed: bool =
+    not(s.wakeOwed) or (s.wakePending and not(s.subscriberClosed))
+
+  // Terminal cleanup and caller-observable assertions.
   val finishedEndsRoutes: bool = s.stage != Finished or s.routesEnded
 
   val finishedSessionEnded: bool = s.stage != Finished or s.sessionEnded
@@ -491,38 +568,47 @@ module client_routes {
   val endedNotRunning: bool =
     not(s.routesEnded) or s.stage == Finished or s.stage == Aborted
 
-  val endedClearsHandlers: bool =
+  val noHandlersAfterEnd: bool =
     not(s.routesEnded) or s.handlers.length() == 0
 
-  val endedClosesWatchers: bool =
+  val noOpenWatchersAfterEnd: bool =
     not(s.routesEnded) or not(s.watchersOpen)
 
-  val endedClosesSubscribers: bool =
-    not(s.routesEnded) or
-      ((not(s.writer) or s.subscriberClosed) and not(s.wakePending))
+  // After Routes::end a live subscriber watcher is closed, so
+  // next_subscriber returns false instead of waiting or yielding true.
+  val nextSubscriberFalseAfterEnd: bool =
+    not(s.routesEnded) or not(s.writer) or s.subscriberClosed
 
   val endedSignalsEnded: bool =
     not(s.routesEnded) or s.endedSignal
 
-  val closedNoPendingWake: bool =
-    not(s.subscriberClosed) or not(s.wakePending)
+  val droppedSessionEnded: bool =
+    not(s.sessionDropped) or
+      (not(s.watchersOpen) and s.handlers.length() == 0 and
+       (not(s.writer) or s.subscriberClosed))
+
+  val nextResultSafe: bool = not(s.badNext)
+
+  val noLateOriginTrack: bool = not(s.lateOriginTrack)
 
   val safety: bool = and {
     calledPrefixOfSnapshot(s.last),
     handlersPassedBeforeOrigin(s.last),
     consumedStopsDispatch(s.last),
-    servedSubscribeWakes(s.last),
+    servedSubscribeOwed,
     namespaceAnnounceHandled(s.last),
     answersClassifyEvents(s.last),
     disconnectedHandled(s.last),
     finishedEndsRoutes,
     finishedSessionEnded,
     endedNotRunning,
-    endedClearsHandlers,
-    endedClosesWatchers,
-    endedClosesSubscribers,
+    noHandlersAfterEnd,
+    noOpenWatchersAfterEnd,
+    nextSubscriberFalseAfterEnd,
     endedSignalsEnded,
-    closedNoPendingWake,
+    droppedSessionEnded,
+    nextResultSafe,
+    noLateOriginTrack,
   }
 
   // A consuming handler ends dispatch before the origin sees the SUBSCRIBE.
@@ -555,9 +641,9 @@ module client_routes {
     .then(originStep)
     .expect(s.stage == Waiting and s.wakePending and
       match s.last {
-      | Done(d) => d.outcome == ServedSubscribe({ writer: true, woke: true })
+      | Done(d) => d.outcome == ServedSubscribe({ writer: true })
       | NoEvent => false
-      } and safety)
+      } and s.wakeOwed and safety)
     .then(nextSubscriber)
     .expect(s.nextResult == NextTrue and not(s.wakePending) and safety)
 
@@ -693,7 +779,9 @@ module client_routes {
             not(s.watchersOpen) and s.subscriberClosed and s.endedSignal and safety)
 }
 
-// expect: ok
+// expect: violation
+// Today's code: registrations after `Routes::end` stay open and dropping the
+// client `Session` skips `Routes::end` (known defects).
 module client_routes_current {
   import client_routes(
     HANDLER_ADD_ORDER = true,
@@ -704,9 +792,28 @@ module client_routes_current {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = false,
+    DROP_RUNS_END = false,
   ).*
 }
 
+// expect: ok
+// Fixed: registrations after `Routes::end` are closed or ignored, and
+// dropping the client `Session` runs `Routes::end`.
+module client_routes_fixed {
+  import client_routes(
+    HANDLER_ADD_ORDER = true,
+    CONSUME_STOPS = true,
+    WATCHERS_CONSUME = true,
+    NOTIFY_SUBSCRIBED = true,
+    END_CLOSES_WATCHERS = true,
+    END_CLEARS_HANDLERS = true,
+    END_CLOSES_SUBSCRIBERS = true,
+    END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
+  ).*
+}
 // expect: violation
 // Negative control: running the handler snapshot in reverse breaks add order.
 module client_routes_without_handler_add_order {
@@ -719,6 +826,8 @@ module client_routes_without_handler_add_order {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -734,6 +843,8 @@ module client_routes_without_consume_stops {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -750,6 +861,8 @@ module client_routes_without_watchers_consume {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -766,6 +879,8 @@ module client_routes_without_notify_subscribed {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -781,6 +896,8 @@ module client_routes_without_end_close_watchers {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -796,6 +913,8 @@ module client_routes_without_end_clear_handlers {
     END_CLEARS_HANDLERS = false,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -811,6 +930,8 @@ module client_routes_without_end_close_subscribers {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = false,
     END_SIGNALS_ENDED = true,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
 
@@ -826,5 +947,7 @@ module client_routes_without_end_signal {
     END_CLEARS_HANDLERS = true,
     END_CLOSES_SUBSCRIBERS = true,
     END_SIGNALS_ENDED = false,
+    CLOSE_REGISTRATIONS_AFTER_END = true,
+    DROP_RUNS_END = true,
   ).*
 }
