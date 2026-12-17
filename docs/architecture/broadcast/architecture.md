@@ -51,6 +51,7 @@ Disabled when `SourceTracks::cmaf` is off. Otherwise every media track except A-
 - Init segment in `initDataList` (§3.1); each object is one `moof` + `mdat` single-sample fragment (§3.3).
 - Decode/presentation times offset by the writer's capture origin (within 1 tick of LOC Unix µs), allowing mixed LOC video + CMAF audio in the same `renderGroup`.
 - Group boundaries mirror the LOC track directly (not looked up by muxer-adjusted PTS).
+- A video fragment waits for the next frame, which gives its duration; the last one, at the previous frame's duration, is sent before a new configuration, before the track's removal, and when the writer's publish task ends. A `RenditionTrack`'s owner calls `RenditionTrack::finish` once no frame follows.
 - **Grouping**: Each `SourceTracks::switching_set` with >1 track gets an odd `altGroup` (LOC) and next even `altGroup` (CMAF). Video, CMAF siblings, and audio of one `SourceTracks` share one `renderGroup` (msf-02 §5.2.12); numbers are grouping-only (players identify sources by video track name).
 
 ## FETCH Cache & Session Sharing

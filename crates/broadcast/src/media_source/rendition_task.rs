@@ -54,11 +54,13 @@ impl RenditionTask {
                             }
                         }
                         RenditionCommand::Remove(done_sender) => {
-                            let _ = done_sender.send(broadcast.remove_track(&track_name).await);
+                            let _ = done_sender
+                                .send(remove(&mut track, &broadcast, &track_name).await);
                         }
                         RenditionCommand::End(done_sender) => {
                             command_receiver.close();
-                            let _ = done_sender.send(broadcast.remove_track(&track_name).await);
+                            let _ = done_sender
+                                .send(remove(&mut track, &broadcast, &track_name).await);
                             return;
                         }
                     }
@@ -148,6 +150,15 @@ impl RenditionTask {
             Err(TrySendError::Closed(_)) => anyhow::bail!("rendition publishing stopped"),
         }
     }
+}
+
+async fn remove(
+    track: &mut RenditionTrack,
+    broadcast: &Broadcast,
+    track_name: &str,
+) -> anyhow::Result<()> {
+    let finished = track.finish().await;
+    finished.and(broadcast.remove_track(track_name).await)
 }
 
 #[cfg(test)]

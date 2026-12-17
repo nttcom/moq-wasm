@@ -30,6 +30,15 @@ impl CmafVideo {
         let held_group = std::mem::replace(&mut self.held_group, group);
         Ok(fragment.map(|fragment| OutgoingObject::plain(held_group, fragment)))
     }
+
+    /// The fragment of the frame `push` still holds, which no next frame
+    /// follows: call it before the track ends or a new `CmafVideo` replaces
+    /// this one.
+    pub(crate) fn finish(&mut self) -> Result<Option<OutgoingObject>> {
+        let fragment = self.muxer.finish()?;
+        let held_group = std::mem::replace(&mut self.held_group, GroupBoundary::Within);
+        Ok(fragment.map(|fragment| OutgoingObject::plain(held_group, fragment)))
+    }
 }
 
 #[cfg(test)]
@@ -111,7 +120,7 @@ mod tests {
                     .collect();
 
                 // Act
-                let fragments: Vec<Bytes> = dts_us
+                let mut fragments: Vec<Bytes> = dts_us
                     .iter()
                     .filter_map(|&dts| {
                         cmaf.push(&video_sample(dts, true), GroupBoundary::Within, origin)
@@ -119,11 +128,12 @@ mod tests {
                     })
                     .map(|object| object.payload)
                     .collect();
+                fragments.extend(cmaf.finish().unwrap().map(|object| object.payload));
 
-                // Assert: every sample but the last, which the muxer still holds, decodes within a tick of its LOC Timestamp
+                // Assert: every sample decodes within a tick of its LOC Timestamp
                 let init = Fmp4TrackMuxer::video(vp8_config()).init_segment().unwrap();
                 let decoded = decode_times(&init, &fragments);
-                prop_assert_eq!(decoded.len(), dts_us.len() - 1);
+                prop_assert_eq!(decoded.len(), dts_us.len());
                 for (decoded, dts) in decoded.iter().zip(&dts_us) {
                     let captured = origin.saturating_add(Timestamp::from_micros(*dts));
                     prop_assert!(

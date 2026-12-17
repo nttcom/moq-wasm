@@ -69,6 +69,7 @@ impl RenditionTrack {
     pub async fn push(&mut self, event: MediaEvent) -> Result<()> {
         match event {
             MediaEvent::VideoConfig(config) => {
+                self.finish().await?;
                 self.video_codec = VideoCodec::from(&config);
                 self.cmaf = self.config.cmaf.then(|| CmafVideo::new(config.clone()));
                 let info = VideoTrackInfo {
@@ -145,6 +146,22 @@ impl RenditionTrack {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Sends the CMAF fragment of the last frame, which waits for a next
+    /// frame to give its duration. Call it once no frame follows: before the
+    /// track is removed, or when the rendition ends.
+    pub async fn finish(&mut self) -> Result<()> {
+        let Some(cmaf) = &mut self.cmaf else {
+            return Ok(());
+        };
+        let Some(object) = cmaf.finish()? else {
+            return Ok(());
+        };
+        self.broadcast
+            .send_object(&cmaf_track_name(&self.config.track), object)
+            .await?;
+        Ok(())
     }
 
     fn boundary(&mut self, is_keyframe: bool, presentation_us: u64) -> GroupBoundary {

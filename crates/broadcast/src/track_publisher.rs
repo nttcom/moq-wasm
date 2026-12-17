@@ -92,13 +92,15 @@ impl TrackPublisher {
     }
 
     pub(crate) async fn remove_track(&mut self, track_name: &str) -> Result<()> {
+        let mut finished = Ok(());
         if track_name == self.tracks.video {
             self.video_published = false;
+            finished = self.finish_cmaf_video().await;
         }
         if self.tracks.audio.as_deref() == Some(track_name) {
             self.audio_only_group_start_us = None;
         }
-        self.broadcast.remove_track(track_name).await
+        finished.and(self.broadcast.remove_track(track_name).await)
     }
 
     pub(crate) fn shared_timing(&self) -> SharedTiming {
@@ -109,6 +111,7 @@ impl TrackPublisher {
         match event {
             MediaEvent::Streams(_) => Ok(()),
             MediaEvent::VideoConfig(config) => {
+                self.finish_cmaf_video().await?;
                 self.video_published = true;
                 self.video_codec = VideoCodec::from(config);
                 self.video_cmaf = self.tracks.cmaf.then(|| CmafVideo::new(config.clone()));
@@ -245,6 +248,21 @@ impl TrackPublisher {
             return Ok(());
         };
         let Some(object) = cmaf.push(sample, group, capture_origin)? else {
+            return Ok(());
+        };
+        self.broadcast
+            .send_object(&cmaf_track_name(&self.tracks.video), object)
+            .await?;
+        Ok(())
+    }
+
+    /// Sends the last frame of the CMAF video, which waits for a next frame
+    /// to give its duration.
+    pub(crate) async fn finish_cmaf_video(&mut self) -> Result<()> {
+        let Some(cmaf) = &mut self.video_cmaf else {
+            return Ok(());
+        };
+        let Some(object) = cmaf.finish()? else {
             return Ok(());
         };
         self.broadcast
@@ -770,6 +788,12 @@ mod tests {
                     }
                 }
             }
+            if let Some(object) = video_cmaf.finish().unwrap() {
+                published.video_cmaf.push(object.group);
+            }
+            if let Some(object) = rendition_cmaf.finish().unwrap() {
+                published.rendition_cmaf.push(object.group);
+            }
             published
         }
 
@@ -796,15 +820,9 @@ mod tests {
                 }
                 // Assert: a rendition keyframe takes the id of the source keyframe it follows
                 prop_assert_eq!(&published.rendition_misses, &[]);
-                // Assert: each fragment starts the group its LOC object started (cmsf-01 §3.2)
-                prop_assert_eq!(
-                    &published.video_cmaf[..],
-                    &published.video[..published.video_cmaf.len()]
-                );
-                prop_assert_eq!(
-                    &published.rendition_cmaf[..],
-                    &published.rendition[..published.rendition_cmaf.len()]
-                );
+                // Assert: each LOC object has a fragment that starts the group it started (cmsf-01 §3.2)
+                prop_assert_eq!(&published.video_cmaf, &published.video);
+                prop_assert_eq!(&published.rendition_cmaf, &published.rendition);
             }
         }
     }

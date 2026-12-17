@@ -122,6 +122,15 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
             }
         }
     }
+    if let Err(err) = tracks.finish_cmaf_video().await
+        && !tracks.broadcast().is_closed()
+    {
+        tracing::warn!(
+            error = %format!("{err:#}"),
+            track_namespace = %tracks.broadcast().namespace().join("/"),
+            "last CMAF video frame not sent"
+        );
+    }
 }
 
 #[cfg(test)]
