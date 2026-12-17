@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use broadcast::{join_namespace, parse_namespace_path};
 use moqt::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
@@ -58,10 +58,6 @@ impl ReplayTask {
     ) -> Result<(Self, ReplayLease)> {
         let started_at_ms = recording.started_at_ms;
         let tracks = ReplayTracks::open(recording).await?;
-        ensure!(
-            !tracks.recording.tracks.is_empty(),
-            "recording has no tracks"
-        );
         let connection = RelayConnection::connect_service(relay, verify_certificate, token).await?;
         for namespace in tracks.namespaces() {
             if let Err(error) = connection
