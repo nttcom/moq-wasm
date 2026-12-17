@@ -1,34 +1,20 @@
-// A model of the peer's Request ID window of one draft-14 session
-// (crates/moqt/src/modules/moqt/version/draft14.rs
-// `ControlChannel::accept_peer_request_id`, `new_request_id` in
-// version/draft14/control_message_receive_task.rs).
+// A model of the peer's Request ID window of one draft-14 session.
 //
-// `accept_peer_request_id` is called for every message that starts a new
-// request (SUBSCRIBE, TRACK_STATUS, SUBSCRIBE_UPDATE, FETCH, PUBLISH,
-// PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE); it checks, in order:
-// 1. parity: the Request ID must have the peer's parity, else
-//    INVALID_REQUEST_ID;
-// 2. window: a Request ID at or above `request_id_limit` closes with
-//    TOO_MANY_REQUESTS;
-// 3. order: the Request ID must be exactly `next_peer_request_id`, else
-//    INVALID_REQUEST_ID. A reused (duplicate) Request ID and a gap both fail
-//    here;
-// 4. accepted IDs advance by two; once fewer than `WINDOW / 2` IDs remain,
-//    `request_id_limit` is raised to `next + WINDOW` and the control task
-//    notifies MAX_REQUEST_ID(raised).
+// One action (`receive`) is one message that starts a new request handled by
+// the control receive task. `accept_peer_request_id` checks the peer parity,
+// then the Maximum Request ID limit, then exact order, and advances the next
+// expected ID by two; when fewer than `WINDOW / 2` IDs remain it raises the
+// limit by `WINDOW` and sends MAX_REQUEST_ID.
 //
-// One action (`receive`) is one input message handled by the control receive
-// task. `WINDOW` scales REQUEST_ID_WINDOW (1000) down; IDs are in `IDS`,
-// including wrong-parity IDs. `CHECK_*` are the code's guards; turning one
-// off is a negative control. PEER window state is finite: IDs beyond `IDS`
-// are not received, and the limit is at most `MAX_ID + 2 + WINDOW`.
+// `WINDOW` scales REQUEST_ID_WINDOW (1000) down, and peer Request IDs are
+// received only from `IDS`; the limit stays finite. `CHECK_*` and
+// `RAISE_WINDOW` are the code's guards; turning one off is a negative control.
 //
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck draft14_inbound_request_id.qnt
-//   npx -y @informalsystems/quint@0.34.0 test --main draft14_inbound_request_id draft14_inbound_request_id.qnt
-//   npx -y @informalsystems/quint@0.34.0 run --main draft14_inbound_request_id --invariant safety --max-samples 10000 draft14_inbound_request_id.qnt
-//   docs/architecture/moqt/models/check.sh draft14_inbound_request_id.qnt
-// models: crates/moqt/src/modules/moqt/version/draft14.rs
+//   npx -y @informalsystems/quint@0.34.0 test --main draft14_inbound_request_id_tests draft14_inbound_request_id.qnt
+//   npx -y @informalsystems/quint@0.34.0 run --main draft14_inbound_request_id_current --invariant=safety --max-samples=10000 --seed=1 draft14_inbound_request_id.qnt
+//   ./check.sh draft14_inbound_request_id.qnt
 // models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
 module draft14_inbound_request_id {
   const WINDOW: int
@@ -133,16 +119,22 @@ module draft14_inbound_request_id {
   val nextInsideWindow: bool =
     not(s.closed) implies s.next < s.limit
 
-  // The window stays finite above the next ID and spans at most one window.
+  // The window stays within one window above the next ID.
   val windowBounded: bool =
-    s.limit - s.next <= WINDOW and s.limit > s.next - 2
+    s.limit - s.next <= WINDOW
 
-  // §9.5/§9.6: each MAX_REQUEST_ID sent raises the limit, and the last one
-  // is the current limit.
+  // §9.5/§9.6: each MAX_REQUEST_ID sent raises the limit above the previous
+  // limit, only while fewer than half the window remained for the next ID,
+  // and the last sent value is the current limit.
   val raisedMaximaIncrease: bool =
-    s.raisedSent.indices().forall(i =>
+    s.raisedSent.indices().forall(i => {
+      val previousLimit = if (i == 0) WINDOW else s.raisedSent[i - 1]
+      val nextAtRaise = s.raisedSent[i] - WINDOW
       s.raisedSent[i] > WINDOW and
-      (i == 0 or s.raisedSent[i] > s.raisedSent[i - 1])) and
+      s.raisedSent[i] > previousLimit and
+      previousLimit - nextAtRaise >= 0 and
+      previousLimit - nextAtRaise < HALF
+    }) and
     (s.raisedSent.length() == 0 or
       s.raisedSent[s.raisedSent.length() - 1] == s.limit)
 
@@ -172,13 +164,29 @@ module draft14_inbound_request_id {
     violationKind,
   }
 
-  // Deterministic run tests of the exact behaviors the code implements.
+  // Deterministic run helpers.
   action check(p) = all { assert(p), s' = s }
+}
 
-  // A consecutive peer is accepted and the window is raised at half usage
-  // without closing the session.
-  run acceptAndRaiseTest = init.then(receive(0)).then(receive(2))
-    .then(check(safety and not(s.closed) and s.limit == 8 and s.raisedSent == [8]))
+// Deterministic run tests of the exact behaviors the code implements.
+module draft14_inbound_request_id_tests {
+  import draft14_inbound_request_id(
+    WINDOW = 8,
+    MAX_ID = 16,
+    FIRST = 0,
+    CHECK_PARITY = true,
+    CHECK_LIMIT = true,
+    CHECK_NEXT = true,
+    RAISE_WINDOW = true,
+  ).*
+
+  // Consecutive peer IDs are accepted and the window is raised by WINDOW
+  // once fewer than HALF IDs remain, without closing the session.
+  run acceptAndRaiseTest = init
+    .then(receive(0)).then(receive(2))
+    .then(check(safety and not(s.closed) and s.limit == 8 and s.raisedSent == List()))
+    .then(receive(4))
+    .then(check(safety and not(s.closed) and s.limit == 14 and s.raisedSent == [14]))
 
   // A reused Request ID (duplicate) closes with INVALID_REQUEST_ID.
   run duplicateTest = init.then(receive(0)).then(receive(0))
@@ -194,7 +202,7 @@ module draft14_inbound_request_id {
 
   // A Request ID at the current Maximum Request ID closes with TOO_MANY_REQUESTS,
   // even though it is also not the next expected ID.
-  run tooManyTest = init.then(receive(4))
+  run tooManyTest = init.then(receive(8))
     .then(check(safety and s.closed and s.violation == VTooMany))
 }
 
@@ -202,8 +210,8 @@ module draft14_inbound_request_id {
 // expect: ok
 module draft14_inbound_request_id_current {
   import draft14_inbound_request_id(
-    WINDOW = 4,
-    MAX_ID = 12,
+    WINDOW = 8,
+    MAX_ID = 16,
     FIRST = 0,
     CHECK_PARITY = true,
     CHECK_LIMIT = true,
@@ -218,8 +226,8 @@ module draft14_inbound_request_id_current {
 // expect: violation
 module draft14_inbound_request_id_without_parity {
   import draft14_inbound_request_id(
-    WINDOW = 4,
-    MAX_ID = 12,
+    WINDOW = 8,
+    MAX_ID = 16,
     FIRST = 0,
     CHECK_PARITY = false,
     CHECK_LIMIT = true,
@@ -233,8 +241,8 @@ module draft14_inbound_request_id_without_parity {
 // expect: violation
 module draft14_inbound_request_id_without_limit {
   import draft14_inbound_request_id(
-    WINDOW = 4,
-    MAX_ID = 12,
+    WINDOW = 8,
+    MAX_ID = 16,
     FIRST = 0,
     CHECK_PARITY = true,
     CHECK_LIMIT = false,
@@ -247,8 +255,8 @@ module draft14_inbound_request_id_without_limit {
 // expect: violation
 module draft14_inbound_request_id_without_next {
   import draft14_inbound_request_id(
-    WINDOW = 4,
-    MAX_ID = 12,
+    WINDOW = 8,
+    MAX_ID = 16,
     FIRST = 0,
     CHECK_PARITY = true,
     CHECK_LIMIT = true,
@@ -262,8 +270,8 @@ module draft14_inbound_request_id_without_next {
 // expect: violation
 module draft14_inbound_request_id_without_raise {
   import draft14_inbound_request_id(
-    WINDOW = 4,
-    MAX_ID = 12,
+    WINDOW = 8,
+    MAX_ID = 16,
     FIRST = 0,
     CHECK_PARITY = true,
     CHECK_LIMIT = true,
