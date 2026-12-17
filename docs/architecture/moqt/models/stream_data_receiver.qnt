@@ -2,10 +2,12 @@
 // `StreamDataReceiver::check` ledger path
 // (crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs).
 //
-// `start(fixed, parts)` chooses a stream whose header is known before the
-// first object (`fixed = true`, `reader.start()` is `Some`) or comes from the
-// first object (`fixed = false`, `SubgroupId::FirstObjectIdDelta`), and the
-// caller's API: `receive` (`parts = false`) or `into_parts` (`parts = true`).
+// `start(fixed, parts, ledgerPresent)` chooses a stream whose header is known
+// before the first object (`fixed = true`, `reader.start()` is `Some`) or
+// comes from the first object (`fixed = false`,
+// `SubgroupId::FirstObjectIdDelta`), the caller's API (`parts = false` for
+// `receive`, `parts = true` for `into_parts`), and whether `check_with`
+// attached a ledger (`ledgerPresent`).
 //
 // - `receiveHeader`: with a fixed header, returns `Header` without reading a
 //   stream frame.
@@ -34,24 +36,33 @@
 //   `open` and the receiver.
 // - `dropReceiver`: the caller drops the receiver while it is live.
 //
-// `arriving` matches the Rust `Option` closely: a streamed object sets it at
-// `ObjectStart`, the final chunk clears it before the ledger check, and a
-// stream that terminates inside a payload does not run `check`, so `arriving`
-// can remain set in `failed` (it is dropped when the receiver is dropped).
-// `open` is the `Option<OpenSubgroup>` counter guard; it is set while the
-// receiver is live and released on termination or drop.
+// `hasLedger` is whether `check_with` attached an `ObjectLedger`. Rust's
+// `self.ledger` is an `Option<Arc<ObjectLedger>>`: without it, `check`
+// returns `Ok(received)` before touching `arriving`, so `arriving` is never
+// set. With a ledger, a streamed object sets `arriving` at `ObjectStart`, the
+// final chunk clears it before the ledger check, and a stream that terminates
+// inside a payload does not run `check`, so `arriving` can remain set in
+// `failed` (it is dropped when the receiver is dropped). `open` is the
+// `Option<OpenSubgroup>` counter guard; it is set while the receiver is live
+// and released on termination or drop.
 //
 // Bounds: Object IDs 0..MAX_OBJ increase strictly, payload lengths 0..MAX_PAYLOAD
 // and chunks 1..MAX_PAYLOAD. `immBad` stands for a failed immutable
-// property check, `conflict` for a ledger conflict known at completion; the
-// separate object_ledger model covers the conflict rule. Payload bytes are
-// counted, not compared, and the immutable-properties/ledger implementations
-// are abstracted to their observed pass/fail result. The decoder's FIN inside
-// a header/object head is the same failure as FIN inside a payload.
+// property check, `conflict` for a ledger conflict known at completion (only
+// when a ledger is attached); the separate object_ledger model covers the
+// conflict rule. Payload bytes are counted, not compared, and the
+// immutable-properties/ledger implementations are abstracted to their
+// observed pass/fail result. The decoder's FIN inside a header/object head is
+// the same failure as FIN inside a payload.
+//
+// `badAccepted` is an independent oracle: it records any object delivered (or
+// started, for `ObjectStart`) while its immutable check failed or, with a
+// ledger attached, its ledger check conflicted, regardless of which guard
+// switched the rejection on.
 //
 // Switches:
-// - CHECK_LEDGER (guard): `check` runs the ledger and reports a conflict.
-//   Off, a conflicting duplicate is returned as if it were new.
+// - CHECK_LEDGER (guard): `check` runs the attached ledger and reports a
+//   conflict. Off, a conflicting duplicate is returned as if it were new.
 // - REQUIRE_IMMUTABLE (guard): `check` runs `immutable_properties::check` on
 //   objects. Off, an object with bad immutable properties is returned.
 //
@@ -61,8 +72,6 @@
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=stream_data_receiver_current --invariant=safety stream_data_receiver.qnt
 // models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs
-// models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
-// models: crates/moqt/src/modules/moqt/data_plane/immutable_properties.rs
 module stream_data_receiver {
   const MAX_OBJ: int
   const MAX_PAYLOAD: int
@@ -72,6 +81,7 @@ module stream_data_receiver {
   var phase: str
   var fixed: bool
   var parts: bool
+  var hasLedger: bool
   var prevSeen: int
   var open: bool
   var arriving: bool
@@ -103,6 +113,7 @@ module stream_data_receiver {
     phase' = "new",
     fixed' = false,
     parts' = false,
+    hasLedger' = false,
     prevSeen' = -1,
     open' = false,
     arriving' = false,
@@ -137,11 +148,12 @@ module stream_data_receiver {
   pure def active(p: str): bool =
     p == "await" or p == "peek" or p == "between" or p == "inPayload"
 
-  action start(headerFixed: bool, useParts: bool): bool = all {
+  action start(headerFixed: bool, useParts: bool, ledgerPresent: bool): bool = all {
     phase == "new",
     phase' = "await",
     fixed' = headerFixed,
     parts' = useParts,
+    hasLedger' = ledgerPresent,
     prevSeen' = -1,
     open' = true,
     arriving' = false,
@@ -167,7 +179,8 @@ module stream_data_receiver {
   action receiveHeader: bool = all {
     phase == "await", fixed,
     phase' = "between",
-    fixed' = fixed, parts' = parts, prevSeen' = prevSeen, open' = open,
+    fixed' = fixed, parts' = parts, hasLedger' = hasLedger,
+    prevSeen' = prevSeen, open' = open,
     arriving' = arriving,
     pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
     pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
@@ -185,7 +198,8 @@ module stream_data_receiver {
     phase == "await", not(fixed), id > prevSeen,
     (not(startFrame) or len > 0),
     phase' = "peek",
-    fixed' = fixed, parts' = parts, prevSeen' = id, open' = open,
+    fixed' = fixed, parts' = parts, hasLedger' = hasLedger,
+    prevSeen' = id, open' = open,
     arriving' = arriving,
     pendingKind' = if (startFrame) "start" else "object",
     pendingId' = id, pendingLen' = len,
@@ -202,20 +216,19 @@ module stream_data_receiver {
   }
 
   action deliverPeek: bool = {
+    val ledgerConflict = hasLedger and pendingConflict
     val inlineFails = pendingKind == "object" and
-      ((pendingImmBad and REQUIRE_IMMUTABLE) or (pendingConflict and CHECK_LEDGER))
+      ((pendingImmBad and REQUIRE_IMMUTABLE) or
+        (ledgerConflict and CHECK_LEDGER))
     val startFails = pendingKind == "start" and pendingImmBad and REQUIRE_IMMUTABLE
     val fails = inlineFails or startFails
     val nextPhase = if (fails) "failed" else if (pendingKind == "object") "between" else "inPayload"
-    val deliveredBad = if (pendingKind == "object")
-      (pendingImmBad or pendingConflict)
-      else pendingImmBad
     all {
       phase == "peek",
       phase' = nextPhase,
-      fixed' = fixed, parts' = parts, prevSeen' = prevSeen,
+      fixed' = fixed, parts' = parts, hasLedger' = hasLedger, prevSeen' = prevSeen,
       open' = (open and (nextPhase == "between" or nextPhase == "inPayload")),
-      arriving' = nextPhase == "inPayload",
+      arriving' = (nextPhase == "inPayload" and hasLedger),
       pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
       pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
       curId' = if (nextPhase == "inPayload") pendingId else curId,
@@ -231,95 +244,102 @@ module stream_data_receiver {
       chunksDecodedTotal' = chunksDecodedTotal,
       payloadPartsDelivered' = payloadPartsDelivered,
       badAccepted' = if (fails) badAccepted
-        else if (nextPhase == "between") badAccepted or deliveredBad
-        else badAccepted or (pendingKind == "start" and deliveredBad),
+        else if (pendingKind == "object") (badAccepted or pendingImmBad or ledgerConflict)
+        else (badAccepted or pendingImmBad),
     }
   }
 
-  action receiveFrame(id: int, len: int, startFrame: bool, immBad: bool, conflict: bool): bool = all {
-    phase == "between", id > prevSeen,
-    (not(startFrame) or len > 0),
-    if (startFrame) all {
-      phase' = if (immBad and REQUIRE_IMMUTABLE) "failed" else "inPayload",
-      fixed' = fixed, parts' = parts, prevSeen' = id,
-      open' = (open and not(immBad and REQUIRE_IMMUTABLE)),
-      arriving' = not(immBad and REQUIRE_IMMUTABLE),
-      pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
-      pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
-      curId' = id, payloadLen' = len, payloadGot' = 0, curConflict' = conflict,
-      headersReturned' = headersReturned,
-      decodedIds' = decodedIds.append(id),
-      streamedIds' = streamedIds.append(id),
-      startsDelivered' = if (parts and not(immBad and REQUIRE_IMMUTABLE))
-        startsDelivered.append(id) else startsDelivered,
-      objectsDelivered' = objectsDelivered,
-      chunksDecodedTotal' = chunksDecodedTotal,
-      payloadPartsDelivered' = payloadPartsDelivered,
-      badAccepted' = if (immBad and REQUIRE_IMMUTABLE) badAccepted
-        else badAccepted or (immBad and not(REQUIRE_IMMUTABLE)),
-    } else all {
-      phase' = if ((immBad and REQUIRE_IMMUTABLE) or (conflict and CHECK_LEDGER))
-        "failed" else "between",
-      fixed' = fixed, parts' = parts, prevSeen' = id,
-      open' = (open and not((immBad and REQUIRE_IMMUTABLE) or (conflict and CHECK_LEDGER))),
-      arriving' = arriving,
-      pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
-      pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
-      curId' = curId, payloadLen' = payloadLen, payloadGot' = payloadGot,
-      curConflict' = curConflict,
-      headersReturned' = headersReturned,
-      decodedIds' = decodedIds.append(id),
-      streamedIds' = streamedIds,
-      startsDelivered' = startsDelivered,
-      objectsDelivered' = if ((immBad and REQUIRE_IMMUTABLE) or (conflict and CHECK_LEDGER))
-        objectsDelivered else objectsDelivered.append(id),
-      chunksDecodedTotal' = chunksDecodedTotal,
-      payloadPartsDelivered' = payloadPartsDelivered,
-      badAccepted' = if ((immBad and REQUIRE_IMMUTABLE) or (conflict and CHECK_LEDGER))
-        badAccepted else badAccepted or immBad or conflict,
-    },
+  action receiveFrame(id: int, len: int, startFrame: bool, immBad: bool, conflict: bool): bool = {
+    val immFails = immBad and REQUIRE_IMMUTABLE
+    val ledgerConflict = hasLedger and conflict
+    val inlineFails = immFails or (ledgerConflict and CHECK_LEDGER)
+    all {
+      phase == "between", id > prevSeen,
+      (not(startFrame) or len > 0),
+      if (startFrame) all {
+        phase' = if (immFails) "failed" else "inPayload",
+        fixed' = fixed, parts' = parts, hasLedger' = hasLedger, prevSeen' = id,
+        open' = (open and not(immFails)),
+        arriving' = (not(immFails) and hasLedger),
+        pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
+        pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
+        curId' = id, payloadLen' = len, payloadGot' = 0, curConflict' = conflict,
+        headersReturned' = headersReturned,
+        decodedIds' = decodedIds.append(id),
+        streamedIds' = streamedIds.append(id),
+        startsDelivered' = if (parts and not(immFails))
+          startsDelivered.append(id) else startsDelivered,
+        objectsDelivered' = objectsDelivered,
+        chunksDecodedTotal' = chunksDecodedTotal,
+        payloadPartsDelivered' = payloadPartsDelivered,
+        badAccepted' = if (immFails) badAccepted else (badAccepted or immBad),
+      } else all {
+        phase' = if (inlineFails) "failed" else "between",
+        fixed' = fixed, parts' = parts, hasLedger' = hasLedger, prevSeen' = id,
+        open' = (open and not(inlineFails)),
+        arriving' = arriving,
+        pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
+        pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
+        curId' = curId, payloadLen' = payloadLen, payloadGot' = payloadGot,
+        curConflict' = curConflict,
+        headersReturned' = headersReturned,
+        decodedIds' = decodedIds.append(id),
+        streamedIds' = streamedIds,
+        startsDelivered' = startsDelivered,
+        objectsDelivered' = if (inlineFails)
+          objectsDelivered else objectsDelivered.append(id),
+        chunksDecodedTotal' = chunksDecodedTotal,
+        payloadPartsDelivered' = payloadPartsDelivered,
+        badAccepted' = if (inlineFails) badAccepted
+          else (badAccepted or immBad or ledgerConflict),
+      },
+    }
   }
 
-  action payloadChunk(k: int): bool = all {
-    phase == "inPayload",
-    k > 0,
-    k <= payloadLen - payloadGot,
-    chunksDecodedTotal' = chunksDecodedTotal + 1,
-    prevSeen' = prevSeen, fixed' = fixed, parts' = parts,
-    pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
-    pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
-    headersReturned' = headersReturned, decodedIds' = decodedIds,
-    streamedIds' = streamedIds, startsDelivered' = startsDelivered,
-    if (payloadGot + k == payloadLen) all {
-      arriving' = false,
-      if (curConflict and CHECK_LEDGER) all {
-        phase' = "failed",
-        open' = false,
+  action payloadChunk(k: int): bool = {
+    val ledgerConflict = hasLedger and curConflict
+    all {
+      phase == "inPayload",
+      k > 0,
+      k <= payloadLen - payloadGot,
+      chunksDecodedTotal' = chunksDecodedTotal + 1,
+      prevSeen' = prevSeen, fixed' = fixed, parts' = parts,
+      hasLedger' = hasLedger,
+      pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
+      pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
+      headersReturned' = headersReturned, decodedIds' = decodedIds,
+      streamedIds' = streamedIds, startsDelivered' = startsDelivered,
+      if (payloadGot + k == payloadLen) all {
+        arriving' = false,
+        if (ledgerConflict and CHECK_LEDGER) all {
+          phase' = "failed",
+          open' = false,
+          curId' = curId, payloadLen' = payloadLen, payloadGot' = payloadGot + k,
+          curConflict' = curConflict,
+          objectsDelivered' = objectsDelivered,
+          payloadPartsDelivered' = payloadPartsDelivered,
+          badAccepted' = badAccepted,
+        } else all {
+          phase' = "between",
+          open' = open,
+          curId' = -1, payloadLen' = 0, payloadGot' = 0, curConflict' = false,
+          objectsDelivered' = objectsDelivered.append(curId),
+          payloadPartsDelivered' = if (parts)
+            payloadPartsDelivered + 1 else payloadPartsDelivered,
+          badAccepted' = (badAccepted or ledgerConflict),
+        },
+      } else all {
+        phase' = "inPayload",
+        open' = open,
+        arriving' = hasLedger,
         curId' = curId, payloadLen' = payloadLen, payloadGot' = payloadGot + k,
         curConflict' = curConflict,
         objectsDelivered' = objectsDelivered,
-        payloadPartsDelivered' = payloadPartsDelivered,
-        badAccepted' = badAccepted,
-      } else all {
-        phase' = "between",
-        open' = open,
-        curId' = -1, payloadLen' = 0, payloadGot' = 0, curConflict' = false,
-        objectsDelivered' = objectsDelivered.append(curId),
         payloadPartsDelivered' = if (parts)
           payloadPartsDelivered + 1 else payloadPartsDelivered,
-        badAccepted' = (badAccepted or (curConflict and not(CHECK_LEDGER))),
+        badAccepted' = badAccepted,
       },
-    } else all {
-      phase' = "inPayload",
-      open' = open,
-      arriving' = true,
-      curId' = curId, payloadLen' = payloadLen, payloadGot' = payloadGot + k,
-      curConflict' = curConflict,
-      objectsDelivered' = objectsDelivered,
-      payloadPartsDelivered' = if (parts)
-        payloadPartsDelivered + 1 else payloadPartsDelivered,
-      badAccepted' = badAccepted,
-    },
+    }
   }
 
   action terminate(kind: str): bool = all {
@@ -327,7 +347,7 @@ module stream_data_receiver {
     (phase == "between" or phase == "inPayload" or (phase == "await" and not(fixed))),
     phase' = if ((kind == "fin" and phase == "between") or
       (kind == "fin" and phase == "await")) "ended" else "failed",
-    fixed' = fixed, parts' = parts, prevSeen' = prevSeen,
+    fixed' = fixed, parts' = parts, hasLedger' = hasLedger, prevSeen' = prevSeen,
     open' = false,
     arriving' = arriving,
     pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
@@ -346,7 +366,7 @@ module stream_data_receiver {
   action dropReceiver: bool = all {
     active(phase),
     phase' = "dropped",
-    fixed' = fixed, parts' = parts, prevSeen' = prevSeen,
+    fixed' = fixed, parts' = parts, hasLedger' = hasLedger, prevSeen' = prevSeen,
     open' = false, arriving' = false,
     pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
     pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
@@ -362,7 +382,8 @@ module stream_data_receiver {
 
   action stutter: bool = all {
     phase != "new" and not(active(phase)),
-    phase' = phase, fixed' = fixed, parts' = parts, prevSeen' = prevSeen,
+    phase' = phase, fixed' = fixed, parts' = parts, hasLedger' = hasLedger,
+    prevSeen' = prevSeen,
     open' = open, arriving' = arriving,
     pendingKind' = pendingKind, pendingId' = pendingId, pendingLen' = pendingLen,
     pendingImmBad' = pendingImmBad, pendingConflict' = pendingConflict,
@@ -379,7 +400,8 @@ module stream_data_receiver {
   action step = any {
     nondet headerFixed = Set(false, true).oneOf()
     nondet useParts = Set(false, true).oneOf()
-    start(headerFixed, useParts),
+    nondet ledgerPresent = Set(false, true).oneOf()
+    start(headerFixed, useParts, ledgerPresent),
     receiveHeader,
     nondet id = 0.to(MAX_OBJ).oneOf()
     nondet len = 0.to(MAX_PAYLOAD).oneOf()
@@ -405,13 +427,11 @@ module stream_data_receiver {
   val lifecycle: bool = and {
     Set("new", "await", "peek", "between", "inPayload", "ended", "failed", "dropped").contains(phase),
     open == active(phase),
-    (active(phase) or phase == "new") implies (not(arriving) or phase == "inPayload"),
-    phase == "inPayload" implies arriving,
-    Set("new", "await", "peek", "between", "ended", "dropped").contains(phase) implies not(arriving),
+    arriving implies (hasLedger and (phase == "inPayload" or phase == "failed")),
+    phase == "inPayload" implies (arriving == hasLedger),
     headersReturned <= 1,
     Set("peek", "between", "inPayload").contains(phase) implies headersReturned == 1,
     (phase == "new" or phase == "await") implies headersReturned == 0,
-    phase == "ended" implies headersReturned <= 1,
   }
 
   val deliveryOrder: bool = and {
@@ -423,7 +443,6 @@ module stream_data_receiver {
     isPrefixOf(objectsDelivered, decodedIds),
     isPrefixOf(startsDelivered, streamedIds),
     not(parts) implies (startsDelivered == List() and payloadPartsDelivered == 0),
-    parts implies payloadPartsDelivered <= chunksDecodedTotal,
     payloadPartsDelivered >= 0 and payloadPartsDelivered <= chunksDecodedTotal,
     parts implies payloadPartsDelivered + 1 >= chunksDecodedTotal,
     decodedIds.length() <= MAX_OBJ + 1,
@@ -438,14 +457,13 @@ module stream_data_receiver {
     Set("new", "await", "peek", "between", "ended", "dropped").contains(phase) implies
       (payloadLen == 0 and payloadGot == 0),
     phase == "new" implies prevSeen == -1 and open == false and headersReturned == 0,
-    Set("new", "await", "peek", "between", "inPayload", "ended", "failed", "dropped").contains(phase),
   }
 
   val safety: bool = lifecycle and deliveryOrder and payloadState and not(badAccepted)
 
   // Complete object inline (status or payload present with the head).
   run inlineObjectTest = init
-    .then(start(true, false))
+    .then(start(true, false, true))
     .expect(phase == "await" and open and not(arriving) and safety)
     .then(receiveHeader)
     .expect(phase == "between" and headersReturned == 1 and safety)
@@ -457,7 +475,7 @@ module stream_data_receiver {
   // Header from the first object, then a streamed object observed as
   // ObjectStart, one non-final chunk, and the final chunk.
   run partsTest = init
-    .then(start(false, true))
+    .then(start(false, true, true))
     .expect(phase == "await" and not(fixed) and parts and safety)
     .then(firstFrame(1, 2, true, false, false))
     .expect(phase == "peek" and headersReturned == 1 and
@@ -476,7 +494,7 @@ module stream_data_receiver {
 
   // Whole-object `receive`: no part is visible until the payload is complete.
   run wholePayloadTest = init
-    .then(start(true, false))
+    .then(start(true, false, true))
     .then(receiveHeader)
     .then(receiveFrame(0, 2, true, false, false))
     .expect(phase == "inPayload" and arriving and startsDelivered == List() and safety)
@@ -489,7 +507,7 @@ module stream_data_receiver {
   // A conflicting duplicate is detected only on the final payload chunk; the
   // final part and object are not delivered and the open guard is released.
   run conflictAtLastChunkTest = init
-    .then(start(false, true))
+    .then(start(false, true, true))
     .then(firstFrame(0, 2, true, false, true))
     .then(deliverPeek)
     .expect(phase == "inPayload" and startsDelivered == List(0) and
@@ -503,7 +521,7 @@ module stream_data_receiver {
 
   // FIN inside a payload fails and never returns the partial object.
   run finInsidePayloadTest = init
-    .then(start(true, true))
+    .then(start(true, true, true))
     .then(receiveHeader)
     .then(receiveFrame(0, 2, true, false, false))
     .expect(phase == "inPayload" and startsDelivered == List(0) and safety)
@@ -514,13 +532,26 @@ module stream_data_receiver {
 
   // A first-object header stream that finishes empty returns no header.
   run emptyFirstObjectTest = init
-    .then(start(false, true))
+    .then(start(false, true, true))
     .then(terminate("fin"))
     .expect(phase == "ended" and headersReturned == 0 and not(open) and safety)
 
+  // Without a ledger, `arriving` is never set and a conflicting copy is
+  // delivered as new.
+  run noLedgerTest = init
+    .then(start(false, true, false))
+    .then(firstFrame(0, 2, true, false, true))
+    .then(deliverPeek)
+    .expect(phase == "inPayload" and not(arriving) and startsDelivered == List(0) and safety)
+    .then(payloadChunk(1))
+    .expect(phase == "inPayload" and not(arriving) and safety)
+    .then(payloadChunk(1))
+    .expect(phase == "between" and objectsDelivered == List(0) and
+            payloadPartsDelivered == 2 and not(badAccepted) and safety)
+
   // Bad immutable properties fail at ObjectStart, before any payload part.
   run immutableStartTest = init
-    .then(start(false, true))
+    .then(start(false, true, true))
     .then(firstFrame(0, 2, true, true, false))
     .then(deliverPeek)
     .expect(phase == "failed" and not(open) and not(arriving) and
