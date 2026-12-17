@@ -1,7 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
-use auth_token::decode_unverified_claims;
 use tokio::sync::watch;
 use tracing::Span;
 
@@ -15,6 +14,9 @@ use crate::modules::moqt::domains::endpoint::AuthorizationTokenSource;
 use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::domains::session_creator::ClientEndpoint;
 use crate::modules::moqt::domains::session_events::SessionEventReceiver;
+use crate::modules::moqt::domains::token_claims::{
+    TokenClaims, TokenClaimsReader, auth_token_reader,
+};
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::runtime::tasks::connection_tasks::ConnectionTasks;
 use crate::modules::moqt::version::{ControlReceiver, Notification};
@@ -225,9 +227,25 @@ impl Session {
     /// the provider before every CLIENT_SETUP, so `token` replaces only what
     /// the current connection presents.
     pub async fn refresh_token(&self, token: String) -> anyhow::Result<()> {
-        let app_id = decode_unverified_claims(&token)
-            .context("the token is not a JWT with an appId claim")?
-            .app_id;
+        self.refresh_token_with_claims(token, auth_token_reader())
+            .await
+    }
+
+    /// As [`Session::refresh_token`], reading the token's claims with `read_claims`.
+    pub async fn refresh_token_with_claims(
+        &self,
+        token: String,
+        read_claims: TokenClaimsReader,
+    ) -> anyhow::Result<()> {
+        let claims = TokenClaims::read(&read_claims, &token)?;
+        self.refresh_token_for(token, claims.app_id).await
+    }
+
+    pub(crate) async fn refresh_token_for(
+        &self,
+        token: String,
+        app_id: String,
+    ) -> anyhow::Result<()> {
         let source = self.authorization_token()?;
         source.replace(token.clone());
         self.subscriber()

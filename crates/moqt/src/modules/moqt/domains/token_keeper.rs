@@ -1,12 +1,14 @@
 use std::{fmt, future::Future, sync::Arc, time::Duration};
 
-use anyhow::{Context, anyhow};
-use auth_token::decode_unverified_claims;
+use anyhow::anyhow;
 use tokio::sync::watch;
 
 use crate::{
     Session,
-    modules::executor::{self, AbortOnDrop, BoxFuture, MaybeSend, MaybeSync},
+    modules::{
+        executor::{self, AbortOnDrop, BoxFuture, MaybeSend, MaybeSync},
+        moqt::domains::token_claims::{TokenClaims, TokenClaimsReader, auth_token_reader},
+    },
 };
 
 const REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
@@ -59,11 +61,23 @@ impl TokenKeeper {
     /// Fails, starting nothing, when `session` was connected without a token,
     /// or when its token is not a JWT with an `appId` claim.
     pub fn run(session: Arc<Session>, refresh: RefreshToken) -> anyhow::Result<Self> {
+        Self::run_with_claims(session, refresh, auth_token_reader())
+    }
+
+    /// As [`TokenKeeper::run`], reading token claims with `read_claims`.
+    pub fn run_with_claims(
+        session: Arc<Session>,
+        refresh: RefreshToken,
+        read_claims: TokenClaimsReader,
+    ) -> anyhow::Result<Self> {
         let token = session.current_token()?;
-        let claims = TokenClaims::read(&token)?;
+        let claims = TokenClaims::read(&read_claims, &token)?;
         let (expired_sender, expired) = watch::channel(false);
         let task = executor::spawn("moqt-token-keeper", async move {
-            if keep_fresh(&session, &refresh, token, claims).await.is_err() {
+            if keep_fresh(&session, &refresh, &read_claims, token, claims)
+                .await
+                .is_err()
+            {
                 expired_sender.send_replace(true);
             }
         })
@@ -90,13 +104,14 @@ struct TokenExpired;
 async fn keep_fresh(
     session: &Session,
     refresh: &RefreshToken,
+    read_claims: &TokenClaimsReader,
     mut token: String,
     mut claims: TokenClaims,
 ) -> Result<(), TokenExpired> {
     while let Some(expires_at) = claims.expires_at {
         let now = executor::system_time();
         executor::sleep(refresh_at(expires_at, now).saturating_sub(now)).await;
-        (token, claims) = renew(session, refresh, &token, &claims, expires_at).await?;
+        (token, claims) = renew(session, refresh, read_claims, &token, &claims, expires_at).await?;
     }
     Ok(())
 }
@@ -104,6 +119,7 @@ async fn keep_fresh(
 async fn renew(
     session: &Session,
     refresh: &RefreshToken,
+    read_claims: &TokenClaimsReader,
     token: &str,
     claims: &TokenClaims,
     expires_at: Duration,
@@ -117,8 +133,10 @@ async fn renew(
         }
         let attempt = async {
             let next = (refresh.0)(token.to_string()).await?;
-            let next_claims = claims.later(TokenClaims::read(&next)?)?;
-            session.refresh_token(next.clone()).await?;
+            let next_claims = claims.later(TokenClaims::read(read_claims, &next)?)?;
+            session
+                .refresh_token_for(next.clone(), next_claims.app_id.clone())
+                .await?;
             anyhow::Ok((next, next_claims))
         };
         let error = match executor::timeout(REFRESH_TIMEOUT.min(left), attempt).await {
@@ -139,35 +157,6 @@ async fn renew(
         }
         tracing::warn!(error = %format!("{error:#}"), app_id, "cannot refresh the token yet");
         executor::sleep(retry_delay(left)).await;
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TokenClaims {
-    app_id: String,
-    expires_at: Option<Duration>,
-}
-
-impl TokenClaims {
-    fn read(token: &str) -> anyhow::Result<Self> {
-        let claims = decode_unverified_claims(token)
-            .context("the token is not a JWT with an appId claim")?;
-        Ok(Self {
-            app_id: claims.app_id,
-            expires_at: claims.exp.map(Duration::from_secs),
-        })
-    }
-
-    fn later(&self, next: Self) -> anyhow::Result<Self> {
-        if next.app_id != self.app_id {
-            anyhow::bail!("the refreshed token is of app {}", next.app_id);
-        }
-        if let (Some(next_expiry), Some(expiry)) = (next.expires_at, self.expires_at)
-            && next_expiry <= expiry
-        {
-            anyhow::bail!("the refreshed token does not expire later than the current one");
-        }
-        Ok(next)
     }
 }
 
@@ -271,6 +260,59 @@ mod tests {
                 Ok(tokens.remove(0))
             }
         })
+    }
+
+    #[tokio::test]
+    async fn refreshing_reads_the_app_id_with_the_given_claims_reader() {
+        // Arrange
+        let (session, mut refreshes) =
+            session_with("refresh-token-reader", Some("opaque".to_string().into())).await;
+        let reader = TokenClaimsReader::new(|token| {
+            (token == "opaque").then(|| TokenClaims {
+                app_id: "app".to_string(),
+                expires_at: None,
+            })
+        });
+
+        // Act
+        let refreshed =
+            within(session.refresh_token_with_claims("opaque".to_string(), reader)).await;
+
+        // Assert
+        refreshed.unwrap();
+        assert_eq!(
+            within(refreshes.recv())
+                .await
+                .map(|(namespace, _)| namespace),
+            Some("app/update_auth_token".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_keeper_reads_token_claims_with_the_given_reader() {
+        // Arrange
+        let (session, mut refreshes) =
+            session_with("keeper-reader-claims", Some("app:first".to_string().into())).await;
+        let reader = TokenClaimsReader::new(|token| {
+            let (app_id, name) = token.split_once(':')?;
+            let expires_at =
+                (name == "first").then(|| executor::system_time() + Duration::from_secs(2));
+            Some(TokenClaims {
+                app_id: app_id.to_string(),
+                expires_at,
+            })
+        });
+        let refresh = returning(vec!["app:renewed".to_string()]);
+
+        // Act
+        let _keeper = TokenKeeper::run_with_claims(session, refresh, reader).unwrap();
+        let refreshed = within(refreshes.recv()).await;
+
+        // Assert
+        assert_eq!(
+            refreshed.map(|(namespace, _)| namespace).as_deref(),
+            Some("app/update_auth_token")
+        );
     }
 
     #[tokio::test]
