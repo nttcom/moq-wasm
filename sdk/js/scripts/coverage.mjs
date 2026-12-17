@@ -2,7 +2,7 @@
 //
 //   NODE_V8_COVERAGE=<dir> npm test -w moq-wasm            the unit tests
 //   MOQ_COVERAGE_DIR=<dir> node tests/browser-e2e/run-*.mjs  a browser E2E runner (scripts/coverage-browser.mjs)
-//   node sdk/js/js/scripts/coverage.mjs <dir>...             merged coverage and uncovered lines per file
+//   node sdk/js/scripts/coverage.mjs <dir>...                merged coverage and uncovered lines per file
 //
 // A line counts when Vite's transform maps code to it, the transform the E2E pages run, so a file no run
 // loads still counts its lines. It is covered when any run executed code mapped to it.
@@ -100,7 +100,7 @@ function inlineSourceMap(source) {
 function* scripts(file) {
   const { result, 'source-map-cache': sourceMapCache = {} } = JSON.parse(readFileSync(file, 'utf8'))
   for (const { url, functions, source } of result) {
-    if (!url.includes('/sdk/js/js/src/')) {
+    if (!url.includes('/sdk/js/src/')) {
       continue
     }
     if (source !== undefined) {
