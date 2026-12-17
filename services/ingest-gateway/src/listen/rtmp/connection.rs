@@ -3,7 +3,7 @@ use std::{collections::VecDeque, time::Duration};
 use anyhow::{Context, Result};
 use rml_rtmp::sessions::{ServerSession, ServerSessionConfig, ServerSessionResult};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -40,8 +40,8 @@ pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<(
     }
 }
 
-async fn handle_connection(
-    mut socket: TcpStream,
+async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: S,
     label: &str,
     options: &IngestOptions,
 ) -> Result<()> {
@@ -82,9 +82,9 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn handle_results(
+async fn handle_results<S: AsyncWrite + Unpin>(
     session: &mut ServerSession,
-    socket: &mut TcpStream,
+    socket: &mut S,
     results: Vec<ServerSessionResult>,
     state: &mut RtmpState,
 ) -> Result<()> {
@@ -104,6 +104,7 @@ async fn handle_results(
             }
         }
     }
+    socket.flush().await.context("send RTMP packet")?;
 
     Ok(())
 }
