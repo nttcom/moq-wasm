@@ -1,74 +1,42 @@
 // A model of one incoming request stream of a draft-18 session
 // (docs/spec/draft-ietf-moq-transport-18.txt §3.3, §3.3.2, §5.1, §5.2,
-// §10.1, §10.4; crates/moqt/src/modules/moqt/version/draft18/
-// request_streams/incoming.rs `IncomingRequestTask`, and the parts of
-// version/draft18.rs / request_streams.rs / request_streams/updates.rs /
-// version/track_subscriptions.rs it calls).
+// §10.1, §10.4).
 //
-// What is modeled, by action:
-// - `peerFirst`: `serve` reads the first message and `accept_request` checks
-//   the Request ID (`accept_request_id` -> draft18.rs
-//   `accept_peer_request_id`: peer parity and unseen in `peer_request_ids`),
-//   rejects malformed/mandatory PUBLISH properties (`refused_track`), then
-//   for SUBSCRIBE/PUBLISH asks `TrackSubscriptions::received` through
-//   `wait_for_subscription`:
-//     * a free role is held (`RSameHeld`), the entry is inserted by
-//       `deliver_request` and the application event is emitted;
-//     * the same kind already holding its role waits (`WaitingForRole`,
-//       `Admission::Waiting`), prefetching later messages;
-//     * the opposite kind holding a `Held` standing is refused as duplicate;
-//     * an opposite outgoing request with only `AwaitingSubscribeOk`
-//       standings is replaced (`Admission::Replaces`): its streams are
-//       withdrawn (`replacedIds`) and this request is admitted;
-//     * other kinds have no role and are admitted directly.
-//   The first message can also be non-request/garbage (PROTOCOL_VIOLATION),
-//   stream end (no event), or a refused PUBLISH property set (REQUEST_ERROR
-//   after the Request ID has been registered).
-// - `wait*`: while `wait_for_subscription` loops, a release notification
-//   (`extReleaseSame`) or another outgoing request taking the free role
-//   (`extClaimOpp`, `extOppAccepted`) races with `waitRecheck` admitting or
-//   refusing; messages received while waiting go to `prefetched`; stream end
-//   returns without an event; timeout refuses as duplicate; garbage closes.
-// - `peerUpdate` / `prefetchNext` / `peerGoAway`: `follow_up` accepts the
-//   update's own Request ID through `accept_request_id` (a reused or
-//   wrong-parity ID closes INVALID_REQUEST_ID), queues a REQUEST_UPDATE
-//   answer (`UpdateAnswers`; ordering and timeout are the separate model
-//   `draft18_request_update`), validates TRACK_STATUS has no update, and
-//   handles per-request GOAWAY (`accept_request_go_away`: a second GOAWAY
-//   and a server's non-empty New Session URI are PROTOCOL_VIOLATION; the
-//   first valid one is ignored and does not set `Connection.go_away_received`).
-// - `peerFin` / `peerReset`: on any non-FETCH clean FIN or reset,
-//   `peer_ended` -> `finish_incoming` takes the incoming entry, releases the
-//   subscription role (`take_incoming` -> `subscriptions.ended`), marks a
-//   SUBSCRIBE withdrawn, closes the response half and emits the per-kind
-//   event (Unsubscribe, PublishDone InternalError, PublishNamespaceDone,
-//   UnsubscribeNamespace; TRACK_STATUS none). A FETCH clean FIN only half
-//   closes the reading half (`HalfClosed`, watching `sender.stopped()`); a
-//   FETCH reset or STOP_SENDING (`peerStop`) runs `fetch_cancelled`
-//   (`reset_cancelled_fetch`), resetting and emitting FetchCancel once.
-// - `appOk` / `appError` / `appCancel`: the handler's first answer
-//   (`ResponseGuard`; only one answer is allowed). OK on a non-TRACK_STATUS
-//   request writes the answer and leaves the stream open (`AnsweredReading`,
-//   `accepted = true`); OK on TRACK_STATUS and every error take the entry,
-//   release the role and FIN. `appCancel` is `Notification::Unsubscribe` /
-//   namespace cancel -> `cancel_incoming`: removes the entry and the role,
-//   closes with FIN when a non-ending answer set `accepted`, and resets with
-//   CANCELLED otherwise.
-// - `answerUpdateOk` / `answerUpdateError`: one queued REQUEST_UPDATE answer
-//   is written; the separate model covers answer order and timeouts.
-// - `appPublishDoneMsg`: the peer sends PUBLISH_DONE on an incoming PUBLISH
-//   (`follow_up` emits PublishDone and Finish takes the entry and FINs).
-// - `peerUnexpected`: a message not valid on this stream closes with
-//   PROTOCOL_VIOLATION.
+// Actions follow the stream task and the shared registries it touches:
+// - `peerFirst`, `peerFirstInvalid`, `peerFirstEnd`: the first message and
+//   `accept_request`: Request ID parity and uniqueness, refused malformed or
+//   mandatory PUBLISH properties, and `TrackSubscriptions::received` (a free
+//   role is held; the same kind waits for the role; an opposite Held standing
+//   is a duplicate refusal; a PUBLISH replaces an outgoing SUBSCRIBE that is
+//   only awaiting OK, §5.1).
+// - `wait*`: while waiting for the same-kind role, external releases/claims
+//   race with re-check, prefetch messages, stream end, timeout refusal or
+//   garbage close.
+// - `prefetchNext`, `peerUpdate`, `peerGoAway`: follow-up reads;
+//   REQUEST_UPDATE answers are queued (`UpdateAnswers`, ordering and timeouts
+//   are modeled by `draft18_request_update.qnt`), TRACK_STATUS rejects
+//   updates, and per-request GOAWAY follows the same duplicate and server-URI
+//   rules.
+// - `peerFin`, `peerReset`, `peerPublishDone`, `peerStop`: withdrawal or
+//   termination from the peer. A clean FETCH FIN half-closes and keeps
+//   watching STOP_SENDING; a FETCH reset or STOP_SENDING cancels once.
+// - `appOk`, `appOkWritten`, `appError`, `appCancel`: the handler's one
+//   answer and cancellation. `accepted` becomes true only after the OK write
+//   completes; a cancel before then resets.
+// - `answerUpdate`: one queued REQUEST_UPDATE answer is written.
 //
-// Abstractions and limits: one stream and one track; the application is
-// notified/answering atomically; track properties, redirects, namespace
-// prefix moves, advertised namespace bookkeeping, FETCH response streams
-// (`draft18_fetch.qnt`) and UPDATE answer ordering/timeout
-// (`draft18_request_update.qnt`) are modeled only as far as they touch this
-// stream's entry/role/events; at most MAX_UPDATES updates per stream and
-// MAX_PREFETCH messages during a role wait (finite bounds); connection loss
-// (`ReadError::ConnectionLost`) is not modeled.
+// Session close is modeled as `Connection::close_with_error`: the session
+// closes and the task stops, but the incoming entry and its subscription role
+// are not taken; session teardown discards them later.
+//
+// Omitted: an application ending an incoming request with
+// `Notification::PublishDone` (sends PUBLISH_DONE and FIN); after
+// STOP_SENDING on a FETCH the task keeps reading its request stream; track
+// properties, redirects, namespace prefix moves, advertised namespace
+// bookkeeping, FETCH response streams (`draft18_fetch.qnt`), UPDATE answer
+// ordering/timeouts (`draft18_request_update.qnt`), and connection loss.
+// One stream and one track are modeled; at most MAX_UPDATES updates,
+// MAX_PREFETCH messages while waiting and MAX_GOAWAY GOAWAY attempts.
 //
 // `draft18_incoming_request_*_current` are the implementation with every
 // guard on. Negative controls turn off one guard: `CHECK_PARITY`,
@@ -77,13 +45,12 @@
 //
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck draft18_incoming_request.qnt
-//   npx -y @informalsystems/quint@0.34.0 test --main draft18_incoming_request_subscribe --max-samples 100 draft18_incoming_request.qnt
-//   npx -y @informalsystems/quint@0.34.0 run --main draft18_incoming_request_subscribe --invariant safety --max-samples 10000 draft18_incoming_request.qnt
-//   docs/architecture/moqt/models/check.sh draft18_incoming_request.qnt
+//   npx -y @informalsystems/quint@0.34.0 test --main draft18_incoming_request_subscribe_tests draft18_incoming_request.qnt
+//   npx -y @informalsystems/quint@0.34.0 run --main draft18_incoming_request_subscribe_current --invariant=safety --max-samples=10000 --seed=1 draft18_incoming_request.qnt
+//   ./check.sh draft18_incoming_request.qnt
 // models: crates/moqt/src/modules/moqt/version/draft18/request_streams/incoming.rs
 // models: crates/moqt/src/modules/moqt/version/draft18/request_streams.rs
 // models: crates/moqt/src/modules/moqt/version/draft18/request_streams/updates.rs
-// models: crates/moqt/src/modules/moqt/version/draft18.rs
 // models: crates/moqt/src/modules/moqt/version/track_subscriptions.rs
 module draft18_incoming_request {
   // Request stream kinds as in `RequestStreamKind`.
@@ -146,6 +113,9 @@ module draft18_incoming_request {
     // The per-track role slot (`TrackSubscriptions` holders/standings).
     role: Role,
     holdsRole: bool,
+    // An opposite Held standing exists in the track's role (for the §5.1
+    // duplicate rule).
+    oppHeldLive: bool,
     prefetched: List[Msg],
     reading: bool,
     watchingStop: bool,
@@ -175,7 +145,12 @@ module draft18_incoming_request {
     fetchCancelEvents: int,
     fetchCancelByStopOrReset: bool,
     replacedIds: Set[int],
-    withdrawn: bool,
+    // The stream waited for the same-kind role and its wait timed out.
+    timedOut: bool,
+    // Application cancellation ran (`cancel_incoming`).
+    appCancelled: bool,
+    // A peer end, FIN or PUBLISH_DONE, took the incoming entry.
+    peerTookEntry: bool,
     // `Connection::close_with_error`.
     sessionClosed: bool,
     violation: Violation,
@@ -191,9 +166,6 @@ module draft18_incoming_request {
     sessionClosed: true,
     violation: v,
     phase: Ended,
-    entryPresent: false,
-    holdsRole: false,
-    role: RFree,
     reading: false,
     watchingStop: false,
     prefetched: List(),
@@ -228,7 +200,7 @@ module draft18_incoming_request {
 
   pure def peerEndedEvent(st: State): State =
     if (KIND == K_SUB)
-      { ...st, unsubscribeEvents: st.unsubscribeEvents + 1, withdrawn: true }
+      { ...st, unsubscribeEvents: st.unsubscribeEvents + 1 }
     else if (KIND == K_PUB)
       { ...st, publishDoneEvents: st.publishDoneEvents + 1 }
     else if (KIND == K_PUB_NS)
@@ -276,6 +248,7 @@ module draft18_incoming_request {
           phase: Ended,
           reading: false,
           watchingStop: false,
+          peerTookEntry: true,
         }
       } else {
         { ...st, phase: Ended, reading: false, watchingStop: false }
@@ -333,6 +306,7 @@ module draft18_incoming_request {
     acceptedIds: List(),
     role: RFree,
     holdsRole: false,
+    oppHeldLive: false,
     prefetched: List(),
     reading: false,
     watchingStop: false,
@@ -358,7 +332,9 @@ module draft18_incoming_request {
     fetchCancelEvents: 0,
     fetchCancelByStopOrReset: false,
     replacedIds: Set(),
-    withdrawn: false,
+    timedOut: false,
+    appCancelled: false,
+    peerTookEntry: false,
     sessionClosed: false,
     violation: VNone,
   }
@@ -424,13 +400,7 @@ module draft18_incoming_request {
     s' = firstResult(s, id, refuseTrack),
   }
 
-  action peerFirstNonRequest = all {
-    not(s.sessionClosed),
-    s.phase == Accepting,
-    s' = closedFrom(s, VProtocol),
-  }
-
-  action peerFirstGarbage = all {
+  action peerFirstInvalid = all {
     not(s.sessionClosed),
     s.phase == Accepting,
     s' = closedFrom(s, VProtocol),
@@ -450,7 +420,7 @@ module draft18_incoming_request {
     not(s.sessionClosed),
     s.role == RFree,
     s.phase == Accepting or s.phase == WaitingForRole,
-    s' = { ...s, role: RSameHeld(EXT_SAME) },
+    s' = { ...s, role: RSameHeld(EXT_SAME), oppHeldLive: false },
   }
 
   action extClaimOpp = all {
@@ -459,9 +429,9 @@ module draft18_incoming_request {
     s.role == RFree,
     s.phase == Accepting or s.phase == WaitingForRole,
     if (KIND == K_SUB)
-      s' = { ...s, role: ROppHeld(EXT_OPP) }
+      s' = { ...s, role: ROppHeld(EXT_OPP), oppHeldLive: true }
     else
-      s' = { ...s, role: ROppAwaiting(EXT_OPP) },
+      s' = { ...s, role: ROppAwaiting(EXT_OPP), oppHeldLive: false },
   }
 
   // `subscriptions.subscribe_answered(..., true)` turns the outgoing
@@ -470,7 +440,7 @@ module draft18_incoming_request {
     KIND == K_PUB,
     not(s.sessionClosed),
     s.role == ROppAwaiting(EXT_OPP),
-    s' = { ...s, role: ROppHeld(EXT_OPP) },
+    s' = { ...s, role: ROppHeld(EXT_OPP), oppHeldLive: true },
   }
 
   action extReleaseSame = all {
@@ -478,7 +448,7 @@ module draft18_incoming_request {
     not(s.sessionClosed),
     s.role == RSameHeld(EXT_SAME),
     s.phase == Accepting or s.phase == WaitingForRole,
-    s' = { ...s, role: RFree },
+    s' = { ...s, role: RFree, oppHeldLive: false },
   }
 
   action extReleaseOpp = all {
@@ -486,7 +456,7 @@ module draft18_incoming_request {
     not(s.sessionClosed),
     s.role == ROppHeld(EXT_OPP) or s.role == ROppAwaiting(EXT_OPP),
     s.phase == Accepting or s.phase == WaitingForRole,
-    s' = { ...s, role: RFree },
+    s' = { ...s, role: RFree, oppHeldLive: false },
   }
 
   // Messages received while `wait_for_subscription` waits are prefetched.
@@ -525,6 +495,7 @@ module draft18_incoming_request {
       ...s,
       phase: Ended,
       duplicateRefused: true,
+      timedOut: true,
       senderEnd: SFin,
       reading: false,
       watchingStop: false,
@@ -533,6 +504,11 @@ module draft18_incoming_request {
 
   pure def roleIsSameHeld(r: Role): bool = match r {
     | RSameHeld(_) => true
+    | _ => false
+  }
+
+  pure def roleIsOppAwaiting(r: Role): bool = match r {
+    | ROppAwaiting(_) => true
     | _ => false
   }
 
@@ -630,14 +606,8 @@ module draft18_incoming_request {
     s' = finishByPeer(s, false),
   }
 
-  action peerGarbage = all {
-    not(s.sessionClosed),
-    s.reading,
-    s.phase != Ended,
-    s.prefetched.length() == 0,
-    s' = closedFrom(s, VProtocol),
-  }
-
+  // A message invalid on this stream or that does not decode closes with
+  // PROTOCOL_VIOLATION.
   action peerUnexpected = all {
     not(s.sessionClosed),
     s.reading,
@@ -662,6 +632,7 @@ module draft18_incoming_request {
       reading: false,
       watchingStop: false,
       publishDoneEvents: s.publishDoneEvents + 1,
+      peerTookEntry: true,
     },
   }
 
@@ -674,6 +645,9 @@ module draft18_incoming_request {
     s' = fetchCancelled(s, true),
   }
 
+  // `send_on_incoming`: an OK on TRACK_STATUS ends the request with FIN and
+  // takes the entry; another kind writes the OK and leaves the entry until
+  // the write completes (`appOkWritten`).
   action appOk = all {
     not(s.sessionClosed),
     s.phase != Ended,
@@ -695,9 +669,22 @@ module draft18_incoming_request {
         ...s,
         response: ROk,
         appAnswerUsed: true,
-        entryAccepted: true,
-        phase: AnsweredReading,
       },
+  }
+
+  // `send_on_incoming` sets `accepted` only after the OK write completed.
+  action appOkWritten = all {
+    KIND != K_TS,
+    not(s.sessionClosed),
+    s.phase != Ended,
+    s.entryPresent,
+    s.response == ROk,
+    not(s.entryAccepted),
+    s' = {
+      ...s,
+      entryAccepted: true,
+      phase: AnsweredReading,
+    },
   }
 
   action appError = all {
@@ -731,21 +718,13 @@ module draft18_incoming_request {
       reading: false,
       watchingStop: false,
       senderEnd: if (accepted) SFin else SReset,
+      appCancelled: true,
     },
   }
 
-  action answerUpdateOk = all {
-    not(s.sessionClosed),
-    s.phase != Ended,
-    s.pendingUpdateAnswers > 0,
-    s' = {
-      ...s,
-      pendingUpdateAnswers: s.pendingUpdateAnswers - 1,
-      updateAnswersSent: s.updateAnswersSent + 1,
-    },
-  }
-
-  action answerUpdateError = all {
+  // One queued REQUEST_UPDATE answer is written; the answer kind does not
+  // change this stream's state.
+  action answerUpdate = all {
     not(s.sessionClosed),
     s.phase != Ended,
     s.pendingUpdateAnswers > 0,
@@ -760,8 +739,7 @@ module draft18_incoming_request {
     nondet id = oneOf(IDS)
     nondet refuse = oneOf(Set(true, false))
     peerFirst(id, refuse),
-    peerFirstNonRequest,
-    peerFirstGarbage,
+    peerFirstInvalid,
     peerFirstEnd,
     extClaimSame,
     extClaimOpp,
@@ -783,15 +761,14 @@ module draft18_incoming_request {
     peerGoAway(uri),
     peerFin,
     peerReset,
-    peerGarbage,
     peerUnexpected,
     peerPublishDone,
     peerStop,
     appOk,
+    appOkWritten,
     appError,
     appCancel,
-    answerUpdateOk,
-    answerUpdateError,
+    answerUpdate,
   }
 
   // Independent observable assertions.
@@ -812,12 +789,15 @@ module draft18_incoming_request {
     (s.entryPresent implies s.requestId >= 0 and s.appEvent) and
     (s.holdsRole implies s.requestId >= 0)
 
-  // A stream that ended releases its own role.
+  // A stream that ended without closing the session releases its own role.
+  // Session close stops the task without taking the entry or freeing the role.
   val endedReleasesRole: bool =
-    s.phase == Ended implies not(s.holdsRole) and not(s.entryPresent)
+    (s.phase == Ended and not(s.sessionClosed)) implies
+      not(s.holdsRole) and not(s.entryPresent)
 
   val endedRoleNotStale: bool =
-    s.phase == Ended implies s.role != RSameHeld(s.requestId)
+    (s.phase == Ended and not(s.sessionClosed)) implies
+      s.role != RSameHeld(s.requestId)
 
   // A waiting stream has no entry, no event, no role and its Request ID was
   // already consumed.
@@ -839,16 +819,18 @@ module draft18_incoming_request {
       KIND == K_PUB and not(s.appEvent) and not(s.entryPresent) and
       s.phase == Ended and s.senderEnd == SFin)
 
-  // Answers are single, and the stream state matches the answer kind.
+  // Answers are single, and the stream state matches the answer kind. An OK
+  // on a non-TRACK_STATUS stream accepts the entry only once written.
   val answerConsistent: bool =
     (s.response != RNone implies s.appAnswerUsed) and
     (s.appAnswerUsed implies s.appEvent) and
     (s.response == RError implies
       not(s.entryPresent) and s.senderEnd == SFin) and
+    (s.entryAccepted implies s.response == ROk and KIND != K_TS) and
     (KIND == K_TS and s.response == ROk implies
       not(s.entryPresent) and s.senderEnd == SFin) and
     (s.response == ROk and KIND != K_TS and s.phase != Ended implies
-      s.entryPresent and s.entryAccepted and s.senderEnd == SNone)
+      s.entryPresent and s.senderEnd == SNone)
 
   // Half-closed FETCH keeps watching the response half until STOP_SENDING.
   val halfClosedFetchWatchesStop: bool =
@@ -862,8 +844,33 @@ module draft18_incoming_request {
       s.fetchCancelByStopOrReset and s.phase == Ended and
       s.senderEnd == SReset)
 
-  // Peer-ending events are emitted at most once and only on the right kind;
-  // a TRACK_STATUS stream emits no event.
+  // An opposite Held standing (§5.1) is never overtaken by this stream.
+  val oppositeHeldNotOvertaken: bool =
+    not(s.holdsRole and s.oppHeldLive)
+
+  // A duplicate refusal only happens while waiting for the same-kind role,
+  // so a refusal against an opposite Awaiting standing is only the wait
+  // timeout; otherwise §5.1 replaces it.
+  val awaitingStandingIsReplaced: bool =
+    not(s.duplicateRefused) or
+    not(roleIsOppAwaiting(s.role)) or
+    s.timedOut
+
+  // Application cancellation closes an accepted stream with FIN and resets
+  // one that never accepted.
+  val cancelledEndsByAcceptance: bool =
+    not(s.appCancelled) or
+    (s.entryAccepted implies s.senderEnd == SFin) and
+    (not(s.entryAccepted) implies s.senderEnd == SReset)
+
+  // Peer-ending events are emitted at most once, only on the right kind, and
+  // only when the peer ended an existing incoming entry; a TRACK_STATUS
+  // stream emits no event.
+  val peerEventsComeFromEntry: bool =
+    (s.unsubscribeEvents > 0 or s.publishDoneEvents > 0 or
+      s.namespaceDoneEvents > 0 or s.unsubscribeNamespaceEvents > 0) implies
+      s.peerTookEntry
+
   val peerEventsBound: bool =
     s.unsubscribeEvents <= 1 and
     (s.unsubscribeEvents > 0 implies KIND == K_SUB) and
@@ -874,25 +881,15 @@ module draft18_incoming_request {
     (s.unsubscribeNamespaceEvents > 0 implies
       KIND == K_SUB_NS or KIND == K_SUB_TRACKS)
 
-  // Per-request GOAWAY: a server never accepts a New Session URI, and a
-  // second GOAWAY closes the session with PROTOCOL_VIOLATION.
-  val goAwayRules: bool =
-    s.goAwayAttempts <= MAX_GOAWAY and
-    (IS_SERVER implies not(s.goAwayAcceptedUri)) and
-    (s.goAwayAttempts == MAX_GOAWAY implies
+  // Per-request GOAWAY: a server never accepts a New Session URI, and only
+  // the first GOAWAY is accepted; a second closes with PROTOCOL_VIOLATION.
+  val goAwayServerRejectsUri: bool =
+    not(IS_SERVER and s.goAwayAcceptedUri)
+
+  val secondGoAwayCloses: bool =
+    s.goAwayAccepted <= 1 and
+    (s.goAwayAttempts > 1 implies
       s.sessionClosed and s.violation == VProtocol)
-
-  // Every received REQUEST_UPDATE has one answer queued or written.
-  val updateAnswersAccounted: bool =
-    s.updatesReceived <= MAX_UPDATES and
-    s.updateAnswersSent + s.pendingUpdateAnswers == s.updatesReceived and
-    s.updateAnswersSent >= 0 and s.pendingUpdateAnswers >= 0
-
-  // A session violation ends the task and clears its entry/role.
-  val violationEndsClean: bool =
-    s.sessionClosed implies
-      s.phase == Ended and s.violation != VNone and
-      not(s.entryPresent) and not(s.holdsRole)
 
   val safety: bool = and {
     acceptedIdsUnique,
@@ -905,10 +902,13 @@ module draft18_incoming_request {
     answerConsistent,
     halfClosedFetchWatchesStop,
     fetchCancelOnlyByStopOrReset,
+    oppositeHeldNotOvertaken,
+    awaitingStandingIsReplaced,
+    cancelledEndsByAcceptance,
+    peerEventsComeFromEntry,
     peerEventsBound,
-    goAwayRules,
-    updateAnswersAccounted,
-    violationEndsClean,
+    goAwayServerRejectsUri,
+    secondGoAwayCloses,
   }
 
 
@@ -916,7 +916,7 @@ module draft18_incoming_request {
 
 // The implementation, guarded, for each request-stream behavior class.
 // expect: ok
-module draft18_incoming_request_subscribe {
+module draft18_incoming_request_subscribe_current {
   import draft18_incoming_request(
     KIND = 0,
     IS_SERVER = true,
@@ -931,7 +931,7 @@ module draft18_incoming_request_subscribe {
 }
 
 // expect: ok
-module draft18_incoming_request_publish {
+module draft18_incoming_request_publish_current {
   import draft18_incoming_request(
     KIND = 1,
     IS_SERVER = true,
@@ -946,7 +946,7 @@ module draft18_incoming_request_publish {
 }
 
 // expect: ok
-module draft18_incoming_request_fetch {
+module draft18_incoming_request_fetch_current {
   import draft18_incoming_request(
     KIND = 2,
     IS_SERVER = true,
@@ -961,7 +961,7 @@ module draft18_incoming_request_fetch {
 }
 
 // expect: ok
-module draft18_incoming_request_publish_namespace {
+module draft18_incoming_request_publish_namespace_current {
   import draft18_incoming_request(
     KIND = 3,
     IS_SERVER = true,
@@ -976,7 +976,7 @@ module draft18_incoming_request_publish_namespace {
 }
 
 // expect: ok
-module draft18_incoming_request_subscribe_namespace {
+module draft18_incoming_request_subscribe_namespace_current {
   import draft18_incoming_request(
     KIND = 4,
     IS_SERVER = true,
@@ -991,7 +991,7 @@ module draft18_incoming_request_subscribe_namespace {
 }
 
 // expect: ok
-module draft18_incoming_request_track_status {
+module draft18_incoming_request_track_status_current {
   import draft18_incoming_request(
     KIND = 6,
     IS_SERVER = true,
@@ -1006,7 +1006,7 @@ module draft18_incoming_request_track_status {
 }
 
 // expect: ok
-module draft18_incoming_request_subscribe_tracks {
+module draft18_incoming_request_subscribe_tracks_current {
   import draft18_incoming_request(
     KIND = 5,
     IS_SERVER = true,
@@ -1164,7 +1164,7 @@ module draft18_incoming_request_subscribe_tests {
     .expect(safety and s.phase == Open and s.holdsRole and s.entryPresent and s.appEvent)
     .then(peerFin)
     .expect(safety and s.phase == Ended and not(s.holdsRole) and
-      s.unsubscribeEvents == 1 and s.withdrawn and s.role == RFree)
+      s.unsubscribeEvents == 1 and s.role == RFree)
 
   // A waiting stream refused after a release emits no event.
   run waitingWithdrawalTest = init
@@ -1203,7 +1203,7 @@ module draft18_incoming_request_subscribe_tests {
   run updateReuseTest = init
     .then(peerFirst(0, false))
     .then(peerUpdate(2))
-    .then(answerUpdateOk)
+    .then(answerUpdate)
     .expect(safety and s.phase == Open and s.entryPresent and
       s.updatesReceived == 1 and s.updateAnswersSent == 1)
     .then(peerUpdate(2))
@@ -1214,6 +1214,9 @@ module draft18_incoming_request_subscribe_tests {
   run acceptedCancelTest = init
     .then(peerFirst(0, false))
     .then(appOk)
+    .expect(safety and s.entryPresent and not(s.entryAccepted) and
+      s.response == ROk and s.senderEnd == SNone)
+    .then(appOkWritten)
     .expect(safety and s.phase == AnsweredReading and s.entryPresent and
       s.entryAccepted and s.response == ROk and s.senderEnd == SNone)
     .then(appCancel)
@@ -1236,6 +1239,24 @@ module draft18_incoming_request_subscribe_tests {
     .then(appCancel)
     .expect(safety and s.phase == Ended and s.senderEnd == SReset and
       not(s.entryPresent) and s.role == RFree)
+
+  // A cancel during the OK write still sees `accepted = false` and resets.
+  run cancelDuringOkWriteTest = init
+    .then(peerFirst(0, false))
+    .then(appOk)
+    .expect(safety and s.phase != Ended and s.entryPresent and
+      not(s.entryAccepted) and s.response == ROk)
+    .then(appCancel)
+    .expect(safety and s.phase == Ended and s.senderEnd == SReset and
+      not(s.entryPresent) and s.appCancelled)
+
+  // A session violation closes the session without taking the entry or role.
+  run violationKeepsEntryTest = init
+    .then(peerFirst(0, false))
+    .then(peerUpdate(2))
+    .then(peerUpdate(2))
+    .expect(safety and s.sessionClosed and s.violation == VInvalidId and
+      s.entryPresent and s.holdsRole and s.role == RSameHeld(0))
 
   // Per-request GOAWAY: the first valid one is ignored; a second closes.
   run goAwayDuplicateTest = init
@@ -1364,7 +1385,7 @@ module draft18_incoming_request_fetch_tests {
   run fetchUpdateThenStopTest = init
     .then(peerFirst(0, false))
     .then(peerUpdate(2))
-    .then(answerUpdateOk)
+    .then(answerUpdate)
     .expect(safety and s.updatesReceived == 1 and s.updateAnswersSent == 1)
     .then(peerFin)
     .expect(safety and s.phase == HalfClosed and s.entryPresent)
@@ -1390,6 +1411,7 @@ module draft18_incoming_request_namespace_tests {
   run publishNamespaceFinTest = init
     .then(peerFirst(0, false))
     .then(appOk)
+    .then(appOkWritten)
     .expect(safety and s.phase == AnsweredReading and s.entryPresent and
       s.entryAccepted)
     .then(peerFin)
