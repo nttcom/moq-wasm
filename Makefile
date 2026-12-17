@@ -226,6 +226,7 @@ lint:
 	cargo fmt --all -- --check
 	cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings
 	npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
+	npm run lint -w browser-examples
 
 lint-fix:
 	cargo clippy --workspace --all-targets --all-features --fix
