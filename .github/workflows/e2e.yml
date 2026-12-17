@@ -182,7 +182,7 @@ jobs:
               esac
 
               case "$path" in
-                tests/browser-e2e/run-message-e2e.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/specs/messaging/message-e2e.spec.ts|tests/browser-e2e/message-e2e-arrange.ts|scripts/chrome_linux.sh|examples/browser/examples/message/*|crates/transcode/*)
+                tests/browser-e2e/run-message-e2e.mjs|tests/browser-e2e/run-datagram-e2e.mjs|tests/browser-e2e/run-whiteboard-e2e.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/specs/messaging/message-e2e.spec.ts|tests/browser-e2e/specs/messaging/datagram-e2e.spec.ts|tests/browser-e2e/specs/messaging/whiteboard-e2e.spec.ts|tests/browser-e2e/message-e2e-arrange.ts|scripts/chrome_linux.sh|examples/browser/examples/message/*|examples/browser/examples/datagram/*|examples/browser/examples/whiteboard/*|crates/transcode/*)
                   message=true
                   ;;
               esac
@@ -218,7 +218,7 @@ jobs:
               esac
 
               case "$path" in
-                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|tests/browser-e2e/specs/live-viewer/*|tests/browser-e2e/specs/goaway/*|tests/browser-e2e/live-viewer-e2e-arrange.ts|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/goaway-e2e-arrange.ts|tests/browser-e2e/message-e2e-arrange.ts|tests/browser-e2e/meeting-e2e-arrange.ts|examples/browser/test-pages/playback-group/*|examples/browser/test-pages/recording-publisher.ts|examples/browser/test-pages/recording-replay.ts|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
+                .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|tests/browser-e2e/specs/live-viewer/*|tests/browser-e2e/specs/goaway/*|tests/browser-e2e/live-viewer-e2e-arrange.ts|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/goaway-e2e-arrange.ts|tests/browser-e2e/message-e2e-arrange.ts|tests/browser-e2e/meeting-e2e-arrange.ts|examples/browser/test-pages/playback-group/*|examples/browser/test-pages/recording-publisher.ts|examples/browser/test-pages/recording-replay.ts|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/embed/*|examples/browser/examples/onvif/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
                   live_viewer=true
                   ;;
               esac
@@ -523,13 +523,13 @@ jobs:
       matrix:
         include:
           - name: live
-            specs: tests/browser-e2e/specs/live-viewer/live-viewer-e2e.spec.ts tests/browser-e2e/specs/live-viewer/live-viewer-delivery-e2e.spec.ts
+            specs: tests/browser-e2e/specs/live-viewer/live-viewer-e2e.spec.ts tests/browser-e2e/specs/live-viewer/live-viewer-delivery-e2e.spec.ts tests/browser-e2e/specs/live-viewer/embed-e2e.spec.ts tests/browser-e2e/specs/live-viewer/onvif-e2e.spec.ts
             ingest: rtmp
           - name: live-srt
             specs: tests/browser-e2e/specs/live-viewer/live-viewer-e2e.spec.ts tests/browser-e2e/specs/live-viewer/live-viewer-delivery-e2e.spec.ts
             ingest: srt
           - name: mp4-recorder
-            specs: tests/browser-e2e/specs/live-viewer/live-viewer-mp4-e2e.spec.ts tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts
+            specs: tests/browser-e2e/specs/live-viewer/live-viewer-mp4-e2e.spec.ts tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts tests/browser-e2e/specs/live-viewer/playback-group-e2e.spec.ts
             ingest: rtmp
           # run-goaway-e2e.mjs needs the same build as the rows above.
           - name: goaway
@@ -618,6 +618,12 @@ jobs:
 
       - name: Run message E2E
         run: node tests/browser-e2e/run-message-e2e.mjs
+
+      - name: Run datagram E2E
+        run: node tests/browser-e2e/run-datagram-e2e.mjs
+
+      - name: Run whiteboard E2E
+        run: node tests/browser-e2e/run-whiteboard-e2e.mjs
 
       - *upload_playwright_artifacts
 
