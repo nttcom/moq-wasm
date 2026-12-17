@@ -9,7 +9,7 @@ import {
 import { createBroadcast } from 'moq-wasm/media'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
-import { element, getErrorMessage } from '../../utils/page'
+import { element, getErrorMessage, setStatusText } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { type RobotState, decodeControl, decodeState, encodeAction, isDriveKey, velocityOf } from './teleopWire'
 import { t } from '../../utils/i18n'
@@ -52,13 +52,9 @@ window.addEventListener('blur', () => held.clear())
 connectButton.addEventListener('click', () => void connect())
 requestAnimationFrame(draw)
 
-function setStatus(text: string): void {
-  element('status').textContent = text
-}
-
 async function connect(): Promise<void> {
   connectButton.disabled = true
-  setStatus(t('接続中…', 'Connecting…'))
+  setStatusText('status', t('接続中…', 'Connecting…'))
   try {
     const session = await MoqSession.connect(urlInput.value.trim(), connectOptions())
     const room = withNamespaceRoot(roomInput.value.trim().split('/'))
@@ -88,9 +84,12 @@ async function connect(): Promise<void> {
       }
     })
     startSending(session, writer)
-    setStatus(t('接続しました', 'Connected'))
+    setStatusText('status', t('接続しました', 'Connected'))
   } catch (error) {
-    setStatus(t(`接続できません: ${getErrorMessage(error)}`, `Could not connect: ${getErrorMessage(error)}`))
+    setStatusText(
+      'status',
+      t(`接続できません: ${getErrorMessage(error)}`, `Could not connect: ${getErrorMessage(error)}`)
+    )
     connectButton.disabled = false
   }
 }
@@ -114,7 +113,7 @@ async function follow(
       }
     } catch (error) {
       if (error instanceof SessionClosedError) {
-        setStatus(getErrorMessage(error))
+        setStatusText('status', getErrorMessage(error))
         return
       }
       // The relay waited for the robot until the rendezvous timeout: ask again at once.
@@ -147,7 +146,7 @@ function startSending(session: MoqSession, writer: TrackWriter): void {
     void writer
       .writeGroup(payload)
       .catch((error) =>
-        setStatus(t(`送れません: ${getErrorMessage(error)}`, `Could not send: ${getErrorMessage(error)}`))
+        setStatusText('status', t(`送れません: ${getErrorMessage(error)}`, `Could not send: ${getErrorMessage(error)}`))
       )
   }, SEND_INTERVAL_MS)
 }
