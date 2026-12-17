@@ -152,7 +152,7 @@ jobs:
       - name: Check code formatting
         run: cargo fmt --all -- --check
       - name: Run Unit Tests
-        run: cargo test
+        run: cargo test --workspace
   moqt-version-boundary:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
