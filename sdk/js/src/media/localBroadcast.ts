@@ -168,11 +168,9 @@ export async function createBroadcast(
   const broadcast = session.broadcast(namespace)
   await broadcast.announce()
   noteOwnBroadcast(session, namespace)
-  if (options.offerChat) {
-    await broadcast.offerChat()
-  }
   const offers = new Map<string, EventTimelineSettings>()
   if (options.offerChat) {
+    await broadcast.offerChat()
     offers.set(CHAT_TRACK_NAME, {})
   }
   for (const timeline of options.eventTimelines ?? []) {
